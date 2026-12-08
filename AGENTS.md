@@ -27,3 +27,7 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   case. A change is not done until both exist and pass. Put them next to the
   existing tests of that area (`ydb/tests/`, `ydb/src/**` `#[cfg(test)]`, or the
   language bindings' tests for FFI behavior).
+
+- **No direct commits or pushes to `main`.** Work on a branch, push the branch, and
+  open a pull request. Merge only through the pull request, after it exists. Do not
+  merge it without the owner's say-so.
