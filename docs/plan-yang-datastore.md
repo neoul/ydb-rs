@@ -64,3 +64,20 @@ Open:
 The unfinished YANG 1.0/1.1 items are tracked in the README ("미완료 항목") and in
 `yang-1.0-vs-1.1.md`: XPath, module revisions, namespace-aware leafref, features in the CLI
 and bindings, `if-feature` in `refine`, `value` of restricted enums, leaf-list duplicates.
+
+## Remaining work
+
+Updated 2026-12-09. Nothing in the phases is implemented; only this plan exists.
+
+- **Blocked on XPath:** phase 1 validation of a mounted subtree needs `when`/`must`
+  (branch `yang-xpath`, steps 1 and 2 done, step 3 open; see `xpath-design.md` there).
+- **Phase 1, 2, 3:** not started (table above).
+- **Open decisions:** persistence (snapshot, change log, or both); transaction unit
+  (whole store, subtree, any path); where encodings live (`ydb` crate or separate);
+  module revisions and namespace-aware `leafref` together with the attach design.
+- **Standards to download before phase 1:** RFC 8528 and RFC 8525 are in
+  `docs/standards/`; the sections applying to attach-by-path (mount jail,
+  `parent-reference`) are not yet read in full. Before phase 2: RFC 7951 (JSON), RFC 7950
+  §9 canonical forms, and the XML and CBOR (RFC 9254) encodings; none are downloaded.
+- **Policy:** the "remaining work is always written down" rule is in AGENTS.md on branch
+  `yang-xpath` and reaches this branch through the merge of that pull request.
