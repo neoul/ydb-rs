@@ -1,0 +1,21 @@
+[package]
+name = "ydb"
+description = "YAML DataBlock: hierarchical data tree with path access, hooks and pub/sub IPC"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+indexmap = "2"
+log = "0.4"
+mio = { version = "1", features = ["os-poll", "net"] }
+regex = "1.13.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+yaml-rust2 = "0.13"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }

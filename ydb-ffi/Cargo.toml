@@ -1,0 +1,17 @@
+[package]
+name = "ydb-ffi"
+description = "C ABI for the ydb crate (libydb.so / libydb.a)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "ydb"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+ydb-core = { package = "ydb", path = "../ydb" }
+log = "0.4"
+serde_json = "1"

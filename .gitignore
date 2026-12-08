@@ -1,0 +1,4 @@
+target/
+bindings/typescript/node_modules/
+bindings/typescript/dist/
+__pycache__/

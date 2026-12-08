@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ydb"
+version = "0.1.0"
+description = "YAML DataBlock for Python (ctypes binding to libydb.so)"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+
+[tool.setuptools]
+packages = ["ydb"]
+
+[tool.setuptools.package-data]
+# Copy libydb.so into ydb/ before building a wheel to bundle it.
+ydb = ["libydb.so*"]

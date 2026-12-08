@@ -1,0 +1,70 @@
+module example-system {
+  yang-version 1.1;
+  namespace "urn:example:system";
+  prefix sys;
+
+  import ietf-inet-types { prefix inet; }
+  import ietf-interfaces { prefix if; }
+
+  typedef percent {
+    type uint8 { range "0..100"; }
+  }
+  typedef small-percent {
+    type percent { range "0..50"; }
+  }
+
+  identity protocol;
+  identity tcp { base protocol; }
+  identity udp { base protocol; }
+
+  grouping endpoint {
+    leaf address { type inet:ip-address; mandatory true; }
+    leaf port { type inet:port-number; default 22; }
+  }
+
+  container system {
+    leaf hostname {
+      type string { length "1..63"; pattern '[a-zA-Z0-9][a-zA-Z0-9.-]*'; }
+    }
+    leaf cpu-alarm { type small-percent; default 40; }
+    leaf mode { type enumeration { enum auto; enum manual; } default auto; }
+    leaf flags { type bits { bit debug; bit trace; } }
+    leaf ratio { type decimal64 { fraction-digits 2; range "0..1"; } }
+    leaf timeout { type union { type uint16; type enumeration { enum never; } } }
+    leaf mgmt-if { type leafref { path "/if:interfaces/if:interface/if:name"; } }
+
+    container ssh {
+      presence "SSH is enabled";
+      uses endpoint {
+        refine port { default 2222; }
+      }
+    }
+
+    list server {
+      key "name";
+      unique "ip port";
+      min-elements 1;
+      max-elements 3;
+      leaf name { type string; }
+      leaf ip { type inet:ipv4-address; }
+      leaf port { type inet:port-number; }
+      leaf proto { type identityref { base protocol; } default tcp; }
+      choice transport {
+        mandatory true;
+        case tls { leaf certificate { type string; } }
+        case plain { leaf insecure { type empty; } }
+      }
+    }
+
+    leaf-list dns { type inet:ip-address; max-elements 2; }
+
+    container state {
+      config false;
+      leaf uptime { type uint64; mandatory true; }
+    }
+  }
+
+  augment "/if:interfaces/if:interface" {
+    leaf vlan { type uint16 { range "1..4094"; } }
+  }
+}

@@ -1,0 +1,174 @@
+# ydb-rs — YAML DataBlock (Rust)
+
+[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 publish/subscribe 동기화)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust · C · C++ · Python · TypeScript** interface를 제공합니다.
+
+```
+ydb-rs/
+├── ydb/                  Rust core crate (lib + `ydb` CLI)
+│   └── src/schema/       YANG parser, compiler, 검증 (.yang 파일)
+├── ydb-ffi/              C ABI → libydb.so / libydb.a (soname libydb.so.0)
+├── include/ydb.h         C header
+├── include/ydb.hpp       C++17 header-only wrapper (RAII, std::function hook, exception)
+├── bindings/python/      Python package (ctypes, 외부 의존성 없음)
+├── bindings/typescript/  Node.js/TypeScript module (koffi FFI)
+├── examples/{c,cpp}/     C/C++ example 겸 smoke test
+├── Makefile              build / test / install
+└── ydb.pc.in             pkg-config
+```
+
+## Build · Test · Install
+
+```sh
+make            # cargo build --release → target/release/libydb.{so,a}, ydb CLI
+make test       # Rust + C + C++ + Python + TypeScript 전체 test
+sudo make install PREFIX=/usr/local   # lib, header, CLI, pkg-config 설치
+```
+
+요구 사항: Rust 1.82+, (C/C++) gcc/g++, (Python) 3.9+, (TypeScript) Node.js 22.18+.
+
+## Path 문법
+
+모든 API에서 두 가지 문법을 같이 쓸 수 있습니다. 결과로 보고되는 path(hook, query, walk)는 yq 형식입니다.
+
+| 문법 | 예 | 의미 |
+|---|---|---|
+| slash (libydb) | `/system/fan/0/speed` | key 나열. sequence 아래에서는 숫자가 index |
+| | `/list/+` | sequence 끝에 추가 (write) |
+| | `/a\/b` | `/`, `=`, `\` escape |
+| yq | `.system.fan[0].speed` | key / index |
+| | `."key with.dot"`, `.["k"]` | 특수문자 key |
+| | `.list[-1]` | 뒤에서부터 index |
+| | `.list[]`, `.list[*]`, `.map.*` | 모든 child (wildcard) |
+| | `..name`, `..` | recursive descent |
+| | `.list[+]`, `.list[+].name` | 새 entry 추가 후 그 안에 write |
+| | `.ifs[] \| select(.name == "eth0") \| .mtu` | filter (`==`, `!=`) |
+| key predicate | `/interfaces/interface[name=eth0]/mtu` | YANG list entry (gNMI/XPath 형식) |
+| | `.interfaces.interface[name=eth0].mtu` | yq 형식에서도 동일 |
+| | `[prefix=10.0.0.0/8][next-hop=192.0.2.1]`, `[a=1,b=2]` | 다중 key (순서 무관, `key` 문 순서로 정규화) |
+| | `[name="eth 0/1"]`, `[name='x']` | 공백·특수문자가 있는 값 |
+| | `[name=*]` | 모든 entry (wildcard) |
+| | `.dns[.=8.8.8.8]` | leaf-list 값 |
+| assignment | `/a/b=1`, `.a.b = "1"`, `.fan[+] = {speed: 50}` | `write_path`. yq 형식에서 따옴표 없는 `{…}`/`[…]`는 YAML로 해석 |
+
+wildcard·filter가 있는 path로 `set`/`remove`하면 일치하는 모든 node에 적용되고, 처리한 개수를 돌려줍니다. wildcard 뒤의 나머지 path는 각 match 아래에 생성됩니다(`.ifs[].mtu = 1500`). 존재하지 않는 concrete path에 write하면 부모를 만듭니다(다음 step이 index면 sequence, key predicate면 YANG list, 아니면 map).
+
+## YANG data node 대응
+
+YANG node type은 `!yang!` tag로 YAML node에 붙습니다. `!!`는 YAML core schema(`tag:yaml.org,2002:`) 전용 namespace라서 별도 handle을 씁니다. `%TAG` 선언 없이도 동작하고, 출력에는 `%TAG !yang! …` 지시자가 붙어 다른 YAML 도구도 읽을 수 있습니다. Tag가 data와 함께 다니므로(YAML 입출력, IPC) 별도 schema 파일 없이 YANG 구조가 유지됩니다.
+
+| YANG | YAML tag | 저장·동작 |
+|---|---|---|
+| container | 없음 또는 `!yang!container` | mapping |
+| presence container | `!yang!presence` | mapping |
+| list `key "name"` | `!yang!list:name` | key 값으로 색인된 entry. 같은 key로 쓰면 merge, key 자연 정렬(`eth2` < `eth10`) |
+| list `key "a b"` | `!yang!list:a;b` | 다중 key |
+| list `ordered-by user` | `!yang!user-list:name` | 삽입 순서 유지 |
+| leaf-list | `!yang!leaf-list`, `!yang!user-leaf-list` | 중복 값 없음, 값으로 삭제 |
+| anydata / anyxml | `!yang!anydata` | 임의 subtree |
+| leaf 타입 | `!yang!uint16`, `!yang!boolean`, `!yang!decimal64`, `!yang!empty`, … | write 시 검증, 이후 tag 없는 write에도 타입 유지 |
+| choice / case | (tag 없음) | schema 전용 개념이라 data tree에는 나타나지 않음 |
+
+```yaml
+interfaces:
+  interface: !yang!list:name
+    - name: eth0
+      mtu: !yang!uint16 1500
+      enabled: !yang!boolean true
+  dns: !yang!leaf-list [1.1.1.1, 8.8.8.8]
+routing:
+  route: !yang!list:prefix;next-hop
+    - {prefix: 10.0.0.0/8, next-hop: 192.0.2.1, metric: 10}
+```
+
+- **list 입력 형식**: RFC 7951처럼 entry의 sequence로 쓰거나, libydb처럼 `interface: {eth0: {mtu: 1500}}` mapping으로 써도 됩니다(key leaf 자동 추가). 이후 tag 없이 쓴 data도 기존 node의 schema를 따라 merge됩니다.
+- **schema 선언 API**: `define_list(".interfaces.interface", ["name"])`, `define_leaf_list(".dns")`, `set_typed(".mtu", "1500", LeafType::Uint16)`. C/C++/Python/TypeScript에도 같은 함수가 있습니다.
+- **key 보호**: 기존 entry의 key leaf를 바꾸거나 지우면 `Validation` 오류(C: `YDB_E_INVALID`)를 반환합니다. key가 일부 빠진 path로 새 entry를 만들려 해도 오류입니다.
+- **entry 생성**: `set("/interfaces/interface[name=eth1]/mtu", "9000")`은 key leaf `name: eth1`을 포함한 entry를 만듭니다. `.interface[+] = {name: eth2}`는 entry 안의 key leaf로 위치가 정해집니다.
+- **삭제**: YAML `delete`에서 key만 있는 entry는 entry 전체를, 다른 field가 있으면 그 field만 지웁니다. leaf-list는 값으로 지웁니다.
+- **출력**: YAML은 list를 entry sequence(key leaf 먼저)로 씁니다. `to_json`은 RFC 7951 형식으로 list를 배열로, `uint16`을 숫자로, `boolean`을 bool로, `empty`를 `[null]`로, 64-bit 정수와 `decimal64`를 문자열로 출력합니다.
+- **변경 path**: hook과 query는 `.interfaces.interface[name=eth0].mtu` 형식, `to_slash()`는 `/interfaces/interface[name=eth0]/mtu` 형식입니다.
+
+Tag는 node instance마다 붙습니다. 그래서 schema 없이 tag만 쓰면 list에 새 entry를 추가해도 다른 entry의 leaf 타입을 물려받지 않습니다. YANG 모듈을 로드하면 이 문제가 없어집니다(다음 절).
+
+## YANG 모듈(.yang) 로드
+
+`.yang` 파일을 직접 읽어 schema로 컴파일하고, 이후 모든 write를 그 schema로 검사합니다. 외부 도구(libyang, pyang) 없이 Rust로 구현했습니다.
+
+```rust
+let mut db = Ydb::new("dev");
+db.add_yang_path("/usr/share/yang");                 // import 대상 검색 경로
+db.load_yang("ietf-ip@2018-02-22.yang")?;            // ietf-interfaces 등 import는 자동 로드
+db.load_yang_module("iana-if-type")?;                // 이름으로 로드 (최신 revision)
+
+db.set("/interfaces/interface[name=eth0]/type", "iana-if-type:ethernetCsmacd")?;
+db.set(".interfaces.interface[name=eth0].ipv4.mtu", "1500")?;     // ietf-ip augment
+db.get(".interfaces.interface[name=eth0].enabled");               // Some("true"): default
+db.set(".interfaces.interface[name=eth0].ipv4.mtu", "60");        // Err: outside range 68..max
+for issue in db.validate() { println!("{issue}"); }               // mandatory, unique, ...
+print!("{}", db.schema().unwrap().tree());                        // pyang 형식 tree
+```
+
+```sh
+ydb -y ietf-ip.yang -y iana-if-type.yang -t                     # tree 출력
+ydb -y ietf-ip.yang -Y /usr/share/yang -f config.yaml -V        # 로드 후 전체 검증
+```
+
+C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `validate`(JSON), `schema_tree`를 씁니다.
+
+**지원 범위**
+
+| 구분 | 내용 |
+|---|---|
+| 모듈 | `import`(revision-date 포함), `include`/submodule, 검색 경로, 최신 revision 자동 선택 |
+| 구조 | container(presence), list(key, ordered-by, unique, min/max-elements), leaf-list, leaf, choice/case(shorthand 포함), anydata/anyxml, rpc/action/notification(input/output) |
+| 재사용 | `typedef` chain(제약 누적), `grouping`/`uses`(중첩·lexical scope), `refine`, `uses` 안의 `augment`, module `augment`(다른 augment가 만든 node 대상 포함), `deviate not-supported` |
+| 타입 | 정수 8종(range), decimal64(fraction-digits, range), string(length, pattern, invert-match), enumeration, bits, boolean, empty, binary(length), union, identityref(base 파생, 다중 base), leafref(대상 타입 검사), instance-identifier |
+| 쓰기 시 검사 | 정의되지 않은 node(strict), node 종류, leaf 값, path에 쓴 list key 값 |
+| `validate()` | mandatory, min/max-elements, unique, choice 중복 case·mandatory choice, leafref 대상 존재(require-instance) |
+| 기타 | default 값 읽기(부모가 있거나 non-presence container로 암묵 존재할 때), `config false` 구분(state data는 mandatory 검사 제외), `module:name` 형식 이름(RFC 7951)과 일반 이름 상호 매칭 |
+
+- **자동 구조화**: schema가 list라고 하면 tag 없이 써도 key로 색인되고, `[name=eth0]` path가 바로 동작합니다. 없는 list는 path 쓰기 시 schema 모양대로 만들어집니다.
+- **all-or-nothing write**: `write()`는 모든 문서를 검사한 뒤 적용하므로 일부가 틀리면 아무것도 바뀌지 않습니다.
+- **strict / lenient**: 기본은 strict로, 모듈에 없는 data를 거부합니다. `set_strict(false)`로 바꾸면 모르는 data는 그대로 저장하고 아는 data만 검사합니다.
+- **IPC**: 원격에서 받은 변경도 같은 schema로 검사하고, 맞지 않는 변경은 경고를 남기고 건너뜁니다.
+- **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`cargo run --example yangcheck -- DIR`).
+
+**아직 하지 않는 것**: `when`/`must` XPath 평가, `if-feature`(모든 feature 활성으로 간주), `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
+
+## libydb 대응표
+
+| libydb (C) | ydb-rs |
+|---|---|
+| `ydb_open` / `ydb_close` | `Ydb::new` / drop · `ydb_open` / `ydb_close` |
+| `ydb_write(db, fmt, ...)` | `write(yaml)` (formatting은 `format!` 등 언어 기능 사용) |
+| `ydb_read(db, fmt, &a, &b)` (scanf 방식) | `get(path)`, `read::<T>(path)` (serde), Python `to_python`, TS `toObject` |
+| `ydb_delete` | `delete(yaml)` |
+| `ydb_path_write` / `ydb_path_delete` / `ydb_path_read` | `write_path` / `remove` / `get` |
+| `!ydb!delete` tag | 동일 (`%TAG` 선언 없이도 동작) |
+| `ydb_read_hook_add` (U1~U4 user data) | `on_read(path, closure)` |
+| `ydb_write_hook_add` (suppressed 0/1) | `on_write` (node별) / `on_write_batch` (작업당 1회) |
+| `ydb_onchange_hook_add` | `on_write_batch("/", …)` |
+| `ydb_traverse` (leaf-only, val-only, leaf-first) | `walk(path, WalkOptions{…})` |
+| `ydb_connect` / `ydb_serve` / `ydb_fd` | `connect` / `serve` / `fd` |
+| `ydb_sync`, `ydb_whisper_merge/delete` | `sync`, `whisper_write/delete` |
+| `ylist`, `ytree`, `ymap`, `ytrie`, `yarray`, `ystr` pool | Rust std `BTreeMap`/`VecDeque` + `indexmap`으로 대체 |
+| libyaml | `yaml-rust2` (pure Rust) |
+
+## 원본 대비 바뀐 점
+
+- **yq 스타일 path expression**: wildcard, recursive descent, `select` filter, 음수 index, `[+]` append. 원래의 slash path도 그대로 사용합니다.
+- **YANG 대응**: `!yang!` tag로 list(key 기반 접근·merge), leaf-list, 타입 있는 leaf를 표현하고, `[name=eth0]` key predicate로 접근합니다. `.yang` 모듈을 로드하면 schema 기반 검사와 default, 전체 검증까지 됩니다.
+- **sequence index 접근**: 원본은 sequence를 FIFO로만 다뤘지만, 이제 index로 읽기·쓰기·삭제가 가능합니다. YAML `write`/`delete`의 FIFO 동작(끝에 추가, 앞에서 N개 제거)은 유지됩니다.
+- **typed read/write**: printf/scanf 형식 대신 serde. 문자열로 저장된 scalar를 요청한 타입으로 변환합니다(`0x64`→100, `yes`→true 등).
+- **변경 기록 일원화**: 모든 수정이 `Change` 목록(부모 먼저 생성, 자식 먼저 삭제)을 만들고, 이 목록 하나로 hook 통지와 IPC 전송을 처리합니다.
+- **IPC protocol**: length-prefixed JSON message(Hello / Patch / SyncRequest / SyncResponse / Whisper). 원본 C 버전과 wire 호환은 없습니다.
+- **안전성**: FFI 경계에서 panic을 잡고(`YDB_E_PANIC`), 재진입 호출은 `YDB_E_BUSY`로 막습니다. valgrind 기준 leak 0입니다.
+- **제거**: 전역 registry(`ydb_get("/name/path")`), FIFO transport(`fifo://`), `!imap`, 가변 인자 API.
+
+## 제한 사항
+
+- mapping/sequence를 key로 쓰는 complex key는 지원하지 않습니다(원본과 동일).
+- scalar만 있는 YAML 문서는 root에 merge할 수 없어서 error를 반환합니다.
+- subscriber는 자동으로 재연결하지 않습니다. 연결이 끊긴 publisher의 data도 지우지 않고 그대로 남습니다.
+- `sync`는 직접 연결된 publisher의 read hook만 실행합니다(다른 subscriber의 read hook으로는 전달하지 않음).
+- `serve()`는 호출한 thread를 block합니다. TypeScript에서는 `serveInBackground()`나 짧은 timeout을 사용하세요.

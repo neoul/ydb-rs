@@ -1,0 +1,521 @@
+//! Checking data against a [`SchemaSet`].
+
+use std::collections::HashSet;
+use std::fmt;
+
+use super::types::{QName, Type, TypeEnv};
+use super::{data_child, data_names, leafref_names, Found, SKind, SNode, SchemaSet};
+use crate::error::{Error, Result};
+use crate::node::{Node, Value};
+use crate::path::{Path, Seg};
+use crate::yang::Schema as Tag;
+
+/// One problem found by [`SchemaSet::validate`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    /// Where.
+    pub path: Path,
+    /// What.
+    pub message: String,
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
+}
+
+/// Type checks for one leaf: identityref through the identity table,
+/// leafref through the target leaf's type (and, with `data`, its instances).
+struct Env<'a> {
+    set: &'a SchemaSet,
+    leaf: Vec<String>,
+    data: Option<&'a Node>,
+}
+
+impl TypeEnv for Env<'_> {
+    fn identity(
+        &self,
+        value: &str,
+        bases: &[QName],
+        module: &str,
+    ) -> std::result::Result<(), String> {
+        let id = self
+            .set
+            .identity(value, module)
+            .ok_or_else(|| format!("`{value}` is not a known identity"))?;
+        for b in bases {
+            if !self.set.derived(&id, b, 0) {
+                return Err(format!(
+                    "identity `{value}` is not derived from `{}:{}`",
+                    b.0, b.1
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn leafref(&self, path: &str, value: &str) -> std::result::Result<(), String> {
+        let names = leafref_names(path, &self.leaf);
+        let Some(target) = self.set.find_names(&names) else {
+            return Ok(());
+        };
+        let ty = match &target.kind {
+            SKind::Leaf { ty, .. } | SKind::LeafList { ty, .. } => ty,
+            _ => return Ok(()),
+        };
+        // Guard against leafrefs that point at leafrefs in a loop.
+        if names == self.leaf {
+            return Ok(());
+        }
+        ty.check(
+            value,
+            &Env {
+                set: self.set,
+                leaf: names,
+                data: None,
+            },
+        )
+    }
+}
+
+fn invalid(path: &Path, msg: impl fmt::Display) -> Error {
+    Error::Validation(format!("{path}: {msg}"))
+}
+
+impl SchemaSet {
+    fn check_value(&self, ty: &Type, v: &str, path: &Path) -> Result<()> {
+        let env = Env {
+            set: self,
+            leaf: data_names(path),
+            data: None,
+        };
+        ty.check(v, &env).map_err(|e| invalid(path, e))
+    }
+
+    /// Check `node`, about to be written at `path`, and give lists and
+    /// leaf-lists their storage tags. In strict mode nodes the schema does
+    /// not define are errors; otherwise they are left alone.
+    pub fn annotate(&self, node: &mut Node, path: &Path, strict: bool) -> Result<()> {
+        match self.find(path) {
+            Some(Found::Root) => self.children(node, &self.roots, path, strict),
+            Some(Found::Node(s)) => self.node(node, s, path, strict),
+            Some(Found::Entry(l)) => self.entry(node, l, path, strict),
+            Some(Found::Value(ll)) => match (&ll.kind, node.as_str()) {
+                (SKind::LeafList { ty, .. }, Some(v)) if !node.is_delete_marker() => {
+                    self.check_value(ty, v, path)
+                }
+                _ => Ok(()),
+            },
+            Some(Found::Any(_)) => Ok(()),
+            None if strict => Err(invalid(path, "not defined in the loaded YANG modules")),
+            None => Ok(()),
+        }
+    }
+
+    fn children(&self, node: &mut Node, schema: &[SNode], path: &Path, strict: bool) -> Result<()> {
+        let entries: Vec<(&String, &mut Node)> = match &mut node.value {
+            Value::Map(m) => m.iter_mut().collect(),
+            Value::OMap(m) => m.iter_mut().collect(),
+            Value::Scalar(s) if s.is_empty() => return Ok(()),
+            _ => return Err(invalid(path, "a mapping is expected here")),
+        };
+        for (k, child) in entries {
+            let p = path.join(Seg::Key(k.clone()));
+            match data_child(schema, k) {
+                Some(s) => self.node(child, s, &p, strict)?,
+                None if strict => {
+                    return Err(invalid(&p, "not defined in the loaded YANG modules"))
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn node(&self, n: &mut Node, s: &SNode, path: &Path, strict: bool) -> Result<()> {
+        if n.is_delete_marker() {
+            return Ok(());
+        }
+        match &s.kind {
+            SKind::Container { .. } => {
+                if n.is_scalar() && !n.is_empty() {
+                    return Err(invalid(path, format!("`{}` is a container", s.name)));
+                }
+                self.children(n, &s.children, path, strict)
+            }
+            SKind::List {
+                keys, user_ordered, ..
+            } => {
+                if n.is_scalar() && !n.is_empty() {
+                    return Err(invalid(path, format!("`{}` is a list", s.name)));
+                }
+                if !keys.is_empty() && n.tag.is_none() {
+                    n.tag = Some(
+                        Tag::List {
+                            keys: keys.clone(),
+                            user_ordered: *user_ordered,
+                        }
+                        .tag(),
+                    );
+                }
+                let entries: Vec<&mut Node> = match &mut n.value {
+                    Value::Seq(q) => q.iter_mut().collect(),
+                    Value::Map(m) => m.values_mut().collect(),
+                    Value::OMap(m) => m.values_mut().collect(),
+                    Value::Scalar(_) => Vec::new(),
+                };
+                for (i, e) in entries.into_iter().enumerate() {
+                    // Name the entry in error messages: `[name=eth0]`, or `[i]` without keys.
+                    let seg = match crate::yang::key_values(e, keys) {
+                        Some(v) if !keys.is_empty() => Seg::Keys(
+                            keys.iter()
+                                .cloned()
+                                .zip(v.into_iter().map(str::to_owned))
+                                .collect(),
+                        ),
+                        _ => Seg::Index(i),
+                    };
+                    self.entry(e, s, &path.join(seg), strict)?;
+                }
+                Ok(())
+            }
+            SKind::LeafList {
+                ty, user_ordered, ..
+            } => {
+                if n.tag.is_none() {
+                    n.tag = Some(
+                        Tag::LeafList {
+                            user_ordered: *user_ordered,
+                        }
+                        .tag(),
+                    );
+                }
+                let values: Vec<&Node> = match &n.value {
+                    Value::Seq(q) => q.iter().collect(),
+                    Value::Scalar(s) if s.is_empty() => Vec::new(),
+                    Value::Scalar(_) => vec![&*n],
+                    _ => return Err(invalid(path, format!("`{}` is a leaf-list", s.name))),
+                };
+                for v in values {
+                    match v.as_str() {
+                        Some(x) => self.check_value(ty, x, path)?,
+                        None => return Err(invalid(path, "leaf-list values must be scalars")),
+                    }
+                }
+                Ok(())
+            }
+            SKind::Leaf { ty, .. } => match n.as_str() {
+                Some(v) => self.check_value(ty, v, path),
+                None => Err(invalid(
+                    path,
+                    format!("`{}` is a leaf, not a {:?}", s.name, n.kind()),
+                )),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    fn entry(&self, e: &mut Node, list: &SNode, path: &Path, strict: bool) -> Result<()> {
+        if e.is_delete_marker() || (e.is_scalar() && e.is_empty()) {
+            return Ok(());
+        }
+        if !e.is_mapping() {
+            return Err(invalid(
+                path,
+                format!("entries of list `{}` must be mappings", list.name),
+            ));
+        }
+        self.children(e, &list.children, path, strict)
+    }
+
+    /// Check the list keys a path names (`[ip=192.0.2.1]`) against the key
+    /// leaves' types: writing through the path creates those entries.
+    pub fn check_path(&self, path: &Path) -> Result<()> {
+        for len in 1..=path.len() {
+            let prefix = Path::from_segments(path.segments()[..len].iter().cloned());
+            let Some(Found::Entry(list)) = self.find(&prefix) else {
+                continue;
+            };
+            let SKind::List { keys, .. } = &list.kind else {
+                continue;
+            };
+            let kv: Vec<(String, String)> = match &prefix.segments()[len - 1] {
+                Seg::Keys(kv) => kv.clone(),
+                Seg::Key(k) if keys.len() == 1 => vec![(keys[0].clone(), k.clone())],
+                _ => continue,
+            };
+            for (k, v) in kv {
+                if let Some(SNode {
+                    kind: SKind::Leaf { ty, .. },
+                    ..
+                }) = data_child(&list.children, &k)
+                {
+                    self.check_value(ty, &v, &prefix.join(Seg::Key(k.clone())))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The `default` of the leaf at `path`, if the schema gives one.
+    pub fn default_of(&self, path: &Path) -> Option<&str> {
+        match self.find(path)? {
+            Found::Node(SNode {
+                kind: SKind::Leaf {
+                    default: Some(d), ..
+                },
+                ..
+            }) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Check a whole data tree: types, unknown nodes (strict), `mandatory`,
+    /// `min-elements`/`max-elements`, `unique`, choices and leafref targets.
+    pub fn validate(&self, root: &Node, strict: bool) -> Vec<Issue> {
+        let mut out = Vec::new();
+        let mut path = Path::root();
+        self.v_children(root, &self.roots, &mut path, strict, root, false, &mut out);
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn v_children(
+        &self,
+        n: &Node,
+        schema: &[SNode],
+        path: &mut Path,
+        strict: bool,
+        root: &Node,
+        exists: bool,
+        out: &mut Vec<Issue>,
+    ) {
+        let issue = |out: &mut Vec<Issue>, p: &Path, m: String| {
+            out.push(Issue {
+                path: p.clone(),
+                message: m,
+            })
+        };
+        // Data children.
+        for (k, c) in n.children() {
+            let k = k.to_string();
+            path.push(Seg::Key(k.clone()));
+            match data_child(schema, &k) {
+                Some(s) => self.v_node(c, s, path, strict, root, out),
+                None if strict => issue(out, path, "not defined in the loaded YANG modules".into()),
+                None => {}
+            }
+            path.pop();
+        }
+        if !exists {
+            return;
+        }
+        // Constraints of an existing container or list entry.
+        self.v_level(n, schema, path, out);
+    }
+
+    /// mandatory leaves, min-elements and choices at one level.
+    fn v_level(&self, n: &Node, schema: &[SNode], path: &mut Path, out: &mut Vec<Issue>) {
+        // State data (config false) is not required to be present.
+        for s in schema.iter().filter(|s| s.config) {
+            match &s.kind {
+                SKind::Leaf {
+                    mandatory: true, ..
+                } if n.get(&s.name).is_none() => out.push(Issue {
+                    path: path.join(Seg::Key(s.name.clone())),
+                    message: "mandatory leaf is missing".into(),
+                }),
+                SKind::List { min, .. } | SKind::LeafList { min, .. } if *min > 0 => {
+                    let have = n.get(&s.name).map_or(0, Node::len) as u64;
+                    if have < *min {
+                        out.push(Issue {
+                            path: path.join(Seg::Key(s.name.clone())),
+                            message: format!("{have} entries; min-elements is {min}"),
+                        });
+                    }
+                }
+                SKind::Container { presence: false } if n.get(&s.name).is_none() => {
+                    // A non-presence container exists implicitly; its mandatory leaves still count.
+                    path.push(Seg::Key(s.name.clone()));
+                    self.v_level(&Node::map(), &s.children, path, out);
+                    path.pop();
+                }
+                SKind::Choice { mandatory, .. } => {
+                    let present: Vec<&SNode> = s
+                        .children
+                        .iter()
+                        .filter(|case| case_present(n, case))
+                        .collect();
+                    if present.len() > 1 {
+                        let names: Vec<&str> = present.iter().map(|c| c.name.as_str()).collect();
+                        out.push(Issue {
+                            path: path.clone(),
+                            message: format!(
+                                "choice `{}` has data from several cases: {}",
+                                s.name,
+                                names.join(", ")
+                            ),
+                        });
+                    } else if present.is_empty() && *mandatory {
+                        out.push(Issue {
+                            path: path.clone(),
+                            message: format!("mandatory choice `{}` has no case", s.name),
+                        });
+                    } else if let Some(case) = present.first() {
+                        self.v_level(n, &case.children, path, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn v_node(
+        &self,
+        n: &Node,
+        s: &SNode,
+        path: &mut Path,
+        strict: bool,
+        root: &Node,
+        out: &mut Vec<Issue>,
+    ) {
+        let mut issue = |m: String| {
+            out.push(Issue {
+                path: path.clone(),
+                message: m,
+            })
+        };
+        match &s.kind {
+            SKind::Container { .. } => {
+                if n.is_scalar() && !n.is_empty() {
+                    return issue(format!("`{}` is a container", s.name));
+                }
+                self.v_children(n, &s.children, path, strict, root, true, out);
+            }
+            SKind::List {
+                keys, max, unique, ..
+            } => {
+                if let Some(m) = max {
+                    if n.len() as u64 > *m {
+                        issue(format!("{} entries; max-elements is {m}", n.len()));
+                    }
+                }
+                let mut seen_unique: Vec<HashSet<Vec<String>>> = vec![HashSet::new(); unique.len()];
+                for (seg, e) in n.entries() {
+                    path.push(seg);
+                    for k in keys {
+                        if e.get(k).is_none() {
+                            out.push(Issue {
+                                path: path.clone(),
+                                message: format!("list key `{k}` is missing"),
+                            });
+                        }
+                    }
+                    for (u, set) in unique.iter().zip(seen_unique.iter_mut()) {
+                        let vals: Option<Vec<String>> = u
+                            .iter()
+                            .map(|p| e.at(p).and_then(Node::as_str).map(str::to_owned))
+                            .collect();
+                        if let Some(vals) = vals {
+                            if !set.insert(vals.clone()) {
+                                out.push(Issue {
+                                    path: path.clone(),
+                                    message: format!(
+                                        "unique ({}) = ({}) is repeated",
+                                        u.join(" "),
+                                        vals.join(" ")
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    self.v_children(e, &s.children, path, strict, root, true, out);
+                    path.pop();
+                }
+            }
+            SKind::LeafList { ty, max, .. } => {
+                if let Some(m) = max {
+                    if n.len() as u64 > *m {
+                        issue(format!("{} values; max-elements is {m}", n.len()));
+                    }
+                }
+                for (seg, v) in n.entries() {
+                    path.push(seg);
+                    self.v_value(ty, v, path, root, out);
+                    path.pop();
+                }
+            }
+            SKind::Leaf { ty, .. } => self.v_value(ty, n, path, root, out),
+            _ => {}
+        }
+    }
+
+    fn v_value(&self, ty: &Type, v: &Node, path: &Path, root: &Node, out: &mut Vec<Issue>) {
+        let Some(value) = v.as_str() else {
+            return out.push(Issue {
+                path: path.clone(),
+                message: "a scalar value is expected".into(),
+            });
+        };
+        let env = Env {
+            set: self,
+            leaf: data_names(path),
+            data: Some(root),
+        };
+        if let Err(e) = ty.check(value, &env) {
+            return out.push(Issue {
+                path: path.clone(),
+                message: e,
+            });
+        }
+        // leafref with require-instance: the value must exist at the target.
+        let mut refs = Vec::new();
+        collect_leafrefs(ty, &mut refs);
+        if let (false, Some(data)) = (refs.is_empty(), env.data) {
+            for p in refs {
+                let names = leafref_names(p, &env.leaf);
+                if !instances(data, &names).contains(&value) {
+                    out.push(Issue {
+                        path: path.clone(),
+                        message: format!("leafref `{value}` has no target at {p}"),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn collect_leafrefs<'t>(ty: &'t Type, out: &mut Vec<&'t str>) {
+    if let (Some(p), true) = (&ty.path, ty.require_instance) {
+        if ty.base == crate::yang::LeafType::Leafref {
+            out.push(p);
+        }
+    }
+    // A union passes if any member does; only check leafrefs of non-union types.
+}
+
+/// Every scalar reached by following `names` from `n` (through all list entries).
+fn instances<'n>(n: &'n Node, names: &[String]) -> Vec<&'n str> {
+    let mut cur = vec![n];
+    for name in names {
+        let mut next = Vec::new();
+        for c in cur {
+            let Some(child) = c.get(name) else { continue };
+            if child.is_seq() || crate::yang::list_keys(child).is_some() {
+                next.extend(child.children().map(|(_, e)| e));
+            } else {
+                next.push(child);
+            }
+        }
+        cur = next;
+    }
+    cur.into_iter().filter_map(Node::as_str).collect()
+}
+
+fn case_present(n: &Node, case: &SNode) -> bool {
+    case.children.iter().any(|c| match c.kind {
+        SKind::Choice { .. } | SKind::Case => case_present(n, c),
+        _ => n.get(&c.name).is_some(),
+    })
+}

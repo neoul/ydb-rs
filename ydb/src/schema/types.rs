@@ -1,0 +1,520 @@
+//! YANG types: built-in types plus the restrictions of every derivation
+//! level (`typedef` chains), and value checking.
+
+use regex::Regex;
+
+use crate::yang::{parse_yang_int, LeafType};
+
+/// A qualified identity name: (module, identity).
+pub type QName = (String, String);
+
+/// A range bound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Num {
+    /// Integer bound.
+    Int(i128),
+    /// decimal64 bound.
+    Dec(f64),
+}
+
+impl Num {
+    fn f(self) -> f64 {
+        match self {
+            Num::Int(i) => i as f64,
+            Num::Dec(d) => d,
+        }
+    }
+    fn le(self, o: Num) -> bool {
+        match (self, o) {
+            (Num::Int(a), Num::Int(b)) => a <= b,
+            _ => self.f() <= o.f(),
+        }
+    }
+}
+
+/// A `pattern` restriction.
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    /// The pattern as written (XSD regular expression).
+    pub source: String,
+    /// `modifier invert-match`.
+    pub invert: bool,
+    re: Option<Regex>,
+}
+
+/// A resolved YANG type.
+#[derive(Clone, Debug)]
+pub struct Type {
+    /// The type name as written (`uint16`, `inet:ipv4-address`).
+    pub name: String,
+    /// The built-in type at the bottom of the typedef chain.
+    pub base: LeafType,
+    /// Module the leaf using this type belongs to (for unprefixed identities).
+    pub module: String,
+    /// `range` restrictions, one set per derivation level (all must hold).
+    pub ranges: Vec<Vec<(Num, Num)>>,
+    /// `length` restrictions, one set per level.
+    pub lengths: Vec<Vec<(u64, u64)>>,
+    /// `pattern` restrictions (all must hold).
+    pub patterns: Vec<Pattern>,
+    /// Allowed `enum` names.
+    pub enums: Option<Vec<String>>,
+    /// Allowed `bit` names.
+    pub bits: Option<Vec<String>>,
+    /// decimal64 `fraction-digits`.
+    pub fraction_digits: Option<u8>,
+    /// Member types of a `union`.
+    pub union: Vec<Type>,
+    /// identityref `base`s.
+    pub bases: Vec<QName>,
+    /// leafref `path`.
+    pub path: Option<String>,
+    /// leafref / instance-identifier `require-instance`.
+    pub require_instance: bool,
+}
+
+impl Type {
+    /// A built-in type without restrictions.
+    pub fn builtin(base: LeafType, module: &str) -> Type {
+        Type {
+            name: base.name().to_owned(),
+            base,
+            module: module.to_owned(),
+            ranges: Vec::new(),
+            lengths: Vec::new(),
+            patterns: Vec::new(),
+            enums: None,
+            bits: None,
+            fraction_digits: None,
+            union: Vec::new(),
+            bases: Vec::new(),
+            path: None,
+            require_instance: true,
+        }
+    }
+
+    /// Parse and add a `range` restriction. Returns an error text on bad syntax.
+    pub fn add_range(&mut self, expr: &str) -> Result<(), String> {
+        let (lo, hi) = self.bounds();
+        let dec = self.base == LeafType::Decimal64;
+        let num = |s: &str| -> Result<Num, String> {
+            match s.trim() {
+                "min" => Ok(lo),
+                "max" => Ok(hi),
+                t if dec => t
+                    .parse::<f64>()
+                    .map(Num::Dec)
+                    .map_err(|_| format!("bad range bound `{t}`")),
+                t => parse_yang_int(t)
+                    .map(Num::Int)
+                    .ok_or_else(|| format!("bad range bound `{t}`")),
+            }
+        };
+        let mut set = Vec::new();
+        for part in expr.split('|') {
+            let (a, b) = part.split_once("..").unwrap_or((part, part));
+            set.push((num(a)?, num(b)?));
+        }
+        self.ranges.push(set);
+        Ok(())
+    }
+
+    /// Parse and add a `length` restriction.
+    pub fn add_length(&mut self, expr: &str) -> Result<(), String> {
+        let num = |s: &str| -> Result<u64, String> {
+            match s.trim() {
+                "min" => Ok(0),
+                "max" => Ok(u64::MAX),
+                t => t.parse().map_err(|_| format!("bad length bound `{t}`")),
+            }
+        };
+        let mut set = Vec::new();
+        for part in expr.split('|') {
+            let (a, b) = part.split_once("..").unwrap_or((part, part));
+            set.push((num(a)?, num(b)?));
+        }
+        self.lengths.push(set);
+        Ok(())
+    }
+
+    /// Add a `pattern`. Patterns the regex engine cannot express are kept
+    /// but not enforced; the returned text says so.
+    pub fn add_pattern(&mut self, source: &str, invert: bool) -> Option<String> {
+        let (re, warn) = match regex::RegexBuilder::new(&xsd_to_regex(source))
+            .size_limit(64 << 20)
+            .build()
+        {
+            Ok(r) => (Some(r), None),
+            Err(e) => (
+                None,
+                Some(format!("pattern `{source}` is not enforced: {e}")),
+            ),
+        };
+        self.patterns.push(Pattern {
+            source: source.to_owned(),
+            invert,
+            re,
+        });
+        warn
+    }
+
+    fn bounds(&self) -> (Num, Num) {
+        match self.base {
+            LeafType::Decimal64 => {
+                let fd = self.fraction_digits.unwrap_or(1) as i32;
+                let m = i64::MAX as f64 / 10f64.powi(fd);
+                (Num::Dec(-m - 1.0 / 10f64.powi(fd)), Num::Dec(m))
+            }
+            t => {
+                let (lo, hi) = int_bounds(t).unwrap_or((i64::MIN as i128, u64::MAX as i128));
+                (Num::Int(lo), Num::Int(hi))
+            }
+        }
+    }
+
+    /// Check `v` against everything this type says. Identityref and leafref
+    /// need the schema and are checked through `env`.
+    pub fn check(&self, v: &str, env: &dyn TypeEnv) -> Result<(), String> {
+        match self.base {
+            LeafType::Union => {
+                let mut errs = Vec::new();
+                for m in &self.union {
+                    match m.check(v, env) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => errs.push(e),
+                    }
+                }
+                return Err(format!(
+                    "`{v}` matches no member of union {} ({})",
+                    self.name,
+                    errs.join("; ")
+                ));
+            }
+            LeafType::Leafref => {
+                return match &self.path {
+                    Some(p) => env.leafref(p, v),
+                    None => Ok(()),
+                };
+            }
+            LeafType::Identityref => return env.identity(v, &self.bases, &self.module),
+            _ => {}
+        }
+        self.base.validate(v).map_err(|e| self.ctx(e))?;
+        match self.base {
+            LeafType::Decimal64 => {
+                if let Some(fd) = self.fraction_digits {
+                    let digits = v.split_once('.').map_or(0, |(_, f)| f.len());
+                    if digits > fd as usize {
+                        return Err(self.ctx(format!("`{v}` has more than {fd} fraction digits")));
+                    }
+                }
+                let n = Num::Dec(
+                    v.parse()
+                        .map_err(|_| self.ctx(format!("`{v}` is not a decimal")))?,
+                );
+                self.check_ranges(n, v)?;
+            }
+            t if int_bounds(t).is_some() => {
+                let n = Num::Int(
+                    parse_yang_int(v)
+                        .ok_or_else(|| self.ctx(format!("`{v}` is not an integer")))?,
+                );
+                self.check_ranges(n, v)?;
+            }
+            LeafType::String => {
+                self.check_lengths(v.chars().count() as u64, v)?;
+                for p in &self.patterns {
+                    if let Some(re) = &p.re {
+                        if re.is_match(v) == p.invert {
+                            return Err(self.ctx(format!(
+                                "`{v}` {} pattern `{}`",
+                                if p.invert {
+                                    "matches the excluded"
+                                } else {
+                                    "does not match"
+                                },
+                                p.source
+                            )));
+                        }
+                    }
+                }
+            }
+            LeafType::Binary => {
+                let n = base64_len(v).ok_or_else(|| self.ctx(format!("`{v}` is not base64")))?;
+                self.check_lengths(n, v)?;
+            }
+            LeafType::Enumeration => {
+                if let Some(en) = &self.enums {
+                    if !en.iter().any(|e| e == v) {
+                        return Err(self.ctx(format!("`{v}` is not one of: {}", en.join(", "))));
+                    }
+                }
+            }
+            LeafType::Bits => {
+                if let Some(bits) = &self.bits {
+                    let mut seen = Vec::new();
+                    for b in v.split_whitespace() {
+                        if !bits.iter().any(|x| x == b) {
+                            return Err(self.ctx(format!(
+                                "`{b}` is not a bit of {} ({})",
+                                self.name,
+                                bits.join(", ")
+                            )));
+                        }
+                        if seen.contains(&b) {
+                            return Err(self.ctx(format!("bit `{b}` is given twice")));
+                        }
+                        seen.push(b);
+                    }
+                }
+            }
+            LeafType::InstanceIdentifier if !v.starts_with('/') => {
+                return Err(self.ctx(format!("`{v}` is not an instance-identifier")));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn ctx(&self, msg: String) -> String {
+        if self.name == self.base.name() {
+            msg
+        } else {
+            format!("{msg} (type {})", self.name)
+        }
+    }
+
+    fn check_ranges(&self, n: Num, v: &str) -> Result<(), String> {
+        for set in &self.ranges {
+            if !set.iter().any(|(lo, hi)| lo.le(n) && n.le(*hi)) {
+                return Err(self.ctx(format!("`{v}` is outside range {}", fmt_ranges(set))));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_lengths(&self, n: u64, v: &str) -> Result<(), String> {
+        for set in &self.lengths {
+            if !set.iter().any(|(lo, hi)| *lo <= n && n <= *hi) {
+                let s: Vec<String> = set
+                    .iter()
+                    .map(|(a, b)| {
+                        if a == b {
+                            a.to_string()
+                        } else {
+                            format!("{a}..{b}")
+                        }
+                    })
+                    .collect();
+                return Err(self.ctx(format!("length of `{v}` is outside {}", s.join(" | "))));
+            }
+        }
+        Ok(())
+    }
+
+    /// Short description for tree output: the name, plus `-> path` for leafrefs.
+    pub fn display(&self) -> String {
+        match (&self.path, self.base) {
+            (Some(p), LeafType::Leafref) => format!("-> {p}"),
+            _ => self.name.clone(),
+        }
+    }
+}
+
+fn fmt_ranges(set: &[(Num, Num)]) -> String {
+    let f = |n: Num| match n {
+        Num::Int(i) => i.to_string(),
+        Num::Dec(d) => d.to_string(),
+    };
+    set.iter()
+        .map(|(a, b)| {
+            if a == b {
+                f(*a)
+            } else {
+                format!("{}..{}", f(*a), f(*b))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn int_bounds(t: LeafType) -> Option<(i128, i128)> {
+    Some(match t {
+        LeafType::Int8 => (i8::MIN as i128, i8::MAX as i128),
+        LeafType::Int16 => (i16::MIN as i128, i16::MAX as i128),
+        LeafType::Int32 => (i32::MIN as i128, i32::MAX as i128),
+        LeafType::Int64 => (i64::MIN as i128, i64::MAX as i128),
+        LeafType::Uint8 => (0, u8::MAX as i128),
+        LeafType::Uint16 => (0, u16::MAX as i128),
+        LeafType::Uint32 => (0, u32::MAX as i128),
+        LeafType::Uint64 => (0, u64::MAX as i128),
+        _ => return None,
+    })
+}
+
+/// Decoded length of base64 text, or `None` if it is not base64.
+fn base64_len(v: &str) -> Option<u64> {
+    let s: Vec<u8> = v.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if s.len() % 4 != 0 {
+        return None;
+    }
+    let pad = s.iter().rev().take_while(|b| **b == b'=').count();
+    if pad > 2
+        || !s[..s.len() - pad]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
+    {
+        return None;
+    }
+    Some((s.len() / 4 * 3 - pad) as u64)
+}
+
+/// Checks that need the schema.
+pub trait TypeEnv {
+    /// `value` is an identity derived from every one of `bases`.
+    fn identity(&self, value: &str, bases: &[QName], module: &str) -> Result<(), String>;
+    /// `value` is valid for the leaf that leafref `path` points to.
+    fn leafref(&self, path: &str, value: &str) -> Result<(), String>;
+}
+
+/// No schema: identityref and leafref values are accepted.
+pub struct NoEnv;
+
+impl TypeEnv for NoEnv {
+    fn identity(&self, _: &str, _: &[QName], _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn leafref(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Translate an XSD regular expression (YANG `pattern`) to the `regex`
+/// crate's syntax: implicit anchoring, literal `^`/`$`, `\i`/`\c` classes
+/// and character-class subtraction.
+pub(crate) fn xsd_to_regex(p: &str) -> String {
+    let mut out = String::from("^(?:");
+    let chars: Vec<char> = p.chars().collect();
+    let mut i = 0;
+    let mut depth = 0usize; // character class nesting
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' if i + 1 < chars.len() => {
+                let n = chars[i + 1];
+                let (inner, outer) = match n {
+                    'i' => ("\\p{L}_:", "[\\p{L}_:]"),
+                    'I' => ("", "[^\\p{L}_:]"),
+                    'c' => ("\\p{L}\\p{N}._:\\-", "[\\p{L}\\p{N}._:\\-]"),
+                    'C' => ("", "[^\\p{L}\\p{N}._:\\-]"),
+                    _ => ("", ""),
+                };
+                if !outer.is_empty() && (depth == 0 || !inner.is_empty()) {
+                    out.push_str(if depth > 0 { inner } else { outer });
+                } else {
+                    out.push(c);
+                    out.push(n);
+                }
+                i += 2;
+                continue;
+            }
+            '[' => {
+                depth += 1;
+                out.push('[');
+                if chars.get(i + 1) == Some(&'^') {
+                    out.push('^');
+                    i += 1;
+                }
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                out.push(']');
+            }
+            '-' if depth > 0 && chars.get(i + 1) == Some(&'[') => out.push_str("--"),
+            '^' | '$' if depth == 0 => {
+                out.push('\\');
+                out.push(c);
+            }
+            '&' | '~' if depth > 0 => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out.push_str(")$");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(base: LeafType) -> Type {
+        Type::builtin(base, "m")
+    }
+
+    #[test]
+    fn ranges_lengths_patterns() {
+        let mut a = t(LeafType::Uint16);
+        a.add_range("1..100 | 200").unwrap();
+        a.add_range("min..150 | 200..max").unwrap();
+        assert!(a.check("50", &NoEnv).is_ok());
+        assert!(a.check("200", &NoEnv).is_ok());
+        assert!(a.check("120", &NoEnv).is_err());
+        assert!(a.check("0", &NoEnv).is_err());
+        let mut s = t(LeafType::String);
+        s.add_length("1..5").unwrap();
+        s.add_pattern("[a-z]+\\d?", false);
+        s.add_pattern("x.*", true);
+        assert!(s.check("ab1", &NoEnv).is_ok());
+        assert!(s.check("abcdef", &NoEnv).is_err());
+        assert!(s.check("ab12", &NoEnv).is_err(), "anchored");
+        assert!(s.check("xy", &NoEnv).is_err(), "invert-match");
+        let mut d = t(LeafType::Decimal64);
+        d.fraction_digits = Some(2);
+        d.add_range("0..1").unwrap();
+        assert!(d.check("0.25", &NoEnv).is_ok());
+        assert!(d.check("0.255", &NoEnv).is_err());
+        assert!(d.check("1.5", &NoEnv).is_err());
+    }
+
+    #[test]
+    fn enums_bits_union_binary() {
+        let mut e = t(LeafType::Enumeration);
+        e.enums = Some(vec!["up".into(), "down".into()]);
+        assert!(e.check("up", &NoEnv).is_ok());
+        assert!(e.check("testing", &NoEnv).is_err());
+        let mut b = t(LeafType::Bits);
+        b.bits = Some(vec!["a".into(), "b".into()]);
+        assert!(b.check("a b", &NoEnv).is_ok());
+        assert!(b.check("a a", &NoEnv).is_err());
+        let mut u = t(LeafType::Union);
+        u.union = vec![t(LeafType::Uint8), e.clone()];
+        assert!(u.check("7", &NoEnv).is_ok());
+        assert!(u.check("down", &NoEnv).is_ok());
+        assert!(u.check("300", &NoEnv).is_err());
+        let mut bin = t(LeafType::Binary);
+        bin.add_length("3").unwrap();
+        assert!(bin.check("aGkh", &NoEnv).is_ok());
+        assert!(bin.check("aGk=", &NoEnv).is_err());
+        assert!(bin.check("a*k=", &NoEnv).is_err());
+    }
+
+    #[test]
+    fn xsd_translation() {
+        // ietf-inet-types ipv4-address
+        let p = "(([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])\\.){3}([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])(%[\\p{N}\\p{L}]+)?";
+        let re = Regex::new(&xsd_to_regex(p)).unwrap();
+        assert!(re.is_match("192.0.2.1"));
+        assert!(re.is_match("10.0.0.1%eth0"));
+        assert!(!re.is_match("256.0.0.1"));
+        let re = Regex::new(&xsd_to_regex("[a-z-[aeiou]]+")).unwrap();
+        assert!(re.is_match("xyz") && !re.is_match("xaz"));
+        let re = Regex::new(&xsd_to_regex("\\i\\c*")).unwrap();
+        assert!(re.is_match("_ab-1") && !re.is_match("1ab"));
+        let re = Regex::new(&xsd_to_regex("a$b^")).unwrap();
+        assert!(re.is_match("a$b^"));
+    }
+}

@@ -1,0 +1,58 @@
+//! # ydb — YAML DataBlock
+//!
+//! A Rust rewrite of [libydb](https://github.com/neoul/libydb). `ydb` keeps
+//! hierarchical configuration and state data as a tree built from YAML, and
+//! lets you:
+//!
+//! * merge and delete data with YAML ([`Ydb::write`], [`Ydb::delete`]),
+//! * address data with slash paths (`/a/b/0`) or yq-style expressions
+//!   (`.a.b[0]`, `.list[]`, `..name`, `select(.k == "v")`) — see [`path`],
+//! * read and write typed Rust values through serde ([`Ydb::read`],
+//!   [`Ydb::write_value`]),
+//! * react to changes ([`Ydb::on_write`], [`Ydb::on_write_batch`]) and
+//!   produce data on demand ([`Ydb::on_read`]),
+//! * share the tree between processes in publish/subscribe fashion over
+//!   Unix or TCP sockets ([`Ydb::connect`], [`Ydb::serve`], [`Ydb::sync`],
+//!   [`Ydb::whisper_write`]).
+//!
+//! ```
+//! use ydb::Ydb;
+//!
+//! let mut db = Ydb::new("system");
+//! db.write("system:\n  hostname: my-machine\n  fan-speed: 100\n").unwrap();
+//! let speed: u32 = db.read(".system.fan-speed").unwrap();
+//! assert_eq!(speed, 100);
+//!
+//! db.set(".system.fan[0].speed", "80").unwrap();      // yq path; creates a sequence
+//! db.write_path(".system.fan[+].speed = 90").unwrap(); // append an entry
+//! db.set("/system/fan/1/rpm", "4000").unwrap();       // slash path
+//! assert_eq!(db.get(".system.fan[-1].speed").as_deref(), Some("90"));
+//! assert_eq!(db.get("/system/fan/1/rpm").as_deref(), Some("4000"));
+//! ```
+
+#![warn(missing_docs)]
+
+mod change;
+mod db;
+mod de;
+mod emit;
+mod error;
+pub mod ipc;
+mod node;
+pub mod path;
+mod query;
+pub mod schema;
+mod tree;
+mod yaml;
+pub mod yang;
+
+pub use change::{Change, Op};
+pub use db::{HookId, Ydb, DEFAULT_TIMEOUT};
+pub use de::{from_node, from_yaml, to_node, to_yaml};
+pub use error::{Error, Result};
+pub use ipc::addr::{Address, ConnectOptions, Role};
+pub use ipc::PeerInfo;
+pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
+pub use path::{parse_assignment, Expr, Path, Seg};
+pub use schema::{Issue, SchemaSet};
+pub use yang::{LeafType, Schema};

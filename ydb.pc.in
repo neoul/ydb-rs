@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+libdir=@LIBDIR@
+includedir=@INCDIR@
+
+Name: ydb
+Description: YAML DataBlock (Rust implementation)
+Version: @VERSION@
+Libs: -L${libdir} -lydb
+Libs.private: -lpthread -ldl -lm
+Cflags: -I${includedir}

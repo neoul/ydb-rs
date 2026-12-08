@@ -1,0 +1,827 @@
+//! Turns parsed modules into a schema tree: resolves imports and includes,
+//! typedef chains, groupings (`uses`, `refine`, `augment` inside `uses`),
+//! module-level `augment`, `choice`/`case`, identities, `config`
+//! inheritance and `deviate not-supported`.
+//!
+//! Every feature is treated as enabled (`if-feature` is ignored); `when` and
+//! `must` are recorded but not evaluated.
+
+use std::collections::{BTreeMap, HashMap};
+
+use super::parse::Stmt;
+use super::types::{QName, Type};
+use super::{ModuleInfo, SKind, SNode, Source};
+use crate::yang::LeafType;
+
+type FrameId = usize;
+type DefId = usize;
+
+struct Frame {
+    module: String,
+    typedefs: HashMap<String, DefId>,
+    groupings: HashMap<String, DefId>,
+    parent: Option<FrameId>,
+}
+
+struct Def {
+    stmt: Stmt,
+    frame: FrameId,
+}
+
+struct ModCtx {
+    /// prefix → module name (own prefix included).
+    imports: HashMap<String, String>,
+    top: FrameId,
+}
+
+pub(crate) struct Output {
+    pub modules: Vec<ModuleInfo>,
+    pub roots: Vec<SNode>,
+    pub ops: Vec<SNode>,
+    pub identities: HashMap<QName, Vec<QName>>,
+    pub prefixes: HashMap<String, String>,
+    pub warnings: Vec<String>,
+}
+
+struct Compiler<'a> {
+    sources: &'a BTreeMap<String, Source>,
+    frames: Vec<Frame>,
+    defs: Vec<Def>,
+    mods: HashMap<String, ModCtx>,
+    warnings: Vec<String>,
+    depth: usize,
+}
+
+const DATA_DEFS: &[&str] = &[
+    "container",
+    "leaf",
+    "leaf-list",
+    "list",
+    "choice",
+    "anydata",
+    "anyxml",
+    "uses",
+];
+
+fn split_prefix(name: &str) -> (Option<&str>, &str) {
+    match name.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name),
+    }
+}
+
+fn local(name: &str) -> &str {
+    split_prefix(name).1
+}
+
+/// Steps of a schema node identifier (`/a:b/a:c` or `b/c`), without prefixes.
+fn schema_path(id: &str) -> Vec<String> {
+    id.split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| local(s.trim()).to_owned())
+        .collect()
+}
+
+/// Find a node by schema node identifier (choice, case, input and output
+/// names included) among `nodes`.
+pub(crate) fn find_schema_mut<'n>(
+    nodes: &'n mut [SNode],
+    path: &[String],
+) -> Option<&'n mut SNode> {
+    let (first, rest) = path.split_first()?;
+    let n = nodes.iter_mut().find(|n| &n.name == first)?;
+    if rest.is_empty() {
+        Some(n)
+    } else {
+        find_schema_mut(&mut n.children, rest)
+    }
+}
+
+fn find_schema<'n>(nodes: &'n [SNode], path: &[String]) -> Option<&'n SNode> {
+    let (first, rest) = path.split_first()?;
+    let n = nodes.iter().find(|n| &n.name == first)?;
+    if rest.is_empty() {
+        Some(n)
+    } else {
+        find_schema(&n.children, rest)
+    }
+}
+
+impl<'a> Compiler<'a> {
+    fn warn(&mut self, module: &str, line: usize, msg: String) {
+        self.warnings.push(format!("{module}:{line}: {msg}"));
+    }
+
+    /// The module statement plus the bodies of its included submodules.
+    fn module_stmts(&self, name: &str) -> Vec<&'a Stmt> {
+        let mut out = Vec::new();
+        if let Some(src) = self.sources.get(name) {
+            out.push(&src.stmt);
+            for inc in src.stmt.subs_of("include") {
+                if let Some(sub) = self.sources.get(inc.arg()) {
+                    out.push(&sub.stmt);
+                }
+            }
+        }
+        out
+    }
+
+    fn new_frame(&mut self, module: &str, parent: Option<FrameId>, stmts: &[&Stmt]) -> FrameId {
+        let id = self.frames.len();
+        self.frames.push(Frame {
+            module: module.to_owned(),
+            typedefs: HashMap::new(),
+            groupings: HashMap::new(),
+            parent,
+        });
+        for st in stmts {
+            for s in &st.subs {
+                let is_typedef = s.keyword == "typedef";
+                if is_typedef || s.keyword == "grouping" {
+                    let d = self.defs.len();
+                    self.defs.push(Def {
+                        stmt: s.clone(),
+                        frame: id,
+                    });
+                    let f = &mut self.frames[id];
+                    let map = if is_typedef {
+                        &mut f.typedefs
+                    } else {
+                        &mut f.groupings
+                    };
+                    map.insert(s.arg().to_owned(), d);
+                }
+            }
+        }
+        id
+    }
+
+    /// Frame for the body of `stmt` if it defines typedefs or groupings.
+    fn local_frame(&mut self, stmt: &Stmt, frame: FrameId) -> FrameId {
+        if stmt
+            .subs
+            .iter()
+            .any(|s| s.keyword == "typedef" || s.keyword == "grouping")
+        {
+            let module = self.frames[frame].module.clone();
+            self.new_frame(&module, Some(frame), &[stmt])
+        } else {
+            frame
+        }
+    }
+
+    fn module_of_prefix(&self, frame: FrameId, prefix: &str) -> Option<String> {
+        let m = &self.frames[frame].module;
+        self.mods
+            .get(m)
+            .and_then(|c| c.imports.get(prefix).cloned())
+    }
+
+    fn lookup(&self, frame: FrameId, name: &str, typedef: bool) -> Option<DefId> {
+        let (pfx, l) = split_prefix(name);
+        let own = &self.frames[frame].module;
+        let target = match pfx {
+            Some(p) => self.module_of_prefix(frame, p)?,
+            None => own.clone(),
+        };
+        if &target == own {
+            let mut f = Some(frame);
+            while let Some(id) = f {
+                let fr = &self.frames[id];
+                let map = if typedef { &fr.typedefs } else { &fr.groupings };
+                if let Some(d) = map.get(l) {
+                    return Some(*d);
+                }
+                f = fr.parent;
+            }
+            None
+        } else {
+            let top = self.mods.get(&target)?.top;
+            let fr = &self.frames[top];
+            (if typedef { &fr.typedefs } else { &fr.groupings })
+                .get(l)
+                .copied()
+        }
+    }
+
+    fn qname(&self, frame: FrameId, name: &str) -> QName {
+        let (pfx, l) = split_prefix(name);
+        let module = match pfx {
+            Some(p) => self
+                .module_of_prefix(frame, p)
+                .unwrap_or_else(|| p.to_owned()),
+            None => self.frames[frame].module.clone(),
+        };
+        (module, l.to_owned())
+    }
+
+    /// Resolve a `type` statement; also returns a default inherited from a typedef.
+    fn resolve_type(
+        &mut self,
+        ts: &Stmt,
+        frame: FrameId,
+        leaf_module: &str,
+    ) -> (Type, Option<String>) {
+        let name = ts.arg().to_owned();
+        let (pfx, l) = split_prefix(&name);
+        let mut default = None;
+        let mut ty = match (pfx, LeafType::from_name(l)) {
+            (None, Some(b)) => Type::builtin(b, leaf_module),
+            _ => match self.lookup(frame, &name, true) {
+                Some(d) if self.depth < 64 => {
+                    let (st, dframe) = (self.defs[d].stmt.clone(), self.defs[d].frame);
+                    self.depth += 1;
+                    let inner = st.sub("type").cloned().unwrap_or(Stmt {
+                        keyword: "type".into(),
+                        arg: Some("string".into()),
+                        subs: vec![],
+                        line: st.line,
+                    });
+                    let (mut t, d2) = self.resolve_type(&inner, dframe, leaf_module);
+                    self.depth -= 1;
+                    default = st.sub_arg("default").map(str::to_owned).or(d2);
+                    t.name = name.clone();
+                    t
+                }
+                _ => {
+                    let m = self.frames[frame].module.clone();
+                    self.warn(
+                        &m,
+                        ts.line,
+                        format!("unknown type `{name}`; treated as string"),
+                    );
+                    let mut t = Type::builtin(LeafType::String, leaf_module);
+                    t.name = name.clone();
+                    t
+                }
+            },
+        };
+        let module = self.frames[frame].module.clone();
+        let mut enums = Vec::new();
+        let mut bits = Vec::new();
+        // fraction-digits first: decimal64 range bounds depend on it.
+        if let Some(fd) = ts.sub_arg("fraction-digits") {
+            ty.fraction_digits = fd.parse().ok();
+        }
+        for s in &ts.subs {
+            let r: Result<(), String> = match s.keyword.as_str() {
+                "range" => ty.add_range(s.arg()),
+                "length" => ty.add_length(s.arg()),
+                "pattern" => {
+                    let invert = s.sub_arg("modifier") == Some("invert-match");
+                    match ty.add_pattern(s.arg(), invert) {
+                        Some(w) => Err(w),
+                        None => Ok(()),
+                    }
+                }
+                "enum" => {
+                    enums.push(s.arg().to_owned());
+                    Ok(())
+                }
+                "bit" => {
+                    bits.push(s.arg().to_owned());
+                    Ok(())
+                }
+                "base" => {
+                    let q = self.qname(frame, s.arg());
+                    ty.bases.push(q);
+                    Ok(())
+                }
+                "path" => {
+                    ty.path = Some(s.arg().to_owned());
+                    Ok(())
+                }
+                "require-instance" => {
+                    ty.require_instance = s.arg() == "true";
+                    Ok(())
+                }
+                "type" => {
+                    let (m, _) = self.resolve_type(s, frame, leaf_module);
+                    ty.union.push(m);
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = r {
+                self.warn(&module, s.line, e);
+            }
+        }
+        if !enums.is_empty() {
+            ty.enums = Some(enums);
+        }
+        if !bits.is_empty() {
+            ty.bits = Some(bits);
+        }
+        (ty, default)
+    }
+
+    fn children(
+        &mut self,
+        stmt: &Stmt,
+        frame: FrameId,
+        ns: &str,
+        config: bool,
+        out: &mut Vec<SNode>,
+    ) {
+        let frame = self.local_frame(stmt, frame);
+        for s in &stmt.subs {
+            if DATA_DEFS.contains(&s.keyword.as_str())
+                || matches!(s.keyword.as_str(), "action" | "notification")
+            {
+                self.node(s, frame, ns, config, out);
+            }
+        }
+    }
+
+    fn base_node(&self, s: &Stmt, ns: &str, kind: SKind, config: bool) -> SNode {
+        let config = match s.sub_arg("config") {
+            Some("false") => false,
+            Some("true") => config,
+            _ => config,
+        };
+        SNode {
+            name: s.arg().to_owned(),
+            module: ns.to_owned(),
+            kind,
+            config,
+            children: Vec::new(),
+            when: s.sub("when").is_some(),
+            must: s.subs_of("must").count(),
+            description: s.sub_arg("description").map(str::to_owned),
+        }
+    }
+
+    fn min_max(s: &Stmt) -> (u64, Option<u64>) {
+        let min = s
+            .sub_arg("min-elements")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let max = s.sub_arg("max-elements").and_then(|v| v.parse().ok());
+        (min, max)
+    }
+
+    fn node(&mut self, s: &Stmt, frame: FrameId, ns: &str, config: bool, out: &mut Vec<SNode>) {
+        let user_ordered = s.sub_arg("ordered-by") == Some("user");
+        match s.keyword.as_str() {
+            "container" => {
+                let mut n = self.base_node(
+                    s,
+                    ns,
+                    SKind::Container {
+                        presence: s.sub("presence").is_some(),
+                    },
+                    config,
+                );
+                self.children(s, frame, ns, n.config, &mut n.children);
+                out.push(n);
+            }
+            "list" => {
+                let keys: Vec<String> = s
+                    .sub_arg("key")
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .map(|k| local(k).to_owned())
+                    .collect();
+                let unique = s
+                    .subs_of("unique")
+                    .map(|u| {
+                        u.arg()
+                            .split_whitespace()
+                            .map(|p| p.split('/').map(local).collect::<Vec<_>>().join("/"))
+                            .collect()
+                    })
+                    .collect();
+                let (min, max) = Self::min_max(s);
+                let mut n = self.base_node(
+                    s,
+                    ns,
+                    SKind::List {
+                        keys,
+                        user_ordered,
+                        min,
+                        max,
+                        unique,
+                    },
+                    config,
+                );
+                self.children(s, frame, ns, n.config, &mut n.children);
+                out.push(n);
+            }
+            "leaf" | "leaf-list" => {
+                let frame2 = self.local_frame(s, frame);
+                let ts = s.sub("type").cloned().unwrap_or(Stmt {
+                    keyword: "type".into(),
+                    arg: Some("string".into()),
+                    subs: vec![],
+                    line: s.line,
+                });
+                let (ty, tdefault) = self.resolve_type(&ts, frame2, ns);
+                let kind = if s.keyword == "leaf" {
+                    SKind::Leaf {
+                        ty,
+                        default: s.sub_arg("default").map(str::to_owned).or(tdefault),
+                        mandatory: s.sub_arg("mandatory") == Some("true"),
+                    }
+                } else {
+                    let (min, max) = Self::min_max(s);
+                    let mut defaults: Vec<String> =
+                        s.subs_of("default").map(|d| d.arg().to_owned()).collect();
+                    if defaults.is_empty() {
+                        defaults.extend(tdefault);
+                    }
+                    SKind::LeafList {
+                        ty,
+                        user_ordered,
+                        min,
+                        max,
+                        defaults,
+                    }
+                };
+                out.push(self.base_node(s, ns, kind, config));
+            }
+            "choice" => {
+                let kind = SKind::Choice {
+                    default: s.sub_arg("default").map(str::to_owned),
+                    mandatory: s.sub_arg("mandatory") == Some("true"),
+                };
+                let mut n = self.base_node(s, ns, kind, config);
+                let frame2 = self.local_frame(s, frame);
+                for c in &s.subs {
+                    self.case_or_shorthand(c, frame2, ns, n.config, &mut n.children);
+                }
+                out.push(n);
+            }
+            "anydata" | "anyxml" => out.push(self.base_node(s, ns, SKind::Anydata, config)),
+            "uses" => self.uses(s, frame, ns, config, out),
+            "action" | "rpc" => {
+                let mut n = self.base_node(
+                    s,
+                    ns,
+                    if s.keyword == "rpc" {
+                        SKind::Rpc
+                    } else {
+                        SKind::Action
+                    },
+                    true,
+                );
+                let frame2 = self.local_frame(s, frame);
+                // Every rpc/action has input and output, written or not (augments target them).
+                for (kw, kind) in [("input", SKind::Input), ("output", SKind::Output)] {
+                    let empty = Stmt {
+                        keyword: kw.into(),
+                        arg: None,
+                        subs: vec![],
+                        line: s.line,
+                    };
+                    let io = s.sub(kw).unwrap_or(&empty);
+                    let mut c = self.base_node(io, ns, kind, kw == "input");
+                    c.name = kw.to_owned();
+                    self.children(io, frame2, ns, kw == "input", &mut c.children);
+                    n.children.push(c);
+                }
+                out.push(n);
+            }
+            "notification" => {
+                let mut n = self.base_node(s, ns, SKind::Notification, false);
+                self.children(s, frame, ns, false, &mut n.children);
+                out.push(n);
+            }
+            _ => {}
+        }
+    }
+
+    fn case_or_shorthand(
+        &mut self,
+        c: &Stmt,
+        frame: FrameId,
+        ns: &str,
+        config: bool,
+        out: &mut Vec<SNode>,
+    ) {
+        if c.keyword == "case" {
+            let mut case = self.base_node(c, ns, SKind::Case, config);
+            self.children(c, frame, ns, config, &mut case.children);
+            out.push(case);
+        } else if DATA_DEFS.contains(&c.keyword.as_str()) {
+            let mut nodes = Vec::new();
+            self.node(c, frame, ns, config, &mut nodes);
+            for n in nodes {
+                if matches!(n.kind, SKind::Case) {
+                    out.push(n);
+                    continue;
+                }
+                // Shorthand: an implicit case with the node's name.
+                let mut case = SNode {
+                    name: n.name.clone(),
+                    module: ns.to_owned(),
+                    kind: SKind::Case,
+                    config,
+                    children: vec![],
+                    when: false,
+                    must: 0,
+                    description: None,
+                };
+                case.children.push(n);
+                out.push(case);
+            }
+        }
+    }
+
+    fn uses(&mut self, s: &Stmt, frame: FrameId, ns: &str, config: bool, out: &mut Vec<SNode>) {
+        let module = self.frames[frame].module.clone();
+        let Some(d) = self.lookup(frame, s.arg(), false) else {
+            self.warn(&module, s.line, format!("unknown grouping `{}`", s.arg()));
+            return;
+        };
+        if self.depth > 64 {
+            self.warn(
+                &module,
+                s.line,
+                format!("grouping `{}` nests too deeply", s.arg()),
+            );
+            return;
+        }
+        let (gstmt, gframe) = (self.defs[d].stmt.clone(), self.defs[d].frame);
+        self.depth += 1;
+        let mut nodes = Vec::new();
+        self.children(&gstmt, gframe, ns, config, &mut nodes);
+        self.depth -= 1;
+        for r in s.subs_of("refine") {
+            let path = schema_path(r.arg());
+            match find_schema_mut(&mut nodes, &path) {
+                Some(t) => refine(t, r),
+                None => self.warn(
+                    &module,
+                    r.line,
+                    format!("refine target `{}` not found", r.arg()),
+                ),
+            }
+        }
+        for a in s.subs_of("augment") {
+            let path = schema_path(a.arg());
+            let Some(target) = find_schema(&nodes, &path) else {
+                self.warn(
+                    &module,
+                    a.line,
+                    format!("augment target `{}` not found in grouping", a.arg()),
+                );
+                continue;
+            };
+            let (tconfig, is_choice) = (target.config, matches!(target.kind, SKind::Choice { .. }));
+            let mut add = Vec::new();
+            self.augment_body(a, frame, ns, tconfig, is_choice, &mut add);
+            if let Some(t) = find_schema_mut(&mut nodes, &path) {
+                t.children.extend(add);
+            }
+        }
+        out.extend(nodes);
+    }
+
+    fn augment_body(
+        &mut self,
+        a: &Stmt,
+        frame: FrameId,
+        ns: &str,
+        config: bool,
+        choice: bool,
+        out: &mut Vec<SNode>,
+    ) {
+        let frame = self.local_frame(a, frame);
+        for s in &a.subs {
+            if choice {
+                self.case_or_shorthand(s, frame, ns, config, out);
+            } else if s.keyword == "case" {
+                // Augmenting a choice from a path that ends at a case is not valid; ignore.
+            } else if DATA_DEFS.contains(&s.keyword.as_str())
+                || matches!(s.keyword.as_str(), "action" | "notification")
+            {
+                self.node(s, frame, ns, config, out);
+            }
+        }
+    }
+}
+
+fn refine(t: &mut SNode, r: &Stmt) {
+    if let Some(c) = r.sub_arg("config") {
+        t.config = c != "false";
+    }
+    if let Some(d) = r.sub_arg("description") {
+        t.description = Some(d.to_owned());
+    }
+    t.must += r.subs_of("must").count();
+    let (min, max) = Compiler::min_max(r);
+    match &mut t.kind {
+        SKind::Leaf {
+            default, mandatory, ..
+        } => {
+            if let Some(d) = r.sub_arg("default") {
+                *default = Some(d.to_owned());
+            }
+            if let Some(m) = r.sub_arg("mandatory") {
+                *mandatory = m == "true";
+            }
+        }
+        SKind::Choice { default, mandatory } => {
+            if let Some(d) = r.sub_arg("default") {
+                *default = Some(d.to_owned());
+            }
+            if let Some(m) = r.sub_arg("mandatory") {
+                *mandatory = m == "true";
+            }
+        }
+        SKind::Container { presence } => {
+            if r.sub("presence").is_some() {
+                *presence = true;
+            }
+        }
+        SKind::List { min: a, max: b, .. } => {
+            if r.sub("min-elements").is_some() {
+                *a = min;
+            }
+            if r.sub("max-elements").is_some() {
+                *b = max;
+            }
+        }
+        SKind::LeafList {
+            min: a,
+            max: b,
+            defaults,
+            ..
+        } => {
+            if r.sub("min-elements").is_some() {
+                *a = min;
+            }
+            if r.sub("max-elements").is_some() {
+                *b = max;
+            }
+            let d: Vec<String> = r.subs_of("default").map(|d| d.arg().to_owned()).collect();
+            if !d.is_empty() {
+                *defaults = d;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Compile every module in `sources` (submodules are folded into their modules).
+pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
+    let mut c = Compiler {
+        sources,
+        frames: Vec::new(),
+        defs: Vec::new(),
+        mods: HashMap::new(),
+        warnings: Vec::new(),
+        depth: 0,
+    };
+    let mut modules = Vec::new();
+    let mut prefixes = HashMap::new();
+
+    // Frames and prefix tables first: groupings and typedefs may be used across modules.
+    let names: Vec<String> = sources
+        .iter()
+        .filter(|(_, s)| s.stmt.keyword == "module")
+        .map(|(n, _)| n.clone())
+        .collect();
+    for name in &names {
+        let stmts = c.module_stmts(name);
+        let m = stmts[0];
+        let prefix = m.sub_arg("prefix").unwrap_or(name).to_owned();
+        let mut imports = HashMap::new();
+        imports.insert(prefix.clone(), name.clone());
+        for st in &stmts {
+            for i in st.subs_of("import") {
+                imports.insert(
+                    i.sub_arg("prefix").unwrap_or(i.arg()).to_owned(),
+                    i.arg().to_owned(),
+                );
+            }
+            if let Some(b) = st.sub("belongs-to") {
+                imports.insert(
+                    b.sub_arg("prefix").unwrap_or(&prefix).to_owned(),
+                    name.clone(),
+                );
+            }
+        }
+        let top = c.new_frame(name, None, &stmts);
+        c.mods.insert(name.clone(), ModCtx { imports, top });
+        prefixes.insert(prefix.clone(), name.clone());
+        let src = &sources[name];
+        modules.push(ModuleInfo {
+            name: name.clone(),
+            prefix,
+            namespace: m.sub_arg("namespace").unwrap_or("").to_owned(),
+            revision: stmts
+                .iter()
+                .flat_map(|s| s.subs_of("revision"))
+                .map(|r| r.arg().to_owned())
+                .max(),
+            file: src.file.clone(),
+        });
+    }
+
+    // Identities.
+    let mut identities: HashMap<QName, Vec<QName>> = HashMap::new();
+    for name in &names {
+        let top = c.mods[name].top;
+        for st in c.module_stmts(name) {
+            for i in st.subs_of("identity") {
+                let bases = i.subs_of("base").map(|b| c.qname(top, b.arg())).collect();
+                identities.insert((name.clone(), i.arg().to_owned()), bases);
+            }
+        }
+    }
+
+    // Data trees.
+    let mut roots = Vec::new();
+    let mut ops = Vec::new();
+    let mut augments = Vec::new();
+    let mut deviations = Vec::new();
+    for name in &names {
+        let top = c.mods[name].top;
+        for st in c.module_stmts(name) {
+            for s in &st.subs {
+                match s.keyword.as_str() {
+                    "rpc" | "notification" => c.node(s, top, name, true, &mut ops),
+                    "augment" => augments.push((s.clone(), top, name.clone())),
+                    "deviation" => deviations.push((s.clone(), name.clone())),
+                    k if DATA_DEFS.contains(&k) => c.node(s, top, name, true, &mut roots),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Module-level augments, repeated until no more targets appear.
+    loop {
+        let mut progress = false;
+        let mut left = Vec::new();
+        for (a, frame, ns) in augments {
+            let path = schema_path(a.arg());
+            let target = find_schema(&roots, &path).or_else(|| find_schema(&ops, &path));
+            match target {
+                Some(t) => {
+                    let (tconfig, is_choice) = (t.config, matches!(t.kind, SKind::Choice { .. }));
+                    let mut add = Vec::new();
+                    c.augment_body(&a, frame, &ns, tconfig, is_choice, &mut add);
+                    let t = match find_schema_mut(&mut roots, &path) {
+                        Some(t) => t,
+                        None => find_schema_mut(&mut ops, &path).unwrap(),
+                    };
+                    t.children.extend(add);
+                    progress = true;
+                }
+                None => left.push((a, frame, ns)),
+            }
+        }
+        augments = left;
+        if !progress || augments.is_empty() {
+            break;
+        }
+    }
+    for (a, _, ns) in &augments {
+        c.warn(
+            ns,
+            a.line,
+            format!("augment target `{}` not found", a.arg()),
+        );
+    }
+
+    // Deviations: only `deviate not-supported` changes the tree.
+    for (d, ns) in deviations {
+        let path = schema_path(d.arg());
+        if d.subs_of("deviate").any(|x| x.arg() == "not-supported") {
+            let (parent, last) = path.split_at(path.len().saturating_sub(1));
+            let siblings = if parent.is_empty() {
+                Some(&mut roots)
+            } else {
+                find_schema_mut(&mut roots, parent).map(|p| &mut p.children)
+            };
+            match (siblings, last.first()) {
+                (Some(sib), Some(l)) => sib.retain(|n| &n.name != l),
+                _ => c.warn(
+                    &ns,
+                    d.line,
+                    format!("deviation target `{}` not found", d.arg()),
+                ),
+            }
+        } else {
+            c.warn(
+                &ns,
+                d.line,
+                format!(
+                    "deviation `{}` other than not-supported is ignored",
+                    d.arg()
+                ),
+            );
+        }
+    }
+
+    Output {
+        modules,
+        roots,
+        ops,
+        identities,
+        prefixes,
+        warnings: c.warnings,
+    }
+}

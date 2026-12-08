@@ -1,0 +1,27 @@
+{
+  "name": "ydb",
+  "version": "0.1.0",
+  "description": "YAML DataBlock for Node.js/TypeScript (binding to libydb.so)",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test test/ydb.test.ts"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "koffi": "^3.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  },
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "src"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  }
+}
