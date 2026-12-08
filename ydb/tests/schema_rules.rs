@@ -220,7 +220,7 @@ fn unknown_yang_version_fails_the_load_by_default() {
         other => panic!("expected Error::Schema, got {other:?}"),
     }
     assert!(
-        db.schema().map_or(true, |s| s.modules().is_empty()),
+        db.schema().is_none_or(|s| s.modules().is_empty()),
         "failed load leaves no module"
     );
 }
