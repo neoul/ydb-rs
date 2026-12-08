@@ -710,3 +710,102 @@ fn grouping_that_no_submodule_defines_is_unresolved() {
         Err(Error::Schema { .. })
     ));
 }
+
+// ---------------------------------------------------------------------------
+// Lexical rules of YANG 1.1 (RFC 7950 §6, §6.1.3): reported in a 1.1 module, not in
+// a 1.0 module, and the string rule for data (§9.4).
+// ---------------------------------------------------------------------------
+
+/// Rule of the form: `$bad` is reported as `$kind` on line 5 in a 1.1 module and
+/// fails a strict load; the same text in a 1.0 module loads without warnings.
+macro_rules! lexical_rule {
+    ($name:ident, $kind:expr, $bad:expr) => {
+        mod $name {
+            use super::*;
+            const NAME: &str = stringify!($name);
+
+            #[test]
+            fn reported_in_a_1_1_module() {
+                let got = kinds_of(&format!("{NAME}-11"), &versioned("1.1", $bad));
+                assert_eq!(got, [($kind, 5)]);
+            }
+
+            #[test]
+            fn fails_a_strict_load_of_a_1_1_module() {
+                let f = write(&format!("{NAME}-strict"), "t", &versioned("1.1", $bad));
+                assert!(matches!(
+                    Ydb::new(NAME).load_yang(&f),
+                    Err(Error::Schema { line: 5, .. })
+                ));
+            }
+
+            #[test]
+            fn accepted_in_a_1_0_module() {
+                let got = kinds_of(&format!("{NAME}-10"), &versioned("1", $bad));
+                assert_eq!(got, []);
+            }
+        }
+    };
+}
+
+lexical_rule!(
+    unknown_escape,
+    WarningKind::InvalidEscape,
+    "  leaf l { type string; description \"bad \\q escape\"; }"
+);
+lexical_rule!(
+    quote_in_unquoted_string,
+    WarningKind::QuoteInUnquoted,
+    "  leaf l { type string; description it's; }"
+);
+lexical_rule!(
+    control_character,
+    WarningKind::IllegalCharacter,
+    "  // \u{1}"
+);
+lexical_rule!(
+    noncharacter_in_a_string,
+    WarningKind::IllegalCharacter,
+    "  leaf l { type string; description \"x\u{FFFF}\"; }"
+);
+
+#[test]
+fn legal_escapes_and_quoted_strings_are_accepted_in_a_1_1_module() {
+    let body = "  leaf l { type string; description \"a\\n\\t\\\"\\\\\" + 'it' + \"s\"; }";
+    assert_eq!(kinds_of("lex-ok", &versioned("1.1", body)), []);
+}
+
+#[test]
+fn backslash_in_an_unquoted_or_single_quoted_string_is_legal_in_1_1() {
+    let body = "  leaf l { type string { pattern '\\d+'; } description a\\q; }";
+    assert_eq!(kinds_of("lex-bs", &versioned("1.1", body)), []);
+}
+
+// §9.4: noncharacters are illegal in the built-in type `string` (1.1 only).
+fn string_leaf_db(test: &str, version: &str) -> Ydb {
+    db_with(test, &versioned(version, "  leaf s { type string; }"))
+}
+
+#[test]
+fn noncharacter_in_string_data_is_rejected_for_a_1_1_leaf() {
+    let mut db = string_leaf_db("nc-11-bad", "1.1");
+    let r = db.write("s: \"a\\uFFFFb\"\n");
+    match r {
+        Err(Error::Validation(m)) => assert!(m.contains("noncharacter U+FFFF"), "{m}"),
+        other => panic!("expected a validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn ordinary_unicode_in_string_data_is_accepted_for_a_1_1_leaf() {
+    let mut db = string_leaf_db("nc-11-ok", "1.1");
+    db.write("s: \"héllo 한국 \\U0001F600\"\n").unwrap();
+    assert_eq!(issues(&db), Vec::<String>::new());
+}
+
+#[test]
+fn noncharacter_in_string_data_is_accepted_for_a_1_0_leaf() {
+    let mut db = string_leaf_db("nc-10", "1");
+    db.write("s: \"a\\uFFFFb\"\n").unwrap();
+    assert_eq!(issues(&db), Vec::<String>::new());
+}

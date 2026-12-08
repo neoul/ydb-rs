@@ -346,6 +346,7 @@ impl<'a> Compiler<'a> {
                 self.warn(WarningKind::InvalidRestriction, &module, s.line, e);
             }
         }
+        ty.reject_noncharacters = !self.is_v1(leaf_module);
         self.check_subtype(ts, &module, "enum", &base_enums, &enums);
         self.check_subtype(ts, &module, "bit", &base_bits, &bits);
         if !enums.is_empty() {

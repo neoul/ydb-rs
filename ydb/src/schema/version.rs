@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use super::parse::Stmt;
+use super::parse::{NoteKind, Stmt};
 use super::{Source, Warning, WarningKind, YangVersion};
 
 /// The version a source declares. A missing or unknown `yang-version` reads as 1.0
@@ -53,6 +53,9 @@ pub(crate) fn check(sources: &BTreeMap<String, Source>) -> Vec<Warning> {
         };
         for s in &src.stmt.subs {
             w.walk(s, &src.stmt);
+        }
+        if v == YangVersion::V11 {
+            lexical(name, src, &mut out);
         }
         coexistence(name, src, v, sources, &mut out);
     }
@@ -162,6 +165,32 @@ impl Walker<'_> {
                 }
             }
         }
+    }
+}
+
+/// RFC 7950 §6 and §6.1.3: what the lexer noted, reported for YANG 1.1 sources.
+fn lexical(name: &str, src: &Source, out: &mut Vec<Warning>) {
+    for n in &src.notes {
+        let (kind, message) = match &n.kind {
+            NoteKind::BadEscape(c) => (
+                WarningKind::InvalidEscape,
+                format!("`\\{c}` is not a legal escape in YANG 1.1 (only \\n, \\t, \\\" and \\\\)"),
+            ),
+            NoteKind::QuoteInUnquoted => (
+                WarningKind::QuoteInUnquoted,
+                "an unquoted string cannot contain a quote character in YANG 1.1".to_owned(),
+            ),
+            NoteKind::IllegalChar(c) => (
+                WarningKind::IllegalCharacter,
+                format!("U+{c:04X} is not a legal character in a YANG 1.1 module"),
+            ),
+        };
+        out.push(Warning {
+            kind,
+            module: name.to_owned(),
+            line: n.line,
+            message,
+        });
     }
 }
 

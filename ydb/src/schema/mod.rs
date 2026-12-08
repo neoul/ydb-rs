@@ -177,6 +177,8 @@ pub struct ModuleInfo {
 pub(crate) struct Source {
     pub stmt: Stmt,
     pub file: PathBuf,
+    /// Version-dependent lexical facts (see `parse::LexNote`).
+    pub notes: Vec<parse::LexNote>,
 }
 
 /// Where a data path lands in the schema.
@@ -232,6 +234,12 @@ pub enum WarningKind {
     ImportOfNewerVersion,
     /// A derived type lists an `enum` or `bit` its base type does not have.
     EnumNotSubset,
+    /// A backslash escape other than `\n`, `\t`, `\"`, `\\` in a YANG 1.1 module.
+    InvalidEscape,
+    /// A quote character inside an unquoted string in a YANG 1.1 module.
+    QuoteInUnquoted,
+    /// A control character or noncharacter in a YANG 1.1 module.
+    IllegalCharacter,
 }
 
 /// How much a [`Warning`] matters.
@@ -258,9 +266,8 @@ impl WarningKind {
             DeviationIgnored => WarningClass::Unsupported,
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
-            | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset => {
-                WarningClass::Conformance
-            }
+            | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
+            | QuoteInUnquoted | IllegalCharacter => WarningClass::Conformance,
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep
@@ -388,7 +395,7 @@ impl SchemaSet {
 
     fn read(&mut self, file: &FsPath) -> Result<String> {
         let text = std::fs::read_to_string(file)?;
-        let mut stmts = parse::parse(&text, &file.display().to_string())?;
+        let (mut stmts, notes) = parse::parse_with_notes(&text, &file.display().to_string())?;
         let idx = stmts
             .iter()
             .position(|s| s.keyword == "module" || s.keyword == "submodule")
@@ -404,6 +411,7 @@ impl SchemaSet {
             Source {
                 stmt,
                 file: file.to_path_buf(),
+                notes,
             },
         );
         self.journal.push((name.clone(), old));

@@ -44,6 +44,7 @@ struct Lexer<'a> {
     i: usize,
     line: usize,
     file: &'a str,
+    notes: Vec<LexNote>,
 }
 
 impl<'a> Lexer<'a> {
@@ -108,58 +109,59 @@ impl<'a> Lexer<'a> {
             .fold(0, |c, ch| if ch == '\t' { c + 8 - c % 8 } else { c + 1 })
     }
 
-    fn unquoted(&mut self) -> String {
+    /// An unquoted string. YANG 1.0 lets an argument contain quote characters,
+    /// YANG 1.1 does not; the lexer accepts both and notes the quotes in an
+    /// argument (`arg`) so the version check can report them.
+    fn unquoted(&mut self, arg: bool) -> String {
         let start = self.i;
         while let Some(c) = self.peek() {
             let comment = c == b'/' && matches!(self.src.get(self.i + 1), Some(b'/' | b'*'));
-            if matches!(
-                c,
-                b' ' | b'\t' | b'\r' | b'\n' | b';' | b'{' | b'}' | b'"' | b'\''
-            ) || comment
+            let quote = matches!(c, b'"' | b'\'');
+            if matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b';' | b'{' | b'}')
+                || (quote && !arg)
+                || comment
             {
                 break;
             }
             self.bump();
         }
-        self.text[start..self.i].to_owned()
+        let s = &self.text[start..self.i];
+        if arg && s.contains(['"', '\'']) {
+            self.notes.push(LexNote {
+                line: self.line,
+                kind: NoteKind::QuoteInUnquoted,
+            });
+        }
+        s.to_owned()
     }
 
+    /// A double-quoted string. RFC 7950 §6.1.3: whitespace is trimmed first and
+    /// backslash escapes are substituted afterwards. An escape other than `\n`,
+    /// `\t`, `\"` and `\\` is illegal in YANG 1.1; it is noted and kept as written.
     fn double_quoted(&mut self) -> Result<String> {
         let indent = self.column(self.i) + 1;
         self.bump(); // "
-        let mut raw = String::new();
+        let start = self.i;
         loop {
-            let start = self.i;
-            let c = self.bump().ok_or_else(|| self.err("unterminated string"))?;
-            match c {
+            match self.bump().ok_or_else(|| self.err("unterminated string"))? {
                 b'"' => break,
                 b'\\' => {
+                    let line = self.line;
+                    let at = self.i;
                     let e = self.bump().ok_or_else(|| self.err("unterminated string"))?;
-                    match e {
-                        b'n' => raw.push('\n'),
-                        b't' => raw.push('\t'),
-                        b'"' => raw.push('"'),
-                        b'\\' => raw.push('\\'),
-                        other => {
-                            raw.push('\\');
-                            raw.push(other as char);
-                        }
+                    if !matches!(e, b'n' | b't' | b'"' | b'\\') {
+                        let ch = self.text[at..].chars().next().unwrap_or('?');
+                        self.notes.push(LexNote {
+                            line,
+                            kind: NoteKind::BadEscape(ch),
+                        });
                     }
                 }
-                _ => {
-                    // Copy the whole UTF-8 character.
-                    let mut end = start + 1;
-                    while end < self.src.len() && !self.text.is_char_boundary(end) {
-                        end += 1;
-                    }
-                    raw.push_str(&self.text[start..end]);
-                    while self.i < end {
-                        self.bump();
-                    }
-                }
+                _ => {}
             }
         }
-        Ok(trim_lines(&raw, indent))
+        let raw = &self.text[start..self.i - 1];
+        Ok(unescape(&trim_lines(raw, indent)))
     }
 
     fn single_quoted(&mut self) -> Result<String> {
@@ -197,7 +199,7 @@ impl<'a> Lexer<'a> {
             }
             Some(b';' | b'{') => Ok(None),
             None => Err(self.err("unexpected end of input")),
-            _ => Ok(Some(self.unquoted())),
+            _ => Ok(Some(self.unquoted(true))),
         }
     }
 
@@ -224,7 +226,7 @@ impl<'a> Lexer<'a> {
                 _ => {}
             }
             let line = self.line;
-            let keyword = self.unquoted();
+            let keyword = self.unquoted(false);
             if keyword.is_empty() {
                 return Err(self.err("expected a keyword"));
             }
@@ -286,14 +288,82 @@ fn trim_lines(raw: &str, indent: usize) -> String {
 
 /// Parse a `.yang` file's text into its top-level statements.
 pub fn parse(text: &str, file: &str) -> Result<Vec<Stmt>> {
+    parse_with_notes(text, file).map(|(stmts, _)| stmts)
+}
+
+/// Parse, and also return what the lexer saw that depends on the YANG version.
+pub(crate) fn parse_with_notes(text: &str, file: &str) -> Result<(Vec<Stmt>, Vec<LexNote>)> {
     let mut lx = Lexer {
         src: text.as_bytes(),
         text,
         i: 0,
         line: 1,
         file,
+        notes: Vec::new(),
     };
-    lx.statements(true)
+    let stmts = lx.statements(true)?;
+    let mut notes = lx.notes;
+    let mut line = 1;
+    for ch in text.chars() {
+        match ch {
+            '\n' => line += 1,
+            '\t' | '\r' => {}
+            c if (c as u32) < 0x20 || is_noncharacter(c) => notes.push(LexNote {
+                line,
+                kind: NoteKind::IllegalChar(c as u32),
+            }),
+            _ => {}
+        }
+    }
+    notes.sort_by_key(|n| n.line);
+    Ok((stmts, notes))
+}
+
+/// Something the lexer accepted that is legal in YANG 1.0 but not in 1.1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LexNote {
+    pub line: usize,
+    pub kind: NoteKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoteKind {
+    /// A backslash followed by this character in a double-quoted string.
+    BadEscape(char),
+    /// A quote character inside an unquoted argument.
+    QuoteInUnquoted,
+    /// A C0 control character (other than tab, CR, LF) or a noncharacter.
+    IllegalChar(u32),
+}
+
+/// Unicode noncharacters: U+FDD0..U+FDEF and the last two code points of each plane.
+pub(crate) fn is_noncharacter(c: char) -> bool {
+    let c = c as u32;
+    (0xFDD0..=0xFDEF).contains(&c) || (c & 0xFFFE) == 0xFFFE
+}
+
+/// Substitute the escapes of a double-quoted string. An unknown escape is kept as written.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -330,5 +400,99 @@ module m { // comment
         assert_eq!(m.sub("ext:anno").unwrap().line, 10);
         assert!(parse("module m { leaf x { }", "x").is_err());
         assert!(parse("module m { leaf x \"y }", "x").is_err());
+    }
+
+    fn notes(src: &str) -> Vec<(usize, NoteKind)> {
+        parse_with_notes(src, "t.yang")
+            .unwrap()
+            .1
+            .into_iter()
+            .map(|n| (n.line, n.kind))
+            .collect()
+    }
+
+    #[test]
+    fn escape_is_substituted_after_whitespace_is_trimmed() {
+        // One line: the escaped newline is not a line break of the file, so the
+        // spaces after it are data, not indentation.
+        let s = parse(r#"a "x\n  y";"#, "t.yang").unwrap();
+        assert_eq!(s[0].arg(), "x\n  y");
+    }
+
+    #[test]
+    fn real_line_breaks_are_still_trimmed() {
+        // The opening quote is in column 3, so three of the six spaces are indentation;
+        // the spaces before the line break are dropped.
+        let s = parse("a \"x   \n      y\";", "t.yang").unwrap();
+        assert_eq!(s[0].arg(), "x\n   y");
+    }
+
+    #[test]
+    fn legal_escapes_leave_no_note() {
+        assert_eq!(notes(r#"a "\n \t \" \\";"#), []);
+    }
+
+    #[test]
+    fn illegal_escape_is_noted_with_its_line_and_kept() {
+        let src = "a;\nb \"ok\n  \\d\";";
+        assert_eq!(notes(src), [(3, NoteKind::BadEscape('d'))]);
+        assert_eq!(parse(src, "t.yang").unwrap()[1].arg(), "ok\n\\d");
+    }
+
+    #[test]
+    fn quote_inside_an_unquoted_argument_is_accepted_and_noted() {
+        let s = parse("a b\"c;", "t.yang").unwrap();
+        assert_eq!(s[0].arg(), "b\"c");
+        assert_eq!(notes("a b\"c;"), [(1, NoteKind::QuoteInUnquoted)]);
+        assert_eq!(notes("a b'c;"), [(1, NoteKind::QuoteInUnquoted)]);
+    }
+
+    #[test]
+    fn a_quoted_argument_leaves_no_quote_note() {
+        assert_eq!(notes("a \"b\" + 'c';"), []);
+    }
+
+    #[test]
+    fn unterminated_string_is_still_an_error() {
+        assert!(parse("a \"never closed;", "t.yang").is_err());
+    }
+
+    #[test]
+    fn control_characters_and_noncharacters_are_noted() {
+        assert_eq!(notes("a;\n// \u{1}\nb;"), [(2, NoteKind::IllegalChar(1))]);
+        assert_eq!(
+            notes("a \"\u{FFFE}\";"),
+            [(1, NoteKind::IllegalChar(0xFFFE))]
+        );
+        assert_eq!(
+            notes("a \"\u{FDD0}\";"),
+            [(1, NoteKind::IllegalChar(0xFDD0))]
+        );
+        assert_eq!(
+            notes("a \"\u{10FFFF}\";"),
+            [(1, NoteKind::IllegalChar(0x10FFFF))]
+        );
+    }
+
+    #[test]
+    fn tab_cr_lf_and_ordinary_unicode_are_legal() {
+        assert_eq!(notes("a\t\"é한\u{1F600}\";\r\n"), []);
+    }
+
+    #[test]
+    fn noncharacter_predicate_covers_the_ranges() {
+        for c in [
+            '\u{FDD0}',
+            '\u{FDEF}',
+            '\u{FFFE}',
+            '\u{FFFF}',
+            '\u{1FFFE}',
+            '\u{10FFFF}',
+        ] {
+            assert!(is_noncharacter(c), "{c:?}");
+        }
+        for c in ['a', '\u{FDCF}', '\u{FDF0}', '\u{FFFD}', '\u{10000}'] {
+            assert!(!is_noncharacter(c), "{c:?}");
+        }
     }
 }

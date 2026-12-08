@@ -501,6 +501,9 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (MixedVersionInclude, Conformance),
         (ImportOfNewerVersion, Conformance),
         (EnumNotSubset, Conformance),
+        (InvalidEscape, Conformance),
+        (QuoteInUnquoted, Conformance),
+        (IllegalCharacter, Conformance),
     ];
     for (kind, class) in table {
         assert_eq!(kind.class(), class, "{kind:?}");

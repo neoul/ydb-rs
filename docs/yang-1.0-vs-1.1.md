@@ -166,4 +166,5 @@ strict load fails, `set_lenient_schema(true)` keeps the warning and loads. Done,
 h (expressions), k, l, m, n, o, v, x, cc, dd, ee and hh (the `xml` prefix is illegal in 1.0),
 c (only the 1.1 rule: `when` and `if-feature` on a list key), and the §12 include/import rules.
 Also done: w (a derived `enum`/`bit` list must be a subset of the base, and exists only in 1.1; names only, not `value`), ff and gg (reported in a 1.0 module; found through typedefs too), and bb (a submodule included only by another submodule was dropped from the module; fixed, `module_stmts` follows includes transitively).
-Still open: a, b, d, e (need the lexer), and everything under "Implications" 2-4.
+Lexer rules are done too: a, b, d (reported in a 1.1 module only; the lexer accepts both rule sets and keeps notes per source) and e (a 1.1 `string` leaf rejects noncharacters in data). Whitespace is now trimmed before escapes are substituted, as §6.1.3 says; before, an escaped newline on one line made the following spaces look like indentation.
+Still open: everything under "Implications" 2-4 (`if-feature`, XPath, multiple revisions).

@@ -71,6 +71,8 @@ pub struct Type {
     pub path: Option<String>,
     /// leafref / instance-identifier `require-instance`.
     pub require_instance: bool,
+    /// Reject Unicode noncharacters in a `string` value (YANG 1.1, RFC 7950 §9.4).
+    pub reject_noncharacters: bool,
 }
 
 impl Type {
@@ -90,6 +92,7 @@ impl Type {
             bases: Vec::new(),
             path: None,
             require_instance: true,
+            reject_noncharacters: false,
         }
     }
 
@@ -222,6 +225,14 @@ impl Type {
                 self.check_ranges(n, v)?;
             }
             LeafType::String => {
+                if self.reject_noncharacters {
+                    if let Some(c) = v.chars().find(|c| super::parse::is_noncharacter(*c)) {
+                        return Err(self.ctx(format!(
+                            "the string contains the noncharacter U+{:04X}",
+                            c as u32
+                        )));
+                    }
+                }
                 self.check_lengths(v.chars().count() as u64, v)?;
                 for p in &self.patterns {
                     if let Some(re) = &p.re {
