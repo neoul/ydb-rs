@@ -5,7 +5,8 @@
 ```
 ydb-rs/
 ├── ydb/                  Rust core crate (lib + `ydb` CLI)
-│   └── src/schema/       YANG parser, compiler, 검증 (.yang 파일)
+│   ├── src/schema/       YANG parser, compiler, 검증 (.yang 파일)
+│   └── src/xpath/        XPath 1.0 interpreter (YANG when/must용, 엔진만 완료)
 ├── ydb-ffi/              C ABI → libydb.so / libydb.a (soname libydb.so.0)
 ├── include/ydb.h         C header
 ├── include/ydb.hpp       C++17 header-only wrapper (RAII, std::function hook, exception)

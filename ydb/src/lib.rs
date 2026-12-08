@@ -43,6 +43,7 @@ pub mod path;
 mod query;
 pub mod schema;
 mod tree;
+pub mod xpath;
 mod yaml;
 pub mod yang;
 
