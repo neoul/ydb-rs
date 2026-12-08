@@ -178,10 +178,11 @@ C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `se
   | 종류 (`WarningClass`) | 예 | 기본 동작 |
   |---|---|---|
   | `Unresolved` | 없는 grouping/type, 대상 없는 `augment`/`refine`/`deviation`, 재귀 grouping, 해석할 수 없는 range/length | **로드 실패** (`Error::Schema`, C `YDB_E_SCHEMA`). schema가 모듈과 조용히 달라지기 때문입니다. type은 `string`으로 바뀌어 range·pattern 검사가 사라지고, 노드는 빠집니다. |
+  | `Conformance` | 모듈이 자기 YANG 버전의 규칙을 어김 (현재: `yang-version`이 `1`도 `1.1`도 아님) | **로드 실패** (`Unresolved`와 동일). lenient에서는 경고만 남기고 YANG 1.0으로 읽습니다. |
   | `NotEnforced` | Rust regex로 바꿀 수 없는 `pattern` | 로드됨, 경고. 그 pattern은 검사하지 않습니다. |
   | `Unsupported` | `deviate add/replace/delete` | 로드됨, 경고. |
 
-  `set_lenient_schema(true)`(CLI `--lenient-schema`)로 바꾸면 `Unresolved`도 경고로만 남기고 로드합니다. 풀리지 않은 부분은 schema에서 빠집니다. 로드가 실패하면 이전에 로드한 모듈은 그대로입니다. 경고는 `SchemaSet::warnings()`에서 `kind`, 모듈, 줄 번호, 메시지로 읽습니다.
+  `set_lenient_schema(true)`(CLI `--lenient-schema`)로 바꾸면 `Unresolved`와 `Conformance`도 경고로만 남기고 로드합니다. 풀리지 않은 부분은 schema에서 빠집니다. 로드가 실패하면 이전에 로드한 모듈은 그대로입니다. 경고는 `SchemaSet::warnings()`에서 `kind`, 모듈, 줄 번호, 메시지로 읽습니다.
 - **IPC**: 원격에서 받은 변경도 같은 schema로 검사하고, 맞지 않는 변경은 경고를 남기고 건너뜁니다.
 - **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`cargo run --example yangcheck -- DIR`).
 

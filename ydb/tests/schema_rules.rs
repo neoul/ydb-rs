@@ -156,3 +156,104 @@ fn mandatory_choice_without_when_is_required() {
     db.write("c: {kind: y}\n").unwrap();
     assert_eq!(issues(&db), [".c: mandatory choice `ch` has no case"]);
 }
+
+// ---------------------------------------------------------------------------
+// `yang-version` (RFC 7950 §7.1.2): absent or `1` is YANG 1.0, `1.1` is YANG 1.1,
+// anything else is a conformance problem
+// ---------------------------------------------------------------------------
+
+use ydb::{Error, SchemaSet, WarningClass, WarningKind, YangVersion};
+
+fn version_module(version_stmt: &str) -> String {
+    format!("module t {{\n  {version_stmt}\n  namespace \"urn:t\";\n  prefix t;\n  leaf x {{ type string; }}\n}}\n")
+}
+
+fn loaded_version(test: &str, version_stmt: &str) -> YangVersion {
+    let db = db_with(test, &version_module(version_stmt));
+    db.schema().unwrap().modules()[0].version
+}
+
+#[test]
+fn yang_version_1_is_yang_1_0() {
+    assert_eq!(loaded_version("v-1", "yang-version 1;"), YangVersion::V1);
+}
+
+#[test]
+fn yang_version_1_1_is_yang_1_1() {
+    assert_eq!(
+        loaded_version("v-11", "yang-version 1.1;"),
+        YangVersion::V11
+    );
+}
+
+#[test]
+fn missing_yang_version_is_yang_1_0() {
+    assert_eq!(loaded_version("v-none", ""), YangVersion::V1);
+}
+
+#[test]
+fn quoted_yang_version_is_read_like_unquoted() {
+    assert_eq!(
+        loaded_version("v-quoted", "yang-version \"1.1\";"),
+        YangVersion::V11
+    );
+}
+
+#[test]
+fn yang_version_parse_accepts_only_1_and_1_1() {
+    assert_eq!(YangVersion::parse("1"), Some(YangVersion::V1));
+    assert_eq!(YangVersion::parse("1.1"), Some(YangVersion::V11));
+    for bad in ["", "2", "1.2", "1.0", "9.9", "1.1.1", "v1"] {
+        assert_eq!(YangVersion::parse(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn unknown_yang_version_fails_the_load_by_default() {
+    let f = write("v-bad", "t", &version_module("yang-version 9.9;"));
+    let mut db = Ydb::new("v-bad");
+    match db.load_yang(&f) {
+        Err(Error::Schema { line, msg, .. }) => {
+            assert_eq!(line, 2);
+            assert!(msg.contains("yang-version `9.9`"), "{msg}");
+        }
+        other => panic!("expected Error::Schema, got {other:?}"),
+    }
+    assert!(
+        db.schema().map_or(true, |s| s.modules().is_empty()),
+        "failed load leaves no module"
+    );
+}
+
+#[test]
+fn yang_version_1_0_is_not_accepted_as_a_value() {
+    // RFC 7950 §7.1.2: the value for YANG 1.0 is `1`, not `1.0`.
+    let f = write("v-10", "t", &version_module("yang-version 1.0;"));
+    assert!(matches!(
+        Ydb::new("v-10").load_yang(&f),
+        Err(Error::Schema { .. })
+    ));
+}
+
+#[test]
+fn unknown_yang_version_is_a_warning_when_lenient_and_reads_as_1_0() {
+    let f = write("v-lenient", "t", &version_module("yang-version 9.9;"));
+    let mut s = SchemaSet::new();
+    s.set_lenient_schema(true);
+    s.load_file(&f).unwrap();
+    let w = &s.warnings()[0];
+    assert_eq!(w.kind, WarningKind::InvalidYangVersion);
+    assert_eq!(w.kind.class(), WarningClass::Conformance);
+    assert_eq!(s.modules()[0].version, YangVersion::V1);
+}
+
+#[test]
+fn valid_yang_versions_give_no_warning() {
+    for (i, v) in ["yang-version 1;", "yang-version 1.1;", ""]
+        .iter()
+        .enumerate()
+    {
+        let db = db_with(&format!("v-clean{i}"), &version_module(v));
+        assert!(db.schema().unwrap().warnings().is_empty(), "{v:?}");
+    }
+}

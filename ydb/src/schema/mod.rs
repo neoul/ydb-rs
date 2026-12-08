@@ -136,6 +136,26 @@ pub(crate) fn data_child<'a>(nodes: &'a [SNode], name: &str) -> Option<&'a SNode
     None
 }
 
+/// The YANG language version a module is written in (`yang-version`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum YangVersion {
+    /// YANG 1.0 (RFC 6020): `yang-version 1`, or no `yang-version` at all.
+    V1,
+    /// YANG 1.1 (RFC 7950): `yang-version 1.1`.
+    V11,
+}
+
+impl YangVersion {
+    /// Parse the argument of `yang-version`; `None` if it is neither `1` nor `1.1`.
+    pub fn parse(s: &str) -> Option<YangVersion> {
+        match s {
+            "1" => Some(YangVersion::V1),
+            "1.1" => Some(YangVersion::V11),
+            _ => None,
+        }
+    }
+}
+
 /// Facts about a loaded module.
 #[derive(Clone, Debug)]
 pub struct ModuleInfo {
@@ -147,6 +167,8 @@ pub struct ModuleInfo {
     pub namespace: String,
     /// Latest `revision`.
     pub revision: Option<String>,
+    /// Language version from `yang-version` (1.0 when absent or not understood).
+    pub version: YangVersion,
     /// File it was loaded from.
     pub file: PathBuf,
 }
@@ -195,6 +217,8 @@ pub enum WarningKind {
     DeviationTargetNotFound,
     /// A `deviate` other than `not-supported` is ignored.
     DeviationIgnored,
+    /// `yang-version` is neither `1` nor `1.1`; the module is read as YANG 1.0.
+    InvalidYangVersion,
 }
 
 /// How much a [`Warning`] matters.
@@ -208,6 +232,9 @@ pub enum WarningClass {
     /// A reference that could not be resolved. The schema silently differs
     /// from the module: nodes are missing, or a type fell back to `string`.
     Unresolved,
+    /// The module breaks a rule of its own YANG version. Like `Unresolved`, it
+    /// fails the load unless the schema is lenient.
+    Conformance,
 }
 
 impl WarningKind {
@@ -217,6 +244,7 @@ impl WarningKind {
         match self {
             DeviationIgnored => WarningClass::Unsupported,
             PatternNotEnforced => WarningClass::NotEnforced,
+            InvalidYangVersion => WarningClass::Conformance,
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep
@@ -444,7 +472,12 @@ impl SchemaSet {
             let unresolved: Vec<&Warning> = out
                 .warnings
                 .iter()
-                .filter(|w| w.kind.class() == WarningClass::Unresolved)
+                .filter(|w| {
+                    matches!(
+                        w.kind.class(),
+                        WarningClass::Unresolved | WarningClass::Conformance
+                    )
+                })
                 .collect();
             if let Some(w) = unresolved.first() {
                 let file = self
@@ -455,7 +488,7 @@ impl SchemaSet {
                     file,
                     line: w.line,
                     msg: format!(
-                        "{} ({} unresolved reference(s) in total; \
+                        "{} ({} problem(s) in total; \
                          set_lenient_schema(true) loads the module anyway)",
                         w.message,
                         unresolved.len()

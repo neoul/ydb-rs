@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::parse::Stmt;
 use super::types::{QName, Type};
-use super::{ModuleInfo, SKind, SNode, Source, Warning, WarningKind};
+use super::{ModuleInfo, SKind, SNode, Source, Warning, WarningKind, YangVersion};
 use crate::yang::LeafType;
 
 type FrameId = usize;
@@ -771,7 +771,29 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
         c.mods.insert(name.clone(), ModCtx { imports, top });
         prefixes.insert(prefix.clone(), name.clone());
         let src = &sources[name];
+        let mut version = YangVersion::V1;
+        for st in &stmts {
+            if let Some(v) = st.sub("yang-version") {
+                match YangVersion::parse(v.arg()) {
+                    Some(parsed) => {
+                        if std::ptr::eq(*st, m) {
+                            version = parsed;
+                        }
+                    }
+                    None => c.warn(
+                        WarningKind::InvalidYangVersion,
+                        name,
+                        v.line,
+                        format!(
+                            "yang-version `{}` is not `1` or `1.1`; read as YANG 1.0",
+                            v.arg()
+                        ),
+                    ),
+                }
+            }
+        }
         modules.push(ModuleInfo {
+            version,
             name: name.clone(),
             prefix,
             namespace: m.sub_arg("namespace").unwrap_or("").to_owned(),
