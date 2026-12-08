@@ -34,3 +34,12 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   feature is complete, open one pull request for the whole branch. Do not open a
   pull request per small change, and do not stack pull requests on each other. Do not
   merge a pull request without the owner's say-so.
+
+- **Standards: download, read, and keep them in `docs/standards/`.** Before designing or
+  implementing anything a standard (RFC, YANG module, ...) governs, download its
+  primary text, read the sections that apply in full, and base the design on that
+  text, not on memory or summaries. Put the unmodified file in `docs/standards/` (for
+  RFCs, from the RFC Editor as `rfcNNNN.txt`), check that its first lines name the
+  right document, and add a row to `docs/standards/README.md` saying why it is there.
+  Cite section numbers in docs and code comments. When a section was not read, say so
+  instead of guessing.
