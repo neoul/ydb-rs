@@ -205,6 +205,8 @@ db.validate();   // 항목마다 붙인 스키마로 검사, 경로는 루트 �
 db.detach("/devices/device[name=*]/config")?;
 ```
 
+`encode_json(at)`/`decode_json(at, json)`은 RFC 7951 JSON으로 읽고 씁니다(모듈 이름 붙인 멤버, list는 배열, 숫자·boolean·`[null]`, 64비트 정수는 문자열). 붙인 스키마의 하위 트리도 함께 처리합니다.
+
 마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/plan-yang-datastore.md](docs/plan-yang-datastore.md)의 "Remaining work"에 있습니다.
 
 ## 오류 코드

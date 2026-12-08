@@ -21,6 +21,7 @@
 
 mod compile;
 mod data;
+mod json;
 pub mod parse;
 mod tree;
 pub mod types;

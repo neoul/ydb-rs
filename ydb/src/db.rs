@@ -139,7 +139,11 @@ impl Ydb {
     /// Every document is checked (YANG schema, `!yang!` annotations) before
     /// any of them is applied, so a rejected write changes nothing.
     pub fn write(&mut self, yaml: &str) -> Result<()> {
-        let docs = parse_documents(yaml)?;
+        self.write_nodes(parse_documents(yaml)?)
+    }
+
+    /// Check and apply documents as `write` does.
+    fn write_nodes(&mut self, docs: Vec<Node>) -> Result<()> {
         let mut parts: Vec<Vec<(Path, Node)>> = Vec::new();
         for d in docs {
             let mut writes = self.prepare(d, &Path::root())?;
@@ -477,6 +481,63 @@ impl Ydb {
             }
         }
         out
+    }
+
+    /// RFC 7951 JSON of the data at `at` (`""` or `"/"` for all of it), written
+    /// with the schema that applies there: member names qualified with the
+    /// module name where RFC 7951 §4 requires it, lists and leaf-lists as arrays,
+    /// numbers, booleans and `[null]` as their JSON types (§6). A schema
+    /// attached below is used for its subtrees. Fails without a schema for
+    /// `at`, or when `at` does not exist.
+    pub fn encode_json(&self, at: &str) -> Result<serde_json::Value> {
+        let p = parse_at(at)?;
+        let (Some(s), rel) = self.schema_of(&p) else {
+            return Err(Error::Validation(format!("{p}: no schema applies here")));
+        };
+        match self.mount_of(&p) {
+            Some((m, rel)) => {
+                let sub = self
+                    .root
+                    .at_path(&p)
+                    .ok_or_else(|| Error::NotFound(format!("{p}")))?;
+                m.schema.to_json(sub, &rel)
+            }
+            None => {
+                let hook = |abs: &Path| self.mount_point(abs);
+                s.encode_with(&self.root, &rel, &hook)
+            }
+        }
+    }
+
+    /// Read RFC 7951 JSON (as [`Ydb::encode_json`] writes it) and merge it at
+    /// `at`, checked like [`Ydb::write`]. A JSON value of the wrong type for
+    /// its YANG type (a string for a `uint8`, a number for a `uint64`) is
+    /// rejected, and nothing is written.
+    pub fn decode_json(&mut self, at: &str, json: &serde_json::Value) -> Result<()> {
+        let p = parse_at(at)?;
+        let (s, rel) = self.schema_of(&p);
+        let Some(s) = s else {
+            return Err(Error::Validation(format!("{p}: no schema applies here")));
+        };
+        let node = if self.mount_of(&p).is_some() {
+            s.from_json(json, &rel)?
+        } else {
+            let hook = |abs: &Path| self.mount_point(abs);
+            s.decode_with(json, &rel, &hook)?
+        };
+        if p.is_empty() {
+            self.write_nodes(vec![node])
+        } else {
+            self.put(&p.to_string(), node).map(|_| ())
+        }
+    }
+
+    /// The schema attached exactly at the concrete path `abs`.
+    fn mount_point(&self, abs: &Path) -> Option<&SchemaSet> {
+        self.mounts
+            .iter()
+            .find(|m| m.rel(abs).is_some_and(|r| r.is_empty()))
+            .map(|m| &*m.schema)
     }
 
     /// Attach `schema` at `at`: the data at and below that path follows it, as
@@ -1261,6 +1322,15 @@ fn prepared(
     let mut out = vec![(at.clone(), node)];
     out.extend(taken);
     Ok(out)
+}
+
+/// A path given to `encode_json` / `decode_json`: `""` and `"/"` are the root.
+fn parse_at(at: &str) -> Result<Path> {
+    if at.is_empty() || at == "/" {
+        Ok(Path::root())
+    } else {
+        Path::parse(at)
+    }
 }
 
 #[cfg(test)]

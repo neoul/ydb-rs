@@ -86,9 +86,18 @@ Updated 2026-12-09.
   - a mounted schema's features are whatever the `SchemaSet` had when attached;
   - a path with a list key given as the internal key (`/list/eth0`) matches a pattern
     only for single-key lists.
-- **Phase 2 (encodings), not started:** RFC 7951 JSON, XML, CBOR. Standards to download
-  first: RFC 7951, RFC 9254 (CBOR encoding of YANG), the XML encoding in RFC 7950 §7 and
-  RFC 6020/7950 canonical forms (§9); none are downloaded.
+- **Phase 2 (encodings): JSON done, XML and CBOR not started.**
+  - JSON (RFC 7951, §3 to §7 read in full): `SchemaSet::to_json`/`from_json` in
+    `schema/json.rs`, `Ydb::encode_json`/`decode_json`, mount points included
+    (`ydb/tests/json_encoding.rs`, 17 tests). Not done: `anyxml`, `@` metadata (§5.7,
+    rejected on input), `anydata` is written as generic JSON, a JSON string for a
+    `union` that has several string-like members takes the first member that accepts it,
+    and without any schema for the path encoding fails (no schema-less fallback).
+  - XML (RFC 7950 XML mapping): not started; needs an XML library (decision: which).
+  - CBOR (RFC 9254, in `docs/standards/`, not read yet): not started; SID files
+    (RFC 9595) are needed for the SID form; whether to support the name form is decided
+    after reading.
+  - Where encodings live: in the `ydb` crate for now (my call, owner may overrule).
 - **Phase 3 (datastore layer), not started.**
 - **Open decisions (owner):** persistence (snapshot, change log, or both); transaction
   unit (whole store, subtree, any path); where encodings live (`ydb` crate or separate);

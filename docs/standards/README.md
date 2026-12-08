@@ -10,7 +10,8 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 |---|---|---|
 | `rfc6020.txt` | YANG 1.0, a Data Modeling Language for NETCONF | YANG version 1 |
 | `rfc7950.txt` | The YANG 1.1 Data Modeling Language | YANG version 1.1; see [../yang-1.0-vs-1.1.md](../yang-1.0-vs-1.1.md) |
-| `rfc7951.txt` | JSON Encoding of Data Modeled with YANG | Format of `to_json` |
+| `rfc7951.txt` | JSON Encoding of Data Modeled with YANG | Format of `Ydb::encode_json` / `decode_json` (`schema/json.rs`). Read: §3 to §7 in full |
+| `rfc9254.txt` | Encoding of Data Modeled with YANG in CBOR | Planned: CBOR encoding (phase 2 of `../plan-yang-datastore.md`). Downloaded, not read yet |
 | `rfc8340.txt` | YANG Tree Diagrams | Format of `schema().tree()` |
 | `rfc8525.txt` | YANG Library | Describes which modules, revisions and features a schema has (obsoletes RFC 7895); used by schema mount |
 | `rfc8528.txt` | YANG Schema Mount | Planned: attach schemas at positions in the data tree |

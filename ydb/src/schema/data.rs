@@ -30,10 +30,10 @@ impl fmt::Display for Issue {
 
 /// Type checks for one leaf: identityref through the identity table,
 /// leafref through the target leaf's type (and, with `data`, its instances).
-struct Env<'a> {
-    set: &'a SchemaSet,
-    leaf: Vec<String>,
-    data: Option<&'a Node>,
+pub(super) struct Env<'a> {
+    pub(super) set: &'a SchemaSet,
+    pub(super) leaf: Vec<String>,
+    pub(super) data: Option<&'a Node>,
 }
 
 impl TypeEnv for Env<'_> {
