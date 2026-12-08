@@ -170,7 +170,7 @@ fn keys_and_types_are_enforced() {
     assert!(
         matches!(
             db.set(".routing.route[prefix=x].metric", "1"),
-            Err(Error::InvalidPath(_))
+            Err(Error::PathMismatch(_))
         ),
         "every key needed"
     );

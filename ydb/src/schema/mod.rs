@@ -171,6 +171,83 @@ pub enum Found<'a> {
     Any(&'a SNode),
 }
 
+/// What kind of problem a [`Warning`] reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum WarningKind {
+    /// A `uses` names a grouping that does not exist.
+    UnknownGrouping,
+    /// A grouping uses itself, directly or through other groupings.
+    RecursiveGrouping,
+    /// Groupings nest too deeply (more than 64 levels without repeating).
+    GroupingTooDeep,
+    /// A `refine` target is not in the grouping.
+    RefineTargetNotFound,
+    /// An `augment` target does not exist.
+    AugmentTargetNotFound,
+    /// A `type` names an unknown type; it is treated as `string`.
+    UnknownType,
+    /// A `range` or `length` restriction cannot be parsed and is dropped.
+    InvalidRestriction,
+    /// A `pattern` cannot be expressed as a Rust regex and is not checked.
+    PatternNotEnforced,
+    /// A `deviation` target does not exist.
+    DeviationTargetNotFound,
+    /// A `deviate` other than `not-supported` is ignored.
+    DeviationIgnored,
+}
+
+/// How much a [`Warning`] matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WarningClass {
+    /// A YANG feature this crate does not implement. Nothing is lost that was
+    /// not documented.
+    Unsupported,
+    /// A restriction that is kept in the schema but cannot be checked.
+    NotEnforced,
+    /// A reference that could not be resolved. The schema silently differs
+    /// from the module: nodes are missing, or a type fell back to `string`.
+    Unresolved,
+}
+
+impl WarningKind {
+    /// The class of this kind of warning.
+    pub fn class(self) -> WarningClass {
+        use WarningKind::*;
+        match self {
+            DeviationIgnored => WarningClass::Unsupported,
+            PatternNotEnforced => WarningClass::NotEnforced,
+            UnknownGrouping
+            | RecursiveGrouping
+            | GroupingTooDeep
+            | RefineTargetNotFound
+            | AugmentTargetNotFound
+            | UnknownType
+            | InvalidRestriction
+            | DeviationTargetNotFound => WarningClass::Unresolved,
+        }
+    }
+}
+
+/// A construct that was skipped or could not be resolved while compiling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    /// The kind of problem.
+    pub kind: WarningKind,
+    /// Module the statement is in.
+    pub module: String,
+    /// 1-based line in the module source.
+    pub line: usize,
+    /// Human-readable detail.
+    pub message: String,
+}
+
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}: {}", self.module, self.line, self.message)
+    }
+}
+
 /// A set of compiled YANG modules.
 #[derive(Default)]
 pub struct SchemaSet {
@@ -181,7 +258,9 @@ pub struct SchemaSet {
     ops: Vec<SNode>,
     identities: HashMap<QName, Vec<QName>>,
     prefixes: HashMap<String, String>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
+    lenient: bool,
+    journal: Vec<(String, Option<Source>)>,
 }
 
 impl std::fmt::Debug for SchemaSet {
@@ -212,8 +291,15 @@ impl SchemaSet {
     /// Load a `.yang` file and everything it imports or includes, then
     /// recompile. Returns the module name. The file's directory is added to
     /// the search path.
+    ///
+    /// On error nothing changes: the previously loaded modules stay as they were.
     pub fn load_file(&mut self, file: impl AsRef<FsPath>) -> Result<String> {
-        let file = file.as_ref();
+        self.journal.clear();
+        let r = self.load_file_inner(file.as_ref());
+        self.finish_load(r)
+    }
+
+    fn load_file_inner(&mut self, file: &FsPath) -> Result<String> {
         if let Some(dir) = file.parent() {
             self.add_search_path(if dir.as_os_str().is_empty() {
                 FsPath::new(".")
@@ -223,20 +309,36 @@ impl SchemaSet {
         }
         let name = self.read(file)?;
         self.resolve_deps()?;
-        self.recompile();
+        self.recompile()?;
         Ok(name)
     }
 
     /// Load a module by name from the search path (latest revision), then recompile.
+    ///
+    /// On error nothing changes: the previously loaded modules stay as they were.
     pub fn load_module(&mut self, name: &str) -> Result<()> {
+        self.journal.clear();
+        let r = self.load_module_inner(name);
+        self.finish_load(r)
+    }
+
+    fn finish_load<T>(&mut self, r: Result<T>) -> Result<T> {
+        if r.is_err() {
+            self.rollback();
+        }
+        self.journal.clear();
+        r
+    }
+
+    fn load_module_inner(&mut self, name: &str) -> Result<()> {
         if !self.sources.contains_key(name) {
             let f = self
                 .locate(name, None)
-                .ok_or_else(|| Error::NotFound(format!("module {name} in {:?}", self.search)))?;
+                .ok_or_else(|| self.not_found(name))?;
             self.read(&f)?;
         }
         self.resolve_deps()?;
-        self.recompile();
+        self.recompile()?;
         Ok(())
     }
 
@@ -246,16 +348,21 @@ impl SchemaSet {
         let idx = stmts
             .iter()
             .position(|s| s.keyword == "module" || s.keyword == "submodule")
-            .ok_or_else(|| Error::Yaml(format!("{}: no module statement", file.display())))?;
+            .ok_or_else(|| Error::Schema {
+                file: file.display().to_string(),
+                line: 0,
+                msg: "no module or submodule statement".into(),
+            })?;
         let stmt = stmts.swap_remove(idx);
         let name = stmt.arg().to_owned();
-        self.sources.insert(
+        let old = self.sources.insert(
             name.clone(),
             Source {
                 stmt,
                 file: file.to_path_buf(),
             },
         );
+        self.journal.push((name.clone(), old));
         Ok(name)
     }
 
@@ -285,14 +392,18 @@ impl SchemaSet {
                 if self.sources.contains_key(&name) {
                     continue;
                 }
-                let f = self.locate(&name, rev.as_deref()).ok_or_else(|| {
-                    Error::NotFound(format!(
-                        "YANG module `{name}` (search path: {:?})",
-                        self.search
-                    ))
-                })?;
+                let f = self
+                    .locate(&name, rev.as_deref())
+                    .ok_or_else(|| self.not_found(&name))?;
                 self.read(&f)?;
             }
+        }
+    }
+
+    fn not_found(&self, name: &str) -> Error {
+        Error::ModuleNotFound {
+            name: name.to_owned(),
+            search: format!("{:?}", self.search),
         }
     }
 
@@ -325,14 +436,54 @@ impl SchemaSet {
         best.map(|(_, p)| p)
     }
 
-    fn recompile(&mut self) {
+    /// Recompile from `sources`. Unless the schema is lenient, an unresolved
+    /// reference fails the load and keeps the previous compiled state.
+    fn recompile(&mut self) -> Result<()> {
         let out = compile::compile(&self.sources);
+        if !self.lenient {
+            let unresolved: Vec<&Warning> = out
+                .warnings
+                .iter()
+                .filter(|w| w.kind.class() == WarningClass::Unresolved)
+                .collect();
+            if let Some(w) = unresolved.first() {
+                let file = self
+                    .sources
+                    .get(&w.module)
+                    .map_or_else(|| w.module.clone(), |s| s.file.display().to_string());
+                return Err(Error::Schema {
+                    file,
+                    line: w.line,
+                    msg: format!(
+                        "{} ({} unresolved reference(s) in total; \
+                         set_lenient_schema(true) loads the module anyway)",
+                        w.message,
+                        unresolved.len()
+                    ),
+                });
+            }
+        }
         self.modules = out.modules;
         self.roots = out.roots;
         self.ops = out.ops;
         self.identities = out.identities;
         self.prefixes = out.prefixes;
         self.warnings = out.warnings;
+        Ok(())
+    }
+
+    /// Undo the source changes of a failed load.
+    fn rollback(&mut self) {
+        for (name, old) in self.journal.drain(..).rev() {
+            match old {
+                Some(src) => {
+                    self.sources.insert(name, src);
+                }
+                None => {
+                    self.sources.remove(&name);
+                }
+            }
+        }
     }
 
     /// Loaded modules (submodules are folded into their modules).
@@ -347,8 +498,17 @@ impl SchemaSet {
     pub fn operations(&self) -> &[SNode] {
         &self.ops
     }
+    /// Strict (default): loading fails with [`Error::Schema`] when a module
+    /// has a [`WarningClass::Unresolved`] problem (unknown grouping or type,
+    /// missing `augment`/`refine`/`deviation` target, bad range or length).
+    /// Lenient: the module loads anyway, the problem is only a [`Warning`], and
+    /// what could not be resolved is missing from the schema.
+    pub fn set_lenient_schema(&mut self, lenient: bool) {
+        self.lenient = lenient;
+    }
+
     /// Constructs that were skipped or could not be resolved.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Warning] {
         &self.warnings
     }
 

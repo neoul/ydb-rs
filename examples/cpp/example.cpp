@@ -1,6 +1,8 @@
 // C++ example and smoke test for ydb.hpp.
 #include <cassert>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <unistd.h>
@@ -71,6 +73,38 @@ int main() {
             assert(e.code() == YDB_E_INVALID);
         }
         assert(y.validate().find("type") != std::string::npos); // mandatory `type` is missing
+    }
+
+    // Error codes: path vs data mismatch, YANG schema and module errors.
+    {
+        auto code_of = [](auto&& fn) {
+            try {
+                fn();
+            } catch (const ydb::Error& e) {
+                return static_cast<int>(e.code());
+            }
+            return 0;
+        };
+        auto module = [](const std::string& name, const std::string& text) {
+            auto dir = std::filesystem::temp_directory_path() / ("ydb-cpp-" + std::to_string(getpid()));
+            std::filesystem::create_directories(dir);
+            auto path = (dir / (name + ".yang")).string();
+            std::ofstream(path) << text;
+            return path;
+        };
+        ydb::DataBlock p("cpp-paths");
+        p.write("a: [1, 2]\n");
+        assert(code_of([&] { p.set(".a[", "1"); }) == YDB_E_PATH);
+        assert(code_of([&] { p.set(".a.x", "1"); }) == YDB_E_PATH_MISMATCH);
+
+        ydb::DataBlock y("cpp-codes");
+        assert(code_of([&] { y.load_yang(module("bad", "module bad {")); }) == YDB_E_SCHEMA);
+        const auto imp = module("m", "module m { namespace \"urn:m\"; prefix m; import no-such-module { prefix x; } }");
+        assert(code_of([&] { y.load_yang(imp); }) == YDB_E_MODULE_NOT_FOUND);
+        const auto ug = module("ug", "module ug { namespace \"urn:ug\"; prefix ug; container c { uses nope; } }");
+        assert(code_of([&] { y.load_yang(ug); }) == YDB_E_SCHEMA);
+        y.set_lenient_schema(true);
+        y.load_yang(ug);
     }
 
     // IPC with a writable subscriber.

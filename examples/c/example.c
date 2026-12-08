@@ -1,11 +1,25 @@
 /* C example and smoke test for libydb (Rust). */
+#define _POSIX_C_SOURCE 200809L /* mkdtemp, getpid under -std=c11 */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "ydb.h"
 
 static int changes;
+
+/* Write a .yang file into a fresh temp directory; returns the path in `path`. */
+static void write_module(char *path, size_t size, const char *name, const char *text)
+{
+    char dir[] = "/tmp/ydb-c-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    snprintf(path, size, "%s/%s.yang", dir, name);
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    fputs(text, f);
+    fclose(f);
+}
 
 static void on_change(void *user, char op, const char *path, const char *old_value, const char *new_value)
 {
@@ -83,6 +97,27 @@ int main(void)
     assert(v && strcmp(v, "10.0.0.0/8") == 0);
     ydb_free(v);
     assert(ydb_remove(db, ".routing.route[prefix=10.0.0.0/8][next-hop=192.0.2.1].prefix", NULL) == YDB_E_INVALID);
+
+    /* Error codes: path vs data mismatch, YANG schema and module errors. */
+    assert(ydb_write(db, "a: [1, 2]\n") == YDB_OK);
+    assert(ydb_set(db, ".a[", "1", NULL) == YDB_E_PATH);          /* malformed */
+    assert(ydb_set(db, ".a.x", "1", NULL) == YDB_E_PATH_MISMATCH); /* not an index */
+    assert(ydb_set(db, ".a[9]", "1", NULL) == YDB_E_PATH_MISMATCH);
+    {
+        ydb_t *y = ydb_open("c-codes");
+        char path[128];
+        write_module(path, sizeof path, "bad", "module bad {");
+        assert(ydb_load_yang(y, path) == YDB_E_SCHEMA);
+        write_module(path, sizeof path, "m",
+                     "module m { namespace \"urn:m\"; prefix m; import no-such-module { prefix x; } }");
+        assert(ydb_load_yang(y, path) == YDB_E_MODULE_NOT_FOUND);
+        write_module(path, sizeof path, "ug",
+                     "module ug { namespace \"urn:ug\"; prefix ug; container c { uses nope; } }");
+        assert(ydb_load_yang(y, path) == YDB_E_SCHEMA);          /* strict by default */
+        assert(ydb_set_lenient_schema(y, 1) == YDB_OK);
+        assert(ydb_load_yang(y, path) == YDB_OK);
+        ydb_close(y);
+    }
 
     /* IPC: publisher and subscriber in one process. */
     char addr[64];

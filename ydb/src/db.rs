@@ -383,6 +383,15 @@ impl Ydb {
             .add_search_path(dir);
     }
 
+    /// Strict (default): loading a YANG module fails when it has an unresolved
+    /// reference (see [`SchemaSet::set_lenient_schema`]). Lenient: it loads and
+    /// the problem is a warning. Applies to modules loaded after this call.
+    pub fn set_lenient_schema(&mut self, lenient: bool) {
+        self.schema
+            .get_or_insert_with(SchemaSet::new)
+            .set_lenient_schema(lenient);
+    }
+
     /// Use an already loaded schema.
     pub fn set_schema(&mut self, schema: SchemaSet) {
         self.schema = Some(schema);

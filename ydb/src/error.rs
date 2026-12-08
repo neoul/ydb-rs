@@ -7,9 +7,33 @@ pub enum Error {
     /// The YAML input could not be parsed or uses an unsupported construct.
     #[error("YAML error: {0}")]
     Yaml(String),
+    /// A YANG module is unusable: bad syntax, no `module` statement, or (unless
+    /// the schema is lenient) a reference that cannot be resolved. `line` is 0
+    /// when the problem is not at a specific line.
+    #[error("YANG error: {}", schema_where(file, *line, msg))]
+    Schema {
+        /// The `.yang` file.
+        file: String,
+        /// 1-based line, or 0.
+        line: usize,
+        /// What is wrong.
+        msg: String,
+    },
+    /// A YANG module (given by `import`, `include` or by name) is not on the search path.
+    #[error("YANG module `{name}` not found (search path: {search})")]
+    ModuleNotFound {
+        /// The module name.
+        name: String,
+        /// The search path that was tried.
+        search: String,
+    },
     /// A path or query expression is malformed, or cannot be used for this operation.
     #[error("invalid path: {0}")]
     InvalidPath(String),
+    /// The path is well formed but does not fit the data it addresses: a
+    /// non-index key on a sequence, an index out of range, wrong list keys.
+    #[error("path does not match the data: {0}")]
+    PathMismatch(String),
     /// The addressed node does not exist.
     #[error("not found: {0}")]
     NotFound(String),
@@ -43,6 +67,14 @@ pub enum Error {
     /// An operating-system I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+fn schema_where(file: &str, line: usize, msg: &str) -> String {
+    if line == 0 {
+        format!("{file}: {msg}")
+    } else {
+        format!("{file}:{line}: {msg}")
+    }
 }
 
 /// Result type used throughout the crate.

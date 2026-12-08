@@ -15,6 +15,7 @@ fn main() {
     let t = std::time::Instant::now();
     for f in &files {
         let mut s = ydb::SchemaSet::new();
+        s.set_lenient_schema(true); // collect every gap instead of stopping at the first
         for extra in &args[1..] {
             s.add_search_path(extra);
         }
@@ -24,15 +25,7 @@ fn main() {
                 if !s.warnings().is_empty() {
                     warned += 1;
                     for w in s.warnings() {
-                        let k = w
-                            .split(": ")
-                            .nth(1)
-                            .unwrap_or(w)
-                            .split('`')
-                            .next()
-                            .unwrap_or("")
-                            .to_string();
-                        *kinds.entry(k).or_default() += 1;
+                        *kinds.entry(format!("{:?}", w.kind)).or_default() += 1;
                         if std::env::var("V").is_ok() {
                             println!("  W {w}");
                         }

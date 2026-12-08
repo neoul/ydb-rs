@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::parse::Stmt;
 use super::types::{QName, Type};
-use super::{ModuleInfo, SKind, SNode, Source};
+use super::{ModuleInfo, SKind, SNode, Source, Warning, WarningKind};
 use crate::yang::LeafType;
 
 type FrameId = usize;
@@ -23,8 +23,10 @@ struct Frame {
     parent: Option<FrameId>,
 }
 
-struct Def {
-    stmt: Stmt,
+/// A typedef or grouping. Borrows the statement from the module sources, so
+/// expanding a grouping with `uses` never copies its definition.
+struct Def<'a> {
+    stmt: &'a Stmt,
     frame: FrameId,
 }
 
@@ -40,16 +42,18 @@ pub(crate) struct Output {
     pub ops: Vec<SNode>,
     pub identities: HashMap<QName, Vec<QName>>,
     pub prefixes: HashMap<String, String>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 struct Compiler<'a> {
     sources: &'a BTreeMap<String, Source>,
     frames: Vec<Frame>,
-    defs: Vec<Def>,
+    defs: Vec<Def<'a>>,
     mods: HashMap<String, ModCtx>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     depth: usize,
+    /// Groupings being expanded right now, to catch a grouping that uses itself.
+    expanding: Vec<DefId>,
 }
 
 const DATA_DEFS: &[&str] = &[
@@ -62,6 +66,16 @@ const DATA_DEFS: &[&str] = &[
     "anyxml",
     "uses",
 ];
+
+/// `type string;`, the type of a leaf that declares none.
+fn string_type(line: usize) -> Stmt {
+    Stmt {
+        keyword: "type".into(),
+        arg: Some("string".into()),
+        subs: vec![],
+        line,
+    }
+}
 
 fn split_prefix(name: &str) -> (Option<&str>, &str) {
     match name.split_once(':') {
@@ -108,8 +122,13 @@ fn find_schema<'n>(nodes: &'n [SNode], path: &[String]) -> Option<&'n SNode> {
 }
 
 impl<'a> Compiler<'a> {
-    fn warn(&mut self, module: &str, line: usize, msg: String) {
-        self.warnings.push(format!("{module}:{line}: {msg}"));
+    fn warn(&mut self, kind: WarningKind, module: &str, line: usize, message: String) {
+        self.warnings.push(Warning {
+            kind,
+            module: module.to_owned(),
+            line,
+            message,
+        });
     }
 
     /// The module statement plus the bodies of its included submodules.
@@ -126,7 +145,7 @@ impl<'a> Compiler<'a> {
         out
     }
 
-    fn new_frame(&mut self, module: &str, parent: Option<FrameId>, stmts: &[&Stmt]) -> FrameId {
+    fn new_frame(&mut self, module: &str, parent: Option<FrameId>, stmts: &[&'a Stmt]) -> FrameId {
         let id = self.frames.len();
         self.frames.push(Frame {
             module: module.to_owned(),
@@ -139,10 +158,7 @@ impl<'a> Compiler<'a> {
                 let is_typedef = s.keyword == "typedef";
                 if is_typedef || s.keyword == "grouping" {
                     let d = self.defs.len();
-                    self.defs.push(Def {
-                        stmt: s.clone(),
-                        frame: id,
-                    });
+                    self.defs.push(Def { stmt: s, frame: id });
                     let f = &mut self.frames[id];
                     let map = if is_typedef {
                         &mut f.typedefs
@@ -157,7 +173,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// Frame for the body of `stmt` if it defines typedefs or groupings.
-    fn local_frame(&mut self, stmt: &Stmt, frame: FrameId) -> FrameId {
+    fn local_frame(&mut self, stmt: &'a Stmt, frame: FrameId) -> FrameId {
         if stmt
             .subs
             .iter()
@@ -229,15 +245,17 @@ impl<'a> Compiler<'a> {
             (None, Some(b)) => Type::builtin(b, leaf_module),
             _ => match self.lookup(frame, &name, true) {
                 Some(d) if self.depth < 64 => {
-                    let (st, dframe) = (self.defs[d].stmt.clone(), self.defs[d].frame);
+                    let (st, dframe) = (self.defs[d].stmt, self.defs[d].frame);
                     self.depth += 1;
-                    let inner = st.sub("type").cloned().unwrap_or(Stmt {
-                        keyword: "type".into(),
-                        arg: Some("string".into()),
-                        subs: vec![],
-                        line: st.line,
-                    });
-                    let (mut t, d2) = self.resolve_type(&inner, dframe, leaf_module);
+                    let fallback;
+                    let inner = match st.sub("type") {
+                        Some(t) => t,
+                        None => {
+                            fallback = string_type(st.line);
+                            &fallback
+                        }
+                    };
+                    let (mut t, d2) = self.resolve_type(inner, dframe, leaf_module);
                     self.depth -= 1;
                     default = st.sub_arg("default").map(str::to_owned).or(d2);
                     t.name = name.clone();
@@ -246,6 +264,7 @@ impl<'a> Compiler<'a> {
                 _ => {
                     let m = self.frames[frame].module.clone();
                     self.warn(
+                        WarningKind::UnknownType,
                         &m,
                         ts.line,
                         format!("unknown type `{name}`; treated as string"),
@@ -269,10 +288,10 @@ impl<'a> Compiler<'a> {
                 "length" => ty.add_length(s.arg()),
                 "pattern" => {
                     let invert = s.sub_arg("modifier") == Some("invert-match");
-                    match ty.add_pattern(s.arg(), invert) {
-                        Some(w) => Err(w),
-                        None => Ok(()),
+                    if let Some(w) = ty.add_pattern(s.arg(), invert) {
+                        self.warn(WarningKind::PatternNotEnforced, &module, s.line, w);
                     }
+                    Ok(())
                 }
                 "enum" => {
                     enums.push(s.arg().to_owned());
@@ -303,7 +322,7 @@ impl<'a> Compiler<'a> {
                 _ => Ok(()),
             };
             if let Err(e) = r {
-                self.warn(&module, s.line, e);
+                self.warn(WarningKind::InvalidRestriction, &module, s.line, e);
             }
         }
         if !enums.is_empty() {
@@ -317,7 +336,7 @@ impl<'a> Compiler<'a> {
 
     fn children(
         &mut self,
-        stmt: &Stmt,
+        stmt: &'a Stmt,
         frame: FrameId,
         ns: &str,
         config: bool,
@@ -360,7 +379,7 @@ impl<'a> Compiler<'a> {
         (min, max)
     }
 
-    fn node(&mut self, s: &Stmt, frame: FrameId, ns: &str, config: bool, out: &mut Vec<SNode>) {
+    fn node(&mut self, s: &'a Stmt, frame: FrameId, ns: &str, config: bool, out: &mut Vec<SNode>) {
         let user_ordered = s.sub_arg("ordered-by") == Some("user");
         match s.keyword.as_str() {
             "container" => {
@@ -409,13 +428,15 @@ impl<'a> Compiler<'a> {
             }
             "leaf" | "leaf-list" => {
                 let frame2 = self.local_frame(s, frame);
-                let ts = s.sub("type").cloned().unwrap_or(Stmt {
-                    keyword: "type".into(),
-                    arg: Some("string".into()),
-                    subs: vec![],
-                    line: s.line,
-                });
-                let (ty, tdefault) = self.resolve_type(&ts, frame2, ns);
+                let fallback;
+                let ts = match s.sub("type") {
+                    Some(t) => t,
+                    None => {
+                        fallback = string_type(s.line);
+                        &fallback
+                    }
+                };
+                let (ty, tdefault) = self.resolve_type(ts, frame2, ns);
                 let kind = if s.keyword == "leaf" {
                     SKind::Leaf {
                         ty,
@@ -467,16 +488,24 @@ impl<'a> Compiler<'a> {
                 let frame2 = self.local_frame(s, frame);
                 // Every rpc/action has input and output, written or not (augments target them).
                 for (kw, kind) in [("input", SKind::Input), ("output", SKind::Output)] {
-                    let empty = Stmt {
-                        keyword: kw.into(),
-                        arg: None,
-                        subs: vec![],
-                        line: s.line,
+                    let io = s.sub(kw);
+                    let empty;
+                    let mut c = match io {
+                        Some(io) => self.base_node(io, ns, kind, kw == "input"),
+                        None => {
+                            empty = Stmt {
+                                keyword: kw.into(),
+                                arg: None,
+                                subs: vec![],
+                                line: s.line,
+                            };
+                            self.base_node(&empty, ns, kind, kw == "input")
+                        }
                     };
-                    let io = s.sub(kw).unwrap_or(&empty);
-                    let mut c = self.base_node(io, ns, kind, kw == "input");
                     c.name = kw.to_owned();
-                    self.children(io, frame2, ns, kw == "input", &mut c.children);
+                    if let Some(io) = io {
+                        self.children(io, frame2, ns, kw == "input", &mut c.children);
+                    }
                     n.children.push(c);
                 }
                 out.push(n);
@@ -492,7 +521,7 @@ impl<'a> Compiler<'a> {
 
     fn case_or_shorthand(
         &mut self,
-        c: &Stmt,
+        c: &'a Stmt,
         frame: FrameId,
         ns: &str,
         config: bool,
@@ -527,30 +556,51 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn uses(&mut self, s: &Stmt, frame: FrameId, ns: &str, config: bool, out: &mut Vec<SNode>) {
+    fn uses(&mut self, s: &'a Stmt, frame: FrameId, ns: &str, config: bool, out: &mut Vec<SNode>) {
         let module = self.frames[frame].module.clone();
         let Some(d) = self.lookup(frame, s.arg(), false) else {
-            self.warn(&module, s.line, format!("unknown grouping `{}`", s.arg()));
+            self.warn(
+                WarningKind::UnknownGrouping,
+                &module,
+                s.line,
+                format!("unknown grouping `{}`", s.arg()),
+            );
             return;
         };
+        // RFC 7950 forbids a grouping that uses itself, directly or through
+        // others. Stop at the first repeat: a depth limit alone overflows the
+        // stack, and `uses g; uses g;` inside `g` would expand 2^depth times.
+        if self.expanding.contains(&d) {
+            self.warn(
+                WarningKind::RecursiveGrouping,
+                &module,
+                s.line,
+                format!("grouping `{}` uses itself", s.arg()),
+            );
+            return;
+        }
         if self.depth > 64 {
             self.warn(
+                WarningKind::GroupingTooDeep,
                 &module,
                 s.line,
                 format!("grouping `{}` nests too deeply", s.arg()),
             );
             return;
         }
-        let (gstmt, gframe) = (self.defs[d].stmt.clone(), self.defs[d].frame);
+        let (gstmt, gframe) = (self.defs[d].stmt, self.defs[d].frame);
         self.depth += 1;
+        self.expanding.push(d);
         let mut nodes = Vec::new();
-        self.children(&gstmt, gframe, ns, config, &mut nodes);
+        self.children(gstmt, gframe, ns, config, &mut nodes);
+        self.expanding.pop();
         self.depth -= 1;
         for r in s.subs_of("refine") {
             let path = schema_path(r.arg());
             match find_schema_mut(&mut nodes, &path) {
                 Some(t) => refine(t, r),
                 None => self.warn(
+                    WarningKind::RefineTargetNotFound,
                     &module,
                     r.line,
                     format!("refine target `{}` not found", r.arg()),
@@ -561,6 +611,7 @@ impl<'a> Compiler<'a> {
             let path = schema_path(a.arg());
             let Some(target) = find_schema(&nodes, &path) else {
                 self.warn(
+                    WarningKind::AugmentTargetNotFound,
                     &module,
                     a.line,
                     format!("augment target `{}` not found in grouping", a.arg()),
@@ -579,7 +630,7 @@ impl<'a> Compiler<'a> {
 
     fn augment_body(
         &mut self,
-        a: &Stmt,
+        a: &'a Stmt,
         frame: FrameId,
         ns: &str,
         config: bool,
@@ -672,6 +723,7 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
         mods: HashMap::new(),
         warnings: Vec::new(),
         depth: 0,
+        expanding: Vec::new(),
     };
     let mut modules = Vec::new();
     let mut prefixes = HashMap::new();
@@ -742,8 +794,8 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
             for s in &st.subs {
                 match s.keyword.as_str() {
                     "rpc" | "notification" => c.node(s, top, name, true, &mut ops),
-                    "augment" => augments.push((s.clone(), top, name.clone())),
-                    "deviation" => deviations.push((s.clone(), name.clone())),
+                    "augment" => augments.push((s, top, name.clone())),
+                    "deviation" => deviations.push((s, name.clone())),
                     k if DATA_DEFS.contains(&k) => c.node(s, top, name, true, &mut roots),
                     _ => {}
                 }
@@ -762,7 +814,7 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
                 Some(t) => {
                     let (tconfig, is_choice) = (t.config, matches!(t.kind, SKind::Choice { .. }));
                     let mut add = Vec::new();
-                    c.augment_body(&a, frame, &ns, tconfig, is_choice, &mut add);
+                    c.augment_body(a, frame, &ns, tconfig, is_choice, &mut add);
                     let t = match find_schema_mut(&mut roots, &path) {
                         Some(t) => t,
                         None => find_schema_mut(&mut ops, &path).unwrap(),
@@ -780,6 +832,7 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
     }
     for (a, _, ns) in &augments {
         c.warn(
+            WarningKind::AugmentTargetNotFound,
             ns,
             a.line,
             format!("augment target `{}` not found", a.arg()),
@@ -799,6 +852,7 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
             match (siblings, last.first()) {
                 (Some(sib), Some(l)) => sib.retain(|n| &n.name != l),
                 _ => c.warn(
+                    WarningKind::DeviationTargetNotFound,
                     &ns,
                     d.line,
                     format!("deviation target `{}` not found", d.arg()),
@@ -806,6 +860,7 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
             }
         } else {
             c.warn(
+                WarningKind::DeviationIgnored,
                 &ns,
                 d.line,
                 format!(

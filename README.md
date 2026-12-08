@@ -26,6 +26,45 @@ sudo make install PREFIX=/usr/local   # lib, header, CLI, pkg-config 설치
 
 요구 사항: Rust 1.82+, (C/C++) gcc/g++, (Python) 3.9+, (TypeScript) Node.js 22.18+.
 
+### Test 실행
+
+`make test`가 전부 실행합니다. 언어별로 따로 돌릴 수도 있습니다.
+
+| 대상 | 명령 | 내용 |
+|---|---|---|
+| Rust | `make test-rust` (= `cargo test --workspace`) | core 단위·통합 test, doc test, FFI 오류 코드 매핑 |
+| C | `make test-c` | `examples/c/example.c`를 `-Wall -Wextra -Werror`로 빌드해 실행 (assert 기반) |
+| C++ | `make test-cpp` | `examples/cpp/example.cpp` |
+| Python | `make test-python` | `bindings/python/test_ydb.py` (`unittest`) |
+| TypeScript | `make test-ts` | `bindings/typescript/test/ydb.test.ts` (`node --test`) |
+
+C, C++, Python, TypeScript test는 먼저 `cargo build --release`로 `target/release/libydb.so`를 만든 뒤 그 library를 씁니다(`make`가 순서를 맞춥니다). Python이나 TypeScript test 파일을 직접 실행하려면 library 경로를 알려 줘야 합니다.
+
+```sh
+(cd bindings/python && YDB_LIBRARY=$OLDPWD/target/release/libydb.so python3 -m unittest -v test_ydb)
+(cd bindings/typescript && YDB_LIBRARY=$OLDPWD/target/release/libydb.so node --test test/ydb.test.ts)
+```
+
+자주 쓰는 Rust test 실행:
+
+```sh
+cargo test -p ydb                          # core crate 전체
+cargo test -p ydb --test schema_errors     # YANG 오류·경고 test 한 파일
+cargo test -p ydb --test schema_errors syntax_   # 이름에 syntax_가 들어간 test만
+cargo test -p ydb -- --nocapture           # 출력 보기
+cargo clippy --workspace --all-targets     # lint
+cargo fmt --all --check                    # 형식 검사
+```
+
+| Rust test 파일 | 다루는 것 |
+|---|---|
+| `ydb/tests/schema_errors.rs` | YANG 모듈의 오류 하나하나: 문법 오류 9종과 줄 번호, 모듈 못 찾음, 로드 실패 시 상태 복원, 경고 종류별(strict에서 실패 / lenient에서 경고) |
+| `ydb/tests/schema.rs` | 실제 IETF 모듈(ietf-interfaces, ietf-ip, iana-if-type)에 대한 data 검증 |
+| `ydb/tests/yang.rs` | `!yang!` tag 기반 list, leaf-list, 타입 |
+| `ydb/tests/ipc.rs` | publish/subscribe 동기화 |
+
+YANG test용 모듈은 `ydb/tests/yang/`에 있고, 오류 test는 모듈을 임시 directory에 직접 써서 만듭니다. 모듈 수백 개를 한꺼번에 컴파일해 보는 점검은 `cargo run --release -p ydb --example yangcheck -- DIR`입니다.
+
 ## Path 문법
 
 모든 API에서 두 가지 문법을 같이 쓸 수 있습니다. 결과로 보고되는 path(hook, query, walk)는 yq 형식입니다.
@@ -113,7 +152,7 @@ ydb -y ietf-ip.yang -y iana-if-type.yang -t                     # tree 출력
 ydb -y ietf-ip.yang -Y /usr/share/yang -f config.yaml -V        # 로드 후 전체 검증
 ```
 
-C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `validate`(JSON), `schema_tree`를 씁니다.
+C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `set_lenient_schema`, `validate`(JSON), `schema_tree`를 씁니다.
 
 **지원 범위**
 
@@ -130,10 +169,39 @@ C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `va
 - **자동 구조화**: schema가 list라고 하면 tag 없이 써도 key로 색인되고, `[name=eth0]` path가 바로 동작합니다. 없는 list는 path 쓰기 시 schema 모양대로 만들어집니다.
 - **all-or-nothing write**: `write()`는 모든 문서를 검사한 뒤 적용하므로 일부가 틀리면 아무것도 바뀌지 않습니다.
 - **strict / lenient**: 기본은 strict로, 모듈에 없는 data를 거부합니다. `set_strict(false)`로 바꾸면 모르는 data는 그대로 저장하고 아는 data만 검사합니다.
+- **모듈 오류와 경고**: 모듈을 읽거나 컴파일하다 만나는 문제는 세 부류입니다.
+
+  | 종류 (`WarningClass`) | 예 | 기본 동작 |
+  |---|---|---|
+  | `Unresolved` | 없는 grouping/type, 대상 없는 `augment`/`refine`/`deviation`, 재귀 grouping, 해석할 수 없는 range/length | **로드 실패** (`Error::Schema`, C `YDB_E_SCHEMA`). schema가 모듈과 조용히 달라지기 때문입니다. type은 `string`으로 바뀌어 range·pattern 검사가 사라지고, 노드는 빠집니다. |
+  | `NotEnforced` | Rust regex로 바꿀 수 없는 `pattern` | 로드됨, 경고. 그 pattern은 검사하지 않습니다. |
+  | `Unsupported` | `deviate add/replace/delete` | 로드됨, 경고. |
+
+  `set_lenient_schema(true)`(CLI `--lenient-schema`)로 바꾸면 `Unresolved`도 경고로만 남기고 로드합니다. 풀리지 않은 부분은 schema에서 빠집니다. 로드가 실패하면 이전에 로드한 모듈은 그대로입니다. 경고는 `SchemaSet::warnings()`에서 `kind`, 모듈, 줄 번호, 메시지로 읽습니다.
 - **IPC**: 원격에서 받은 변경도 같은 schema로 검사하고, 맞지 않는 변경은 경고를 남기고 건너뜁니다.
 - **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`cargo run --example yangcheck -- DIR`).
 
 **아직 하지 않는 것**: `when`/`must` XPath 평가, `if-feature`(모든 feature 활성으로 간주), `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
+
+## 오류 코드
+
+Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `ydb::Error::code()`, Python은 `YdbError.code`, TypeScript는 `YdbError.code`로 같은 값을 받습니다.
+
+| Rust `Error` | C | 의미 |
+|---|---|---|
+| `Yaml` | `YDB_E_YAML` (2) | YAML 입력이 잘못되었거나 지원하지 않는 구문 |
+| `InvalidPath` | `YDB_E_PATH` (3) | path 문법 오류, 또는 이 연산에 쓸 수 없는 path (wildcard 등) |
+| `PathMismatch` | `YDB_E_PATH_MISMATCH` (16) | 문법은 맞지만 data와 안 맞는 path: sequence에 index 아닌 key, 범위 밖 index, list key 불일치 |
+| `NotFound` | `YDB_E_NOT_FOUND` (4) | 해당 node 없음 |
+| `Validation` | `YDB_E_INVALID` (13) | data가 YANG type, key, schema 위반 |
+| `Schema { file, line, msg }` | `YDB_E_SCHEMA` (14) | `.yang` 모듈 문법 오류, `module` 구문 없음, (strict일 때) 풀리지 않는 참조 |
+| `ModuleNotFound { name, search }` | `YDB_E_MODULE_NOT_FOUND` (15) | import/include/이름으로 지정한 모듈이 search path에 없음 |
+| `Deserialize` / `Serialize` | `YDB_E_TYPE` (5) | Rust 타입 변환 실패 |
+| `InvalidAddress` / `InvalidFlags` | `YDB_E_INVALID_ARGS` (1) | 잘못된 주소·flag·인자 |
+| `NotConnected` / `AlreadyConnected` | `YDB_E_NO_CONN` (8) / `YDB_E_CONN` (9) | IPC 연결 상태 |
+| `Timeout` / `Protocol` / `Io` | `YDB_E_TIMEOUT` (7) / `YDB_E_PROTOCOL` (10) / `YDB_E_IO` (6) | IPC·OS 오류 |
+
+`YDB_E_BUSY` (11)는 callback 안에서의 재진입, `YDB_E_PANIC` (12)는 내부 오류입니다.
 
 ## libydb 대응표
 

@@ -177,7 +177,7 @@ fn resolve_from(cur: Option<&Node>, path: Path, steps: &[Step]) -> Result<Path> 
             Step::Key(k) => match cur {
                 Some(node) if node.is_seq() => {
                     let i: usize = k.parse().map_err(|_| {
-                        Error::InvalidPath(format!("{path} is a sequence; `{k}` is not an index"))
+                        Error::PathMismatch(format!("{path} is a sequence; `{k}` is not an index"))
                     })?;
                     (Seg::Index(i), node.get_index(i))
                 }
@@ -187,7 +187,7 @@ fn resolve_from(cur: Option<&Node>, path: Path, steps: &[Step]) -> Result<Path> 
             Step::Index(i) => match cur {
                 Some(node) if node.is_mapping() => {
                     if *i < 0 {
-                        return Err(Error::InvalidPath(format!(
+                        return Err(Error::PathMismatch(format!(
                             "{path} is a mapping; negative index {i}"
                         )));
                     }
@@ -199,7 +199,7 @@ fn resolve_from(cur: Option<&Node>, path: Path, steps: &[Step]) -> Result<Path> 
                     let len = node.len();
                     let idx = if *i < 0 {
                         resolve_index(*i, len).ok_or_else(|| {
-                            Error::InvalidPath(format!("index {i} out of range at {path}"))
+                            Error::PathMismatch(format!("index {i} out of range at {path}"))
                         })?
                     } else {
                         *i as usize
@@ -207,7 +207,7 @@ fn resolve_from(cur: Option<&Node>, path: Path, steps: &[Step]) -> Result<Path> 
                     (Seg::Index(idx), node.get_index(idx))
                 }
                 None if *i < 0 => {
-                    return Err(Error::InvalidPath(format!(
+                    return Err(Error::PathMismatch(format!(
                         "index {i} on missing sequence {path}"
                     )))
                 }
@@ -242,7 +242,7 @@ fn resolve_from(cur: Option<&Node>, path: Path, steps: &[Step]) -> Result<Path> 
                         (Seg::Index(c.len()), None)
                     }
                     Some(_) => {
-                        return Err(Error::InvalidPath(format!(
+                        return Err(Error::PathMismatch(format!(
                             "{path} is not a sequence; cannot append"
                         )))
                     }

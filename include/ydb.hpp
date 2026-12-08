@@ -120,6 +120,9 @@ public:
     void load_yang(const std::string& file) { detail::check(ydb_load_yang(db_.get(), file.c_str())); }
     void add_yang_path(const std::string& dir) { detail::check(ydb_add_yang_path(db_.get(), dir.c_str())); }
     void set_strict(bool strict) { detail::check(ydb_set_strict(db_.get(), strict ? 1 : 0)); }
+    void set_lenient_schema(bool lenient) {
+        detail::check(ydb_set_lenient_schema(db_.get(), lenient ? 1 : 0));
+    }
     /// JSON array of {"path", "message"}; "[]" when the tree is valid.
     std::string validate() const { return detail::take(ydb_validate(db_.get())).value_or("[]"); }
     std::optional<std::string> schema_tree() const { return detail::take(ydb_schema_tree(db_.get())); }

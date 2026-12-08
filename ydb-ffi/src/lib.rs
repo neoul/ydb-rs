@@ -38,6 +38,9 @@ pub const YDB_E_PROTOCOL: ydb_res = 10;
 pub const YDB_E_BUSY: ydb_res = 11;
 pub const YDB_E_PANIC: ydb_res = 12;
 pub const YDB_E_INVALID: ydb_res = 13;
+pub const YDB_E_SCHEMA: ydb_res = 14;
+pub const YDB_E_MODULE_NOT_FOUND: ydb_res = 15;
+pub const YDB_E_PATH_MISMATCH: ydb_res = 16;
 
 pub const YDB_WALK_LEAF_ONLY: c_int = 1;
 pub const YDB_WALK_VALUE_ONLY: c_int = 2;
@@ -63,6 +66,9 @@ fn clear_error() {
 fn code(e: &Error) -> ydb_res {
     match e {
         Error::Yaml(_) => YDB_E_YAML,
+        Error::Schema { .. } => YDB_E_SCHEMA,
+        Error::ModuleNotFound { .. } => YDB_E_MODULE_NOT_FOUND,
+        Error::PathMismatch(_) => YDB_E_PATH_MISMATCH,
         Error::InvalidPath(_) => YDB_E_PATH,
         Error::NotFound(_) => YDB_E_NOT_FOUND,
         Error::Deserialize(_) | Error::Serialize(_) => YDB_E_TYPE,
@@ -392,6 +398,16 @@ pub unsafe extern "C" fn ydb_add_yang_path(db: *mut ydb_t, dir: *const c_char) -
 pub unsafe extern "C" fn ydb_set_strict(db: *mut ydb_t, strict: c_int) -> ydb_res {
     res(with_db(db, |d| {
         d.set_strict(strict != 0);
+        Ok(())
+    }))
+}
+
+/// Strict (0, default): loading a module with an unresolved reference fails with
+/// `YDB_E_SCHEMA`. Lenient (1): it loads and the problem is only a warning.
+#[no_mangle]
+pub unsafe extern "C" fn ydb_set_lenient_schema(db: *mut ydb_t, lenient: c_int) -> ydb_res {
+    res(with_db(db, |d| {
+        d.set_lenient_schema(lenient != 0);
         Ok(())
     }))
 }
@@ -728,4 +744,28 @@ pub unsafe extern "C" fn ydb_whisper_write(db: *mut ydb_t, assignment: *const c_
 #[no_mangle]
 pub unsafe extern "C" fn ydb_whisper_delete(db: *mut ydb_t, path: *const c_char) -> ydb_res {
     res(with_db(db, |d| Ok(d.whisper_delete(s(path, "path")?)?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_errors_map_to_their_own_codes() {
+        let schema = Error::Schema {
+            file: "m.yang".into(),
+            line: 3,
+            msg: "x".into(),
+        };
+        assert_eq!(code(&schema), YDB_E_SCHEMA);
+        let missing = Error::ModuleNotFound {
+            name: "m".into(),
+            search: "[]".into(),
+        };
+        assert_eq!(code(&missing), YDB_E_MODULE_NOT_FOUND);
+        assert_eq!(code(&Error::PathMismatch("x".into())), YDB_E_PATH_MISMATCH);
+        assert_eq!(code(&Error::InvalidPath("x".into())), YDB_E_PATH);
+        assert_eq!(code(&Error::Yaml("x".into())), YDB_E_YAML);
+        assert_eq!(code(&Error::Validation("x".into())), YDB_E_INVALID);
+    }
 }

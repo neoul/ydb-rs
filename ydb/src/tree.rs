@@ -503,7 +503,7 @@ impl Editor<'_> {
                         (yang::entry_key(vals), kv)
                     }
                     Seg::Index(_) => {
-                        return Err(Error::InvalidPath(format!(
+                        return Err(Error::PathMismatch(format!(
                             "{path} is a keyed list; use [key=value]"
                         )))
                     }
@@ -547,7 +547,7 @@ impl Editor<'_> {
                     },
                     _ => (
                         seg.as_index().ok_or_else(|| {
-                            Error::InvalidPath(format!(
+                            Error::PathMismatch(format!(
                                 "{path} is a sequence; `{}` is not an index",
                                 seg.as_key()
                             ))
@@ -556,7 +556,7 @@ impl Editor<'_> {
                     ),
                 };
                 if idx > len {
-                    return Err(Error::InvalidPath(format!(
+                    return Err(Error::PathMismatch(format!(
                         "{idx} is past the end of {path}"
                     )));
                 }
@@ -606,7 +606,7 @@ impl Editor<'_> {
                     Seg::Keys(_) => match locate(cur, seg) {
                         Some((Seg::Key(k), _)) => k,
                         _ => {
-                            return Err(Error::InvalidPath(format!(
+                            return Err(Error::PathMismatch(format!(
                                 "{path} is not a list; no entry matches {seg}"
                             )))
                         }

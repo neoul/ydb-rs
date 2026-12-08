@@ -34,7 +34,7 @@ typedef int ydb_res;
 enum {
     YDB_OK = 0,
     YDB_E_INVALID_ARGS = 1, /* NULL/invalid argument, bad address or flags */
-    YDB_E_YAML = 2,         /* malformed or unsupported YAML */
+    YDB_E_YAML = 2,         /* malformed or unsupported YAML, or an unreadable .yang module */
     YDB_E_PATH = 3,         /* malformed path, or not usable for the operation */
     YDB_E_NOT_FOUND = 4,
     YDB_E_TYPE = 5,
@@ -45,7 +45,12 @@ enum {
     YDB_E_PROTOCOL = 10,
     YDB_E_BUSY = 11,         /* re-entrant call from a callback */
     YDB_E_PANIC = 12,        /* internal error */
-    YDB_E_INVALID = 13       /* data violates its YANG annotation (type, list key) */
+    YDB_E_INVALID = 13,      /* data violates its YANG annotation (type, list key) */
+    YDB_E_SCHEMA = 14,       /* .yang module unusable: syntax error, no module statement,
+                                or (unless lenient) an unresolved reference */
+    YDB_E_MODULE_NOT_FOUND = 15, /* imported/included/named YANG module not on the search path */
+    YDB_E_PATH_MISMATCH = 16     /* well-formed path that does not fit the data
+                                    (non-index key on a sequence, index out of range, wrong list keys) */
 };
 
 /* ydb_walk() flags */
@@ -94,6 +99,9 @@ ydb_res ydb_define_leaf_list(ydb_t *db, const char *path, int user_ordered);
 ydb_res ydb_load_yang(ydb_t *db, const char *file);
 ydb_res ydb_add_yang_path(ydb_t *db, const char *dir);
 ydb_res ydb_set_strict(ydb_t *db, int strict);
+/* 0 (default): loading a module with an unresolved reference fails (YDB_E_SCHEMA).
+ * 1: it loads anyway; the problem is only a warning. Call before ydb_load_yang(). */
+ydb_res ydb_set_lenient_schema(ydb_t *db, int lenient);
 char *ydb_validate(ydb_t *db);
 char *ydb_schema_tree(ydb_t *db);
 /* `count` (nullable) gets the number of nodes that existed. */

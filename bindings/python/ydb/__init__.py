@@ -32,6 +32,7 @@ _ERRORS = {
     1: "invalid argument", 2: "YAML error", 3: "path error", 4: "not found", 5: "type error",
     6: "I/O error", 7: "timeout", 8: "not connected", 9: "connection error", 10: "protocol error",
     11: "busy (re-entrant call)", 12: "internal error", 13: "invalid data",
+    14: "YANG schema error", 15: "YANG module not found", 16: "path does not match the data",
 }
 
 
@@ -112,6 +113,7 @@ _define_leaf_list = _fn("ydb_define_leaf_list", _i, _p, _c, _i)
 _load_yang = _fn("ydb_load_yang", _i, _p, _c)
 _add_yang_path = _fn("ydb_add_yang_path", _i, _p, _c)
 _set_strict = _fn("ydb_set_strict", _i, _p, _i)
+_set_lenient_schema = _fn("ydb_set_lenient_schema", _i, _p, _i)
 _validate = _fn("ydb_validate", _p, _p)
 _schema_tree = _fn("ydb_schema_tree", _p, _p)
 _clear = _fn("ydb_clear", _i, _p)
@@ -273,6 +275,11 @@ class Ydb:
     def set_strict(self, strict: bool) -> None:
         """Strict (default): reject data the modules do not define."""
         _check(_set_strict(self._db(), int(strict)))
+
+    def set_lenient_schema(self, lenient: bool) -> None:
+        """Default (False): load_yang fails (code 14) on an unresolved reference.
+        True: the module loads anyway. Call before load_yang."""
+        _check(_set_lenient_schema(self._db(), int(lenient)))
 
     def validate(self) -> list[tuple[str, str]]:
         """Whole-tree check: ``[(path, message), ...]``, empty when valid."""

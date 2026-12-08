@@ -48,7 +48,11 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn err(&self, msg: &str) -> Error {
-        Error::Yaml(format!("{}:{}: {msg}", self.file, self.line))
+        Error::Schema {
+            file: self.file.to_owned(),
+            line: self.line,
+            msg: msg.to_owned(),
+        }
     }
 
     fn peek(&self) -> Option<u8> {

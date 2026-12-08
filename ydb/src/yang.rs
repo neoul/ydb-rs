@@ -342,7 +342,7 @@ pub(crate) fn seg_entry_key(keys: &[String], seg: &Seg) -> Result<(String, Vec<(
                     .find(|(n, _)| n == k)
                     .map(|(_, v)| v.as_str())
                     .ok_or_else(|| {
-                        Error::InvalidPath(format!(
+                        Error::PathMismatch(format!(
                             "list key `{k}` is missing in `{}`",
                             Seg::Keys(kv.clone())
                         ))
@@ -350,7 +350,7 @@ pub(crate) fn seg_entry_key(keys: &[String], seg: &Seg) -> Result<(String, Vec<(
                 vals.push(v);
             }
             if let Some((n, _)) = kv.iter().find(|(n, _)| !keys.contains(n)) {
-                return Err(Error::InvalidPath(format!(
+                return Err(Error::PathMismatch(format!(
                     "`{n}` is not a key of this list (keys: {})",
                     keys.join(", ")
                 )));
@@ -372,7 +372,7 @@ pub(crate) fn seg_entry_key(keys: &[String], seg: &Seg) -> Result<(String, Vec<(
                 internal.split(KEY_SEP).map(str::to_owned).collect()
             };
             if vals.len() != keys.len() {
-                return Err(Error::InvalidPath(format!(
+                return Err(Error::PathMismatch(format!(
                     "`{}` does not name every key of the list ({})",
                     other.as_key(),
                     keys.join(", ")

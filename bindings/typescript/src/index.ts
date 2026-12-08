@@ -71,6 +71,7 @@ const c = {
   loadYang: lib.func("int ydb_load_yang(ydb_t *db, const char *file)"),
   addYangPath: lib.func("int ydb_add_yang_path(ydb_t *db, const char *dir)"),
   setStrict: lib.func("int ydb_set_strict(ydb_t *db, int strict)"),
+  setLenientSchema: lib.func("int ydb_set_lenient_schema(ydb_t *db, int lenient)"),
   validate: lib.func("ydb_validate", OwnedStr, ["ydb_t *"]),
   schemaTree: lib.func("ydb_schema_tree", OwnedStr, ["ydb_t *"]),
   clear: lib.func("int ydb_clear(ydb_t *db)"),
@@ -199,6 +200,10 @@ export class Ydb {
   /** Strict (default): reject data the modules do not define. */
   setStrict(strict: boolean): void {
     check(c.setStrict(this.#db(), strict ? 1 : 0));
+  }
+  /** Default (false): loadYang fails (code 14) on an unresolved reference. True: it loads anyway. */
+  setLenientSchema(lenient: boolean): void {
+    check(c.setLenientSchema(this.#db(), lenient ? 1 : 0));
   }
   /** Whole-tree check; empty when valid. */
   validate(): Array<{ path: string; message: string }> {

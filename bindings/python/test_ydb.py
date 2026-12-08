@@ -1,6 +1,7 @@
 """Tests for the Python binding. Run: YDB_LIBRARY=.../libydb.so python3 -m unittest test_ydb"""
 
 import os
+import tempfile
 import threading
 import time
 import unittest
@@ -108,6 +109,42 @@ class YangModules(unittest.TestCase):
             self.assertEqual(e.exception.code, 13)
             self.assertIn("+--rw interface* [name]", db.schema_tree())
             self.assertEqual(db.validate(), [])
+
+
+class ErrorCodes(unittest.TestCase):
+    """Codes 14, 15, 16 and the strict / lenient schema switch."""
+
+    UNKNOWN_GROUPING = 'module ug { namespace "urn:ug"; prefix ug; container c { uses nope; } }'
+
+    def module(self, name, text):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, name + ".yang")
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def code_of(self, fn):
+        with self.assertRaises(YdbError) as e:
+            fn()
+        return e.exception.code
+
+    def test_schema_errors(self):
+        with Ydb("py-codes") as db:
+            self.assertEqual(self.code_of(lambda: db.load_yang(self.module("bad", "module bad {"))), 14)
+            imp = 'module m { namespace "urn:m"; prefix m; import no-such-module { prefix x; } }'
+            self.assertEqual(self.code_of(lambda: db.load_yang(self.module("m", imp))), 15)
+            ug = self.module("ug", self.UNKNOWN_GROUPING)
+            self.assertEqual(self.code_of(lambda: db.load_yang(ug)), 14)  # strict by default
+            db.set_lenient_schema(True)
+            self.assertEqual(db.load_yang(ug), None)
+
+    def test_path_errors(self):
+        with Ydb("py-paths") as db:
+            db.write("a: [1, 2]\n")
+            self.assertEqual(self.code_of(lambda: db.set(".a[", "1")), 3)  # malformed path
+            self.assertEqual(self.code_of(lambda: db.set(".a.x", "1")), 16)  # does not fit the data
+            self.assertEqual(self.code_of(lambda: db.set(".a[9]", "1")), 16)
 
 
 class Ipc(unittest.TestCase):

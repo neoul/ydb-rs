@@ -1,6 +1,9 @@
 // Run: YDB_LIBRARY=.../libydb.so node --test test/ydb.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Ydb, YdbError, WALK_VALUE_ONLY, version, type Change } from "../src/index.ts";
 
 test("read and write", () => {
@@ -95,4 +98,32 @@ test("YANG modules", () => {
   assert.deepEqual(db.validate(), []);
   assert.match(db.schemaTree() ?? "", /interface\* \[name\]/);
   db.close();
+});
+
+function module(name: string, text: string): string {
+  const path = join(mkdtempSync(join(tmpdir(), "ydb-ts-")), `${name}.yang`);
+  writeFileSync(path, text);
+  return path;
+}
+function throwsCode(fn: () => unknown, code: number): void {
+  assert.throws(fn, (e: unknown) => e instanceof YdbError && e.code === code);
+}
+
+test("error codes: YANG schema and path", () => {
+  const db = new Ydb("ts-codes");
+  throwsCode(() => db.loadYang(module("bad", "module bad {")), 14);
+  const imp = 'module m { namespace "urn:m"; prefix m; import no-such-module { prefix x; } }';
+  throwsCode(() => db.loadYang(module("m", imp)), 15);
+  const ug = module("ug", 'module ug { namespace "urn:ug"; prefix ug; container c { uses nope; } }');
+  throwsCode(() => db.loadYang(ug), 14); // strict by default
+  db.setLenientSchema(true);
+  db.loadYang(ug);
+  db.close();
+
+  const p = new Ydb("ts-paths"); // no schema: any data is allowed
+  p.write("a: [1, 2]\n");
+  throwsCode(() => p.set(".a[", "1"), 3);
+  throwsCode(() => p.set(".a.x", "1"), 16);
+  throwsCode(() => p.set(".a[9]", "1"), 16);
+  p.close();
 });

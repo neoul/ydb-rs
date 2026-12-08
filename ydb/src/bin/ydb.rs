@@ -25,6 +25,7 @@ yang:
   -t, --tree              print the loaded modules as a tree
   -V, --validate          check the whole tree; exit 1 if there are issues
       --lenient           keep data the modules do not define (default: reject)
+      --lenient-schema    load modules that have unresolved references (default: fail)
 
 ipc:
   -a, --addr ADDR         us:///path | uss://name | tcp://host:port
@@ -62,8 +63,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut actions = Vec::new();
     let (mut addr, mut role, mut flags) = (None, "sub".to_owned(), Vec::<&str>::new());
     let (mut summary, mut daemon, mut verbose, mut name) = (false, false, false, "ydb".to_owned());
-    let (mut yang, mut yang_path, mut tree, mut validate, mut lenient) =
-        (Vec::new(), Vec::new(), false, false, false);
+    let (mut yang, mut yang_path, mut tree, mut validate, mut lenient, mut lenient_schema) =
+        (Vec::new(), Vec::new(), false, false, false, false);
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
@@ -88,6 +89,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "-t" | "--tree" => tree = true,
             "-V" | "--validate" => validate = true,
             "--lenient" => lenient = true,
+            "--lenient-schema" => lenient_schema = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -100,6 +102,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     for d in &yang_path {
         db.add_yang_path(d);
     }
+    db.set_lenient_schema(lenient_schema);
     for f in &yang {
         db.load_yang(f)?;
     }
