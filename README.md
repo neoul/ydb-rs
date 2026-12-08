@@ -244,3 +244,16 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 - subscriber는 자동으로 재연결하지 않습니다. 연결이 끊긴 publisher의 data도 지우지 않고 그대로 남습니다.
 - `sync`는 직접 연결된 publisher의 read hook만 실행합니다(다른 subscriber의 read hook으로는 전달하지 않음).
 - `serve()`는 호출한 thread를 block합니다. TypeScript에서는 `serveInBackground()`나 짧은 timeout을 사용하세요.
+
+## 미완료 항목
+
+[docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
+
+- **`when` 미평가 (임시 처리)**: XPath 엔진이 없어서 `when`을 평가하지 않습니다. 그래서 `when`이 붙은 노드(`leaf`, `container`, `choice`, `augment`/`uses`가 추가한 노드 포함)는 *없을 때* `mandatory`, `min-elements`, mandatory `choice` 검사에서 제외합니다. 조건이 거짓인데 오류를 내는 것을 막는 대신, 조건이 참일 때의 실제 위반은 놓칩니다. 노드가 *있으면* 평소처럼 검사합니다. XPath를 구현하면 `when`을 평가해서 제대로 고쳐야 합니다.
+- **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
+- **`yang-version` 미처리**: 버전을 읽지 않아서 1.0/1.1 구문을 구분하지 않습니다.
+- **`if-feature` 미평가**, **`must` 미평가**, **XPath 함수 없음**.
+- **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import해도 먼저 로드된 것을 씁니다.
+- **leafref namespace**: typedef 안의 leafref 경로에서 접두사를 무시하고 로컬 이름만 비교합니다.
+- **leaf-list 중복**: config false leaf-list에서도 중복 값을 허용하지 않습니다(YANG 1.1은 허용).
+- **enum/bits 부분 집합**: 파생 type의 `enum`/`bit`가 base의 부분 집합인지 검사하지 않습니다.

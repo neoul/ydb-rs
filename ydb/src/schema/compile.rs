@@ -625,6 +625,12 @@ impl<'a> Compiler<'a> {
                 t.children.extend(add);
             }
         }
+        // A `when` on the `uses` conditions every node it adds.
+        if s.sub("when").is_some() {
+            for n in &mut nodes {
+                n.when = true;
+            }
+        }
         out.extend(nodes);
     }
 
@@ -638,6 +644,7 @@ impl<'a> Compiler<'a> {
         out: &mut Vec<SNode>,
     ) {
         let frame = self.local_frame(a, frame);
+        let start = out.len();
         for s in &a.subs {
             if choice {
                 self.case_or_shorthand(s, frame, ns, config, out);
@@ -647,6 +654,12 @@ impl<'a> Compiler<'a> {
                 || matches!(s.keyword.as_str(), "action" | "notification")
             {
                 self.node(s, frame, ns, config, out);
+            }
+        }
+        // A `when` on the augment conditions every node it adds.
+        if a.sub("when").is_some() {
+            for n in &mut out[start..] {
+                n.when = true;
             }
         }
     }
