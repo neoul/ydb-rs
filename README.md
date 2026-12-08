@@ -211,6 +211,8 @@ db.detach("/devices/device[name=*]/config")?;
 
 `encode_cbor(at)`/`decode_cbor(at, bytes)`는 RFC 9254 CBOR(이름 키)입니다. SID 키는 지원하지 않습니다(.sid 파일 필요).
 
+`Datastores`(`Store::{Running, Candidate, Startup}`)는 NETCONF 방식의 저장소입니다. 저장소 전체 또는 하위 트리 단위의 트랜잭션(`transaction`, `edit`, `remove`), 세션별 `lock`/`lock_subtree`, `copy`, `commit`, `discard`(각 `_subtree` 포함), `diff`, `save`/`load`, 스냅샷 + 변경 로그 영속화(`open`, `checkpoint`)를 제공합니다. CLI와 바인딩에는 아직 없습니다.
+
 마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/plan-yang-datastore.md](docs/plan-yang-datastore.md)의 "Remaining work"에 있습니다.
 
 ## 오류 코드

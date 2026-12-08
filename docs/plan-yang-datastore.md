@@ -112,9 +112,32 @@ Updated 2026-12-09.
     enumeration or bits value outside a union that the schema cannot map is rejected.
     Bit positions are now kept in `Type.bit_positions` (§9.7.4.2 of RFC 7950).
   - Where encodings live: in the `ydb` crate for now (my call, owner may overrule).
-- **Phase 3 (datastore layer), not started.**
-- **Open decisions (owner):** persistence (snapshot, change log, or both); transaction
-  unit (whole store, subtree, any path); where encodings live (`ydb` crate or separate);
+- **Phase 3 (datastore layer): core done**, in `ydb/src/store.rs` (`Datastores`, `Store`,
+  `LockInfo`; `ydb/tests/datastores.rs`, 18 tests). Owner decisions (2026-12-09): both
+  snapshot and change log; transactions on the whole store and on subtrees. Done:
+  running/candidate/startup; `transaction`/`edit`/`remove`; `copy`, `commit`, `discard`
+  and their `_subtree` forms; `diff`; whole-store and subtree locks per session;
+  `save`/`load`; `open` (snapshot + log replay) and `checkpoint`. Standards read: RFC 6241
+  §7.5 and §8.3.1 only; RFC 5717 (partial lock), RFC 8342 (NMDA) and the rest of
+  RFC 6241 (confirmed commit §8.4, `kill-session`, `copy-config` rules, `validate`,
+  error tags) are not read. Not done / approximations:
+  - validation: running and startup are validated after every transaction (my call, not
+    taken from a standard); candidate only at `validate`/`commit`;
+  - a lock refuses a write when another session's lock path contains or lies under the
+    written path; `commit` and `copy` count as writes to the target store only; reading
+    is never refused;
+  - no confirmed commit, no timeout or `kill-session`; sessions must call `release`;
+  - the log is one JSON line per transaction (diff of the store before and after; unkeyed
+    sequences are logged whole); no log rotation besides `checkpoint`; a crash between
+    snapshot and log truncation replays changes the snapshot already has (harmless);
+  - one process only: stores are not shared through IPC, and hooks of the inner `Ydb`
+    are not reachable;
+  - a store's attached schemas (`attach`) are not configured through `Datastores`;
+  - not exposed in the CLI, C/C++ headers, Python or TypeScript bindings;
+  - gNMI-style get/set/delete is available only as `get`, `edit`, `remove`
+    (no gNMI paths, no encodings argument; use `Ydb::encode_json` etc. on a store's `Ydb`,
+    which `Datastores` does not hand out yet).
+- **Open decisions (owner):** where encodings live (`ydb` crate or separate);
   module revisions and namespace-aware `leafref` together with the attach design.
 - **XPath work that remains** is in `xpath-design.md` "Remaining work".
 - **Policy:** "remaining work is always written down" is in AGENTS.md.

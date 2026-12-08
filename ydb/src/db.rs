@@ -338,6 +338,12 @@ impl Ydb {
         })
     }
 
+    /// Replace the whole tree without hooks or checks (the caller restores a copy
+    /// it took earlier, or installs data that was already checked).
+    pub(crate) fn set_root(&mut self, root: Node) {
+        self.root = root;
+    }
+
     /// Remove everything (libydb `ydb_clear`).
     pub fn clear(&mut self) {
         let _ = self.local(|ed, root| {

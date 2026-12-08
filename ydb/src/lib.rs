@@ -43,6 +43,7 @@ mod node;
 pub mod path;
 mod query;
 pub mod schema;
+mod store;
 mod tree;
 pub mod xpath;
 mod yaml;
@@ -60,4 +61,5 @@ pub use schema::{
     Cbor, Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Warning, WarningClass,
     WarningKind, XValue, YangVersion,
 };
+pub use store::{Datastores, LockInfo, Store};
 pub use yang::{LeafType, Schema};

@@ -64,6 +64,9 @@ pub enum Error {
     /// A peer sent a malformed message.
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// Another session holds a lock that covers the change (see `Datastores`).
+    #[error("locked: {0}")]
+    Locked(String),
     /// An operating-system I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
