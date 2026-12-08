@@ -257,3 +257,308 @@ fn valid_yang_versions_give_no_warning() {
         assert!(db.schema().unwrap().warnings().is_empty(), "{v:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Version-specific rules. Each rule has: the 1.1 construct in a 1.0 module is
+// reported (and fails a strict load), the same construct in a 1.1 module is
+// accepted, and the 1.0 way of writing it is accepted in a 1.0 module.
+// ---------------------------------------------------------------------------
+
+fn versioned(version: &str, body: &str) -> String {
+    format!(
+        "module t {{\n  yang-version {version};\n  namespace \"urn:t\";\n  prefix t;\n{body}\n}}\n"
+    )
+}
+
+/// Load `text` leniently and return the warnings of kind `kind`.
+fn kinds_of(test: &str, text: &str) -> Vec<(WarningKind, usize)> {
+    let f = write(test, "t", text);
+    let mut s = SchemaSet::new();
+    s.set_lenient_schema(true);
+    s.load_file(&f).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    s.warnings().iter().map(|w| (w.kind, w.line)).collect()
+}
+
+macro_rules! rule_1_1_only {
+    ($name:ident, $kind:expr, $line:expr, $new:expr, $old:expr) => {
+        mod $name {
+            use super::*;
+            const NAME: &str = stringify!($name);
+
+            #[test]
+            fn reported_in_a_1_0_module() {
+                let got = kinds_of(&format!("{NAME}-bad"), &versioned("1", $new));
+                assert_eq!(got, [($kind, $line)]);
+            }
+
+            #[test]
+            fn fails_a_strict_load_of_a_1_0_module() {
+                let f = write(&format!("{NAME}-strict"), "t", &versioned("1", $new));
+                assert!(matches!(
+                    Ydb::new(NAME).load_yang(&f),
+                    Err(Error::Schema { line, .. }) if line == $line
+                ));
+            }
+
+            #[test]
+            fn accepted_in_a_1_1_module() {
+                let got = kinds_of(&format!("{NAME}-11"), &versioned("1.1", $new));
+                assert_eq!(got, []);
+            }
+
+            #[test]
+            fn the_1_0_way_is_accepted_in_a_1_0_module() {
+                let got = kinds_of(&format!("{NAME}-old"), &versioned("1", $old));
+                assert_eq!(got, []);
+            }
+        }
+    };
+}
+
+// The body starts on line 5; every body below is one line.
+rule_1_1_only!(
+    action,
+    WarningKind::Yang11InYang10,
+    5,
+    "  container c { action a { } }",
+    "  container c { leaf x { type string; } }"
+);
+rule_1_1_only!(
+    anydata,
+    WarningKind::Yang11InYang10,
+    5,
+    "  anydata blob;",
+    "  anyxml blob;"
+);
+rule_1_1_only!(
+    notification_in_data_node,
+    WarningKind::Yang11InYang10,
+    5,
+    "  container c { notification n { } }",
+    "  notification n { }"
+);
+rule_1_1_only!(
+    pattern_modifier,
+    WarningKind::Yang11InYang10,
+    5,
+    "  leaf l { type string { pattern \"a\" { modifier invert-match; } } }",
+    "  leaf l { type string { pattern \"a\"; } }"
+);
+rule_1_1_only!(
+    if_feature_in_enum,
+    WarningKind::Yang11InYang10,
+    5,
+    "  feature f; leaf l { type enumeration { enum a { if-feature f; } } }",
+    "  feature f; leaf l { type enumeration { enum a; } }"
+);
+rule_1_1_only!(
+    if_feature_expression,
+    WarningKind::Yang11InYang10,
+    5,
+    "  feature f; feature g; leaf l { if-feature \"f and g\"; type string; }",
+    "  feature f; feature g; leaf l { if-feature f; type string; }"
+);
+rule_1_1_only!(
+    identity_with_two_bases,
+    WarningKind::Yang11InYang10,
+    5,
+    "  identity b1; identity b2; identity d { base b1; base b2; }",
+    "  identity b1; identity b2; identity d { base b1; }"
+);
+rule_1_1_only!(
+    must_in_input,
+    WarningKind::Yang11InYang10,
+    5,
+    "  rpc r { input { must \"true()\"; leaf x { type string; } } }",
+    "  rpc r { input { leaf x { type string; } } }"
+);
+rule_1_1_only!(
+    require_instance_in_leafref,
+    WarningKind::Yang11InYang10,
+    5,
+    "  leaf a { type string; } leaf r { type leafref { path \"../a\"; require-instance false; } }",
+    "  leaf a { type string; } leaf r { type leafref { path \"../a\"; } }"
+);
+rule_1_1_only!(
+    choice_as_shorthand_case,
+    WarningKind::Yang11InYang10,
+    5,
+    "  choice c1 { choice c2 { leaf a { type string; } } }",
+    "  choice c1 { case x { choice c2 { leaf a { type string; } } } }"
+);
+rule_1_1_only!(
+    leaf_list_default,
+    WarningKind::Yang11InYang10,
+    5,
+    "  leaf-list l { type string; default a; }",
+    "  leaf-list l { type string; }"
+);
+
+// `xml` names are the other way around: illegal in 1.0, allowed in 1.1.
+rule_1_1_only!(
+    xml_prefixed_name,
+    WarningKind::ReservedName,
+    5,
+    "  container XmlThing { leaf x { type string; } }",
+    "  container thing { leaf x { type string; } }"
+);
+
+// `description` in `import`/`include` needs a second module.
+#[test]
+fn description_in_import_is_reported_in_a_1_0_module_only() {
+    for (version, expect) in [("1", 1usize), ("1.1", 0)] {
+        let test = format!("imp-desc-{version}");
+        let dep = write(
+            &test,
+            "dep",
+            "module dep { namespace \"urn:d\"; prefix d; }",
+        );
+        let f = dep.with_file_name("t.yang");
+        std::fs::write(
+            &f,
+            versioned(version, "  import dep { prefix d; description \"why\"; }"),
+        )
+        .unwrap();
+        let mut s = SchemaSet::new();
+        s.set_lenient_schema(true);
+        s.load_file(&dep).unwrap();
+        s.load_file(&f).unwrap();
+        let n = s
+            .warnings()
+            .iter()
+            .filter(|w| w.kind == WarningKind::Yang11InYang10)
+            .count();
+        assert_eq!(n, expect, "yang-version {version}");
+    }
+}
+
+// when / if-feature on a list key: illegal in 1.1, fine in 1.0.
+#[test]
+fn when_on_a_list_key_is_reported_in_a_1_1_module() {
+    let body = "  list l { key k; leaf k { type string; when \"true()\"; } }";
+    let got = kinds_of("key-when-11", &versioned("1.1", body));
+    assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+#[test]
+fn if_feature_on_a_list_key_is_reported_in_a_1_1_module() {
+    let body = "  feature f; list l { key k; leaf k { type string; if-feature f; } }";
+    let got = kinds_of("key-iff-11", &versioned("1.1", body));
+    assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+#[test]
+fn when_on_a_list_key_is_accepted_in_a_1_0_module() {
+    let body = "  list l { key k; leaf k { type string; when \"true()\"; } }";
+    assert_eq!(kinds_of("key-when-10", &versioned("1", body)), []);
+}
+
+#[test]
+fn when_on_a_non_key_leaf_is_accepted_in_a_1_1_module() {
+    let body =
+        "  list l { key k; leaf k { type string; } leaf v { type string; when \"true()\"; } }";
+    assert_eq!(kinds_of("key-nonkey-11", &versioned("1.1", body)), []);
+}
+
+#[test]
+fn when_on_a_list_key_fails_a_strict_1_1_load() {
+    let body = "  list l { key k; leaf k { type string; when \"true()\"; } }";
+    let f = write("key-strict", "t", &versioned("1.1", body));
+    assert!(matches!(
+        Ydb::new("key-strict").load_yang(&f),
+        Err(Error::Schema { .. })
+    ));
+}
+
+// RFC 7950 §12: include must not mix versions.
+fn include_pair(test: &str, module_version: &str, sub_version: &str) -> Vec<WarningKind> {
+    let f = write(test, "t", &versioned(module_version, "  include s;"));
+    std::fs::write(
+        f.with_file_name("s.yang"),
+        format!(
+            "submodule s {{ yang-version {sub_version}; belongs-to t {{ prefix t; }} leaf x {{ type string; }} }}"
+        ),
+    )
+    .unwrap();
+    let mut set = SchemaSet::new();
+    set.set_lenient_schema(true);
+    set.load_file(&f).unwrap();
+    set.warnings().iter().map(|w| w.kind).collect()
+}
+
+#[test]
+fn a_1_1_module_including_a_1_0_submodule_is_reported() {
+    assert_eq!(
+        include_pair("inc-a", "1.1", "1"),
+        [WarningKind::MixedVersionInclude]
+    );
+}
+
+#[test]
+fn a_1_0_module_including_a_1_1_submodule_is_reported() {
+    assert_eq!(
+        include_pair("inc-b", "1", "1.1"),
+        [WarningKind::MixedVersionInclude]
+    );
+}
+
+#[test]
+fn matching_versions_of_module_and_submodule_are_accepted() {
+    assert_eq!(include_pair("inc-c", "1.1", "1.1"), []);
+    assert_eq!(include_pair("inc-d", "1", "1"), []);
+}
+
+// RFC 7950 §12: a 1.0 module must not import a 1.1 module by revision.
+fn import_pair(
+    test: &str,
+    importer: &str,
+    dep_version: &str,
+    by_revision: bool,
+) -> Vec<WarningKind> {
+    let dep = write(
+        test,
+        "dep",
+        &format!(
+            "module dep {{ yang-version {dep_version}; namespace \"urn:d\"; prefix d; revision 2020-01-01; }}"
+        ),
+    );
+    let rev = if by_revision {
+        " revision-date 2020-01-01;"
+    } else {
+        ""
+    };
+    let f = dep.with_file_name("t.yang");
+    std::fs::write(
+        &f,
+        versioned(importer, &format!("  import dep {{ prefix d;{rev} }}")),
+    )
+    .unwrap();
+    let mut s = SchemaSet::new();
+    s.set_lenient_schema(true);
+    s.load_file(&dep).unwrap();
+    s.load_file(&f).unwrap();
+    s.warnings().iter().map(|w| w.kind).collect()
+}
+
+#[test]
+fn a_1_0_module_importing_a_1_1_module_by_revision_is_reported() {
+    assert_eq!(
+        import_pair("imp-a", "1", "1.1", true),
+        [WarningKind::ImportOfNewerVersion]
+    );
+}
+
+#[test]
+fn a_1_0_module_importing_a_1_1_module_without_revision_is_accepted() {
+    assert_eq!(import_pair("imp-b", "1", "1.1", false), []);
+}
+
+#[test]
+fn a_1_1_module_importing_a_1_0_module_by_revision_is_accepted() {
+    assert_eq!(import_pair("imp-c", "1.1", "1", true), []);
+}
+
+#[test]
+fn a_1_0_module_importing_a_1_0_module_by_revision_is_accepted() {
+    assert_eq!(import_pair("imp-d", "1", "1", true), []);
+}

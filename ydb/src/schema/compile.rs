@@ -912,6 +912,10 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
         ops,
         identities,
         prefixes,
-        warnings: c.warnings,
+        warnings: {
+            let mut w = c.warnings;
+            w.extend(super::version::check(sources));
+            w
+        },
     }
 }

@@ -495,6 +495,11 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (DeviationIgnored, Unsupported),
         (PatternNotEnforced, NotEnforced),
         (InvalidYangVersion, Conformance),
+        (Yang11InYang10, Conformance),
+        (ReservedName, Conformance),
+        (ConditionOnKey, Conformance),
+        (MixedVersionInclude, Conformance),
+        (ImportOfNewerVersion, Conformance),
     ];
     for (kind, class) in table {
         assert_eq!(kind.class(), class, "{kind:?}");

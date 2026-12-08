@@ -24,6 +24,7 @@ mod data;
 pub mod parse;
 mod tree;
 pub mod types;
+mod version;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path as FsPath, PathBuf};
@@ -219,6 +220,16 @@ pub enum WarningKind {
     DeviationIgnored,
     /// `yang-version` is neither `1` nor `1.1`; the module is read as YANG 1.0.
     InvalidYangVersion,
+    /// A statement that exists only in YANG 1.1 is used in a YANG 1.0 module.
+    Yang11InYang10,
+    /// A name that YANG 1.0 forbids (it starts with `xml`) in a YANG 1.0 module.
+    ReservedName,
+    /// `when` or `if-feature` on a list key in a YANG 1.1 module.
+    ConditionOnKey,
+    /// A module includes a submodule of another YANG version.
+    MixedVersionInclude,
+    /// A YANG 1.0 module imports a YANG 1.1 module by revision.
+    ImportOfNewerVersion,
 }
 
 /// How much a [`Warning`] matters.
@@ -244,7 +255,8 @@ impl WarningKind {
         match self {
             DeviationIgnored => WarningClass::Unsupported,
             PatternNotEnforced => WarningClass::NotEnforced,
-            InvalidYangVersion => WarningClass::Conformance,
+            InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
+            | MixedVersionInclude | ImportOfNewerVersion => WarningClass::Conformance,
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep
