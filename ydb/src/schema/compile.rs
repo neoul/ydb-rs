@@ -302,6 +302,13 @@ impl<'a> Compiler<'a> {
             .collect();
         let mut enum_values: Vec<i64> = Vec::new();
         let base_bits = ty.bits.clone();
+        let base_positions: Vec<(String, u32)> = base_bits
+            .iter()
+            .flatten()
+            .cloned()
+            .zip(ty.bit_positions.iter().copied())
+            .collect();
+        let mut bit_positions: Vec<u32> = Vec::new();
         let mut enums = Vec::new();
         let mut bits = Vec::new();
         // fraction-digits first: decimal64 range bounds depend on it.
@@ -339,7 +346,19 @@ impl<'a> Compiler<'a> {
                 }
                 "bit" => {
                     if self.conditions_hold(s, frame) {
-                        bits.push(s.arg().to_owned());
+                        // RFC 7950 §9.7.4.2: an explicit `position`, else one more
+                        // than the highest so far (0 for the first); a derived type
+                        // keeps the position its base gave the name.
+                        let name = s.arg().to_owned();
+                        let p = match s.sub_arg("position").and_then(|v| v.parse::<u32>().ok()) {
+                            Some(p) => p,
+                            None => match base_positions.iter().find(|(n, _)| *n == name) {
+                                Some((_, p)) => *p,
+                                None => bit_positions.iter().max().map_or(0, |m| m + 1),
+                            },
+                        };
+                        bits.push(name);
+                        bit_positions.push(p);
                     }
                     Ok(())
                 }
@@ -388,6 +407,7 @@ impl<'a> Compiler<'a> {
         }
         if !bits.is_empty() {
             ty.bits = Some(bits);
+            ty.bit_positions = bit_positions;
         }
         (ty, default)
     }

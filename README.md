@@ -209,6 +209,8 @@ db.detach("/devices/device[name=*]/config")?;
 
 `encode_xml(at)`/`decode_xml(at, xml)`은 RFC 7950의 XML 매핑입니다(모듈 namespace, list는 요소 반복·키 먼저, identityref 접두사 선언). NETCONF `operation` 같은 속성은 지원하지 않습니다.
 
+`encode_cbor(at)`/`decode_cbor(at, bytes)`는 RFC 9254 CBOR(이름 키)입니다. SID 키는 지원하지 않습니다(.sid 파일 필요).
+
 마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/plan-yang-datastore.md](docs/plan-yang-datastore.md)의 "Remaining work"에 있습니다.
 
 ## 오류 코드

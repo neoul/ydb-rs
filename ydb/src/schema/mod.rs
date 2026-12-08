@@ -19,6 +19,7 @@
 //!
 //! Not supported: deviations other than `not-supported`.
 
+mod cbor;
 mod compile;
 mod data;
 mod json;
@@ -27,6 +28,7 @@ mod tree;
 pub mod types;
 mod version;
 mod xml;
+pub use cbor::Cbor;
 mod xtree;
 pub use xtree::XValue;
 

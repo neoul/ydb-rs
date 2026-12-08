@@ -57,7 +57,7 @@ pub use ipc::PeerInfo;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};
 pub use schema::{
-    Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Warning, WarningClass, WarningKind,
-    XValue, YangVersion,
+    Cbor, Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Warning, WarningClass,
+    WarningKind, XValue, YangVersion,
 };
 pub use yang::{LeafType, Schema};

@@ -78,7 +78,7 @@ impl SchemaSet {
     }
 
     /// Module of the schema node at `p`, `None` at the root.
-    fn parent_module(&self, p: &Path) -> Option<String> {
+    pub(super) fn parent_module(&self, p: &Path) -> Option<String> {
         match self.find(p)? {
             Found::Node(s) | Found::Entry(s) => Some(s.module.clone()),
             _ => None,
@@ -279,7 +279,7 @@ impl SchemaSet {
     }
 
     /// The schema node a member name refers to (§4).
-    fn resolve<'s>(
+    pub(super) fn resolve<'s>(
         &self,
         name: &str,
         schema: &'s [SNode],
@@ -419,7 +419,13 @@ impl SchemaSet {
         })
     }
 
-    fn text_of(&self, ty: &Type, v: &J, leaf: &[String], depth: usize) -> Option<String> {
+    pub(super) fn text_of(
+        &self,
+        ty: &Type,
+        v: &J,
+        leaf: &[String],
+        depth: usize,
+    ) -> Option<String> {
         if depth > 16 {
             return None;
         }

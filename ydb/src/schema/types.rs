@@ -63,6 +63,8 @@ pub struct Type {
     pub enum_values: Vec<i64>,
     /// Allowed `bit` names.
     pub bits: Option<Vec<String>>,
+    /// Positions of the `bit`s, in the order of `bits` (RFC 7950 §9.7.4.2).
+    pub bit_positions: Vec<u32>,
     /// decimal64 `fraction-digits`.
     pub fraction_digits: Option<u8>,
     /// Member types of a `union`.
@@ -90,6 +92,7 @@ impl Type {
             enums: None,
             enum_values: Vec::new(),
             bits: None,
+            bit_positions: Vec::new(),
             fraction_digits: None,
             union: Vec::new(),
             bases: Vec::new(),

@@ -101,9 +101,16 @@ Updated 2026-12-09.
     content, DTDs; instance-identifier values keep ydb's module-name prefixes and
     names without a prefix are not qualified (§9.13.2 wants all names qualified);
     XML written has no whitespace and no `<?xml?>` declaration.
-  - CBOR (RFC 9254, in `docs/standards/`, not read yet): not started; SID files
-    (RFC 9595) are needed for the SID form; whether to support the name form is decided
-    after reading.
+  - CBOR (RFC 9254; §3, §3.3, §4.1 to §4.3, §6, §9.3 read): `SchemaSet::to_cbor`/`from_cbor`
+    in `schema/cbor.rs` with its own CBOR reader/writer (no dependency, indefinite lengths
+    accepted), `Ydb::encode_cbor`/`decode_cbor`, names as keys only, mount points included
+    (`ydb/tests/cbor_encoding.rs`, 19 tests). Types per §6: integers, decimal64 tag 4,
+    empty null, binary bytes, enumeration integer, bits byte-string form, union tags
+    43/44/45/46. Not done: SIDs as keys or values and tag 47 (need `.sid` files, RFC 9595,
+    not downloaded; rejected with a message), `yang-data` (§5), anyxml tagging (§4.6),
+    §4.4 to §4.6, §5, §6.13.1 and §7 not read; instance-identifier is text only; an
+    enumeration or bits value outside a union that the schema cannot map is rejected.
+    Bit positions are now kept in `Type.bit_positions` (§9.7.4.2 of RFC 7950).
   - Where encodings live: in the `ydb` crate for now (my call, owner may overrule).
 - **Phase 3 (datastore layer), not started.**
 - **Open decisions (owner):** persistence (snapshot, change log, or both); transaction
