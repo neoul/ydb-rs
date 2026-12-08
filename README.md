@@ -207,6 +207,8 @@ db.detach("/devices/device[name=*]/config")?;
 
 `encode_json(at)`/`decode_json(at, json)`은 RFC 7951 JSON으로 읽고 씁니다(모듈 이름 붙인 멤버, list는 배열, 숫자·boolean·`[null]`, 64비트 정수는 문자열). 붙인 스키마의 하위 트리도 함께 처리합니다.
 
+`encode_xml(at)`/`decode_xml(at, xml)`은 RFC 7950의 XML 매핑입니다(모듈 namespace, list는 요소 반복·키 먼저, identityref 접두사 선언). NETCONF `operation` 같은 속성은 지원하지 않습니다.
+
 마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/plan-yang-datastore.md](docs/plan-yang-datastore.md)의 "Remaining work"에 있습니다.
 
 ## 오류 코드

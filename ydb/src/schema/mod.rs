@@ -26,6 +26,7 @@ pub mod parse;
 mod tree;
 pub mod types;
 mod version;
+mod xml;
 mod xtree;
 pub use xtree::XValue;
 

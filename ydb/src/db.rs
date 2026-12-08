@@ -532,6 +532,50 @@ impl Ydb {
         }
     }
 
+    /// XML (RFC 7950 §7) of the data at `at`, with the schema that applies there.
+    /// At the root: the top-level elements one after the other; at a node: its
+    /// element. A schema attached below is used for its subtree.
+    pub fn encode_xml(&self, at: &str) -> Result<String> {
+        let p = parse_at(at)?;
+        let (Some(s), rel) = self.schema_of(&p) else {
+            return Err(Error::Validation(format!("{p}: no schema applies here")));
+        };
+        match self.mount_of(&p) {
+            Some((m, rel)) => {
+                let sub = self
+                    .root
+                    .at_path(&p)
+                    .ok_or_else(|| Error::NotFound(format!("{p}")))?;
+                m.schema.to_xml(sub, &rel)
+            }
+            None => {
+                let hook = |abs: &Path| self.mount_point(abs);
+                s.encode_xml_with(&self.root, &rel, &hook)
+            }
+        }
+    }
+
+    /// Read XML as [`Ydb::encode_xml`] writes it and merge it at `at`, checked
+    /// like [`Ydb::write`]. Nothing is written when anything is wrong.
+    pub fn decode_xml(&mut self, at: &str, xml: &str) -> Result<()> {
+        let p = parse_at(at)?;
+        let (s, rel) = self.schema_of(&p);
+        let Some(s) = s else {
+            return Err(Error::Validation(format!("{p}: no schema applies here")));
+        };
+        let node = if self.mount_of(&p).is_some() {
+            s.from_xml(xml, &rel)?
+        } else {
+            let hook = |abs: &Path| self.mount_point(abs);
+            s.decode_xml_with(xml, &rel, &hook)?
+        };
+        if p.is_empty() {
+            self.write_nodes(vec![node])
+        } else {
+            self.put(&p.to_string(), node).map(|_| ())
+        }
+    }
+
     /// The schema attached exactly at the concrete path `abs`.
     fn mount_point(&self, abs: &Path) -> Option<&SchemaSet> {
         self.mounts

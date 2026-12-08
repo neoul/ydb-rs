@@ -93,7 +93,14 @@ Updated 2026-12-09.
     rejected on input), `anydata` is written as generic JSON, a JSON string for a
     `union` that has several string-like members takes the first member that accepts it,
     and without any schema for the path encoding fails (no schema-less fallback).
-  - XML (RFC 7950 XML mapping): not started; needs an XML library (decision: which).
+  - XML (RFC 7950 §7.5.7, §7.6.6, §7.7.8, §7.8.5, §7.10.2, §9.10.3, §9.13.2; those
+    sections read): `SchemaSet::to_xml`/`from_xml` in `schema/xml.rs` with its own small
+    reader (no dependency), `Ydb::encode_xml`/`decode_xml`, mount points included
+    (`ydb/tests/xml_encoding.rs`, 14 tests). Not done: attributes other than `xmlns`
+    (NETCONF `operation`, `insert`/`key`/`value`, §7.7.8, §7.8.5), `anyxml`, mixed
+    content, DTDs; instance-identifier values keep ydb's module-name prefixes and
+    names without a prefix are not qualified (§9.13.2 wants all names qualified);
+    XML written has no whitespace and no `<?xml?>` declaration.
   - CBOR (RFC 9254, in `docs/standards/`, not read yet): not started; SID files
     (RFC 9595) are needed for the SID form; whether to support the name form is decided
     after reading.
