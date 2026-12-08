@@ -30,16 +30,22 @@ That is **open** and not a requirement now. What the design must not do is rule 
 Each phase is a feature branch and one pull request (AGENTS.md). Phase 1 comes first
 because 2 and 3 need to know which schema applies to a path.
 
-## Open decisions
+## Decisions
 
-1. **Shape of the attach API.** For example `attach(path, schema)` with a wildcard for list
-   entries (`/networks/network[*]/root`), versus declaring the point in the parent module.
-2. **One schema value shared by several paths, or one copy per path.** Sharing saves memory
-   and matches RFC 8528 "shared-schema"; per-path copies allow different features per store.
-3. **What "store" means for persistence:** snapshot to a file, or a log of `Change`s, or both.
-4. **Transaction unit** for commit and replace: a whole store, a subtree, or any path.
-   (Asked, not answered yet.)
-5. **Where encodings live:** in the `ydb` crate, or a separate crate so the core stays small.
+Made (2026-12-09, owner):
+1. **Attach by path** (`attach(path, schema)`, wildcard for list entries), not by declaring a
+   mount point in the parent module.
+2. **One schema value shared** by all paths it is attached at. Per-path copies only if a
+   store needs different features (then `set_features` on a copy).
+3. **XPath** (`when`, `must`) is implemented first, on branch `yang-xpath`
+   (`xpath-design.md` there).
+
+Open:
+- What "store" means for persistence: snapshot file, a log of `Change`s, or both.
+- Transaction unit for commit and replace: a whole store, a subtree, or any path. (Asked.)
+- Where encodings live: in the `ydb` crate or a separate crate.
+- Module revisions and namespace-aware `leafref` (README) are decided together with the
+  attach design, because both depend on how a module is identified at a path.
 
 ## Standards to download and read before each phase (AGENTS.md)
 
