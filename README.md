@@ -6,7 +6,7 @@
 ydb-rs/
 ├── ydb/                  Rust core crate (lib + `ydb` CLI)
 │   ├── src/schema/       YANG parser, compiler, 검증 (.yang 파일)
-│   └── src/xpath/        XPath 1.0 interpreter (YANG when/must용, 엔진만 완료)
+│   └── src/xpath/        XPath 1.0 interpreter (YANG when/must용)
 ├── ydb-ffi/              C ABI → libydb.so / libydb.a (soname libydb.so.0)
 ├── include/ydb.h         C header
 ├── include/ydb.hpp       C++17 header-only wrapper (RAII, std::function hook, exception)
@@ -187,7 +187,7 @@ C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `se
 - **IPC**: 원격에서 받은 변경도 같은 schema로 검사하고, 맞지 않는 변경은 경고를 남기고 건너뜁니다.
 - **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`cargo run --example yangcheck -- DIR`).
 
-**아직 하지 않는 것**: `when`/`must` XPath 평가, `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
+**아직 하지 않는 것**: `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
 
 ### Feature (`if-feature`)
 
@@ -255,11 +255,11 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 
-- **`when` 미평가 (임시 처리)**: XPath 엔진이 없어서 `when`을 평가하지 않습니다. 그래서 `when`이 붙은 노드(`leaf`, `container`, `choice`, `augment`/`uses`가 추가한 노드 포함)는 *없을 때* `mandatory`, `min-elements`, mandatory `choice` 검사에서 제외합니다. 조건이 거짓인데 오류를 내는 것을 막는 대신, 조건이 참일 때의 실제 위반은 놓칩니다. 노드가 *있으면* 평소처럼 검사합니다. XPath를 구현하면 `when`을 평가해서 제대로 고쳐야 합니다.
+- **`when`/`must` 평가의 근사**: `validate()`가 `must`와 `when`을 XPath로 평가합니다(RFC 7950 §7.5.3, §7.21.5, §8.1). 거짓 `when` 아래의 데이터는 오류이고, `mandatory`/`min-elements`/mandatory `choice`는 노드나 조상의 `when`이 거짓일 때만 면제합니다. 남은 근사는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다(기본값만으로 존재하는 노드의 `must` 미검사, `when`끼리의 평가 순서 미적용, augment/uses `when` 평가 때 추가된 노드를 빼지 않음 등).
 - **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
 - **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3). 이전에는 반대여서 `"a\n  b"`의 공백이 들여쓰기로 잘못 지워졌습니다.
 - **enum 값**: 파생 type의 `enum`에 `value`를 다시 쓸 때 base와 같은지는 검사하지 않습니다(이름만 비교).
-- **`must` 미평가**, **XPath 함수 없음**.
+- **XPath 노출**: `SchemaSet::xpath`는 Rust API뿐입니다. CLI와 C/C++/Python/TypeScript 바인딩은 아직 없습니다.
 - **`if-feature`**: 평가하지만 `refine`의 `if-feature`는 적용하지 않고 경고(`RefineIfFeatureIgnored`)만 냅니다. feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션과 C/C++/Python/TypeScript 바인딩은 아직 없습니다.
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import해도 먼저 로드된 것을 씁니다.
 - **leafref namespace**: typedef 안의 leafref 경로에서 접두사를 무시하고 로컬 이름만 비교합니다.

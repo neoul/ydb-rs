@@ -5,7 +5,7 @@
 //!
 //! `if-feature` is evaluated against the features the caller chose (all on by
 //! default); a node whose condition is false is left out. `when` and `must`
-//! are recorded but not evaluated.
+//! are parsed here and kept on the node; `validate()` evaluates them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;

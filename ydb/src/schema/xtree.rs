@@ -13,10 +13,12 @@
 //!   default, and a non-presence container exists even when it holds no data
 //!   (§6.4.1).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::data::case_present;
+use super::data::Issue;
 use super::types::QName;
 use super::{Condition, SKind, SNode, SchemaSet};
 use crate::node::Node;
@@ -34,7 +36,6 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    #[allow(dead_code)] // used by validation (next step)
     pub fn of(c: &Condition) -> Scope {
         Scope::new(&c.module, (*c.prefixes).clone())
     }
@@ -56,7 +57,9 @@ impl Scope {
 pub(crate) struct Tree<'a> {
     pub set: &'a SchemaSet,
     pub root: &'a Node,
-    pub scope: &'a Scope,
+    /// The scope of the expression being evaluated; it changes from one
+    /// condition to the next.
+    pub scope: RefCell<Rc<Scope>>,
 }
 
 struct Inner<'a> {
@@ -73,6 +76,9 @@ struct Inner<'a> {
     segs: Vec<Seg>,
     /// The "dummy" of §7.21.5: same name, no value, no children.
     dummy: bool,
+    /// `when` conditions of the `choice` and `case` the node sits under; they
+    /// belong to the node (§7.21.5, context is the parent data node).
+    inh: Vec<&'a Condition>,
 }
 
 /// A node of the data tree as XPath sees it.
@@ -107,10 +113,27 @@ impl<'a> DNode<'a> {
             index: 0,
             segs: Vec::new(),
             dummy: false,
+            inh: Vec::new(),
         }))
     }
 
-    #[allow(dead_code)] // used by validation (next step)
+    /// An instance of `s` that does not exist, as the "dummy" of §7.21.5.
+    pub fn dummy_child(&self, s: &'a SNode) -> DNode<'a> {
+        let mut segs = self.0.segs.clone();
+        segs.push(Seg::Key(s.name.clone()));
+        DNode(Rc::new(Inner {
+            tree: self.0.tree,
+            node: None,
+            snode: Some(s),
+            default: None,
+            parent: Some(self.clone()),
+            index: usize::MAX,
+            segs,
+            dummy: true,
+            inh: Vec::new(),
+        }))
+    }
+
     /// The same node as the "dummy" of §7.21.5.
     pub fn dummy(&self) -> DNode<'a> {
         let i = &self.0;
@@ -123,17 +146,13 @@ impl<'a> DNode<'a> {
             index: i.index,
             segs: i.segs.clone(),
             dummy: true,
+            inh: i.inh.clone(),
         }))
     }
 
     /// Data path of the node.
     pub fn path(&self) -> Path {
         Path::from_segments(self.0.segs.clone())
-    }
-
-    #[allow(dead_code)] // used by validation (next step)
-    pub fn schema(&self) -> Option<&'a SNode> {
-        self.0.snode
     }
 
     /// Module of the schema node, `None` for the root.
@@ -171,6 +190,7 @@ impl<'a> DNode<'a> {
         s: &'a SNode,
         default: Option<String>,
         segs: Vec<Seg>,
+        inh: &[&'a Condition],
         out: &mut Vec<DNode<'a>>,
     ) {
         out.push(DNode(Rc::new(Inner {
@@ -182,10 +202,11 @@ impl<'a> DNode<'a> {
             index: out.len(),
             segs,
             dummy: false,
+            inh: inh.to_vec(),
         })));
     }
 
-    fn collect(&self, schema: &'a [SNode], out: &mut Vec<DNode<'a>>) {
+    fn collect(&self, schema: &'a [SNode], inh: &[&'a Condition], out: &mut Vec<DNode<'a>>) {
         let data = self.0.node;
         let base = &self.0.segs;
         let child_segs = |s: &SNode| {
@@ -203,27 +224,30 @@ impl<'a> DNode<'a> {
                             _ => default.as_deref() == Some(c.name.as_str()),
                         };
                         if chosen {
-                            self.collect(&c.children, out);
+                            let mut inh = inh.to_vec();
+                            inh.extend(s.whens.iter());
+                            inh.extend(c.whens.iter());
+                            self.collect(&c.children, &inh, out);
                         }
                     }
                 }
                 SKind::Container { presence } => {
                     let c = data.and_then(|d| lookup(d, s));
                     if c.is_some() || !presence {
-                        self.make(c, s, None, child_segs(s), out);
+                        self.make(c, s, None, child_segs(s), inh, out);
                     }
                 }
                 SKind::Leaf { default, .. } => match data.and_then(|d| lookup(d, s)) {
-                    Some(n) => self.make(Some(n), s, None, child_segs(s), out),
+                    Some(n) => self.make(Some(n), s, None, child_segs(s), inh, out),
                     None => {
                         if let Some(d) = default {
-                            self.make(None, s, Some(d.clone()), child_segs(s), out);
+                            self.make(None, s, Some(d.clone()), child_segs(s), inh, out);
                         }
                     }
                 },
                 SKind::Anydata => {
                     if let Some(n) = data.and_then(|d| lookup(d, s)) {
-                        self.make(Some(n), s, None, child_segs(s), out);
+                        self.make(Some(n), s, None, child_segs(s), inh, out);
                     }
                 }
                 SKind::List { .. } => {
@@ -231,7 +255,7 @@ impl<'a> DNode<'a> {
                         for (seg, e) in l.entries() {
                             let mut segs = child_segs(s);
                             segs.push(seg);
-                            self.make(Some(e), s, None, segs, out);
+                            self.make(Some(e), s, None, segs, inh, out);
                         }
                     }
                 }
@@ -242,14 +266,14 @@ impl<'a> DNode<'a> {
                             for (seg, v) in l.entries() {
                                 let mut segs = child_segs(s);
                                 segs.push(seg);
-                                self.make(Some(v), s, None, segs, out);
+                                self.make(Some(v), s, None, segs, inh, out);
                             }
                         }
                         None => {
                             for (i, d) in defaults.iter().enumerate() {
                                 let mut segs = child_segs(s);
                                 segs.push(Seg::Index(i));
-                                self.make(None, s, Some(d.clone()), segs, out);
+                                self.make(None, s, Some(d.clone()), segs, inh, out);
                             }
                         }
                     }
@@ -287,7 +311,7 @@ impl XNode for DNode<'_> {
             Some(_) => return Vec::new(),
         };
         let mut out = Vec::new();
-        self.collect(schema, &mut out);
+        self.collect(schema, &[], &mut out);
         out
     }
 
@@ -306,7 +330,8 @@ impl XNode for DNode<'_> {
             if ty.base == LeafType::Identityref {
                 let t = self.0.tree;
                 if let Some((m, n)) = t.set.identity(&v, &ty.module) {
-                    let p = t.scope.reverse.get(&m).unwrap_or(&m);
+                    let sc = t.scope.borrow();
+                    let p = sc.reverse.get(&m).unwrap_or(&m);
                     return format!("{p}:{n}");
                 }
             }
@@ -328,9 +353,9 @@ impl XNode for DNode<'_> {
 
 /// `current()`, `re-match()`, `deref()`, `derived-from()`,
 /// `derived-from-or-self()`, `enum-value()` and `bit-is-set()`.
-pub(crate) struct YangLib<'a> {
+pub(crate) struct YangLib<'a, 's> {
     pub set: &'a SchemaSet,
-    pub scope: &'a Scope,
+    pub scope: &'s Scope,
 }
 
 fn arity(name: &str, got: usize, want: usize) -> Result<(), XPathError> {
@@ -348,7 +373,7 @@ fn first<'v, 'a>(name: &str, v: &'v Value<DNode<'a>>) -> Result<Option<&'v DNode
     }
 }
 
-impl<'a> YangLib<'a> {
+impl<'a> YangLib<'a, '_> {
     /// An identity named in an expression (§10.4): `prefix:name` through the
     /// module's imports, `name` in the module itself.
     fn identity(&self, text: &str) -> Result<QName, XPathError> {
@@ -444,7 +469,7 @@ impl<'a> YangLib<'a> {
     }
 }
 
-impl<'a> Library<DNode<'a>> for YangLib<'a> {
+impl<'a> Library<DNode<'a>> for YangLib<'a, '_> {
     fn call(
         &self,
         name: &str,
@@ -539,14 +564,14 @@ impl SchemaSet {
         let tree = Tree {
             set: self,
             root: data,
-            scope: &scope,
+            scope: RefCell::new(Rc::new(scope)),
         };
         let root = DNode::root(&tree);
         let node = root.find(at).ok_or_else(|| {
             crate::Error::PathMismatch(format!("`{at}` is not a node of the data"))
         })?;
         let v = self
-            .eval_in(&tree, &scope, &node, &x)
+            .eval_in(&tree, &node, &x)
             .map_err(|e| crate::Error::InvalidPath(e.to_string()))?;
         Ok(match v {
             Value::NodeSet(n) => XValue::Nodes(n.iter().map(DNode::path).collect()),
@@ -571,19 +596,123 @@ impl SchemaSet {
         Some(Scope::new(module, prefixes))
     }
 
+    /// Evaluate `x` with `node` as context, in the scope the tree currently has.
     pub(crate) fn eval_in<'a>(
         &'a self,
-        tree: &'a Tree<'a>,
-        scope: &'a Scope,
+        tree: &Tree<'a>,
         node: &DNode<'a>,
         x: &Xpath,
     ) -> Result<Value<DNode<'a>>, XPathError> {
-        let lib = YangLib { set: self, scope };
+        let scope = tree.scope.borrow().clone();
+        let lib = YangLib {
+            set: self,
+            scope: &scope,
+        };
         let resolve = |p: &str| scope.prefixes.get(p).cloned();
         let mut ctx = Context::new(node.clone(), &resolve);
         ctx.default_ns = Some(node.module().unwrap_or(&scope.module).to_owned());
         ctx.library = Some(&lib);
-        let _ = tree;
         x.evaluate(&ctx)
+    }
+
+    /// Does `c` hold, evaluated at `ctx`?
+    pub(crate) fn holds<'a>(
+        &'a self,
+        tree: &Tree<'a>,
+        c: &Condition,
+        ctx: &DNode<'a>,
+    ) -> Result<bool, String> {
+        *tree.scope.borrow_mut() = Rc::new(Scope::of(c));
+        self.eval_in(tree, ctx, &c.expr)
+            .map(|v| v.to_bool())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Check the `when` and `must` of every node that exists in `node`'s subtree
+    /// (RFC 7950 §8.1): data under a false `when` is an error (§7.21.5), and
+    /// every `must` must be true (§7.5.3). Nodes that exist only through a
+    /// default are not checked.
+    pub(crate) fn v_xpath<'a>(&'a self, tree: &Tree<'a>, node: &DNode<'a>, out: &mut Vec<Issue>) {
+        for child in node.children() {
+            let (Some(_), Some(s)) = (child.0.node, child.0.snode) else {
+                continue;
+            };
+            let path = child.path();
+            let mut issue = |m: String| {
+                out.push(Issue {
+                    path: path.clone(),
+                    message: m,
+                })
+            };
+            for c in child.0.inh.iter().copied().chain(s.whens.iter()) {
+                // §7.21.5: the context is the node itself as a dummy, or its parent.
+                let ctx = match (c.on_parent, child.parent()) {
+                    (true, Some(p)) => p,
+                    _ => child.dummy(),
+                };
+                match self.holds(tree, c, &ctx) {
+                    Ok(true) => {}
+                    Ok(false) => issue(format!(
+                        "`when {}` is false, the node must not exist",
+                        c.source
+                    )),
+                    Err(e) => issue(format!("`when {}` cannot be evaluated: {e}", c.source)),
+                }
+            }
+            for c in &s.musts {
+                match self.holds(tree, c, &child) {
+                    Ok(true) => {}
+                    Ok(false) => issue(match &c.message {
+                        Some(m) => m.clone(),
+                        None => format!("`must {}` is false", c.source),
+                    }),
+                    Err(e) => issue(format!("`must {}` cannot be evaluated: {e}", c.source)),
+                }
+            }
+            self.v_xpath(tree, &child, out);
+        }
+    }
+
+    /// Is the absent node `s` below the node at `parent_path` exempt from
+    /// `mandatory`, `min-elements` and `choice` checks because it or an
+    /// ancestor has a `when` that is false (§8.1)? `chain` holds the `when`s of
+    /// the choices and cases between `s` and that node. A condition that cannot
+    /// be evaluated does not exempt.
+    pub(crate) fn exempt<'a>(
+        &'a self,
+        tree: &Tree<'a>,
+        parent_path: &Path,
+        s: &'a SNode,
+        chain: &[&'a Condition],
+    ) -> bool {
+        let Some(parent) = DNode::root(tree).find(parent_path) else {
+            return false;
+        };
+        let dummy = parent.dummy_child(s);
+        for c in chain.iter().copied().chain(s.whens.iter()) {
+            let ctx = if c.on_parent { &parent } else { &dummy };
+            if self.holds(tree, c, ctx) == Ok(false) {
+                return true;
+            }
+        }
+        let mut cur = Some(parent);
+        while let Some(a) = cur {
+            if let Some(sn) = a.0.snode {
+                for c in a.0.inh.iter().copied().chain(sn.whens.iter()) {
+                    let ctx = if c.on_parent {
+                        a.parent()
+                    } else {
+                        Some(a.dummy())
+                    };
+                    if let Some(ctx) = ctx {
+                        if self.holds(tree, c, &ctx) == Ok(false) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            cur = a.parent();
+        }
+        false
     }
 }

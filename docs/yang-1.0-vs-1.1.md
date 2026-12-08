@@ -168,3 +168,7 @@ c (only the 1.1 rule: `when` and `if-feature` on a list key), and the §12 inclu
 Also done: w (a derived `enum`/`bit` list must be a subset of the base, and exists only in 1.1; names only, not `value`), ff and gg (reported in a 1.0 module; found through typedefs too), and bb (a submodule included only by another submodule was dropped from the module; fixed, `module_stmts` follows includes transitively).
 Lexer rules are done too: a, b, d (reported in a 1.1 module only; the lexer accepts both rule sets and keeps notes per source) and e (a 1.1 `string` leaf rejects noncharacters in data). Whitespace is now trimmed before escapes are substituted, as §6.1.3 says; before, an escaped newline on one line made the following spaces look like indentation.
 `if-feature` (h, i, j) is implemented: boolean expressions, a feature's own `if-feature`, `set_features`; `if-feature` in `refine` is reported and not applied. Still open: everything under "Implications" 3-4 (XPath, multiple revisions) and the CLI/FFI side of features.
+
+## Status after XPath
+
+q is fixed: `validate()` evaluates `when` and applies the RFC 7950 §8.1 exemption, so an augment's mandatory leaf is required only while its `when` is true. r is done: the seven functions of §10 exist (`SchemaSet::xpath`). `must` and `when` are evaluated in data nodes. Still open: m (`must` in `input`, `output`, `notification`; operations are not validated), s and t partly (context tree and identityref string value are implemented, see `xpath-design.md`), and the items listed in its "Remaining work".

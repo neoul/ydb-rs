@@ -13,11 +13,11 @@
 //! * answers reads of missing leaves with their `default`,
 //! * checks the whole tree on demand ([`Ydb::validate`](crate::Ydb::validate)):
 //!   `mandatory`, `min-elements`/`max-elements`, `unique`, one case per
-//!   `choice`, leafref targets that must exist,
+//!   `choice`, leafref targets that must exist, `must` and `when`
+//!   (XPath 1.0, RFC 7950 §6.4),
 //! * prints a pyang-style tree ([`SchemaSet::tree`]).
 //!
-//! Not evaluated: `when`, `must`, `if-feature` (all features are on),
-//! deviations other than `not-supported`.
+//! Not supported: deviations other than `not-supported`.
 
 mod compile;
 mod data;
@@ -79,8 +79,6 @@ pub struct Condition {
     pub on_parent: bool,
     /// `error-message` of a `must`.
     pub message: Option<String>,
-    // Read when the condition is evaluated (validation, next step).
-    #[allow(dead_code)]
     pub(crate) expr: crate::xpath::Xpath,
 }
 

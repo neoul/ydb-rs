@@ -1,6 +1,6 @@
 # Design: XPath for YANG `when` and `must`
 
-Status: approved approach (A, three steps), 2026-12-09. **Step 1 done** (`ydb/src/xpath/`, 66 unit tests). **Step 2 done** (`schema/xtree.rs`, 38 tests in `ydb/tests/schema_xpath.rs`): `when`/`must` kept as `SNode.whens`/`musts`, data seen as an XPath tree, the 7 functions of RFC 7950 §10, `SchemaSet::xpath`. Step 3 not started. Sources read: XPath 1.0 §2-4
+Status: approved approach (A, three steps), 2026-12-09. **Step 1 done** (`ydb/src/xpath/`, 66 unit tests). **Step 2 done** (`schema/xtree.rs`, 38 tests in `ydb/tests/schema_xpath.rs`): `when`/`must` kept as `SNode.whens`/`musts`, data seen as an XPath tree, the 7 functions of RFC 7950 §10, `SchemaSet::xpath`. **Step 3 done** (`schema/xtree.rs` `v_xpath`/`exempt`, `ydb/tests/schema_constraints.rs`, 25 tests): `must` and `when` in `validate()`, the §8.1 exemption. Sources read: XPath 1.0 §2-4
 (`standards/xpath-1.0.html`), RFC 7950 §6.4, §7.5.3, §7.21.5, §8, §10. Not read: XPath 1.0 §5
 (data model), RFC 7950 §7.15-7.16 (action and notification context), §9.9 (leafref), §7.17.
 
@@ -69,22 +69,31 @@ at least one success and one failure case (AGENTS.md).
 
 ## Remaining work
 
-Updated 2026-12-09, after step 2.
+Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
 
-- **Step 3 (validation), not started.** Evaluate `must` and `when` in `validate()`;
-  a node's own `when` uses the dummy node of RFC 7950 §7.21.5; report data under a
-  false `when`; replace the interim mandatory / min-elements / choice exemption in
-  `schema/data.rs` by the §8.1 rule; remove the interim `#[allow(dead_code)]` in
-  `schema/xtree.rs` and `Condition.expr`.
-- **Not read yet:** RFC 7950 §8.1 and §8.3.2 in full (order of `when` evaluation,
-  circular dependencies), and the RFC 7950 errata for XPath. RFC 6020 §6.4 (1.0
-  differences) is not downloaded.
-- **Known approximations:** an augment/uses `when` is evaluated without removing the
-  added nodes from the tree (§7.21.5); unions are not looked into by `derived-from`,
-  `enum-value`, `deref`; leafref `path` prefixes use the prefixes of the expression's
-  module, then the global prefix table, not those of the module defining the typedef;
+- **Read in full:** RFC 7950 §8 (§8.1, §8.2, §8.3). **Not read:** the RFC 7950 errata
+  for XPath, and RFC 6020 §6.4 (1.0 differences; not downloaded).
+- **`when` order and cycles (§7.21.5):** a `when` that references a node having its own
+  `when` should see that node's `when` evaluated first, and circular `when`s are
+  forbidden. `validate()` evaluates on the data as it is, in tree order, and does not
+  detect cycles.
+- **`must` on nodes that exist only through a default:** `v_xpath` skips absent
+  non-presence containers and default leaves, though §7.5.3 evaluates `must` for every
+  node of the accessible tree.
+- **`must` in `input`, `output`, `notification`:** parsed on `SNode` only for data
+  nodes; operations are not validated at all.
+- **§8.2, §8.3.2 edit semantics:** removing a node whose `when` becomes false after a
+  change, and rejecting a write to a node under a false `when` (`unknown-element`) are
+  not done; `write()` does not evaluate XPath, `validate()` reports it afterwards.
+- **Approximations:** an augment/uses `when` is evaluated without removing the added
+  nodes from the tree (§7.21.5); unions are not looked into by `derived-from`,
+  `enum-value`, `deref`; leafref `path` prefixes use the expression module's prefixes,
+  then the global prefix table, not those of the module defining the typedef;
   `re-match` converts the XSD regex to Rust regex and fails on what it cannot convert.
-- **Related, not started:** leafref `path` could be evaluated with this engine
-  (`current()`, predicates, namespaces) instead of comparing local names.
-- **User-visible gaps:** `xpath` is not exposed in the CLI or FFI; README still lists
-  `when`/`must` as not evaluated.
+- **Cost:** each `when`/`must` finds its context node and builds children again;
+  validation is quadratic in the number of nodes with conditions on large data.
+- **Related, not started:** evaluate leafref `path` with this engine (`current()`,
+  predicates, namespaces) instead of comparing local names; README lists namespace-aware
+  `leafref`.
+- **User-visible gaps:** `SchemaSet::xpath` is Rust-only; no CLI option and no
+  C/C++/Python/TypeScript binding.
