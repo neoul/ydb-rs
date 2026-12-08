@@ -392,6 +392,14 @@ impl Ydb {
             .set_lenient_schema(lenient);
     }
 
+    /// Switch on exactly `features` of `module` (see [`SchemaSet::set_features`]).
+    /// Every feature of a module is on until this is called for it.
+    pub fn set_features(&mut self, module: &str, features: &[&str]) -> Result<()> {
+        self.schema
+            .get_or_insert_with(SchemaSet::new)
+            .set_features(module, features)
+    }
+
     /// Use an already loaded schema.
     pub fn set_schema(&mut self, schema: SchemaSet) {
         self.schema = Some(schema);

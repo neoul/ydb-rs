@@ -54,5 +54,5 @@ pub use ipc::addr::{Address, ConnectOptions, Role};
 pub use ipc::PeerInfo;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};
-pub use schema::{Issue, SchemaSet, Warning, WarningClass, WarningKind, YangVersion};
+pub use schema::{FeatureInfo, Issue, SchemaSet, Warning, WarningClass, WarningKind, YangVersion};
 pub use yang::{LeafType, Schema};

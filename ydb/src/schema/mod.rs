@@ -26,7 +26,7 @@ mod tree;
 pub mod types;
 mod version;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path as FsPath, PathBuf};
 
 use crate::error::{Error, Result};
@@ -157,6 +157,18 @@ impl YangVersion {
     }
 }
 
+/// A `feature` of a loaded module and whether it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeatureInfo {
+    /// Module that defines the feature.
+    pub module: String,
+    /// Feature name.
+    pub name: String,
+    /// On when the caller chose it (all features are on by default) and its own
+    /// `if-feature` conditions hold.
+    pub enabled: bool,
+}
+
 /// Facts about a loaded module.
 #[derive(Clone, Debug)]
 pub struct ModuleInfo {
@@ -234,6 +246,12 @@ pub enum WarningKind {
     ImportOfNewerVersion,
     /// A derived type lists an `enum` or `bit` its base type does not have.
     EnumNotSubset,
+    /// An `if-feature` names a feature that does not exist; it counts as off.
+    UnknownFeature,
+    /// An `if-feature` expression cannot be parsed; it counts as true.
+    InvalidIfFeature,
+    /// `if-feature` in a `refine` is not applied.
+    RefineIfFeatureIgnored,
     /// A backslash escape other than `\n`, `\t`, `\"`, `\\` in a YANG 1.1 module.
     InvalidEscape,
     /// A quote character inside an unquoted string in a YANG 1.1 module.
@@ -263,7 +281,7 @@ impl WarningKind {
     pub fn class(self) -> WarningClass {
         use WarningKind::*;
         match self {
-            DeviationIgnored => WarningClass::Unsupported,
+            DeviationIgnored | RefineIfFeatureIgnored => WarningClass::Unsupported,
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
             | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
@@ -275,6 +293,8 @@ impl WarningKind {
             | AugmentTargetNotFound
             | UnknownType
             | InvalidRestriction
+            | UnknownFeature
+            | InvalidIfFeature
             | DeviationTargetNotFound => WarningClass::Unresolved,
         }
     }
@@ -310,6 +330,9 @@ pub struct SchemaSet {
     identities: HashMap<QName, Vec<QName>>,
     prefixes: HashMap<String, String>,
     warnings: Vec<Warning>,
+    features: Vec<FeatureInfo>,
+    /// Features switched on per module by `set_features`; absent = all on.
+    chosen: BTreeMap<String, BTreeSet<String>>,
     lenient: bool,
     journal: Vec<(String, Option<Source>)>,
 }
@@ -491,7 +514,7 @@ impl SchemaSet {
     /// Recompile from `sources`. Unless the schema is lenient, an unresolved
     /// reference fails the load and keeps the previous compiled state.
     fn recompile(&mut self) -> Result<()> {
-        let out = compile::compile(&self.sources);
+        let out = compile::compile(&self.sources, &self.chosen);
         if !self.lenient {
             let unresolved: Vec<&Warning> = out
                 .warnings
@@ -526,6 +549,7 @@ impl SchemaSet {
         self.identities = out.identities;
         self.prefixes = out.prefixes;
         self.warnings = out.warnings;
+        self.features = out.features;
         Ok(())
     }
 
@@ -562,6 +586,58 @@ impl SchemaSet {
     /// what could not be resolved is missing from the schema.
     pub fn set_lenient_schema(&mut self, lenient: bool) {
         self.lenient = lenient;
+    }
+
+    /// Every `feature` of the loaded modules and whether it is on.
+    pub fn features(&self) -> &[FeatureInfo] {
+        &self.features
+    }
+
+    /// Switch on exactly `features` of `module`; its other features are off.
+    /// Nodes, cases, augments, identities, enums and bits whose `if-feature`
+    /// is false are then left out of the schema. Without a call, every
+    /// feature of a module is on. Fails with [`Error::ModuleNotFound`] if the
+    /// module is not loaded and [`Error::Schema`] if it has no such feature or
+    /// the new set makes the schema fail to compile; then nothing changes.
+    pub fn set_features(&mut self, module: &str, features: &[&str]) -> Result<()> {
+        let src = self
+            .sources
+            .get(module)
+            .ok_or_else(|| self.not_found(module))?;
+        let file = src.file.display().to_string();
+        for f in features {
+            if !self
+                .features
+                .iter()
+                .any(|i| i.module == module && i.name == *f)
+            {
+                return Err(Error::Schema {
+                    file,
+                    line: 0,
+                    msg: format!("module `{module}` has no feature `{f}`"),
+                });
+            }
+        }
+        let old = self.chosen.insert(
+            module.to_owned(),
+            features.iter().map(|f| (*f).to_owned()).collect(),
+        );
+        self.recompile().inspect_err(|_| {
+            match old.clone() {
+                Some(o) => self.chosen.insert(module.to_owned(), o),
+                None => self.chosen.remove(module),
+            };
+        })
+    }
+
+    /// Back to the default for `module`: all its features on.
+    pub fn enable_all_features(&mut self, module: &str) -> Result<()> {
+        let old = self.chosen.remove(module);
+        self.recompile().inspect_err(|_| {
+            if let Some(o) = old {
+                self.chosen.insert(module.to_owned(), o);
+            }
+        })
     }
 
     /// Constructs that were skipped or could not be resolved.
