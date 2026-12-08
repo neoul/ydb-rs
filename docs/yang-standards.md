@@ -4,6 +4,10 @@ Source: <https://en.wikipedia.org/wiki/YANG> (retrieved 2026-12-08).
 
 **Provenance.** About the first 40,000 of the page's roughly 56,000 characters were read verbatim. The rest came through a model-generated summary. Entries from that part are marked **[unverified]**. The Wikipedia page lists titles only, with no descriptions. Some long titles are shortened here; use the RFC number to look up the exact title (<https://www.rfc-editor.org/rfc/rfcNNNN>). The "Relevance to ydb-rs" notes are this project's own, not from Wikipedia.
 
+Plain-text copies of the RFCs ydb-rs implements or plans to implement (6020, 7950,
+7951, 8340, 8525, 8528) are in [`standards/`](standards/README.md). How YANG 1.0 and 1.1
+differ, and what ydb-rs does about it, is in [`yang-1.0-vs-1.1.md`](yang-1.0-vs-1.1.md).
+
 ## 1. Background
 
 - YANG ("Yet Another Next Generation") is a data modeling language for data sent over network management protocols such as NETCONF and RESTCONF. It is developed and maintained by the IETF NETMOD working group, formed in April 2008.

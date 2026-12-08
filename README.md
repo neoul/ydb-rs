@@ -12,9 +12,13 @@ ydb-rs/
 ├── bindings/python/      Python package (ctypes, 외부 의존성 없음)
 ├── bindings/typescript/  Node.js/TypeScript module (koffi FFI)
 ├── examples/{c,cpp}/     C/C++ example 겸 smoke test
+├── docs/                 참고 문서: YANG RFC 목록, 1.0/1.1 비교, standards/ (RFC 원문 사본)
+├── AGENTS.md             AI agent용 프로젝트 지침 (CLAUDE.md가 이 파일을 가리킴)
 ├── Makefile              build / test / install
 └── ydb.pc.in             pkg-config
 ```
+
+Rust test는 `ydb/tests/`에 있고, YANG test용 모듈은 `ydb/tests/yang/`에 있습니다(아래 "Test 실행").
 
 ## Build · Test · Install
 

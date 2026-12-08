@@ -1,0 +1,21 @@
+# Standards
+
+Plain-text copies of the RFCs this project implements or plans to implement.
+Each file is the unmodified text from the RFC Editor, retrieved 2026-12-08
+(`https://www.rfc-editor.org/rfc/rfcNNNN.txt`). The copyright notice and terms
+are on the first and last pages of each document. For the full list of
+YANG-related standards see [../yang-standards.md](../yang-standards.md).
+
+| File | Title | Why it is here |
+|---|---|---|
+| `rfc6020.txt` | YANG 1.0, a Data Modeling Language for NETCONF | YANG version 1 |
+| `rfc7950.txt` | The YANG 1.1 Data Modeling Language | YANG version 1.1; see [../yang-1.0-vs-1.1.md](../yang-1.0-vs-1.1.md) |
+| `rfc7951.txt` | JSON Encoding of Data Modeled with YANG | Format of `to_json` |
+| `rfc8340.txt` | YANG Tree Diagrams | Format of `schema().tree()` |
+| `rfc8525.txt` | YANG Library | Describes which modules, revisions and features a schema has (obsoletes RFC 7895); used by schema mount |
+| `rfc8528.txt` | YANG Schema Mount | Planned: attach schemas at positions in the data tree |
+
+## Updating
+
+Download into an empty directory first and check that the first lines read
+`Request for Comments: NNNN` before copying here. Keep the files unedited.
