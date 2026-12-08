@@ -5,13 +5,16 @@
 //!
 //! `if-feature` is evaluated against the features the caller chose (all on by
 //! default); a node whose condition is false is left out. `when` and `must`
-//! are recorded but not evaluated.
+//! are parsed here and kept on the node; `validate()` evaluates them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use super::parse::Stmt;
 use super::types::{QName, Type};
-use super::{FeatureInfo, ModuleInfo, SKind, SNode, Source, Warning, WarningKind, YangVersion};
+use super::{
+    Condition, FeatureInfo, ModuleInfo, SKind, SNode, Source, Warning, WarningKind, YangVersion,
+};
 use crate::yang::LeafType;
 
 type FrameId = usize;
@@ -291,6 +294,13 @@ impl<'a> Compiler<'a> {
         };
         let module = self.frames[frame].module.clone();
         let base_enums = ty.enums.clone();
+        let base_values: Vec<(String, i64)> = base_enums
+            .iter()
+            .flatten()
+            .cloned()
+            .zip(ty.enum_values.iter().copied())
+            .collect();
+        let mut enum_values: Vec<i64> = Vec::new();
         let base_bits = ty.bits.clone();
         let mut enums = Vec::new();
         let mut bits = Vec::new();
@@ -311,7 +321,19 @@ impl<'a> Compiler<'a> {
                 }
                 "enum" => {
                     if self.conditions_hold(s, frame) {
-                        enums.push(s.arg().to_owned());
+                        // RFC 7950 §9.6.4.2: an explicit `value`, else one more than
+                        // the largest so far (0 for the first); a derived type keeps
+                        // the value its base gave the name.
+                        let name = s.arg().to_owned();
+                        let v = match s.sub_arg("value").and_then(|v| v.parse::<i64>().ok()) {
+                            Some(v) => v,
+                            None => match base_values.iter().find(|(n, _)| *n == name) {
+                                Some((_, v)) => *v,
+                                None => enum_values.iter().max().map_or(0, |m| m + 1),
+                            },
+                        };
+                        enums.push(name);
+                        enum_values.push(v);
                     }
                     Ok(())
                 }
@@ -362,6 +384,7 @@ impl<'a> Compiler<'a> {
         self.check_subtype(ts, &module, "bit", &base_bits, &bits);
         if !enums.is_empty() {
             ty.enums = Some(enums);
+            ty.enum_values = enum_values;
         }
         if !bits.is_empty() {
             ty.bits = Some(bits);
@@ -594,6 +617,8 @@ impl<'a> Compiler<'a> {
             children: Vec::new(),
             when: s.sub("when").is_some(),
             must: s.subs_of("must").count(),
+            whens: Vec::new(),
+            musts: Vec::new(),
             description: s.sub_arg("description").map(str::to_owned),
         }
     }
@@ -607,7 +632,61 @@ impl<'a> Compiler<'a> {
         (min, max)
     }
 
+    /// The `when` or `must` statements (`kw`) of `s`, parsed. One that does not
+    /// parse is reported and dropped.
+    fn conds(&mut self, s: &Stmt, frame: FrameId, kw: &str, on_parent: bool) -> Vec<Condition> {
+        let module = self.frames[frame].module.clone();
+        let prefixes = Arc::new(
+            self.mods
+                .get(&module)
+                .map(|c| c.imports.clone())
+                .unwrap_or_default(),
+        );
+        let mut out = Vec::new();
+        for w in s.subs_of(kw) {
+            match crate::xpath::Xpath::parse(w.arg()) {
+                Ok(expr) => out.push(Condition {
+                    source: w.arg().to_owned(),
+                    module: module.clone(),
+                    prefixes: prefixes.clone(),
+                    on_parent,
+                    message: w.sub_arg("error-message").map(str::to_owned),
+                    expr,
+                }),
+                Err(e) => self.warn(
+                    WarningKind::InvalidXPath,
+                    &module,
+                    w.line,
+                    format!("`{kw} \"{}\"`: {e}", w.arg()),
+                ),
+            }
+        }
+        out
+    }
+
     fn node(&mut self, s: &'a Stmt, frame: FrameId, ns: &str, config: bool, out: &mut Vec<SNode>) {
+        let start = out.len();
+        self.node_inner(s, frame, ns, config, out);
+        // `uses` adds the nodes of a grouping; its `when` is handled in `uses`.
+        if out.len() > start && s.keyword != "uses" {
+            // `when` of a choice names the parent data node as context (§7.21.5).
+            let on_parent = s.keyword == "choice";
+            let whens = self.conds(s, frame, "when", on_parent);
+            let musts = self.conds(s, frame, "must", false);
+            let n = &mut out[start];
+            n.whens = whens;
+            n.musts = musts;
+        }
+    }
+
+    fn node_inner(
+        &mut self,
+        s: &'a Stmt,
+        frame: FrameId,
+        ns: &str,
+        config: bool,
+        out: &mut Vec<SNode>,
+    ) {
         if !self.conditions_hold(s, frame) {
             return;
         }
@@ -782,6 +861,7 @@ impl<'a> Compiler<'a> {
                 return;
             }
             let mut case = self.base_node(c, ns, SKind::Case, config);
+            case.whens = self.conds(c, frame, "when", true);
             self.children(c, frame, ns, config, &mut case.children);
             out.push(case);
         } else if DATA_DEFS.contains(&c.keyword.as_str()) {
@@ -801,6 +881,8 @@ impl<'a> Compiler<'a> {
                     children: vec![],
                     when: false,
                     must: 0,
+                    whens: Vec::new(),
+                    musts: Vec::new(),
                     description: None,
                 };
                 case.children.push(n);
@@ -850,8 +932,12 @@ impl<'a> Compiler<'a> {
         self.depth -= 1;
         for r in s.subs_of("refine") {
             let path = schema_path(r.arg());
+            let musts = self.conds(r, frame, "must", false);
             match find_schema_mut(&mut nodes, &path) {
-                Some(t) => refine(t, r),
+                Some(t) => {
+                    refine(t, r);
+                    t.musts.extend(musts);
+                }
                 None => self.warn(
                     WarningKind::RefineTargetNotFound,
                     &module,
@@ -893,8 +979,10 @@ impl<'a> Compiler<'a> {
         }
         // A `when` on the `uses` conditions every node it adds.
         if s.sub("when").is_some() {
+            let whens = self.conds(s, frame, "when", true);
             for n in &mut nodes {
                 n.when = true;
+                n.whens.extend(whens.iter().cloned());
             }
         }
         out.extend(nodes);
@@ -924,8 +1012,10 @@ impl<'a> Compiler<'a> {
         }
         // A `when` on the augment conditions every node it adds.
         if a.sub("when").is_some() {
+            let whens = self.conds(a, frame, "when", true);
             for n in &mut out[start..] {
                 n.when = true;
+                n.whens.extend(whens.iter().cloned());
             }
         }
     }

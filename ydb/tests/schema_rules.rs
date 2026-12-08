@@ -37,8 +37,9 @@ fn issues(db: &Ydb) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// `when` and `mandatory` / `min-elements` / mandatory choice (interim rule:
-// a node with `when` is not required while it is absent; `when` is not evaluated)
+// `when` and `mandatory` / `min-elements` / mandatory choice (RFC 7950 §8.1: not
+// required while the node or an ancestor has a `when` that is false; see also
+// `schema_constraints.rs`, where the condition is both true and false)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -142,7 +143,7 @@ fn min_elements_without_when_is_required() {
 #[test]
 fn mandatory_choice_with_when_is_not_required_while_absent() {
     let body = "  container c { leaf kind { type string; }
-    choice ch { when \"../kind = 'x'\"; mandatory true; leaf a { type string; } leaf b { type string; } } }";
+    choice ch { when \"kind = 'x'\"; mandatory true; leaf a { type string; } leaf b { type string; } } }";
     let mut db = db_with("choice-when", &module11(body));
     db.write("c: {kind: y}\n").unwrap();
     assert_eq!(issues(&db), Vec::<String>::new());

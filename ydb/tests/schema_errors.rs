@@ -490,6 +490,7 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (RefineTargetNotFound, Unresolved),
         (AugmentTargetNotFound, Unresolved),
         (UnknownType, Unresolved),
+        (InvalidXPath, Unresolved),
         (InvalidRestriction, Unresolved),
         (DeviationTargetNotFound, Unresolved),
         (DeviationIgnored, Unsupported),

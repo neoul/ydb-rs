@@ -43,6 +43,7 @@ pub mod path;
 mod query;
 pub mod schema;
 mod tree;
+pub mod xpath;
 mod yaml;
 pub mod yang;
 
@@ -54,5 +55,8 @@ pub use ipc::addr::{Address, ConnectOptions, Role};
 pub use ipc::PeerInfo;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};
-pub use schema::{FeatureInfo, Issue, SchemaSet, Warning, WarningClass, WarningKind, YangVersion};
+pub use schema::{
+    Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Warning, WarningClass, WarningKind,
+    XValue, YangVersion,
+};
 pub use yang::{LeafType, Schema};
