@@ -66,3 +66,25 @@ Per function and per rule: each core function, each operator and the precedence 
 axis, each node test, predicates and position rules, the type conversions, comparisons
 involving node-sets, the lexer's disambiguation rules, and syntax and runtime errors. Each has
 at least one success and one failure case (AGENTS.md).
+
+## Remaining work
+
+Updated 2026-12-09, after step 2.
+
+- **Step 3 (validation), not started.** Evaluate `must` and `when` in `validate()`;
+  a node's own `when` uses the dummy node of RFC 7950 §7.21.5; report data under a
+  false `when`; replace the interim mandatory / min-elements / choice exemption in
+  `schema/data.rs` by the §8.1 rule; remove the interim `#[allow(dead_code)]` in
+  `schema/xtree.rs` and `Condition.expr`.
+- **Not read yet:** RFC 7950 §8.1 and §8.3.2 in full (order of `when` evaluation,
+  circular dependencies), and the RFC 7950 errata for XPath. RFC 6020 §6.4 (1.0
+  differences) is not downloaded.
+- **Known approximations:** an augment/uses `when` is evaluated without removing the
+  added nodes from the tree (§7.21.5); unions are not looked into by `derived-from`,
+  `enum-value`, `deref`; leafref `path` prefixes use the prefixes of the expression's
+  module, then the global prefix table, not those of the module defining the typedef;
+  `re-match` converts the XSD regex to Rust regex and fails on what it cannot convert.
+- **Related, not started:** leafref `path` could be evaluated with this engine
+  (`current()`, predicates, namespaces) instead of comparing local names.
+- **User-visible gaps:** `xpath` is not exposed in the CLI or FFI; README still lists
+  `when`/`must` as not evaluated.

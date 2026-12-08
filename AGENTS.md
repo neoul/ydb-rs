@@ -43,3 +43,11 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   right document, and add a row to `docs/standards/README.md` saying why it is there.
   Cite section numbers in docs and code comments. When a section was not read, say so
   instead of guessing.
+
+- **Remaining work is always written down.** Every plan or design document
+  (`docs/plan-*.md`, `docs/*-design.md`) has a "Remaining work" section listing what
+  is not done yet: open steps, known approximations, sections of a standard not read,
+  and deferred decisions. Update it in the same commit that changes the state, so the
+  document never claims more or less than the code does. When work is deferred or
+  found missing, add it there first; also keep the README "미완료 항목" list in step
+  for user-visible gaps.
