@@ -515,7 +515,7 @@ fn instances<'n>(n: &'n Node, names: &[String]) -> Vec<&'n str> {
     cur.into_iter().filter_map(Node::as_str).collect()
 }
 
-fn case_present(n: &Node, case: &SNode) -> bool {
+pub(super) fn case_present(n: &Node, case: &SNode) -> bool {
     case.children.iter().any(|c| match c.kind {
         SKind::Choice { .. } | SKind::Case => case_present(n, c),
         _ => n.get(&c.name).is_some(),

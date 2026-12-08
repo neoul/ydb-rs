@@ -1,6 +1,6 @@
 # Design: XPath for YANG `when` and `must`
 
-Status: approved approach (A, three steps), 2026-12-09. **Step 1 done** (`ydb/src/xpath/`, 66 unit tests); steps 2 and 3 not started. Sources read: XPath 1.0 §2-4
+Status: approved approach (A, three steps), 2026-12-09. **Step 1 done** (`ydb/src/xpath/`, 66 unit tests). **Step 2 done** (`schema/xtree.rs`, 38 tests in `ydb/tests/schema_xpath.rs`): `when`/`must` kept as `SNode.whens`/`musts`, data seen as an XPath tree, the 7 functions of RFC 7950 §10, `SchemaSet::xpath`. Step 3 not started. Sources read: XPath 1.0 §2-4
 (`standards/xpath-1.0.html`), RFC 7950 §6.4, §7.5.3, §7.21.5, §8, §10. Not read: XPath 1.0 §5
 (data model), RFC 7950 §7.15-7.16 (action and notification context), §9.9 (leafref), §7.17.
 

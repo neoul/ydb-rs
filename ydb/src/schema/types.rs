@@ -59,6 +59,8 @@ pub struct Type {
     pub patterns: Vec<Pattern>,
     /// Allowed `enum` names.
     pub enums: Option<Vec<String>>,
+    /// Values of the `enum`s, in the order of `enums` (RFC 7950 §9.6.4.2).
+    pub enum_values: Vec<i64>,
     /// Allowed `bit` names.
     pub bits: Option<Vec<String>>,
     /// decimal64 `fraction-digits`.
@@ -86,6 +88,7 @@ impl Type {
             lengths: Vec::new(),
             patterns: Vec::new(),
             enums: None,
+            enum_values: Vec::new(),
             bits: None,
             fraction_digits: None,
             union: Vec::new(),
