@@ -193,6 +193,20 @@ C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `se
 
 모든 feature는 기본으로 켜져 있습니다. `Ydb::set_features("모듈", &["f", "g"])`(또는 `SchemaSet::set_features`)를 부르면 그 모듈은 지정한 feature만 켜지고, `enable_all_features`로 되돌립니다. `if-feature` 식(`not`, `and`, `or`, 괄호; `not` > `and` > `or`)이 거짓인 노드, `uses`, `case`, `augment`, `identity`, `enum`, `bit`는 schema에서 빠지고, 빠진 노드의 data는 strict에서 "not defined" 오류입니다. feature 자신의 `if-feature`가 거짓이면 그 feature도 꺼집니다. 없는 feature 이름과 해석할 수 없는 식은 `Unresolved` 경고(strict에서는 로드 실패)입니다. 현재 상태는 `SchemaSet::features()`로 읽습니다.
 
+### 경로에 스키마 붙이기 (`attach`)
+
+루트가 아닌 경로에 스키마를 붙입니다. 붙인 위치 아래의 쓰기, 타입 검사, `validate()`, `when`/`must`는 그 위치를 루트로 보고 붙인 스키마로 처리합니다(RFC 8528의 mount jail). 스키마 밖의 데이터는 보이지 않습니다.
+
+```rust
+let schema = std::sync::Arc::new(schema_set);              // 하나를 여러 경로에 공유
+db.attach("/devices/device[name=*]/config", schema)?;      // `*`는 모든 list 항목
+db.write("devices:\n  device:\n    - name: r1\n      config: {system: {hostname: edge1}}\n")?;
+db.validate();   // 항목마다 붙인 스키마로 검사, 경로는 루트 기준
+db.detach("/devices/device[name=*]/config")?;
+```
+
+마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/plan-yang-datastore.md](docs/plan-yang-datastore.md)의 "Remaining work"에 있습니다.
+
 ## 오류 코드
 
 Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `ydb::Error::code()`, Python은 `YdbError.code`, TypeScript는 `YdbError.code`로 같은 값을 받습니다.

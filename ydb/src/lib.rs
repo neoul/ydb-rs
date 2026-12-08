@@ -38,6 +38,7 @@ mod de;
 mod emit;
 mod error;
 pub mod ipc;
+mod mount;
 mod node;
 pub mod path;
 mod query;

@@ -16,8 +16,9 @@ use crate::error::{Error, Result};
 use crate::ipc::addr::{Address, ConnectOptions, Role};
 use crate::ipc::proto::{snapshot, Msg, WhisperOp, WireChange};
 use crate::ipc::{Ipc, IpcEvent, PeerInfo};
+use crate::mount::Mount;
 use crate::node::{Node, WalkOptions};
-use crate::path::{parse_assignment_ext, Expr, Path};
+use crate::path::{parse_assignment_ext, Expr, Path, Seg};
 use crate::query::{resolve_for_write, select};
 use crate::schema::{Found, Issue, SKind, SNode, SchemaSet};
 use crate::tree::Editor;
@@ -64,6 +65,8 @@ pub struct Ydb {
     failed_sync: HashSet<u64>,
     origins: HashMap<String, Arc<str>>,
     schema: Option<SchemaSet>,
+    /// Schemas attached below the root (see `mount.rs`).
+    mounts: Vec<Mount>,
     strict: bool,
 }
 
@@ -97,6 +100,7 @@ impl Ydb {
             failed_sync: HashSet::new(),
             origins: HashMap::new(),
             schema: None,
+            mounts: Vec::new(),
             strict: true,
         }
     }
@@ -135,14 +139,27 @@ impl Ydb {
     /// Every document is checked (YANG schema, `!yang!` annotations) before
     /// any of them is applied, so a rejected write changes nothing.
     pub fn write(&mut self, yaml: &str) -> Result<()> {
-        let mut docs = parse_documents(yaml)?;
-        for d in docs.iter_mut() {
-            if let Some(s) = &self.schema {
-                s.annotate(d, &Path::root(), self.strict)?;
+        let docs = parse_documents(yaml)?;
+        let mut parts: Vec<Vec<(Path, Node)>> = Vec::new();
+        for d in docs {
+            let mut writes = self.prepare(d, &Path::root())?;
+            for (_, n) in writes.iter_mut() {
+                crate::yang::normalize(n)?;
             }
-            crate::yang::normalize(d)?;
+            parts.push(writes);
         }
-        self.local(|ed, root| docs.into_iter().try_for_each(|d| ed.merge_root(root, d)))
+        self.local(|ed, root| {
+            for writes in parts {
+                for (p, n) in writes {
+                    if p.is_empty() {
+                        ed.merge_root(root, n)?;
+                    } else {
+                        ed.merge_at(root, &p, n)?;
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Load and merge a YAML file.
@@ -256,27 +273,31 @@ impl Ydb {
         let mut writes = Vec::with_capacity(targets.len());
         let mut shells: Vec<(Path, Node)> = Vec::new();
         for p in targets {
-            let mut v = node.clone();
-            if let Some(s) = &self.schema {
-                s.annotate(&mut v, &p, self.strict)?;
-                s.check_path(&p)?;
-                for len in 1..p.len() {
-                    let prefix = Path::from_segments(p.segments()[..len].iter().cloned());
-                    if self.root.at_path(&prefix).is_some()
-                        || shells.iter().any(|(q, _)| *q == prefix)
-                    {
-                        continue;
-                    }
-                    if let Some(Found::Node(sn)) = s.find(&prefix) {
-                        if matches!(sn.kind, SKind::List { .. } | SKind::LeafList { .. }) {
-                            let mut shell = Node::seq();
-                            s.annotate(&mut shell, &prefix, false)?;
-                            shells.push((prefix, shell));
-                        }
+            let v = node.clone();
+            let for_path = self.prepare(v, &p)?;
+            match self.mount_of(&p) {
+                Some((m, rel)) => m.schema.check_path(&rel)?,
+                None => {
+                    if let Some(s) = &self.schema {
+                        s.check_path(&p)?;
                     }
                 }
             }
-            writes.push((p, v));
+            for len in 1..p.len() {
+                let prefix = Path::from_segments(p.segments()[..len].iter().cloned());
+                if self.root.at_path(&prefix).is_some() || shells.iter().any(|(q, _)| *q == prefix)
+                {
+                    continue;
+                }
+                if let Some(mut shell) = self.shell_for(&prefix, p.segments().get(len)) {
+                    let (s, rel) = self.schema_of(&prefix);
+                    if let Some(s) = s {
+                        s.annotate(&mut shell, &rel, false)?;
+                    }
+                    shells.push((prefix, shell));
+                }
+            }
+            writes.extend(for_path);
         }
         self.local(|ed, root| {
             for (p, shell) in shells {
@@ -334,7 +355,8 @@ impl Ydb {
             return Some(v.to_owned());
         }
         let p = Path::parse(path).ok()?;
-        let d = self.schema.as_ref()?.default_of(&p)?.to_owned();
+        let (s, rel) = self.schema_of(&p);
+        let d = s?.default_of(&rel)?.to_owned();
         self.implicitly_exists(&p.parent()).then_some(d)
     }
 
@@ -343,7 +365,8 @@ impl Ydb {
         if p.is_empty() || self.root.at_path(p).is_some() {
             return true;
         }
-        match self.schema.as_ref().and_then(|s| s.find(p)) {
+        let (s, rel) = self.schema_of(p);
+        match s.and_then(|s| s.find(&rel)) {
             Some(Found::Node(SNode {
                 kind: SKind::Container { presence: false },
                 ..
@@ -419,10 +442,124 @@ impl Ydb {
     /// Check the whole tree against the schema: types, unknown nodes,
     /// `mandatory`, `min-elements`/`max-elements`, `unique`, choices and
     /// leafref targets. Empty without a schema.
+    ///
+    /// Schemas attached with [`Ydb::attach`] check their own subtrees; the root
+    /// schema does not see them.
     pub fn validate(&self) -> Vec<Issue> {
-        self.schema
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.validate(&self.root, self.strict))
+        let mut out = Vec::new();
+        let mut inner: Vec<(&Mount, Vec<(Path, &Node)>)> = Vec::new();
+        for m in &self.mounts {
+            inner.push((m, m.instances(&self.root)));
+        }
+        if let Some(s) = &self.schema {
+            if inner.iter().all(|(_, i)| i.is_empty()) {
+                out.extend(s.validate(&self.root, self.strict));
+            } else {
+                let mut outer = self.root.clone();
+                for (_, inst) in &inner {
+                    for (p, _) in inst {
+                        crate::mount::remove_at(&mut outer, p);
+                    }
+                }
+                out.extend(s.validate(&outer, self.strict));
+            }
+        }
+        for (m, inst) in inner {
+            for (p, n) in inst {
+                for i in m.schema.validate(n, self.strict) {
+                    out.push(Issue {
+                        path: Path::from_segments(
+                            p.segments().iter().chain(i.path.segments()).cloned(),
+                        ),
+                        message: i.message,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Attach `schema` at `at`: the data at and below that path follows it, as
+    /// if the subtree were a data tree of its own (see [`crate::schema`] and
+    /// `docs/plan-yang-datastore.md`). `at` names nodes and list entries; the
+    /// value `*` for a list key matches every entry, as in
+    /// `/devices/device[name=*]/config`. The last segment must be a node, not
+    /// a list entry. One schema can be attached at several paths. Attached
+    /// paths must not overlap, and the root has [`Ydb::load_yang`] instead.
+    ///
+    /// Data already in the tree is not converted; [`Ydb::validate`] checks it.
+    pub fn attach(&mut self, at: &str, schema: std::sync::Arc<SchemaSet>) -> Result<()> {
+        let m = Mount::new(crate::mount::parse_pattern(at)?, schema)?;
+        if let Some(o) = self.mounts.iter().find(|o| o.overlaps(&m)) {
+            return Err(Error::InvalidPath(format!(
+                "attach `{}`: overlaps `{}`",
+                m.at, o.at
+            )));
+        }
+        self.mounts.push(m);
+        Ok(())
+    }
+
+    /// Remove the schema attached at exactly `at` (the same pattern as given to
+    /// [`Ydb::attach`]). Returns whether there was one. The data stays.
+    pub fn detach(&mut self, at: &str) -> Result<bool> {
+        let at = crate::mount::parse_pattern(at)?;
+        let n = self.mounts.len();
+        self.mounts.retain(|m| m.at != at);
+        Ok(self.mounts.len() != n)
+    }
+
+    /// The paths schemas are attached at, in path notation (`.a.b[k=*].c`).
+    pub fn attached(&self) -> Vec<String> {
+        self.mounts
+            .iter()
+            .map(|m| m.at.to_string().replace("=\"*\"", "=*"))
+            .collect()
+    }
+
+    /// The attached schema that covers `p` and `p` relative to its mount point.
+    fn mount_of(&self, p: &Path) -> Option<(&Mount, Path)> {
+        self.mounts
+            .iter()
+            .find_map(|m| m.rel(p).map(|rel| (m, rel)))
+    }
+
+    /// The schema that applies at `p` and the path relative to where it is
+    /// rooted: an attached schema, else the root schema.
+    fn schema_of(&self, p: &Path) -> (Option<&SchemaSet>, Path) {
+        match self.mount_of(p) {
+            Some((m, rel)) => (Some(&*m.schema), rel),
+            None => (self.schema.as_ref(), p.clone()),
+        }
+    }
+
+    /// Check `node`, about to be written at `at`, against the schemas that
+    /// apply, and split it into what is written where: the part under the root
+    /// schema first, then the subtree of each attached schema.
+    fn prepare(&self, node: Node, at: &Path) -> Result<Vec<(Path, Node)>> {
+        prepared(&self.schema, &self.mounts, self.strict, node, at)
+    }
+
+    /// The empty list or leaf-list node to create at `prefix`, which a write
+    /// to a path below it needs first: by the schema, or because the next
+    /// segment is a list entry on the way to an attached schema.
+    fn shell_for(&self, prefix: &Path, next: Option<&Seg>) -> Option<Node> {
+        let (s, rel) = self.schema_of(prefix);
+        if let Some(Found::Node(sn)) = s.and_then(|s| s.find(&rel)) {
+            if matches!(sn.kind, SKind::List { .. } | SKind::LeafList { .. }) {
+                return Some(Node::seq());
+            }
+        }
+        match next {
+            Some(Seg::Keys(kv)) if self.mounts.iter().any(|m| m.below(prefix).is_some()) => Some(
+                Schema::List {
+                    keys: kv.iter().map(|(k, _)| k.clone()).collect(),
+                    user_ordered: false,
+                }
+                .empty_node(),
+            ),
+            _ => None,
+        }
     }
 
     /// The node at `path` (first match of an expression).
@@ -966,11 +1103,11 @@ impl Ydb {
             };
             let r = match wc.op() {
                 Ok(Op::Delete) => ed.delete_at(&mut self.root, &wc.path).map(|_| ()),
-                Ok(_) => wc.node().and_then(|mut n| {
-                    if let Some(s) = &self.schema {
-                        s.annotate(&mut n, &wc.path, false)?;
+                Ok(_) => wc.node().and_then(|n| {
+                    for (p, n) in prepared(&self.schema, &self.mounts, false, n, &wc.path)? {
+                        ed.merge_at(&mut self.root, &p, n)?;
                     }
-                    ed.merge_at(&mut self.root, &wc.path, n)
+                    Ok(())
                 }),
                 Err(e) => Err(e),
             };
@@ -1091,6 +1228,39 @@ fn assignment_node(assignment: &str) -> Result<(Expr, Node)> {
         Node::scalar(v)
     };
     Ok((expr, node))
+}
+
+/// The body of [`Ydb::prepare`], on the parts it needs, so that it can run while
+/// the tree is borrowed for writing.
+fn prepared(
+    schema: &Option<SchemaSet>,
+    mounts: &[Mount],
+    strict: bool,
+    mut node: Node,
+    at: &Path,
+) -> Result<Vec<(Path, Node)>> {
+    let mount_of = |p: &Path| mounts.iter().find_map(|m| m.rel(p).map(|rel| (m, rel)));
+    if let Some((m, rel)) = mount_of(at) {
+        m.schema.annotate(&mut node, &rel, strict)?;
+        return Ok(vec![(at.clone(), node)]);
+    }
+    let mut taken = Vec::new();
+    for m in mounts {
+        if let Some(rest) = m.below(at) {
+            m.extract(&mut node, rest, &mut at.clone(), &mut taken);
+        }
+    }
+    for (p, n) in taken.iter_mut() {
+        if let Some((m, rel)) = mount_of(p) {
+            m.schema.annotate(n, &rel, strict)?;
+        }
+    }
+    if let Some(s) = schema {
+        s.annotate(&mut node, at, strict)?;
+    }
+    let mut out = vec![(at.clone(), node)];
+    out.extend(taken);
+    Ok(out)
 }
 
 #[cfg(test)]

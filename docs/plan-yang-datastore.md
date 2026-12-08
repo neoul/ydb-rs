@@ -67,17 +67,31 @@ and bindings, `if-feature` in `refine`, `value` of restricted enums, leaf-list d
 
 ## Remaining work
 
-Updated 2026-12-09. Nothing in the phases is implemented; only this plan exists.
+Updated 2026-12-09.
 
-- **Blocked on XPath:** phase 1 validation of a mounted subtree needs `when`/`must`
-  (branch `yang-xpath`, steps 1 and 2 done, step 3 open; see `xpath-design.md` there).
-- **Phase 1, 2, 3:** not started (table above).
-- **Open decisions:** persistence (snapshot, change log, or both); transaction unit
-  (whole store, subtree, any path); where encodings live (`ydb` crate or separate);
+- **Phase 1 (schema at a path): done for the core**, in `ydb/src/mount.rs` and `Ydb::attach`,
+  `detach`, `attached` (`ydb/tests/attach.rs`, 14 tests): attach by pattern with `[key=*]`,
+  one shared `Arc<SchemaSet>` at several paths, writes (documents, by path, remote
+  changes), `get` defaults, `validate()` with root-relative issue paths, XPath inside the
+  mount sees the subtree as its root. Not done:
+  - the last segment cannot be a list entry (`/devices/device[name=*]` is rejected);
+  - overlapping and nested attach points are rejected;
+  - `delete`/`remove` through a mount are not checked against the attached schema;
+  - `parent-reference` (RFC 8528: XPath inside the mount reading the parent tree), YANG
+    library data (RFC 8525) describing the mounted schema, and `inline` schemas per
+    instance are not implemented; RFC 8528 was read in the earlier analysis only for
+    these concepts, not section by section;
+  - attach points are not shared with IPC peers or saved; each process attaches itself;
+  - not exposed in the CLI, C/C++ headers, Python or TypeScript bindings;
+  - a mounted schema's features are whatever the `SchemaSet` had when attached;
+  - a path with a list key given as the internal key (`/list/eth0`) matches a pattern
+    only for single-key lists.
+- **Phase 2 (encodings), not started:** RFC 7951 JSON, XML, CBOR. Standards to download
+  first: RFC 7951, RFC 9254 (CBOR encoding of YANG), the XML encoding in RFC 7950 §7 and
+  RFC 6020/7950 canonical forms (§9); none are downloaded.
+- **Phase 3 (datastore layer), not started.**
+- **Open decisions (owner):** persistence (snapshot, change log, or both); transaction
+  unit (whole store, subtree, any path); where encodings live (`ydb` crate or separate);
   module revisions and namespace-aware `leafref` together with the attach design.
-- **Standards to download before phase 1:** RFC 8528 and RFC 8525 are in
-  `docs/standards/`; the sections applying to attach-by-path (mount jail,
-  `parent-reference`) are not yet read in full. Before phase 2: RFC 7951 (JSON), RFC 7950
-  §9 canonical forms, and the XML and CBOR (RFC 9254) encodings; none are downloaded.
-- **Policy:** the "remaining work is always written down" rule is in AGENTS.md on branch
-  `yang-xpath` and reaches this branch through the merge of that pull request.
+- **XPath work that remains** is in `xpath-design.md` "Remaining work".
+- **Policy:** "remaining work is always written down" is in AGENTS.md.
