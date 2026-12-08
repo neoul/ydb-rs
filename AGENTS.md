@@ -28,6 +28,9 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   existing tests of that area (`ydb/tests/`, `ydb/src/**` `#[cfg(test)]`, or the
   language bindings' tests for FFI behavior).
 
-- **No direct commits or pushes to `main`.** Work on a branch, push the branch, and
-  open a pull request. Merge only through the pull request, after it exists. Do not
-  merge it without the owner's say-so.
+- **Nothing goes into `main` directly; it changes only by merging a pull request.**
+  Work on a feature branch (one per feature, for example "YANG 1.0/1.1 support").
+  Make small changes as separate commits on that branch and push the branch. When the
+  feature is complete, open one pull request for the whole branch. Do not open a
+  pull request per small change, and do not stack pull requests on each other. Do not
+  merge a pull request without the owner's say-so.
