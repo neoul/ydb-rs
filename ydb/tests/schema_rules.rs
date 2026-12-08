@@ -562,3 +562,151 @@ fn a_1_1_module_importing_a_1_0_module_by_revision_is_accepted() {
 fn a_1_0_module_importing_a_1_0_module_by_revision_is_accepted() {
     assert_eq!(import_pair("imp-d", "1", "1", true), []);
 }
+
+// ---------------------------------------------------------------------------
+// Rules that need a resolved type: enum/bits subtyping (§9.6, §9.7), `empty` and
+// `leafref` in a union, `empty` in a key.
+// ---------------------------------------------------------------------------
+
+const ENUM_BASE: &str =
+    "typedef e { type enumeration { enum a; enum b; enum c; } } typedef f { type bits { bit x; bit y; } }";
+
+#[test]
+fn enum_subset_is_accepted_in_a_1_1_module() {
+    let body = format!("  {ENUM_BASE} leaf l {{ type e {{ enum a; enum b; }} }}");
+    assert_eq!(kinds_of("enum-ok", &versioned("1.1", &body)), []);
+}
+
+#[test]
+fn enum_not_in_the_base_is_reported() {
+    let body = format!("  {ENUM_BASE} leaf l {{ type e {{ enum a; enum z; }} }}");
+    assert_eq!(
+        kinds_of("enum-bad", &versioned("1.1", &body)),
+        [(WarningKind::EnumNotSubset, 5)]
+    );
+}
+
+#[test]
+fn bits_subset_is_accepted_and_foreign_bit_is_reported() {
+    let ok = format!("  {ENUM_BASE} leaf l {{ type f {{ bit x; }} }}");
+    assert_eq!(kinds_of("bits-ok", &versioned("1.1", &ok)), []);
+    let bad = format!("  {ENUM_BASE} leaf l {{ type f {{ bit x; bit q; }} }}");
+    assert_eq!(
+        kinds_of("bits-bad", &versioned("1.1", &bad)),
+        [(WarningKind::EnumNotSubset, 5)]
+    );
+}
+
+#[test]
+fn restricting_an_enumeration_is_reported_in_a_1_0_module() {
+    let body = format!("  {ENUM_BASE} leaf l {{ type e {{ enum a; }} }}");
+    assert_eq!(
+        kinds_of("enum-10", &versioned("1", &body)),
+        [(WarningKind::Yang11InYang10, 5)]
+    );
+}
+
+#[test]
+fn defining_an_enumeration_is_accepted_in_a_1_0_module() {
+    let body = format!("  {ENUM_BASE} leaf l {{ type e; }}");
+    assert_eq!(kinds_of("enum-def-10", &versioned("1", &body)), []);
+}
+
+rule_1_1_only!(
+    empty_in_a_union,
+    WarningKind::Yang11InYang10,
+    5,
+    "  leaf l { type union { type empty; type string; } }",
+    "  leaf l { type union { type string; type uint8; } }"
+);
+rule_1_1_only!(
+    leafref_in_a_union,
+    WarningKind::Yang11InYang10,
+    5,
+    "  leaf a { type string; } leaf l { type union { type leafref { path \"../a\"; } type uint8; } }",
+    "  leaf a { type string; } leaf l { type union { type string; type uint8; } }"
+);
+rule_1_1_only!(
+    empty_key,
+    WarningKind::Yang11InYang10,
+    5,
+    "  list l { key k; leaf k { type empty; } }",
+    "  list l { key k; leaf k { type string; } }"
+);
+
+// ---------------------------------------------------------------------------
+// Submodule scope (RFC 7950 §1.1 bb): in 1.1 a submodule sees every submodule of
+// its module without `include`; a submodule included only by a submodule still
+// belongs to the module.
+// ---------------------------------------------------------------------------
+
+fn write_sub(f: &std::path::Path, name: &str, text: &str) {
+    std::fs::write(f.with_file_name(format!("{name}.yang")), text).unwrap();
+}
+
+#[test]
+fn submodule_included_only_by_another_submodule_is_part_of_the_module() {
+    let f = write("sub-nested", "t", &versioned("1", "  include s1;"));
+    write_sub(
+        &f,
+        "s1",
+        "submodule s1 { belongs-to t { prefix t; } include s2; leaf one { type string; } }",
+    );
+    write_sub(
+        &f,
+        "s2",
+        "submodule s2 { belongs-to t { prefix t; } leaf two { type string; } }",
+    );
+    let mut s = SchemaSet::new();
+    s.load_file(&f).unwrap();
+    let names: Vec<&str> = s.roots().iter().map(|n| n.name.as_str()).collect();
+    assert!(
+        names.contains(&"one") && names.contains(&"two"),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn nested_include_that_is_missing_fails_the_load() {
+    let f = write("sub-missing", "t", &versioned("1", "  include s1;"));
+    write_sub(
+        &f,
+        "s1",
+        "submodule s1 { belongs-to t { prefix t; } include nope; leaf one { type string; } }",
+    );
+    assert!(Ydb::new("sub-missing").load_yang(&f).is_err());
+}
+
+#[test]
+fn submodule_uses_a_grouping_of_a_sibling_submodule_without_include() {
+    let f = write(
+        "sub-sibling",
+        "t",
+        &versioned("1.1", "  include s1; include s2;"),
+    );
+    write_sub(
+        &f,
+        "s1",
+        "submodule s1 { yang-version 1.1; belongs-to t { prefix t; } container c { uses g; } }",
+    );
+    write_sub(&f, "s2", "submodule s2 { yang-version 1.1; belongs-to t { prefix t; } grouping g { leaf x { type string; } } }");
+    let mut s = SchemaSet::new();
+    s.load_file(&f).unwrap();
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    let c = s.roots().iter().find(|n| n.name == "c").unwrap();
+    assert_eq!(c.children.len(), 1);
+}
+
+#[test]
+fn grouping_that_no_submodule_defines_is_unresolved() {
+    let f = write("sub-nogroup", "t", &versioned("1.1", "  include s1;"));
+    write_sub(
+        &f,
+        "s1",
+        "submodule s1 { yang-version 1.1; belongs-to t { prefix t; } container c { uses g; } }",
+    );
+    assert!(matches!(
+        Ydb::new("sub-nogroup").load_yang(&f),
+        Err(Error::Schema { .. })
+    ));
+}

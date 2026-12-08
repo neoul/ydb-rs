@@ -230,6 +230,8 @@ pub enum WarningKind {
     MixedVersionInclude,
     /// A YANG 1.0 module imports a YANG 1.1 module by revision.
     ImportOfNewerVersion,
+    /// A derived type lists an `enum` or `bit` its base type does not have.
+    EnumNotSubset,
 }
 
 /// How much a [`Warning`] matters.
@@ -256,7 +258,9 @@ impl WarningKind {
             DeviationIgnored => WarningClass::Unsupported,
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
-            | MixedVersionInclude | ImportOfNewerVersion => WarningClass::Conformance,
+            | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset => {
+                WarningClass::Conformance
+            }
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep

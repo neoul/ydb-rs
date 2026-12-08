@@ -178,7 +178,7 @@ C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `se
   | 종류 (`WarningClass`) | 예 | 기본 동작 |
   |---|---|---|
   | `Unresolved` | 없는 grouping/type, 대상 없는 `augment`/`refine`/`deviation`, 재귀 grouping, 해석할 수 없는 range/length | **로드 실패** (`Error::Schema`, C `YDB_E_SCHEMA`). schema가 모듈과 조용히 달라지기 때문입니다. type은 `string`으로 바뀌어 range·pattern 검사가 사라지고, 노드는 빠집니다. |
-  | `Conformance` | 모듈이 자기 YANG 버전의 규칙을 어김: `yang-version`이 `1`도 `1.1`도 아님, 1.0 모듈의 1.1 전용 구문(`action`, `anydata`, 데이터 노드 안의 `notification`, `pattern`의 `modifier`, `enum`/`bit`/`identity`/`refine`의 `if-feature`와 `if-feature` 식, 다중 `base`, `input`/`output`/`notification`의 `must`, leafref의 `require-instance`, `choice` 안의 `choice`, leaf-list `default`, `import`/`include`의 `description`/`reference`), 1.0의 `xml` 접두 이름, 1.1 list key의 `when`/`if-feature`, 버전이 다른 submodule include, 1.0 모듈의 1.1 모듈 revision import (RFC 7950 §1.1, §12) | **로드 실패** (`Unresolved`와 동일). lenient에서는 경고만 남기고 YANG 1.0으로 읽습니다. |
+  | `Conformance` | 모듈이 자기 YANG 버전의 규칙을 어김: `yang-version`이 `1`도 `1.1`도 아님, 1.0 모듈의 1.1 전용 구문(`action`, `anydata`, 데이터 노드 안의 `notification`, `pattern`의 `modifier`, `enum`/`bit`/`identity`/`refine`의 `if-feature`와 `if-feature` 식, 다중 `base`, `input`/`output`/`notification`의 `must`, leafref의 `require-instance`, `choice` 안의 `choice`, leaf-list `default`, `import`/`include`의 `description`/`reference`), 1.0의 `xml` 접두 이름, 1.1 list key의 `when`/`if-feature`, 버전이 다른 submodule include, 1.0 모듈의 1.1 모듈 revision import, 파생 type의 `enum`/`bit`가 base의 부분집합이 아님, 1.0 모듈의 union 안 `empty`/`leafref`와 `empty` key, 1.0 모듈에서 파생 type의 `enum`/`bit` 제한 (RFC 7950 §1.1, §9.6, §9.7, §12) | **로드 실패** (`Unresolved`와 동일). lenient에서는 경고만 남기고 YANG 1.0으로 읽습니다. |
   | `NotEnforced` | Rust regex로 바꿀 수 없는 `pattern` | 로드됨, 경고. 그 pattern은 검사하지 않습니다. |
   | `Unsupported` | `deviate add/replace/delete` | 로드됨, 경고. |
 
@@ -253,7 +253,7 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 - **`when` 미평가 (임시 처리)**: XPath 엔진이 없어서 `when`을 평가하지 않습니다. 그래서 `when`이 붙은 노드(`leaf`, `container`, `choice`, `augment`/`uses`가 추가한 노드 포함)는 *없을 때* `mandatory`, `min-elements`, mandatory `choice` 검사에서 제외합니다. 조건이 거짓인데 오류를 내는 것을 막는 대신, 조건이 참일 때의 실제 위반은 놓칩니다. 노드가 *있으면* 평소처럼 검사합니다. XPath를 구현하면 `when`을 평가해서 제대로 고쳐야 합니다.
 - **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
 - **문자열 규칙 미검사**: 따옴표 문자열의 escape 규칙과 따옴표 없는 문자열의 따옴표(RFC 7950 §6.1.3), 허용 문자(§6), `string`의 non-character는 검사하지 않습니다. 렉서가 두 규칙을 모두 받아들입니다.
-- **버전 규칙의 범위**: union의 `empty`/`leafref`, key의 `empty`처럼 type을 해석해야 하는 1.1 규칙은 검사하지 않습니다.
+- **enum 값**: 파생 type의 `enum`에 `value`를 다시 쓸 때 base와 같은지는 검사하지 않습니다(이름만 비교).
 - **`if-feature` 미평가**, **`must` 미평가**, **XPath 함수 없음**.
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import해도 먼저 로드된 것을 씁니다.
 - **leafref namespace**: typedef 안의 leafref 경로에서 접두사를 무시하고 로컬 이름만 비교합니다.

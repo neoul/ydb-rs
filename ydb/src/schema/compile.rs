@@ -133,12 +133,19 @@ impl<'a> Compiler<'a> {
 
     /// The module statement plus the bodies of its included submodules.
     fn module_stmts(&self, name: &str) -> Vec<&'a Stmt> {
-        let mut out = Vec::new();
-        if let Some(src) = self.sources.get(name) {
-            out.push(&src.stmt);
-            for inc in src.stmt.subs_of("include") {
-                if let Some(sub) = self.sources.get(inc.arg()) {
-                    out.push(&sub.stmt);
+        let mut out: Vec<&'a Stmt> = Vec::new();
+        let mut seen: Vec<&str> = vec![name];
+        let mut todo = vec![name];
+        // The module first, then every submodule it reaches through `include`,
+        // directly or through other submodules, each once.
+        while let Some(n) = todo.pop() {
+            if let Some(src) = self.sources.get(n) {
+                out.push(&src.stmt);
+                for inc in src.stmt.subs_of("include") {
+                    if !seen.contains(&inc.arg()) {
+                        seen.push(inc.arg());
+                        todo.push(inc.arg());
+                    }
                 }
             }
         }
@@ -276,6 +283,8 @@ impl<'a> Compiler<'a> {
             },
         };
         let module = self.frames[frame].module.clone();
+        let base_enums = ty.enums.clone();
+        let base_bits = ty.bits.clone();
         let mut enums = Vec::new();
         let mut bits = Vec::new();
         // fraction-digits first: decimal64 range bounds depend on it.
@@ -316,6 +325,18 @@ impl<'a> Compiler<'a> {
                 }
                 "type" => {
                     let (m, _) = self.resolve_type(s, frame, leaf_module);
+                    if matches!(m.base, LeafType::Empty | LeafType::Leafref) && self.is_v1(&module)
+                    {
+                        self.warn(
+                            WarningKind::Yang11InYang10,
+                            &module,
+                            s.line,
+                            format!(
+                                "`{}` as a union member is YANG 1.1, but this source is YANG 1.0 (declare `yang-version 1.1;`)",
+                                s.arg()
+                            ),
+                        );
+                    }
                     ty.union.push(m);
                     Ok(())
                 }
@@ -325,6 +346,8 @@ impl<'a> Compiler<'a> {
                 self.warn(WarningKind::InvalidRestriction, &module, s.line, e);
             }
         }
+        self.check_subtype(ts, &module, "enum", &base_enums, &enums);
+        self.check_subtype(ts, &module, "bit", &base_bits, &bits);
         if !enums.is_empty() {
             ty.enums = Some(enums);
         }
@@ -332,6 +355,49 @@ impl<'a> Compiler<'a> {
             ty.bits = Some(bits);
         }
         (ty, default)
+    }
+
+    /// Whether `module` is written in YANG 1.0.
+    fn is_v1(&self, module: &str) -> bool {
+        self.sources
+            .get(module)
+            .is_none_or(|s| super::version::version_of(&s.stmt) == YangVersion::V1)
+    }
+
+    /// `enum`/`bit` restrictions of a derived type (RFC 7950 §9.6, §9.7): they
+    /// exist only in YANG 1.1 and must name a subset of the base type's.
+    fn check_subtype(
+        &mut self,
+        ts: &Stmt,
+        module: &str,
+        what: &str,
+        base: &Option<Vec<String>>,
+        derived: &[String],
+    ) {
+        let Some(base) = base else { return };
+        if derived.is_empty() {
+            return;
+        }
+        if self.is_v1(module) {
+            self.warn(
+                WarningKind::Yang11InYang10,
+                module,
+                ts.line,
+                format!("restricting a `{what}` list in a derived type is YANG 1.1, but this source is YANG 1.0 (declare `yang-version 1.1;`)"),
+            );
+        }
+        for d in derived {
+            if !base.contains(d) {
+                self.warn(
+                    WarningKind::EnumNotSubset,
+                    module,
+                    ts.line,
+                    format!(
+                        "{what} `{d}` is not in the base type; a derived type may only restrict"
+                    ),
+                );
+            }
+        }
     }
 
     fn children(
@@ -424,6 +490,25 @@ impl<'a> Compiler<'a> {
                     config,
                 );
                 self.children(s, frame, ns, n.config, &mut n.children);
+                let module = self.frames[frame].module.clone();
+                if self.is_v1(&module) {
+                    if let SKind::List { keys, .. } = &n.kind {
+                        let empty_key = keys.iter().find(|k| {
+                            n.children.iter().any(|c| {
+                                &c.name == *k
+                                    && matches!(&c.kind, SKind::Leaf { ty, .. } if ty.base == LeafType::Empty)
+                            })
+                        });
+                        if let Some(k) = empty_key {
+                            self.warn(
+                                WarningKind::Yang11InYang10,
+                                &module,
+                                s.line,
+                                format!("`empty` key leaf `{k}` is YANG 1.1, but this source is YANG 1.0 (declare `yang-version 1.1;`)"),
+                            );
+                        }
+                    }
+                }
                 out.push(n);
             }
             "leaf" | "leaf-list" => {

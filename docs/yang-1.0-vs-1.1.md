@@ -165,5 +165,5 @@ strict load fails, `set_lenient_schema(true)` keeps the warning and loads. Done,
 `yang-version 1.1` is reported), and in a 1.0 module the 1.1-only statements for changes i, j,
 h (expressions), k, l, m, n, o, v, x, cc, dd, ee and hh (the `xml` prefix is illegal in 1.0),
 c (only the 1.1 rule: `when` and `if-feature` on a list key), and the §12 include/import rules.
-Still open: a, b, d, e (need the lexer), the type-dependent rules ff and gg, and everything
-under "Implications" 2-4.
+Also done: w (a derived `enum`/`bit` list must be a subset of the base, and exists only in 1.1; names only, not `value`), ff and gg (reported in a 1.0 module; found through typedefs too), and bb (a submodule included only by another submodule was dropped from the module; fixed, `module_stmts` follows includes transitively).
+Still open: a, b, d, e (need the lexer), and everything under "Implications" 2-4.
