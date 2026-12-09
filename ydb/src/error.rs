@@ -64,12 +64,55 @@ pub enum Error {
     /// A peer sent a malformed message.
     #[error("protocol error: {0}")]
     Protocol(String),
-    /// Another session holds a lock that covers the change (see `Datastores`).
-    #[error("locked: {0}")]
-    Locked(String),
+    /// A lock request was refused because another lock covers part of the area
+    /// (RFC 5717 §2.4.1.1 `lock-denied`; `owner` is its `session-id`).
+    #[error("lock denied: {message} (held by session `{owner}`)")]
+    LockDenied {
+        /// The session that holds the conflicting lock.
+        owner: String,
+        /// What was refused.
+        message: String,
+    },
+    /// A change was refused because another session's lock covers it (RFC 5717 §2.5
+    /// `in-use`, app-tag `locked`).
+    #[error("in use: {0}")]
+    InUse(String),
+    /// An argument has a value that is not allowed: a lock id that is not held by the
+    /// session or is already taken (RFC 5717 §2.4.2 `invalid-value`).
+    #[error("invalid value: {0}")]
+    InvalidValue(String),
     /// An operating-system I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+impl Error {
+    /// The NETCONF `error-tag` (RFC 6241 Appendix A) for lock errors, else `None`:
+    /// `lock-denied`, `in-use`, `invalid-value`.
+    pub fn error_tag(&self) -> Option<&'static str> {
+        match self {
+            Error::LockDenied { .. } => Some("lock-denied"),
+            Error::InUse(_) => Some("in-use"),
+            Error::InvalidValue(_) => Some("invalid-value"),
+            _ => None,
+        }
+    }
+
+    /// The `error-app-tag` that goes with [`Error::error_tag`]: `locked` for `InUse`.
+    pub fn error_app_tag(&self) -> Option<&'static str> {
+        match self {
+            Error::InUse(_) => Some("locked"),
+            _ => None,
+        }
+    }
+
+    /// The `session-id` of the lock owner for `LockDenied` (RFC 5717 §2.4.1.1).
+    pub fn lock_owner(&self) -> Option<&str> {
+        match self {
+            Error::LockDenied { owner, .. } => Some(owner),
+            _ => None,
+        }
+    }
 }
 
 fn schema_where(file: &str, line: usize, msg: &str) -> String {

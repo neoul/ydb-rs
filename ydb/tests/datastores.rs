@@ -265,25 +265,34 @@ fn diff_lists_creates_replaces_and_deletes() {
 
 // --- locks --------------------------------------------------------------------------
 
+fn denied<T: std::fmt::Debug>(r: Result<T, Error>) -> Error {
+    let e = r.unwrap_err();
+    assert!(matches!(e, Error::LockDenied { .. }), "{e}");
+    e
+}
+
 #[test]
 fn a_whole_store_lock_stops_other_sessions_from_changing_that_store_only() {
     let mut d = ds("lock");
     d.lock("a", Store::Running).unwrap();
     let e = d.edit("b", Store::Running, "/", GOOD).unwrap_err();
-    assert!(matches!(e, Error::Locked(_)), "{e}");
+    assert!(matches!(e, Error::InUse(_)), "{e}");
+    assert_eq!(e.error_tag(), Some("in-use"));
+    assert_eq!(e.error_app_tag(), Some("locked"));
     d.edit("a", Store::Running, "/", GOOD).unwrap(); // the holder may
     d.edit("b", Store::Candidate, "/", GOOD).unwrap(); // another store is free
-    assert!(matches!(d.lock("b", Store::Running), Err(Error::Locked(_))));
+    let e = denied(d.lock("b", Store::Running));
+    assert_eq!(e.error_tag(), Some("lock-denied"));
+    assert_eq!(e.lock_owner(), Some("a"));
     assert!(
-        matches!(d.commit("b"), Err(Error::Locked(_))),
+        matches!(d.commit("b"), Err(Error::InUse(_))),
         "commit writes running"
     );
     d.unlock("a", Store::Running).unwrap();
     d.edit("b", Store::Running, "/system", "mtu: 2\n").unwrap();
-    assert!(
-        matches!(d.unlock("a", Store::Running), Err(Error::NotFound(_))),
-        "not held"
-    );
+    let e = d.unlock("a", Store::Running).unwrap_err();
+    assert!(matches!(e, Error::InvalidValue(_)), "not held: {e}");
+    assert_eq!(e.error_tag(), Some("invalid-value"));
 }
 
 #[test]
@@ -296,27 +305,25 @@ fn a_subtree_lock_blocks_only_overlapping_paths() {
         "system: {hostname: r1}\nother: {x: 1}\n",
     )
     .unwrap();
-    d.lock_subtree("a", Store::Running, "/system").unwrap();
+    d.lock_subtree("a", Store::Running, "/system", None)
+        .unwrap();
     // overlapping: inside, the node itself, and a parent (the root)
     assert!(matches!(
         d.edit("b", Store::Running, "/system", "mtu: 1\n"),
-        Err(Error::Locked(_))
+        Err(Error::InUse(_))
     ));
     assert!(matches!(
         d.remove("b", Store::Running, "/system/mtu"),
-        Err(Error::Locked(_))
+        Err(Error::InUse(_))
     ));
     assert!(matches!(
         d.edit("b", Store::Running, "/", "other: {x: 2}\n"),
-        Err(Error::Locked(_))
+        Err(Error::InUse(_))
     ));
-    assert!(
-        matches!(d.lock("b", Store::Running), Err(Error::Locked(_))),
-        "whole vs part"
-    );
-    // disjoint: free
+    denied(d.lock("b", Store::Running)); // whole vs part
+                                         // disjoint: free
     d.edit("b", Store::Running, "/other", "x: 2\n").unwrap();
-    d.lock_subtree("b", Store::Running, "/other").unwrap();
+    let id = d.lock_subtree("b", Store::Running, "/other", None).unwrap();
     // commit of a disjoint subtree by a third session is refused only where locked
     d.edit(
         "c",
@@ -327,18 +334,81 @@ fn a_subtree_lock_blocks_only_overlapping_paths() {
     .unwrap();
     assert!(matches!(
         d.commit_subtree("c", "/other"),
-        Err(Error::Locked(_))
+        Err(Error::InUse(_))
     ));
-    d.unlock_subtree("b", Store::Running, "/other").unwrap();
+    d.unlock_id("b", id).unwrap();
     d.commit_subtree("c", "/other").unwrap();
 }
 
 #[test]
-fn a_session_cannot_lock_twice_and_release_drops_all_its_locks() {
+fn whole_and_partial_locks_refuse_each_other_even_in_one_session() {
+    let mut d = ds("samesession");
+    // whole first: the same session cannot add a partial lock, nor another whole lock
+    d.lock("a", Store::Running).unwrap();
+    denied(d.lock_subtree("a", Store::Running, "/system", None));
+    denied(d.lock("a", Store::Running));
+    d.unlock("a", Store::Running).unwrap();
+    // partial first: the same session cannot take the whole store
+    d.lock_subtree("a", Store::Running, "/system", None)
+        .unwrap();
+    let e = denied(d.lock("a", Store::Running));
+    assert_eq!(e.lock_owner(), Some("a"));
+    // a partial lock on another store is unaffected
+    d.lock("a", Store::Candidate).unwrap();
+}
+
+#[test]
+fn one_session_may_hold_overlapping_subtree_locks_each_with_its_own_id() {
+    let mut d = ds("overlap");
+    let l1 = d
+        .lock_subtree("a", Store::Running, "/system", None)
+        .unwrap();
+    let l2 = d
+        .lock_subtree("a", Store::Running, "/system/mtu", None)
+        .unwrap();
+    assert_ne!(l1, l2);
+    // another session is refused on both
+    denied(d.lock_subtree("b", Store::Running, "/system", None));
+    // releasing one lock leaves the overlap protected by the other (RFC 5717 §2.4.1)
+    d.unlock_id("a", l1).unwrap();
+    denied(d.lock_subtree("b", Store::Running, "/system/mtu", None));
+    d.unlock_id("a", l2).unwrap();
+    d.lock_subtree("b", Store::Running, "/system", None)
+        .unwrap();
+}
+
+#[test]
+fn lock_ids_can_be_chosen_are_unique_and_only_the_owner_can_unlock() {
+    let mut d = ds("lockid");
+    assert_eq!(
+        d.lock_subtree("a", Store::Running, "/system", Some(42))
+            .unwrap(),
+        42
+    );
+    assert_eq!(d.locks()[0].id, 42);
+    // an id in use is refused, also for another store or session
+    let e = d
+        .lock_subtree("b", Store::Candidate, "/other", Some(42))
+        .unwrap_err();
+    assert!(matches!(e, Error::InvalidValue(_)), "{e}");
+    // generated ids never collide with a chosen one
+    let g = d
+        .lock_subtree("b", Store::Candidate, "/other", None)
+        .unwrap();
+    assert_ne!(g, 42);
+    // only the owner may unlock; an unknown id is invalid-value too
+    assert!(matches!(d.unlock_id("b", 42), Err(Error::InvalidValue(_))));
+    assert!(matches!(d.unlock_id("a", 999), Err(Error::InvalidValue(_))));
+    d.unlock_id("a", 42).unwrap();
+    assert!(matches!(d.unlock_id("a", 42), Err(Error::InvalidValue(_))));
+}
+
+#[test]
+fn release_drops_all_locks_of_a_session() {
     let mut d = ds("release");
     d.lock("a", Store::Running).unwrap();
-    assert!(matches!(d.lock("a", Store::Running), Err(Error::Locked(_))));
-    d.lock_subtree("a", Store::Candidate, "/system").unwrap();
+    d.lock_subtree("a", Store::Candidate, "/system", None)
+        .unwrap();
     assert_eq!(d.locks().len(), 2);
     assert_eq!(d.release("a"), 2);
     assert!(d.locks().is_empty());

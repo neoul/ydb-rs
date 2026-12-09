@@ -88,31 +88,31 @@ Design points that are not work items. Recorded 2026-12-09.
 
 ## Differences from RFC 5717 and RFC 8342
 
-Found when reading both (2026-12-09). They are recorded; none is changed yet.
+Found when reading both (2026-12-09).
 
-RFC 5717 (partial lock):
-- It applies to `running` only (§2.1, §2.6.1, §2.6.3: candidate and startup cannot be
-  partially locked). `Datastores` accepts locks on any store.
-- A partial lock fails when any session, including the requester, holds the global lock;
-  a global lock fails when any partial lock exists, again including the owner's (§2.4.1).
-  Ours refuses only other sessions' overlapping locks, so one session can hold
-  overlapping locks and `lock` after `lock_subtree`.
-- A lock is identified by a `lock-id` and `partial-unlock` removes only that lock
-  (§2.4.2); ours is identified by (session, store, path). Overlapping locks of one
-  session stay protected until all are released (§2.4.1); ours rejects a duplicate path
-  only.
-- Scope is the set of nodes the select expressions returned at lock time, not a path
-  (§2.4.1): nodes created later below are not locked; a node the owner deletes leaves
-  the scope; an empty scope keeps the lock. Ours locks a path, so later entries below
-  it are protected. Select uses XPath, or Instance Identifier forms (§2.4.1.1); ours
-  takes a path only.
-- Errors (§2.4.1.1, §2.5): 'lock-denied' with the owner's session-id, 'in-use'/'locked'
-  for a refused write, 'no-matches' for an empty result. Ours is `Error::Locked` with a
-  message.
-- A lock is denied while a confirmed commit is outstanding (§2.6.2); no confirmed commit
-  exists here. The lock ends with the session (§2.1); ours needs `release`.
-- Locking does not affect reads, and clients lock everything in one operation to avoid
-  deadlock (§2.4.1, §2.4.1.2): ours matches the first; `lock_subtree` takes one path.
+RFC 5717 (partial lock). Decided by the owner on 2026-12-09, and done:
+- A whole-store lock and a subtree lock refuse each other whoever asks, the holder's own
+  session included (§2.4.1). Overlapping subtree locks of one session are allowed, each
+  with its own id; the overlap stays protected until all are released.
+- Every lock has a `lock-id` (`u32`), unique among held locks; the caller may pass one to
+  `lock_subtree`, else one is generated. `unlock_id` removes that lock only and fails with
+  `InvalidValue` if the session does not own it (§2.4.2).
+- Errors follow §2.4.1.1 and §2.5: `Error::LockDenied` (`lock-denied`, with the owner's
+  session id: `lock_owner()`) for a refused lock request, `Error::InUse` (`in-use`, app-tag
+  `locked`) for a refused write, `Error::InvalidValue` (`invalid-value`); `error_tag()` and
+  `error_app_tag()` give the NETCONF names.
+- Reads are never refused (§2.4.1).
+
+Kept different on purpose (owner, 2026-12-09):
+- Subtree locks are allowed on every store, not only `running` (§2.1, §2.6.1, §2.6.3).
+- A lock covers a path, not the node set the select expressions returned at lock time
+  (§2.4.1): entries created later below the path are protected, a deleted node stays in
+  the scope. The owner finds this more consistent with path-based transactions.
+
+Not done: XPath or Instance Identifier `select` and several selects in one request
+(§2.4.1.1; ours takes one path), `no-matches` (a path needs no existing node), denying a
+lock during an outstanding confirmed commit (§2.6.2; no confirmed commit exists), locks
+ending with the session by themselves (§2.1; the caller must `release`).
 
 RFC 8342 (NMDA):
 - `running` MUST always be valid (§5.1.3): matches our validation of `running` after every
@@ -189,7 +189,7 @@ Updated 2026-12-09.
     taken from a standard); candidate only at `validate`/`commit`;
   - a lock refuses a write when another session's lock path contains or lies under the
     written path; `commit` and `copy` count as writes to the target store only; reading
-    is never refused;
+    is never refused; see "Differences from RFC 5717 and RFC 8342" for the lock rules;
   - no confirmed commit, no timeout or `kill-session`; sessions must call `release`;
   - the log is one JSON line per transaction (diff of the store before and after; unkeyed
     sequences are logged whole); no log rotation besides `checkpoint`; a crash between

@@ -8,7 +8,7 @@
 //!   closure on one store: if it fails, or the result is invalid, the store is
 //!   restored; otherwise the change is logged as one unit.
 //! * **Locks** belong to a session. A lock covers a whole store or a subtree
-//!   (RFC 5717 partial lock, not read). A write is refused when another session holds
+//!   (RFC 5717 partial lock). A write is refused when another session holds
 //!   a lock on the same store whose path contains, or lies under, the written path.
 //! * **Validation**: `running` and `startup` are validated after every change and
 //!   restored when invalid; `candidate` may be incomplete until `validate` or `commit`.
@@ -61,6 +61,8 @@ impl Store {
 /// A lock held by a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockInfo {
+    /// The lock id, unique among all held locks (RFC 5717 `lock-id`).
+    pub id: u32,
     /// The holder.
     pub session: String,
     /// The locked store.
@@ -77,6 +79,7 @@ struct Persist {
 pub struct Datastores {
     stores: BTreeMap<Store, Ydb>,
     locks: Vec<LockInfo>,
+    next_lock: u32,
     persist: Option<Persist>,
     seq: u64,
 }
@@ -105,6 +108,7 @@ impl Datastores {
         Datastores {
             stores,
             locks: Vec::new(),
+            next_lock: 1,
             persist: None,
             seq: 0,
         }
@@ -183,49 +187,89 @@ impl Datastores {
         &self.locks
     }
 
-    /// Lock a whole store (RFC 6241 §7.5). Fails when any other session holds a lock
-    /// on any part of it.
-    pub fn lock(&mut self, session: &str, s: Store) -> Result<()> {
-        self.lock_subtree(session, s, "/")
+    /// Lock a whole store (RFC 6241 §7.5) and return the lock id. Fails with
+    /// `LockDenied` when any lock, of any session, covers part of the store.
+    pub fn lock(&mut self, session: &str, s: Store) -> Result<u32> {
+        self.lock_subtree(session, s, "/", None)
     }
 
-    /// Lock a subtree of a store. Fails when another session's lock overlaps it.
-    pub fn lock_subtree(&mut self, session: &str, s: Store, path: &str) -> Result<()> {
+    /// Lock a subtree of a store and return the lock id (RFC 5717 `partial-lock`).
+    /// `id` is used as the lock id if given (it must not be held by any lock);
+    /// otherwise one is generated. Fails with `LockDenied` when:
+    /// - a whole-store lock exists on the store, whoever holds it (§2.4.1: also the
+    ///   requester's own), or `path` is the root and any lock exists;
+    /// - another session's lock overlaps `path`.
+    ///
+    /// Overlapping subtree locks of the same session are allowed (§2.4.1).
+    pub fn lock_subtree(
+        &mut self,
+        session: &str,
+        s: Store,
+        path: &str,
+        id: Option<u32>,
+    ) -> Result<u32> {
         let p = norm(path)?;
-        self.check_free(session, s, &p)?;
-        if self
-            .locks
-            .iter()
-            .any(|l| l.session == session && l.store == s && l.path == p)
-        {
-            return Err(Error::Locked(format!(
-                "{} {p} is already locked by this session",
-                s.name()
-            )));
+        let whole = p == Path::root();
+        if let Some(l) = self.locks.iter().find(|l| {
+            l.store == s
+                && (whole
+                    || l.path == Path::root()
+                    || (l.session != session && overlaps(&l.path, &p)))
+        }) {
+            return Err(Error::LockDenied {
+                owner: l.session.clone(),
+                message: format!("{} {} is locked (lock {})", s.name(), l.path, l.id),
+            });
         }
+        let id = match id {
+            Some(i) if self.locks.iter().any(|l| l.id == i) => {
+                return Err(Error::InvalidValue(format!(
+                    "lock id {i} is already in use"
+                )))
+            }
+            Some(i) => i,
+            None => {
+                while self.locks.iter().any(|l| l.id == self.next_lock) {
+                    self.next_lock = self.next_lock.wrapping_add(1);
+                }
+                self.next_lock
+            }
+        };
+        self.next_lock = id.wrapping_add(1);
         self.locks.push(LockInfo {
+            id,
             session: session.to_owned(),
             store: s,
             path: p,
         });
-        Ok(())
+        Ok(id)
     }
 
     /// Release the whole-store lock of this session.
     pub fn unlock(&mut self, session: &str, s: Store) -> Result<()> {
-        self.unlock_subtree(session, s, "/")
+        let id = self
+            .locks
+            .iter()
+            .find(|l| l.session == session && l.store == s && l.path == Path::root())
+            .map(|l| l.id);
+        match id {
+            Some(id) => self.unlock_id(session, id),
+            None => Err(Error::InvalidValue(format!(
+                "session `{session}` holds no whole-store lock on {}",
+                s.name()
+            ))),
+        }
     }
 
-    /// Release this session's lock on exactly `path`.
-    pub fn unlock_subtree(&mut self, session: &str, s: Store, path: &str) -> Result<()> {
-        let p = norm(path)?;
+    /// Release the lock `id` (RFC 5717 `partial-unlock`); only that lock is removed,
+    /// others of the session that overlap it stay. `InvalidValue` when the session
+    /// does not own a lock with this id (§2.4.2).
+    pub fn unlock_id(&mut self, session: &str, id: u32) -> Result<()> {
         let n = self.locks.len();
-        self.locks
-            .retain(|l| !(l.session == session && l.store == s && l.path == p));
+        self.locks.retain(|l| !(l.session == session && l.id == id));
         if self.locks.len() == n {
-            return Err(Error::NotFound(format!(
-                "no lock of session `{session}` on {} {p}",
-                s.name()
+            return Err(Error::InvalidValue(format!(
+                "session `{session}` owns no lock {id}"
             )));
         }
         Ok(())
@@ -238,17 +282,19 @@ impl Datastores {
         n - self.locks.len()
     }
 
+    /// Refuse a write to `p` when another session's lock overlaps it (`InUse`).
     fn check_free(&self, session: &str, s: Store, p: &Path) -> Result<()> {
         match self
             .locks
             .iter()
             .find(|l| l.store == s && l.session != session && overlaps(&l.path, p))
         {
-            Some(l) => Err(Error::Locked(format!(
-                "{} {} is locked by session `{}`",
+            Some(l) => Err(Error::InUse(format!(
+                "{} {} is locked by session `{}` (lock {})",
                 s.name(),
                 l.path,
-                l.session
+                l.session,
+                l.id
             ))),
             None => Ok(()),
         }
