@@ -295,7 +295,7 @@ impl SchemaSet {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn v_children<'a>(
+    pub(super) fn v_children<'a>(
         &'a self,
         n: &Node,
         schema: &'a [SNode],
@@ -342,7 +342,7 @@ impl SchemaSet {
         out: &mut Vec<Issue>,
     ) {
         // State data (config false) is not required to be present.
-        for s in schema.iter().filter(|s| s.config) {
+        for s in schema.iter().filter(|s| s.config || x.operation.get()) {
             match &s.kind {
                 // §8.1: not required while the node or an ancestor has a `when` that is false.
                 SKind::Leaf {

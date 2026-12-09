@@ -92,8 +92,21 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   leaf-list value with a `default`, non-presence container without data) is checked
   (§7.5.3, §6.4.1, `v_xpath`); a false `when` on such a node (or an ancestor) makes it not
   exist, so it is skipped with what is below it. Tests in `ydb/tests/schema_constraints.rs`.
-- **`must` in `input`, `output`, `notification`:** parsed on `SNode` only for data
-  nodes; operations are not validated at all.
+- **Done (2026-12-10) operations and notifications (§6.4.1, §7.5.3, §8.1):**
+  `SchemaSet::validate_input`, `validate_output`, `validate_notification` and the `Ydb`
+  methods of the same names (`ydb/tests/schema_operations.rs`, 13 tests) check the
+  parameters of an `rpc`, an `action` (below an existing list entry or container) or a
+  `notification` (top level or nested): types, `mandatory` (also in output and
+  notification content, which are state data), choices, and the `when`/`must` of the
+  parameters and the `must` of `input`/`output`/`notification`, with the operation node as
+  context and its parameters as its children. The operation instance is an overlay on the
+  data tree (`Tree::overlay`), not a copy. Limits: the data tree is the one given, not "all
+  state data and running" (§6.4.1 says the accessible tree for an operation is the server's
+  state and running); `Ydb::attach`ed schemas are not consulted; no JSON, XML or CBOR
+  encoding of operation input, output or notifications (RFC 7951 §5.3, RFC 7950 §7.14.4
+  and §7.16.2 are not read); nothing ties an action's invocation to `Datastores`; no CLI,
+  C/C++, Python or TypeScript binding; `when` on `rpc`/`action`/`notification` themselves
+  (§7.21.5 allows none) is not looked at.
 - **§8.2, §8.3.2 edit semantics:** removing a node whose `when` becomes false after a
   change, and rejecting a write to a node under a false `when` (`unknown-element`) are
   not done; `write()` does not evaluate XPath, `validate()` reports it afterwards.

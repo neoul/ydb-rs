@@ -855,6 +855,7 @@ impl<'a> Compiler<'a> {
                     c.name = kw.to_owned();
                     if let Some(io) = io {
                         self.children(io, frame2, ns, kw == "input", &mut c.children);
+                        c.musts = self.conds(io, frame2, "must", false);
                     }
                     n.children.push(c);
                 }

@@ -277,7 +277,8 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 
-- **`when`/`must` 평가의 근사**: `validate()`가 `must`와 `when`을 XPath로 평가합니다(RFC 7950 §7.5.3, §7.21.5, §8.1). 거짓 `when` 아래의 데이터는 오류이고, `mandatory`/`min-elements`/mandatory `choice`는 노드나 조상의 `when`이 거짓일 때만 면제합니다. 남은 근사는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다(`when` 순환은 데이터에 있는 노드만 검출, 연산의 `must` 미검사 등).
+- **`when`/`must` 평가의 근사**: `validate()`가 `must`와 `when`을 XPath로 평가합니다(RFC 7950 §7.5.3, §7.21.5, §8.1). 거짓 `when` 아래의 데이터는 오류이고, `mandatory`/`min-elements`/mandatory `choice`는 노드나 조상의 `when`이 거짓일 때만 면제합니다. 남은 근사는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다(`when` 순환은 데이터에 있는 노드만 검출 등).
+- **연산 검증**: `validate_input`/`validate_output`/`validate_notification`이 `rpc`, `action`, `notification`의 파라미터를 검증합니다(타입, `mandatory`, `when`, `must`). 연산 입출력과 알림의 JSON/XML/CBOR 인코딩, CLI와 C/C++/Python/TypeScript 바인딩, `Datastores`와의 연결은 아직 없습니다. 자세한 한계는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다.
 - **`must`의 `error-app-tag`**: `error-message`만 보관하고 `error-app-tag`(RFC 7950 §7.5.4.2)는 읽지도 저장하지도 않아서 `validate()`의 오류에 실리지 않습니다.
 - **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
 - **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3). 이전에는 반대여서 `"a\n  b"`의 공백이 들여쓰기로 잘못 지워졌습니다.

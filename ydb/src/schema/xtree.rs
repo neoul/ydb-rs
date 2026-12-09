@@ -13,7 +13,7 @@
 //!   default, and a non-presence container exists even when it holds no data
 //!   (§6.4.1).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -69,6 +69,27 @@ pub(crate) struct Tree<'a> {
     /// For each expression being evaluated, the id of the `when` of an `augment`, `uses`,
     /// `choice` or `case` it is (§7.21.5: the nodes that statement adds are not there).
     removed: RefCell<Vec<Option<usize>>>,
+    /// The operation instance being validated, which is not in `root` (§6.4.1).
+    overlay: Option<Overlay<'a>>,
+    /// Validating the parameters of an operation: state data is required as well.
+    pub operation: Cell<bool>,
+}
+
+/// Which parameters of an operation (or notification) are validated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OpPart {
+    Input,
+    Output,
+    Notification,
+}
+
+/// An operation instance added to the data tree for an expression: the node
+/// `name` below the node at `parent`, holding its parameters.
+struct Overlay<'a> {
+    parent: Vec<Seg>,
+    name: String,
+    node: &'a Node,
+    part: OpPart,
 }
 
 enum WhenState {
@@ -78,6 +99,12 @@ enum WhenState {
 }
 
 impl<'a> Tree<'a> {
+    /// The same tree with an operation instance below the node at `parent`.
+    fn with_overlay(mut self, o: Overlay<'a>) -> Tree<'a> {
+        self.overlay = Some(o);
+        self
+    }
+
     pub fn new(set: &'a SchemaSet, root: &'a Node, scope: Scope) -> Tree<'a> {
         Tree {
             set,
@@ -87,6 +114,8 @@ impl<'a> Tree<'a> {
             when_stack: RefCell::default(),
             cycles: RefCell::default(),
             removed: RefCell::default(),
+            overlay: None,
+            operation: Cell::new(false),
         }
     }
 }
@@ -274,6 +303,18 @@ impl<'a> DNode<'a> {
                         }
                     }
                 },
+                SKind::Rpc | SKind::Action | SKind::Notification => {
+                    let found = self
+                        .0
+                        .tree
+                        .overlay
+                        .as_ref()
+                        .filter(|o| o.name == s.name && o.parent == *base)
+                        .map(|o| o.node);
+                    if let Some(n) = found {
+                        self.make(Some(n), s, None, child_segs(s), inh, out);
+                    }
+                }
                 SKind::Anydata => {
                     if let Some(n) = data.and_then(|d| lookup(d, s)) {
                         self.make(Some(n), s, None, child_segs(s), inh, out);
@@ -440,13 +481,35 @@ impl XNode for DNode<'_> {
         let tree: &Tree<'_> = i.tree;
         let schema: &[SNode] = match i.snode {
             None => &tree.set.roots,
-            Some(s) if matches!(s.kind, SKind::Container { .. } | SKind::List { .. }) => {
+            Some(s)
+                if matches!(
+                    s.kind,
+                    SKind::Container { .. } | SKind::List { .. } | SKind::Notification
+                ) =>
+            {
                 &s.children
+            }
+            // The parameters of an operation are its children (§6.4.1).
+            Some(s) if matches!(s.kind, SKind::Rpc | SKind::Action) => {
+                let part = tree.overlay.as_ref().map(|o| o.part);
+                match s.children.iter().find(|c| {
+                    matches!(
+                        (&c.kind, part),
+                        (SKind::Input, Some(OpPart::Input)) | (SKind::Output, Some(OpPart::Output))
+                    )
+                }) {
+                    Some(io) => &io.children,
+                    None => return Vec::new(),
+                }
             }
             Some(_) => return Vec::new(),
         };
         let mut out = Vec::new();
         self.collect(schema, &[], &mut out);
+        if i.snode.is_none() {
+            // `rpc` and top-level `notification` instances sit below the root.
+            self.collect(&tree.set.ops, &[], &mut out);
+        }
         out
     }
 
@@ -870,5 +933,151 @@ impl SchemaSet {
             cur = a.parent();
         }
         false
+    }
+}
+
+// -- operations and notifications ---------------------------------------------------
+
+impl SchemaSet {
+    /// Check the input parameters of an `rpc` or `action` invocation (RFC 7950 §8.1):
+    /// types, `mandatory`, `min-elements`, choices, and the `when` and `must` of the
+    /// parameters and of the `input` statement. `data` is the data tree the operation
+    /// is invoked in (what XPath reads, §6.4.1); `op` is the path of the operation,
+    /// below the list entry or container it belongs to for an `action`; `input` holds
+    /// the parameters. Fails when `op` is no `rpc` or `action` of the schema, or the
+    /// node an action belongs to is not in `data` (§7.15).
+    pub fn validate_input(
+        &self,
+        data: &Node,
+        op: &Path,
+        input: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        self.validate_operation(data, op, OpPart::Input, input, strict)
+    }
+
+    /// As [`SchemaSet::validate_input`], for the output parameters of the reply.
+    pub fn validate_output(
+        &self,
+        data: &Node,
+        op: &Path,
+        output: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        self.validate_operation(data, op, OpPart::Output, output, strict)
+    }
+
+    /// As [`SchemaSet::validate_input`], for the content of a `notification` (`path` is
+    /// the notification, below the node it is defined in if it is not top level).
+    pub fn validate_notification(
+        &self,
+        data: &Node,
+        path: &Path,
+        content: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        self.validate_operation(data, path, OpPart::Notification, content, strict)
+    }
+
+    /// The `rpc`, `action` or `notification` called `name` below `parent`.
+    fn operation(&self, parent: &Path, name: &str, part: OpPart) -> Option<&SNode> {
+        let fits = |s: &&SNode| {
+            s.name == name
+                && match part {
+                    OpPart::Notification => matches!(s.kind, SKind::Notification),
+                    _ => matches!(s.kind, SKind::Rpc | SKind::Action),
+                }
+        };
+        if parent.segments().is_empty() {
+            return self.ops.iter().find(fits);
+        }
+        match self.find(parent)? {
+            super::Found::Node(n) | super::Found::Entry(n) => n.children.iter().find(fits),
+            _ => None,
+        }
+    }
+
+    fn validate_operation(
+        &self,
+        data: &Node,
+        op: &Path,
+        part: OpPart,
+        params: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        let what = if part == OpPart::Notification {
+            "a notification"
+        } else {
+            "an rpc or action"
+        };
+        let parent = op.parent();
+        let name = match op.last() {
+            Some(Seg::Key(k)) => k.rsplit(':').next().unwrap_or(k).to_owned(),
+            _ => return Err(crate::Error::InvalidPath(format!("`{op}` is not {what}"))),
+        };
+        let s = self
+            .operation(&parent, &name, part)
+            .ok_or_else(|| crate::Error::NotFound(format!("`{op}` is not {what} of the schema")))?;
+        let new = || Tree::new(self, data, Scope::new("", Default::default()));
+        // Where the operation belongs: it must exist in the data (§7.15, §6.4.1).
+        let parent_segs = {
+            let t = new();
+            let r = DNode::root(&t);
+            match r.find(&parent) {
+                Some(p) => p.0.segs.clone(),
+                None => {
+                    return Err(crate::Error::NotFound(format!(
+                        "`{parent}` is not in the data tree"
+                    )))
+                }
+            }
+        };
+        let tree = new().with_overlay(Overlay {
+            parent: parent_segs,
+            name: s.name.clone(),
+            node: params,
+            part,
+        });
+        tree.operation.set(true);
+        let io = match part {
+            OpPart::Input => s.children.iter().find(|c| matches!(c.kind, SKind::Input)),
+            OpPart::Output => s.children.iter().find(|c| matches!(c.kind, SKind::Output)),
+            OpPart::Notification => None,
+        };
+        let schema: &[SNode] = io.map_or(&s.children, |io| &io.children);
+        let mut out = Vec::new();
+        let mut path = op.clone();
+        self.v_children(
+            params, schema, &mut path, strict, data, &tree, true, &mut out,
+        );
+        // `when` and `must` of the parameters, then the `must` of the statement(s) with
+        // the operation as context node (§7.5.3).
+        let root = DNode::root(&tree);
+        let Some(node) = root.find(&parent).and_then(|p| {
+            p.children()
+                .into_iter()
+                .find(|c| c.0.snode.is_some_and(|x| std::ptr::eq(x, s)))
+        }) else {
+            return Ok(out);
+        };
+        for c in io.iter().flat_map(|i| i.musts.iter()).chain(&s.musts) {
+            match self.holds(&tree, c, &node) {
+                Ok(true) => {}
+                Ok(false) => out.push(Issue {
+                    path: op.clone(),
+                    message: match &c.message {
+                        Some(m) => m.clone(),
+                        None => format!("`must {}` is false", c.source),
+                    },
+                }),
+                Err(e) => out.push(Issue {
+                    path: op.clone(),
+                    message: format!("`must {}` cannot be evaluated: {e}", c.source),
+                }),
+            }
+        }
+        self.v_xpath(&tree, &node, &mut out);
+        out.extend(tree.cycles.take());
+        Ok(out)
     }
 }
