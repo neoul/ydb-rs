@@ -13,21 +13,28 @@
 //! * answers reads of missing leaves with their `default`,
 //! * checks the whole tree on demand ([`Ydb::validate`](crate::Ydb::validate)):
 //!   `mandatory`, `min-elements`/`max-elements`, `unique`, one case per
-//!   `choice`, leafref targets that must exist,
+//!   `choice`, leafref targets that must exist, `must` and `when`
+//!   (XPath 1.0, RFC 7950 §6.4),
 //! * prints a pyang-style tree ([`SchemaSet::tree`]).
 //!
-//! Not evaluated: `when`, `must`, `if-feature` (all features are on),
-//! deviations other than `not-supported`.
+//! Not supported: deviations other than `not-supported`.
 
+mod cbor;
 mod compile;
 mod data;
+mod json;
 pub mod parse;
 mod tree;
 pub mod types;
 mod version;
+mod xml;
+pub use cbor::Cbor;
+mod xtree;
+pub use xtree::XValue;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::path::{Path, Seg};
@@ -48,12 +55,35 @@ pub struct SNode {
     pub config: bool,
     /// Child schema nodes (data nodes, cases, input/output).
     pub children: Vec<SNode>,
-    /// Has a `when` condition (not evaluated).
+    /// Has a `when` condition (own, or inherited from `uses`/`augment`).
     pub when: bool,
-    /// Number of `must` constraints (not evaluated).
+    /// Number of `must` constraints.
     pub must: usize,
+    /// The `when` conditions, parsed (RFC 7950 §7.21.5).
+    pub whens: Vec<Condition>,
+    /// The `must` constraints, parsed (RFC 7950 §7.5.3).
+    pub musts: Vec<Condition>,
     /// `description`.
     pub description: Option<String>,
+}
+
+/// An XPath expression of a `when` or `must` statement, parsed when the module
+/// is loaded, with what is needed to evaluate it (RFC 7950 §6.4.1).
+#[derive(Clone, Debug)]
+pub struct Condition {
+    /// The expression as written.
+    pub source: String,
+    /// Module the statement is written in. Its imports give the prefixes.
+    pub module: String,
+    /// Prefix → module name, for the module the statement is written in
+    /// (its own prefix included).
+    pub prefixes: Arc<HashMap<String, String>>,
+    /// `when` of an `augment`, `uses`, `choice` or `case`: the context node is
+    /// the parent data node of the instance, not the instance (§7.21.5).
+    pub on_parent: bool,
+    /// `error-message` of a `must`.
+    pub message: Option<String>,
+    pub(crate) expr: crate::xpath::Xpath,
 }
 
 /// Kind of a schema node.
@@ -224,6 +254,9 @@ pub enum WarningKind {
     AugmentTargetNotFound,
     /// A `type` names an unknown type; it is treated as `string`.
     UnknownType,
+    /// The XPath expression of a `when` or `must` does not parse; the
+    /// condition is dropped.
+    InvalidXPath,
     /// A `range` or `length` restriction cannot be parsed and is dropped.
     InvalidRestriction,
     /// A `pattern` cannot be expressed as a Rust regex and is not checked.
@@ -292,6 +325,7 @@ impl WarningKind {
             | RefineTargetNotFound
             | AugmentTargetNotFound
             | UnknownType
+            | InvalidXPath
             | InvalidRestriction
             | UnknownFeature
             | InvalidIfFeature

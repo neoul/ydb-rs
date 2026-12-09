@@ -5,7 +5,8 @@
 ```
 ydb-rs/
 ├── ydb/                  Rust core crate (lib + `ydb` CLI)
-│   └── src/schema/       YANG parser, compiler, 검증 (.yang 파일)
+│   ├── src/schema/       YANG parser, compiler, 검증 (.yang 파일)
+│   └── src/xpath/        XPath 1.0 interpreter (YANG when/must용)
 ├── ydb-ffi/              C ABI → libydb.so / libydb.a (soname libydb.so.0)
 ├── include/ydb.h         C header
 ├── include/ydb.hpp       C++17 header-only wrapper (RAII, std::function hook, exception)
@@ -186,11 +187,33 @@ C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `se
 - **IPC**: 원격에서 받은 변경도 같은 schema로 검사하고, 맞지 않는 변경은 경고를 남기고 건너뜁니다.
 - **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`cargo run --example yangcheck -- DIR`).
 
-**아직 하지 않는 것**: `when`/`must` XPath 평가, `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
+**아직 하지 않는 것**: `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
 
 ### Feature (`if-feature`)
 
 모든 feature는 기본으로 켜져 있습니다. `Ydb::set_features("모듈", &["f", "g"])`(또는 `SchemaSet::set_features`)를 부르면 그 모듈은 지정한 feature만 켜지고, `enable_all_features`로 되돌립니다. `if-feature` 식(`not`, `and`, `or`, 괄호; `not` > `and` > `or`)이 거짓인 노드, `uses`, `case`, `augment`, `identity`, `enum`, `bit`는 schema에서 빠지고, 빠진 노드의 data는 strict에서 "not defined" 오류입니다. feature 자신의 `if-feature`가 거짓이면 그 feature도 꺼집니다. 없는 feature 이름과 해석할 수 없는 식은 `Unresolved` 경고(strict에서는 로드 실패)입니다. 현재 상태는 `SchemaSet::features()`로 읽습니다.
+
+### 경로에 스키마 붙이기 (`attach`)
+
+루트가 아닌 경로에 스키마를 붙입니다. 붙인 위치 아래의 쓰기, 타입 검사, `validate()`, `when`/`must`는 그 위치를 루트로 보고 붙인 스키마로 처리합니다(RFC 8528의 mount jail). 스키마 밖의 데이터는 보이지 않습니다.
+
+```rust
+let schema = std::sync::Arc::new(schema_set);              // 하나를 여러 경로에 공유
+db.attach("/devices/device[name=*]/config", schema)?;      // `*`는 모든 list 항목
+db.write("devices:\n  device:\n    - name: r1\n      config: {system: {hostname: edge1}}\n")?;
+db.validate();   // 항목마다 붙인 스키마로 검사, 경로는 루트 기준
+db.detach("/devices/device[name=*]/config")?;
+```
+
+`encode_json(at)`/`decode_json(at, json)`은 RFC 7951 JSON으로 읽고 씁니다(모듈 이름 붙인 멤버, list는 배열, 숫자·boolean·`[null]`, 64비트 정수는 문자열). 붙인 스키마의 하위 트리도 함께 처리합니다.
+
+`encode_xml(at)`/`decode_xml(at, xml)`은 RFC 7950의 XML 매핑입니다(모듈 namespace, list는 요소 반복·키 먼저, identityref 접두사 선언). NETCONF `operation` 같은 속성은 지원하지 않습니다.
+
+`encode_cbor(at)`/`decode_cbor(at, bytes)`는 RFC 9254 CBOR(이름 키)입니다. SID 키는 지원하지 않습니다(.sid 파일 필요).
+
+`Datastores`(`Store::{Running, Candidate, Startup}`)는 NETCONF 방식의 저장소입니다. 저장소 전체 또는 하위 트리 단위의 트랜잭션(`transaction`, `edit`, `remove`), 세션별 `lock`/`lock_subtree`, `copy`, `commit`, `discard`(각 `_subtree` 포함), `diff`, `save`/`load`, 스냅샷 + 변경 로그 영속화(`open`, `checkpoint`)를 제공합니다. CLI와 바인딩에는 아직 없습니다.
+
+마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/plan-yang-datastore.md](docs/plan-yang-datastore.md)의 "Remaining work"에 있습니다.
 
 ## 오류 코드
 
@@ -254,11 +277,11 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 
-- **`when` 미평가 (임시 처리)**: XPath 엔진이 없어서 `when`을 평가하지 않습니다. 그래서 `when`이 붙은 노드(`leaf`, `container`, `choice`, `augment`/`uses`가 추가한 노드 포함)는 *없을 때* `mandatory`, `min-elements`, mandatory `choice` 검사에서 제외합니다. 조건이 거짓인데 오류를 내는 것을 막는 대신, 조건이 참일 때의 실제 위반은 놓칩니다. 노드가 *있으면* 평소처럼 검사합니다. XPath를 구현하면 `when`을 평가해서 제대로 고쳐야 합니다.
+- **`when`/`must` 평가의 근사**: `validate()`가 `must`와 `when`을 XPath로 평가합니다(RFC 7950 §7.5.3, §7.21.5, §8.1). 거짓 `when` 아래의 데이터는 오류이고, `mandatory`/`min-elements`/mandatory `choice`는 노드나 조상의 `when`이 거짓일 때만 면제합니다. 남은 근사는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다(기본값만으로 존재하는 노드의 `must` 미검사, `when`끼리의 평가 순서 미적용, augment/uses `when` 평가 때 추가된 노드를 빼지 않음 등).
 - **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
 - **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3). 이전에는 반대여서 `"a\n  b"`의 공백이 들여쓰기로 잘못 지워졌습니다.
 - **enum 값**: 파생 type의 `enum`에 `value`를 다시 쓸 때 base와 같은지는 검사하지 않습니다(이름만 비교).
-- **`must` 미평가**, **XPath 함수 없음**.
+- **XPath 노출**: `SchemaSet::xpath`는 Rust API뿐입니다. CLI와 C/C++/Python/TypeScript 바인딩은 아직 없습니다.
 - **`if-feature`**: 평가하지만 `refine`의 `if-feature`는 적용하지 않고 경고(`RefineIfFeatureIgnored`)만 냅니다. feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션과 C/C++/Python/TypeScript 바인딩은 아직 없습니다.
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import해도 먼저 로드된 것을 씁니다.
 - **leafref namespace**: typedef 안의 leafref 경로에서 접두사를 무시하고 로컬 이름만 비교합니다.

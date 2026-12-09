@@ -1,0 +1,718 @@
+//! The data tree as an XPath tree (RFC 7950 §6.4.1) and the YANG functions of
+//! RFC 7950 §10, so that `when` and `must` can be evaluated over ydb data.
+//!
+//! What the tree looks like to an expression:
+//! - the root node has the top-level data nodes of all modules as children;
+//! - a container, leaf or anydata is one element named after the schema node;
+//! - each list entry is one element named after the list, each leaf-list value
+//!   one element named after the leaf-list;
+//! - the namespace of an element is the name of the module of its schema node;
+//! - children come in schema order (a list's entries in their stored order),
+//!   which is the document order;
+//! - leaves and leaf-lists with a default that have no value exist with the
+//!   default, and a non-presence container exists even when it holds no data
+//!   (§6.4.1).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::data::case_present;
+use super::data::Issue;
+use super::types::QName;
+use super::{Condition, SKind, SNode, SchemaSet};
+use crate::node::Node;
+use crate::path::{Path, Seg};
+use crate::xpath::{err, Context, Library, Value, XNode, XPathError, Xpath};
+use crate::yang::LeafType;
+
+/// What an expression is written against: the module it is in and its prefixes.
+pub(crate) struct Scope {
+    pub module: String,
+    /// prefix → module name
+    pub prefixes: HashMap<String, String>,
+    /// module name → prefix, for the string value of an identityref (§9.10.3).
+    reverse: HashMap<String, String>,
+}
+
+impl Scope {
+    pub fn of(c: &Condition) -> Scope {
+        Scope::new(&c.module, (*c.prefixes).clone())
+    }
+
+    pub fn new(module: &str, prefixes: HashMap<String, String>) -> Scope {
+        let reverse = prefixes
+            .iter()
+            .map(|(p, m)| (m.clone(), p.clone()))
+            .collect();
+        Scope {
+            module: module.to_owned(),
+            prefixes,
+            reverse,
+        }
+    }
+}
+
+/// Everything a node needs to know about its surroundings.
+pub(crate) struct Tree<'a> {
+    pub set: &'a SchemaSet,
+    pub root: &'a Node,
+    /// The scope of the expression being evaluated; it changes from one
+    /// condition to the next.
+    pub scope: RefCell<Rc<Scope>>,
+}
+
+struct Inner<'a> {
+    tree: &'a Tree<'a>,
+    /// The data, `None` for a node that exists only through a default.
+    node: Option<&'a Node>,
+    /// `None` for the root node.
+    snode: Option<&'a SNode>,
+    /// Value of a leaf or leaf-list value that exists through its default.
+    default: Option<String>,
+    parent: Option<DNode<'a>>,
+    index: usize,
+    /// Data path of the node.
+    segs: Vec<Seg>,
+    /// The "dummy" of §7.21.5: same name, no value, no children.
+    dummy: bool,
+    /// `when` conditions of the `choice` and `case` the node sits under; they
+    /// belong to the node (§7.21.5, context is the parent data node).
+    inh: Vec<&'a Condition>,
+}
+
+/// A node of the data tree as XPath sees it.
+#[derive(Clone)]
+pub(crate) struct DNode<'a>(Rc<Inner<'a>>);
+
+impl PartialEq for DNode<'_> {
+    fn eq(&self, o: &Self) -> bool {
+        self.0.segs == o.0.segs
+    }
+}
+
+impl std::fmt::Debug for DNode<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DNode({})", Path::from_segments(self.0.segs.clone()))
+    }
+}
+
+fn lookup<'a>(n: &'a Node, s: &SNode) -> Option<&'a Node> {
+    n.get(&s.name)
+        .or_else(|| n.get(&format!("{}:{}", s.module, s.name)))
+}
+
+impl<'a> DNode<'a> {
+    pub fn root(tree: &'a Tree<'a>) -> DNode<'a> {
+        DNode(Rc::new(Inner {
+            tree,
+            node: Some(tree.root),
+            snode: None,
+            default: None,
+            parent: None,
+            index: 0,
+            segs: Vec::new(),
+            dummy: false,
+            inh: Vec::new(),
+        }))
+    }
+
+    /// An instance of `s` that does not exist, as the "dummy" of §7.21.5.
+    pub fn dummy_child(&self, s: &'a SNode) -> DNode<'a> {
+        let mut segs = self.0.segs.clone();
+        segs.push(Seg::Key(s.name.clone()));
+        DNode(Rc::new(Inner {
+            tree: self.0.tree,
+            node: None,
+            snode: Some(s),
+            default: None,
+            parent: Some(self.clone()),
+            index: usize::MAX,
+            segs,
+            dummy: true,
+            inh: Vec::new(),
+        }))
+    }
+
+    /// The same node as the "dummy" of §7.21.5.
+    pub fn dummy(&self) -> DNode<'a> {
+        let i = &self.0;
+        DNode(Rc::new(Inner {
+            tree: i.tree,
+            node: None,
+            snode: i.snode,
+            default: None,
+            parent: i.parent.clone(),
+            index: i.index,
+            segs: i.segs.clone(),
+            dummy: true,
+            inh: i.inh.clone(),
+        }))
+    }
+
+    /// Data path of the node.
+    pub fn path(&self) -> Path {
+        Path::from_segments(self.0.segs.clone())
+    }
+
+    /// Module of the schema node, `None` for the root.
+    pub fn module(&self) -> Option<&'a str> {
+        self.0.snode.map(|s| s.module.as_str())
+    }
+
+    /// The node at `path`, found by walking down from this one.
+    pub fn find(&self, path: &Path) -> Option<DNode<'a>> {
+        let target = path.segments();
+        let mut cur = self.clone();
+        while cur.0.segs.len() < target.len() {
+            let next = cur
+                .children()
+                .into_iter()
+                .find(|c| target.starts_with(&c.0.segs))?;
+            cur = next;
+        }
+        (cur.0.segs == target).then_some(cur)
+    }
+
+    fn value(&self) -> Option<String> {
+        if self.0.dummy {
+            return None;
+        }
+        self.0
+            .default
+            .clone()
+            .or_else(|| self.0.node.and_then(Node::as_str).map(str::to_owned))
+    }
+
+    fn make(
+        &self,
+        node: Option<&'a Node>,
+        s: &'a SNode,
+        default: Option<String>,
+        segs: Vec<Seg>,
+        inh: &[&'a Condition],
+        out: &mut Vec<DNode<'a>>,
+    ) {
+        out.push(DNode(Rc::new(Inner {
+            tree: self.0.tree,
+            node,
+            snode: Some(s),
+            default,
+            parent: Some(self.clone()),
+            index: out.len(),
+            segs,
+            dummy: false,
+            inh: inh.to_vec(),
+        })));
+    }
+
+    fn collect(&self, schema: &'a [SNode], inh: &[&'a Condition], out: &mut Vec<DNode<'a>>) {
+        let data = self.0.node;
+        let base = &self.0.segs;
+        let child_segs = |s: &SNode| {
+            let mut v = base.clone();
+            v.push(Seg::Key(s.name.clone()));
+            v
+        };
+        for s in schema {
+            match &s.kind {
+                SKind::Choice { default, .. } => {
+                    let any = data.is_some_and(|d| s.children.iter().any(|c| case_present(d, c)));
+                    for c in &s.children {
+                        let chosen = match data {
+                            Some(d) if any => case_present(d, c),
+                            _ => default.as_deref() == Some(c.name.as_str()),
+                        };
+                        if chosen {
+                            let mut inh = inh.to_vec();
+                            inh.extend(s.whens.iter());
+                            inh.extend(c.whens.iter());
+                            self.collect(&c.children, &inh, out);
+                        }
+                    }
+                }
+                SKind::Container { presence } => {
+                    let c = data.and_then(|d| lookup(d, s));
+                    if c.is_some() || !presence {
+                        self.make(c, s, None, child_segs(s), inh, out);
+                    }
+                }
+                SKind::Leaf { default, .. } => match data.and_then(|d| lookup(d, s)) {
+                    Some(n) => self.make(Some(n), s, None, child_segs(s), inh, out),
+                    None => {
+                        if let Some(d) = default {
+                            self.make(None, s, Some(d.clone()), child_segs(s), inh, out);
+                        }
+                    }
+                },
+                SKind::Anydata => {
+                    if let Some(n) = data.and_then(|d| lookup(d, s)) {
+                        self.make(Some(n), s, None, child_segs(s), inh, out);
+                    }
+                }
+                SKind::List { .. } => {
+                    if let Some(l) = data.and_then(|d| lookup(d, s)) {
+                        for (seg, e) in l.entries() {
+                            let mut segs = child_segs(s);
+                            segs.push(seg);
+                            self.make(Some(e), s, None, segs, inh, out);
+                        }
+                    }
+                }
+                SKind::LeafList { defaults, .. } => {
+                    let l = data.and_then(|d| lookup(d, s));
+                    match l.filter(|l| !l.is_empty()) {
+                        Some(l) => {
+                            for (seg, v) in l.entries() {
+                                let mut segs = child_segs(s);
+                                segs.push(seg);
+                                self.make(Some(v), s, None, segs, inh, out);
+                            }
+                        }
+                        None => {
+                            for (i, d) in defaults.iter().enumerate() {
+                                let mut segs = child_segs(s);
+                                segs.push(Seg::Index(i));
+                                self.make(None, s, Some(d.clone()), segs, inh, out);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The leaf type, when this node is a leaf or a leaf-list value.
+    fn leaf_type(&self) -> Option<&'a super::types::Type> {
+        match &self.0.snode?.kind {
+            SKind::Leaf { ty, .. } | SKind::LeafList { ty, .. } => Some(ty),
+            _ => None,
+        }
+    }
+}
+
+impl XNode for DNode<'_> {
+    fn parent(&self) -> Option<Self> {
+        self.0.parent.clone()
+    }
+
+    fn children(&self) -> Vec<Self> {
+        let i = &self.0;
+        if i.dummy {
+            return Vec::new();
+        }
+        let tree: &Tree<'_> = i.tree;
+        let schema: &[SNode] = match i.snode {
+            None => &tree.set.roots,
+            Some(s) if matches!(s.kind, SKind::Container { .. } | SKind::List { .. }) => {
+                &s.children
+            }
+            Some(_) => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        self.collect(schema, &[], &mut out);
+        out
+    }
+
+    fn name(&self) -> Option<(String, String)> {
+        self.0.snode.map(|s| (s.module.clone(), s.name.clone()))
+    }
+
+    fn string_value(&self) -> String {
+        if self.0.dummy {
+            return String::new();
+        }
+        if let Some(ty) = self.leaf_type() {
+            let v = self.value().unwrap_or_default();
+            // §9.10.3: an identityref is its qualified name, with the prefix the
+            // expression's module gave the identity's module.
+            if ty.base == LeafType::Identityref {
+                let t = self.0.tree;
+                if let Some((m, n)) = t.set.identity(&v, &ty.module) {
+                    let sc = t.scope.borrow();
+                    let p = sc.reverse.get(&m).unwrap_or(&m);
+                    return format!("{p}:{n}");
+                }
+            }
+            return v;
+        }
+        self.children().iter().map(XNode::string_value).collect()
+    }
+
+    fn order(&self) -> Vec<usize> {
+        let mut o = self.0.parent.as_ref().map(XNode::order).unwrap_or_default();
+        if self.0.parent.is_some() {
+            o.push(self.0.index);
+        }
+        o
+    }
+}
+
+// --- the functions of RFC 7950 §10 -------------------------------------------
+
+/// `current()`, `re-match()`, `deref()`, `derived-from()`,
+/// `derived-from-or-self()`, `enum-value()` and `bit-is-set()`.
+pub(crate) struct YangLib<'a, 's> {
+    pub set: &'a SchemaSet,
+    pub scope: &'s Scope,
+}
+
+fn arity(name: &str, got: usize, want: usize) -> Result<(), XPathError> {
+    if got == want {
+        Ok(())
+    } else {
+        err(format!("{name}() takes {want} argument(s), got {got}"))
+    }
+}
+
+fn first<'v, 'a>(name: &str, v: &'v Value<DNode<'a>>) -> Result<Option<&'v DNode<'a>>, XPathError> {
+    match v {
+        Value::NodeSet(n) => Ok(n.first()),
+        _ => err(format!("{name}() needs a node-set")),
+    }
+}
+
+impl<'a> YangLib<'a, '_> {
+    /// An identity named in an expression (§10.4): `prefix:name` through the
+    /// module's imports, `name` in the module itself.
+    fn identity(&self, text: &str) -> Result<QName, XPathError> {
+        let (module, local) = match text.split_once(':') {
+            Some((p, l)) => match self.scope.prefixes.get(p) {
+                Some(m) => (m.clone(), l),
+                None => return err(format!("prefix `{p}` is not declared")),
+            },
+            None => (self.scope.module.clone(), text),
+        };
+        let q = (module, local.to_owned());
+        if self.set.identities.contains_key(&q) {
+            Ok(q)
+        } else {
+            err(format!("identity `{text}` is not defined"))
+        }
+    }
+
+    fn derived(
+        &self,
+        name: &str,
+        args: &[Value<DNode<'a>>],
+        or_self: bool,
+    ) -> Result<Value<DNode<'a>>, XPathError> {
+        arity(name, args.len(), 2)?;
+        let base = self.identity(&args[1].to_str())?;
+        let Value::NodeSet(nodes) = &args[0] else {
+            return err(format!("{name}() needs a node-set"));
+        };
+        for n in nodes {
+            let Some(ty) = n.leaf_type() else { continue };
+            if ty.base != LeafType::Identityref {
+                continue;
+            }
+            let v = n.value().unwrap_or_default();
+            if let Some(id) = self.set.identity(&v, &ty.module) {
+                if (or_self && id == base) || self.set.derived(&id, &base, 0) {
+                    return Ok(Value::Bool(true));
+                }
+            }
+        }
+        Ok(Value::Bool(false))
+    }
+
+    /// The nodes a leafref or instance-identifier leaf refers to (§10.3).
+    fn deref(
+        &self,
+        n: &DNode<'a>,
+        ctx: &Context<'_, DNode<'a>>,
+    ) -> Result<Vec<DNode<'a>>, XPathError> {
+        let Some(ty) = n.leaf_type() else {
+            return Ok(Vec::new());
+        };
+        let value = n.value().unwrap_or_default();
+        let resolve = |p: &str| {
+            self.scope
+                .prefixes
+                .get(p)
+                .or_else(|| self.set.prefixes.get(p))
+                .cloned()
+        };
+        let mut cx = Context::new(n.clone(), &resolve);
+        cx.default_ns = n.module().map(str::to_owned);
+        cx.current = n.clone();
+        cx.library = ctx.library;
+        match ty.base {
+            LeafType::Leafref => {
+                let Some(path) = &ty.path else {
+                    return Ok(Vec::new());
+                };
+                let found = Xpath::parse(path)?.evaluate(&cx)?;
+                match found {
+                    Value::NodeSet(ns) => Ok(ns
+                        .into_iter()
+                        .filter(|t| t.value().as_deref() == Some(value.as_str()))
+                        .collect()),
+                    _ => Ok(Vec::new()),
+                }
+            }
+            LeafType::InstanceIdentifier => {
+                // The value is a path of node names and key predicates, which
+                // is XPath; its prefixes are module names.
+                let by_module = |p: &str| Some(p.to_owned());
+                let mut cx = Context::new(DNode::root(n.0.tree), &by_module);
+                cx.library = ctx.library;
+                match Xpath::parse(&value).and_then(|x| x.evaluate(&cx)) {
+                    Ok(Value::NodeSet(ns)) => Ok(ns),
+                    _ => Ok(Vec::new()),
+                }
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+impl<'a> Library<DNode<'a>> for YangLib<'a, '_> {
+    fn call(
+        &self,
+        name: &str,
+        args: &[Value<DNode<'a>>],
+        ctx: &Context<'_, DNode<'a>>,
+    ) -> Option<Result<Value<DNode<'a>>, XPathError>> {
+        let r = (|| -> Result<Value<DNode<'a>>, XPathError> {
+            match name {
+                "current" => {
+                    arity(name, args.len(), 0)?;
+                    Ok(Value::NodeSet(vec![ctx.current.clone()]))
+                }
+                "re-match" => {
+                    arity(name, args.len(), 2)?;
+                    let src = args[1].to_str();
+                    let re = regex::RegexBuilder::new(&super::types::xsd_to_regex(&src))
+                        .size_limit(64 << 20)
+                        .build()
+                        .map_err(|e| XPathError(format!("re-match(): pattern `{src}`: {e}")))?;
+                    Ok(Value::Bool(re.is_match(&args[0].to_str())))
+                }
+                "deref" => {
+                    arity(name, args.len(), 1)?;
+                    Ok(Value::NodeSet(match first(name, &args[0])? {
+                        Some(n) => self.deref(n, ctx)?,
+                        None => Vec::new(),
+                    }))
+                }
+                "derived-from" => self.derived(name, args, false),
+                "derived-from-or-self" => self.derived(name, args, true),
+                "enum-value" => {
+                    arity(name, args.len(), 1)?;
+                    let v = first(name, &args[0])?
+                        .and_then(|n| {
+                            let ty = n.leaf_type().filter(|t| t.base == LeafType::Enumeration)?;
+                            let val = n.value()?;
+                            let i = ty.enums.as_ref()?.iter().position(|e| *e == val)?;
+                            ty.enum_values.get(i).copied()
+                        })
+                        .map_or(f64::NAN, |v| v as f64);
+                    Ok(Value::Num(v))
+                }
+                "bit-is-set" => {
+                    arity(name, args.len(), 2)?;
+                    let bit = args[1].to_str();
+                    let set = first(name, &args[0])?
+                        .filter(|n| n.leaf_type().is_some_and(|t| t.base == LeafType::Bits))
+                        .and_then(DNode::value)
+                        .is_some_and(|v| v.split_whitespace().any(|b| b == bit));
+                    Ok(Value::Bool(set))
+                }
+                _ => Err(XPathError(String::new())),
+            }
+        })();
+        match r {
+            Err(XPathError(m)) if m.is_empty() => None,
+            other => Some(other),
+        }
+    }
+}
+
+// --- public entry point --------------------------------------------------------
+
+/// The result of [`SchemaSet::xpath`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum XValue {
+    /// Data paths of the selected nodes, in document order.
+    Nodes(Vec<Path>),
+    /// A boolean.
+    Bool(bool),
+    /// A number.
+    Number(f64),
+    /// A string.
+    String(String),
+}
+
+impl SchemaSet {
+    /// Evaluate an XPath 1.0 expression over `data`, as the YANG statement it
+    /// would be written in does (RFC 7950 §6.4.1): `module` is the module the
+    /// expression is written in (its imports give the prefixes, and unprefixed
+    /// names belong to the module of the context node), and the context node is
+    /// the one at `at` (`Path::root()` for the root node).
+    ///
+    /// All 7 functions of RFC 7950 §10 are available. Fails if the expression
+    /// does not parse, uses an unknown function or prefix, or `at` or `module`
+    /// does not exist.
+    pub fn xpath(&self, data: &Node, at: &Path, module: &str, expr: &str) -> crate::Result<XValue> {
+        let scope = self
+            .scope_of(module)
+            .ok_or_else(|| crate::Error::NotFound(format!("module `{module}` is not loaded")))?;
+        let x = Xpath::parse(expr).map_err(|e| crate::Error::InvalidPath(e.to_string()))?;
+        let tree = Tree {
+            set: self,
+            root: data,
+            scope: RefCell::new(Rc::new(scope)),
+        };
+        let root = DNode::root(&tree);
+        let node = root.find(at).ok_or_else(|| {
+            crate::Error::PathMismatch(format!("`{at}` is not a node of the data"))
+        })?;
+        let v = self
+            .eval_in(&tree, &node, &x)
+            .map_err(|e| crate::Error::InvalidPath(e.to_string()))?;
+        Ok(match v {
+            Value::NodeSet(n) => XValue::Nodes(n.iter().map(DNode::path).collect()),
+            Value::Bool(b) => XValue::Bool(b),
+            Value::Num(n) => XValue::Number(n),
+            Value::Str(s) => XValue::String(s),
+        })
+    }
+
+    /// The prefixes of `module`: its imports and its own prefix.
+    pub(crate) fn scope_of(&self, module: &str) -> Option<Scope> {
+        let src = self.sources.get(module)?;
+        let mut prefixes = HashMap::new();
+        for i in src.stmt.subs_of("import") {
+            if let Some(p) = i.sub_arg("prefix") {
+                prefixes.insert(p.to_owned(), i.arg().to_owned());
+            }
+        }
+        if let Some(p) = src.stmt.sub_arg("prefix") {
+            prefixes.insert(p.to_owned(), module.to_owned());
+        }
+        Some(Scope::new(module, prefixes))
+    }
+
+    /// Evaluate `x` with `node` as context, in the scope the tree currently has.
+    pub(crate) fn eval_in<'a>(
+        &'a self,
+        tree: &Tree<'a>,
+        node: &DNode<'a>,
+        x: &Xpath,
+    ) -> Result<Value<DNode<'a>>, XPathError> {
+        let scope = tree.scope.borrow().clone();
+        let lib = YangLib {
+            set: self,
+            scope: &scope,
+        };
+        let resolve = |p: &str| scope.prefixes.get(p).cloned();
+        let mut ctx = Context::new(node.clone(), &resolve);
+        ctx.default_ns = Some(node.module().unwrap_or(&scope.module).to_owned());
+        ctx.library = Some(&lib);
+        x.evaluate(&ctx)
+    }
+
+    /// Does `c` hold, evaluated at `ctx`?
+    pub(crate) fn holds<'a>(
+        &'a self,
+        tree: &Tree<'a>,
+        c: &Condition,
+        ctx: &DNode<'a>,
+    ) -> Result<bool, String> {
+        *tree.scope.borrow_mut() = Rc::new(Scope::of(c));
+        self.eval_in(tree, ctx, &c.expr)
+            .map(|v| v.to_bool())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Check the `when` and `must` of every node that exists in `node`'s subtree
+    /// (RFC 7950 §8.1): data under a false `when` is an error (§7.21.5), and
+    /// every `must` must be true (§7.5.3). Nodes that exist only through a
+    /// default are not checked.
+    pub(crate) fn v_xpath<'a>(&'a self, tree: &Tree<'a>, node: &DNode<'a>, out: &mut Vec<Issue>) {
+        for child in node.children() {
+            let (Some(_), Some(s)) = (child.0.node, child.0.snode) else {
+                continue;
+            };
+            let path = child.path();
+            let mut issue = |m: String| {
+                out.push(Issue {
+                    path: path.clone(),
+                    message: m,
+                })
+            };
+            for c in child.0.inh.iter().copied().chain(s.whens.iter()) {
+                // §7.21.5: the context is the node itself as a dummy, or its parent.
+                let ctx = match (c.on_parent, child.parent()) {
+                    (true, Some(p)) => p,
+                    _ => child.dummy(),
+                };
+                match self.holds(tree, c, &ctx) {
+                    Ok(true) => {}
+                    Ok(false) => issue(format!(
+                        "`when {}` is false, the node must not exist",
+                        c.source
+                    )),
+                    Err(e) => issue(format!("`when {}` cannot be evaluated: {e}", c.source)),
+                }
+            }
+            for c in &s.musts {
+                match self.holds(tree, c, &child) {
+                    Ok(true) => {}
+                    Ok(false) => issue(match &c.message {
+                        Some(m) => m.clone(),
+                        None => format!("`must {}` is false", c.source),
+                    }),
+                    Err(e) => issue(format!("`must {}` cannot be evaluated: {e}", c.source)),
+                }
+            }
+            self.v_xpath(tree, &child, out);
+        }
+    }
+
+    /// Is the absent node `s` below the node at `parent_path` exempt from
+    /// `mandatory`, `min-elements` and `choice` checks because it or an
+    /// ancestor has a `when` that is false (§8.1)? `chain` holds the `when`s of
+    /// the choices and cases between `s` and that node. A condition that cannot
+    /// be evaluated does not exempt.
+    pub(crate) fn exempt<'a>(
+        &'a self,
+        tree: &Tree<'a>,
+        parent_path: &Path,
+        s: &'a SNode,
+        chain: &[&'a Condition],
+    ) -> bool {
+        let Some(parent) = DNode::root(tree).find(parent_path) else {
+            return false;
+        };
+        let dummy = parent.dummy_child(s);
+        for c in chain.iter().copied().chain(s.whens.iter()) {
+            let ctx = if c.on_parent { &parent } else { &dummy };
+            if self.holds(tree, c, ctx) == Ok(false) {
+                return true;
+            }
+        }
+        let mut cur = Some(parent);
+        while let Some(a) = cur {
+            if let Some(sn) = a.0.snode {
+                for c in a.0.inh.iter().copied().chain(sn.whens.iter()) {
+                    let ctx = if c.on_parent {
+                        a.parent()
+                    } else {
+                        Some(a.dummy())
+                    };
+                    if let Some(ctx) = ctx {
+                        if self.holds(tree, c, &ctx) == Ok(false) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            cur = a.parent();
+        }
+        false
+    }
+}

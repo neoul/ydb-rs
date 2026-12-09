@@ -1,0 +1,594 @@
+//! Named datastores (running, candidate, startup) over [`Ydb`].
+//!
+//! Follows the shape of NETCONF's datastore operations (RFC 6241 §7.5 `lock`,
+//! §8.3.1 candidate: `commit`, `discard-changes`), read there: §7.5 and §8.3.1 only.
+//! Differences and additions are marked in `docs/plan-yang-datastore.md`.
+//!
+//! * **Transactions** are whole-store or subtree. [`Datastores::transaction`] runs a
+//!   closure on one store: if it fails, or the result is invalid, the store is
+//!   restored; otherwise the change is logged as one unit.
+//! * **Locks** belong to a session. A lock covers a whole store or a subtree
+//!   (RFC 5717 partial lock). A write is refused when another session holds
+//!   a lock on the same store whose path contains, or lies under, the written path.
+//! * **Validation**: `running` and `startup` are validated after every change and
+//!   restored when invalid; `candidate` may be incomplete until `validate` or `commit`.
+//! * **Persistence** (optional, [`Datastores::open`]): a snapshot file per store plus a
+//!   log with one line per transaction; `open` loads the snapshot and replays the log;
+//!   [`Datastores::checkpoint`] writes a new snapshot and empties the log.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path as FsPath, PathBuf};
+
+use serde_json::{json, Value as J};
+
+use crate::change::{Change, Op};
+use crate::db::Ydb;
+use crate::error::{Error, Result};
+use crate::node::Node;
+use crate::path::Path;
+use crate::schema::{Issue, SchemaSet};
+
+/// The three datastores (RFC 8342 names).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Store {
+    /// The configuration in use.
+    Running,
+    /// A working copy that is applied by `commit`.
+    Candidate,
+    /// The configuration loaded at start.
+    Startup,
+}
+
+impl Store {
+    const ALL: [Store; 3] = [Store::Running, Store::Candidate, Store::Startup];
+
+    /// `running`, `candidate` or `startup`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Store::Running => "running",
+            Store::Candidate => "candidate",
+            Store::Startup => "startup",
+        }
+    }
+
+    /// Candidate may be incomplete; the others are always valid.
+    fn always_valid(self) -> bool {
+        self != Store::Candidate
+    }
+}
+
+/// A lock held by a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockInfo {
+    /// The lock id, unique among all held locks (RFC 5717 `lock-id`).
+    pub id: u32,
+    /// The holder.
+    pub session: String,
+    /// The locked store.
+    pub store: Store,
+    /// The locked subtree; the root path locks the whole store.
+    pub path: Path,
+}
+
+struct Persist {
+    dir: PathBuf,
+}
+
+/// The datastores of one device or process.
+pub struct Datastores {
+    stores: BTreeMap<Store, Ydb>,
+    locks: Vec<LockInfo>,
+    next_lock: u32,
+    persist: Option<Persist>,
+    seq: u64,
+}
+
+fn norm(p: &str) -> Result<Path> {
+    if p.is_empty() || p == "/" || p == "." {
+        Ok(Path::root())
+    } else {
+        Path::parse(p)
+    }
+}
+
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+impl Datastores {
+    /// Three empty stores, each with its own copy of the schema `build` makes.
+    pub fn new(build: impl Fn() -> SchemaSet) -> Datastores {
+        let mut stores = BTreeMap::new();
+        for s in Store::ALL {
+            let mut db = Ydb::new(s.name());
+            db.set_schema(build());
+            stores.insert(s, db);
+        }
+        Datastores {
+            stores,
+            locks: Vec::new(),
+            next_lock: 1,
+            persist: None,
+            seq: 0,
+        }
+    }
+
+    /// Stores kept in `dir`: each store's snapshot (`<name>.yaml`) is loaded and its
+    /// log (`<name>.log`) replayed. A last log line that is cut off (a crash while
+    /// writing) is ignored. Changes from now on are appended to the logs.
+    pub fn open(dir: impl AsRef<FsPath>, build: impl Fn() -> SchemaSet) -> Result<Datastores> {
+        let dir = dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&dir)?;
+        let mut ds = Datastores::new(build);
+        for s in Store::ALL {
+            let snap = dir.join(format!("{}.yaml", s.name()));
+            if snap.exists() {
+                load_snapshot(ds.db_mut(s), &std::fs::read_to_string(&snap)?)?;
+            }
+            let log = dir.join(format!("{}.log", s.name()));
+            if log.exists() {
+                for line in std::fs::read_to_string(&log)?.lines() {
+                    let Ok(rec) = serde_json::from_str::<J>(line) else {
+                        break; // a torn last line
+                    };
+                    replay(ds.db_mut(s), &rec)?;
+                    ds.seq = ds.seq.max(rec["seq"].as_u64().unwrap_or(0));
+                }
+            }
+        }
+        ds.persist = Some(Persist { dir });
+        Ok(ds)
+    }
+
+    fn db(&self, s: Store) -> &Ydb {
+        &self.stores[&s]
+    }
+
+    fn db_mut(&mut self, s: Store) -> &mut Ydb {
+        self.stores.get_mut(&s).expect("all stores exist")
+    }
+
+    // -- reading -------------------------------------------------------------------
+
+    /// The whole data tree of a store.
+    pub fn root(&self, s: Store) -> &Node {
+        self.db(s).root()
+    }
+
+    /// The scalar at `path` in a store.
+    pub fn get(&mut self, s: Store, path: &str) -> Option<String> {
+        self.db_mut(s).get(path)
+    }
+
+    /// Problems in a store's data (schema checks, `must`, mandatory, ...).
+    pub fn validate(&self, s: Store) -> Vec<Issue> {
+        self.db(s).validate()
+    }
+
+    /// The changes that turn store `from` into store `to`, optionally only below `at`.
+    pub fn diff(&self, from: Store, to: Store, at: &str) -> Result<Vec<Change>> {
+        let at = norm(at)?;
+        let (a, b) = (self.root(from).at_path(&at), self.root(to).at_path(&at));
+        let mut out = Vec::new();
+        match (a, b) {
+            (None, None) => {}
+            (Some(a), None) => out.push(change(Op::Delete, &at, Some(a), None)),
+            (None, Some(b)) => out.push(change(Op::Create, &at, None, Some(b))),
+            (Some(a), Some(b)) => diff_nodes(a, b, &at, &mut out),
+        }
+        Ok(out)
+    }
+
+    // -- locks -----------------------------------------------------------------------
+
+    /// Locks held now.
+    pub fn locks(&self) -> &[LockInfo] {
+        &self.locks
+    }
+
+    /// Lock a whole store (RFC 6241 §7.5) and return the lock id. Fails with
+    /// `LockDenied` when any lock, of any session, covers part of the store.
+    pub fn lock(&mut self, session: &str, s: Store) -> Result<u32> {
+        self.lock_subtree(session, s, "/", None)
+    }
+
+    /// Lock a subtree of a store and return the lock id (RFC 5717 `partial-lock`).
+    /// `id` is used as the lock id if given (it must not be held by any lock);
+    /// otherwise one is generated. Fails with `LockDenied` when:
+    /// - a whole-store lock exists on the store, whoever holds it (§2.4.1: also the
+    ///   requester's own), or `path` is the root and any lock exists;
+    /// - another session's lock overlaps `path`.
+    ///
+    /// Overlapping subtree locks of the same session are allowed (§2.4.1).
+    pub fn lock_subtree(
+        &mut self,
+        session: &str,
+        s: Store,
+        path: &str,
+        id: Option<u32>,
+    ) -> Result<u32> {
+        let p = norm(path)?;
+        let whole = p == Path::root();
+        if let Some(l) = self.locks.iter().find(|l| {
+            l.store == s
+                && (whole
+                    || l.path == Path::root()
+                    || (l.session != session && overlaps(&l.path, &p)))
+        }) {
+            return Err(Error::LockDenied {
+                owner: l.session.clone(),
+                message: format!("{} {} is locked (lock {})", s.name(), l.path, l.id),
+            });
+        }
+        let id = match id {
+            Some(i) if self.locks.iter().any(|l| l.id == i) => {
+                return Err(Error::InvalidValue(format!(
+                    "lock id {i} is already in use"
+                )))
+            }
+            Some(i) => i,
+            None => {
+                while self.locks.iter().any(|l| l.id == self.next_lock) {
+                    self.next_lock = self.next_lock.wrapping_add(1);
+                }
+                self.next_lock
+            }
+        };
+        self.next_lock = id.wrapping_add(1);
+        self.locks.push(LockInfo {
+            id,
+            session: session.to_owned(),
+            store: s,
+            path: p,
+        });
+        Ok(id)
+    }
+
+    /// Release the whole-store lock of this session.
+    pub fn unlock(&mut self, session: &str, s: Store) -> Result<()> {
+        let id = self
+            .locks
+            .iter()
+            .find(|l| l.session == session && l.store == s && l.path == Path::root())
+            .map(|l| l.id);
+        match id {
+            Some(id) => self.unlock_id(session, id),
+            None => Err(Error::InvalidValue(format!(
+                "session `{session}` holds no whole-store lock on {}",
+                s.name()
+            ))),
+        }
+    }
+
+    /// Release the lock `id` (RFC 5717 `partial-unlock`); only that lock is removed,
+    /// others of the session that overlap it stay. `InvalidValue` when the session
+    /// does not own a lock with this id (§2.4.2).
+    pub fn unlock_id(&mut self, session: &str, id: u32) -> Result<()> {
+        let n = self.locks.len();
+        self.locks.retain(|l| !(l.session == session && l.id == id));
+        if self.locks.len() == n {
+            return Err(Error::InvalidValue(format!(
+                "session `{session}` owns no lock {id}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Release every lock of a session (its session ended).
+    pub fn release(&mut self, session: &str) -> usize {
+        let n = self.locks.len();
+        self.locks.retain(|l| l.session != session);
+        n - self.locks.len()
+    }
+
+    /// Refuse a write to `p` when another session's lock overlaps it (`InUse`).
+    fn check_free(&self, session: &str, s: Store, p: &Path) -> Result<()> {
+        match self
+            .locks
+            .iter()
+            .find(|l| l.store == s && l.session != session && overlaps(&l.path, p))
+        {
+            Some(l) => Err(Error::InUse(format!(
+                "{} {} is locked by session `{}` (lock {})",
+                s.name(),
+                l.path,
+                l.session,
+                l.id
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    // -- changing --------------------------------------------------------------------
+
+    /// Run `f` on a store as one transaction touching `at` (the root for the whole
+    /// store). Refused when another session's lock overlaps `at`. If `f` fails, or
+    /// the result is invalid (for `running` and `startup`), the store is restored and
+    /// the error returned; otherwise the changes are logged and returned.
+    pub fn transaction<F>(&mut self, session: &str, s: Store, at: &str, f: F) -> Result<Vec<Change>>
+    where
+        F: FnOnce(&mut Ydb) -> Result<()>,
+    {
+        let at = norm(at)?;
+        self.check_free(session, s, &at)?;
+        self.apply(s, f)
+    }
+
+    fn apply<F>(&mut self, s: Store, f: F) -> Result<Vec<Change>>
+    where
+        F: FnOnce(&mut Ydb) -> Result<()>,
+    {
+        let before = self.db(s).root().clone();
+        let db = self.db_mut(s);
+        let mut res = f(db);
+        if res.is_ok() && s.always_valid() {
+            if let Some(i) = db.validate().first() {
+                res = Err(Error::Validation(format!("{i}")));
+            }
+        }
+        let changes = match res {
+            Ok(()) => {
+                let mut c = Vec::new();
+                diff_nodes(&before, self.db(s).root(), &Path::root(), &mut c);
+                c
+            }
+            Err(e) => {
+                self.db_mut(s).set_root(before);
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.log(s, &changes) {
+            self.db_mut(s).set_root(before);
+            return Err(e);
+        }
+        Ok(changes)
+    }
+
+    /// Merge a YAML document at `at` (a transaction on `at`).
+    pub fn edit(&mut self, session: &str, s: Store, at: &str, yaml: &str) -> Result<Vec<Change>> {
+        let a = at.to_owned();
+        self.transaction(session, s, at, move |db| {
+            if norm(&a)?.is_empty() {
+                db.write(yaml)
+            } else {
+                db.write_at(&a, yaml).map(|_| ())
+            }
+        })
+    }
+
+    /// Remove the nodes `path` selects (a transaction on that path).
+    pub fn remove(&mut self, session: &str, s: Store, path: &str) -> Result<Vec<Change>> {
+        let p = path.to_owned();
+        self.transaction(session, s, path, move |db| db.remove(&p).map(|_| ()))
+    }
+
+    /// Replace the whole store `to` with the content of `from` (`copy-config`).
+    pub fn copy(&mut self, session: &str, from: Store, to: Store) -> Result<Vec<Change>> {
+        self.copy_subtree(session, from, to, "/")
+    }
+
+    /// Replace the subtree `path` of `to` with that of `from`; a subtree missing in
+    /// `from` is removed from `to`.
+    pub fn copy_subtree(
+        &mut self,
+        session: &str,
+        from: Store,
+        to: Store,
+        path: &str,
+    ) -> Result<Vec<Change>> {
+        let p = norm(path)?;
+        let src = self.root(from).at_path(&p).cloned();
+        let text = path.to_owned();
+        self.transaction(session, to, path, move |db| match (src, p.is_empty()) {
+            (Some(n), true) => {
+                db.set_root(n);
+                Ok(())
+            }
+            (None, true) => {
+                db.set_root(Node::map());
+                Ok(())
+            }
+            (src, false) => {
+                if db.root().at_path(&p).is_some() {
+                    db.remove(&text)?;
+                }
+                match src {
+                    Some(n) => db.put(&text, n).map(|_| ()),
+                    None => Ok(()),
+                }
+            }
+        })
+    }
+
+    /// Validate the candidate, then make running equal to it (RFC 6241 §8.3.1
+    /// `commit`). Refused while another session holds any lock on running.
+    pub fn commit(&mut self, session: &str) -> Result<Vec<Change>> {
+        self.commit_subtree(session, "/")
+    }
+
+    /// As `commit`, for the subtree `path` only. Refused while another session's lock
+    /// on running overlaps `path`.
+    pub fn commit_subtree(&mut self, session: &str, path: &str) -> Result<Vec<Change>> {
+        if let Some(i) = self.validate(Store::Candidate).first() {
+            return Err(Error::Validation(format!("candidate is not valid: {i}")));
+        }
+        self.copy_subtree(session, Store::Candidate, Store::Running, path)
+    }
+
+    /// Make candidate equal to running again (`discard-changes`).
+    pub fn discard(&mut self, session: &str) -> Result<Vec<Change>> {
+        self.copy(session, Store::Running, Store::Candidate)
+    }
+
+    /// As `discard`, for the subtree `path` only.
+    pub fn discard_subtree(&mut self, session: &str, path: &str) -> Result<Vec<Change>> {
+        self.copy_subtree(session, Store::Running, Store::Candidate, path)
+    }
+
+    // -- files -----------------------------------------------------------------------
+
+    /// Write a store's data to `file` as YAML (atomically: a temporary file, then rename).
+    pub fn save(&self, s: Store, file: impl AsRef<FsPath>) -> Result<()> {
+        write_atomic(file.as_ref(), &snapshot_text(self.root(s)))
+    }
+
+    /// Replace a store with the YAML in `file` (a whole-store transaction).
+    pub fn load(
+        &mut self,
+        session: &str,
+        s: Store,
+        file: impl AsRef<FsPath>,
+    ) -> Result<Vec<Change>> {
+        let text = std::fs::read_to_string(file)?;
+        self.transaction(session, s, "/", move |db| load_snapshot(db, &text))
+    }
+
+    // -- persistence -----------------------------------------------------------------
+
+    fn log(&mut self, s: Store, changes: &[Change]) -> Result<()> {
+        let Some(p) = &self.persist else {
+            return Ok(());
+        };
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.seq += 1;
+        let rec = json!({
+            "seq": self.seq,
+            "changes": changes.iter().map(|c| json!({
+                "op": c.op.as_char().to_string(),
+                "path": c.path.to_string(),
+                "new": c.new.as_ref().map(Node::to_yaml),
+            })).collect::<Vec<_>>(),
+        });
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p.dir.join(format!("{}.log", s.name())))?;
+        writeln!(f, "{rec}")?;
+        f.sync_data()?;
+        Ok(())
+    }
+
+    /// Write a new snapshot of every store and empty the logs. A crash between the
+    /// two steps only replays changes that the snapshot already has, which is harmless.
+    pub fn checkpoint(&mut self) -> Result<()> {
+        let Some(p) = &self.persist else {
+            return Err(Error::Validation(
+                "the datastores are not persistent (use open)".into(),
+            ));
+        };
+        let dir = p.dir.clone();
+        for s in Store::ALL {
+            write_atomic(
+                &dir.join(format!("{}.yaml", s.name())),
+                &snapshot_text(self.root(s)),
+            )?;
+            std::fs::write(dir.join(format!("{}.log", s.name())), "")?;
+        }
+        Ok(())
+    }
+}
+
+fn snapshot_text(root: &Node) -> String {
+    if root.is_empty() {
+        "{}\n".to_owned()
+    } else {
+        root.to_yaml()
+    }
+}
+
+fn load_snapshot(db: &mut Ydb, text: &str) -> Result<()> {
+    db.clear();
+    db.write(text)
+}
+
+fn write_atomic(file: &FsPath, text: &str) -> Result<()> {
+    let tmp = file.with_extension("tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, file)?;
+    Ok(())
+}
+
+fn replay(db: &mut Ydb, rec: &J) -> Result<()> {
+    let Some(cs) = rec["changes"].as_array() else {
+        return Err(Error::Validation("log record has no changes".into()));
+    };
+    for c in cs {
+        let path = c["path"].as_str().unwrap_or(".");
+        let root = path == ".";
+        match c["op"].as_str() {
+            Some("d") => {
+                if root {
+                    db.set_root(Node::map());
+                } else if db.root().at_path(&Path::parse(path)?).is_some() {
+                    db.remove(path)?;
+                }
+            }
+            Some("c" | "r") => {
+                let n = Node::from_yaml(c["new"].as_str().unwrap_or("~"))?;
+                if root {
+                    db.set_root(n);
+                } else {
+                    if db.root().at_path(&Path::parse(path)?).is_some() {
+                        db.remove(path)?;
+                    }
+                    db.put(path, n)?;
+                }
+            }
+            other => {
+                return Err(Error::Validation(format!(
+                    "log record has operation {other:?}"
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
+fn change(op: Op, path: &Path, old: Option<&Node>, new: Option<&Node>) -> Change {
+    Change {
+        op,
+        path: path.clone(),
+        old: old.cloned(),
+        new: new.cloned(),
+    }
+}
+
+/// Changes from `a` to `b`, below `at`. A sequence without keys is compared as a whole.
+fn diff_nodes(a: &Node, b: &Node, at: &Path, out: &mut Vec<Change>) {
+    if a.is_scalar() && b.is_scalar() {
+        if a.as_str() != b.as_str() || a.tag() != b.tag() {
+            out.push(change(Op::Replace, at, Some(a), Some(b)));
+        }
+        return;
+    }
+    let positional = a
+        .entries()
+        .next()
+        .is_some_and(|(s, _)| matches!(s, crate::path::Seg::Index(_)))
+        || b.entries()
+            .next()
+            .is_some_and(|(s, _)| matches!(s, crate::path::Seg::Index(_)));
+    if a.is_branch() && b.is_branch() && !positional {
+        // Deleted entries last-first, so replaying them keeps indexes valid.
+        for (seg, an) in a.entries().rev() {
+            if b.child(&seg).is_none() {
+                out.push(change(Op::Delete, &at.join(seg), Some(an), None));
+            }
+        }
+        for (seg, bn) in b.entries() {
+            match a.child(&seg) {
+                None => out.push(change(Op::Create, &at.join(seg), None, Some(bn))),
+                Some(an) => diff_nodes(an, bn, &at.join(seg), out),
+            }
+        }
+    } else if a.to_yaml() != b.to_yaml() {
+        out.push(change(Op::Replace, at, Some(a), Some(b)));
+    }
+}

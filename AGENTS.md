@@ -43,3 +43,22 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   right document, and add a row to `docs/standards/README.md` saying why it is there.
   Cite section numbers in docs and code comments. When a section was not read, say so
   instead of guessing.
+
+- **Standard YANG modules are kept too, in `docs/standards/yang/`.** When a standard
+  defines or uses a YANG module (for example `ietf-datastores`, `ietf-yang-types`),
+  download the unmodified module, not a copy written from memory. Prefer the RFC text
+  when it contains the module; otherwise take it from `https://github.com/YangModels/yang`
+  (`standard/ietf/RFC/`) at a recorded commit, as `module@revision.yang`. Check that the
+  `module` statement and the newest `revision` match the file name, and add a row to the
+  "YANG modules" table in `docs/standards/README.md` with the source (repository and
+  commit, or RFC and section) and why it is here. Modules that the first one imports go
+  in too. `ydb/tests/standard_modules.rs` must load every file there; add a test when a
+  module is added, and write what the parser cannot handle in "Remaining work".
+
+- **Remaining work is always written down.** Every plan or design document
+  (`docs/plan-*.md`, `docs/*-design.md`) has a "Remaining work" section listing what
+  is not done yet: open steps, known approximations, sections of a standard not read,
+  and deferred decisions. Update it in the same commit that changes the state, so the
+  document never claims more or less than the code does. When work is deferred or
+  found missing, add it there first; also keep the README "미완료 항목" list in step
+  for user-visible gaps.

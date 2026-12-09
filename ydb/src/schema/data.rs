@@ -1,10 +1,13 @@
 //! Checking data against a [`SchemaSet`].
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
+use std::rc::Rc;
 
 use super::types::{QName, Type, TypeEnv};
-use super::{data_child, data_names, leafref_names, Found, SKind, SNode, SchemaSet};
+use super::xtree::{DNode, Scope, Tree};
+use super::{data_child, data_names, leafref_names, Condition, Found, SKind, SNode, SchemaSet};
 use crate::error::{Error, Result};
 use crate::node::{Node, Value};
 use crate::path::{Path, Seg};
@@ -27,10 +30,10 @@ impl fmt::Display for Issue {
 
 /// Type checks for one leaf: identityref through the identity table,
 /// leafref through the target leaf's type (and, with `data`, its instances).
-struct Env<'a> {
-    set: &'a SchemaSet,
-    leaf: Vec<String>,
-    data: Option<&'a Node>,
+pub(super) struct Env<'a> {
+    pub(super) set: &'a SchemaSet,
+    pub(super) leaf: Vec<String>,
+    pub(super) data: Option<&'a Node>,
 }
 
 impl TypeEnv for Env<'_> {
@@ -276,18 +279,35 @@ impl SchemaSet {
     pub fn validate(&self, root: &Node, strict: bool) -> Vec<Issue> {
         let mut out = Vec::new();
         let mut path = Path::root();
-        self.v_children(root, &self.roots, &mut path, strict, root, false, &mut out);
+        let tree = Tree {
+            set: self,
+            root,
+            scope: RefCell::new(Rc::new(Scope::new("", Default::default()))),
+        };
+        self.v_children(
+            root,
+            &self.roots,
+            &mut path,
+            strict,
+            root,
+            &tree,
+            false,
+            &mut out,
+        );
+        // `when` and `must` (RFC 7950 §7.5.3, §7.21.5).
+        self.v_xpath(&tree, &DNode::root(&tree), &mut out);
         out
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn v_children(
-        &self,
+    fn v_children<'a>(
+        &'a self,
         n: &Node,
-        schema: &[SNode],
+        schema: &'a [SNode],
         path: &mut Path,
         strict: bool,
         root: &Node,
+        x: &Tree<'a>,
         exists: bool,
         out: &mut Vec<Issue>,
     ) {
@@ -302,7 +322,7 @@ impl SchemaSet {
             let k = k.to_string();
             path.push(Seg::Key(k.clone()));
             match data_child(schema, &k) {
-                Some(s) => self.v_node(c, s, path, strict, root, out),
+                Some(s) => self.v_node(c, s, path, strict, root, x, out),
                 None if strict => issue(out, path, "not defined in the loaded YANG modules".into()),
                 None => {}
             }
@@ -312,35 +332,45 @@ impl SchemaSet {
             return;
         }
         // Constraints of an existing container or list entry.
-        self.v_level(n, schema, path, out);
+        self.v_level(n, schema, path, x, &[], out);
     }
 
     /// mandatory leaves, min-elements and choices at one level.
-    fn v_level(&self, n: &Node, schema: &[SNode], path: &mut Path, out: &mut Vec<Issue>) {
+    /// `chain` holds the `when`s of the choices and cases above `schema`.
+    fn v_level<'a>(
+        &'a self,
+        n: &Node,
+        schema: &'a [SNode],
+        path: &mut Path,
+        x: &Tree<'a>,
+        chain: &[&'a Condition],
+        out: &mut Vec<Issue>,
+    ) {
         // State data (config false) is not required to be present.
         for s in schema.iter().filter(|s| s.config) {
             match &s.kind {
-                // A node with a `when` condition is not required while it is absent:
-                // `when` is not evaluated, so the condition may well be false.
+                // §8.1: not required while the node or an ancestor has a `when` that is false.
                 SKind::Leaf {
                     mandatory: true, ..
-                } if n.get(&s.name).is_none() && !s.when => out.push(Issue {
-                    path: path.join(Seg::Key(s.name.clone())),
-                    message: "mandatory leaf is missing".into(),
-                }),
+                } if n.get(&s.name).is_none() && !self.exempt(x, path, s, chain) => {
+                    out.push(Issue {
+                        path: path.join(Seg::Key(s.name.clone())),
+                        message: "mandatory leaf is missing".into(),
+                    })
+                }
                 SKind::List { min, .. } | SKind::LeafList { min, .. } if *min > 0 => {
                     let have = n.get(&s.name).map_or(0, Node::len) as u64;
-                    if have < *min && !(s.when && have == 0) {
+                    if have < *min && !self.exempt(x, path, s, chain) {
                         out.push(Issue {
                             path: path.join(Seg::Key(s.name.clone())),
                             message: format!("{have} entries; min-elements is {min}"),
                         });
                     }
                 }
-                SKind::Container { presence: false } if n.get(&s.name).is_none() && !s.when => {
+                SKind::Container { presence: false } if n.get(&s.name).is_none() => {
                     // A non-presence container exists implicitly; its mandatory leaves still count.
                     path.push(Seg::Key(s.name.clone()));
-                    self.v_level(&Node::map(), &s.children, path, out);
+                    self.v_level(&Node::map(), &s.children, path, x, chain, out);
                     path.pop();
                 }
                 SKind::Choice { mandatory, .. } => {
@@ -359,13 +389,16 @@ impl SchemaSet {
                                 names.join(", ")
                             ),
                         });
-                    } else if present.is_empty() && *mandatory && !s.when {
+                    } else if present.is_empty() && *mandatory && !self.exempt(x, path, s, chain) {
                         out.push(Issue {
                             path: path.clone(),
                             message: format!("mandatory choice `{}` has no case", s.name),
                         });
                     } else if let Some(case) = present.first() {
-                        self.v_level(n, &case.children, path, out);
+                        let mut inner = chain.to_vec();
+                        inner.extend(s.whens.iter());
+                        inner.extend(case.whens.iter());
+                        self.v_level(n, &case.children, path, x, &inner, out);
                     }
                 }
                 _ => {}
@@ -373,13 +406,15 @@ impl SchemaSet {
         }
     }
 
-    fn v_node(
-        &self,
+    #[allow(clippy::too_many_arguments)]
+    fn v_node<'a>(
+        &'a self,
         n: &Node,
-        s: &SNode,
+        s: &'a SNode,
         path: &mut Path,
         strict: bool,
         root: &Node,
+        x: &Tree<'a>,
         out: &mut Vec<Issue>,
     ) {
         let mut issue = |m: String| {
@@ -393,7 +428,7 @@ impl SchemaSet {
                 if n.is_scalar() && !n.is_empty() {
                     return issue(format!("`{}` is a container", s.name));
                 }
-                self.v_children(n, &s.children, path, strict, root, true, out);
+                self.v_children(n, &s.children, path, strict, root, x, true, out);
             }
             SKind::List {
                 keys, max, unique, ..
@@ -432,7 +467,7 @@ impl SchemaSet {
                             }
                         }
                     }
-                    self.v_children(e, &s.children, path, strict, root, true, out);
+                    self.v_children(e, &s.children, path, strict, root, x, true, out);
                     path.pop();
                 }
             }
@@ -515,7 +550,7 @@ fn instances<'n>(n: &'n Node, names: &[String]) -> Vec<&'n str> {
     cur.into_iter().filter_map(Node::as_str).collect()
 }
 
-fn case_present(n: &Node, case: &SNode) -> bool {
+pub(super) fn case_present(n: &Node, case: &SNode) -> bool {
     case.children.iter().any(|c| match c.kind {
         SKind::Choice { .. } | SKind::Case => case_present(n, c),
         _ => n.get(&c.name).is_some(),
