@@ -77,6 +77,10 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   `when` should see that node's `when` evaluated first, and circular `when`s are
   forbidden. `validate()` evaluates on the data as it is, in tree order, and does not
   detect cycles.
+- **`error-app-tag` of `must` (§7.5.4.2):** only `error-message` is kept
+  (`Condition.message`); `error-app-tag` is not read or stored, so `validate()` cannot
+  report it with an issue. `error-message` and `error-app-tag` of the `when` statement do
+  not exist (§13: `when` has only `description` and `reference`).
 - **`must` on nodes that exist only through a default:** `v_xpath` skips absent
   non-presence containers and default leaves, though §7.5.3 evaluates `must` for every
   node of the accessible tree.
