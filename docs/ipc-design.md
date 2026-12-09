@@ -58,9 +58,18 @@ its children come as separate changes.
   (`prepared`: root schema and attached mounts), merges it, and skips with a warning what the
   schema rejects. A `Patch` from a read-only subscriber is ignored. After applying, hooks run
   and `relay` passes the patch to the other subscribers.
-- **Ownership:** each node records the instance id (`name.pid`) that wrote it; `owner_of`
-  takes the deepest origin on a path. `Whisper` goes straight to the owner when connected to
-  it, otherwise to the publisher (`route`).
+- **Origin (who last wrote a node), not ownership:** every node has an optional `origin`, the
+  id (`name.pid`) of the instance that wrote it (`Node.origin`, ignored when nodes are
+  compared). It is stamped on a whole subtree when the subtree is created (`Editor::create`),
+  on a leaf whose value changes, and on a scalar turned into a container; it is not changed
+  on a container when one of its children changes, nor when a value is written unchanged.
+  Data read from YAML before any write has none. On the wire an incremental `Patch` carries
+  one `origin` for all its changes; snapshots (the `Hello` answer, `SyncResponse`) carry each
+  node's own; `relay` keeps the original, so it survives hops. `Ydb::owner_of` walks the
+  existing nodes of a path and takes the deepest one that has an origin; `Whisper` is sent to
+  that instance, directly if connected to it, otherwise to the publisher (`route`), and is
+  applied locally when the origin is this instance or there is none. There is no permission
+  check: the "owner" is only the last writer of that node.
 - **Waiting calls:** `flush` serves until the write buffers are empty; `sync` serves until the
   answers arrive; both use the timeout of `set_timeout` and fail with `Timeout`.
 
@@ -104,6 +113,10 @@ of it is scheduled.
   `Datastores` (RFC 7950 §8.2, §8.3.2) is not applied to remote `Patch`es; there is no remote
   call of an `rpc` or `action`. How a datastore would be shared (one owner and peers as
   clients, or each peer holding a copy) is undecided.
-- **Origin of a subtree after a delete and re-create:** not examined here.
+- **Origin as owner:** a container created by one instance keeps its origin when another
+  instance writes below it, so a `whisper` at the container goes to the creator, not to the
+  instance that wrote the leaves; after a restart an instance has a new id (`name.pid`), and a
+  `whisper` to the old one finds no route (a warning). Not changed; whether origin should mean
+  ownership is open.
 - **Not read:** the scenario was read; the rest of `db.rs` outside the IPC part, the FFI code
   in `ydb-ffi` and the bindings' IPC tests were not read for this document.
