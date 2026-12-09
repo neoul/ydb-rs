@@ -12,6 +12,7 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | `rfc7950.txt` | The YANG 1.1 Data Modeling Language | YANG version 1.1; see [../yang-1.0-vs-1.1.md](../yang-1.0-vs-1.1.md) |
 | `rfc7951.txt` | JSON Encoding of Data Modeled with YANG | Format of `Ydb::encode_json` / `decode_json` (`schema/json.rs`). Read: §3 to §7 in full |
 | `rfc9254.txt` | Encoding of Data Modeled with YANG in CBOR | CBOR encoding (`schema/cbor.rs`). Read: §3, §3.3, §4.1-4.3, §6, §9.3 |
+| `rfc9595.txt` | YANG SID | Where SID (`.sid`) files come from, for CBOR (RFC 9254) SIDs. Read: §2.4, §6.4.3, §6.4.4; the rest, including the `.sid` file format (§4), not read |
 | `rfc6241.txt` | NETCONF | Datastore operations for phase 3 (`../plan-yang-datastore.md`). Used by `ydb/src/store.rs`. Read: §7.5 lock, §8.3.1 candidate; rest not read |
 | `rfc5717.txt` | NETCONF Partial Lock | Subtree locks of `Datastores` (`../plan-yang-datastore.md`). Read: §2.1, §2.2, §2.4 to §2.6; §3 (security), §4 (IANA) and the XML schema not read |
 | `rfc8342.txt` | NMDA | Datastore model for phase 3. Read: §5 to §5.2, §6; §7 (the `ietf-datastores` and `ietf-origin` modules); §5.3 (operational) only skimmed |

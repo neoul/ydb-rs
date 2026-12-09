@@ -184,6 +184,16 @@ Updated 2026-12-09.
     §4.4 to §4.6, §5, §6.13.1 and §7 not read; instance-identifier is text only; an
     enumeration or bits value outside a union that the schema cannot map is rejected.
     Bit positions are now kept in `Type.bit_positions` (§9.7.4.2 of RFC 7950).
+  - SIDs (on hold, owner 2026-12-09): where `.sid` files come from, checked 2026-12-09.
+    RFC 9595 (downloaded to `standards/`, not read beyond §2.4, §6.4.3, §6.4.4) says IANA
+    publishes them in the "IETF YANG-SID Modules" registry
+    (`https://www.iana.org/assignments/yang-sid`), not in RFCs. That registry lists only
+    `ietf-voucher` and `ietf-voucher-request` and links no `.sid` file; ranges are assigned
+    to `ietf-yang-types`, `ietf-inet-types`, `ietf-netconf-acm`, `ietf-interfaces`, `ietf-ip`,
+    `ietf-system`, `iana-if-type` (§6.4.4) without published files that I found.
+    `YangModels/yang` has no `.sid` files. A private repository (`vvilimek/yang-sid`, not
+    verified, not an official source) holds some. SID support would need the `.sid` format
+    (RFC 9595 §4, `ietf-sid-file`) and files supplied by the user.
   - Where encodings live: in the `ydb` crate for now (my call, owner may overrule).
 - **Phase 3 (datastore layer): core done**, in `ydb/src/store.rs` (`Datastores`, `Store`,
   `LockInfo`; `ydb/tests/datastores.rs`, 18 tests). Owner decisions (2026-12-09): both
