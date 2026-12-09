@@ -313,6 +313,45 @@ fn a_must_still_sees_the_nodes_an_augment_adds() {
     );
 }
 
+// --- the helpers a modification uses (§8.2) -------------------------------------------
+
+#[test]
+fn nodes_with_false_when_lists_the_nodes_and_not_what_is_below_them() {
+    let body = "leaf k { type string; }
+        container c { when '../k = \"x\"'; leaf d { type uint8; } }
+        leaf e { type uint8; when '../k = \"y\"'; }";
+    let d = db("fw", body, "k: y\nc: {d: 1}\ne: 2\n");
+    let set = d.schema().unwrap();
+    let bad: Vec<String> = set
+        .nodes_with_false_when(d.root())
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    assert_eq!(bad, [".c"], "c is false, d goes with it, e holds");
+    let d = db("fw2", body, "k: x\nc: {d: 1}\n");
+    assert!(d
+        .schema()
+        .unwrap()
+        .nodes_with_false_when(d.root())
+        .is_empty());
+}
+
+#[test]
+fn case_conflicts_lists_the_data_of_each_case_present() {
+    let body = "container c { choice ch { case one { leaf a { type string; } }
+                                         case two { leaf b { type string; } leaf f { type string; } } } }";
+    let d = db("cc", body, "c: {a: 1, b: 2, f: 3}\n");
+    let groups = d.schema().unwrap().case_conflicts(d.root());
+    assert_eq!(groups.len(), 1);
+    let names: Vec<Vec<String>> = groups[0]
+        .iter()
+        .map(|g| g.iter().map(|p| p.to_string()).collect())
+        .collect();
+    assert_eq!(names, [vec![".c.a"], vec![".c.b", ".c.f"]]);
+    let d = db("cc2", body, "c: {a: 1}\n");
+    assert!(d.schema().unwrap().case_conflicts(d.root()).is_empty());
+}
+
 #[test]
 fn must_with_deref_and_derived_from() {
     let body = "identity base; identity red { base base; }

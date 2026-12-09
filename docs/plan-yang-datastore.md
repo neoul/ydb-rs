@@ -116,8 +116,10 @@ ending with the session by themselves (§2.1; the caller must `release`).
 
 RFC 8342 (NMDA):
 - `running` MUST always be valid (§5.1.3): matches our validation of `running` after every
-  transaction. For `startup` and `candidate` the RFC states no such rule; validating
-  `startup` every time is my call.
+  transaction. For `startup` and `candidate` RFC 8342 states no such rule, but RFC 7950
+  §8.3.3 does: `running` and `startup` are validated at the end of `edit-config` and
+  `copy-config`, `candidate` only at `commit` or `validate`, which is what `Datastores`
+  does (RFC 7950 §8 was read for XPath, `xpath-design.md`).
 - The conventional datastores share one schema so data can be copied between them
   (§5.1): matches one `build()` schema per store.
 - `candidate` is not persistent and is reset to `running` at boot (§5.1.2); `startup` is
@@ -205,8 +207,10 @@ Updated 2026-12-09.
   see "Differences from RFC 5717 and RFC 8342" below); the rest of RFC 6241 (confirmed
   commit §8.4, `kill-session`, `copy-config` rules, `validate`, error tags), RFC 8342
   §5.3 are not read. Not done / approximations:
-  - validation: running and startup are validated after every transaction (my call, not
-    taken from a standard); candidate only at `validate`/`commit`;
+  - validation: running and startup are validated after every transaction, candidate only
+    at `validate`/`commit` (RFC 7950 §8.3.3); each modification is first settled as RFC 7950
+    §8.2 and §8.3.2 say (data under a false `when` refused, nodes made false deleted,
+    other cases of a choice deleted; `xpath-design.md`);
   - a lock refuses a write when another session's lock path contains or lies under the
     written path; `commit` and `copy` count as writes to the target store only; reading
     is never refused; see "Differences from RFC 5717 and RFC 8342" for the lock rules;

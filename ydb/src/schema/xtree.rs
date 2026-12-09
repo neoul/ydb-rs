@@ -1081,3 +1081,37 @@ impl SchemaSet {
         Ok(out)
     }
 }
+
+// -- what a modification must clean up (RFC 7950 §8.2) ------------------------------
+
+impl SchemaSet {
+    /// The data nodes whose `when` is false: the node itself, not what is below it
+    /// (which goes with it, §7.21.5). Order is document order. A `when` that cannot be
+    /// evaluated does not count.
+    pub fn nodes_with_false_when(&self, root: &Node) -> Vec<Path> {
+        let tree = Tree::new(self, root, Scope::new("", Default::default()));
+        let mut out = Vec::new();
+        self.false_whens(&tree, &DNode::root(&tree), &mut out);
+        out
+    }
+
+    fn false_whens<'a>(&'a self, tree: &Tree<'a>, node: &DNode<'a>, out: &mut Vec<Path>) {
+        for child in node.children() {
+            let (Some(_), Some(s)) = (child.0.node, child.0.snode) else {
+                continue;
+            };
+            let false_when = child.0.inh.iter().copied().chain(s.whens.iter()).any(|c| {
+                let ctx = match (c.on_parent, child.parent()) {
+                    (true, Some(p)) => p,
+                    _ => child.dummy(),
+                };
+                self.holds(tree, c, &ctx) == Ok(false)
+            });
+            if false_when {
+                out.push(child.path());
+            } else {
+                self.false_whens(tree, &child, out);
+            }
+        }
+    }
+}

@@ -107,9 +107,16 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   and §7.16.2 are not read); nothing ties an action's invocation to `Datastores`; no CLI,
   C/C++, Python or TypeScript binding; `when` on `rpc`/`action`/`notification` themselves
   (§7.21.5 allows none) is not looked at.
-- **§8.2, §8.3.2 edit semantics:** removing a node whose `when` becomes false after a
-  change, and rejecting a write to a node under a false `when` (`unknown-element`) are
-  not done; `write()` does not evaluate XPath, `validate()` reports it afterwards.
+- **Done (2026-12-10) §8.2, §8.3.2 edit semantics:** `Datastores` (not `Ydb::write`, which
+  stays a plain merge) settles each modification after it is applied (`store.rs`, `settle`),
+  using `SchemaSet::nodes_with_false_when` and `SchemaSet::case_conflicts`: data the request
+  wrote under a false `when` is refused (`Error::Validation`, text names `unknown-element`);
+  a node whose `when` the request made false is deleted (reported as a `Delete` change);
+  creating data in one case of a choice deletes the data of the other cases. Limits: a node
+  that already had a false `when` before the request is left to validation; several cases
+  that the same request wrote stay an error; error tags are text, not
+  `Error::error_tag()` values; `unknown-element` for data under a node with a false
+  `if-feature` (§8.3.1) is not checked here; `Ydb::set`/`write` called directly do not settle.
 - **Done (2026-12-10):** the `when` of an `augment`, `uses`, `choice` or `case` is evaluated
   with the nodes that statement adds removed from the tree (§7.21.5): a `Condition` has an
   `id`, the copies on the added nodes keep it, and `visible()` hides a node that has the id
