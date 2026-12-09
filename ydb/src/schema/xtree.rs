@@ -60,6 +60,31 @@ pub(crate) struct Tree<'a> {
     /// The scope of the expression being evaluated; it changes from one
     /// condition to the next.
     pub scope: RefCell<Rc<Scope>>,
+    /// `when` results by node, for the order of evaluation (§7.21.5).
+    when_state: RefCell<HashMap<Vec<Seg>, WhenState>>,
+    /// The nodes whose `when` is being evaluated, outermost first, with their schema node.
+    when_stack: RefCell<Vec<(Vec<Seg>, *const SNode)>>,
+    /// Circular dependencies among `when` expressions found while evaluating.
+    pub cycles: RefCell<Vec<Issue>>,
+}
+
+enum WhenState {
+    /// Being evaluated; reaching it again is a cycle.
+    Running,
+    Done(bool),
+}
+
+impl<'a> Tree<'a> {
+    pub fn new(set: &'a SchemaSet, root: &'a Node, scope: Scope) -> Tree<'a> {
+        Tree {
+            set,
+            root,
+            scope: RefCell::new(Rc::new(scope)),
+            when_state: RefCell::default(),
+            when_stack: RefCell::default(),
+            cycles: RefCell::default(),
+        }
+    }
 }
 
 struct Inner<'a> {
@@ -283,6 +308,79 @@ impl<'a> DNode<'a> {
         }
     }
 
+    /// Do the `when`s of the node and of its `choice`/`case`s hold? Remembered per node.
+    fn when_holds(&self, s: &'a SNode) -> bool {
+        let t = self.0.tree;
+        let key = &self.0.segs;
+        match t.when_state.borrow().get(key) {
+            Some(WhenState::Done(b)) => return *b,
+            Some(WhenState::Running) => {
+                self.report_cycle();
+                return true;
+            }
+            None => {}
+        }
+        // Another instance of the same schema node while its `when` is evaluated: §7.21.5
+        // replaces all instances of the node by the dummy, so they are not looked at.
+        let sp: *const SNode = s;
+        if t.when_stack
+            .borrow()
+            .iter()
+            .any(|(k, p)| *p == sp && k != key)
+        {
+            return true;
+        }
+        t.when_state
+            .borrow_mut()
+            .insert(key.clone(), WhenState::Running);
+        t.when_stack.borrow_mut().push((key.clone(), sp));
+        let mut ok = true;
+        for c in self.0.inh.iter().copied().chain(s.whens.iter()) {
+            let ctx = match (c.on_parent, self.parent()) {
+                (true, Some(p)) => p,
+                _ => self.dummy(),
+            };
+            // An expression that cannot be evaluated is reported by `v_xpath`.
+            if t.set.holds(t, c, &ctx) == Ok(false) {
+                ok = false;
+                break;
+            }
+        }
+        t.when_stack.borrow_mut().pop();
+        t.when_state
+            .borrow_mut()
+            .insert(key.clone(), WhenState::Done(ok));
+        ok
+    }
+
+    fn report_cycle(&self) {
+        let t = self.0.tree;
+        let stack = t.when_stack.borrow();
+        let from = stack
+            .iter()
+            .position(|(k, _)| *k == self.0.segs)
+            .unwrap_or(0);
+        let mut names: Vec<String> = stack[from..]
+            .iter()
+            .map(|(k, _)| Path::from_segments(k.clone()).to_string())
+            .collect();
+        names.push(self.path().to_string());
+        let issue = Issue {
+            path: self.path(),
+            message: format!(
+                "`when` expressions depend on each other circularly: {} (RFC 7950 §7.21.5)",
+                names.join(" -> ")
+            ),
+        };
+        let mut c = t.cycles.borrow_mut();
+        if !c
+            .iter()
+            .any(|x| x.path == issue.path && x.message == issue.message)
+        {
+            c.push(issue);
+        }
+    }
+
     /// The leaf type, when this node is a leaf or a leaf-list value.
     fn leaf_type(&self) -> Option<&'a super::types::Type> {
         match &self.0.snode?.kind {
@@ -295,6 +393,29 @@ impl<'a> DNode<'a> {
 impl XNode for DNode<'_> {
     fn parent(&self) -> Option<Self> {
         self.0.parent.clone()
+    }
+
+    /// A node whose `when` is false, or that sits below one, does not exist for an
+    /// expression (§7.21.5). A `when` that an expression reaches is evaluated first,
+    /// when it is reached; reaching one that is being evaluated is a circular
+    /// dependency, which is reported and does not hide the node.
+    fn visible(&self) -> bool {
+        let i = &self.0;
+        let Some(s) = i.snode else {
+            return true;
+        };
+        if i.dummy {
+            return true;
+        }
+        if let Some(p) = &i.parent {
+            if !p.visible() {
+                return false;
+            }
+        }
+        if s.whens.is_empty() && i.inh.is_empty() {
+            return true;
+        }
+        self.when_holds(s)
     }
 
     fn children(&self) -> Vec<Self> {
@@ -561,11 +682,7 @@ impl SchemaSet {
             .scope_of(module)
             .ok_or_else(|| crate::Error::NotFound(format!("module `{module}` is not loaded")))?;
         let x = Xpath::parse(expr).map_err(|e| crate::Error::InvalidPath(e.to_string()))?;
-        let tree = Tree {
-            set: self,
-            root: data,
-            scope: RefCell::new(Rc::new(scope)),
-        };
+        let tree = Tree::new(self, data, scope);
         let root = DNode::root(&tree);
         let node = root.find(at).ok_or_else(|| {
             crate::Error::PathMismatch(format!("`{at}` is not a node of the data"))
@@ -622,10 +739,16 @@ impl SchemaSet {
         c: &Condition,
         ctx: &DNode<'a>,
     ) -> Result<bool, String> {
+        // Evaluating can reach a `when` that is evaluated on the way, which sets its
+        // own scope: put the caller's back afterwards.
+        let saved = tree.scope.borrow().clone();
         *tree.scope.borrow_mut() = Rc::new(Scope::of(c));
-        self.eval_in(tree, ctx, &c.expr)
+        let r = self
+            .eval_in(tree, ctx, &c.expr)
             .map(|v| v.to_bool())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        *tree.scope.borrow_mut() = saved;
+        r
     }
 
     /// Check the `when` and `must` of every node of the accessible tree below `node`

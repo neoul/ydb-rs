@@ -1,9 +1,7 @@
 //! Checking data against a [`SchemaSet`].
 
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
-use std::rc::Rc;
 
 use super::types::{QName, Type, TypeEnv};
 use super::xtree::{DNode, Scope, Tree};
@@ -279,11 +277,7 @@ impl SchemaSet {
     pub fn validate(&self, root: &Node, strict: bool) -> Vec<Issue> {
         let mut out = Vec::new();
         let mut path = Path::root();
-        let tree = Tree {
-            set: self,
-            root,
-            scope: RefCell::new(Rc::new(Scope::new("", Default::default()))),
-        };
+        let tree = Tree::new(self, root, Scope::new("", Default::default()));
         self.v_children(
             root,
             &self.roots,
@@ -296,6 +290,7 @@ impl SchemaSet {
         );
         // `when` and `must` (RFC 7950 §7.5.3, §7.21.5).
         self.v_xpath(&tree, &DNode::root(&tree), &mut out);
+        out.extend(tree.cycles.take());
         out
     }
 

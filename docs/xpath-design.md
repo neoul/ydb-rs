@@ -73,10 +73,17 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
 
 - **Read in full:** RFC 7950 §8 (§8.1, §8.2, §8.3). **Not read:** the RFC 7950 errata
   for XPath, and RFC 6020 §6.4 (1.0 differences; not downloaded).
-- **`when` order and cycles (§7.21.5):** a `when` that references a node having its own
-  `when` should see that node's `when` evaluated first, and circular `when`s are
-  forbidden. `validate()` evaluates on the data as it is, in tree order, and does not
-  detect cycles.
+- **Done (2026-12-10) `when` order and cycles (§7.21.5):** a node that an expression
+  selects is asked `XNode::visible()`; for `DNode` that evaluates its `when` (and those of
+  its `choice`/`case`, and its ancestors') first, once, and a node under a false `when` is
+  left out of the step's result, for `when` and `must` alike. Reaching a `when` that is
+  being evaluated is a cycle: reported as an issue (`Tree::cycles`) naming the nodes, the
+  node stays visible. Limits: cycles are found on the data present, not from the schema,
+  so a cycle among nodes that have no data goes unreported; instances of the same schema
+  node are not looked at while its `when` is evaluated (§7.21.5 replaces all of them by
+  the dummy), which also means the cycle test skips them; an expression that cannot be
+  evaluated counts as true when ordering (`v_xpath` reports it); `v_xpath` still visits and
+  checks `must` below a false `when`.
 - **`error-app-tag` of `must` (§7.5.4.2):** only `error-message` is kept
   (`Condition.message`); `error-app-tag` is not read or stored, so `validate()` cannot
   report it with an issue. `error-message` and `error-app-tag` of the `when` statement do

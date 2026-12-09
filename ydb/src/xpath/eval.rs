@@ -110,7 +110,7 @@ fn apply_steps<N: XNode>(
         for n in &cur {
             let cand: Vec<N> = axis(step.axis, n)
                 .into_iter()
-                .filter(|c| matcher.matches(c))
+                .filter(|c| matcher.matches(c) && c.visible())
                 .collect();
             next.extend(filter(cand, &step.preds, ctx)?);
         }

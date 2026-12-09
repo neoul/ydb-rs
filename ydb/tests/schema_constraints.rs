@@ -157,6 +157,89 @@ fn a_false_when_removes_an_implicit_node_and_what_is_below_it() {
     reported(&db("imp-when2", body, "z: no\n"), "d too small");
 }
 
+// --- order and cycles of `when` (§7.21.5) ------------------------------------------
+
+const CHAIN: &str = "leaf k { type string; }
+  leaf a { type uint8; when '../k = \"x\"'; }
+  leaf b { type uint8; when '../a = 1'; }";
+
+#[test]
+fn a_when_that_reaches_another_when_is_evaluated_after_it() {
+    // k = x: a's when is true, so a exists and b's when (a = 1) is true
+    ok(&db("when-chain-ok", CHAIN, "k: x\na: 1\nb: 2\n"));
+}
+
+#[test]
+fn a_node_under_a_false_when_does_not_exist_for_another_when() {
+    // k = y: a's when is false, a is reported; a does not exist for b's when, so
+    // `../a = 1` is false for b as well, though a holds the value 1
+    let d = db("when-chain-bad", CHAIN, "k: y\na: 1\nb: 2\n");
+    let i = issues(&d);
+    assert!(
+        i.iter()
+            .any(|m| m.starts_with(".a:") && m.contains("is false")),
+        "{i:?}"
+    );
+    assert!(
+        i.iter()
+            .any(|m| m.starts_with(".b:") && m.contains("is false")),
+        "{i:?}"
+    );
+}
+
+#[test]
+fn a_node_under_a_false_when_is_also_hidden_from_must() {
+    let body = "leaf k { type string; }
+        container c { when '../k = \"x\"'; leaf v { type uint8; } }
+        leaf w { type uint8; must 'count(../c/v) = 1' { error-message \"v needed\"; } }";
+    ok(&db("when-must-ok", body, "k: x\nc: {v: 1}\nw: 2\n"));
+    reported(
+        &db("when-must-bad", body, "k: y\nc: {v: 1}\nw: 2\n"),
+        "v needed",
+    );
+}
+
+const CYCLE: &str = "leaf a { type uint8; when '../b'; }
+  leaf b { type uint8; when '../a'; }";
+
+#[test]
+fn circular_when_expressions_are_reported() {
+    let d = db("when-cycle", CYCLE, "a: 1\nb: 2\n");
+    let i = issues(&d);
+    assert!(
+        i.iter()
+            .any(|m| m.contains("depend on each other circularly")
+                && m.contains(".a")
+                && m.contains(".b")),
+        "{i:?}"
+    );
+}
+
+#[test]
+fn nodes_in_a_cycle_are_not_hidden_and_no_cycle_means_no_report() {
+    // reporting the cycle does not make a or b a second error
+    let i = issues(&db("when-cycle2", CYCLE, "a: 1\nb: 2\n"));
+    assert!(i.iter().all(|m| m.contains("circularly")), "{i:?}");
+    // a one-way dependency is not a cycle
+    let i = issues(&db(
+        "when-nocycle",
+        "leaf a { type uint8; }\nleaf b { type uint8; when '../a'; }",
+        "a: 1\nb: 2\n",
+    ));
+    assert!(i.is_empty(), "{i:?}");
+}
+
+#[test]
+fn instances_of_the_same_node_are_not_a_cycle() {
+    // every entry's `when` looks at the other entries (§7.21.5 replaces them by the dummy)
+    let body = "list l { key n; leaf n { type string; } leaf v { type uint8; when 'count(../../l) < 5'; } }";
+    ok(&db(
+        "when-same",
+        body,
+        "l:\n  - {n: a, v: 1}\n  - {n: b, v: 2}\n  - {n: c, v: 3}\n",
+    ));
+}
+
 #[test]
 fn must_with_deref_and_derived_from() {
     let body = "identity base; identity red { base base; }
