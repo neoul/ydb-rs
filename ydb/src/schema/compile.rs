@@ -672,6 +672,7 @@ impl<'a> Compiler<'a> {
                     on_parent,
                     message: w.sub_arg("error-message").map(str::to_owned),
                     expr,
+                    id: super::next_condition_id(),
                 }),
                 Err(e) => self.warn(
                     WarningKind::InvalidXPath,

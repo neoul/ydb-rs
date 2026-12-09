@@ -97,8 +97,13 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
 - **§8.2, §8.3.2 edit semantics:** removing a node whose `when` becomes false after a
   change, and rejecting a write to a node under a false `when` (`unknown-element`) are
   not done; `write()` does not evaluate XPath, `validate()` reports it afterwards.
-- **Approximations:** an augment/uses `when` is evaluated without removing the added
-  nodes from the tree (§7.21.5); unions are not looked into by `derived-from`,
+- **Done (2026-12-10):** the `when` of an `augment`, `uses`, `choice` or `case` is evaluated
+  with the nodes that statement adds removed from the tree (§7.21.5): a `Condition` has an
+  `id`, the copies on the added nodes keep it, and `visible()` hides a node that has the id
+  of the `when` being evaluated, or sits below one. Limits: a grouping that is used more
+  than once keeps one id per `uses` written in it, so the instances added at another place
+  by the same `uses` statement are hidden too; only the `when` is affected, not `must`.
+- **Approximations:** unions are not looked into by `derived-from`,
   `enum-value`, `deref`; leafref `path` prefixes use the expression module's prefixes,
   then the global prefix table, not those of the module defining the typedef;
   `re-match` converts the XSD regex to Rust regex and fails on what it cannot convert.

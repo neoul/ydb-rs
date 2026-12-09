@@ -240,6 +240,79 @@ fn instances_of_the_same_node_are_not_a_cycle() {
     ));
 }
 
+// --- the nodes a statement adds are removed while its `when` is evaluated (§7.21.5) --
+
+const AUG: &str = "container c { leaf k { type string; } }
+  augment \"/c\" { when \"WHEN\"; leaf extra { type uint8; } }";
+const USES: &str = "grouping g { leaf u { type uint8; } }
+  container d { leaf k { type string; } uses g { when \"WHEN\"; } }";
+const CASE: &str = "container e { leaf k { type string; }
+  choice ch { case one { when \"WHEN\"; leaf o { type uint8; } } } }";
+
+fn with(body: &str, when: &str) -> String {
+    body.replace("WHEN", when)
+}
+
+#[test]
+fn an_augment_when_does_not_see_the_nodes_the_augment_adds() {
+    // `extra` is added by the augment: the when cannot see it, so count is 0
+    ok(&db(
+        "rm-aug",
+        &with(AUG, "count(extra) = 0"),
+        "c: {k: a, extra: 1}\n",
+    ));
+    // `k` is not added by it: the when sees it
+    ok(&db(
+        "rm-aug2",
+        &with(AUG, "k = 'x'"),
+        "c: {k: x, extra: 1}\n",
+    ));
+    reported(
+        &db("rm-aug3", &with(AUG, "k = 'x'"), "c: {k: y, extra: 1}\n"),
+        "`when k = 'x'` is false",
+    );
+}
+
+#[test]
+fn a_uses_when_does_not_see_the_nodes_the_grouping_adds() {
+    ok(&db(
+        "rm-uses",
+        &with(USES, "count(u) = 0"),
+        "d: {k: a, u: 1}\n",
+    ));
+    reported(
+        &db("rm-uses2", &with(USES, "k = 'x'"), "d: {k: y, u: 1}\n"),
+        "`when k = 'x'` is false",
+    );
+}
+
+#[test]
+fn a_case_when_does_not_see_the_nodes_of_the_case() {
+    ok(&db(
+        "rm-case",
+        &with(CASE, "count(o) = 0"),
+        "e: {k: a, o: 1}\n",
+    ));
+    reported(
+        &db("rm-case2", &with(CASE, "k = 'x'"), "e: {k: y, o: 1}\n"),
+        "`when k = 'x'` is false",
+    );
+}
+
+#[test]
+fn a_must_still_sees_the_nodes_an_augment_adds() {
+    // only the `when` of the statement removes them, not other expressions
+    let body = format!(
+        "{}\ncontainer m {{ leaf w {{ type uint8; }} must 'count(../c/extra) = 1'; }}",
+        with(AUG, "count(extra) = 0")
+    );
+    ok(&db("rm-must", &body, "c: {k: a, extra: 1}\nm: {w: 1}\n"));
+    reported(
+        &db("rm-must2", &body, "c: {k: a}\nm: {w: 1}\n"),
+        "count(../c/extra) = 1",
+    );
+}
+
 #[test]
 fn must_with_deref_and_derived_from() {
     let body = "identity base; identity red { base base; }

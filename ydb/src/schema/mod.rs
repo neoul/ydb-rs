@@ -84,6 +84,15 @@ pub struct Condition {
     /// `error-message` of a `must`.
     pub message: Option<String>,
     pub(crate) expr: crate::xpath::Xpath,
+    /// Names the statement the condition was written in; its copies on the nodes
+    /// that statement adds keep it (§7.21.5 removes those nodes while it is evaluated).
+    pub(crate) id: usize,
+}
+
+/// A new id for a [`Condition`].
+pub(crate) fn next_condition_id() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Kind of a schema node.

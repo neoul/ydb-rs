@@ -66,6 +66,9 @@ pub(crate) struct Tree<'a> {
     when_stack: RefCell<Vec<(Vec<Seg>, *const SNode)>>,
     /// Circular dependencies among `when` expressions found while evaluating.
     pub cycles: RefCell<Vec<Issue>>,
+    /// For each expression being evaluated, the id of the `when` of an `augment`, `uses`,
+    /// `choice` or `case` it is (§7.21.5: the nodes that statement adds are not there).
+    removed: RefCell<Vec<Option<usize>>>,
 }
 
 enum WhenState {
@@ -83,6 +86,7 @@ impl<'a> Tree<'a> {
             when_state: RefCell::default(),
             when_stack: RefCell::default(),
             cycles: RefCell::default(),
+            removed: RefCell::default(),
         }
     }
 }
@@ -406,6 +410,16 @@ impl XNode for DNode<'_> {
         };
         if i.dummy {
             return true;
+        }
+        if let Some(Some(id)) = i.tree.removed.borrow().last().copied() {
+            if i.inh
+                .iter()
+                .copied()
+                .chain(s.whens.iter())
+                .any(|c| c.id == id)
+            {
+                return false;
+            }
         }
         if let Some(p) = &i.parent {
             if !p.visible() {
@@ -743,10 +757,12 @@ impl SchemaSet {
         // own scope: put the caller's back afterwards.
         let saved = tree.scope.borrow().clone();
         *tree.scope.borrow_mut() = Rc::new(Scope::of(c));
+        tree.removed.borrow_mut().push(c.on_parent.then_some(c.id));
         let r = self
             .eval_in(tree, ctx, &c.expr)
             .map(|v| v.to_bool())
             .map_err(|e| e.to_string());
+        tree.removed.borrow_mut().pop();
         *tree.scope.borrow_mut() = saved;
         r
     }
