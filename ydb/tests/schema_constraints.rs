@@ -90,6 +90,73 @@ fn must_uses_current_and_checks_every_list_entry() {
     assert!(i[0].starts_with(".l[n=b].v:"), "{i:?}");
 }
 
+// A node that exists only through a default is in the accessible tree (§6.4.1), so its
+// `must` is checked (§7.5.3); a false `when` makes it not exist instead of an error.
+
+const IMPLICIT: &str = "leaf z { type string; }
+  leaf x { type uint8; default 3; must '. > 5' { error-message \"x too small\"; } }
+  container np { must 'count(../z) = 1' { error-message \"z is needed\"; } }
+  container pr { presence \"p\"; must 'false()' { error-message \"pr never\"; } }";
+
+#[test]
+fn must_of_a_leaf_that_exists_through_its_default_is_checked() {
+    let d = db("imp-default", IMPLICIT, "z: q\n");
+    reported(&d, "x too small");
+    let i = issues(&d);
+    assert!(
+        i.iter()
+            .any(|m| m.starts_with(".x:") && m.contains("exists through a default")),
+        "{i:?}"
+    );
+}
+
+#[test]
+fn a_value_that_satisfies_the_must_replaces_the_default() {
+    ok(&db("imp-value", IMPLICIT, "z: q\nx: 9\n"));
+}
+
+#[test]
+fn must_of_an_absent_non_presence_container_is_checked() {
+    // np exists without data (§6.4.1) and its must needs a z
+    let d = db("imp-np", "leaf z { type string; }\ncontainer np { must 'count(../z) = 1' { error-message \"z is needed\"; } }\nleaf y { type string; }", "y: q\n");
+    reported(&d, "z is needed");
+    ok(&db(
+        "imp-np-ok",
+        "leaf z { type string; }\ncontainer np { must 'count(../z) = 1' { error-message \"z is needed\"; } }\nleaf y { type string; }",
+        "y: q\nz: v\n",
+    ));
+}
+
+#[test]
+fn must_of_an_absent_presence_container_is_not_checked() {
+    let d = db(
+        "imp-pr",
+        "leaf z { type string; }\ncontainer pr { presence \"p\"; must 'false()' { error-message \"pr never\"; } }",
+        "z: q\n",
+    );
+    ok(&d);
+    // present, it is checked
+    reported(
+        &db(
+            "imp-pr2",
+            "leaf z { type string; }\ncontainer pr { presence \"p\"; must 'false()' { error-message \"pr never\"; } }",
+            "z: q\npr: {}\n",
+        ),
+        "pr never",
+    );
+}
+
+#[test]
+fn a_false_when_removes_an_implicit_node_and_what_is_below_it() {
+    let body = "leaf z { type string; }
+        container c { when '../z = \"no\"';
+          leaf d { type uint8; default 1; must '. > 5' { error-message \"d too small\"; } } }";
+    // when is false: c does not exist, so neither it nor d is an error or checked
+    ok(&db("imp-when", body, "z: yes\n"));
+    // when is true: c exists implicitly and d's must fails
+    reported(&db("imp-when2", body, "z: no\n"), "d too small");
+}
+
 #[test]
 fn must_with_deref_and_derived_from() {
     let body = "identity base; identity red { base base; }

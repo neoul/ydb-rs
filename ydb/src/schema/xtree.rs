@@ -628,22 +628,34 @@ impl SchemaSet {
             .map_err(|e| e.to_string())
     }
 
-    /// Check the `when` and `must` of every node that exists in `node`'s subtree
-    /// (RFC 7950 §8.1): data under a false `when` is an error (§7.21.5), and
-    /// every `must` must be true (§7.5.3). Nodes that exist only through a
-    /// default are not checked.
+    /// Check the `when` and `must` of every node of the accessible tree below `node`
+    /// (RFC 7950 §8.1, §6.4.1). Data under a false `when` is an error (§7.21.5), and
+    /// every `must` must be true (§7.5.3).
+    ///
+    /// Nodes that exist only through a default (a leaf or leaf-list value with a
+    /// `default`, a non-presence container with no data) are in the accessible tree
+    /// (§6.4.1), so their `must` is checked too. They are not data, so a false `when`
+    /// on them is not an error: such a node and everything below it does not exist,
+    /// and is skipped. A message from such a node says so.
     pub(crate) fn v_xpath<'a>(&'a self, tree: &Tree<'a>, node: &DNode<'a>, out: &mut Vec<Issue>) {
         for child in node.children() {
-            let (Some(_), Some(s)) = (child.0.node, child.0.snode) else {
+            let Some(s) = child.0.snode else {
                 continue;
             };
+            let implicit = child.0.node.is_none();
             let path = child.path();
+            let note = if implicit {
+                " (exists through a default)"
+            } else {
+                ""
+            };
             let mut issue = |m: String| {
                 out.push(Issue {
                     path: path.clone(),
-                    message: m,
+                    message: format!("{m}{note}"),
                 })
             };
+            let mut absent = false;
             for c in child.0.inh.iter().copied().chain(s.whens.iter()) {
                 // §7.21.5: the context is the node itself as a dummy, or its parent.
                 let ctx = match (c.on_parent, child.parent()) {
@@ -652,12 +664,17 @@ impl SchemaSet {
                 };
                 match self.holds(tree, c, &ctx) {
                     Ok(true) => {}
+                    Ok(false) if implicit => absent = true,
                     Ok(false) => issue(format!(
                         "`when {}` is false, the node must not exist",
                         c.source
                     )),
+                    Err(_) if implicit => absent = true,
                     Err(e) => issue(format!("`when {}` cannot be evaluated: {e}", c.source)),
                 }
+            }
+            if absent {
+                continue;
             }
             for c in &s.musts {
                 match self.holds(tree, c, &child) {

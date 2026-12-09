@@ -81,9 +81,10 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   (`Condition.message`); `error-app-tag` is not read or stored, so `validate()` cannot
   report it with an issue. `error-message` and `error-app-tag` of the `when` statement do
   not exist (§13: `when` has only `description` and `reference`).
-- **`must` on nodes that exist only through a default:** `v_xpath` skips absent
-  non-presence containers and default leaves, though §7.5.3 evaluates `must` for every
-  node of the accessible tree.
+- **Done (2026-12-10):** `must` of nodes that exist only through a default (leaf or
+  leaf-list value with a `default`, non-presence container without data) is checked
+  (§7.5.3, §6.4.1, `v_xpath`); a false `when` on such a node (or an ancestor) makes it not
+  exist, so it is skipped with what is below it. Tests in `ydb/tests/schema_constraints.rs`.
 - **`must` in `input`, `output`, `notification`:** parsed on `SNode` only for data
   nodes; operations are not validated at all.
 - **§8.2, §8.3.2 edit semantics:** removing a node whose `when` becomes false after a
