@@ -13,6 +13,8 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | `rfc7951.txt` | JSON Encoding of Data Modeled with YANG | Format of `Ydb::encode_json` / `decode_json` (`schema/json.rs`). Read: §3 to §7 in full |
 | `rfc9254.txt` | Encoding of Data Modeled with YANG in CBOR | CBOR encoding (`schema/cbor.rs`). Read: §3, §3.3, §4.1-4.3, §6, §9.3 |
 | `rfc6241.txt` | NETCONF | Datastore operations for phase 3 (`../plan-yang-datastore.md`). Used by `ydb/src/store.rs`. Read: §7.5 lock, §8.3.1 candidate; rest not read |
+| `rfc5717.txt` | NETCONF Partial Lock | Subtree locks of `Datastores` (`../plan-yang-datastore.md`). Read: §2.1, §2.2, §2.4 to §2.6; §3 (security), §4 (IANA) and the XML schema not read |
+| `rfc8342.txt` | NMDA | Datastore model for phase 3. Read: §5 to §5.2, §6; §5.3 (operational) only skimmed, §7 (YANG modules) not read |
 | `rfc8340.txt` | YANG Tree Diagrams | Format of `schema().tree()` |
 | `rfc8525.txt` | YANG Library | Describes which modules, revisions and features a schema has (obsoletes RFC 7895); used by schema mount |
 | `rfc8528.txt` | YANG Schema Mount | Planned: attach schemas at positions in the data tree |
