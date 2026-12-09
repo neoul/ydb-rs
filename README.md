@@ -178,14 +178,19 @@ C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `se
   | 종류 (`WarningClass`) | 예 | 기본 동작 |
   |---|---|---|
   | `Unresolved` | 없는 grouping/type, 대상 없는 `augment`/`refine`/`deviation`, 재귀 grouping, 해석할 수 없는 range/length | **로드 실패** (`Error::Schema`, C `YDB_E_SCHEMA`). schema가 모듈과 조용히 달라지기 때문입니다. type은 `string`으로 바뀌어 range·pattern 검사가 사라지고, 노드는 빠집니다. |
+  | `Conformance` | 모듈이 자기 YANG 버전의 규칙을 어김: `yang-version`이 `1`도 `1.1`도 아님, 1.0 모듈의 1.1 전용 구문(`action`, `anydata`, 데이터 노드 안의 `notification`, `pattern`의 `modifier`, `enum`/`bit`/`identity`/`refine`의 `if-feature`와 `if-feature` 식, 다중 `base`, `input`/`output`/`notification`의 `must`, leafref의 `require-instance`, `choice` 안의 `choice`, leaf-list `default`, `import`/`include`의 `description`/`reference`), 1.0의 `xml` 접두 이름, 1.1 list key의 `when`/`if-feature`, 버전이 다른 submodule include, 1.0 모듈의 1.1 모듈 revision import, 파생 type의 `enum`/`bit`가 base의 부분집합이 아님, 1.0 모듈의 union 안 `empty`/`leafref`와 `empty` key, 1.0 모듈에서 파생 type의 `enum`/`bit` 제한 ; YANG 1.1 모듈의 잘못된 escape(`\q` 등), 따옴표 없는 문자열 안의 따옴표, 제어 문자·noncharacter (RFC 7950 §1.1, §6, §6.1.3, §9.6, §9.7, §12) | **로드 실패** (`Unresolved`와 동일). lenient에서는 경고만 남기고 YANG 1.0으로 읽습니다. |
   | `NotEnforced` | Rust regex로 바꿀 수 없는 `pattern` | 로드됨, 경고. 그 pattern은 검사하지 않습니다. |
   | `Unsupported` | `deviate add/replace/delete` | 로드됨, 경고. |
 
-  `set_lenient_schema(true)`(CLI `--lenient-schema`)로 바꾸면 `Unresolved`도 경고로만 남기고 로드합니다. 풀리지 않은 부분은 schema에서 빠집니다. 로드가 실패하면 이전에 로드한 모듈은 그대로입니다. 경고는 `SchemaSet::warnings()`에서 `kind`, 모듈, 줄 번호, 메시지로 읽습니다.
+  `set_lenient_schema(true)`(CLI `--lenient-schema`)로 바꾸면 `Unresolved`와 `Conformance`도 경고로만 남기고 로드합니다. 풀리지 않은 부분은 schema에서 빠집니다. 로드가 실패하면 이전에 로드한 모듈은 그대로입니다. 경고는 `SchemaSet::warnings()`에서 `kind`, 모듈, 줄 번호, 메시지로 읽습니다.
 - **IPC**: 원격에서 받은 변경도 같은 schema로 검사하고, 맞지 않는 변경은 경고를 남기고 건너뜁니다.
 - **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`cargo run --example yangcheck -- DIR`).
 
-**아직 하지 않는 것**: `when`/`must` XPath 평가, `if-feature`(모든 feature 활성으로 간주), `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
+**아직 하지 않는 것**: `when`/`must` XPath 평가, `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
+
+### Feature (`if-feature`)
+
+모든 feature는 기본으로 켜져 있습니다. `Ydb::set_features("모듈", &["f", "g"])`(또는 `SchemaSet::set_features`)를 부르면 그 모듈은 지정한 feature만 켜지고, `enable_all_features`로 되돌립니다. `if-feature` 식(`not`, `and`, `or`, 괄호; `not` > `and` > `or`)이 거짓인 노드, `uses`, `case`, `augment`, `identity`, `enum`, `bit`는 schema에서 빠지고, 빠진 노드의 data는 strict에서 "not defined" 오류입니다. feature 자신의 `if-feature`가 거짓이면 그 feature도 꺼집니다. 없는 feature 이름과 해석할 수 없는 식은 `Unresolved` 경고(strict에서는 로드 실패)입니다. 현재 상태는 `SchemaSet::features()`로 읽습니다.
 
 ## 오류 코드
 
@@ -244,3 +249,18 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 - subscriber는 자동으로 재연결하지 않습니다. 연결이 끊긴 publisher의 data도 지우지 않고 그대로 남습니다.
 - `sync`는 직접 연결된 publisher의 read hook만 실행합니다(다른 subscriber의 read hook으로는 전달하지 않음).
 - `serve()`는 호출한 thread를 block합니다. TypeScript에서는 `serveInBackground()`나 짧은 timeout을 사용하세요.
+
+## 미완료 항목
+
+[docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
+
+- **`when` 미평가 (임시 처리)**: XPath 엔진이 없어서 `when`을 평가하지 않습니다. 그래서 `when`이 붙은 노드(`leaf`, `container`, `choice`, `augment`/`uses`가 추가한 노드 포함)는 *없을 때* `mandatory`, `min-elements`, mandatory `choice` 검사에서 제외합니다. 조건이 거짓인데 오류를 내는 것을 막는 대신, 조건이 참일 때의 실제 위반은 놓칩니다. 노드가 *있으면* 평소처럼 검사합니다. XPath를 구현하면 `when`을 평가해서 제대로 고쳐야 합니다.
+- **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
+- **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3). 이전에는 반대여서 `"a\n  b"`의 공백이 들여쓰기로 잘못 지워졌습니다.
+- **enum 값**: 파생 type의 `enum`에 `value`를 다시 쓸 때 base와 같은지는 검사하지 않습니다(이름만 비교).
+- **`must` 미평가**, **XPath 함수 없음**.
+- **`if-feature`**: 평가하지만 `refine`의 `if-feature`는 적용하지 않고 경고(`RefineIfFeatureIgnored`)만 냅니다. feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션과 C/C++/Python/TypeScript 바인딩은 아직 없습니다.
+- **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import해도 먼저 로드된 것을 씁니다.
+- **leafref namespace**: typedef 안의 leafref 경로에서 접두사를 무시하고 로컬 이름만 비교합니다.
+- **leaf-list 중복**: config false leaf-list에서도 중복 값을 허용하지 않습니다(YANG 1.1은 허용).
+- **enum/bits 부분 집합**: 파생 type의 `enum`/`bit`가 base의 부분 집합인지 검사하지 않습니다.

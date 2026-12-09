@@ -3,14 +3,15 @@
 //! module-level `augment`, `choice`/`case`, identities, `config`
 //! inheritance and `deviate not-supported`.
 //!
-//! Every feature is treated as enabled (`if-feature` is ignored); `when` and
-//! `must` are recorded but not evaluated.
+//! `if-feature` is evaluated against the features the caller chose (all on by
+//! default); a node whose condition is false is left out. `when` and `must`
+//! are recorded but not evaluated.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::parse::Stmt;
 use super::types::{QName, Type};
-use super::{ModuleInfo, SKind, SNode, Source, Warning, WarningKind};
+use super::{FeatureInfo, ModuleInfo, SKind, SNode, Source, Warning, WarningKind, YangVersion};
 use crate::yang::LeafType;
 
 type FrameId = usize;
@@ -37,6 +38,7 @@ struct ModCtx {
 }
 
 pub(crate) struct Output {
+    pub features: Vec<FeatureInfo>,
     pub modules: Vec<ModuleInfo>,
     pub roots: Vec<SNode>,
     pub ops: Vec<SNode>,
@@ -54,6 +56,11 @@ struct Compiler<'a> {
     depth: usize,
     /// Groupings being expanded right now, to catch a grouping that uses itself.
     expanding: Vec<DefId>,
+    /// Features the caller switched on, per module. A module that is not here
+    /// has all its features on.
+    chosen: &'a BTreeMap<String, BTreeSet<String>>,
+    /// Memo of `feature_on`; `None` while a feature is being evaluated.
+    feature_memo: HashMap<QName, Option<bool>>,
 }
 
 const DATA_DEFS: &[&str] = &[
@@ -133,12 +140,19 @@ impl<'a> Compiler<'a> {
 
     /// The module statement plus the bodies of its included submodules.
     fn module_stmts(&self, name: &str) -> Vec<&'a Stmt> {
-        let mut out = Vec::new();
-        if let Some(src) = self.sources.get(name) {
-            out.push(&src.stmt);
-            for inc in src.stmt.subs_of("include") {
-                if let Some(sub) = self.sources.get(inc.arg()) {
-                    out.push(&sub.stmt);
+        let mut out: Vec<&'a Stmt> = Vec::new();
+        let mut seen: Vec<&str> = vec![name];
+        let mut todo = vec![name];
+        // The module first, then every submodule it reaches through `include`,
+        // directly or through other submodules, each once.
+        while let Some(n) = todo.pop() {
+            if let Some(src) = self.sources.get(n) {
+                out.push(&src.stmt);
+                for inc in src.stmt.subs_of("include") {
+                    if !seen.contains(&inc.arg()) {
+                        seen.push(inc.arg());
+                        todo.push(inc.arg());
+                    }
                 }
             }
         }
@@ -276,6 +290,8 @@ impl<'a> Compiler<'a> {
             },
         };
         let module = self.frames[frame].module.clone();
+        let base_enums = ty.enums.clone();
+        let base_bits = ty.bits.clone();
         let mut enums = Vec::new();
         let mut bits = Vec::new();
         // fraction-digits first: decimal64 range bounds depend on it.
@@ -294,11 +310,15 @@ impl<'a> Compiler<'a> {
                     Ok(())
                 }
                 "enum" => {
-                    enums.push(s.arg().to_owned());
+                    if self.conditions_hold(s, frame) {
+                        enums.push(s.arg().to_owned());
+                    }
                     Ok(())
                 }
                 "bit" => {
-                    bits.push(s.arg().to_owned());
+                    if self.conditions_hold(s, frame) {
+                        bits.push(s.arg().to_owned());
+                    }
                     Ok(())
                 }
                 "base" => {
@@ -316,6 +336,18 @@ impl<'a> Compiler<'a> {
                 }
                 "type" => {
                     let (m, _) = self.resolve_type(s, frame, leaf_module);
+                    if matches!(m.base, LeafType::Empty | LeafType::Leafref) && self.is_v1(&module)
+                    {
+                        self.warn(
+                            WarningKind::Yang11InYang10,
+                            &module,
+                            s.line,
+                            format!(
+                                "`{}` as a union member is YANG 1.1, but this source is YANG 1.0 (declare `yang-version 1.1;`)",
+                                s.arg()
+                            ),
+                        );
+                    }
                     ty.union.push(m);
                     Ok(())
                 }
@@ -325,6 +357,9 @@ impl<'a> Compiler<'a> {
                 self.warn(WarningKind::InvalidRestriction, &module, s.line, e);
             }
         }
+        ty.reject_noncharacters = !self.is_v1(leaf_module);
+        self.check_subtype(ts, &module, "enum", &base_enums, &enums);
+        self.check_subtype(ts, &module, "bit", &base_bits, &bits);
         if !enums.is_empty() {
             ty.enums = Some(enums);
         }
@@ -332,6 +367,199 @@ impl<'a> Compiler<'a> {
             ty.bits = Some(bits);
         }
         (ty, default)
+    }
+
+    /// Whether `module` is written in YANG 1.0.
+    fn is_v1(&self, module: &str) -> bool {
+        self.sources
+            .get(module)
+            .is_none_or(|s| super::version::version_of(&s.stmt) == YangVersion::V1)
+    }
+
+    /// `enum`/`bit` restrictions of a derived type (RFC 7950 §9.6, §9.7): they
+    /// exist only in YANG 1.1 and must name a subset of the base type's.
+    fn check_subtype(
+        &mut self,
+        ts: &Stmt,
+        module: &str,
+        what: &str,
+        base: &Option<Vec<String>>,
+        derived: &[String],
+    ) {
+        let Some(base) = base else { return };
+        if derived.is_empty() {
+            return;
+        }
+        if self.is_v1(module) {
+            self.warn(
+                WarningKind::Yang11InYang10,
+                module,
+                ts.line,
+                format!("restricting a `{what}` list in a derived type is YANG 1.1, but this source is YANG 1.0 (declare `yang-version 1.1;`)"),
+            );
+        }
+        for d in derived {
+            if !base.contains(d) {
+                self.warn(
+                    WarningKind::EnumNotSubset,
+                    module,
+                    ts.line,
+                    format!(
+                        "{what} `{d}` is not in the base type; a derived type may only restrict"
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Whether every `if-feature` of `s` holds.
+    fn conditions_hold(&mut self, s: &Stmt, frame: FrameId) -> bool {
+        let mut ok = true;
+        for f in s.subs_of("if-feature") {
+            // Evaluate all of them, so every unknown feature is reported.
+            ok &= self.eval_if_feature(f, frame);
+        }
+        ok
+    }
+
+    /// Evaluate one `if-feature` expression (RFC 7950 §7.20.2): `not` binds
+    /// tighter than `and`, which binds tighter than `or`.
+    fn eval_if_feature(&mut self, f: &Stmt, frame: FrameId) -> bool {
+        let module = self.frames[frame].module.clone();
+        let mut toks = Vec::new();
+        let mut word = String::new();
+        for ch in f.arg().chars() {
+            if ch.is_whitespace() || ch == '(' || ch == ')' {
+                if !word.is_empty() {
+                    toks.push(std::mem::take(&mut word));
+                }
+                if ch != ' ' && !ch.is_whitespace() {
+                    toks.push(ch.to_string());
+                }
+            } else {
+                word.push(ch);
+            }
+        }
+        if !word.is_empty() {
+            toks.push(word);
+        }
+        let mut pos = 0;
+        let r = self.iff_or(&toks, &mut pos, frame, f.line);
+        match r {
+            Ok(v) if pos == toks.len() => v,
+            Ok(_) | Err(_) => {
+                self.warn(
+                    WarningKind::InvalidIfFeature,
+                    &module,
+                    f.line,
+                    format!("cannot parse the if-feature expression `{}`", f.arg()),
+                );
+                true
+            }
+        }
+    }
+
+    fn iff_or(
+        &mut self,
+        t: &[String],
+        p: &mut usize,
+        frame: FrameId,
+        line: usize,
+    ) -> Result<bool, ()> {
+        let mut v = self.iff_and(t, p, frame, line)?;
+        while t.get(*p).is_some_and(|x| x == "or") {
+            *p += 1;
+            let r = self.iff_and(t, p, frame, line)?;
+            v |= r;
+        }
+        Ok(v)
+    }
+
+    fn iff_and(
+        &mut self,
+        t: &[String],
+        p: &mut usize,
+        frame: FrameId,
+        line: usize,
+    ) -> Result<bool, ()> {
+        let mut v = self.iff_not(t, p, frame, line)?;
+        while t.get(*p).is_some_and(|x| x == "and") {
+            *p += 1;
+            let r = self.iff_not(t, p, frame, line)?;
+            v &= r;
+        }
+        Ok(v)
+    }
+
+    fn iff_not(
+        &mut self,
+        t: &[String],
+        p: &mut usize,
+        frame: FrameId,
+        line: usize,
+    ) -> Result<bool, ()> {
+        let tok = t.get(*p).ok_or(())?.clone();
+        *p += 1;
+        match tok.as_str() {
+            "not" => Ok(!self.iff_not(t, p, frame, line)?),
+            "(" => {
+                let v = self.iff_or(t, p, frame, line)?;
+                if t.get(*p).is_some_and(|x| x == ")") {
+                    *p += 1;
+                    Ok(v)
+                } else {
+                    Err(())
+                }
+            }
+            ")" | "and" | "or" => Err(()),
+            name => {
+                let (pfx, l) = split_prefix(name);
+                let module = match pfx {
+                    Some(px) => self
+                        .module_of_prefix(frame, px)
+                        .unwrap_or_else(|| px.to_owned()),
+                    None => self.frames[frame].module.clone(),
+                };
+                match self.feature_on(&module, l) {
+                    Some(v) => Ok(v),
+                    None => {
+                        let here = self.frames[frame].module.clone();
+                        self.warn(
+                            WarningKind::UnknownFeature,
+                            &here,
+                            line,
+                            format!("unknown feature `{name}`"),
+                        );
+                        Ok(false)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether feature `name` of `module` is on; `None` if there is no such feature.
+    /// A feature is on if the caller chose it (or chose nothing for the module)
+    /// and its own `if-feature` conditions hold.
+    fn feature_on(&mut self, module: &str, name: &str) -> Option<bool> {
+        let key = (module.to_owned(), name.to_owned());
+        if let Some(m) = self.feature_memo.get(&key) {
+            return Some(m.unwrap_or(false)); // a feature that needs itself is off
+        }
+        let stmts = self.module_stmts(module);
+        let f = stmts
+            .iter()
+            .flat_map(|st| st.subs_of("feature"))
+            .find(|f| f.arg() == name)?;
+        self.feature_memo.insert(key.clone(), None);
+        let chosen = self.chosen.get(module).is_none_or(|set| set.contains(name));
+        let top = self.mods.get(module).map(|m| m.top);
+        let holds = match top {
+            Some(top) => self.conditions_hold(f, top),
+            None => true,
+        };
+        let on = chosen && holds;
+        self.feature_memo.insert(key, Some(on));
+        Some(on)
     }
 
     fn children(
@@ -380,6 +608,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn node(&mut self, s: &'a Stmt, frame: FrameId, ns: &str, config: bool, out: &mut Vec<SNode>) {
+        if !self.conditions_hold(s, frame) {
+            return;
+        }
         let user_ordered = s.sub_arg("ordered-by") == Some("user");
         match s.keyword.as_str() {
             "container" => {
@@ -424,6 +655,25 @@ impl<'a> Compiler<'a> {
                     config,
                 );
                 self.children(s, frame, ns, n.config, &mut n.children);
+                let module = self.frames[frame].module.clone();
+                if self.is_v1(&module) {
+                    if let SKind::List { keys, .. } = &n.kind {
+                        let empty_key = keys.iter().find(|k| {
+                            n.children.iter().any(|c| {
+                                &c.name == *k
+                                    && matches!(&c.kind, SKind::Leaf { ty, .. } if ty.base == LeafType::Empty)
+                            })
+                        });
+                        if let Some(k) = empty_key {
+                            self.warn(
+                                WarningKind::Yang11InYang10,
+                                &module,
+                                s.line,
+                                format!("`empty` key leaf `{k}` is YANG 1.1, but this source is YANG 1.0 (declare `yang-version 1.1;`)"),
+                            );
+                        }
+                    }
+                }
                 out.push(n);
             }
             "leaf" | "leaf-list" => {
@@ -528,6 +778,9 @@ impl<'a> Compiler<'a> {
         out: &mut Vec<SNode>,
     ) {
         if c.keyword == "case" {
+            if !self.conditions_hold(c, frame) {
+                return;
+            }
             let mut case = self.base_node(c, ns, SKind::Case, config);
             self.children(c, frame, ns, config, &mut case.children);
             out.push(case);
@@ -607,7 +860,20 @@ impl<'a> Compiler<'a> {
                 ),
             }
         }
+        for r in s.subs_of("refine") {
+            if r.sub("if-feature").is_some() {
+                self.warn(
+                    WarningKind::RefineIfFeatureIgnored,
+                    &module,
+                    r.line,
+                    format!("`if-feature` in `refine {}` is not applied", r.arg()),
+                );
+            }
+        }
         for a in s.subs_of("augment") {
+            if !self.conditions_hold(a, frame) {
+                continue;
+            }
             let path = schema_path(a.arg());
             let Some(target) = find_schema(&nodes, &path) else {
                 self.warn(
@@ -625,6 +891,12 @@ impl<'a> Compiler<'a> {
                 t.children.extend(add);
             }
         }
+        // A `when` on the `uses` conditions every node it adds.
+        if s.sub("when").is_some() {
+            for n in &mut nodes {
+                n.when = true;
+            }
+        }
         out.extend(nodes);
     }
 
@@ -638,6 +910,7 @@ impl<'a> Compiler<'a> {
         out: &mut Vec<SNode>,
     ) {
         let frame = self.local_frame(a, frame);
+        let start = out.len();
         for s in &a.subs {
             if choice {
                 self.case_or_shorthand(s, frame, ns, config, out);
@@ -647,6 +920,12 @@ impl<'a> Compiler<'a> {
                 || matches!(s.keyword.as_str(), "action" | "notification")
             {
                 self.node(s, frame, ns, config, out);
+            }
+        }
+        // A `when` on the augment conditions every node it adds.
+        if a.sub("when").is_some() {
+            for n in &mut out[start..] {
+                n.when = true;
             }
         }
     }
@@ -715,7 +994,10 @@ fn refine(t: &mut SNode, r: &Stmt) {
 }
 
 /// Compile every module in `sources` (submodules are folded into their modules).
-pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
+pub(crate) fn compile(
+    sources: &BTreeMap<String, Source>,
+    chosen: &BTreeMap<String, BTreeSet<String>>,
+) -> Output {
     let mut c = Compiler {
         sources,
         frames: Vec::new(),
@@ -724,6 +1006,8 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
         warnings: Vec::new(),
         depth: 0,
         expanding: Vec::new(),
+        chosen,
+        feature_memo: HashMap::new(),
     };
     let mut modules = Vec::new();
     let mut prefixes = HashMap::new();
@@ -758,7 +1042,29 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
         c.mods.insert(name.clone(), ModCtx { imports, top });
         prefixes.insert(prefix.clone(), name.clone());
         let src = &sources[name];
+        let mut version = YangVersion::V1;
+        for st in &stmts {
+            if let Some(v) = st.sub("yang-version") {
+                match YangVersion::parse(v.arg()) {
+                    Some(parsed) => {
+                        if std::ptr::eq(*st, m) {
+                            version = parsed;
+                        }
+                    }
+                    None => c.warn(
+                        WarningKind::InvalidYangVersion,
+                        name,
+                        v.line,
+                        format!(
+                            "yang-version `{}` is not `1` or `1.1`; read as YANG 1.0",
+                            v.arg()
+                        ),
+                    ),
+                }
+            }
+        }
         modules.push(ModuleInfo {
+            version,
             name: name.clone(),
             prefix,
             namespace: m.sub_arg("namespace").unwrap_or("").to_owned(),
@@ -777,6 +1083,9 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
         let top = c.mods[name].top;
         for st in c.module_stmts(name) {
             for i in st.subs_of("identity") {
+                if !c.conditions_hold(i, top) {
+                    continue;
+                }
                 let bases = i.subs_of("base").map(|b| c.qname(top, b.arg())).collect();
                 identities.insert((name.clone(), i.arg().to_owned()), bases);
             }
@@ -794,7 +1103,11 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
             for s in &st.subs {
                 match s.keyword.as_str() {
                     "rpc" | "notification" => c.node(s, top, name, true, &mut ops),
-                    "augment" => augments.push((s, top, name.clone())),
+                    "augment" => {
+                        if c.conditions_hold(s, top) {
+                            augments.push((s, top, name.clone()))
+                        }
+                    }
                     "deviation" => deviations.push((s, name.clone())),
                     k if DATA_DEFS.contains(&k) => c.node(s, top, name, true, &mut roots),
                     _ => {}
@@ -871,12 +1184,30 @@ pub(crate) fn compile(sources: &BTreeMap<String, Source>) -> Output {
         }
     }
 
+    let mut features = Vec::new();
+    for name in &names {
+        let stmts = c.module_stmts(name);
+        for f in stmts.iter().flat_map(|st| st.subs_of("feature")) {
+            let enabled = c.feature_on(name, f.arg()).unwrap_or(false);
+            features.push(FeatureInfo {
+                module: name.clone(),
+                name: f.arg().to_owned(),
+                enabled,
+            });
+        }
+    }
+
     Output {
+        features,
         modules,
         roots,
         ops,
         identities,
         prefixes,
-        warnings: c.warnings,
+        warnings: {
+            let mut w = c.warnings;
+            w.extend(super::version::check(sources));
+            w
+        },
     }
 }

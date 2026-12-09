@@ -494,6 +494,19 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (DeviationTargetNotFound, Unresolved),
         (DeviationIgnored, Unsupported),
         (PatternNotEnforced, NotEnforced),
+        (InvalidYangVersion, Conformance),
+        (Yang11InYang10, Conformance),
+        (ReservedName, Conformance),
+        (ConditionOnKey, Conformance),
+        (MixedVersionInclude, Conformance),
+        (ImportOfNewerVersion, Conformance),
+        (EnumNotSubset, Conformance),
+        (InvalidEscape, Conformance),
+        (QuoteInUnquoted, Conformance),
+        (IllegalCharacter, Conformance),
+        (UnknownFeature, Unresolved),
+        (InvalidIfFeature, Unresolved),
+        (RefineIfFeatureIgnored, Unsupported),
     ];
     for (kind, class) in table {
         assert_eq!(kind.class(), class, "{kind:?}");

@@ -2,7 +2,7 @@
 
 RFC 6020 (YANG 1.0) → RFC 7950 (YANG 1.1). This document lists every change
 RFC 7950 §1.1 ("Summary of Changes from RFC 6020") and compares each with what
-ydb-rs does today. Analysis date: 2026-12-08. Local copies of the RFCs are in
+ydb-rs does today. Analysis date: 2026-12-08. The analysis describes the state before `yang-version` handling; see [Status after version rules](#status-after-version-rules). Local copies of the RFCs are in
 [`standards/`](standards/README.md).
 
 **How the facts were established**
@@ -156,3 +156,15 @@ modules. It does not excuse change p, which is about import by revision.
    in the operational state must contain a copy of the YANG library data that defines it
    (RFC 8528 §3.3). "The same schema attached at several paths" is the `shared-schema` case. How RFC 8528 reconciles this with the
    one-revision rule of §5.6.5 has not been read in detail yet.
+
+## Status after version rules
+
+`yang-version` is now read (`ModuleInfo.version`). Violations are `Conformance` warnings: a
+strict load fails, `set_lenient_schema(true)` keeps the warning and loads. Done, with tests in
+`ydb/tests/schema_rules.rs`: f (value `1`/`1.1` only), g (a 1.1 construct in a module without
+`yang-version 1.1` is reported), and in a 1.0 module the 1.1-only statements for changes i, j,
+h (expressions), k, l, m, n, o, v, x, cc, dd, ee and hh (the `xml` prefix is illegal in 1.0),
+c (only the 1.1 rule: `when` and `if-feature` on a list key), and the §12 include/import rules.
+Also done: w (a derived `enum`/`bit` list must be a subset of the base, and exists only in 1.1; names only, not `value`), ff and gg (reported in a 1.0 module; found through typedefs too), and bb (a submodule included only by another submodule was dropped from the module; fixed, `module_stmts` follows includes transitively).
+Lexer rules are done too: a, b, d (reported in a 1.1 module only; the lexer accepts both rule sets and keeps notes per source) and e (a 1.1 `string` leaf rejects noncharacters in data). Whitespace is now trimmed before escapes are substituted, as §6.1.3 says; before, an escaped newline on one line made the following spaces look like indentation.
+`if-feature` (h, i, j) is implemented: boolean expressions, a feature's own `if-feature`, `set_features`; `if-feature` in `refine` is reported and not applied. Still open: everything under "Implications" 3-4 (XPath, multiple revisions) and the CLI/FFI side of features.

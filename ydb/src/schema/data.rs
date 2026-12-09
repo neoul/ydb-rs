@@ -320,22 +320,24 @@ impl SchemaSet {
         // State data (config false) is not required to be present.
         for s in schema.iter().filter(|s| s.config) {
             match &s.kind {
+                // A node with a `when` condition is not required while it is absent:
+                // `when` is not evaluated, so the condition may well be false.
                 SKind::Leaf {
                     mandatory: true, ..
-                } if n.get(&s.name).is_none() => out.push(Issue {
+                } if n.get(&s.name).is_none() && !s.when => out.push(Issue {
                     path: path.join(Seg::Key(s.name.clone())),
                     message: "mandatory leaf is missing".into(),
                 }),
                 SKind::List { min, .. } | SKind::LeafList { min, .. } if *min > 0 => {
                     let have = n.get(&s.name).map_or(0, Node::len) as u64;
-                    if have < *min {
+                    if have < *min && !(s.when && have == 0) {
                         out.push(Issue {
                             path: path.join(Seg::Key(s.name.clone())),
                             message: format!("{have} entries; min-elements is {min}"),
                         });
                     }
                 }
-                SKind::Container { presence: false } if n.get(&s.name).is_none() => {
+                SKind::Container { presence: false } if n.get(&s.name).is_none() && !s.when => {
                     // A non-presence container exists implicitly; its mandatory leaves still count.
                     path.push(Seg::Key(s.name.clone()));
                     self.v_level(&Node::map(), &s.children, path, out);
@@ -357,7 +359,7 @@ impl SchemaSet {
                                 names.join(", ")
                             ),
                         });
-                    } else if present.is_empty() && *mandatory {
+                    } else if present.is_empty() && *mandatory && !s.when {
                         out.push(Issue {
                             path: path.clone(),
                             message: format!("mandatory choice `{}` has no case", s.name),

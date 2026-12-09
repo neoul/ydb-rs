@@ -20,3 +20,26 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
 ## Instructions
 
 <!-- Add the owner's instructions below, one per bullet. -->
+
+- **Tests are functional and per function or rule.** Every function and every rule
+  (for example each YANG statement rule, each error, each warning kind) gets tests that
+  call it as a user would, with at least one success case and at least one failure
+  case. A change is not done until both exist and pass. Put them next to the
+  existing tests of that area (`ydb/tests/`, `ydb/src/**` `#[cfg(test)]`, or the
+  language bindings' tests for FFI behavior).
+
+- **Nothing goes into `main` directly; it changes only by merging a pull request.**
+  Work on a feature branch (one per feature, for example "YANG 1.0/1.1 support").
+  Make small changes as separate commits on that branch and push the branch. When the
+  feature is complete, open one pull request for the whole branch. Do not open a
+  pull request per small change, and do not stack pull requests on each other. Do not
+  merge a pull request without the owner's say-so.
+
+- **Standards: download, read, and keep them in `docs/standards/`.** Before designing or
+  implementing anything a standard (RFC, YANG module, ...) governs, download its
+  primary text, read the sections that apply in full, and base the design on that
+  text, not on memory or summaries. Put the unmodified file in `docs/standards/` (for
+  RFCs, from the RFC Editor as `rfcNNNN.txt`), check that its first lines name the
+  right document, and add a row to `docs/standards/README.md` saying why it is there.
+  Cite section numbers in docs and code comments. When a section was not read, say so
+  instead of guessing.

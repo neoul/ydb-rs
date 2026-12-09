@@ -24,8 +24,9 @@ mod data;
 pub mod parse;
 mod tree;
 pub mod types;
+mod version;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path as FsPath, PathBuf};
 
 use crate::error::{Error, Result};
@@ -136,6 +137,38 @@ pub(crate) fn data_child<'a>(nodes: &'a [SNode], name: &str) -> Option<&'a SNode
     None
 }
 
+/// The YANG language version a module is written in (`yang-version`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum YangVersion {
+    /// YANG 1.0 (RFC 6020): `yang-version 1`, or no `yang-version` at all.
+    V1,
+    /// YANG 1.1 (RFC 7950): `yang-version 1.1`.
+    V11,
+}
+
+impl YangVersion {
+    /// Parse the argument of `yang-version`; `None` if it is neither `1` nor `1.1`.
+    pub fn parse(s: &str) -> Option<YangVersion> {
+        match s {
+            "1" => Some(YangVersion::V1),
+            "1.1" => Some(YangVersion::V11),
+            _ => None,
+        }
+    }
+}
+
+/// A `feature` of a loaded module and whether it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeatureInfo {
+    /// Module that defines the feature.
+    pub module: String,
+    /// Feature name.
+    pub name: String,
+    /// On when the caller chose it (all features are on by default) and its own
+    /// `if-feature` conditions hold.
+    pub enabled: bool,
+}
+
 /// Facts about a loaded module.
 #[derive(Clone, Debug)]
 pub struct ModuleInfo {
@@ -147,6 +180,8 @@ pub struct ModuleInfo {
     pub namespace: String,
     /// Latest `revision`.
     pub revision: Option<String>,
+    /// Language version from `yang-version` (1.0 when absent or not understood).
+    pub version: YangVersion,
     /// File it was loaded from.
     pub file: PathBuf,
 }
@@ -154,6 +189,8 @@ pub struct ModuleInfo {
 pub(crate) struct Source {
     pub stmt: Stmt,
     pub file: PathBuf,
+    /// Version-dependent lexical facts (see `parse::LexNote`).
+    pub notes: Vec<parse::LexNote>,
 }
 
 /// Where a data path lands in the schema.
@@ -195,6 +232,32 @@ pub enum WarningKind {
     DeviationTargetNotFound,
     /// A `deviate` other than `not-supported` is ignored.
     DeviationIgnored,
+    /// `yang-version` is neither `1` nor `1.1`; the module is read as YANG 1.0.
+    InvalidYangVersion,
+    /// A statement that exists only in YANG 1.1 is used in a YANG 1.0 module.
+    Yang11InYang10,
+    /// A name that YANG 1.0 forbids (it starts with `xml`) in a YANG 1.0 module.
+    ReservedName,
+    /// `when` or `if-feature` on a list key in a YANG 1.1 module.
+    ConditionOnKey,
+    /// A module includes a submodule of another YANG version.
+    MixedVersionInclude,
+    /// A YANG 1.0 module imports a YANG 1.1 module by revision.
+    ImportOfNewerVersion,
+    /// A derived type lists an `enum` or `bit` its base type does not have.
+    EnumNotSubset,
+    /// An `if-feature` names a feature that does not exist; it counts as off.
+    UnknownFeature,
+    /// An `if-feature` expression cannot be parsed; it counts as true.
+    InvalidIfFeature,
+    /// `if-feature` in a `refine` is not applied.
+    RefineIfFeatureIgnored,
+    /// A backslash escape other than `\n`, `\t`, `\"`, `\\` in a YANG 1.1 module.
+    InvalidEscape,
+    /// A quote character inside an unquoted string in a YANG 1.1 module.
+    QuoteInUnquoted,
+    /// A control character or noncharacter in a YANG 1.1 module.
+    IllegalCharacter,
 }
 
 /// How much a [`Warning`] matters.
@@ -208,6 +271,9 @@ pub enum WarningClass {
     /// A reference that could not be resolved. The schema silently differs
     /// from the module: nodes are missing, or a type fell back to `string`.
     Unresolved,
+    /// The module breaks a rule of its own YANG version. Like `Unresolved`, it
+    /// fails the load unless the schema is lenient.
+    Conformance,
 }
 
 impl WarningKind {
@@ -215,8 +281,11 @@ impl WarningKind {
     pub fn class(self) -> WarningClass {
         use WarningKind::*;
         match self {
-            DeviationIgnored => WarningClass::Unsupported,
+            DeviationIgnored | RefineIfFeatureIgnored => WarningClass::Unsupported,
             PatternNotEnforced => WarningClass::NotEnforced,
+            InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
+            | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
+            | QuoteInUnquoted | IllegalCharacter => WarningClass::Conformance,
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep
@@ -224,6 +293,8 @@ impl WarningKind {
             | AugmentTargetNotFound
             | UnknownType
             | InvalidRestriction
+            | UnknownFeature
+            | InvalidIfFeature
             | DeviationTargetNotFound => WarningClass::Unresolved,
         }
     }
@@ -259,6 +330,9 @@ pub struct SchemaSet {
     identities: HashMap<QName, Vec<QName>>,
     prefixes: HashMap<String, String>,
     warnings: Vec<Warning>,
+    features: Vec<FeatureInfo>,
+    /// Features switched on per module by `set_features`; absent = all on.
+    chosen: BTreeMap<String, BTreeSet<String>>,
     lenient: bool,
     journal: Vec<(String, Option<Source>)>,
 }
@@ -344,7 +418,7 @@ impl SchemaSet {
 
     fn read(&mut self, file: &FsPath) -> Result<String> {
         let text = std::fs::read_to_string(file)?;
-        let mut stmts = parse::parse(&text, &file.display().to_string())?;
+        let (mut stmts, notes) = parse::parse_with_notes(&text, &file.display().to_string())?;
         let idx = stmts
             .iter()
             .position(|s| s.keyword == "module" || s.keyword == "submodule")
@@ -360,6 +434,7 @@ impl SchemaSet {
             Source {
                 stmt,
                 file: file.to_path_buf(),
+                notes,
             },
         );
         self.journal.push((name.clone(), old));
@@ -439,12 +514,17 @@ impl SchemaSet {
     /// Recompile from `sources`. Unless the schema is lenient, an unresolved
     /// reference fails the load and keeps the previous compiled state.
     fn recompile(&mut self) -> Result<()> {
-        let out = compile::compile(&self.sources);
+        let out = compile::compile(&self.sources, &self.chosen);
         if !self.lenient {
             let unresolved: Vec<&Warning> = out
                 .warnings
                 .iter()
-                .filter(|w| w.kind.class() == WarningClass::Unresolved)
+                .filter(|w| {
+                    matches!(
+                        w.kind.class(),
+                        WarningClass::Unresolved | WarningClass::Conformance
+                    )
+                })
                 .collect();
             if let Some(w) = unresolved.first() {
                 let file = self
@@ -455,7 +535,7 @@ impl SchemaSet {
                     file,
                     line: w.line,
                     msg: format!(
-                        "{} ({} unresolved reference(s) in total; \
+                        "{} ({} problem(s) in total; \
                          set_lenient_schema(true) loads the module anyway)",
                         w.message,
                         unresolved.len()
@@ -469,6 +549,7 @@ impl SchemaSet {
         self.identities = out.identities;
         self.prefixes = out.prefixes;
         self.warnings = out.warnings;
+        self.features = out.features;
         Ok(())
     }
 
@@ -505,6 +586,58 @@ impl SchemaSet {
     /// what could not be resolved is missing from the schema.
     pub fn set_lenient_schema(&mut self, lenient: bool) {
         self.lenient = lenient;
+    }
+
+    /// Every `feature` of the loaded modules and whether it is on.
+    pub fn features(&self) -> &[FeatureInfo] {
+        &self.features
+    }
+
+    /// Switch on exactly `features` of `module`; its other features are off.
+    /// Nodes, cases, augments, identities, enums and bits whose `if-feature`
+    /// is false are then left out of the schema. Without a call, every
+    /// feature of a module is on. Fails with [`Error::ModuleNotFound`] if the
+    /// module is not loaded and [`Error::Schema`] if it has no such feature or
+    /// the new set makes the schema fail to compile; then nothing changes.
+    pub fn set_features(&mut self, module: &str, features: &[&str]) -> Result<()> {
+        let src = self
+            .sources
+            .get(module)
+            .ok_or_else(|| self.not_found(module))?;
+        let file = src.file.display().to_string();
+        for f in features {
+            if !self
+                .features
+                .iter()
+                .any(|i| i.module == module && i.name == *f)
+            {
+                return Err(Error::Schema {
+                    file,
+                    line: 0,
+                    msg: format!("module `{module}` has no feature `{f}`"),
+                });
+            }
+        }
+        let old = self.chosen.insert(
+            module.to_owned(),
+            features.iter().map(|f| (*f).to_owned()).collect(),
+        );
+        self.recompile().inspect_err(|_| {
+            match old.clone() {
+                Some(o) => self.chosen.insert(module.to_owned(), o),
+                None => self.chosen.remove(module),
+            };
+        })
+    }
+
+    /// Back to the default for `module`: all its features on.
+    pub fn enable_all_features(&mut self, module: &str) -> Result<()> {
+        let old = self.chosen.remove(module);
+        self.recompile().inspect_err(|_| {
+            if let Some(o) = old {
+                self.chosen.insert(module.to_owned(), o);
+            }
+        })
     }
 
     /// Constructs that were skipped or could not be resolved.
