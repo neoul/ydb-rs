@@ -267,7 +267,7 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 
 ## 제한 사항
 
-- mapping/sequence를 key로 쓰는 complex key는 지원하지 않습니다(원본과 동일).
+- YAML의 complex key(mapping이나 sequence를 mapping의 key로 쓰는 `? [a, b]` 형태)는 지원하지 않습니다(원본과 동일). YANG list의 `key "a b"`처럼 스칼라 leaf 여러 개로 이루어진 다중 key는 지원합니다(경로 `[a=1,b=2]`, 위 표 참고).
 - scalar만 있는 YAML 문서는 root에 merge할 수 없어서 error를 반환합니다.
 - subscriber는 자동으로 재연결하지 않습니다. 연결이 끊긴 publisher의 data도 지우지 않고 그대로 남습니다.
 - `sync`는 직접 연결된 publisher의 read hook만 실행합니다(다른 subscriber의 read hook으로는 전달하지 않음).
