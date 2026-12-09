@@ -56,7 +56,7 @@ Open:
 | 2 | RFC 7951 JSON encoding | in `standards/`; not read in full |
 | 2 | RFC 7950 XML encoding of data (§7 per statement) | in `standards/`; not read |
 | 2 | A CBOR encoding for YANG data, and RFC 8949 (CBOR) | not downloaded; the RFC number of the YANG-CBOR document is to be verified |
-| 3 | RFC 8342 NMDA, RFC 6241 NETCONF (datastore operations), RFC 5717 partial lock | in `standards/`; RFC 6241 §7.5, §8.3.1, RFC 5717 §2.1-2.2, §2.4-2.6, RFC 8342 §5-5.2, §6 read; the rest not read |
+| 3 | RFC 8342 NMDA, RFC 6241 NETCONF (datastore operations), RFC 5717 partial lock | in `standards/`; RFC 6241 §7.5, §8.3.1, RFC 5717 §2.1-2.2, §2.4-2.6, RFC 8342 §5-5.2, §6, §7 read; the rest not read |
 | 3 | gNMI specification | not downloaded; it is not an RFC |
 
 ## Not part of this plan
@@ -127,6 +127,16 @@ RFC 8342 (NMDA):
   in a simple implementation.
 - XPath contexts and actions refer to operational state (§6.1, §6.2); ours evaluate on
   the store's own tree.
+- §7 defines two YANG modules, no operations: `ietf-datastores` (identities `running`,
+  `candidate`, `startup`, `intended`, `operational`, abstract `datastore`, `conventional`,
+  `dynamic`, and `datastore-ref`, an identityref to name a store in a protocol request) and
+  `ietf-origin` (the `origin` metadata annotation on configuration nodes of `operational`:
+  `intended`, `dynamic`, `system`, `learned`, `default`, `unknown`; a node without one takes
+  its parent's origin, top-level nodes must have one). Not done: neither module is stored
+  in `docs/standards/` or loaded; it is not checked that the first loads (identity and
+  identityref are supported, so it should); the second needs `md:annotation` from
+  `ietf-yang-metadata` (RFC 7952, not downloaded), whose parsing in the YANG parser is
+  not verified, and metadata (`@`, RFC 7951 §5.7) is rejected on JSON input (see Phase 2).
 
 ## Remaining work
 
@@ -184,7 +194,7 @@ Updated 2026-12-09.
   §7.5 and §8.3.1; RFC 5717 §2.1-2.2, §2.4-2.6 and RFC 8342 §5-5.2, §6 (read 2026-12-09,
   see "Differences from RFC 5717 and RFC 8342" below); the rest of RFC 6241 (confirmed
   commit §8.4, `kill-session`, `copy-config` rules, `validate`, error tags), RFC 8342
-  §5.3 and §7 are not read. Not done / approximations:
+  §5.3 are not read. Not done / approximations:
   - validation: running and startup are validated after every transaction (my call, not
     taken from a standard); candidate only at `validate`/`commit`;
   - a lock refuses a write when another session's lock path contains or lies under the
