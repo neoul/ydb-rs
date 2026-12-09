@@ -132,11 +132,11 @@ RFC 8342 (NMDA):
   `dynamic`, and `datastore-ref`, an identityref to name a store in a protocol request) and
   `ietf-origin` (the `origin` metadata annotation on configuration nodes of `operational`:
   `intended`, `dynamic`, `system`, `learned`, `default`, `unknown`; a node without one takes
-  its parent's origin, top-level nodes must have one). Not done: neither module is stored
-  in `docs/standards/` or loaded; it is not checked that the first loads (identity and
-  identityref are supported, so it should); the second needs `md:annotation` from
-  `ietf-yang-metadata` (RFC 7952, not downloaded), whose parsing in the YANG parser is
-  not verified, and metadata (`@`, RFC 7951 §5.7) is rejected on JSON input (see Phase 2).
+  its parent's origin, top-level nodes must have one). Both modules, with
+  `ietf-yang-metadata` (RFC 7952), are kept in `docs/standards/yang/` and load without
+  warnings (`ydb/tests/standard_modules.rs`), so the parser accepts `md:annotation`. Not
+  done: the `origin` annotation is not carried on data (metadata `@`, RFC 7951 §5.7, is
+  rejected on JSON input, see Phase 2) and RFC 7952 is not read.
 
 ## Remaining work
 
