@@ -65,6 +65,27 @@ The unfinished YANG 1.0/1.1 items are tracked in the README ("미완료 항목")
 `yang-1.0-vs-1.1.md`: XPath, module revisions, namespace-aware leafref, features in the CLI
 and bindings, `if-feature` in `refine`, `value` of restricted enums, leaf-list duplicates.
 
+## Considerations
+
+Design points that are not work items. Recorded 2026-12-09.
+
+- **Stores are separate `Ydb`s, not paths in one tree.** The plan's goal was one data tree
+  with the same schema attached at `/datastores/running` and `/datastores/candidate`.
+  `Datastores` (`ydb/src/store.rs`) instead holds one `Ydb` per store, each with its own
+  root schema (`set_schema`). This was my call during Phase 3, not an owner decision, and
+  it was not put to the owner as a choice.
+  - Why: transactions clone a store and restore it on failure, which is simple for a whole
+    `Ydb`; `copy`/`commit`/`discard` replace one tree with another; validation of a store
+    is one `Ydb::validate()`; snapshot and log files are per store.
+  - Cost: `Datastores` does not call `attach` or expose it, so schemas cannot be mounted
+    below a store's root, and the Phase 1 mount feature is not used by Phase 3. Locks,
+    transactions and `diff` work on paths and are unaffected by mounts; validation covers
+    mounts only if the store's `Ydb` has them.
+  - Options if this is revisited: (1) keep separate `Ydb`s and let `Datastores` take
+    per-store attach lists (small change); (2) one `Ydb` with the stores at
+    `/datastores/<name>` and the schema attached at each (matches the plan; persistence,
+    lock paths and `copy` as subtree copy would be reworked).
+
 ## Remaining work
 
 Updated 2026-12-09.
