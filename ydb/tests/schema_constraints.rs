@@ -90,6 +90,268 @@ fn must_uses_current_and_checks_every_list_entry() {
     assert!(i[0].starts_with(".l[n=b].v:"), "{i:?}");
 }
 
+// A node that exists only through a default is in the accessible tree (§6.4.1), so its
+// `must` is checked (§7.5.3); a false `when` makes it not exist instead of an error.
+
+const IMPLICIT: &str = "leaf z { type string; }
+  leaf x { type uint8; default 3; must '. > 5' { error-message \"x too small\"; } }
+  container np { must 'count(../z) = 1' { error-message \"z is needed\"; } }
+  container pr { presence \"p\"; must 'false()' { error-message \"pr never\"; } }";
+
+#[test]
+fn must_of_a_leaf_that_exists_through_its_default_is_checked() {
+    let d = db("imp-default", IMPLICIT, "z: q\n");
+    reported(&d, "x too small");
+    let i = issues(&d);
+    assert!(
+        i.iter()
+            .any(|m| m.starts_with(".x:") && m.contains("exists through a default")),
+        "{i:?}"
+    );
+}
+
+#[test]
+fn a_value_that_satisfies_the_must_replaces_the_default() {
+    ok(&db("imp-value", IMPLICIT, "z: q\nx: 9\n"));
+}
+
+#[test]
+fn must_of_an_absent_non_presence_container_is_checked() {
+    // np exists without data (§6.4.1) and its must needs a z
+    let d = db("imp-np", "leaf z { type string; }\ncontainer np { must 'count(../z) = 1' { error-message \"z is needed\"; } }\nleaf y { type string; }", "y: q\n");
+    reported(&d, "z is needed");
+    ok(&db(
+        "imp-np-ok",
+        "leaf z { type string; }\ncontainer np { must 'count(../z) = 1' { error-message \"z is needed\"; } }\nleaf y { type string; }",
+        "y: q\nz: v\n",
+    ));
+}
+
+#[test]
+fn must_of_an_absent_presence_container_is_not_checked() {
+    let d = db(
+        "imp-pr",
+        "leaf z { type string; }\ncontainer pr { presence \"p\"; must 'false()' { error-message \"pr never\"; } }",
+        "z: q\n",
+    );
+    ok(&d);
+    // present, it is checked
+    reported(
+        &db(
+            "imp-pr2",
+            "leaf z { type string; }\ncontainer pr { presence \"p\"; must 'false()' { error-message \"pr never\"; } }",
+            "z: q\npr: {}\n",
+        ),
+        "pr never",
+    );
+}
+
+#[test]
+fn a_false_when_removes_an_implicit_node_and_what_is_below_it() {
+    let body = "leaf z { type string; }
+        container c { when '../z = \"no\"';
+          leaf d { type uint8; default 1; must '. > 5' { error-message \"d too small\"; } } }";
+    // when is false: c does not exist, so neither it nor d is an error or checked
+    ok(&db("imp-when", body, "z: yes\n"));
+    // when is true: c exists implicitly and d's must fails
+    reported(&db("imp-when2", body, "z: no\n"), "d too small");
+}
+
+// --- order and cycles of `when` (§7.21.5) ------------------------------------------
+
+const CHAIN: &str = "leaf k { type string; }
+  leaf a { type uint8; when '../k = \"x\"'; }
+  leaf b { type uint8; when '../a = 1'; }";
+
+#[test]
+fn a_when_that_reaches_another_when_is_evaluated_after_it() {
+    // k = x: a's when is true, so a exists and b's when (a = 1) is true
+    ok(&db("when-chain-ok", CHAIN, "k: x\na: 1\nb: 2\n"));
+}
+
+#[test]
+fn a_node_under_a_false_when_does_not_exist_for_another_when() {
+    // k = y: a's when is false, a is reported; a does not exist for b's when, so
+    // `../a = 1` is false for b as well, though a holds the value 1
+    let d = db("when-chain-bad", CHAIN, "k: y\na: 1\nb: 2\n");
+    let i = issues(&d);
+    assert!(
+        i.iter()
+            .any(|m| m.starts_with(".a:") && m.contains("is false")),
+        "{i:?}"
+    );
+    assert!(
+        i.iter()
+            .any(|m| m.starts_with(".b:") && m.contains("is false")),
+        "{i:?}"
+    );
+}
+
+#[test]
+fn a_node_under_a_false_when_is_also_hidden_from_must() {
+    let body = "leaf k { type string; }
+        container c { when '../k = \"x\"'; leaf v { type uint8; } }
+        leaf w { type uint8; must 'count(../c/v) = 1' { error-message \"v needed\"; } }";
+    ok(&db("when-must-ok", body, "k: x\nc: {v: 1}\nw: 2\n"));
+    reported(
+        &db("when-must-bad", body, "k: y\nc: {v: 1}\nw: 2\n"),
+        "v needed",
+    );
+}
+
+const CYCLE: &str = "leaf a { type uint8; when '../b'; }
+  leaf b { type uint8; when '../a'; }";
+
+#[test]
+fn circular_when_expressions_are_reported() {
+    let d = db("when-cycle", CYCLE, "a: 1\nb: 2\n");
+    let i = issues(&d);
+    assert!(
+        i.iter()
+            .any(|m| m.contains("depend on each other circularly")
+                && m.contains(".a")
+                && m.contains(".b")),
+        "{i:?}"
+    );
+}
+
+#[test]
+fn nodes_in_a_cycle_are_not_hidden_and_no_cycle_means_no_report() {
+    // reporting the cycle does not make a or b a second error
+    let i = issues(&db("when-cycle2", CYCLE, "a: 1\nb: 2\n"));
+    assert!(i.iter().all(|m| m.contains("circularly")), "{i:?}");
+    // a one-way dependency is not a cycle
+    let i = issues(&db(
+        "when-nocycle",
+        "leaf a { type uint8; }\nleaf b { type uint8; when '../a'; }",
+        "a: 1\nb: 2\n",
+    ));
+    assert!(i.is_empty(), "{i:?}");
+}
+
+#[test]
+fn instances_of_the_same_node_are_not_a_cycle() {
+    // every entry's `when` looks at the other entries (§7.21.5 replaces them by the dummy)
+    let body = "list l { key n; leaf n { type string; } leaf v { type uint8; when 'count(../../l) < 5'; } }";
+    ok(&db(
+        "when-same",
+        body,
+        "l:\n  - {n: a, v: 1}\n  - {n: b, v: 2}\n  - {n: c, v: 3}\n",
+    ));
+}
+
+// --- the nodes a statement adds are removed while its `when` is evaluated (§7.21.5) --
+
+const AUG: &str = "container c { leaf k { type string; } }
+  augment \"/c\" { when \"WHEN\"; leaf extra { type uint8; } }";
+const USES: &str = "grouping g { leaf u { type uint8; } }
+  container d { leaf k { type string; } uses g { when \"WHEN\"; } }";
+const CASE: &str = "container e { leaf k { type string; }
+  choice ch { case one { when \"WHEN\"; leaf o { type uint8; } } } }";
+
+fn with(body: &str, when: &str) -> String {
+    body.replace("WHEN", when)
+}
+
+#[test]
+fn an_augment_when_does_not_see_the_nodes_the_augment_adds() {
+    // `extra` is added by the augment: the when cannot see it, so count is 0
+    ok(&db(
+        "rm-aug",
+        &with(AUG, "count(extra) = 0"),
+        "c: {k: a, extra: 1}\n",
+    ));
+    // `k` is not added by it: the when sees it
+    ok(&db(
+        "rm-aug2",
+        &with(AUG, "k = 'x'"),
+        "c: {k: x, extra: 1}\n",
+    ));
+    reported(
+        &db("rm-aug3", &with(AUG, "k = 'x'"), "c: {k: y, extra: 1}\n"),
+        "`when k = 'x'` is false",
+    );
+}
+
+#[test]
+fn a_uses_when_does_not_see_the_nodes_the_grouping_adds() {
+    ok(&db(
+        "rm-uses",
+        &with(USES, "count(u) = 0"),
+        "d: {k: a, u: 1}\n",
+    ));
+    reported(
+        &db("rm-uses2", &with(USES, "k = 'x'"), "d: {k: y, u: 1}\n"),
+        "`when k = 'x'` is false",
+    );
+}
+
+#[test]
+fn a_case_when_does_not_see_the_nodes_of_the_case() {
+    ok(&db(
+        "rm-case",
+        &with(CASE, "count(o) = 0"),
+        "e: {k: a, o: 1}\n",
+    ));
+    reported(
+        &db("rm-case2", &with(CASE, "k = 'x'"), "e: {k: y, o: 1}\n"),
+        "`when k = 'x'` is false",
+    );
+}
+
+#[test]
+fn a_must_still_sees_the_nodes_an_augment_adds() {
+    // only the `when` of the statement removes them, not other expressions
+    let body = format!(
+        "{}\ncontainer m {{ leaf w {{ type uint8; }} must 'count(../c/extra) = 1'; }}",
+        with(AUG, "count(extra) = 0")
+    );
+    ok(&db("rm-must", &body, "c: {k: a, extra: 1}\nm: {w: 1}\n"));
+    reported(
+        &db("rm-must2", &body, "c: {k: a}\nm: {w: 1}\n"),
+        "count(../c/extra) = 1",
+    );
+}
+
+// --- the helpers a modification uses (§8.2) -------------------------------------------
+
+#[test]
+fn nodes_with_false_when_lists_the_nodes_and_not_what_is_below_them() {
+    let body = "leaf k { type string; }
+        container c { when '../k = \"x\"'; leaf d { type uint8; } }
+        leaf e { type uint8; when '../k = \"y\"'; }";
+    let d = db("fw", body, "k: y\nc: {d: 1}\ne: 2\n");
+    let set = d.schema().unwrap();
+    let bad: Vec<String> = set
+        .nodes_with_false_when(d.root())
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    assert_eq!(bad, [".c"], "c is false, d goes with it, e holds");
+    let d = db("fw2", body, "k: x\nc: {d: 1}\n");
+    assert!(d
+        .schema()
+        .unwrap()
+        .nodes_with_false_when(d.root())
+        .is_empty());
+}
+
+#[test]
+fn case_conflicts_lists_the_data_of_each_case_present() {
+    let body = "container c { choice ch { case one { leaf a { type string; } }
+                                         case two { leaf b { type string; } leaf f { type string; } } } }";
+    let d = db("cc", body, "c: {a: 1, b: 2, f: 3}\n");
+    let groups = d.schema().unwrap().case_conflicts(d.root());
+    assert_eq!(groups.len(), 1);
+    let names: Vec<Vec<String>> = groups[0]
+        .iter()
+        .map(|g| g.iter().map(|p| p.to_string()).collect())
+        .collect();
+    assert_eq!(names, [vec![".c.a"], vec![".c.b", ".c.f"]]);
+    let d = db("cc2", body, "c: {a: 1}\n");
+    assert!(d.schema().unwrap().case_conflicts(d.root()).is_empty());
+}
+
 #[test]
 fn must_with_deref_and_derived_from() {
     let body = "identity base; identity red { base base; }

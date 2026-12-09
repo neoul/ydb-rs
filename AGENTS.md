@@ -55,6 +55,13 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   in too. `ydb/tests/standard_modules.rs` must load every file there; add a test when a
   module is added, and write what the parser cannot handle in "Remaining work".
 
+- **CHANGELOG.md is kept up to date.** A change that a user of the crate, CLI, C/C++ headers
+  or bindings can notice (a new function or behavior, a changed result, a new error or
+  warning) adds a line under "Unreleased" in `CHANGELOG.md` in the same commit, in the
+  Keep a Changelog groups (Added, Changed, Deprecated, Removed, Fixed, Security), and names
+  the RFC section it follows. Gaps and approximations go to "Remaining work", not to the
+  changelog. Docs-only, test-only and internal changes need no entry.
+
 - **Remaining work is always written down.** Every plan or design document
   (`docs/plan-*.md`, `docs/*-design.md`) has a "Remaining work" section listing what
   is not done yet: open steps, known approximations, sections of a standard not read,

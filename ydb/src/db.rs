@@ -449,6 +449,38 @@ impl Ydb {
         self.strict = strict;
     }
 
+    /// Check the input parameters of the `rpc` or `action` at `op` (given as YAML)
+    /// against the schema, with the data of this tree as the context of `when` and
+    /// `must` (RFC 7950 §6.4.1, §8.1). See [`SchemaSet::validate_input`]. Fails without
+    /// a schema, for a path that is no `rpc` or `action`, or when the node an `action`
+    /// belongs to does not exist. Schemas attached with [`Ydb::attach`] are not
+    /// consulted.
+    pub fn validate_input(&self, op: &str, yaml: &str) -> Result<Vec<Issue>> {
+        let (s, p, n) = self.operation_args(op, yaml)?;
+        s.validate_input(&self.root, &p, &n, self.strict)
+    }
+
+    /// As [`Ydb::validate_input`], for the output parameters of the reply.
+    pub fn validate_output(&self, op: &str, yaml: &str) -> Result<Vec<Issue>> {
+        let (s, p, n) = self.operation_args(op, yaml)?;
+        s.validate_output(&self.root, &p, &n, self.strict)
+    }
+
+    /// As [`Ydb::validate_input`], for the content of the `notification` at `path`.
+    pub fn validate_notification(&self, path: &str, yaml: &str) -> Result<Vec<Issue>> {
+        let (s, p, n) = self.operation_args(path, yaml)?;
+        s.validate_notification(&self.root, &p, &n, self.strict)
+    }
+
+    fn operation_args(&self, path: &str, yaml: &str) -> Result<(&SchemaSet, Path, Node)> {
+        let s = self
+            .schema
+            .as_ref()
+            .ok_or_else(|| Error::NotFound("no schema is set".into()))?;
+        let yaml = if yaml.trim().is_empty() { "{}" } else { yaml };
+        Ok((s, Path::parse(path)?, Node::from_yaml(yaml)?))
+    }
+
     /// Check the whole tree against the schema: types, unknown nodes,
     /// `mandatory`, `min-elements`/`max-elements`, `unique`, choices and
     /// leafref targets. Empty without a schema.

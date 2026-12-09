@@ -672,6 +672,7 @@ impl<'a> Compiler<'a> {
                     on_parent,
                     message: w.sub_arg("error-message").map(str::to_owned),
                     expr,
+                    id: super::next_condition_id(),
                 }),
                 Err(e) => self.warn(
                     WarningKind::InvalidXPath,
@@ -854,6 +855,7 @@ impl<'a> Compiler<'a> {
                     c.name = kw.to_owned();
                     if let Some(io) = io {
                         self.children(io, frame2, ns, kw == "input", &mut c.children);
+                        c.musts = self.conds(io, frame2, "must", false);
                     }
                     n.children.push(c);
                 }

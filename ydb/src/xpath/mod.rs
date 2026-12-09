@@ -58,6 +58,14 @@ pub trait XNode: Clone + PartialEq {
     /// The string-value of the node.
     fn string_value(&self) -> String;
 
+    /// Whether the node exists for an expression. It is asked only for nodes that a
+    /// node test selected, never for every child, so an implementation may evaluate
+    /// something lazily. A node that is not visible is left out of the step's result.
+    /// The default is `true`.
+    fn visible(&self) -> bool {
+        true
+    }
+
     /// The child indices from the root to this node. Comparing them gives
     /// document order (an ancestor comes before its descendants).
     fn order(&self) -> Vec<usize> {

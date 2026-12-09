@@ -1,0 +1,43 @@
+# Changelog
+
+All notable changes to ydb-rs. The format follows [Keep a Changelog](https://keepachangelog.com/);
+there are no releases yet (`Cargo.toml` is `0.1.0`), so everything is under "Unreleased".
+Entries name the RFC section a change follows. Gaps and approximations are not listed here:
+they are in "Remaining work" of `docs/plan-*.md`, `docs/xpath-design.md` and in the README
+"미완료 항목".
+
+## Unreleased
+
+### Added
+- **Data operations (XPath conformance branch, PR #7):** `validate_input`, `validate_output`
+  and `validate_notification` (`SchemaSet` and `Ydb`) check the parameters of `rpc`, `action`
+  and `notification`, with `when` and `must` evaluated at the operation node (RFC 7950 §6.4.1,
+  §7.5.3, §8.1). `SchemaSet::nodes_with_false_when` and `SchemaSet::case_conflicts`.
+- **Datastores** (`Datastores`, `Store`, `LockInfo`): running, candidate, startup; transactions
+  on a whole store or a subtree; whole-store and subtree locks per session with lock ids;
+  `copy`, `commit`, `discard`, `diff`, `save`/`load`; snapshot plus change-log persistence
+  (`open`, `checkpoint`). Lock errors follow RFC 5717: `LockDenied`, `InUse`, `InvalidValue`
+  with `error_tag()` and `error_app_tag()`.
+- **Encodings driven by the schema:** RFC 7951 JSON, RFC 7950 XML and RFC 9254 CBOR (names as
+  keys) for whole trees and mount points (`encode_*`/`decode_*`).
+- **Schema at a path** (`Ydb::attach`, `detach`, `attached`): one schema shared by several paths,
+  mounted schema sees its subtree as root (RFC 8528 §4).
+- **XPath 1.0** interpreter, the RFC 7950 §10 functions, and `when`/`must` evaluated by
+  `validate()` (§7.5.3, §7.21.5, §8.1); `SchemaSet::xpath`.
+- **YANG 1.0 and 1.1:** `yang-version`, version rules, lexical rules (RFC 7950 §6, §12),
+  `if-feature` and `set_features`, enum/bits subtyping, union and key rules.
+- **Standards:** RFCs and the standard YANG modules kept unmodified in `docs/standards/`
+  (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
+
+### Changed
+- `must` is also checked on nodes that exist only through a default (a leaf or leaf-list
+  `default`, a non-presence container) (§7.5.3, §6.4.1).
+- `when` expressions are evaluated in dependency order, a node under a false `when` is hidden
+  from other expressions, and circular `when` is reported (§7.21.5).
+- The `when` of `augment`, `uses`, `choice` and `case` is evaluated without the nodes that
+  statement adds (§7.21.5).
+- `Datastores` settles each modification: data written under a false `when` is refused, nodes the
+  request made false are deleted, other cases of a choice are deleted (§8.2, §8.3.2).
+- Whitespace is trimmed before escapes are substituted in YANG strings (§6.1.3).
+- Errors and warnings of the YANG loader are structured (`Error::Schema`, warning kinds
+  `Unresolved`, `Conformance`, ...).

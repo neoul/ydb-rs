@@ -13,7 +13,7 @@
 //!   default, and a non-presence container exists even when it holds no data
 //!   (§6.4.1).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -60,6 +60,64 @@ pub(crate) struct Tree<'a> {
     /// The scope of the expression being evaluated; it changes from one
     /// condition to the next.
     pub scope: RefCell<Rc<Scope>>,
+    /// `when` results by node, for the order of evaluation (§7.21.5).
+    when_state: RefCell<HashMap<Vec<Seg>, WhenState>>,
+    /// The nodes whose `when` is being evaluated, outermost first, with their schema node.
+    when_stack: RefCell<Vec<(Vec<Seg>, *const SNode)>>,
+    /// Circular dependencies among `when` expressions found while evaluating.
+    pub cycles: RefCell<Vec<Issue>>,
+    /// For each expression being evaluated, the id of the `when` of an `augment`, `uses`,
+    /// `choice` or `case` it is (§7.21.5: the nodes that statement adds are not there).
+    removed: RefCell<Vec<Option<usize>>>,
+    /// The operation instance being validated, which is not in `root` (§6.4.1).
+    overlay: Option<Overlay<'a>>,
+    /// Validating the parameters of an operation: state data is required as well.
+    pub operation: Cell<bool>,
+}
+
+/// Which parameters of an operation (or notification) are validated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OpPart {
+    Input,
+    Output,
+    Notification,
+}
+
+/// An operation instance added to the data tree for an expression: the node
+/// `name` below the node at `parent`, holding its parameters.
+struct Overlay<'a> {
+    parent: Vec<Seg>,
+    name: String,
+    node: &'a Node,
+    part: OpPart,
+}
+
+enum WhenState {
+    /// Being evaluated; reaching it again is a cycle.
+    Running,
+    Done(bool),
+}
+
+impl<'a> Tree<'a> {
+    /// The same tree with an operation instance below the node at `parent`.
+    fn with_overlay(mut self, o: Overlay<'a>) -> Tree<'a> {
+        self.overlay = Some(o);
+        self
+    }
+
+    pub fn new(set: &'a SchemaSet, root: &'a Node, scope: Scope) -> Tree<'a> {
+        Tree {
+            set,
+            root,
+            scope: RefCell::new(Rc::new(scope)),
+            when_state: RefCell::default(),
+            when_stack: RefCell::default(),
+            cycles: RefCell::default(),
+            removed: RefCell::default(),
+            overlay: None,
+            operation: Cell::new(false),
+        }
+    }
 }
 
 struct Inner<'a> {
@@ -245,6 +303,18 @@ impl<'a> DNode<'a> {
                         }
                     }
                 },
+                SKind::Rpc | SKind::Action | SKind::Notification => {
+                    let found = self
+                        .0
+                        .tree
+                        .overlay
+                        .as_ref()
+                        .filter(|o| o.name == s.name && o.parent == *base)
+                        .map(|o| o.node);
+                    if let Some(n) = found {
+                        self.make(Some(n), s, None, child_segs(s), inh, out);
+                    }
+                }
                 SKind::Anydata => {
                     if let Some(n) = data.and_then(|d| lookup(d, s)) {
                         self.make(Some(n), s, None, child_segs(s), inh, out);
@@ -283,6 +353,79 @@ impl<'a> DNode<'a> {
         }
     }
 
+    /// Do the `when`s of the node and of its `choice`/`case`s hold? Remembered per node.
+    fn when_holds(&self, s: &'a SNode) -> bool {
+        let t = self.0.tree;
+        let key = &self.0.segs;
+        match t.when_state.borrow().get(key) {
+            Some(WhenState::Done(b)) => return *b,
+            Some(WhenState::Running) => {
+                self.report_cycle();
+                return true;
+            }
+            None => {}
+        }
+        // Another instance of the same schema node while its `when` is evaluated: §7.21.5
+        // replaces all instances of the node by the dummy, so they are not looked at.
+        let sp: *const SNode = s;
+        if t.when_stack
+            .borrow()
+            .iter()
+            .any(|(k, p)| *p == sp && k != key)
+        {
+            return true;
+        }
+        t.when_state
+            .borrow_mut()
+            .insert(key.clone(), WhenState::Running);
+        t.when_stack.borrow_mut().push((key.clone(), sp));
+        let mut ok = true;
+        for c in self.0.inh.iter().copied().chain(s.whens.iter()) {
+            let ctx = match (c.on_parent, self.parent()) {
+                (true, Some(p)) => p,
+                _ => self.dummy(),
+            };
+            // An expression that cannot be evaluated is reported by `v_xpath`.
+            if t.set.holds(t, c, &ctx) == Ok(false) {
+                ok = false;
+                break;
+            }
+        }
+        t.when_stack.borrow_mut().pop();
+        t.when_state
+            .borrow_mut()
+            .insert(key.clone(), WhenState::Done(ok));
+        ok
+    }
+
+    fn report_cycle(&self) {
+        let t = self.0.tree;
+        let stack = t.when_stack.borrow();
+        let from = stack
+            .iter()
+            .position(|(k, _)| *k == self.0.segs)
+            .unwrap_or(0);
+        let mut names: Vec<String> = stack[from..]
+            .iter()
+            .map(|(k, _)| Path::from_segments(k.clone()).to_string())
+            .collect();
+        names.push(self.path().to_string());
+        let issue = Issue {
+            path: self.path(),
+            message: format!(
+                "`when` expressions depend on each other circularly: {} (RFC 7950 §7.21.5)",
+                names.join(" -> ")
+            ),
+        };
+        let mut c = t.cycles.borrow_mut();
+        if !c
+            .iter()
+            .any(|x| x.path == issue.path && x.message == issue.message)
+        {
+            c.push(issue);
+        }
+    }
+
     /// The leaf type, when this node is a leaf or a leaf-list value.
     fn leaf_type(&self) -> Option<&'a super::types::Type> {
         match &self.0.snode?.kind {
@@ -297,6 +440,39 @@ impl XNode for DNode<'_> {
         self.0.parent.clone()
     }
 
+    /// A node whose `when` is false, or that sits below one, does not exist for an
+    /// expression (§7.21.5). A `when` that an expression reaches is evaluated first,
+    /// when it is reached; reaching one that is being evaluated is a circular
+    /// dependency, which is reported and does not hide the node.
+    fn visible(&self) -> bool {
+        let i = &self.0;
+        let Some(s) = i.snode else {
+            return true;
+        };
+        if i.dummy {
+            return true;
+        }
+        if let Some(Some(id)) = i.tree.removed.borrow().last().copied() {
+            if i.inh
+                .iter()
+                .copied()
+                .chain(s.whens.iter())
+                .any(|c| c.id == id)
+            {
+                return false;
+            }
+        }
+        if let Some(p) = &i.parent {
+            if !p.visible() {
+                return false;
+            }
+        }
+        if s.whens.is_empty() && i.inh.is_empty() {
+            return true;
+        }
+        self.when_holds(s)
+    }
+
     fn children(&self) -> Vec<Self> {
         let i = &self.0;
         if i.dummy {
@@ -305,13 +481,35 @@ impl XNode for DNode<'_> {
         let tree: &Tree<'_> = i.tree;
         let schema: &[SNode] = match i.snode {
             None => &tree.set.roots,
-            Some(s) if matches!(s.kind, SKind::Container { .. } | SKind::List { .. }) => {
+            Some(s)
+                if matches!(
+                    s.kind,
+                    SKind::Container { .. } | SKind::List { .. } | SKind::Notification
+                ) =>
+            {
                 &s.children
+            }
+            // The parameters of an operation are its children (§6.4.1).
+            Some(s) if matches!(s.kind, SKind::Rpc | SKind::Action) => {
+                let part = tree.overlay.as_ref().map(|o| o.part);
+                match s.children.iter().find(|c| {
+                    matches!(
+                        (&c.kind, part),
+                        (SKind::Input, Some(OpPart::Input)) | (SKind::Output, Some(OpPart::Output))
+                    )
+                }) {
+                    Some(io) => &io.children,
+                    None => return Vec::new(),
+                }
             }
             Some(_) => return Vec::new(),
         };
         let mut out = Vec::new();
         self.collect(schema, &[], &mut out);
+        if i.snode.is_none() {
+            // `rpc` and top-level `notification` instances sit below the root.
+            self.collect(&tree.set.ops, &[], &mut out);
+        }
         out
     }
 
@@ -561,11 +759,7 @@ impl SchemaSet {
             .scope_of(module)
             .ok_or_else(|| crate::Error::NotFound(format!("module `{module}` is not loaded")))?;
         let x = Xpath::parse(expr).map_err(|e| crate::Error::InvalidPath(e.to_string()))?;
-        let tree = Tree {
-            set: self,
-            root: data,
-            scope: RefCell::new(Rc::new(scope)),
-        };
+        let tree = Tree::new(self, data, scope);
         let root = DNode::root(&tree);
         let node = root.find(at).ok_or_else(|| {
             crate::Error::PathMismatch(format!("`{at}` is not a node of the data"))
@@ -622,28 +816,48 @@ impl SchemaSet {
         c: &Condition,
         ctx: &DNode<'a>,
     ) -> Result<bool, String> {
+        // Evaluating can reach a `when` that is evaluated on the way, which sets its
+        // own scope: put the caller's back afterwards.
+        let saved = tree.scope.borrow().clone();
         *tree.scope.borrow_mut() = Rc::new(Scope::of(c));
-        self.eval_in(tree, ctx, &c.expr)
+        tree.removed.borrow_mut().push(c.on_parent.then_some(c.id));
+        let r = self
+            .eval_in(tree, ctx, &c.expr)
             .map(|v| v.to_bool())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        tree.removed.borrow_mut().pop();
+        *tree.scope.borrow_mut() = saved;
+        r
     }
 
-    /// Check the `when` and `must` of every node that exists in `node`'s subtree
-    /// (RFC 7950 §8.1): data under a false `when` is an error (§7.21.5), and
-    /// every `must` must be true (§7.5.3). Nodes that exist only through a
-    /// default are not checked.
+    /// Check the `when` and `must` of every node of the accessible tree below `node`
+    /// (RFC 7950 §8.1, §6.4.1). Data under a false `when` is an error (§7.21.5), and
+    /// every `must` must be true (§7.5.3).
+    ///
+    /// Nodes that exist only through a default (a leaf or leaf-list value with a
+    /// `default`, a non-presence container with no data) are in the accessible tree
+    /// (§6.4.1), so their `must` is checked too. They are not data, so a false `when`
+    /// on them is not an error: such a node and everything below it does not exist,
+    /// and is skipped. A message from such a node says so.
     pub(crate) fn v_xpath<'a>(&'a self, tree: &Tree<'a>, node: &DNode<'a>, out: &mut Vec<Issue>) {
         for child in node.children() {
-            let (Some(_), Some(s)) = (child.0.node, child.0.snode) else {
+            let Some(s) = child.0.snode else {
                 continue;
             };
+            let implicit = child.0.node.is_none();
             let path = child.path();
+            let note = if implicit {
+                " (exists through a default)"
+            } else {
+                ""
+            };
             let mut issue = |m: String| {
                 out.push(Issue {
                     path: path.clone(),
-                    message: m,
+                    message: format!("{m}{note}"),
                 })
             };
+            let mut absent = false;
             for c in child.0.inh.iter().copied().chain(s.whens.iter()) {
                 // §7.21.5: the context is the node itself as a dummy, or its parent.
                 let ctx = match (c.on_parent, child.parent()) {
@@ -652,12 +866,17 @@ impl SchemaSet {
                 };
                 match self.holds(tree, c, &ctx) {
                     Ok(true) => {}
+                    Ok(false) if implicit => absent = true,
                     Ok(false) => issue(format!(
                         "`when {}` is false, the node must not exist",
                         c.source
                     )),
+                    Err(_) if implicit => absent = true,
                     Err(e) => issue(format!("`when {}` cannot be evaluated: {e}", c.source)),
                 }
+            }
+            if absent {
+                continue;
             }
             for c in &s.musts {
                 match self.holds(tree, c, &child) {
@@ -714,5 +933,185 @@ impl SchemaSet {
             cur = a.parent();
         }
         false
+    }
+}
+
+// -- operations and notifications ---------------------------------------------------
+
+impl SchemaSet {
+    /// Check the input parameters of an `rpc` or `action` invocation (RFC 7950 §8.1):
+    /// types, `mandatory`, `min-elements`, choices, and the `when` and `must` of the
+    /// parameters and of the `input` statement. `data` is the data tree the operation
+    /// is invoked in (what XPath reads, §6.4.1); `op` is the path of the operation,
+    /// below the list entry or container it belongs to for an `action`; `input` holds
+    /// the parameters. Fails when `op` is no `rpc` or `action` of the schema, or the
+    /// node an action belongs to is not in `data` (§7.15).
+    pub fn validate_input(
+        &self,
+        data: &Node,
+        op: &Path,
+        input: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        self.validate_operation(data, op, OpPart::Input, input, strict)
+    }
+
+    /// As [`SchemaSet::validate_input`], for the output parameters of the reply.
+    pub fn validate_output(
+        &self,
+        data: &Node,
+        op: &Path,
+        output: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        self.validate_operation(data, op, OpPart::Output, output, strict)
+    }
+
+    /// As [`SchemaSet::validate_input`], for the content of a `notification` (`path` is
+    /// the notification, below the node it is defined in if it is not top level).
+    pub fn validate_notification(
+        &self,
+        data: &Node,
+        path: &Path,
+        content: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        self.validate_operation(data, path, OpPart::Notification, content, strict)
+    }
+
+    /// The `rpc`, `action` or `notification` called `name` below `parent`.
+    fn operation(&self, parent: &Path, name: &str, part: OpPart) -> Option<&SNode> {
+        let fits = |s: &&SNode| {
+            s.name == name
+                && match part {
+                    OpPart::Notification => matches!(s.kind, SKind::Notification),
+                    _ => matches!(s.kind, SKind::Rpc | SKind::Action),
+                }
+        };
+        if parent.segments().is_empty() {
+            return self.ops.iter().find(fits);
+        }
+        match self.find(parent)? {
+            super::Found::Node(n) | super::Found::Entry(n) => n.children.iter().find(fits),
+            _ => None,
+        }
+    }
+
+    fn validate_operation(
+        &self,
+        data: &Node,
+        op: &Path,
+        part: OpPart,
+        params: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        let what = if part == OpPart::Notification {
+            "a notification"
+        } else {
+            "an rpc or action"
+        };
+        let parent = op.parent();
+        let name = match op.last() {
+            Some(Seg::Key(k)) => k.rsplit(':').next().unwrap_or(k).to_owned(),
+            _ => return Err(crate::Error::InvalidPath(format!("`{op}` is not {what}"))),
+        };
+        let s = self
+            .operation(&parent, &name, part)
+            .ok_or_else(|| crate::Error::NotFound(format!("`{op}` is not {what} of the schema")))?;
+        let new = || Tree::new(self, data, Scope::new("", Default::default()));
+        // Where the operation belongs: it must exist in the data (§7.15, §6.4.1).
+        let parent_segs = {
+            let t = new();
+            let r = DNode::root(&t);
+            match r.find(&parent) {
+                Some(p) => p.0.segs.clone(),
+                None => {
+                    return Err(crate::Error::NotFound(format!(
+                        "`{parent}` is not in the data tree"
+                    )))
+                }
+            }
+        };
+        let tree = new().with_overlay(Overlay {
+            parent: parent_segs,
+            name: s.name.clone(),
+            node: params,
+            part,
+        });
+        tree.operation.set(true);
+        let io = match part {
+            OpPart::Input => s.children.iter().find(|c| matches!(c.kind, SKind::Input)),
+            OpPart::Output => s.children.iter().find(|c| matches!(c.kind, SKind::Output)),
+            OpPart::Notification => None,
+        };
+        let schema: &[SNode] = io.map_or(&s.children, |io| &io.children);
+        let mut out = Vec::new();
+        let mut path = op.clone();
+        self.v_children(
+            params, schema, &mut path, strict, data, &tree, true, &mut out,
+        );
+        // `when` and `must` of the parameters, then the `must` of the statement(s) with
+        // the operation as context node (§7.5.3).
+        let root = DNode::root(&tree);
+        let Some(node) = root.find(&parent).and_then(|p| {
+            p.children()
+                .into_iter()
+                .find(|c| c.0.snode.is_some_and(|x| std::ptr::eq(x, s)))
+        }) else {
+            return Ok(out);
+        };
+        for c in io.iter().flat_map(|i| i.musts.iter()).chain(&s.musts) {
+            match self.holds(&tree, c, &node) {
+                Ok(true) => {}
+                Ok(false) => out.push(Issue {
+                    path: op.clone(),
+                    message: match &c.message {
+                        Some(m) => m.clone(),
+                        None => format!("`must {}` is false", c.source),
+                    },
+                }),
+                Err(e) => out.push(Issue {
+                    path: op.clone(),
+                    message: format!("`must {}` cannot be evaluated: {e}", c.source),
+                }),
+            }
+        }
+        self.v_xpath(&tree, &node, &mut out);
+        out.extend(tree.cycles.take());
+        Ok(out)
+    }
+}
+
+// -- what a modification must clean up (RFC 7950 §8.2) ------------------------------
+
+impl SchemaSet {
+    /// The data nodes whose `when` is false: the node itself, not what is below it
+    /// (which goes with it, §7.21.5). Order is document order. A `when` that cannot be
+    /// evaluated does not count.
+    pub fn nodes_with_false_when(&self, root: &Node) -> Vec<Path> {
+        let tree = Tree::new(self, root, Scope::new("", Default::default()));
+        let mut out = Vec::new();
+        self.false_whens(&tree, &DNode::root(&tree), &mut out);
+        out
+    }
+
+    fn false_whens<'a>(&'a self, tree: &Tree<'a>, node: &DNode<'a>, out: &mut Vec<Path>) {
+        for child in node.children() {
+            let (Some(_), Some(s)) = (child.0.node, child.0.snode) else {
+                continue;
+            };
+            let false_when = child.0.inh.iter().copied().chain(s.whens.iter()).any(|c| {
+                let ctx = match (c.on_parent, child.parent()) {
+                    (true, Some(p)) => p,
+                    _ => child.dummy(),
+                };
+                self.holds(tree, c, &ctx) == Ok(false)
+            });
+            if false_when {
+                out.push(child.path());
+            } else {
+                self.false_whens(tree, &child, out);
+            }
+        }
     }
 }

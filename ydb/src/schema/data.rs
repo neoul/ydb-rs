@@ -1,9 +1,7 @@
 //! Checking data against a [`SchemaSet`].
 
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
-use std::rc::Rc;
 
 use super::types::{QName, Type, TypeEnv};
 use super::xtree::{DNode, Scope, Tree};
@@ -279,11 +277,7 @@ impl SchemaSet {
     pub fn validate(&self, root: &Node, strict: bool) -> Vec<Issue> {
         let mut out = Vec::new();
         let mut path = Path::root();
-        let tree = Tree {
-            set: self,
-            root,
-            scope: RefCell::new(Rc::new(Scope::new("", Default::default()))),
-        };
+        let tree = Tree::new(self, root, Scope::new("", Default::default()));
         self.v_children(
             root,
             &self.roots,
@@ -296,11 +290,12 @@ impl SchemaSet {
         );
         // `when` and `must` (RFC 7950 §7.5.3, §7.21.5).
         self.v_xpath(&tree, &DNode::root(&tree), &mut out);
+        out.extend(tree.cycles.take());
         out
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn v_children<'a>(
+    pub(super) fn v_children<'a>(
         &'a self,
         n: &Node,
         schema: &'a [SNode],
@@ -347,7 +342,7 @@ impl SchemaSet {
         out: &mut Vec<Issue>,
     ) {
         // State data (config false) is not required to be present.
-        for s in schema.iter().filter(|s| s.config) {
+        for s in schema.iter().filter(|s| s.config || x.operation.get()) {
             match &s.kind {
                 // §8.1: not required while the node or an ancestor has a `when` that is false.
                 SKind::Leaf {
@@ -555,4 +550,78 @@ pub(super) fn case_present(n: &Node, case: &SNode) -> bool {
         SKind::Choice { .. } | SKind::Case => case_present(n, c),
         _ => n.get(&c.name).is_some(),
     })
+}
+
+// -- choices with data in several cases (RFC 7950 §8.2) -----------------------------
+
+impl SchemaSet {
+    /// For every choice that has data in more than one case, the data nodes of each
+    /// of those cases (nodes below the choice's parent, nested choices included).
+    pub fn case_conflicts(&self, root: &Node) -> Vec<Vec<Vec<Path>>> {
+        let mut out = Vec::new();
+        self.conflicts_in(root, &self.roots, &mut Path::root(), &mut out);
+        out
+    }
+
+    fn conflicts_in(
+        &self,
+        n: &Node,
+        schema: &[SNode],
+        path: &mut Path,
+        out: &mut Vec<Vec<Vec<Path>>>,
+    ) {
+        for s in schema {
+            match &s.kind {
+                SKind::Choice { .. } => {
+                    let present: Vec<&SNode> =
+                        s.children.iter().filter(|c| case_present(n, c)).collect();
+                    if present.len() > 1 {
+                        out.push(
+                            present
+                                .iter()
+                                .map(|c| {
+                                    let mut v = Vec::new();
+                                    case_nodes(n, c, path, &mut v);
+                                    v
+                                })
+                                .collect(),
+                        );
+                    }
+                    for c in present {
+                        self.conflicts_in(n, &c.children, path, out);
+                    }
+                }
+                SKind::Container { .. } => {
+                    if let Some(c) = n.get(&s.name) {
+                        path.push(Seg::Key(s.name.clone()));
+                        self.conflicts_in(c, &s.children, path, out);
+                        path.pop();
+                    }
+                }
+                SKind::List { .. } => {
+                    if let Some(l) = n.get(&s.name) {
+                        for (seg, e) in l.entries() {
+                            path.push(Seg::Key(s.name.clone()));
+                            path.push(seg);
+                            self.conflicts_in(e, &s.children, path, out);
+                            path.pop();
+                            path.pop();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The data nodes of `case` that exist in `n`, as paths below `path`.
+fn case_nodes(n: &Node, case: &SNode, path: &Path, out: &mut Vec<Path>) {
+    for c in &case.children {
+        match c.kind {
+            SKind::Choice { .. } | SKind::Case => case_nodes(n, c, path, out),
+            _ if n.get(&c.name).is_some() => out.push(path.join(Seg::Key(c.name.clone()))),
+            _ => {}
+        }
+    }
 }

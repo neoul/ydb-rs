@@ -11,6 +11,9 @@ const YANG: &str = "module sys { yang-version 1.1; namespace \"urn:s\"; prefix s
     list user { key name; leaf name { type string; } leaf uid { type uint8; } }
   }
   container other { leaf x { type string; } }
+  container feature { leaf mode { type string; }
+    leaf extra { type string; when \"../mode = 'on'\"; } }
+  container pick { choice c { case a { leaf a { type string; } } case b { leaf b { type string; } } } }
 }";
 
 fn build(tag: String) -> impl Fn() -> SchemaSet {
@@ -261,6 +264,68 @@ fn diff_lists_creates_replaces_and_deletes() {
         .diff(Store::Running, Store::Candidate, "/nope")
         .unwrap()
         .is_empty());
+}
+
+// --- what a modification cleans up (RFC 7950 8.2, 8.3.2) ---------------------------
+
+#[test]
+fn data_written_under_a_false_when_is_refused_and_the_store_is_unchanged() {
+    let mut d = ds("when-refuse");
+    let e = d
+        .edit("a", Store::Running, "/feature", "mode: off\nextra: x\n")
+        .unwrap_err();
+    assert!(
+        matches!(&e, Error::Validation(m) if m.contains("unknown-element")),
+        "{e}"
+    );
+    assert_eq!(d.get(Store::Running, "/feature/mode"), None);
+    // the same data with a true `when` is accepted
+    d.edit("a", Store::Running, "/feature", "mode: on\nextra: x\n")
+        .unwrap();
+    assert_eq!(
+        d.get(Store::Running, "/feature/extra").as_deref(),
+        Some("x")
+    );
+}
+
+#[test]
+fn a_change_that_makes_a_when_false_deletes_the_node() {
+    let mut d = ds("when-delete");
+    d.edit("a", Store::Running, "/feature", "mode: on\nextra: x\n")
+        .unwrap();
+    let ch = d
+        .edit("a", Store::Running, "/feature", "mode: off\n")
+        .unwrap();
+    assert_eq!(d.get(Store::Running, "/feature/extra"), None);
+    assert_eq!(
+        d.get(Store::Running, "/feature/mode").as_deref(),
+        Some("off")
+    );
+    assert!(
+        ch.iter()
+            .any(|c| c.op == Op::Delete && c.path.to_string().ends_with("extra")),
+        "{ch:?}"
+    );
+}
+
+#[test]
+fn creating_data_in_a_case_deletes_the_other_cases() {
+    let mut d = ds("choice");
+    d.edit("a", Store::Running, "/pick", "a: 1\n").unwrap();
+    let ch = d.edit("a", Store::Running, "/pick", "b: 2\n").unwrap();
+    assert_eq!(d.get(Store::Running, "/pick/a"), None);
+    assert_eq!(d.get(Store::Running, "/pick/b").as_deref(), Some("2"));
+    assert!(ch.iter().any(|c| c.op == Op::Delete), "{ch:?}");
+}
+
+#[test]
+fn one_request_with_data_in_two_cases_is_invalid() {
+    let mut d = ds("choice-two");
+    let e = d
+        .edit("a", Store::Running, "/pick", "a: 1\nb: 2\n")
+        .unwrap_err();
+    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert_eq!(d.get(Store::Running, "/pick/a"), None);
 }
 
 // --- locks --------------------------------------------------------------------------

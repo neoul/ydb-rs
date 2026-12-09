@@ -92,6 +92,68 @@ fn norm(p: &str) -> Result<Path> {
     }
 }
 
+/// What a modification must clean up (RFC 7950 §8.2, §8.3.2), given the tree `before`:
+/// - when it creates data in a case of a choice, the data of the other cases is deleted;
+/// - a node whose `when` the modification made false is deleted;
+/// - data the request itself wrote under a false `when` is refused (`unknown-element`).
+///
+/// Nodes with a false `when` before the request, and several cases that all changed,
+/// are left for validation to report.
+fn settle(db: &mut Ydb, before: &Node) -> Result<()> {
+    let mut req = Vec::new();
+    diff_nodes(before, db.root(), &Path::root(), &mut req);
+    let touched = |p: &Path| req.iter().any(|c| overlaps(&c.path, p));
+    let pre: Vec<Path> = match db.schema() {
+        Some(s) => s.nodes_with_false_when(before),
+        None => return Ok(()),
+    };
+    for _ in 0..32 {
+        let (conflicts, falses) = {
+            let s = db.schema().expect("checked above");
+            (
+                s.case_conflicts(db.root()),
+                s.nodes_with_false_when(db.root()),
+            )
+        };
+        let mut changed = false;
+        for groups in conflicts {
+            let new: Vec<usize> = (0..groups.len())
+                .filter(|&i| groups[i].iter().any(&touched))
+                .collect();
+            if let [keep] = new[..] {
+                for (i, g) in groups.iter().enumerate() {
+                    if i != keep {
+                        for p in g {
+                            db.remove(&p.to_string())?;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            continue;
+        }
+        for p in falses {
+            if pre.contains(&p) {
+                continue;
+            }
+            if touched(&p) {
+                return Err(Error::Validation(format!(
+                    "{p}: `when` is false, the node cannot be created or changed \
+                     (unknown-element, RFC 7950 §8.3.2)"
+                )));
+            }
+            db.remove(&p.to_string())?;
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
@@ -322,6 +384,9 @@ impl Datastores {
         let before = self.db(s).root().clone();
         let db = self.db_mut(s);
         let mut res = f(db);
+        if res.is_ok() {
+            res = settle(db, &before);
+        }
         if res.is_ok() && s.always_valid() {
             if let Some(i) = db.validate().first() {
                 res = Err(Error::Validation(format!("{i}")));
