@@ -107,10 +107,12 @@ of it is scheduled.
   new message type makes an older peer drop the connection (`decode` fails, the link closes);
   not compatible with the C libydb wire format. Frames are one JSON document each, up to
   64 MiB, and are held whole in memory.
-- **Alias expansion:** the YAML text of a `Whisper` (and any `Node::from_yaml` input) is parsed
-  by a loader that copies the node at every alias, so a small message can expand to a very
-  large tree (244 bytes became 203,886 nodes in 157 ms; measured 2026-12-10 in a scratch test).
-  A peer can send such a `Whisper` today. The new design rejects aliases on the wire.
+- **Alias expansion (normal loader behavior; a problem only for untrusted input):** the YAML
+  text of a `Whisper` (and any `Node::from_yaml` input) is parsed by a loader that copies the
+  node at every alias, as loaders for owned trees usually do, so a small message can expand to
+  a very large tree (244 bytes became 203,886 nodes in 157 ms; measured 2026-12-10 in a scratch test).
+  A peer can send such a `Whisper` today, and the TCP transport has no authentication. The new
+  design rejects aliases on the wire because the wire is untrusted input and needs no aliases.
 - **Security:** TCP has no authentication, authorization or encryption, and an empty host
   listens on `0.0.0.0`. `writable` is trusted as the subscriber declares it in `Hello`.
 - **YANG features are not shared:** schemas attached with `Ydb::attach` (`mount.rs`) are not
