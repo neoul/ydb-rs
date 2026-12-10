@@ -21,7 +21,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | R5 | Request/response with an acknowledgement, as a synchronous and an asynchronous API. |
 | R6 | Stateless messaging (nothing is stored) is possible. |
 | R7 | The same channel carries commands, status and other information. |
-| R8 | The transport can be extended; the serialization is chosen later (JSON first). |
+| R8 | The transport can be extended; the serialization is YAML to start with and can be replaced. |
 | R9 | The hub can be redundant (two or more processes). |
 | R10 | The hub owns several `ydb` (datablock) and `yangdb` (store) instances. |
 
@@ -139,7 +139,7 @@ The hub can run as two or more processes. **Open:** the design is not decided. W
 ```
 hub semantics      claims, ownership, subscriptions, requests, ack, instances
 session            Hello (version, codec, roles, lease), keep-alive, reconnect
-codec              message <-> bytes. JSON first; chosen per connection in Hello
+codec              message <-> bytes. YAML (wire subset) first; chosen per connection in Hello
 transport          message channel: send and receive one byte string at a time, pluggable
   (stream transports add framing inside: length-prefixed frames, shared helper)
 ```
@@ -153,9 +153,11 @@ transport          message channel: send and receive one byte string at a time, 
   datagrams, a shared-memory queue) pass messages through, so there is no double length
   prefix. The three existing transports become implementations; others can be added without
   touching the layers above.
-- **Codec**: JSON for now. A new codec (MessagePack, CBOR, protobuf and so on) can be added
-  later. How the codec is chosen is **open**: `Hello` is read before any codec is agreed, so
-  either `Hello` is always JSON, or the frame header carries a one-byte codec tag.
+- **Codec**: YAML for now, in a fixed **wire subset** (see "Wire YAML"). A new codec
+  (JSON, MessagePack, CBOR, protobuf and so on) can be added later and is named in `Hello`.
+  `Hello` and `Welcome` are read before any codec is agreed, so they are always in the wire
+  YAML, whatever codec is chosen afterwards (the same approach as NATS `INFO`/`CONNECT` and
+  Kafka `ApiVersions`: the first messages have a fixed form).
 - The session layer adds what the current protocol lacks: a protocol version, unknown
   message types that are answered with an error instead of dropping the connection, and
   reconnection.
@@ -167,6 +169,90 @@ transport          message channel: send and receive one byte string at a time, 
   snapshot on a connection delays heartbeats and acks behind it, which can expire a
   liveliness lease. **Open:** split large messages into fragments, give small messages
   priority on the connection, or leave it to a multiplexing transport (QUIC, HTTP/2).
+
+## Wire YAML
+
+The default codec writes every message as one YAML document in a fixed subset. The data is
+YAML already (`Node::to_yaml`, `Node::from_yaml`, the `yaml-rust2` dependency), so envelope
+and payload use one syntax and need no conversion such as the old `kind`/`value`/`tag`
+split. Rules (my call; **open** whether `yaml-rust2` can enforce them):
+
+- one message is exactly one document; no `---` stream of several;
+- block style only (no flow `{}` or `[]`), so the form of a message is predictable;
+- no anchors, aliases or merge keys (they allow a small input to expand without limit);
+- tags only where the data model uses them (`!yang!` and the like, in payloads);
+- all scalars are read as **strings** and converted by the field they are in (`proto.min` is
+  an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
+  and `1e3` mean what the field says; this is how `Node` already holds scalars;
+- the size limit of the frame applies before parsing.
+
+Not measured: speed and size against JSON or a binary codec. Not checked: that the parser
+rejects what the subset forbids.
+
+## Session handshake
+
+One round trip, in wire YAML, before any other message. The peer offers, the hub chooses
+(as WebSocket subprotocols and gRPC `grpc-accept-encoding` do; Kafka `ApiVersions` uses
+version ranges). Everything on this page is a proposal; **open** where marked.
+
+```yaml
+# peer -> hub
+type: hello
+proto:
+  min: 1
+  max: 1
+name: fan-agent          # logical name
+id: fan-agent.4321       # unique per connection; becomes the provider id
+roles:
+  - provider
+  - consumer
+codecs:                  # in order of preference
+  - yaml
+lease_ms: 10000          # a message at least this often, else the peer is lost
+max_frame: 1048576       # largest message this peer accepts
+features: []             # optional capabilities, e.g. fragment, compress
+auth: null               # open
+```
+
+```yaml
+# hub -> peer
+type: welcome
+proto: 1                 # highest version in both ranges
+codec: yaml              # first of the peer's codecs that the hub supports
+peer_id: fan-agent.4321
+lease_ms: 10000          # the hub may adjust it
+heartbeat_ms: 3000
+max_frame: 1048576       # the smaller of the two
+features: []             # the intersection
+hub:
+  id: hub-a.17
+  state: active          # or standby (redundancy, open)
+instances:               # shape open, see "The hub and its instances"
+  - name: main
+    kind: ydb
+  - name: cfg
+    kind: yangdb
+```
+
+```yaml
+# hub -> peer, then the hub closes the connection
+type: error
+code: unsupported_version
+message: hub supports proto 2..3
+supported:
+  min: 2
+  max: 3
+```
+
+Error codes (candidates): `unsupported_version`, `no_common_codec`, `bad_hello`,
+`unauthorized`, `duplicate_id`.
+
+Rules (my call): `hello` must be the first message and arrive within a few seconds, else the
+hub closes; before `welcome` a small fixed frame limit applies (for example 64 KiB), after it
+`max_frame`; unknown fields are ignored and a version only adds fields; after the handshake
+an unknown message type is answered with an `error` and the connection stays open (the
+current code drops it). The old `writable` flag has no counterpart: a consumer sends
+requests to the owner, and a peer that writes declares the `provider` role.
 
 ## Prior art
 
@@ -194,9 +280,10 @@ specifications (which are not in `docs/standards/`):
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
 | Hub owns several `ydb` and `yangdb` instances | owner |
 | Hub redundancy is a goal | owner (design open) |
-| Transport is pluggable; JSON first | owner |
+| Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
 | Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
-| Codec negotiated in `Hello` | my call |
+| Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
+| Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Message type means message kind: State, Event, Request/Response | owner |
 | Term names (hub, peer, provider, consumer, claim, strength, liveliness) | owner, DDS style |
 
@@ -207,11 +294,17 @@ Everything below is open; nothing is implemented.
 - **Instance addressing:** how messages name an instance and a `yangdb` datastore.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
   state to the standby; how peers pick a hub; how the active hub is decided.
-- **Framing and codec:** how `Hello` is read before the codec is agreed (always JSON, or a
-  codec tag in the frame header); whether the stream frame header gets version and flags;
+- **Framing and codec:** whether the stream frame header gets version and flags;
   the frame size limit as a hub setting; fragmentation or priority so that large messages do
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
+- **Wire YAML:** whether `yaml-rust2` can enforce the subset (no anchors and aliases, one
+  document, a size limit before parsing); speed and size compared with JSON and a binary
+  codec (not measured); how `Node` tags map to the wire.
+- **Handshake:** whether a reconnecting peer keeps its `id` (and what stops a second
+  connection with it, `duplicate_id`); who decides the lease (the hub adjusting the peer's
+  value is assumed); the form of `auth` (it needs TLS or a local socket, because `hello` is
+  plain text); `features` names; the time allowed for `hello`.
 - **Pattern syntax** for subscriptions and claims; whether claims can use wildcards.
 - **`on_lost` default and the "stale" mark;** lease duration defaults and the heartbeat
   interval.
