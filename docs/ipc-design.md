@@ -152,22 +152,18 @@ payload:                     timeout_ms: 4990  # time left    state: reset
                                action: reset
 ```
 
-### Message id and message tag
+### Message id
 
-Two more optional fields on every message, separate from the request `id` (my call, 2026-12-11;
-the owner asked for them "to tell messages apart"; the exact use is open):
+An optional field `mid` on every message, separate from the request `id` (owner's request,
+2026-12-11; the details are my call):
 
 - **`mid`** (message id): chosen by the sender, unique per sender and connection (a counter).
   It names *this message* for logs, traces and duplicate detection. A reply carries
   `re: <mid>` of the message it answers. `id` stays the request/ack correlation key and a
   message may have both; a message with only `mid` gets no reply (the one-reply rule is about
   `id`).
-- **`tag`**: a short free text label chosen by the sender, opaque to the hub, copied into the
-  reply and into forwarded `state`/`event` messages. It tells apart messages of one kind in
-  logs and filters (for example `tag: fan-reset-ui`). It is not a path, not a type and not
-  used for routing; `sub: <id>` stays the subscription label.
-- Both are limited by `max_frame` and count as scalars in the wire checks (length limit
-  open, 64 bytes proposed).
+- It counts as a scalar in the wire checks (length limit open, 64 bytes proposed).
+- A message tag was considered and left out by the owner.
 
 ### Late replies, retries and cancel
 
@@ -529,7 +525,7 @@ specifications (which are not in `docs/standards/`):
 | Hub redundancy is a goal | owner (design open) |
 | Request/response matches 1:1: one terminal reply per `id`, guaranteed by the hub | owner (2026-12-11); the rules under "Requests, answers and acknowledgements" are my calls |
 | Request identity is the pair `(from, id)`; the hub does not rewrite `id`; hub sets `from`, checks the responder, rejects duplicate pending ids | owner's choice (2026-12-11); the three checks are my call |
-| Optional `mid` (message id) and `tag` (opaque label) on every message | owner's request; semantics my call |
+| Optional `mid` (message id) on every message; no message tag | owner's request; semantics my call |
 | A request addresses one concrete path with one owner; others are errors | my call |
 | At-most-once, no duplicate detection | my call |
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
@@ -576,7 +572,7 @@ Everything below is open; nothing is implemented.
   interval.
 - **`end2end` for State writes:** what exactly is confirmed.
 - **Equal strengths:** the rule above (first claim wins) is a proposal.
-- **Requests:** `mid`/`tag` length limits and whether the hub may filter on `tag`;
+- **Requests:** `mid` length limit and duplicate detection by `mid`;
   the default and the limit of `timeout_ms`; whether `accepted` exists;
   scatter-gather (one request to many owners, answers gathered) as its own message type;
   whether the hub should send `cancel` to the owner when the requester disconnects, and what
