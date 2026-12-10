@@ -324,8 +324,8 @@ Everything below is open; nothing is implemented.
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
 - **Wire YAML:** implement the checked subset as a function with tests in the repository
-  (the scratch test is not kept); decide how empty collections and absent values are written
-  (decided: flow style is allowed, `[]` and `{}` are the empty values, an absent value is an omitted key); speed and size compared with JSON
+  (the scratch test is not kept; flow style is allowed, so only aliases, anchors, merge keys,
+  extra documents and the limits are checked); speed and size compared with JSON
   and a binary codec (not measured); how `Node` tags map to the wire.
 - **Handshake:** whether a reconnecting peer keeps its `id` (and what stops a second
   connection with it, `duplicate_id`); who decides the lease (the hub adjusting the peer's
