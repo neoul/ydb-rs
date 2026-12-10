@@ -397,6 +397,26 @@ Findings that changed the plan:
   error. A value that merely mentions a handle is changed. This is a loader bug independent
   of the wire (see Remaining work).
 
+### `%TAG` directives (YAML 1.2.2 §6.8.2, §9.1, §9.2; checked 2026-12-11)
+
+Read: §6.8, §6.8.2 with its two sub-sections, §9.1 and §9.2 in full, the start of §6.9.1.
+
+- A `%TAG` directive stands at the **start of a document** and a `---` line must end the list
+  of directives (§9.1.2, §9.1.5). Inside a document a line that starts with `%` is content.
+  A second document may have directives only after the first was ended with `...` (§9.2).
+- It applies to **that document only**; documents are independent (§9.1, example 6.21).
+- Several `%TAG` directives are allowed; only the same handle twice in one document is an
+  error (§6.8.2). A named handle such as `!yang!` must be declared before it is used (§6.8.2.1).
+- Prepending `%TAG` lines and `---` to a text is therefore valid only for a text with one
+  document, no directives of its own and not starting with `---`; otherwise the second `---`
+  opens a new document that has no handles, or the user's `%` line becomes content. This is
+  why the loader scans for real tags instead (see the table of costs in the pull request #9).
+- `yaml-rust2` 0.13.2 differs from the specification in two ways (tried): it keeps only the
+  **last** of several `%TAG` directives of a document, so `!yang!` and `!ydb!` cannot both be
+  declared; and it accepts the same handle declared twice. It does not read a directive that
+  follows a byte order mark. One directive with bare text, a directive after `...`, and a
+  directive per document all work.
+
 ## Session handshake
 
 One round trip, in wire YAML, before any other message. The peer offers, the hub chooses
