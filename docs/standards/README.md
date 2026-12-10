@@ -13,8 +13,8 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | `rfc7951.txt` | JSON Encoding of Data Modeled with YANG | Format of `Ydb::encode_json` / `decode_json` (`schema/json.rs`). Read: §3 to §7 in full |
 | `rfc9254.txt` | Encoding of Data Modeled with YANG in CBOR | CBOR encoding (`schema/cbor.rs`). Read: §3, §3.3, §4.1-4.3, §6, §9.3 |
 | `rfc9595.txt` | YANG SID | Where SID (`.sid`) files come from, for CBOR (RFC 9254) SIDs. Read: §2.4, §6.4.3, §6.4.4; the rest, including the `.sid` file format (§4), not read |
-| `rfc6241.txt` | NETCONF | Datastore operations for phase 3 (`../plan-yang-datastore.md`). Used by `ydb/src/store.rs`. Read: §7.5 lock, §8.3.1 candidate; rest not read |
-| `rfc5717.txt` | NETCONF Partial Lock | Subtree locks of `Datastores` (`../plan-yang-datastore.md`). Read: §2.1, §2.2, §2.4 to §2.6; §3 (security), §4 (IANA) and the XML schema not read |
+| `rfc6241.txt` | NETCONF | Datastore operations for phase 3 (`../yang-datastore-design.md`). Used by `ydb/src/store.rs`. Read: §7.5 lock, §8.3.1 candidate; rest not read |
+| `rfc5717.txt` | NETCONF Partial Lock | Subtree locks of `Datastores` (`../yang-datastore-design.md`). Read: §2.1, §2.2, §2.4 to §2.6; §3 (security), §4 (IANA) and the XML schema not read |
 | `rfc8342.txt` | NMDA | Datastore model for phase 3. Read: §5 to §5.2, §6; §7 (the `ietf-datastores` and `ietf-origin` modules); §5.3 (operational) only skimmed |
 | `rfc8340.txt` | YANG Tree Diagrams | Format of `schema().tree()` |
 | `rfc8525.txt` | YANG Library | Describes which modules, revisions and features a schema has (obsoletes RFC 7895); used by schema mount |
@@ -37,7 +37,7 @@ here without warnings.
 | `ietf-yang-metadata@2016-08-05.yang` | RFC 7952 | `md:annotation`; RFC 7952 itself is not downloaded or read |
 | `ietf-netconf@2011-06-01.yang` | RFC 6241 | NETCONF operations and error types (`lock`, `commit`, ...) |
 | `ietf-netconf-partial-lock@2009-10-19.yang` | RFC 5717 | `partial-lock`, `partial-unlock`, `lock-id` (`uint32`). RFC 5717 gives the protocol as XML Schema; this YANG form was written for the repository, its text says "published as RFC 5717" |
-| `ietf-yang-library@2019-01-04.yang` | RFC 8525 | YANG library (schema mount, `../plan-yang-datastore.md`) |
+| `ietf-yang-library@2019-01-04.yang` | RFC 8525 | YANG library (schema mount, `../yang-datastore-design.md`) |
 | `ietf-inet-types@2013-07-15.yang`, `ietf-yang-types@2013-07-15.yang` | RFC 6991 | Imported by `ietf-netconf` and `ietf-yang-library`; RFC 6991 is not downloaded or read |
 
 ## Updating

@@ -1,4 +1,4 @@
-//! A schema attached at a path (docs/plan-yang-datastore.md, phase 1).
+//! A schema attached at a path (docs/yang-datastore-design.md, phase 1).
 //!
 //! `Ydb::attach("/devices/device[name=*]/config", schema)` makes everything at
 //! and below those nodes follow `schema`, as if that subtree were a data tree

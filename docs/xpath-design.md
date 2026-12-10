@@ -53,7 +53,7 @@ cleanly), and recognizing common patterns by hand (allowed, but incomplete).
   leaves it to the implementation and tells modules not to rely on it.
 - Numbers are `f64` as in XPath; 64-bit integers lose precision (RFC 7950 §6.4 says so).
 - The tree an expression sees is the root of the store the data is in. With a schema
-  attached at a path (see `plan-yang-datastore.md`) that is the root of that attachment.
+  attached at a path (see `yang-datastore-design.md`) that is the root of that attachment.
 
 ## Not covered
 
