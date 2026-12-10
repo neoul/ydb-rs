@@ -204,6 +204,37 @@ not kept), on the parser's event stream:
 | byte order mark | enforceable: reject a text that starts with U+FEFF |
 | depth, node count, size | enforceable by counting events; the size is checked before parsing; the parser stops nested flow collections at about 256 levels by itself (100000 `[` returned an error in under a millisecond, no stack overflow) |
 
+### Byte order mark
+
+A byte order mark (BOM) is the character U+FEFF at the start of a text. UTF-16 and UTF-32
+need it to tell the byte order; UTF-8 does not, but some editors (mainly on Windows) write
+it as the bytes `EF BB BF` to mark a file as UTF-8. YAML 1.2.2 §5.2 says a processor must
+support UTF-8 and UTF-16, that a stream that begins with a BOM takes its encoding from it,
+and that a BOM may appear at the start of any document.
+
+State in this code base (checked 2026-12-11):
+
+- `yaml-rust2` 0.13.2 handles a BOM only in its byte decoder (`YamlDecoder`), which builds a
+  tree with its own loader (that expands aliases, so it cannot be used on the wire). The
+  `&str` scanner that `ydb/src/yaml.rs` and the wire check use does not: `scanner.rs` has a
+  `TODO(chenyh) BOM`, and a BOM is read as part of the first scalar.
+- So `Node::from_yaml("\u{feff}a: 1\n")` returns no error and a map with the key
+  `"\u{feff}a"`; `"\u{feff}{\"a\": 1}"` gives the key `"\u{feff}{\"a\""`. A file saved with a
+  BOM loads with a silently wrong first key. This is a bug of the loader, independent of the
+  wire.
+
+Decisions:
+
+- **On the wire a BOM is rejected** (owner, 2026-12-11): the wire is UTF-8 only and a peer
+  that adds one has a configuration problem that should be reported, not hidden.
+- **The loader should accept it**: remove one leading U+FEFF before parsing (in
+  `parse_documents`), as the specification allows. No change to `yaml-rust2` is needed
+  (it would be the scanner's `TODO`; stripping in our own code is one line). A scratch test
+  showed that after removing one leading BOM, block and JSON texts parse like the same
+  texts without it; a second BOM stays in the data; a BOM inside a value is untouched; a
+  UTF-16 text is not valid UTF-8 and fails before parsing. Not implemented (see Remaining
+  work).
+
 ### JSON as wire YAML
 
 YAML 1.2 was made to be a superset of JSON: the history in YAML 1.2.2 §1.2 says that "its
@@ -355,7 +386,12 @@ Everything below is open; nothing is implemented.
 - **Wire YAML:** implement the checked subset as a function with tests in the repository
   (the scratch tests are not kept; flow style is allowed, so aliases, anchors, merge keys,
   extra documents, duplicate and complex keys, a byte order mark and the limits are checked;
-  all of these were tried in the scratch crate and work on the event stream); speed and size compared with JSON
+  all of these were tried in the scratch crate and work on the event stream);
+- **BOM in the loader:** strip one leading U+FEFF in `parse_documents` (`ydb/src/yaml.rs`) so
+  that files saved with a BOM load correctly (today the first key gets a `\u{feff}` prefix
+  without an error); needs its own branch with a success and a failure test (BOM removed;
+  second BOM kept, UTF-16 bytes rejected) and a CHANGELOG "Fixed" line; the wire keeps
+  rejecting a BOM; speed and size compared with JSON
   and a binary codec (not measured); how `Node` tags map to the wire.
 - **Handshake:** whether a reconnecting peer keeps its `id` (and what stops a second
   connection with it, `duplicate_id`); who decides the lease (the hub adjusting the peer's
