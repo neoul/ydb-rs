@@ -179,8 +179,10 @@ split. Rules (my call; checked against `yaml-rust2`, see below):
 
 - one message is exactly one document; no `---` stream of several;
 - block and flow style are both allowed. Flow style gives the empty list `[]` and the empty
-  map `{}` and lets a plain JSON library produce a message (JSON is read as YAML 1.2; not
-  checked against the specification text);
+  map `{}` and lets a plain JSON library produce a message (see "JSON as wire YAML");
+- mapping keys are unique and the message has no byte order mark: the parser accepts
+  duplicate keys, so the wire check must reject them (YAML 1.2.2 §3.2.1.3 requires unique
+  keys, JSON does not);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
 - tags only where the data model uses them (`!yang!` and the like, in payloads);
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
@@ -198,6 +200,30 @@ not kept), on the parser's event stream:
 | block style only | tried and **dropped as a rule** (see the decision table): it can be detected by looking at the character at the event's position (`[` or `{`), but it gave no safety or simplicity and made empty collections impossible to write |
 | scalars are strings | yes: every scalar event carries its text and a style (plain, single, double quoted); `no`, `0x64`, `1e3`, `null`, `007` all arrive as plain text, and `'null'` is told apart from `null` by the style |
 | depth, node count, size | enforceable by counting events; the size is checked before parsing; the parser stops nested flow collections at about 256 levels by itself (100000 `[` returned an error in under a millisecond, no stack overflow) |
+
+### JSON as wire YAML
+
+YAML 1.2 was made to be a superset of JSON: the history in YAML 1.2.2 §1.2 says that "its
+primary focus was making YAML a strict superset of JSON", and several rules exist only for
+that purpose (§5.1 all non-C0 characters in quoted scalars, §6.6 no final line break needed,
+§7.4.2 a value may follow a JSON-like key without a space, as in `{"a":1}`; the spec file is
+`docs/standards/yaml-1.2.2.html`; the specification gives no one-line statement that every
+JSON text is valid YAML, so this is read from those rules). One difference is stated in the
+text: YAML mappings need unique keys (§3.2.1.3), JSON does not forbid duplicates.
+
+`yaml-rust2` 0.13.2 was given 17 JSON texts (objects, arrays, nested and empty collections,
+no spaces after colons, pretty printed, tab indentation, no final newline, top-level
+scalars, `\u00e9`, a surrogate pair, `\u0000`, `\/`, raw Korean and emoji, numbers such as
+`-0`, `1E+2` and `12345678901234567890`, an empty key, a 10,000-character string). All were
+parsed with the same strings that a JSON parser gives, and numbers arrive as text, so large
+integers are not rounded. Differences found:
+
+- a **duplicate key** is accepted without an error (two `a` scalars in one mapping);
+- a text that is not JSON, `{"a": 1,}` (trailing comma), is also accepted: the parser is
+  more lenient than JSON, which does not matter for reading JSON, but a JSON peer's text is
+  not validated as JSON;
+- a **byte order mark** in a `&str` is not removed: `\u{feff}{"a": 1}` was read as one plain
+  scalar. The wire rejects a message that starts with one.
 
 Consequences and findings:
 
@@ -324,8 +350,9 @@ Everything below is open; nothing is implemented.
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
 - **Wire YAML:** implement the checked subset as a function with tests in the repository
-  (the scratch test is not kept; flow style is allowed, so only aliases, anchors, merge keys,
-  extra documents and the limits are checked); speed and size compared with JSON
+  (the scratch tests are not kept; flow style is allowed, so aliases, anchors, merge keys,
+  extra documents, duplicate keys, a byte order mark and the limits are checked; duplicate
+  key detection is not tried yet, the parser does not do it); speed and size compared with JSON
   and a binary codec (not measured); how `Node` tags map to the wire.
 - **Handshake:** whether a reconnecting peer keeps its `id` (and what stops a second
   connection with it, `duplicate_id`); who decides the lease (the hub adjusting the peer's
