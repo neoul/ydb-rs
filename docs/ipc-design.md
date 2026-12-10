@@ -180,9 +180,10 @@ split. Rules (my call; checked against `yaml-rust2`, see below):
 - one message is exactly one document; no `---` stream of several;
 - block and flow style are both allowed. Flow style gives the empty list `[]` and the empty
   map `{}` and lets a plain JSON library produce a message (see "JSON as wire YAML");
-- mapping keys are unique and the message has no byte order mark: the parser accepts
+- mapping keys are unique scalars and the message has no byte order mark: the parser accepts
   duplicate keys, so the wire check must reject them (YAML 1.2.2 §3.2.1.3 requires unique
-  keys, JSON does not);
+  keys, JSON does not); a key that is a list or a map (`? [a, b]`) is rejected (my call;
+  `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
 - tags only where the data model uses them (`!yang!` and the like, in payloads);
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
@@ -199,6 +200,8 @@ not kept), on the parser's event stream:
 | one document | enforceable: count `DocumentStart` events (0 and 2 are rejected; a leading `---` or a trailing `...` still counts one) |
 | block style only | tried and **dropped as a rule** (see the decision table): it can be detected by looking at the character at the event's position (`[` or `{`), but it gave no safety or simplicity and made empty collections impossible to write |
 | scalars are strings | yes: every scalar event carries its text and a style (plain, single, double quoted); `no`, `0x64`, `1e3`, `null`, `007` all arrive as plain text, and `'null'` is told apart from `null` by the style |
+| unique scalar keys | enforceable on the event stream with one set of keys per mapping (checked 2026-12-11): duplicates are found in block, flow and JSON mappings, nested ones and after a nested mapping; `'a'` and `"a"`, and `1` and `"1"`, count as the same key because keys are compared as text; the same key in different mappings or list entries is accepted; `? [a, b]` and `? {a: 1}` are rejected as complex keys. 4,900 keys (9,800 nodes) took 22 ms including parsing in a debug build |
+| byte order mark | enforceable: reject a text that starts with U+FEFF |
 | depth, node count, size | enforceable by counting events; the size is checked before parsing; the parser stops nested flow collections at about 256 levels by itself (100000 `[` returned an error in under a millisecond, no stack overflow) |
 
 ### JSON as wire YAML
@@ -351,8 +354,8 @@ Everything below is open; nothing is implemented.
   compared with other systems.
 - **Wire YAML:** implement the checked subset as a function with tests in the repository
   (the scratch tests are not kept; flow style is allowed, so aliases, anchors, merge keys,
-  extra documents, duplicate keys, a byte order mark and the limits are checked; duplicate
-  key detection is not tried yet, the parser does not do it); speed and size compared with JSON
+  extra documents, duplicate and complex keys, a byte order mark and the limits are checked;
+  all of these were tried in the scratch crate and work on the event stream); speed and size compared with JSON
   and a binary codec (not measured); how `Node` tags map to the wire.
 - **Handshake:** whether a reconnecting peer keeps its `id` (and what stops a second
   connection with it, `duplicate_id`); who decides the lease (the hub adjusting the peer's
