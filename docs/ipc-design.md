@@ -175,10 +175,12 @@ transport          message channel: send and receive one byte string at a time, 
 The default codec writes every message as one YAML document in a fixed subset. The data is
 YAML already (`Node::to_yaml`, `Node::from_yaml`, the `yaml-rust2` dependency), so envelope
 and payload use one syntax and need no conversion such as the old `kind`/`value`/`tag`
-split. Rules (my call; **open** whether `yaml-rust2` can enforce them):
+split. Rules (my call; checked against `yaml-rust2`, see below):
 
 - one message is exactly one document; no `---` stream of several;
-- block style only (no flow `{}` or `[]`), so the form of a message is predictable;
+- block and flow style are both allowed. Flow style gives the empty list `[]` and the empty
+  map `{}` and lets a plain JSON library produce a message (JSON is read as YAML 1.2; not
+  checked against the specification text);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
 - tags only where the data model uses them (`!yang!` and the like, in payloads);
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
@@ -193,16 +195,17 @@ not kept), on the parser's event stream:
 |---|---|
 | no anchors, aliases, merge keys | enforceable: anchors show as a non-zero anchor id and aliases as `Alias` events, so they can be rejected; the parser itself does not expand aliases |
 | one document | enforceable: count `DocumentStart` events (0 and 2 are rejected; a leading `---` or a trailing `...` still counts one) |
-| block style only | enforceable, by looking at the character at the event's position (`[` or `{`); six cases passed, including quoted scalars that contain brackets. Not tried: a flow collection after a tag (`!t [x]`) |
+| block style only | tried and **dropped as a rule** (see the decision table): it can be detected by looking at the character at the event's position (`[` or `{`), but it gave no safety or simplicity and made empty collections impossible to write |
 | scalars are strings | yes: every scalar event carries its text and a style (plain, single, double quoted); `no`, `0x64`, `1e3`, `null`, `007` all arrive as plain text, and `'null'` is told apart from `null` by the style |
 | depth, node count, size | enforceable by counting events; the size is checked before parsing; the parser stops nested flow collections at about 256 levels by itself (100000 `[` returned an error in under a millisecond, no stack overflow) |
 
 Consequences and findings:
 
-- **Empty collections and null have no block form.** `features: []` and `{}` are flow style,
-  and the subset forbids them. Proposal (open): an empty list or map is expressed by
-  omitting the key, and an absent value by omitting the key too; `~` is not used on the wire.
-  The examples above were changed to follow this.
+- **Flow style is allowed,** so an empty list is `[]`, an empty map `{}`, and a value that is
+  absent is left out (the key is omitted; `~` also reads as null in `Node`). The first
+  version of this subset forbade flow style so that every message had one shape; that
+  bought nothing (the parser gives the same events, the limits already bound depth and size)
+  and it left no way to write an empty collection.
 - **The existing loader expands aliases.** `Node::from_yaml` (`parse_documents`, `ydb/src/yaml.rs`)
   copies the node at each alias: a 244-byte input with 8 levels of 4 references became
   203,886 nodes in 157 ms (debug build), and each level multiplies the size. The wire parser
@@ -231,8 +234,8 @@ codecs:                  # in order of preference
   - yaml
 lease_ms: 10000          # a message at least this often, else the peer is lost
 max_frame: 1048576       # largest message this peer accepts
-# features:              # optional capabilities, e.g. fragment, compress (key omitted when empty)
-# auth:                  # open (key omitted when absent)
+features: []             # optional capabilities, e.g. fragment, compress
+# auth:                  # open; the key is omitted when there is none
 ```
 
 ```yaml
@@ -244,7 +247,7 @@ peer_id: fan-agent.4321
 lease_ms: 10000          # the hub may adjust it
 heartbeat_ms: 3000
 max_frame: 1048576       # the smaller of the two
-# features:              # the intersection (key omitted when empty)
+features: []             # the intersection
 hub:
   id: hub-a.17
   state: active          # or standby (redundancy, open)
@@ -304,6 +307,7 @@ specifications (which are not in `docs/standards/`):
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
 | Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
+| Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Message type means message kind: State, Event, Request/Response | owner |
 | Term names (hub, peer, provider, consumer, claim, strength, liveliness) | owner, DDS style |
@@ -321,7 +325,7 @@ Everything below is open; nothing is implemented.
   compared with other systems.
 - **Wire YAML:** implement the checked subset as a function with tests in the repository
   (the scratch test is not kept); decide how empty collections and absent values are written
-  (proposal: omit the key); flow collections after a tag; speed and size compared with JSON
+  (decided: flow style is allowed, `[]` and `{}` are the empty values, an absent value is an omitted key); speed and size compared with JSON
   and a binary codec (not measured); how `Node` tags map to the wire.
 - **Handshake:** whether a reconnecting peer keeps its `id` (and what stops a second
   connection with it, `duplicate_id`); who decides the lease (the hub adjusting the peer's
