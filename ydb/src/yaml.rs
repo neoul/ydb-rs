@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
-use yaml_rust2::scanner::{Marker, TScalarStyle};
+use yaml_rust2::scanner::{Marker, Scanner, TScalarStyle, Token, TokenType};
 
 use crate::error::{Error, Result};
 use crate::node::{Node, Value};
@@ -17,6 +17,9 @@ pub(crate) const YDB_PREFIX: &str = "tag:github.com/neoul/libydb/";
 
 /// Parse every document in `input`. Empty documents are skipped.
 pub(crate) fn parse_documents(input: &str) -> Result<Vec<Node>> {
+    // A leading UTF-8 byte order mark is not part of the text (YAML 1.2.2 §5.2); the scanner
+    // would read it as the first character of the first key.
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let src = rewrite_ydb_tags(input);
     let mut b = Builder::default();
     let mut parser = Parser::new_from_str(&src);
@@ -31,42 +34,57 @@ pub(crate) fn parse_documents(input: &str) -> Result<Vec<Node>> {
 
 /// `!ydb!name` / `!yang!name` → verbatim tags, so that inputs work with or
 /// without `%TAG` directives, in every document.
+///
+/// Only real tags are rewritten. The text is scanned with the YAML scanner and the
+/// places of the `Tag` tokens whose handle is `!ydb!` or `!yang!` are replaced; the same
+/// letters inside a quoted or plain string, a block scalar, a key or a comment are data and
+/// stay as they are. If the scanner fails, the input is returned unchanged and the parser
+/// reports the error.
 fn rewrite_ydb_tags(input: &str) -> std::borrow::Cow<'_, str> {
-    let input: std::borrow::Cow<'_, str> = rewrite_handle(input, "!ydb!", YDB_PREFIX);
-    match rewrite_handle(&input, "!yang!", crate::yang::YANG_PREFIX) {
-        std::borrow::Cow::Borrowed(_) => input,
-        std::borrow::Cow::Owned(s) => s.into(),
-    }
-}
-
-fn rewrite_handle<'a>(input: &'a str, handle: &str, prefix: &str) -> std::borrow::Cow<'a, str> {
-    if !input.contains(handle) {
+    if !input.contains("!ydb!") && !input.contains("!yang!") {
         return input.into();
     }
-    let hl = handle.len();
-    let mut out = String::with_capacity(input.len() + 32);
-    let mut rest = input;
-    while let Some(pos) = rest.find(handle) {
-        let before = &rest[..pos];
-        // Leave `%TAG !ydb! ...` directive lines alone.
-        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-        if before[line_start..].trim_start().starts_with("%TAG") {
-            out.push_str(&rest[..pos + hl]);
-            rest = &rest[pos + hl..];
+    // (character index of the tag, handle, verbatim prefix)
+    let mut spots: Vec<(usize, &'static str, &'static str)> = Vec::new();
+    let mut scanner = Scanner::new(input.chars());
+    loop {
+        match scanner.next_token() {
+            Ok(Some(Token(mark, TokenType::Tag(handle, _)))) => match handle.as_str() {
+                "!ydb!" => spots.push((mark.index(), "!ydb!", YDB_PREFIX)),
+                "!yang!" => spots.push((mark.index(), "!yang!", crate::yang::YANG_PREFIX)),
+                _ => {}
+            },
+            Ok(Some(Token(_, TokenType::StreamEnd))) | Ok(None) => break,
+            Ok(Some(_)) => {}
+            Err(_) => return input.into(),
+        }
+    }
+    if spots.is_empty() {
+        return input.into();
+    }
+    // The scanner counts characters; map them to byte offsets.
+    let offsets: Vec<usize> = input.char_indices().map(|(b, _)| b).collect();
+    let mut out = String::with_capacity(input.len() + 32 * spots.len());
+    let mut done = 0;
+    for (index, handle, prefix) in spots {
+        let Some(&at) = offsets.get(index) else {
+            continue;
+        };
+        if at < done || !input[at..].starts_with(handle) {
             continue;
         }
-        out.push_str(before);
-        let after = &rest[pos + hl..];
+        let after = &input[at + handle.len()..];
         let end = after
             .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | ';')))
             .unwrap_or(after.len());
+        out.push_str(&input[done..at]);
         out.push_str("!<");
         out.push_str(prefix);
         out.push_str(&after[..end]);
         out.push('>');
-        rest = &after[end..];
+        done = at + handle.len() + end;
     }
-    out.push_str(rest);
+    out.push_str(&input[done..]);
     out.into()
 }
 
@@ -383,6 +401,87 @@ mod tests {
         assert_eq!(n.at("/derived/x").unwrap().as_str(), Some("1"));
         assert_eq!(n.at("/derived/y").unwrap().as_str(), Some("3"));
         assert_eq!(n.at("/copy/y").unwrap().as_str(), Some("2"));
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_removed() {
+        // YAML 1.2.2 §5.2: a BOM may start a document; it is not data.
+        assert_eq!(
+            one("\u{feff}a: 1\n").get("a").and_then(Node::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            one("\u{feff}{\"a\": 1}").get("a").and_then(Node::as_str),
+            Some("1")
+        );
+        assert_eq!(parse_documents("\u{feff}").unwrap().len(), 0);
+        // Only one is removed; a second one and one inside a value are data.
+        assert!(one("\u{feff}\u{feff}a: 1\n").get("\u{feff}a").is_some());
+        assert_eq!(
+            one("a: x\u{feff}y\n").get("a").and_then(Node::as_str),
+            Some("x\u{feff}y")
+        );
+        // The text after the mark is still checked.
+        assert!(parse_documents("\u{feff}a: [1\n").is_err());
+    }
+
+    #[test]
+    fn ydb_and_yang_tags_work_without_a_directive() {
+        let n = one("a: !yang!uint16 5\nb: !ydb!delete\n");
+        assert_eq!(n.get("a").unwrap().tag(), Some("!yang!uint16"));
+        assert_eq!(n.get("a").and_then(Node::as_str), Some("5"));
+        assert!(n.get("b").unwrap().is_delete_marker());
+        // In every document, with a name that has `:`.
+        let d = parse_documents("a: !yang!list:name\n  - name: x\n---\nb: !yang!boolean true\n")
+            .unwrap();
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].get("a").unwrap().tag(), Some("!yang!list:name"));
+        assert_eq!(d[1].get("b").unwrap().tag(), Some("!yang!boolean"));
+        // A tag and a string that mentions a handle in the same text.
+        let n = one("a: !yang!x \"keep !yang!y\"\n");
+        assert_eq!(n.get("a").unwrap().tag(), Some("!yang!x"));
+        assert_eq!(n.get("a").and_then(Node::as_str), Some("keep !yang!y"));
+        // Text before a tag with multi-byte characters.
+        let n = one("k: 한글 !yang!no\nb: !yang!x 1\n");
+        assert_eq!(n.get("k").and_then(Node::as_str), Some("한글 !yang!no"));
+        assert_eq!(n.get("b").unwrap().tag(), Some("!yang!x"));
+    }
+
+    #[test]
+    fn a_handle_inside_text_is_data() {
+        let plain = one("a: see !yang!x here\n");
+        assert_eq!(
+            plain.get("a").and_then(Node::as_str),
+            Some("see !yang!x here")
+        );
+        assert_eq!(plain.get("a").unwrap().tag(), None);
+        let quoted = one("a: \"see !ydb!delete here\"\nb: 'x !yang!y'\n");
+        assert_eq!(
+            quoted.get("a").and_then(Node::as_str),
+            Some("see !ydb!delete here")
+        );
+        assert_eq!(quoted.get("b").and_then(Node::as_str), Some("x !yang!y"));
+        let block = one("a: |\n  use !yang!list:name\n  to declare\n");
+        assert_eq!(
+            block.get("a").and_then(Node::as_str),
+            Some("use !yang!list:name\nto declare\n")
+        );
+        let key = one("\"!yang!k\": v\n");
+        assert_eq!(key.get("!yang!k").and_then(Node::as_str), Some("v"));
+        let comment = one("a: 1 # !yang!x\n");
+        assert_eq!(comment.get("a").and_then(Node::as_str), Some("1"));
+        let flow = one("a: [!yang!x 1, 'q !ydb!y']\n");
+        assert_eq!(flow.at("/a/0").unwrap().tag(), Some("!yang!x"));
+        assert_eq!(flow.at("/a/1").and_then(Node::as_str), Some("q !ydb!y"));
+    }
+
+    #[test]
+    fn tag_errors_are_still_reported() {
+        // An unknown handle is not rewritten and the parser refuses it.
+        assert!(parse_documents("a: !foo!x 1\n").is_err());
+        // A syntax error after a tag is reported, not hidden by the rewrite.
+        assert!(parse_documents("a: !yang!x [1\n").is_err());
+        assert!(parse_documents("a: !yang!x 1\nb: [\n").is_err());
     }
 
     #[test]
