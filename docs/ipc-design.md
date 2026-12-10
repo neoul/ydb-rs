@@ -186,8 +186,29 @@ split. Rules (my call; **open** whether `yaml-rust2` can enforce them):
   and `1e3` mean what the field says; this is how `Node` already holds scalars;
 - the size limit of the frame applies before parsing.
 
-Not measured: speed and size against JSON or a binary codec. Not checked: that the parser
-rejects what the subset forbids.
+**Checked 2026-12-10** with `yaml-rust2` 0.13.2 in a scratch crate (outside the repository,
+not kept), on the parser's event stream:
+
+| Rule | Result |
+|---|---|
+| no anchors, aliases, merge keys | enforceable: anchors show as a non-zero anchor id and aliases as `Alias` events, so they can be rejected; the parser itself does not expand aliases |
+| one document | enforceable: count `DocumentStart` events (0 and 2 are rejected; a leading `---` or a trailing `...` still counts one) |
+| block style only | enforceable, by looking at the character at the event's position (`[` or `{`); six cases passed, including quoted scalars that contain brackets. Not tried: a flow collection after a tag (`!t [x]`) |
+| scalars are strings | yes: every scalar event carries its text and a style (plain, single, double quoted); `no`, `0x64`, `1e3`, `null`, `007` all arrive as plain text, and `'null'` is told apart from `null` by the style |
+| depth, node count, size | enforceable by counting events; the size is checked before parsing; the parser stops nested flow collections at about 256 levels by itself (100000 `[` returned an error in under a millisecond, no stack overflow) |
+
+Consequences and findings:
+
+- **Empty collections and null have no block form.** `features: []` and `{}` are flow style,
+  and the subset forbids them. Proposal (open): an empty list or map is expressed by
+  omitting the key, and an absent value by omitting the key too; `~` is not used on the wire.
+  The examples above were changed to follow this.
+- **The existing loader expands aliases.** `Node::from_yaml` (`parse_documents`, `ydb/src/yaml.rs`)
+  copies the node at each alias: a 244-byte input with 8 levels of 4 references became
+  203,886 nodes in 157 ms (debug build), and each level multiplies the size. The wire parser
+  must reject aliases before building nodes, not use this loader as it is.
+- Not measured: speed and size against JSON or a binary codec. Not tried: tags (`!yang!`),
+  very long scalars, invalid input beyond the cases above.
 
 ## Session handshake
 
@@ -210,8 +231,8 @@ codecs:                  # in order of preference
   - yaml
 lease_ms: 10000          # a message at least this often, else the peer is lost
 max_frame: 1048576       # largest message this peer accepts
-features: []             # optional capabilities, e.g. fragment, compress
-auth: null               # open
+# features:              # optional capabilities, e.g. fragment, compress (key omitted when empty)
+# auth:                  # open (key omitted when absent)
 ```
 
 ```yaml
@@ -223,7 +244,7 @@ peer_id: fan-agent.4321
 lease_ms: 10000          # the hub may adjust it
 heartbeat_ms: 3000
 max_frame: 1048576       # the smaller of the two
-features: []             # the intersection
+# features:              # the intersection (key omitted when empty)
 hub:
   id: hub-a.17
   state: active          # or standby (redundancy, open)
@@ -298,9 +319,10 @@ Everything below is open; nothing is implemented.
   the frame size limit as a hub setting; fragmentation or priority so that large messages do
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
-- **Wire YAML:** whether `yaml-rust2` can enforce the subset (no anchors and aliases, one
-  document, a size limit before parsing); speed and size compared with JSON and a binary
-  codec (not measured); how `Node` tags map to the wire.
+- **Wire YAML:** implement the checked subset as a function with tests in the repository
+  (the scratch test is not kept); decide how empty collections and absent values are written
+  (proposal: omit the key); flow collections after a tag; speed and size compared with JSON
+  and a binary codec (not measured); how `Node` tags map to the wire.
 - **Handshake:** whether a reconnecting peer keeps its `id` (and what stops a second
   connection with it, `duplicate_id`); who decides the lease (the hub adjusting the peer's
   value is assumed); the form of `auth` (it needs TLS or a local socket, because `hello` is
