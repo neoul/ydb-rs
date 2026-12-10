@@ -140,19 +140,33 @@ The hub can run as two or more processes. **Open:** the design is not decided. W
 hub semantics      claims, ownership, subscriptions, requests, ack, instances
 session            Hello (version, codec, roles, lease), keep-alive, reconnect
 codec              message <-> bytes. JSON first; chosen per connection in Hello
-framing            length-prefixed frames (as today: u32 big endian)
-transport          reliable ordered byte stream, pluggable
+transport          message channel: send and receive one byte string at a time, pluggable
+  (stream transports add framing inside: length-prefixed frames, shared helper)
 ```
 
-- **Transport** is a trait: a listener that accepts byte streams and a connector that opens
-  one. The three existing ones (Unix socket file, Linux abstract socket, TCP) become
-  implementations; others (for example WebSocket, TLS, QUIC, shared memory) can be added
-  without touching the layers above. Requirement: reliable and ordered.
-- **Codec**: JSON for now. The codec is named in `Hello`, so another (MessagePack, CBOR,
-  protobuf and so on) can be added later and peers can still talk to an old hub.
+- **Transport** is a trait over a *message channel*, not a byte stream: a listener that
+  accepts channels, a connector that opens one, and on a channel "send one message" and
+  "receive one message" (a message is a byte string). Requirement: reliable and ordered.
+  Framing is a detail of the transport that needs it. Stream transports (Unix socket file,
+  Linux abstract socket, TCP, TLS) use the shared length-prefix helper (u32 big endian, as
+  today); transports that keep message boundaries (WebSocket, `SOCK_SEQPACKET`, QUIC
+  datagrams, a shared-memory queue) pass messages through, so there is no double length
+  prefix. The three existing transports become implementations; others can be added without
+  touching the layers above.
+- **Codec**: JSON for now. A new codec (MessagePack, CBOR, protobuf and so on) can be added
+  later. How the codec is chosen is **open**: `Hello` is read before any codec is agreed, so
+  either `Hello` is always JSON, or the frame header carries a one-byte codec tag.
 - The session layer adds what the current protocol lacks: a protocol version, unknown
   message types that are answered with an error instead of dropping the connection, and
   reconnection.
+- **Frame header** (stream transports): today it is only the length, so it cannot grow
+  without breaking the format. **Open:** whether to reserve a version/flags/codec byte
+  (flags for "fragment" and "compressed").
+- **Size and fairness:** the frame limit (64 MiB today, held whole in memory) must be
+  configurable on the hub, so that one peer cannot make it reserve a large buffer. A large
+  snapshot on a connection delays heartbeats and acks behind it, which can expire a
+  liveliness lease. **Open:** split large messages into fragments, give small messages
+  priority on the connection, or leave it to a multiplexing transport (QUIC, HTTP/2).
 
 ## Prior art
 
@@ -180,7 +194,9 @@ specifications (which are not in `docs/standards/`):
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
 | Hub owns several `ydb` and `yangdb` instances | owner |
 | Hub redundancy is a goal | owner (design open) |
-| Transport is pluggable; JSON first; codec chosen in `Hello` | owner (negotiation in `Hello`: my call) |
+| Transport is pluggable; JSON first | owner |
+| Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
+| Codec negotiated in `Hello` | my call |
 | Message type means message kind: State, Event, Request/Response | owner |
 | Term names (hub, peer, provider, consumer, claim, strength, liveliness) | owner, DDS style |
 
@@ -191,6 +207,11 @@ Everything below is open; nothing is implemented.
 - **Instance addressing:** how messages name an instance and a `yangdb` datastore.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
   state to the standby; how peers pick a hub; how the active hub is decided.
+- **Framing and codec:** how `Hello` is read before the codec is agreed (always JSON, or a
+  codec tag in the frame header); whether the stream frame header gets version and flags;
+  the frame size limit as a hub setting; fragmentation or priority so that large messages do
+  not delay heartbeats and acks. These are inferred from the structure, not tested or
+  compared with other systems.
 - **Pattern syntax** for subscriptions and claims; whether claims can use wildcards.
 - **`on_lost` default and the "stale" mark;** lease duration defaults and the heartbeat
   interval.
