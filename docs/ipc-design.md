@@ -76,6 +76,13 @@ Liveliness answers "is this provider still there?". The hub learns it in two way
    process, a cut cable on TCP). DDS has the same idea with automatic and manual kinds; the
    kinds are not taken over here.
 
+**One clock.** Only the hub judges liveliness: a peer is alive while its connection is open
+and the hub has received some message from it within the lease (any message counts as a
+heartbeat; a peer with nothing to send sends a `ping`, name open). All consumers therefore see
+the same owner at the same time. (My call, after the comparison with DDS below: in DDS each
+reader decides with the writer's `lease_duration`, the specification was ambiguous about it
+(OMG issue DDS15-332), and readers can disagree for a moment.)
+
 When a peer is lost, each of its claims is **released**: the next-strongest claim on the same
 path takes over, and if there is none the path has no owner. What happens to the data the
 lost provider wrote is a per-claim option `on_lost`: `remove` (delete it, subscribers see
@@ -200,6 +207,30 @@ callback, or to a poll of `serve`. Both fail the same way: the error codes above
     wait for the subscribers). (My call; the owner left the exact meaning open.)
   - `none`: no acknowledgement and no `id` needed (my call; Events and cheap telemetry).
 - A request does not use the scope for its end: its terminal reply is the `response`.
+
+### Comparison with DDS (from vendor documentation and the OMG issue tracker, not from the specification text)
+
+| | DDS (DDS-RPC, Fast DDS and RTI Requester/Replier) | this design |
+|---|---|---|
+| request identity | `SampleIdentity` (writer GUID and sequence number) made by the middleware, unique everywhere; the replier copies it into `related_sample_identity` of the reply | `id` chosen by the requester, unique per connection; the hub gives a new one per owner connection |
+| replies per request | zero, one or many (several repliers, or several replies of one replier) | exactly one terminal reply |
+| time out | local to the requester; `wait_for_replies(min, max_wait)` may return fewer replies without an error | the hub measures the deadline and sends `timeout` |
+| the replier disappears | no notice found | the hub sends `owner_lost` |
+| who receives a request | every matching replier of the request topic; ownership is a property of data topics and is unrelated | the owner of the path; request routing and data ownership are one thing |
+| a write by a non-owner | dropped without error | option `reject` (default) or `ignore` |
+| who decides that an owner is lost | each reader, with the writer's lease | the hub, with one clock |
+
+What the comparison changed: the "One clock" rule above. What it did not change: exactly one
+reply per `id` is the owner's requirement, so DDS's many replies map to the later
+scatter-gather type. The rule that a request already forwarded stays with the old owner when
+the ownership changes has **no counterpart in DDS** (DDS ownership is about data samples, not
+requests in flight); it is my call and not backed by DDS.
+
+Open: **request identity.** Instead of rewriting the `id` at each hop (above), the pair
+`(requester peer id, requester id)` could be the identity of the request all the way, as
+`SampleIdentity` is in DDS: the hub forwards it unchanged and the owner copies it into the
+response. That removes the id rewrite but not the hub's table of pending requests, which it
+needs for deadlines and `owner_lost`. Not decided.
 
 ## The hub and its instances
 
@@ -490,6 +521,7 @@ specifications (which are not in `docs/standards/`):
 | System | Used here for |
 |---|---|
 | DDS `OWNERSHIP`, `OWNERSHIP_STRENGTH`, liveliness | claims on one path ranked by strength; losing ownership when liveliness is lost |
+| DDS-RPC, vendor Requester/Replier | request identity and correlation; time outs on the requester (see "Comparison with DDS") |
 | Zenoh key expressions, queryables, liveliness tokens | `*`/`**` patterns; request/reply; "provider gone" as a Delete |
 | gNMI Subscribe (`sync_response`, `updates_only`, ON_CHANGE) | initial content, completeness marker, changes only |
 | MQTT retained messages | the State/Event split: the last value stays, the rest does not |
@@ -556,7 +588,8 @@ Everything below is open; nothing is implemented.
   interval.
 - **`end2end` for State writes:** what exactly is confirmed.
 - **Equal strengths:** the rule above (first claim wins) is a proposal.
-- **Requests:** the default and the limit of `timeout_ms`; whether `accepted` exists;
+- **Requests:** request identity (per-hop rewrite or the pair `(peer id, id)` as in DDS);
+  the default and the limit of `timeout_ms`; whether `accepted` exists;
   scatter-gather (one request to many owners, answers gathered) as its own message type;
   whether the hub should send `cancel` to the owner when the requester disconnects, and what
   an owner does with it; duplicate detection (none now); how `id` values are chosen and
@@ -570,7 +603,11 @@ Everything below is open; nothing is implemented.
   current TCP transport has none.
 - **Migration:** what happens to the current `Ydb::connect`, `serve`, `sync`, `whisper_*`,
   the C ABI and the bindings; the old wire format is not kept.
-- **Standards and prior art not read:** the OMG DDS specification, the Zenoh specification,
+- **Standards and prior art not read:** the OMG DDS specification and DDS-RPC (the comparison
+  above is from vendor documentation; omg.org answered an automated download with HTTP 403,
+  so the PDFs have to be supplied by hand or taken from another source; read §7.2.3
+  "Request-Reply Correlation" of DDS-RPC and the OWNERSHIP and LIVELINESS parts of DDS), the
+  Zenoh specification,
   the gNMI specification, RFC 7047, RFC 8641 and RFC 8639. Download and read them
   (`docs/standards/`) before the corresponding part is built.
 - **Datastores in the hub:** how the `Datastores` locks of a session map to peers (a peer is
