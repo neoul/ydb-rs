@@ -62,14 +62,20 @@ fn rewrite_ydb_tags(input: &str) -> std::borrow::Cow<'_, str> {
     if spots.is_empty() {
         return input.into();
     }
-    // The scanner counts characters; map them to byte offsets.
-    let offsets: Vec<usize> = input.char_indices().map(|(b, _)| b).collect();
+    // The scanner gives the place of a tag as a character number; the places come in order,
+    // so one walk over the characters turns them into byte offsets without a table.
+    let mut chars = input.char_indices();
+    let mut seen = 0; // characters taken from `chars`
     let mut out = String::with_capacity(input.len() + 32 * spots.len());
     let mut done = 0;
     for (index, handle, prefix) in spots {
-        let Some(&at) = offsets.get(index) else {
+        if index < seen {
             continue;
+        }
+        let Some((at, _)) = chars.nth(index - seen) else {
+            break;
         };
+        seen = index + 1;
         if at < done || !input[at..].starts_with(handle) {
             continue;
         }
