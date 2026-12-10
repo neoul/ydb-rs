@@ -361,8 +361,41 @@ Consequences and findings:
   copies the node at each alias: a 244-byte input with 8 levels of 4 references became
   203,886 nodes in 157 ms (debug build), and each level multiplies the size. The wire parser
   must reject aliases before building nodes, not use this loader as it is.
-- Not measured: speed and size against JSON or a binary codec. Not tried: tags (`!yang!`),
-  very long scalars, invalid input beyond the cases above.
+- Not measured: speed and size against JSON or a binary codec. Not tried: very long scalars,
+  invalid input beyond the cases in this section.
+
+### Tags and odd input (checked 2026-12-11)
+
+Two doubts about the key check were tested on the event stream of `yaml-rust2` 0.13.2:
+
+- **Tags do not disturb the key tracking.** A tag is an attribute of the scalar or collection
+  event, not an event of its own. Tested: a tag on a flow list, a flow map, a block map and a
+  scalar; a tagged key (`!t a: 1` twice is found as a duplicate: keys are compared as text,
+  tags ignored, which is stricter than YAML §3.2.1.3 where the tag is part of node equality
+  and fine for string keys); `!!str`; a verbatim tag `!<tag:github.com/neoul/ydb-rs/yang/uint16>`;
+  and the same tag declared with a `%TAG` directive.
+- **Missing keys and values keep the pairs aligned.** The parser puts an empty scalar event
+  where a key or value is missing, so keys and values always alternate: `a:` (empty value),
+  `: v` (empty key), `? a` alone, `? a` followed by another key, `?` with a value, `{a, b: 1}`,
+  `{a, b}`, `{a, a}` (duplicate found), `~: 1` twice (found), `[a: 1, a: 2]` (two one-pair
+  mappings, correctly not a duplicate) and `{? a : 1, ? a : 2}` (found). The `""` key and the
+  empty key count as the same key; `~` and `""` do not, because keys are compared as text.
+
+Findings that changed the plan:
+
+- **The `!yang!` and `!ydb!` handles are not declared for the parser.** `a: !yang!uint16 5`
+  fails with "the handle wasn't declared", because `yaml-rust2` has no way to declare a
+  handle in advance (its tag table is private). The existing loader works around it with a
+  textual rewrite (`rewrite_ydb_tags` in `ydb/src/yaml.rs`). On the wire a peer sends
+  **verbatim tags** (`!<tag:github.com/neoul/ydb-rs/yang/uint16>`), which is what
+  `Node::to_yaml` already writes and what the parser accepts without a directive. The wire
+  parser must not call `rewrite_ydb_tags` or `parse_documents`.
+- **That textual rewrite corrupts data in the existing loader.** It replaces `!yang!` and
+  `!ydb!` wherever they appear, also inside strings. `Node::from_yaml` turned the value
+  `see !yang!x here` (plain or quoted), the block text `use !yang!list:name ...` and the key
+  `"!yang!k"` into text with `!<tag:github.com/neoul/ydb-rs/yang/...>` in it, without an
+  error. A value that merely mentions a handle is changed. This is a loader bug independent
+  of the wire (see Remaining work).
 
 ## Session handshake
 
@@ -482,6 +515,12 @@ Everything below is open; nothing is implemented.
   (the scratch tests are not kept; flow style is allowed, so aliases, anchors, merge keys,
   extra documents, duplicate and complex keys, a byte order mark and the limits are checked;
   all of these were tried in the scratch crate and work on the event stream);
+- **Handle rewrite in the loader:** `rewrite_ydb_tags` (`ydb/src/yaml.rs`) rewrites `!yang!`
+  and `!ydb!` inside strings and keys too and changes data silently; it should act only on
+  real tags (for example by declaring the handles with `%TAG` directives after checking that
+  the text has none of its own, or by rewriting only where the scanner reports a tag), with
+  a success test (tag still works) and a failure test (a string containing the handle is
+  unchanged), and a CHANGELOG "Fixed" line; the wire never uses it (verbatim tags);
 - **BOM in the loader:** strip one leading U+FEFF in `parse_documents` (`ydb/src/yaml.rs`) so
   that files saved with a BOM load correctly (today the first key gets a `\u{feff}` prefix
   without an error); needs its own branch with a success and a failure test (BOM removed;
