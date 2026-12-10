@@ -41,3 +41,10 @@ they are in "Remaining work" of `docs/plan-*.md`, `docs/xpath-design.md` and in 
 - Whitespace is trimmed before escapes are substituted in YANG strings (§6.1.3).
 - Errors and warnings of the YANG loader are structured (`Error::Schema`, warning kinds
   `Unresolved`, `Conformance`, ...).
+
+### Fixed
+- YAML text that starts with a UTF-8 byte order mark is read without it; before, the mark became
+  part of the first key (`"\u{feff}a"`) without an error (YAML 1.2.2 §5.2).
+- The letters `!yang!` and `!ydb!` inside a string value, a block text, a key or a comment are no
+  longer replaced by a tag: only real tags are rewritten, so `a: see !yang!x here` keeps its
+  text.
