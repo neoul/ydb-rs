@@ -123,58 +123,51 @@ It never replaces the `response`. (Open: whether to have it at all.)
 
 ### Ids
 
-- An `id` is unique **per connection and direction**: the requester picks it for its own
-  requests; it has meaning only between the requester and the hub.
-- The hub keeps a table of pending requests. When it forwards a request to the owner it takes
-  a **new id for that owner's connection** and adds `from` (the requester's peer id). The
-  owner answers with that id; the hub finds the entry, restores the requester's id and
-  forwards the `response`. Two consumers that both use `id: 7` cannot collide, and each hop
-  is a 1:1 match.
-- The entry is `(owner connection, forwarded id) -> (requester connection, requester id,
-  deadline)` and is removed when the terminal reply is sent.
+- An `id` is chosen by the requester and is unique **among its own pending requests on one
+  connection**. The hub does **not** rewrite it.
+- The identity of a request all the way is the pair **`(from, id)`**, as `SampleIdentity` is in
+  DDS. `from` is the requester's peer id and **only the hub writes it**: a `from` sent by a
+  peer is ignored. The hub forwards the request to the owner with `from` added; the owner
+  copies `to: <from>` and `id` into its `response`.
+- The hub keeps a table of pending requests, `(from, id) -> (owner connection, deadline)`, for
+  deadlines, `owner_lost` and the checks below. It is removed when the terminal reply is sent.
+- Checks the hub makes (all three are needed, none is optional):
+  1. `from` is set by the hub only.
+  2. A `response` is forwarded only if it comes from the owner connection recorded in the
+     entry for `(to, id)`; otherwise it is dropped (a peer cannot answer for another).
+  3. A request whose `id` is already pending for that requester is answered with
+     `bad_request`.
+- The owner must treat the pair as the key: two requests with the same `id` from different
+  `from` are different requests.
 
 ```yaml
-# consumer A -> hub                     # hub -> owner P                       # owner P -> hub
-type: request                           type: request                         type: response
-id: 7                                   id: 31            # new, per owner    id: 31
-instance: main                          from: A.4321      # added by the hub   status: ok
-path: /system/fan                       instance: main                        payload:
-timeout_ms: 5000                        path: /system/fan                        state: reset
-payload:                                timeout_ms: 4990  # time left
-  action: reset                         payload:
-                                          action: reset
-# hub -> consumer A
-type: response
-id: 7                                   # restored
-status: ok
-payload:
-  state: reset
+# consumer A -> hub          # hub -> owner P              # owner P -> hub        # hub -> consumer A
+type: request                type: request                 type: response          type: response
+id: 7                        id: 7                         to: A.4321              id: 7
+instance: main               from: A.4321   # by the hub   id: 7                   status: ok
+path: /system/fan            instance: main                status: ok              payload:
+timeout_ms: 5000             path: /system/fan             payload:                  state: reset
+payload:                     timeout_ms: 4990  # time left    state: reset
+  action: reset              payload:
+                               action: reset
 ```
 
-### What a request may address
+### Message id and message tag
 
-A request names one concrete path with exactly one owner (longest prefix, then strength).
-A pattern, a path with no owner, or a path whose subtree has claims of several providers is
-answered at once by the hub with `bad_request` or `no_owner`. A request to many owners with
-the answers gathered (scatter-gather) is a different message type, not defined yet (open).
+Two more optional fields on every message, separate from the request `id` (my call, 2026-12-11;
+the owner asked for them "to tell messages apart"; the exact use is open):
 
-### When the owner does not answer
-
-The hub keeps the deadline of each pending entry (`timeout_ms` of the request, with a default
-and a limit set by the hub; **open**) and answers in the owner's place:
-
-| Situation | Reply from the hub |
-|---|---|
-| the owner's connection closes or its lease expires (liveliness) | `error`, code `owner_lost` |
-| the deadline passes | `error`, code `timeout` |
-| there is no owner when the request arrives | `error`, code `no_owner` |
-| the owner is no longer the owner when the request arrives (a stronger claim, or released) | the hub routes it to the current owner; if none, `no_owner` |
-| the request was already forwarded and the ownership changes | the old owner still answers; the hub does not redirect |
-| the hub fails over | the new hub has no pending entries: the requester's connection is lost, so every pending request of the requester ends locally with `connection_lost` |
-
-Error codes of a reply: `no_owner`, `owner_lost`, `timeout`, `not_owner` (a write to data
-the sender does not own, with the `reject` option), `denied`, `bad_request`, `invalid` (the
-data failed validation), `connection_lost` (made by the peer's own library, never sent).
+- **`mid`** (message id): chosen by the sender, unique per sender and connection (a counter).
+  It names *this message* for logs, traces and duplicate detection. A reply carries
+  `re: <mid>` of the message it answers. `id` stays the request/ack correlation key and a
+  message may have both; a message with only `mid` gets no reply (the one-reply rule is about
+  `id`).
+- **`tag`**: a short free text label chosen by the sender, opaque to the hub, copied into the
+  reply and into forwarded `state`/`event` messages. It tells apart messages of one kind in
+  logs and filters (for example `tag: fan-reset-ui`). It is not a path, not a type and not
+  used for routing; `sub: <id>` stays the subscription label.
+- Both are limited by `max_frame` and count as scalars in the wire checks (length limit
+  open, 64 bytes proposed).
 
 ### Late replies, retries and cancel
 
@@ -212,7 +205,7 @@ callback, or to a poll of `serve`. Both fail the same way: the error codes above
 
 | | DDS (DDS-RPC, Fast DDS and RTI Requester/Replier) | this design |
 |---|---|---|
-| request identity | `SampleIdentity` (writer GUID and sequence number) made by the middleware, unique everywhere; the replier copies it into `related_sample_identity` of the reply | `id` chosen by the requester, unique per connection; the hub gives a new one per owner connection |
+| request identity | `SampleIdentity` (writer GUID and sequence number) made by the middleware, unique everywhere; the replier copies it into `related_sample_identity` of the reply | `id` chosen by the requester; the pair `(from, id)` with `from` set by the hub is the identity, as in DDS |
 | replies per request | zero, one or many (several repliers, or several replies of one replier) | exactly one terminal reply |
 | time out | local to the requester; `wait_for_replies(min, max_wait)` may return fewer replies without an error | the hub measures the deadline and sends `timeout` |
 | the replier disappears | no notice found | the hub sends `owner_lost` |
@@ -225,12 +218,6 @@ reply per `id` is the owner's requirement, so DDS's many replies map to the late
 scatter-gather type. The rule that a request already forwarded stays with the old owner when
 the ownership changes has **no counterpart in DDS** (DDS ownership is about data samples, not
 requests in flight); it is my call and not backed by DDS.
-
-Open: **request identity.** Instead of rewriting the `id` at each hop (above), the pair
-`(requester peer id, requester id)` could be the identity of the request all the way, as
-`SampleIdentity` is in DDS: the hub forwards it unchanged and the owner copies it into the
-response. That removes the id rewrite but not the hub's table of pending requests, which it
-needs for deadlines and `owner_lost`. Not decided.
 
 ## The hub and its instances
 
@@ -541,7 +528,8 @@ specifications (which are not in `docs/standards/`):
 | Hub owns several `ydb` and `yangdb` instances | owner |
 | Hub redundancy is a goal | owner (design open) |
 | Request/response matches 1:1: one terminal reply per `id`, guaranteed by the hub | owner (2026-12-11); the rules under "Requests, answers and acknowledgements" are my calls |
-| Hub gives each forwarded request a new id per owner connection | my call |
+| Request identity is the pair `(from, id)`; the hub does not rewrite `id`; hub sets `from`, checks the responder, rejects duplicate pending ids | owner's choice (2026-12-11); the three checks are my call |
+| Optional `mid` (message id) and `tag` (opaque label) on every message | owner's request; semantics my call |
 | A request addresses one concrete path with one owner; others are errors | my call |
 | At-most-once, no duplicate detection | my call |
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
@@ -588,7 +576,7 @@ Everything below is open; nothing is implemented.
   interval.
 - **`end2end` for State writes:** what exactly is confirmed.
 - **Equal strengths:** the rule above (first claim wins) is a proposal.
-- **Requests:** request identity (per-hop rewrite or the pair `(peer id, id)` as in DDS);
+- **Requests:** `mid`/`tag` length limits and whether the hub may filter on `tag`;
   the default and the limit of `timeout_ms`; whether `accepted` exists;
   scatter-gather (one request to many owners, answers gathered) as its own message type;
   whether the hub should send `cancel` to the owner when the requester disconnects, and what
