@@ -95,20 +95,111 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
 
 ## Requests, answers and acknowledgements
 
-- A request has an id, an instance and path, a payload and options. The hub routes it to the
-  owner of the path and routes the response back. No owner: an error response.
-- Both APIs exist: a blocking call that returns the response (or `Timeout`), and a
-  non-blocking call that returns the id and delivers the response later (callback, or a
-  poll with `serve`).
-- The acknowledgement has a scope, set per message by an option:
-  - `back2back`: the next hop confirms. A provider's write is confirmed by the hub once it is
-    applied to the merged state (and validated, for a `yangdb` instance); a request is
-    confirmed by the hub once it has found the owner and queued the request.
-  - `end2end`: the final destination confirms. A request is confirmed by the owner's
-    response; for a write, **open**: the hub's confirmation after delivery to the matching
-    subscribers, or only the hub's? (My call: for State writes `end2end` means "applied and
-    queued to every matching subscriber"; it does not wait for the subscribers.)
-  - `none`: no acknowledgement (my call; needed for Events and for cheap telemetry).
+Rule: **every message that carries an `id` gets exactly one terminal reply, and a message
+without an `id` gets none.** The terminal reply is a `response` for a request and an `ack`
+for everything else. The hub guarantees it: the reply comes from the real destination or,
+when that cannot answer, from the hub as an error. (Proposed 2026-12-11 after finding that
+the first draft left several cases without a reply or with more than one; the rule is the
+owner's request, the details are my calls unless marked.)
+
+| Message with an `id` | Terminal reply | Notes |
+|---|---|---|
+| `request` | `response` (`status: ok` or `error`) | from the owner, or an error from the hub |
+| `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `yangdb` instance); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
+| `subscribe` | `ack` (`status: ok` or `error`) | after it, the data comes as `state` messages tagged `sub: <id>`; the end of the initial content is a `synced` message with the same `sub` |
+| `cancel` | none | tells the hub to drop a pending request (see below) |
+| `state`, `event` with `ack: none` and no `id` | none | |
+
+`accepted` is an optional, non-terminal message: a request with `ack: back2back` is answered
+first by `accepted` (the hub found the owner and queued the request), then by the `response`.
+It never replaces the `response`. (Open: whether to have it at all.)
+
+### Ids
+
+- An `id` is unique **per connection and direction**: the requester picks it for its own
+  requests; it has meaning only between the requester and the hub.
+- The hub keeps a table of pending requests. When it forwards a request to the owner it takes
+  a **new id for that owner's connection** and adds `from` (the requester's peer id). The
+  owner answers with that id; the hub finds the entry, restores the requester's id and
+  forwards the `response`. Two consumers that both use `id: 7` cannot collide, and each hop
+  is a 1:1 match.
+- The entry is `(owner connection, forwarded id) -> (requester connection, requester id,
+  deadline)` and is removed when the terminal reply is sent.
+
+```yaml
+# consumer A -> hub                     # hub -> owner P                       # owner P -> hub
+type: request                           type: request                         type: response
+id: 7                                   id: 31            # new, per owner    id: 31
+instance: main                          from: A.4321      # added by the hub   status: ok
+path: /system/fan                       instance: main                        payload:
+timeout_ms: 5000                        path: /system/fan                        state: reset
+payload:                                timeout_ms: 4990  # time left
+  action: reset                         payload:
+                                          action: reset
+# hub -> consumer A
+type: response
+id: 7                                   # restored
+status: ok
+payload:
+  state: reset
+```
+
+### What a request may address
+
+A request names one concrete path with exactly one owner (longest prefix, then strength).
+A pattern, a path with no owner, or a path whose subtree has claims of several providers is
+answered at once by the hub with `bad_request` or `no_owner`. A request to many owners with
+the answers gathered (scatter-gather) is a different message type, not defined yet (open).
+
+### When the owner does not answer
+
+The hub keeps the deadline of each pending entry (`timeout_ms` of the request, with a default
+and a limit set by the hub; **open**) and answers in the owner's place:
+
+| Situation | Reply from the hub |
+|---|---|
+| the owner's connection closes or its lease expires (liveliness) | `error`, code `owner_lost` |
+| the deadline passes | `error`, code `timeout` |
+| there is no owner when the request arrives | `error`, code `no_owner` |
+| the owner is no longer the owner when the request arrives (a stronger claim, or released) | the hub routes it to the current owner; if none, `no_owner` |
+| the request was already forwarded and the ownership changes | the old owner still answers; the hub does not redirect |
+| the hub fails over | the new hub has no pending entries: the requester's connection is lost, so every pending request of the requester ends locally with `connection_lost` |
+
+Error codes of a reply: `no_owner`, `owner_lost`, `timeout`, `not_owner` (a write to data
+the sender does not own, with the `reject` option), `denied`, `bad_request`, `invalid` (the
+data failed validation), `connection_lost` (made by the peer's own library, never sent).
+
+### Late replies, retries and cancel
+
+- A reply for an entry that no longer exists (the requester gave up, disconnected, or the
+  hub already sent a `timeout`) is dropped by the hub.
+- If the **requester disconnects**, the hub removes its entries and may send the owner a
+  `cancel` for each forwarded request (best effort; the owner may have done the work).
+- A requester that sends `cancel` for its own `id` ends the entry; there is no reply to
+  `cancel`, and the requester's call returns `cancelled` locally.
+- Delivery is **at most once**: the hub never repeats a request, and a retry after a timeout
+  is a new request with a new `id` that the owner may run a second time. No duplicate
+  detection. (My call.)
+- A reply is one message, at most `max_frame`; streaming replies are not planned.
+
+### The API
+
+Both forms use the same pending table of the library, keyed by `id`: the blocking call sends
+the request and serves the connection until the reply for its `id` arrives or its
+`timeout_ms` passes (the local time-out is slightly longer, so that the hub's `timeout` normally
+arrives first); the non-blocking call returns the `id` at once and delivers the reply to a
+callback, or to a poll of `serve`. Both fail the same way: the error codes above, and
+`connection_lost` when the connection to the hub closes while the entry is pending.
+
+### Acknowledgement scope (writes and subscribes)
+
+- `ack` has a scope, set per message by an option:
+  - `back2back`: the next hop confirms: the hub, once it has applied the write.
+  - `end2end`: the final destination confirms. For a write the destinations are the matching
+    subscribers: the hub confirms after applying and queuing to each of them (it does not
+    wait for the subscribers). (My call; the owner left the exact meaning open.)
+  - `none`: no acknowledgement and no `id` needed (my call; Events and cheap telemetry).
+- A request does not use the scope for its end: its terminal reply is the `response`.
 
 ## The hub and its instances
 
@@ -364,6 +455,10 @@ specifications (which are not in `docs/standards/`):
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
 | Hub owns several `ydb` and `yangdb` instances | owner |
 | Hub redundancy is a goal | owner (design open) |
+| Request/response matches 1:1: one terminal reply per `id`, guaranteed by the hub | owner (2026-12-11); the rules under "Requests, answers and acknowledgements" are my calls |
+| Hub gives each forwarded request a new id per owner connection | my call |
+| A request addresses one concrete path with one owner; others are errors | my call |
+| At-most-once, no duplicate detection | my call |
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
 | Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
@@ -402,6 +497,12 @@ Everything below is open; nothing is implemented.
   interval.
 - **`end2end` for State writes:** what exactly is confirmed.
 - **Equal strengths:** the rule above (first claim wins) is a proposal.
+- **Requests:** the default and the limit of `timeout_ms`; whether `accepted` exists;
+  scatter-gather (one request to many owners, answers gathered) as its own message type;
+  whether the hub should send `cancel` to the owner when the requester disconnects, and what
+  an owner does with it; duplicate detection (none now); how `id` values are chosen and
+  reused (unique per connection, wrap-around is not specified); how a `yangdb` command such
+  as `lock` or `commit` maps to a request.
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
 - **Backpressure:** queue limits per peer and what the hub does with a slow consumer (the
