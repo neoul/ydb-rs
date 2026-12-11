@@ -323,3 +323,5 @@ Everything below is open; the section is the list for this document.
   (RESTCONF NMDA), RFC 6241 beyond §7.5 and §8.3.1; RFC 8342 §5.3 only skimmed.
 - **O10 Daemons:** `netconfd` and `gnmid` do not exist; their language, protocol libraries
   and session handling are not chosen.
+- **O11 Language rule:** `docs/*.md` written before 2026-12-11 are not yet in Simplified
+  Technical English (AGENTS.md rule). Convert each file when it is next edited.

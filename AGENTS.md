@@ -38,6 +38,18 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   pull request it builds on). Do not open a pull request per tiny change. Do not merge a
   pull request without the owner's say-so.
 
+- **Write English text in ASD-STE100 Simplified Technical English.** New and changed English
+  prose follows the skill `simple-english` (`.claude/skills/simple-english/`, a copy of
+  <https://github.com/AminBlg/SimpleEnglish>, MIT): short sentences (20 words for instructions,
+  25 for descriptions), active voice, simple tenses, one word for one meaning, the condition
+  before the command, no `should`, no em-dash, no semicolon. This covers `docs/`, `CHANGELOG.md`,
+  `AGENTS.md`, commit messages, pull request texts, code comments and error messages. Use the
+  Plain mode; use the Strict mode only when the owner asks for it. The skill is not an official
+  ASD-STE100 tool and does not certify compliance. It does not apply to the Korean text of
+  `README.md`, to chat replies, to quoted standards, or to code, identifiers and quoted errors.
+  Existing text is converted when it is edited, not all at once (see "Remaining work" of
+  `docs/architecture.md`).
+
 - **Standards: download, read, and keep them in `docs/standards/`.** Before designing or
   implementing anything a standard (RFC, YANG module, ...) governs, download its
   primary text, read the sections that apply in full, and base the design on that
