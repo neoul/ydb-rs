@@ -23,7 +23,11 @@ leaves that follow.
 | `enabled` | config | |
 | `oper-status` | state | |
 
-RFC 8343 has no `mtu` leaf. The `mtu` leaf belongs to `ietf-ip` (RFC 8344, not read).
+RFC 8343 has no `mtu` leaf. The `mtu` leaf belongs to `ietf-ip` (RFC 8344). It is in the presence
+container `ipv4` of the interface: `/interfaces/interface[name=eth0]/ietf-ip:ipv4/mtu` (`uint16`).
+The leaves `enabled` and `oper-status` are direct children of `interface`. The model has no
+`config` or `state` container. The modules are in `docs/standards/yang/`, and a test makes sure
+that the samples of this document are valid data (`ydb/tests/standard_modules.rs`).
 
 The datastores are `running`, `candidate`, `startup` and
 `operational` ([architecture.md](architecture.md), section 5.4).
@@ -234,9 +238,8 @@ and `data-missing`. The message needs more fields (O2).
   (selection nodes, several subtrees, RFC 6241 §6.2 to §6.4) are not mapped to paths. XPath
   filters (RFC 6241 §8.9.2) are not mapped.
 - O6: `netconfd` must define what `<get>` returns for stale data.
-- O7: the `ietf-interfaces` module and `iana-if-type` are not in `docs/standards/yang/`. The
-  samples use them from memory of RFC 8343, which was read only for the leaf list. No test loads
-  them.
+- O7: done. The modules `ietf-interfaces`, `ietf-ip` and `iana-if-type` are in `docs/standards/yang/`. The
+  tests load them and check the data of the samples. The XML of the samples is not checked.
 - O8: the RFC 6241 sections not read: §7.2 beyond the default operation, §7.5 beyond what the
   lock tag needs, and all of §8.
 - O9: the `edit-config` operations are not built. `Yangdb::edit` only merges a YAML text at
