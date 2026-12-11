@@ -418,7 +418,7 @@ mod tests {
         let reader = std::thread::spawn(move || {
             let mut got = 0usize;
             let mut buf = [0u8; 65536];
-            while got < 3 * (400_000 + 4) {
+            while got < 3 * (400_000 + transport::HEADER_LEN) {
                 got += client.read(&mut buf).unwrap();
             }
             got
@@ -434,7 +434,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(reader.join().unwrap(), 3 * (400_000 + 4));
+        assert_eq!(
+            reader.join().unwrap(),
+            3 * (400_000 + transport::HEADER_LEN)
+        );
         assert!(ipc.conns.contains_key(&t));
     }
 

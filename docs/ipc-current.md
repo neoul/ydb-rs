@@ -17,7 +17,7 @@ Ipc (ipc/mod.rs)            connection lifetime, one mio::Poll, events for Ydb
  |  +- Conn      (per link)   outbound?, ConnectOptions, PeerInfo, a transport Channel
  |
 ipc/transport.rs            Channel / Listener / Transport traits; StreamChannel adds the
- |                          u32 big-endian length, keeps the send queue and the read buffer;
+ |                          6-byte header (u32 big-endian length, u16 flags), keeps the send queue and the read buffer;
  |                          Unix file, abstract Unix socket and TCP implementations
 proto.rs                    one JSON document per message (no framing)
 ```
@@ -95,7 +95,7 @@ local; `sync` runs the publisher's read hook; `whisper_write` reaches the data's
 deletes propagate; a `sync-before-read` subscriber sees fresh hook data on each read;
 `disconnect`. A second test checks that a writable subscriber's own data is sent when it
 connects and that the same address cannot be opened twice. The bindings test publish and
-subscribe in one process. The framing is unit-tested in `proto.rs`.
+subscribe in one process. The framing is unit-tested in `transport.rs` and message encoding in `proto.rs`.
 
 ## Remaining work
 

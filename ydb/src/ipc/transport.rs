@@ -117,21 +117,29 @@ pub(crate) fn transport_for(addr: &Address) -> &'static dyn Transport {
     }
 }
 
+/// Bytes in front of every message: a `u32` length and a `u16` flags field,
+/// both big endian.
+pub(crate) const HEADER_LEN: usize = 6;
+
+/// Frame flags. None is defined yet: they are sent as 0 and a frame with any
+/// bit set is refused (docs/ipc-design.md, "Transport trait").
+pub(crate) const FLAGS_NONE: u16 = 0;
+
 struct Item {
-    prefix: [u8; 4],
+    header: [u8; HEADER_LEN],
     body: Arc<[u8]>,
-    /// Bytes of `prefix` + `body` already written.
+    /// Bytes of `header` + `body` already written.
     written: usize,
 }
 
 impl Item {
     fn len(&self) -> usize {
-        4 + self.body.len()
+        HEADER_LEN + self.body.len()
     }
 }
 
-/// A [`Channel`] over a byte stream: every message gets a `u32` big-endian
-/// length in front of it.
+/// A [`Channel`] over a byte stream: every message gets a header in front of
+/// it: a `u32` big-endian length and a `u16` big-endian flags field.
 pub(crate) struct StreamChannel<S> {
     stream: S,
     remote: Remote,
@@ -139,6 +147,14 @@ pub(crate) struct StreamChannel<S> {
     rbuf: Vec<u8>,
     queue: VecDeque<Item>,
     queued: usize,
+}
+
+/// The header of a message of `len` bytes.
+fn header(len: usize) -> [u8; HEADER_LEN] {
+    let mut h = [0u8; HEADER_LEN];
+    h[..4].copy_from_slice(&(len as u32).to_be_bytes());
+    h[4..].copy_from_slice(&FLAGS_NONE.to_be_bytes());
+    h
 }
 
 impl<S> StreamChannel<S> {
@@ -163,6 +179,7 @@ impl<S> StreamChannel<S> {
                 break;
             }
             let len = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+            // The length is checked as soon as it has arrived, before any body.
             if len > self.limits.max_frame {
                 res = Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -170,11 +187,22 @@ impl<S> StreamChannel<S> {
                 ));
                 break;
             }
-            if rest.len() < 4 + len {
+            if rest.len() < HEADER_LEN {
                 break;
             }
-            out.push(rest[4..4 + len].to_vec());
-            pos += 4 + len;
+            let flags = u16::from_be_bytes([rest[4], rest[5]]);
+            if flags != FLAGS_NONE {
+                res = Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("frame with unknown flags {flags:#06x}"),
+                ));
+                break;
+            }
+            if rest.len() < HEADER_LEN + len {
+                break;
+            }
+            out.push(rest[HEADER_LEN..HEADER_LEN + len].to_vec());
+            pos += HEADER_LEN + len;
         }
         self.rbuf.drain(..pos);
         res
@@ -205,12 +233,12 @@ impl<S: Read + Write + Source + Send> Channel for StreamChannel<S> {
                 ),
             ));
         }
-        let n = 4 + msg.len();
+        let n = HEADER_LEN + msg.len();
         if self.queued + n > self.limits.send_queue {
             return Ok(Queued::Full);
         }
         self.queue.push_back(Item {
-            prefix: (msg.len() as u32).to_be_bytes(),
+            header: header(msg.len()),
             body: msg,
             written: 0,
         });
@@ -224,10 +252,10 @@ impl<S: Read + Write + Source + Send> Channel for StreamChannel<S> {
 
     fn flush(&mut self) -> io::Result<bool> {
         while let Some(item) = self.queue.front_mut() {
-            let (a, b): (&[u8], &[u8]) = if item.written < 4 {
-                (&item.prefix[item.written..], &item.body[..])
+            let (a, b): (&[u8], &[u8]) = if item.written < HEADER_LEN {
+                (&item.header[item.written..], &item.body[..])
             } else {
-                (&item.body[item.written - 4..], &[])
+                (&item.body[item.written - HEADER_LEN..], &[])
             };
             match self
                 .stream
@@ -504,7 +532,7 @@ mod tests {
         for m in ["one", "two", "three"] {
             assert_eq!(a.send(bytes(m)).unwrap(), Queued::Ok);
         }
-        assert_eq!(a.queued_bytes(), 3 * 4 + 3 + 3 + 5);
+        assert_eq!(a.queued_bytes(), 3 * HEADER_LEN + 3 + 3 + 5);
         assert!(a.flush().unwrap());
         assert_eq!(a.queued_bytes(), 0);
         let got = receive_all(&mut b, 3);
@@ -539,20 +567,20 @@ mod tests {
         assert_eq!(a.send(bytes("12345678")).unwrap(), Queued::Ok);
         let e = a.send(bytes("123456789")).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(a.queued_bytes(), 12);
+        assert_eq!(a.queued_bytes(), 8 + HEADER_LEN);
     }
 
     #[test]
     fn a_full_send_queue_refuses_the_message_and_keeps_the_queue() {
         let limits = Limits {
             max_frame: 100,
-            send_queue: 20,
+            send_queue: 24,
         };
         let (mut a, _b) = pair(limits);
-        assert_eq!(a.send(bytes("0123456789")).unwrap(), Queued::Ok); // 14 bytes
-        assert_eq!(a.send(bytes("0123456789")).unwrap(), Queued::Full); // would be 28
-        assert_eq!(a.queued_bytes(), 14);
-        assert_eq!(a.send(bytes("01")).unwrap(), Queued::Ok); // 14 + 6 = 20, at the limit
+        assert_eq!(a.send(bytes("0123456789")).unwrap(), Queued::Ok); // 6 + 10 = 16 bytes
+        assert_eq!(a.send(bytes("0123456789")).unwrap(), Queued::Full); // would be 32
+        assert_eq!(a.queued_bytes(), 16);
+        assert_eq!(a.send(bytes("01")).unwrap(), Queued::Ok); // 16 + 8 = 24, at the limit
         assert_eq!(a.send(bytes("0")).unwrap(), Queued::Full);
     }
 
@@ -564,7 +592,7 @@ mod tests {
         };
         let (mut raw, b) = mio::net::UnixStream::pair().unwrap();
         let mut b = StreamChannel::new(b, Remote::default(), limits);
-        // Only the 4-byte length arrives: 17 bytes announced.
+        // Only the 4 length bytes arrive: 17 bytes announced.
         raw.write_all(&17u32.to_be_bytes()).unwrap();
         let mut out = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -587,9 +615,9 @@ mod tests {
         };
         let (mut raw, b) = mio::net::UnixStream::pair().unwrap();
         let mut b = StreamChannel::new(b, Remote::default(), limits);
-        raw.write_all(&2u32.to_be_bytes()).unwrap();
+        raw.write_all(&header(2)).unwrap();
         raw.write_all(b"ok").unwrap();
-        raw.write_all(&99u32.to_be_bytes()).unwrap();
+        raw.write_all(&header(99)).unwrap();
         let mut out = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
         while b.receive(&mut out).is_ok() {
@@ -597,6 +625,50 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(out, vec![b"ok".to_vec()]);
+    }
+
+    #[test]
+    fn every_frame_starts_with_a_length_and_zero_flags() {
+        let (a, mut raw) = mio::net::UnixStream::pair().unwrap();
+        let mut ch = StreamChannel::new(a, Remote::default(), Limits::default());
+        ch.send(bytes("abc")).unwrap();
+        assert!(ch.flush().unwrap());
+        let mut got = [0u8; HEADER_LEN + 3];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut n = 0;
+        while n < got.len() {
+            assert!(Instant::now() < deadline, "frame did not arrive");
+            match raw.read(&mut got[n..]) {
+                Ok(k) => n += k,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert_eq!(got, [0, 0, 0, 3, 0, 0, b'a', b'b', b'c']);
+    }
+
+    #[test]
+    fn a_frame_with_flags_set_is_refused() {
+        let (mut raw, b) = mio::net::UnixStream::pair().unwrap();
+        let mut b = StreamChannel::new(b, Remote::default(), Limits::default());
+        let mut h = header(2);
+        h[4..].copy_from_slice(&1u16.to_be_bytes());
+        raw.write_all(&h).unwrap();
+        raw.write_all(b"ok").unwrap();
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let e = loop {
+            assert!(Instant::now() < deadline, "no error");
+            match b.receive(&mut out) {
+                Err(e) => break e,
+                Ok(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            out.is_empty(),
+            "a frame with unknown flags is not delivered"
+        );
     }
 
     #[test]

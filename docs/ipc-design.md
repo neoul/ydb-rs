@@ -350,9 +350,15 @@ transport          message channel: send and receive one byte string at a time, 
 - The session layer adds what the current protocol lacks: a protocol version, unknown
   message types that are answered with an error instead of dropping the connection, and
   reconnection.
-- **Frame header** (stream transports): today it is only the length, so it cannot grow
-  without breaking the format. **Open:** whether to reserve a version/flags/codec byte
-  (flags for "fragment" and "compressed").
+- **Frame header** (stream transports, decided 2026-12-11 by the owner): 6 bytes, a `u32`
+  big-endian length and a `u16` big-endian **flags** field. No flag is defined yet: a sender
+  writes 0 and a receiver refuses a frame with any bit set (`InvalidData`), so an unknown
+  flag is never ignored silently. Candidate uses: "fragment" (with a "last fragment" bit) and
+  "compressed". Per-connection properties (codec, version, size limit) are negotiated in the
+  handshake, not marked on every frame. The length is checked against the limit as soon as
+  its 4 bytes have arrived. (An alternative was to use the unused top bits of the `u32`
+  length; the owner chose a separate 2-byte field. This changes the wire format: peers of
+  the earlier format with a 4-byte header cannot talk to this one.)
 - **Size and fairness:** the frame limit (64 MiB today, held whole in memory) must be
   configurable on the hub, so that one peer cannot make it reserve a large buffer. A large
   snapshot on a connection delays heartbeats and acks behind it, which can expire a
@@ -444,10 +450,8 @@ Proposals of 2026-12-11 (my call, not decided by the owner unless stated, nothin
   abstract Unix socket, TCP) become implementations of the trait. TLS, WebSocket, QUIC and
   shared memory are not built; the trait is only checked not to forbid them.
 - **Registration:** a fixed table keyed by scheme in the code; no plug-in loading yet.
-- **Frame header:** the `u32` length alone cannot grow. Proposed: a 4-byte length and a
-  1-byte flags field (bits for "fragment" and "compressed" reserved, all zero now), decided
-  before the first implementation because changing it later breaks the wire format. Still
-  open until the owner agrees.
+- **Frame header:** a 4-byte length and a 2-byte flags field, all flags zero for now (owner,
+  2026-12-11; see the Layers section).
 - **Reconnection** is not in the transport; the session layer opens a new channel and the
   handshake issues a new `peer_id`.
 - **Lease ratio:** Zenoh requires a message every `lease / 4`; this design uses `lease / 3`.
@@ -499,7 +503,7 @@ small ones behind it (acks, `ping`), which can expire a lease.
 | Largest message | `max_frame` of the handshake (default **16 MiB**, hub limit 64 MiB, the smaller of the two values wins; 1 MiB was first written as a copy of the `hello` example and was too small for a snapshot; the number is a guess, to be set from measured tree sizes); a larger announced length is refused before any buffer is reserved |
 | Read buffer | at most one frame (`max_frame`) per connection plus the 16 KiB read chunk; the number of connections is limited too (hub setting, value open) |
 | Encoding | once per message: the hub encodes to an `Arc<[u8]>` and every receiver's queue holds the same `Arc`; peers that need a different byte string (different codec, or a filtered view of the change) get their own |
-| Queue structure | a queue of `Arc<[u8]>` items with an offset into the first one, so removing what was written costs nothing; a stream channel puts the 4-byte length prefix in front of each item and may write several items with one `write_vectored` call (not tried on `mio` streams) |
+| Queue structure | a queue of `Arc<[u8]>` items with an offset into the first one, so removing what was written costs nothing; a stream channel puts the 6-byte header in front of each item and may write several items with one `write_vectored` call (not tried on `mio` streams) |
 | Fairness | small messages (acks, `ping`) are not delayed behind a large one: open, see "Size and fairness"; the first version only limits sizes |
 | Message count | not limited separately; the byte limit covers it |
 
@@ -768,7 +772,8 @@ specifications (which are not in `docs/standards/`):
 | At-most-once, no duplicate detection | my call |
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
 | Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
-| Frame header with a flags byte; first implementation limited to the three existing transports; fixed scheme table | my call, proposed 2026-12-11, owner has not decided |
+| Frame header: `u32` length and `u16` flags (all zero, unknown flags refused) | owner, 2026-12-11 (first proposed as one byte; the owner chose two) |
+| First implementation limited to the three existing transports; fixed scheme table | my call, proposed 2026-12-11, owner has not decided |
 | Channel reports `is_streamed`, `max_message` and peer information; address form `scheme://location[#key=value;...]` | owner approved 2026-12-11; names and syntax my call |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
@@ -789,7 +794,7 @@ Everything below is open; nothing is implemented.
 - **Instance addressing:** how messages name an instance and a `yangdb` datastore.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
   state to the standby; how peers pick a hub; how the active hub is decided.
-- **Framing and codec:** whether the stream frame header gets version and flags;
+- **Framing and codec:** the meaning of the frame flags (fragment, compressed; none defined);
   the frame size limit as a hub setting; fragmentation or priority so that large messages do
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
@@ -822,7 +827,7 @@ Everything below is open; nothing is implemented.
 - **Snapshot splitting:** the initial content of a subscription is sent as several `state` messages followed by `synced`; the rule that cuts it (for example at most N paths or about `max_frame / 4` bytes per message) is not written; a single value larger than `max_frame` is refused with `bad_request` and fragmentation of such values is open.
 - **Message size:** measure real tree sizes (`ydb` and `yangdb` content, a subscription snapshot) before fixing the `max_frame` default.
 - **Buffering:** the proposed limits and the shared encoding in "Buffering" are not implemented; the default values are guesses; measure the cost of encoding per receiver before and after.
-- **Implemented (branch `ipc-transport`):** the `Channel`/`Listener`/`Transport` traits, `StreamChannel`, the three transports, `unix-abstract://`, `#options` rejected, a send queue limit, one encoding per `Patch`. Not done: the flags byte in the frame header, a write deadline, `max_message` negotiated in the handshake (the limits are 64 MiB and a 128 MiB queue, fixed in code, until the handshake exists), `SO_PEERCRED` (`Remote` has only an address), transport options (`mode`, `backlog`), and encoding once for the other message kinds (`send` still encodes per call).
+- **Implemented (branch `ipc-transport`):** the `Channel`/`Listener`/`Transport` traits, `StreamChannel`, the three transports, `unix-abstract://`, `#options` rejected, a send queue limit, one encoding per `Patch`. The frame header has the 2-byte flags field (no flag defined). Not done: a write deadline, `max_message` negotiated in the handshake (the limits are 64 MiB and a 128 MiB queue, fixed in code, until the handshake exists), `SO_PEERCRED` (`Remote` has only an address), transport options (`mode`, `backlog`), and encoding once for the other message kinds (`send` still encodes per call).
 - **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
 - **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
   current code has no limit).
