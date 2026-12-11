@@ -1,4 +1,4 @@
-//! The state of one `ydb` instance of the hub: a `Ydb` tree written by the
+//! The state of one `ydb` datastore of the hub: a `Ydb` tree written by the
 //! owners, plus the paths that are marked stale.
 
 use std::collections::BTreeSet;

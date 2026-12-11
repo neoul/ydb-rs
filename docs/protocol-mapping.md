@@ -7,8 +7,7 @@ and what it returns. The NETCONF examples follow RFC 6241. The hub messages mix 
 
 - Built: `subscribe`, `state`, `synced`, `request`, `response`, `ack`, and the fields they
   have today ([ipc-design.md](ipc-design.md)).
-- Proposed: the field `datastore`, the instance `cmd`, the path `/cmd/set` and the payload of
-  a `set` request. These are marked `# proposed` in the samples.
+- Proposed: the datastore `cmd`, the path `/cmd/set` and the payload of a `set` request. The field `datastore` exists, but only for `claimed` datastores without a schema. These are marked `# proposed` in the samples.
 
 The gNMI mapping has no samples yet (O3).
 
@@ -26,7 +25,7 @@ leaves that follow.
 
 RFC 8343 has no `mtu` leaf. The `mtu` leaf belongs to `ietf-ip` (RFC 8344, not read).
 
-Instance `cfg` is a `yangdb` instance. The datastores are `running`, `candidate`, `startup` and
+The datastores are `running`, `candidate`, `startup` and
 `operational` ([architecture.md](architecture.md), section 5.4).
 
 ## 2. `<get-config>`: read the running configuration
@@ -53,8 +52,7 @@ Then it ends the subscription. `Peer::snapshot` does the same.
 ```yaml
 type: subscribe
 id: 5
-instance: cfg
-datastore: running                         # proposed
+datastore: running                         # proposed (transactional, schema)
 path: /interfaces/interface[name=eth0]
 ```
 
@@ -68,7 +66,7 @@ status: ok
 ```yaml
 type: state
 sub: 5
-instance: cfg
+datastore: running                         # proposed
 path: /interfaces/interface[name=eth0]
 payload:
   name: eth0
@@ -104,15 +102,13 @@ the same path. Only the datastore differs. It merges the two payloads.
 ```yaml
 type: subscribe
 id: 6
-instance: cfg
-datastore: running                         # proposed
+datastore: running                         # proposed (transactional, schema)
 path: /interfaces/interface[name=eth0]
 ```
 ```yaml
 type: subscribe
 id: 7
-instance: cfg
-datastore: operational                     # proposed
+datastore: operational                     # proposed (schema)
 path: /interfaces/interface[name=eth0]
 ```
 
@@ -138,13 +134,13 @@ NETCONF request. The default operation is `merge` (RFC 6241 §7.2).
 ```
 
 `netconfd` does not write the data. It sends a request to the command provider. The fields
-`type`, `id`, `instance`, `path`, `timeout_ms` and `payload` are built. The content of the
+`type`, `id`, `datastore`, `path`, `timeout_ms` and `payload` are built. The content of the
 payload and the path `/cmd/set` are proposed (O1).
 
 ```yaml
 type: request
 id: 12
-instance: cmd                              # proposed
+datastore: cmd                             # claimed, no schema
 path: /cmd/set                             # proposed
 timeout_ms: 5000
 payload:                                   # proposed
@@ -224,8 +220,8 @@ and `data-missing`. The message needs more fields (O2).
 
 ## Remaining work
 
-- O1: the command provider. The path `/cmd/set`, the instance `cmd` and the payload of a `set`
-  request are not defined. The name of the instance and the form of `operations` need a
+- O1: the command provider. The path `/cmd/set`, the datastore `cmd` and the payload of a `set`
+  request are not defined. The name of the datastore and the form of `operations` need a
   decision ([architecture.md](architecture.md), O2).
 - O2: error fields on the wire. The `response` needs `error-tag`, `error-app-tag`,
   `error-path` and `error-info`, or one code for each case. The hub has only the nine codes of

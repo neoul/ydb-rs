@@ -1,22 +1,24 @@
-//! `ydb-hub`: the hub of the IPC (docs/ipc-design.md). Peers connect to it
-//! with `ydb peer ...` or the `ydb` library; it keeps the merged state,
+//! `yhub`: the hub of the IPC (docs/ipc-design.md). Peers connect to it
+//! with `ypeer` or the `ydb` library; it keeps the merged state,
 //! the claims and the requests in flight.
 
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ydb::{HubOptions, HubServer};
+use ydb::{DatastoreSpec, HubOptions, HubServer};
 
 const USAGE: &str = "\
-usage: ydb-hub [options]
+usage: yhub [options]
 
   -l, --listen ADDR       address to serve, repeatable
                           (unix:///path | unix-abstract://name | tcp://host:port;
-                          default unix-abstract://ydb-hub)
-  -i, --instance NAME[=KIND]
-                          an instance of the hub, repeatable (default main=ydb;
-                          only the kind ydb exists so far)
+                          default unix-abstract://yhub)
+  -D, --datastore NAME[:KEY=VALUE,...]
+                          a datastore of the hub, repeatable (default main).
+                          Keys: write_mode=claimed|transactional (default claimed),
+                          schema=NAME (default none). Only claimed datastores
+                          without a schema work so far.
       --id ID             id of the hub (default hub.<pid>)
       --lease-default MS  lease for peers that ask for none (default 10000)
       --lease-min MS      shortest lease (default 1000)
@@ -113,16 +115,33 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ydb-hub: {e}");
+            eprintln!("yhub: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
+/// Read `NAME[:KEY=VALUE,...]` into a datastore setting.
+fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
+    let (name, rest) = text.split_once(':').unwrap_or((text, ""));
+    if name.is_empty() {
+        return Err(format!("datastore `{text}` has no name"));
+    }
+    let mut d = DatastoreSpec::claimed(name);
+    for item in rest.split(',').filter(|i| !i.is_empty()) {
+        match item.split_once('=') {
+            Some(("write_mode", v)) => d.write_mode = v.to_owned(),
+            Some(("schema", v)) => d.schema = Some(v.to_owned()),
+            _ => return Err(format!("datastore `{name}`: bad setting `{item}`")),
+        }
+    }
+    Ok(d)
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut o = HubOptions::default();
     let mut listen: Vec<String> = Vec::new();
-    let mut instances: Vec<(String, String)> = Vec::new();
+    let mut datastores: Vec<DatastoreSpec> = Vec::new();
     let (mut daemon, mut verbose) = (false, 0u8);
     let (mut pid_file, mut log_file) = (None::<String>, None::<String>);
     let mut args = std::env::args().skip(1);
@@ -134,11 +153,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         match a.as_str() {
             "-l" | "--listen" => listen.push(val()?),
-            "-i" | "--instance" => {
-                let v = val()?;
-                let (n, k) = v.split_once('=').unwrap_or((&v, "ydb"));
-                instances.push((n.to_owned(), k.to_owned()));
-            }
+            "-D" | "--datastore" => datastores.push(parse_datastore(&val()?)?),
             "--id" => o.id = val()?,
             "--lease-default" => o.lease_default_ms = num(val()?)?,
             "--lease-min" => o.lease_min_ms = num(val()?)?,
@@ -156,11 +171,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             other => return Err(format!("unknown option {other}\n{USAGE}").into()),
         }
     }
-    if !instances.is_empty() {
-        o.instances = instances;
+    if !datastores.is_empty() {
+        o.datastores = datastores;
     }
     if listen.is_empty() {
-        listen.push("unix-abstract://ydb-hub".into());
+        listen.push("unix-abstract://yhub".into());
     }
 
     let file = match &log_file {
@@ -207,16 +222,38 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(&tmp, format!("{}\n", std::process::id()))?;
         std::fs::rename(&tmp, p)?;
     }
-    log::info!(
-        "ydb-hub {} serving {}",
-        std::process::id(),
-        listen.join(", ")
-    );
+    log::info!("yhub {} serving {}", std::process::id(), listen.join(", "));
     let result = server.run(&STOP);
-    log::info!("ydb-hub stopping");
+    log::info!("yhub stopping");
     if let Some(p) = &pid_file {
         let _ = std::fs::remove_file(p);
     }
     result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_datastore;
+
+    #[test]
+    fn a_datastore_option_has_a_name_and_optional_settings() {
+        let d = parse_datastore("main").unwrap();
+        assert_eq!(
+            (d.name.as_str(), d.write_mode.as_str(), d.schema),
+            ("main", "claimed", None)
+        );
+        let d = parse_datastore("running:write_mode=transactional,schema=device").unwrap();
+        assert_eq!(d.name, "running");
+        assert_eq!(d.write_mode, "transactional");
+        assert_eq!(d.schema.as_deref(), Some("device"));
+    }
+
+    #[test]
+    fn a_bad_datastore_option_is_refused() {
+        assert!(parse_datastore("").is_err());
+        assert!(parse_datastore(":schema=x").is_err());
+        assert!(parse_datastore("a:colour=red").is_err());
+        assert!(parse_datastore("a:schema").is_err());
+    }
 }

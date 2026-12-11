@@ -23,7 +23,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | R7 | The same channel carries commands, status and other information. |
 | R8 | The transport can be extended; the serialization is YAML to start with and can be replaced. |
 | R9 | The hub can be redundant (two or more processes). |
-| R10 | The hub owns several `ydb` (datablock) and `yangdb` (store) instances. |
+| R10 | The hub owns several datastores. A datastore has a write mode and an optional schema. |
 
 ## Concepts
 
@@ -33,11 +33,11 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Peer** | One connection to the hub, whatever its roles. |
 | **Provider** | A peer role: declares claims and writes the data they cover. |
 | **Consumer** | A peer role: subscribes, reads, sends requests. A peer may be provider and consumer at once. |
-| **Instance** | A database the hub owns: kind `ydb` (a YAML data tree, `Ydb`) or `yangdb` (a YANG store, `Datastores`). Named. Messages address an instance and a path. |
-| **Claim** | A provider's declaration `(instance, path, message type, priority)`. Replaces what the old protocol called *origin* for ownership purposes. |
+| **Datastore** | A named store of data that the hub owns. It has a write mode (`claimed` or `transactional`) and an optional schema. Messages address a datastore and a path. The term replaces "instance". See [architecture.md](architecture.md). |
+| **Claim** | A provider's declaration `(datastore, path, message type, priority)`. Replaces what the old protocol called *origin* for ownership purposes. |
 | **Provider ID** | The id of the peer that made a claim. The old *origin* (last writer) becomes this for owned data. |
 | **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS; renamed by the owner 2026-12-11. |
-| **Merged state** | What the hub holds per instance: the union of all providers' data. |
+| **Merged state** | What the hub holds per datastore: the union of all providers' data. |
 | **Subscription** | A consumer's path (with wildcards) and options. |
 | **Liveliness** | How the hub knows a peer is alive; see below. |
 
@@ -122,7 +122,7 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
 
 ## Subscriptions
 
-- A consumer subscribes to `(instance, path pattern)`. The hub filters: only changes under
+- A consumer subscribes to `(datastore, path pattern)`. The hub filters: only changes under
   the pattern are sent. (Decided.)
 - On subscribing a consumer may ask for the current content first, followed by a marker that
   says the content is complete, then changes; or changes only. (Modeled on gNMI's
@@ -145,7 +145,7 @@ owner's request, the details are my calls unless marked.)
 | Message with an `id` | Terminal reply | Notes |
 |---|---|---|
 | `request` | `response` (`status: ok` or `error`) | from the owner, or an error from the hub |
-| `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `yangdb` instance); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
+| `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `transactional` datastore); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
 | `subscribe` | `ack` (`status: ok` or `error`) | after it, the data comes as `state` messages tagged `sub: <id>`; the end of the initial content is a `synced` message with the same `sub` |
 | `cancel` | none | tells the hub to drop a pending request (see below) |
 | `state`, `event` with `ack: none` and no `id` | none | |
@@ -177,8 +177,8 @@ It never replaces the `response`. (Open: whether to have it at all.)
 # consumer A -> hub          # hub -> owner P              # owner P -> hub        # hub -> consumer A
 type: request                type: request                 type: response          type: response
 id: 7                        id: 7                         to: A.4321              id: 7
-instance: main               from: A.4321   # by the hub   id: 7                   status: ok
-path: /system/fan            instance: main                status: ok              payload:
+datastore: main               from: A.4321   # by the hub   id: 7                   status: ok
+path: /system/fan            datastore: main               status: ok              payload:
 timeout_ms: 5000             path: /system/fan             payload:                  state: reset
 payload:                     timeout_ms: 4990  # time left    state: reset
   action: reset              payload:
@@ -278,23 +278,23 @@ scatter-gather type. The rule that a request already forwarded stays with the ol
 the ownership changes has **no counterpart in DDS** (DDS ownership is about data samples, not
 requests in flight); it is my call and not backed by DDS.
 
-## The hub and its instances
+## The hub and its datastores
 
-- The hub owns any number of instances. A `ydb` instance is a schemaless tree; a `yangdb`
-  instance is a `Datastores` store (running, candidate, startup) with a schema, so writes to
-  it are validated as `Ydb` and `Datastores` already do, with locks and transactions kept in
-  the hub. This removes the "YANG features are not shared" gap of the current IPC.
-- Claims, subscriptions and requests carry the instance name. **Open:** how a path names its
-  instance (a field of the message, or a prefix of the path), and how a `yangdb` datastore
-  (running, candidate) is addressed.
+- The hub owns any number of datastores. A datastore has a name, a write mode and an optional
+  schema. A schema is a named set of YANG modules. Several datastores can use one schema.
+- Write mode `claimed`: providers claim paths and write them. Clients only read. The hub
+  does not save the data. Write mode `transactional`: sessions write with validation, locks
+  and commit. The hub can save the data. See [architecture.md](architecture.md), section 5.
+- Claims, subscriptions and requests carry the datastore name in the field `datastore`. The
+  path is the plain path of the data. Decision D1 of architecture.md.
 
 ### Redundancy
 
 The hub can run as two or more processes. **Open:** the design is not decided. What is known:
 
-- Soft state: for `ydb` instances the providers own the data, so a new hub can be refilled
+- Soft state: for `claimed` datastores the providers own the data, so a new hub can be refilled
   when providers reconnect and publish their claims and state again.
-- Hard state: a `yangdb` instance holds data no provider owns (configuration), which is
+- Hard state: a `transactional` datastore holds data no provider owns (configuration), which is
   persisted (snapshot and log) and must be copied to the standby.
 - Candidate design (not chosen): active/standby. One hub is active; a standby follows it as a
   consumer of everything (`**`) over the same protocol; peers are given a list of hub
@@ -305,7 +305,7 @@ The hub can run as two or more processes. **Open:** the design is not decided. W
 ## Layers
 
 ```
-hub semantics      claims, ownership, subscriptions, requests, ack, instances
+hub semantics      claims, ownership, subscriptions, requests, ack, datastores
 session            Hello (version, codec, roles, lease), keep-alive, reconnect
 codec              message <-> bytes. YAML (wire subset) first; chosen per connection in Hello
 transport          message channel: send and receive one byte string at a time, pluggable
@@ -708,11 +708,12 @@ features: []             # the intersection
 hub:
   id: hub-a.17
   state: active          # or standby (redundancy, open)
-instances:               # shape open, see "The hub and its instances"
+datastores:
   - name: main
-    kind: ydb
-  - name: cfg
-    kind: yangdb
+    write_mode: claimed
+  - name: running
+    write_mode: transactional
+    schema: device       # optional; the key is absent for a schemaless datastore
 ```
 
 ```yaml
@@ -792,7 +793,7 @@ specifications (which are not in `docs/standards/`):
 | Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
 | `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
-| Hub owns several `ydb` and `yangdb` instances | owner |
+| Hub owns several datastores (write mode, optional schema) | owner |
 | Hub redundancy is a goal | owner (design open) |
 | Request/response matches 1:1: one terminal reply per `id`, guaranteed by the hub | owner (2026-12-11); the rules under "Requests, answers and acknowledgements" are my calls |
 | Request identity is the pair `(from, id)`; the hub does not rewrite `id`; hub sets `from`, checks the responder, rejects duplicate pending ids | owner's choice (2026-12-11); the three checks are my call |
@@ -825,12 +826,12 @@ specifications (which are not in `docs/standards/`):
 `message.rs` (all message types as structs), `hub/` (`mod.rs`: the logic without I/O, tested
 with simulated connections; `claims.rs`, `subs.rs`, `requests.rs`, `store.rs`, `path.rs`;
 `server.rs`: the `mio` loop and the public `HubServer`), `peer.rs` (the public `Peer`).
-Commands: `ydb-hub` and `ydb peer ...`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
+Commands: `yhub` and `ypeer`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
 `whisper_*`) is untouched and does not talk to the hub. What the first hub does and where it
 is only an approximation:
 
-- **Instances:** only kind `ydb`; `yangdb` is refused at start (no schema checks, locks or
-  commit).
+- **Datastores:** only `write_mode: claimed` without a schema. The hub refuses another write
+  mode or a schema at start (no schema checks, locks or commit).
 - **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
   without an `id` gets no answer. A write at `P` is refused (`not_owner`) if `P` has no owner,
   another peer owns it, or another peer owns data below `P` (a write cannot overwrite it);
@@ -874,7 +875,8 @@ is only an approximation:
 
 Everything else below is open.
 
-- **Instance addressing:** how messages name an instance and a `yangdb` datastore.
+- **Datastore settings:** the schema definition (`--schema NAME=files`), the `transactional`
+  write mode and the datastore list message (`datastores`, like gNMI `Capabilities`) are not built.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
   state to the standby; how peers pick a hub; how the active hub is decided.
 - **Framing and codec:** the meaning of the frame flags (fragment, compressed; none defined);

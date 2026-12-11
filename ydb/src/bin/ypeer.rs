@@ -1,15 +1,16 @@
-//! `ydb peer ...`: use a hub from the command line.
+//! `ypeer`: use a hub from the command line.
 
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ydb::{Incoming, Peer, PeerOptions};
 
 const USAGE: &str = "\
-usage: ydb peer [options] COMMAND [ARGS]
+usage: ypeer [options] COMMAND [ARGS]
 
 commands:
-  info                       print this peer's id, the hub id and the instances
+  info                       print this peer's id, the hub id and the datastores
   find [NAME]                list the peers (all, or those called NAME)
   get PATH                   print the content at PATH
   put PATH YAML              claim PATH and write YAML there
@@ -20,8 +21,8 @@ commands:
   request PATH [YAML]        send a request to the owner of PATH, print the answer
 
 options:
-  -a, --addr ADDR            hub address (default: $YDB_HUB or unix-abstract://ydb-hub)
-  -I, --instance NAME        instance of the hub (default main)
+  -a, --addr ADDR            hub address (default: $YDB_HUB or unix-abstract://yhub)
+  -D, --datastore NAME        datastore of the hub (default main)
   -n, --name NAME            name of this peer (default ydb-cli)
   -p, --priority N           claim priority (default 0)
       --on-lost remove|stale|keep
@@ -31,6 +32,16 @@ options:
   -c, --count N              watch, serve: stop after N messages
   -T, --timeout MS           request: time out (default 5000)
   -h, --help";
+
+fn main() -> ExitCode {
+    match run(std::env::args().skip(1).collect()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ypeer: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -48,7 +59,7 @@ fn install_signals() {
 
 struct Opts {
     addr: String,
-    instance: String,
+    datastore: String,
     name: String,
     priority: i64,
     on_lost: Option<String>,
@@ -57,10 +68,10 @@ struct Opts {
     timeout: u64,
 }
 
-pub fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut o = Opts {
-        addr: std::env::var("YDB_HUB").unwrap_or_else(|_| "unix-abstract://ydb-hub".into()),
-        instance: "main".into(),
+        addr: std::env::var("YDB_HUB").unwrap_or_else(|_| "unix-abstract://yhub".into()),
+        datastore: "main".into(),
         name: "ydb-cli".into(),
         priority: 0,
         on_lost: None,
@@ -74,7 +85,7 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let mut val = || it.next().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
             "-a" | "--addr" => o.addr = val()?,
-            "-I" | "--instance" => o.instance = val()?,
+            "-D" | "--datastore" => o.datastore = val()?,
             "-n" | "--name" => o.name = val()?,
             "-p" | "--priority" => {
                 o.priority = val()?.parse().map_err(|_| "priority must be a number")?
@@ -111,13 +122,13 @@ pub fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     };
     install_signals();
     let mut p = Peer::connect(&o.addr, PeerOptions::new(&o.name))?;
-    let inst = o.instance.clone();
+    let inst = o.datastore.clone();
     match cmd.as_str() {
         "info" => {
             println!("peer: {}", p.id());
             println!("hub: {}", p.hub_id());
-            for (n, k) in p.instances() {
-                println!("instance: {n} ({k})");
+            for (n, k) in p.datastores() {
+                println!("datastore: {n} ({k})");
             }
             println!("lease_ms: {}", p.lease().as_millis());
         }

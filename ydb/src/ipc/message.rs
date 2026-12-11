@@ -114,21 +114,21 @@ pub(crate) enum Message {
     /// A provider claims a path (and everything below it).
     Claim {
         id: Option<u64>,
-        instance: String,
+        datastore: String,
         path: String,
         priority: i64,
         on_lost: OnLost,
     },
     Unclaim {
         id: Option<u64>,
-        instance: String,
+        datastore: String,
         path: String,
     },
     /// Peer to hub: a write. Hub to peer: a change, with `sub`.
     State {
         id: Option<u64>,
         ack: Ack,
-        instance: String,
+        datastore: String,
         path: String,
         op: Op,
         payload: Option<Value>,
@@ -139,20 +139,20 @@ pub(crate) enum Message {
     },
     /// Hub to peer: the node and what is below it is marked stale.
     Stale {
-        instance: String,
+        datastore: String,
         path: String,
         sub: u64,
     },
     Event {
         id: Option<u64>,
-        instance: String,
+        datastore: String,
         path: String,
         payload: Option<Value>,
         sub: Option<u64>,
     },
     Subscribe {
         id: u64,
-        instance: String,
+        datastore: String,
         path: String,
         /// Send the current content first.
         initial: bool,
@@ -169,7 +169,7 @@ pub(crate) enum Message {
         id: u64,
         /// Hub to owner: the requester's peer id.
         from: Option<String>,
-        instance: String,
+        datastore: String,
         path: String,
         timeout_ms: Option<u64>,
         payload: Option<Value>,
@@ -268,7 +268,7 @@ fn message_from(ty: &str, v: &Value) -> Result<Message, String> {
     Ok(match ty {
         "claim" => Message::Claim {
             id: opt_num(v, "id")?,
-            instance: text(v, "instance")?.to_owned(),
+            datastore: text(v, "datastore")?.to_owned(),
             path: text(v, "path")?.to_owned(),
             priority: signed(v, "priority")?.unwrap_or(0),
             on_lost: match opt_text(v, "on_lost")?.as_deref() {
@@ -280,7 +280,7 @@ fn message_from(ty: &str, v: &Value) -> Result<Message, String> {
         },
         "unclaim" => Message::Unclaim {
             id: opt_num(v, "id")?,
-            instance: text(v, "instance")?.to_owned(),
+            datastore: text(v, "datastore")?.to_owned(),
             path: text(v, "path")?.to_owned(),
         },
         "state" => Message::State {
@@ -290,7 +290,7 @@ fn message_from(ty: &str, v: &Value) -> Result<Message, String> {
                 Some("end2end") => Ack::End2End,
                 Some(o) => return Err(format!("`ack` is back2back or end2end, not `{o}`")),
             },
-            instance: text(v, "instance")?.to_owned(),
+            datastore: text(v, "datastore")?.to_owned(),
             path: text(v, "path")?.to_owned(),
             op: match opt_text(v, "op")?.as_deref() {
                 None | Some("merge") => Op::Merge,
@@ -306,20 +306,20 @@ fn message_from(ty: &str, v: &Value) -> Result<Message, String> {
             },
         },
         "stale" => Message::Stale {
-            instance: text(v, "instance")?.to_owned(),
+            datastore: text(v, "datastore")?.to_owned(),
             path: text(v, "path")?.to_owned(),
             sub: num(v, "sub")?,
         },
         "event" => Message::Event {
             id: opt_num(v, "id")?,
-            instance: text(v, "instance")?.to_owned(),
+            datastore: text(v, "datastore")?.to_owned(),
             path: text(v, "path")?.to_owned(),
             payload: v.get("payload").cloned(),
             sub: opt_num(v, "sub")?,
         },
         "subscribe" => Message::Subscribe {
             id: num(v, "id")?,
-            instance: text(v, "instance")?.to_owned(),
+            datastore: text(v, "datastore")?.to_owned(),
             path: text(v, "path")?.to_owned(),
             initial: flag(v, "initial")?.unwrap_or(true),
         },
@@ -333,7 +333,7 @@ fn message_from(ty: &str, v: &Value) -> Result<Message, String> {
         "request" => Message::Request {
             id: num(v, "id")?,
             from: opt_text(v, "from")?,
-            instance: text(v, "instance")?.to_owned(),
+            datastore: text(v, "datastore")?.to_owned(),
             path: text(v, "path")?.to_owned(),
             timeout_ms: match v.get("timeout_ms") {
                 None => None,
@@ -392,28 +392,32 @@ impl Message {
             Message::Session(x) => return x.to_value(),
             Message::Claim {
                 id,
-                instance,
+                datastore,
                 path,
                 priority,
                 on_lost,
             } => {
                 m.push(s("type", "claim"));
                 opt(&mut m, "id", id);
-                m.push(s("instance", instance));
+                m.push(s("datastore", datastore));
                 m.push(s("path", path));
                 m.push(s("priority", priority));
                 m.push(s("on_lost", on_lost.as_str()));
             }
-            Message::Unclaim { id, instance, path } => {
+            Message::Unclaim {
+                id,
+                datastore,
+                path,
+            } => {
                 m.push(s("type", "unclaim"));
                 opt(&mut m, "id", id);
-                m.push(s("instance", instance));
+                m.push(s("datastore", datastore));
                 m.push(s("path", path));
             }
             Message::State {
                 id,
                 ack,
-                instance,
+                datastore,
                 path,
                 op,
                 payload,
@@ -426,7 +430,7 @@ impl Message {
                     m.push(s("ack", "end2end"));
                 }
                 opt(&mut m, "sub", sub);
-                m.push(s("instance", instance));
+                m.push(s("datastore", datastore));
                 m.push(s("path", path));
                 if *op == Op::Delete {
                     m.push(s("op", "delete"));
@@ -439,18 +443,18 @@ impl Message {
                 }
             }
             Message::Stale {
-                instance,
+                datastore,
                 path,
                 sub,
             } => {
                 m.push(s("type", "stale"));
                 m.push(s("sub", sub));
-                m.push(s("instance", instance));
+                m.push(s("datastore", datastore));
                 m.push(s("path", path));
             }
             Message::Event {
                 id,
-                instance,
+                datastore,
                 path,
                 payload,
                 sub,
@@ -458,7 +462,7 @@ impl Message {
                 m.push(s("type", "event"));
                 opt(&mut m, "id", id);
                 opt(&mut m, "sub", sub);
-                m.push(s("instance", instance));
+                m.push(s("datastore", datastore));
                 m.push(s("path", path));
                 if let Some(p) = payload {
                     m.push(("payload".into(), p.clone()));
@@ -466,13 +470,13 @@ impl Message {
             }
             Message::Subscribe {
                 id,
-                instance,
+                datastore,
                 path,
                 initial,
             } => {
                 m.push(s("type", "subscribe"));
                 m.push(s("id", id));
-                m.push(s("instance", instance));
+                m.push(s("datastore", datastore));
                 m.push(s("path", path));
                 if !initial {
                     m.push(s("initial", "false"));
@@ -490,7 +494,7 @@ impl Message {
             Message::Request {
                 id,
                 from,
-                instance,
+                datastore,
                 path,
                 timeout_ms,
                 payload,
@@ -500,7 +504,7 @@ impl Message {
                 if let Some(f) = from {
                     m.push(s("from", f));
                 }
-                m.push(s("instance", instance));
+                m.push(s("datastore", datastore));
                 m.push(s("path", path));
                 opt(&mut m, "timeout_ms", timeout_ms);
                 if let Some(p) = payload {
@@ -605,20 +609,20 @@ mod tests {
         vec![
             Message::Claim {
                 id: Some(1),
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/system/fan".into(),
                 priority: -3,
                 on_lost: OnLost::Remove,
             },
             Message::Unclaim {
                 id: None,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/system/fan".into(),
             },
             Message::State {
                 id: Some(2),
                 ack: Ack::End2End,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/system/fan".into(),
                 op: Op::Merge,
                 payload: Some(doc()),
@@ -628,7 +632,7 @@ mod tests {
             Message::State {
                 id: None,
                 ack: Ack::Back2Back,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/system".into(),
                 op: Op::Delete,
                 payload: None,
@@ -636,20 +640,20 @@ mod tests {
                 ignore: false,
             },
             Message::Stale {
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/a".into(),
                 sub: 4,
             },
             Message::Event {
                 id: None,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/e".into(),
                 payload: Some(Value::scalar("x")),
                 sub: Some(1),
             },
             Message::Subscribe {
                 id: 5,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/a/**".into(),
                 initial: false,
             },
@@ -661,7 +665,7 @@ mod tests {
             Message::Request {
                 id: 7,
                 from: Some("a.1234".into()),
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/system/fan".into(),
                 timeout_ms: Some(4990),
                 payload: Some(doc()),
@@ -715,17 +719,17 @@ mod tests {
     #[test]
     fn bad_fields_are_refused_with_bad_request() {
         for t in [
-            "type: claim\ninstance: main\n",
-            "type: claim\ninstance: main\npath: /a\npriority: high\n",
-            "type: claim\ninstance: main\npath: /a\non_lost: forget\n",
-            "type: state\ninstance: main\npath: /a\nop: erase\n",
-            "type: state\ninstance: main\npath: /a\nack: none\n",
-            "type: state\ninstance: main\npath: /a\non_not_owner: shout\n",
-            "type: state\ninstance: main\npath: /a\nid: x\n",
-            "type: subscribe\ninstance: main\npath: /a\n",
-            "type: subscribe\nid: 1\ninstance: main\npath: /a\ninitial: maybe\n",
-            "type: request\nid: -1\ninstance: main\npath: /a\n",
-            "type: request\nid: 1\ninstance: main\npath: /a\ntimeout_ms: soon\n",
+            "type: claim\ndatastore: main\n",
+            "type: claim\ndatastore: main\npath: /a\npriority: high\n",
+            "type: claim\ndatastore: main\npath: /a\non_lost: forget\n",
+            "type: state\ndatastore: main\npath: /a\nop: erase\n",
+            "type: state\ndatastore: main\npath: /a\nack: none\n",
+            "type: state\ndatastore: main\npath: /a\non_not_owner: shout\n",
+            "type: state\ndatastore: main\npath: /a\nid: x\n",
+            "type: subscribe\ndatastore: main\npath: /a\n",
+            "type: subscribe\nid: 1\ndatastore: main\npath: /a\ninitial: maybe\n",
+            "type: request\nid: -1\ndatastore: main\npath: /a\n",
+            "type: request\nid: 1\ndatastore: main\npath: /a\ntimeout_ms: soon\n",
             "type: response\nid: 1\nstatus: fine\n",
             "type: response\nid: 1\nstatus: error\ncode: whoops\n",
             "type: ack\nstatus: ok\n",

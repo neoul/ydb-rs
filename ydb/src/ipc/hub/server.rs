@@ -235,11 +235,35 @@ impl Server {
     }
 }
 
+/// The setting of one datastore of a hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatastoreSpec {
+    /// The name that messages use to select the datastore.
+    pub name: String,
+    /// `claimed` (providers claim paths and write them) or `transactional`
+    /// (sessions write with validation, locks and commit). Only `claimed` works so far.
+    pub write_mode: String,
+    /// The name of the YANG schema of the datastore. `None` means no schema.
+    /// A schema is not supported so far.
+    pub schema: Option<String>,
+}
+
+impl DatastoreSpec {
+    /// A schemaless datastore in the mode `claimed`.
+    pub fn claimed(name: &str) -> DatastoreSpec {
+        DatastoreSpec {
+            name: name.into(),
+            write_mode: "claimed".into(),
+            schema: None,
+        }
+    }
+}
+
 /// Settings of a hub.
 #[derive(Clone, Debug)]
 pub struct HubOptions {
-    /// The instances as `(name, kind)`; only the kind `ydb` exists so far.
-    pub instances: Vec<(String, String)>,
+    /// The datastores of the hub.
+    pub datastores: Vec<DatastoreSpec>,
     /// Id the hub gives itself (`hub.<pid>` when empty).
     pub id: String,
     /// Lease for a peer that does not ask for one.
@@ -258,7 +282,7 @@ impl Default for HubOptions {
     fn default() -> Self {
         let d = HubConfig::default();
         HubOptions {
-            instances: vec![("main".into(), "ydb".into())],
+            datastores: vec![DatastoreSpec::claimed("main")],
             id: String::new(),
             lease_default_ms: d.lease_default_ms,
             lease_min_ms: d.lease_min_ms,
@@ -277,7 +301,7 @@ pub struct HubServer {
 impl HubServer {
     /// A hub with the given settings; it listens on nothing until [`HubServer::listen`].
     pub fn new(opts: HubOptions) -> Result<HubServer> {
-        use crate::ipc::session::Instance;
+        use crate::ipc::session::Datastore;
         if opts.lease_min_ms == 0 || opts.lease_min_ms > opts.lease_max_ms {
             return Err(crate::Error::InvalidValue(
                 "lease_min_ms must be above 0 and not above lease_max_ms".into(),
@@ -304,10 +328,14 @@ impl HubServer {
             lease_max_ms: opts.lease_max_ms,
             heartbeat_ms: opts.heartbeat_ms,
             max_frame: opts.max_frame,
-            instances: opts
-                .instances
+            datastores: opts
+                .datastores
                 .into_iter()
-                .map(|(name, kind)| Instance { name, kind })
+                .map(|d| Datastore {
+                    name: d.name,
+                    write_mode: d.write_mode,
+                    schema: d.schema,
+                })
                 .collect(),
             ..HubConfig::default()
         };

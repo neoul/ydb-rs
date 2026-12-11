@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ydb::{Error, HubOptions, HubServer, Incoming, Peer, PeerOptions};
+use ydb::{DatastoreSpec, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions};
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -65,12 +65,15 @@ fn wait_for(p: &mut Peer, mut want: impl FnMut(&Incoming) -> bool) -> Incoming {
 }
 
 #[test]
-fn a_peer_gets_an_id_and_sees_the_instances() {
+fn a_peer_gets_an_id_and_sees_the_datastores() {
     let hub = Hub::start(HubOptions::default());
     let p = hub.peer("fan");
     assert!(p.id().starts_with("fan."));
     assert_eq!(p.hub_id(), "hub-test");
-    assert_eq!(p.instances(), [("main".to_string(), "ydb".to_string())]);
+    assert_eq!(
+        p.datastores(),
+        [("main".to_string(), "claimed".to_string())]
+    );
     assert_eq!(p.lease(), Duration::from_millis(10_000));
 }
 
@@ -130,7 +133,7 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
 }
 
 #[test]
-fn writes_by_a_non_owner_and_to_unknown_instances_fail_with_codes() {
+fn writes_by_a_non_owner_and_to_unknown_datastores_fail_with_codes() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut other = hub.peer("other");
@@ -329,7 +332,19 @@ fn a_hub_refuses_bad_settings() {
     bad(|o| o.lease_default_ms = 100);
     bad(|o| o.heartbeat_ms = 0);
     bad(|o| o.max_frame = 10);
-    bad(|o| o.instances = vec![("a".into(), "yangdb".into())]);
+    bad(|o| {
+        o.datastores = vec![DatastoreSpec {
+            write_mode: "transactional".into(),
+            ..DatastoreSpec::claimed("a")
+        }]
+    });
+    bad(|o| {
+        o.datastores = vec![DatastoreSpec {
+            schema: Some("device".into()),
+            ..DatastoreSpec::claimed("a")
+        }]
+    });
+    bad(|o| o.datastores = vec![DatastoreSpec::claimed("a"), DatastoreSpec::claimed("a")]);
     assert!(HubServer::new(HubOptions::default()).is_ok());
 }
 

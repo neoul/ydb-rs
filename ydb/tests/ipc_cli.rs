@@ -1,4 +1,4 @@
-//! `ydb-hub` and `ydb peer` as a user runs them.
+//! `yhub` and `ypeer` as a user runs them.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -62,7 +62,7 @@ impl Drop for Hub {
 }
 
 fn hub(d: &Dir, extra: &[&str]) -> Hub {
-    let c = Command::new(env!("CARGO_BIN_EXE_ydb-hub"))
+    let c = Command::new(env!("CARGO_BIN_EXE_yhub"))
         .args(["--listen", &d.sock()])
         .args(extra)
         .stderr(Stdio::null())
@@ -73,8 +73,7 @@ fn hub(d: &Dir, extra: &[&str]) -> Hub {
 }
 
 fn peer(d: &Dir, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ydb"))
-        .arg("peer")
+    Command::new(env!("CARGO_BIN_EXE_ypeer"))
         .args(["--addr", &d.sock()])
         .args(args)
         .output()
@@ -97,7 +96,7 @@ fn put_get_find_and_delete_through_a_hub() {
     assert!(o.status.success(), "{}", err(&o));
     let t = out(&o);
     assert!(
-        t.contains("peer: ydb-cli.") && t.contains("instance: main (ydb)"),
+        t.contains("peer: ydb-cli.") && t.contains("datastore: main (claimed)"),
         "{t}"
     );
 
@@ -126,8 +125,8 @@ fn a_peer_that_does_not_own_the_path_is_refused() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
     // `serve` holds the claim
-    let mut s = Command::new(env!("CARGO_BIN_EXE_ydb"))
-        .args(["peer", "--addr", &d.sock(), "serve", "/svc", "--count", "1"])
+    let mut s = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "serve", "/svc", "--count", "1"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -144,9 +143,8 @@ fn a_peer_that_does_not_own_the_path_is_refused() {
 fn request_and_serve() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let s = Command::new(env!("CARGO_BIN_EXE_ydb"))
+    let s = Command::new(env!("CARGO_BIN_EXE_ypeer"))
         .args([
-            "peer",
             "--addr",
             &d.sock(),
             "serve",
@@ -183,8 +181,8 @@ fn watch_prints_the_current_content_and_changes() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
     peer(&d, &["put", "/a/b", "v: 1"]);
-    let w = Command::new(env!("CARGO_BIN_EXE_ydb"))
-        .args(["peer", "--addr", &d.sock(), "watch", "/a/**", "-c", "3"])
+    let w = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "watch", "/a/**", "-c", "3"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -209,7 +207,7 @@ fn bad_peer_commands_fail_with_a_message() {
         &["put", "/a"],
         &["frobnicate"],
         &["--bogus", "info"],
-        &["--instance", "nope", "get", "/a"],
+        &["--datastore", "nope", "get", "/a"],
         &["--priority", "high", "info"],
         &["put", "a/b", "x: 1"],
         &["put", "/a", "[unclosed"],
@@ -220,23 +218,23 @@ fn bad_peer_commands_fail_with_a_message() {
         assert!(!err(&o).is_empty(), "{args:?}: no message");
     }
     // no hub at the address
-    let o = Command::new(env!("CARGO_BIN_EXE_ydb"))
-        .args(["peer", "--addr", "unix:///nonexistent/hub.sock", "info"])
+    let o = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", "unix:///nonexistent/hub.sock", "info"])
         .output()
         .unwrap();
     assert!(!o.status.success());
 }
 
 #[test]
-fn the_hub_takes_instances_and_lease_options() {
+fn the_hub_takes_datastores_and_lease_options() {
     let d = Dir::new();
     let _h = hub(
         &d,
         &[
-            "--instance",
+            "--datastore",
             "one",
-            "-i",
-            "two=ydb",
+            "-D",
+            "two:write_mode=claimed",
             "--lease-default",
             "2000",
             "--id",
@@ -247,12 +245,12 @@ fn the_hub_takes_instances_and_lease_options() {
     let t = out(&o);
     assert!(
         t.contains("hub: hub-x")
-            && t.contains("instance: one (ydb)")
-            && t.contains("instance: two (ydb)"),
+            && t.contains("datastore: one (claimed)")
+            && t.contains("datastore: two (claimed)"),
         "{t}"
     );
     assert!(t.contains("lease_ms: 2000"), "{t}");
-    let o = peer(&d, &["--instance", "two", "put", "/a", "x: 1"]);
+    let o = peer(&d, &["--datastore", "two", "put", "/a", "x: 1"]);
     assert!(o.status.success(), "{}", err(&o));
 }
 
@@ -260,7 +258,7 @@ fn the_hub_takes_instances_and_lease_options() {
 fn the_hub_refuses_bad_options_and_a_taken_address() {
     let d = Dir::new();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ydb-hub"))
+        Command::new(env!("CARGO_BIN_EXE_yhub"))
             .args(args)
             .output()
             .unwrap()
@@ -270,14 +268,16 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen"],
         &["--lease-min", "soon"],
         &["--lease-min", "0"],
-        &["--instance", "a=yangdb"],
+        &["--datastore", "a:write_mode=transactional"],
+        &["--datastore", "a:schema=device"],
+        &["--datastore", "a:colour=red"],
         &["--listen", "carrier-pigeon://x"],
         &["--max-frame", "10"],
     ] {
         let o = run(args);
         assert!(!o.status.success(), "{args:?} succeeded");
         assert!(
-            String::from_utf8_lossy(&o.stderr).contains("ydb-hub:"),
+            String::from_utf8_lossy(&o.stderr).contains("yhub:"),
             "{args:?}"
         );
     }
@@ -290,7 +290,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
 #[test]
 fn the_hub_runs_as_a_daemon_and_stops_on_sigterm() {
     let d = Dir::new();
-    let o = Command::new(env!("CARGO_BIN_EXE_ydb-hub"))
+    let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
         .args(["--daemon", "--listen", &d.sock()])
         .args(["--pid-file", d.path("hub.pid").to_str().unwrap()])
         .args(["--log-file", d.path("hub.log").to_str().unwrap()])
@@ -326,7 +326,7 @@ extern "C" {
 fn a_daemon_that_cannot_listen_reports_it_before_it_detaches() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let o = Command::new(env!("CARGO_BIN_EXE_ydb-hub"))
+    let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
         .args(["--daemon", "--listen", &d.sock()])
         .output()
         .unwrap();

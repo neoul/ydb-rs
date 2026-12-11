@@ -98,11 +98,13 @@ pub(crate) struct Hello {
     pub features: Vec<String>,
 }
 
-/// One instance (`ydb` or `yangdb`) the hub owns.
+/// One datastore the hub owns. `write_mode` is `claimed` or `transactional`.
+/// `schema` names the YANG schema the datastore uses (none: schemaless).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Instance {
+pub(crate) struct Datastore {
     pub name: String,
-    pub kind: String,
+    pub write_mode: String,
+    pub schema: Option<String>,
 }
 
 /// The hub's answer to an acceptable `hello`.
@@ -117,7 +119,7 @@ pub(crate) struct Welcome {
     pub features: Vec<String>,
     pub hub_id: String,
     pub hub_state: String,
-    pub instances: Vec<Instance>,
+    pub datastores: Vec<Datastore>,
 }
 
 /// An error, after which the hub closes the connection when it answers a
@@ -282,16 +284,20 @@ fn hello_from(v: &Value) -> Result<Hello, String> {
 
 fn welcome_from(v: &Value) -> Result<Welcome, String> {
     let hub = field(v, "hub")?;
-    let instances = match v.get("instances") {
+    let datastores = match v.get("datastores") {
         None => Vec::new(),
         Some(l) => l
             .as_list()
-            .ok_or("`instances` must be a list")?
+            .ok_or("`datastores` must be a list")?
             .iter()
             .map(|i| {
-                Ok(Instance {
+                Ok(Datastore {
                     name: text(i, "name")?.to_owned(),
-                    kind: text(i, "kind")?.to_owned(),
+                    write_mode: text(i, "write_mode")?.to_owned(),
+                    schema: match i.get("schema") {
+                        None => None,
+                        Some(_) => Some(text(i, "schema")?.to_owned()),
+                    },
                 })
             })
             .collect::<Result<Vec<_>, String>>()?,
@@ -307,7 +313,7 @@ fn welcome_from(v: &Value) -> Result<Welcome, String> {
         features: strings(v, "features")?,
         hub_id: text(hub, "id")?.to_owned(),
         hub_state: text(hub, "state")?.to_owned(),
-        instances,
+        datastores,
     })
 }
 
@@ -368,15 +374,19 @@ impl Session {
                     ]),
                 ),
                 (
-                    "instances".into(),
+                    "datastores".into(),
                     Value::List(
-                        w.instances
+                        w.datastores
                             .iter()
                             .map(|i| {
-                                Value::Map(vec![
+                                let mut m = vec![
                                     ("name".into(), Value::scalar(&i.name)),
-                                    ("kind".into(), Value::scalar(&i.kind)),
-                                ])
+                                    ("write_mode".into(), Value::scalar(&i.write_mode)),
+                                ];
+                                if let Some(s) = &i.schema {
+                                    m.push(("schema".into(), Value::scalar(s)));
+                                }
+                                Value::Map(m)
                             })
                             .collect(),
                     ),
@@ -465,7 +475,7 @@ pub(crate) struct HubConfig {
     pub heartbeat_ms: u64,
     pub max_frame: usize,
     pub features: Vec<String>,
-    pub instances: Vec<Instance>,
+    pub datastores: Vec<Datastore>,
 }
 
 impl Default for HubConfig {
@@ -480,7 +490,7 @@ impl Default for HubConfig {
             heartbeat_ms: 3_000,
             max_frame: 16 * 1024 * 1024,
             features: Vec::new(),
-            instances: Vec::new(),
+            datastores: Vec::new(),
         }
     }
 }
@@ -531,7 +541,7 @@ pub(crate) fn negotiate(hello: &Hello, hub: &HubConfig, peer_id: &str) -> Result
             .collect(),
         hub_id: hub.hub_id.clone(),
         hub_state: "active".into(),
-        instances: hub.instances.clone(),
+        datastores: hub.datastores.clone(),
     })
 }
 
@@ -562,14 +572,16 @@ mod tests {
             features: vec![],
             hub_id: "hub-a.17".into(),
             hub_state: "active".into(),
-            instances: vec![
-                Instance {
+            datastores: vec![
+                Datastore {
                     name: "main".into(),
-                    kind: "ydb".into(),
+                    write_mode: "claimed".into(),
+                    schema: None,
                 },
-                Instance {
-                    name: "cfg".into(),
-                    kind: "yangdb".into(),
+                Datastore {
+                    name: "running".into(),
+                    write_mode: "transactional".into(),
+                    schema: Some("device".into()),
                 },
             ],
         }

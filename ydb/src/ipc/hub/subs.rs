@@ -7,7 +7,7 @@ pub(crate) struct Sub {
     pub conn: u64,
     /// Chosen by the subscriber, unique on its connection.
     pub id: u64,
-    pub instance: String,
+    pub datastore: String,
     pub pattern: Vec<Seg>,
 }
 
@@ -50,12 +50,12 @@ impl Subs {
     /// The subscriptions a change at `path` concerns.
     pub(crate) fn matching<'a>(
         &'a self,
-        instance: &'a str,
+        datastore: &'a str,
         path: &'a [String],
     ) -> impl Iterator<Item = &'a Sub> + 'a {
         self.list
             .iter()
-            .filter(move |s| s.instance == instance && relevant(&s.pattern, path))
+            .filter(move |s| s.datastore == datastore && relevant(&s.pattern, path))
     }
 
     #[cfg(test)]
@@ -73,7 +73,7 @@ mod tests {
         Sub {
             conn,
             id,
-            instance: inst.into(),
+            datastore: inst.into(),
             pattern: parse_pattern(pat).unwrap(),
         }
     }

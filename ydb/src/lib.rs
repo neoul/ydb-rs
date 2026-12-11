@@ -54,7 +54,7 @@ pub use db::{HookId, Ydb, DEFAULT_TIMEOUT};
 pub use de::{from_node, from_yaml, to_node, to_yaml};
 pub use error::{Error, Result};
 pub use ipc::addr::{Address, ConnectOptions, Role};
-pub use ipc::hub::server::{HubOptions, HubServer};
+pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer};
 pub use ipc::peer::{Incoming, IncomingRequest, Peer, PeerOptions, PeerSummary};
 pub use ipc::PeerInfo;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};

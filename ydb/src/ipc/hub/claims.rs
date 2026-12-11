@@ -9,7 +9,7 @@ use crate::ipc::message::OnLost;
 pub(crate) struct Claim {
     /// The peer id of the provider.
     pub peer: String,
-    pub instance: String,
+    pub datastore: String,
     pub path: Vec<String>,
     pub priority: i64,
     pub on_lost: OnLost,
@@ -29,7 +29,7 @@ impl Claims {
     pub(crate) fn add(
         &mut self,
         peer: &str,
-        instance: &str,
+        datastore: &str,
         path: Vec<String>,
         priority: i64,
         on_lost: OnLost,
@@ -37,7 +37,7 @@ impl Claims {
         if let Some(c) = self
             .list
             .iter_mut()
-            .find(|c| c.peer == peer && c.instance == instance && c.path == path)
+            .find(|c| c.peer == peer && c.datastore == datastore && c.path == path)
         {
             c.priority = priority;
             c.on_lost = on_lost;
@@ -46,7 +46,7 @@ impl Claims {
         self.next += 1;
         self.list.push(Claim {
             peer: peer.to_owned(),
-            instance: instance.to_owned(),
+            datastore: datastore.to_owned(),
             path,
             priority,
             on_lost,
@@ -55,11 +55,11 @@ impl Claims {
     }
 
     /// Drop one claim; true if it existed.
-    pub(crate) fn remove(&mut self, peer: &str, instance: &str, path: &[String]) -> Option<Claim> {
+    pub(crate) fn remove(&mut self, peer: &str, datastore: &str, path: &[String]) -> Option<Claim> {
         let i = self
             .list
             .iter()
-            .position(|c| c.peer == peer && c.instance == instance && c.path == path)?;
+            .position(|c| c.peer == peer && c.datastore == datastore && c.path == path)?;
         Some(self.list.remove(i))
     }
 
@@ -73,10 +73,10 @@ impl Claims {
     }
 
     /// The claim that owns `path`.
-    pub(crate) fn owner(&self, instance: &str, path: &[String]) -> Option<&Claim> {
+    pub(crate) fn owner(&self, datastore: &str, path: &[String]) -> Option<&Claim> {
         self.list
             .iter()
-            .filter(|c| c.instance == instance && starts_with(path, &c.path))
+            .filter(|c| c.datastore == datastore && starts_with(path, &c.path))
             .max_by(|a, b| {
                 a.path
                     .len()
@@ -88,31 +88,31 @@ impl Claims {
 
     /// True if another peer owns a node below `path`, so that a write at
     /// `path` by `peer` would overwrite data that is not its.
-    pub(crate) fn foreign_below(&self, peer: &str, instance: &str, path: &[String]) -> bool {
+    pub(crate) fn foreign_below(&self, peer: &str, datastore: &str, path: &[String]) -> bool {
         self.list.iter().any(|c| {
-            c.instance == instance
+            c.datastore == datastore
                 && c.peer != peer
                 && c.path.len() > path.len()
                 && starts_with(&c.path, path)
                 && self
-                    .owner(instance, &c.path)
+                    .owner(datastore, &c.path)
                     .is_some_and(|o| o.peer != peer)
         })
     }
 
     /// Another claim on exactly this path.
-    pub(crate) fn others_on(&self, instance: &str, path: &[String]) -> bool {
+    pub(crate) fn others_on(&self, datastore: &str, path: &[String]) -> bool {
         self.list
             .iter()
-            .any(|c| c.instance == instance && c.path == path)
+            .any(|c| c.datastore == datastore && c.path == path)
     }
 
     /// Claims of other peers strictly below `path`.
-    pub(crate) fn below(&self, instance: &str, path: &[String]) -> Vec<&Claim> {
+    pub(crate) fn below(&self, datastore: &str, path: &[String]) -> Vec<&Claim> {
         self.list
             .iter()
             .filter(|c| {
-                c.instance == instance && c.path.len() > path.len() && starts_with(&c.path, path)
+                c.datastore == datastore && c.path.len() > path.len() && starts_with(&c.path, path)
             })
             .collect()
     }

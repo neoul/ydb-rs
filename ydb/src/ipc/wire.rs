@@ -605,15 +605,16 @@ mod tests {
                 ]),
             ),
             (
-                "instances".into(),
+                "datastores".into(),
                 Value::List(vec![
                     Value::Map(vec![
                         ("name".into(), Value::scalar("main")),
-                        ("kind".into(), Value::scalar("ydb")),
+                        ("write_mode".into(), Value::scalar("claimed")),
                     ]),
                     Value::Map(vec![
-                        ("name".into(), Value::scalar("cfg")),
-                        ("kind".into(), Value::scalar("yangdb")),
+                        ("name".into(), Value::scalar("running")),
+                        ("write_mode".into(), Value::scalar("transactional")),
+                        ("schema".into(), Value::scalar("device")),
                     ]),
                 ]),
             ),

@@ -1,4 +1,4 @@
-//! The hub (docs/ipc-design.md, "The hub and its instances").
+//! The hub (docs/ipc-design.md, "The hub and its datastores").
 //!
 //! [`Hub`] is the logic only: it is told what happened (a connection opened,
 //! a message arrived, time passed) and returns what to do ([`Out`]). It does
@@ -83,18 +83,24 @@ fn error_reply(id: u64, response: bool, code: Code, msg: impl Into<String>) -> M
 }
 
 impl Hub {
-    /// A hub with the instances of `cfg`. Only `ydb` instances exist so far.
+    /// A hub with the datastores of `cfg`. Only schemaless `claimed` datastores exist so far.
     pub(crate) fn new(cfg: HubConfig) -> Result<Hub, String> {
         let mut stores = HashMap::new();
-        for i in &cfg.instances {
-            if i.kind != "ydb" {
+        for i in &cfg.datastores {
+            if i.write_mode != "claimed" {
                 return Err(format!(
-                    "instance `{}`: kind `{}` is not supported yet (only `ydb`)",
-                    i.name, i.kind
+                    "datastore `{}`: write mode `{}` is not supported yet (only `claimed`)",
+                    i.name, i.write_mode
+                ));
+            }
+            if let Some(s) = &i.schema {
+                return Err(format!(
+                    "datastore `{}`: schema `{s}` is not supported yet (only schemaless)",
+                    i.name
                 ));
             }
             if stores.insert(i.name.clone(), Store::new(&i.name)).is_some() {
-                return Err(format!("instance `{}` is defined twice", i.name));
+                return Err(format!("datastore `{}` is defined twice", i.name));
             }
         }
         Ok(Hub {
@@ -253,46 +259,50 @@ impl Hub {
             ),
             Message::Claim {
                 id,
-                instance,
+                datastore,
                 path,
                 priority,
                 on_lost,
             } => {
-                let r = self.claim(peer, &instance, &path, priority, on_lost);
+                let r = self.claim(peer, &datastore, &path, priority, on_lost);
                 self.ack(out, conn, id, r, now);
             }
-            Message::Unclaim { id, instance, path } => {
-                let r = self.unclaim(out, peer, &instance, &path, now);
+            Message::Unclaim {
+                id,
+                datastore,
+                path,
+            } => {
+                let r = self.unclaim(out, peer, &datastore, &path, now);
                 self.ack(out, conn, id, r.map(|_| None), now);
             }
             Message::State {
                 id,
-                instance,
+                datastore,
                 path,
                 op,
                 payload,
                 ignore,
                 ..
             } => {
-                let r = self.write(out, peer, &instance, &path, op, payload, ignore, now);
+                let r = self.write(out, peer, &datastore, &path, op, payload, ignore, now);
                 self.ack(out, conn, id, r.map(|_| None), now);
             }
             Message::Event {
                 id,
-                instance,
+                datastore,
                 path,
                 payload,
                 ..
             } => {
-                let r = self.event(out, peer, &instance, &path, payload, now);
+                let r = self.event(out, peer, &datastore, &path, payload, now);
                 self.ack(out, conn, id, r.map(|_| None), now);
             }
             Message::Subscribe {
                 id,
-                instance,
+                datastore,
                 path,
                 initial,
-            } => self.subscribe(out, conn, id, &instance, &path, initial, now),
+            } => self.subscribe(out, conn, id, &datastore, &path, initial, now),
             Message::Unsubscribe { id, sub } => {
                 let r = if self.subs.remove(conn, sub) {
                     Ok(None)
@@ -303,13 +313,13 @@ impl Hub {
             }
             Message::Request {
                 id,
-                instance,
+                datastore,
                 path,
                 timeout_ms,
                 payload,
                 ..
             } => self.request(
-                out, conn, peer, id, &instance, &path, timeout_ms, payload, now,
+                out, conn, peer, id, &datastore, &path, timeout_ms, payload, now,
             ),
             Message::Response { to, reply } => self.response(out, conn, to, reply, now),
             Message::Cancel { id, .. } => self.cancel(out, peer, id, now),
@@ -367,23 +377,23 @@ impl Hub {
         }
     }
 
-    fn known(&self, instance: &str) -> Result<(), (Code, String)> {
-        if self.stores.contains_key(instance) {
+    fn known(&self, datastore: &str) -> Result<(), (Code, String)> {
+        if self.stores.contains_key(datastore) {
             Ok(())
         } else {
-            Err((Code::BadRequest, format!("no instance `{instance}`")))
+            Err((Code::BadRequest, format!("no datastore `{datastore}`")))
         }
     }
 
     fn claim(
         &mut self,
         peer: &str,
-        instance: &str,
+        datastore: &str,
         path: &str,
         priority: i64,
         on_lost: OnLost,
     ) -> Result<Option<Value>, (Code, String)> {
-        self.known(instance)?;
+        self.known(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
         let is_provider = self
             .dir
@@ -392,7 +402,7 @@ impl Hub {
         if !is_provider {
             return Err((Code::Denied, "the peer did not say it is a provider".into()));
         }
-        self.claims.add(peer, instance, p, priority, on_lost);
+        self.claims.add(peer, datastore, p, priority, on_lost);
         Ok(None)
     }
 
@@ -400,13 +410,13 @@ impl Hub {
         &mut self,
         out: &mut Vec<Out>,
         peer: &str,
-        instance: &str,
+        datastore: &str,
         path: &str,
         now: Instant,
     ) -> Result<(), (Code, String)> {
-        self.known(instance)?;
+        self.known(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
-        let c = self.claims.remove(peer, instance, &p).ok_or((
+        let c = self.claims.remove(peer, datastore, &p).ok_or((
             Code::BadRequest,
             format!("`{path}` is not claimed by this peer"),
         ))?;
@@ -418,39 +428,39 @@ impl Hub {
     /// the data is treated as the claim said (`on_lost`).
     fn released(&mut self, out: &mut Vec<Out>, claims: Vec<claims::Claim>, now: Instant) {
         for c in claims {
-            if self.claims.others_on(&c.instance, &c.path) {
+            if self.claims.others_on(&c.datastore, &c.path) {
                 continue; // the next claim takes over, the data stays
             }
             match c.on_lost {
                 OnLost::Keep => {}
                 OnLost::Stale => {
-                    if let Some(s) = self.stores.get_mut(&c.instance) {
+                    if let Some(s) = self.stores.get_mut(&c.datastore) {
                         s.mark_stale(&c.path);
                     }
-                    self.notify_stale(out, &c.instance, &c.path, now);
+                    self.notify_stale(out, &c.datastore, &c.path, now);
                 }
                 OnLost::Remove => {
                     // What other providers own below the path stays.
                     let keep: Vec<(Vec<String>, Value)> = {
                         let below: Vec<Vec<String>> = self
                             .claims
-                            .below(&c.instance, &c.path)
+                            .below(&c.datastore, &c.path)
                             .iter()
                             .map(|b| b.path.clone())
                             .collect();
-                        let s = self.stores.get_mut(&c.instance).expect("known instance");
+                        let s = self.stores.get_mut(&c.datastore).expect("known datastore");
                         below
                             .into_iter()
                             .filter_map(|q| s.get(&q).map(|v| (q, v)))
                             .collect()
                     };
-                    let s = self.stores.get_mut(&c.instance).expect("known instance");
+                    let s = self.stores.get_mut(&c.datastore).expect("known datastore");
                     if s.delete(&c.path).is_ok() {
-                        self.notify(out, &c.instance, &c.path, Op::Delete, None, now);
+                        self.notify(out, &c.datastore, &c.path, Op::Delete, None, now);
                         for (q, v) in keep {
-                            let s = self.stores.get_mut(&c.instance).expect("known instance");
+                            let s = self.stores.get_mut(&c.datastore).expect("known datastore");
                             if s.put(&q, &v).is_ok() {
-                                self.notify(out, &c.instance, &q, Op::Merge, Some(v), now);
+                                self.notify(out, &c.datastore, &q, Op::Merge, Some(v), now);
                             }
                         }
                     }
@@ -459,15 +469,15 @@ impl Hub {
         }
     }
 
-    fn notify_stale(&mut self, out: &mut Vec<Out>, instance: &str, path: &[String], now: Instant) {
+    fn notify_stale(&mut self, out: &mut Vec<Out>, datastore: &str, path: &[String], now: Instant) {
         let targets: Vec<(u64, u64)> = self
             .subs
-            .matching(instance, path)
+            .matching(datastore, path)
             .map(|s| (s.conn, s.id))
             .collect();
         for (conn, sub) in targets {
             let m = Message::Stale {
-                instance: instance.to_owned(),
+                datastore: datastore.to_owned(),
                 path: path::to_string(path),
                 sub,
             };
@@ -479,7 +489,7 @@ impl Hub {
     fn notify(
         &mut self,
         out: &mut Vec<Out>,
-        instance: &str,
+        datastore: &str,
         path: &[String],
         op: Op,
         payload: Option<Value>,
@@ -487,14 +497,14 @@ impl Hub {
     ) {
         let targets: Vec<(u64, u64)> = self
             .subs
-            .matching(instance, path)
+            .matching(datastore, path)
             .map(|s| (s.conn, s.id))
             .collect();
         for (conn, sub) in targets {
             let m = Message::State {
                 id: None,
                 ack: Ack::Back2Back,
-                instance: instance.to_owned(),
+                datastore: datastore.to_owned(),
                 path: path::to_string(path),
                 op,
                 payload: payload.clone(),
@@ -506,14 +516,19 @@ impl Hub {
     }
 
     /// The owner check of a write or an event.
-    fn may_write(&self, peer: &str, instance: &str, path: &[String]) -> Result<(), (Code, String)> {
-        match self.claims.owner(instance, path) {
+    fn may_write(
+        &self,
+        peer: &str,
+        datastore: &str,
+        path: &[String],
+    ) -> Result<(), (Code, String)> {
+        match self.claims.owner(datastore, path) {
             None => Err((Code::NotOwner, "no provider claims this path".into())),
             Some(o) if o.peer != peer => Err((
                 Code::NotOwner,
                 format!("`{}` is owned by another peer", path::to_string(path)),
             )),
-            Some(_) if self.claims.foreign_below(peer, instance, path) => Err((
+            Some(_) if self.claims.foreign_below(peer, datastore, path) => Err((
                 Code::NotOwner,
                 "another peer owns data below this path".into(),
             )),
@@ -526,28 +541,28 @@ impl Hub {
         &mut self,
         out: &mut Vec<Out>,
         peer: &str,
-        instance: &str,
+        datastore: &str,
         path: &str,
         op: Op,
         payload: Option<Value>,
         ignore: bool,
         now: Instant,
     ) -> Result<(), (Code, String)> {
-        self.known(instance)?;
+        self.known(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
         if op == Op::Merge && payload.is_none() {
             return Err((Code::BadRequest, "`payload` is missing".into()));
         }
-        if let Err(e) = self.may_write(peer, instance, &p) {
+        if let Err(e) = self.may_write(peer, datastore, &p) {
             return if ignore { Ok(()) } else { Err(e) };
         }
-        let s = self.stores.get_mut(instance).expect("known instance");
+        let s = self.stores.get_mut(datastore).expect("known datastore");
         match (&op, &payload) {
             (Op::Merge, Some(v)) => s.put(&p, v),
             _ => s.delete(&p),
         }
         .map_err(|e| (Code::BadRequest, e))?;
-        self.notify(out, instance, &p, op, payload, now);
+        self.notify(out, datastore, &p, op, payload, now);
         Ok(())
     }
 
@@ -555,23 +570,23 @@ impl Hub {
         &mut self,
         out: &mut Vec<Out>,
         peer: &str,
-        instance: &str,
+        datastore: &str,
         path: &str,
         payload: Option<Value>,
         now: Instant,
     ) -> Result<(), (Code, String)> {
-        self.known(instance)?;
+        self.known(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
-        self.may_write(peer, instance, &p)?;
+        self.may_write(peer, datastore, &p)?;
         let targets: Vec<(u64, u64)> = self
             .subs
-            .matching(instance, &p)
+            .matching(datastore, &p)
             .map(|s| (s.conn, s.id))
             .collect();
         for (conn, sub) in targets {
             let m = Message::Event {
                 id: None,
-                instance: instance.to_owned(),
+                datastore: datastore.to_owned(),
                 path: path.to_owned(),
                 payload: payload.clone(),
                 sub: Some(sub),
@@ -587,17 +602,17 @@ impl Hub {
         out: &mut Vec<Out>,
         conn: u64,
         id: u64,
-        instance: &str,
+        datastore: &str,
         pattern: &str,
         initial: bool,
         now: Instant,
     ) {
-        let r = self.known(instance).and_then(|_| {
+        let r = self.known(datastore).and_then(|_| {
             let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadRequest, e))?;
             let sub = Sub {
                 conn,
                 id,
-                instance: instance.to_owned(),
+                datastore: datastore.to_owned(),
                 pattern: pat,
             };
             let root = sub.root();
@@ -612,12 +627,12 @@ impl Hub {
             Ok(root) => {
                 self.ack(out, conn, Some(id), Ok(None), now);
                 if initial {
-                    let s = self.stores.get_mut(instance).expect("known instance");
+                    let s = self.stores.get_mut(datastore).expect("known datastore");
                     if let Some(v) = s.get(&root) {
                         let m = Message::State {
                             id: None,
                             ack: Ack::Back2Back,
-                            instance: instance.to_owned(),
+                            datastore: datastore.to_owned(),
                             path: path::to_string(&root),
                             op: Op::Merge,
                             payload: Some(v),
@@ -639,7 +654,7 @@ impl Hub {
         conn: u64,
         peer: &str,
         id: u64,
-        instance: &str,
+        datastore: &str,
         path_text: &str,
         timeout_ms: Option<u64>,
         payload: Option<Value>,
@@ -648,7 +663,7 @@ impl Hub {
         let refuse = |hub: &mut Hub, out: &mut Vec<Out>, code, msg: String| {
             hub.send(out, conn, &error_reply(id, true, code, msg), now);
         };
-        if let Err((c, m)) = self.known(instance) {
+        if let Err((c, m)) = self.known(datastore) {
             return refuse(self, out, c, m);
         }
         let p = match path::parse_path(path_text) {
@@ -664,7 +679,7 @@ impl Hub {
                 format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}"),
             );
         }
-        let Some(owner) = self.claims.owner(instance, &p).map(|c| c.peer.clone()) else {
+        let Some(owner) = self.claims.owner(datastore, &p).map(|c| c.peer.clone()) else {
             return refuse(
                 self,
                 out,
@@ -700,7 +715,7 @@ impl Hub {
         let m = Message::Request {
             id,
             from: Some(peer.to_owned()),
-            instance: instance.to_owned(),
+            datastore: datastore.to_owned(),
             path: path_text.to_owned(),
             timeout_ms: Some(timeout),
             payload,
@@ -861,7 +876,7 @@ impl Hub {
 mod tests {
     use super::*;
     use crate::ipc::message::Ack;
-    use crate::ipc::session::{Hello, Instance, Range};
+    use crate::ipc::session::{Datastore, Hello, Range};
     use crate::ipc::wire::parse;
     use std::collections::VecDeque;
 
@@ -880,9 +895,10 @@ mod tests {
     impl Sim {
         fn new() -> Sim {
             Sim::with(HubConfig {
-                instances: vec![Instance {
+                datastores: vec![Datastore {
                     name: "main".into(),
-                    kind: "ydb".into(),
+                    write_mode: "claimed".into(),
+                    schema: None,
                 }],
                 ..HubConfig::default()
             })
@@ -1026,7 +1042,7 @@ mod tests {
                 c,
                 &Message::Claim {
                     id: Some(id),
-                    instance: "main".into(),
+                    datastore: "main".into(),
                     path: path.into(),
                     priority: prio,
                     on_lost,
@@ -1040,7 +1056,7 @@ mod tests {
                 &Message::State {
                     id,
                     ack: Ack::Back2Back,
-                    instance: "main".into(),
+                    datastore: "main".into(),
                     path: path.into(),
                     op: Op::Merge,
                     payload: Some(v(yaml)),
@@ -1055,7 +1071,7 @@ mod tests {
                 c,
                 &Message::Subscribe {
                     id,
-                    instance: "main".into(),
+                    datastore: "main".into(),
                     path: pat.into(),
                     initial: true,
                 },
@@ -1068,7 +1084,7 @@ mod tests {
                 &Message::Request {
                     id,
                     from: Some("forged.0000".into()),
-                    instance: "main".into(),
+                    datastore: "main".into(),
                     path: path.into(),
                     timeout_ms: timeout,
                     payload: Some(v("action: reset")),
@@ -1093,19 +1109,26 @@ mod tests {
     }
 
     #[test]
-    fn a_hub_needs_ydb_instances_with_distinct_names() {
-        let inst = |n: &str, k: &str| Instance {
+    fn a_hub_needs_claimed_datastores_with_distinct_names() {
+        let inst = |n: &str, k: &str| Datastore {
             name: n.into(),
-            kind: k.into(),
+            write_mode: k.into(),
+            schema: None,
+        };
+        let with_schema = Datastore {
+            name: "a".into(),
+            write_mode: "claimed".into(),
+            schema: Some("device".into()),
         };
         let cfg = |i| HubConfig {
-            instances: i,
+            datastores: i,
             ..HubConfig::default()
         };
-        assert!(Hub::new(cfg(vec![inst("a", "ydb"), inst("b", "ydb")])).is_ok());
+        assert!(Hub::new(cfg(vec![inst("a", "claimed"), inst("b", "claimed")])).is_ok());
         assert!(Hub::new(cfg(vec![])).is_ok());
-        assert!(Hub::new(cfg(vec![inst("a", "yangdb")])).is_err());
-        assert!(Hub::new(cfg(vec![inst("a", "ydb"), inst("a", "ydb")])).is_err());
+        assert!(Hub::new(cfg(vec![inst("a", "transactional")])).is_err());
+        assert!(Hub::new(cfg(vec![with_schema])).is_err());
+        assert!(Hub::new(cfg(vec![inst("a", "claimed"), inst("a", "claimed")])).is_err());
     }
 
     #[test]
@@ -1207,7 +1230,7 @@ mod tests {
             p,
             &Message::Claim {
                 id: Some(3),
-                instance: "nope".into(),
+                datastore: "nope".into(),
                 path: "/a".into(),
                 priority: 0,
                 on_lost: OnLost::Stale,
@@ -1264,7 +1287,7 @@ mod tests {
             &Message::State {
                 id: Some(1),
                 ack: Ack::Back2Back,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/fan".into(),
                 op: Op::Merge,
                 payload: Some(v("speed: 9")),
@@ -1283,7 +1306,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_needs_a_payload_and_a_valid_path_and_instance() {
+    fn a_write_needs_a_payload_and_a_valid_path_and_datastore() {
         let mut s = Sim::new();
         let (p, _) = s.provider("p");
         s.claim(p, 1, "/a", 0, OnLost::Stale);
@@ -1293,7 +1316,7 @@ mod tests {
             &Message::State {
                 id: Some(2),
                 ack: Ack::Back2Back,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/a".into(),
                 op: Op::Merge,
                 payload: None,
@@ -1309,7 +1332,7 @@ mod tests {
             &Message::State {
                 id: Some(4),
                 ack: Ack::Back2Back,
-                instance: "zzz".into(),
+                datastore: "zzz".into(),
                 path: "/a".into(),
                 op: Op::Merge,
                 payload: Some(v("x: 1")),
@@ -1354,7 +1377,7 @@ mod tests {
             &Message::State {
                 id: Some(5),
                 ack: Ack::Back2Back,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/sys/fan".into(),
                 op: Op::Delete,
                 payload: None,
@@ -1408,7 +1431,7 @@ mod tests {
             ui,
             &Message::Subscribe {
                 id: 1,
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/a/**".into(),
                 initial: false,
             },
@@ -1424,7 +1447,7 @@ mod tests {
             ui,
             &Message::Subscribe {
                 id: 3,
-                instance: "zzz".into(),
+                datastore: "zzz".into(),
                 path: "/b".into(),
                 initial: true,
             },
@@ -1447,7 +1470,7 @@ mod tests {
             p,
             &Message::Event {
                 id: Some(2),
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/ev/link".into(),
                 payload: Some(v("up")),
                 sub: None,
@@ -1459,7 +1482,7 @@ mod tests {
             other,
             &Message::Event {
                 id: Some(2),
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/ev/link".into(),
                 payload: None,
                 sub: None,
@@ -1600,7 +1623,7 @@ mod tests {
             p,
             &Message::Unclaim {
                 id: Some(2),
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/a".into(),
             },
         );
@@ -1610,7 +1633,7 @@ mod tests {
             p,
             &Message::Unclaim {
                 id: Some(3),
-                instance: "main".into(),
+                datastore: "main".into(),
                 path: "/a".into(),
             },
         );
@@ -1687,7 +1710,7 @@ mod tests {
             &Message::Request {
                 id: 5,
                 from: None,
-                instance: "zzz".into(),
+                datastore: "zzz".into(),
                 path: "/fan".into(),
                 timeout_ms: None,
                 payload: None,

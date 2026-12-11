@@ -70,8 +70,8 @@ pub struct IncomingRequest {
     pub from: String,
     /// The requester's id for the request.
     pub id: u64,
-    /// The instance of the hub.
-    pub instance: String,
+    /// The datastore of the hub.
+    pub datastore: String,
     /// The requested path.
     pub path: String,
     /// Time left, as the hub counts it.
@@ -138,7 +138,7 @@ pub struct Peer {
     events: Events,
     id: String,
     hub_id: String,
-    instances: Vec<(String, String)>,
+    datastores: Vec<(String, String)>,
     lease: Duration,
     heartbeat: Duration,
     last_sent: Instant,
@@ -185,7 +185,7 @@ impl Peer {
             events: Events::with_capacity(64),
             id: String::new(),
             hub_id: String::new(),
-            instances: Vec::new(),
+            datastores: Vec::new(),
             lease: Duration::from_secs(10),
             heartbeat: Duration::from_secs(3),
             last_sent: now,
@@ -214,8 +214,11 @@ impl Peer {
                         peer.hub_id = w.hub_id;
                         peer.lease = Duration::from_millis(w.lease_ms);
                         peer.heartbeat = Duration::from_millis(w.heartbeat_ms.max(1));
-                        peer.instances =
-                            w.instances.into_iter().map(|i| (i.name, i.kind)).collect();
+                        peer.datastores = w
+                            .datastores
+                            .into_iter()
+                            .map(|i| (i.name, i.write_mode))
+                            .collect();
                         Ok(peer)
                     }
                     Message::Session(Session::Error(e)) => Err(Error::Remote {
@@ -243,9 +246,9 @@ impl Peer {
         &self.hub_id
     }
 
-    /// The instances of the hub, as `(name, kind)`.
-    pub fn instances(&self) -> &[(String, String)] {
-        &self.instances
+    /// The datastores of the hub, as `(name, write_mode)`.
+    pub fn datastores(&self) -> &[(String, String)] {
+        &self.datastores
     }
 
     /// The lease the hub settled on.
@@ -350,14 +353,14 @@ impl Peer {
             Message::Request {
                 id,
                 from,
-                instance,
+                datastore,
                 path,
                 timeout_ms,
                 payload,
             } => Incoming::Request(IncomingRequest {
                 from: from.unwrap_or_default(),
                 id,
-                instance,
+                datastore,
                 path,
                 timeout_ms: timeout_ms.unwrap_or(0),
                 payload: yaml_of(&payload),
@@ -371,7 +374,7 @@ impl Peer {
                 message: e.message,
             },
             other => {
-                log::debug!("ydb peer: ignoring {other:?}");
+                log::debug!("ypeer: ignoring {other:?}");
                 return;
             }
         };
@@ -413,10 +416,10 @@ impl Peer {
         self.wait_reply(id, Duration::from_secs(10))
     }
 
-    /// Claim `path` (and everything below it) in `instance`.
+    /// Claim `path` (and everything below it) in `datastore`.
     pub fn claim(
         &mut self,
-        instance: &str,
+        datastore: &str,
         path: &str,
         priority: i64,
         on_lost: &str,
@@ -433,7 +436,7 @@ impl Peer {
         };
         self.call(|id| Message::Claim {
             id: Some(id),
-            instance: instance.into(),
+            datastore: datastore.into(),
             path: path.into(),
             priority,
             on_lost,
@@ -442,10 +445,10 @@ impl Peer {
     }
 
     /// Give up a claim; what happens to the data is the claim's `on_lost`.
-    pub fn unclaim(&mut self, instance: &str, path: &str) -> Result<()> {
+    pub fn unclaim(&mut self, datastore: &str, path: &str) -> Result<()> {
         self.call(|id| Message::Unclaim {
             id: Some(id),
-            instance: instance.into(),
+            datastore: datastore.into(),
             path: path.into(),
         })
         .map(|_| ())
@@ -453,12 +456,12 @@ impl Peer {
 
     /// Merge `yaml` at `path`. `ignore` drops the write silently when this
     /// peer does not own the path.
-    pub fn write(&mut self, instance: &str, path: &str, yaml: &str, ignore: bool) -> Result<()> {
+    pub fn write(&mut self, datastore: &str, path: &str, yaml: &str, ignore: bool) -> Result<()> {
         let payload = Some(value_of(yaml)?);
         self.call(|id| Message::State {
             id: Some(id),
             ack: Ack::Back2Back,
-            instance: instance.into(),
+            datastore: datastore.into(),
             path: path.into(),
             op: Op::Merge,
             payload,
@@ -469,11 +472,11 @@ impl Peer {
     }
 
     /// Delete the node at `path`.
-    pub fn delete(&mut self, instance: &str, path: &str) -> Result<()> {
+    pub fn delete(&mut self, datastore: &str, path: &str) -> Result<()> {
         self.call(|id| Message::State {
             id: Some(id),
             ack: Ack::Back2Back,
-            instance: instance.into(),
+            datastore: datastore.into(),
             path: path.into(),
             op: Op::Delete,
             payload: None,
@@ -484,11 +487,11 @@ impl Peer {
     }
 
     /// Send an event (not stored) under `path`.
-    pub fn event(&mut self, instance: &str, path: &str, yaml: &str) -> Result<()> {
+    pub fn event(&mut self, datastore: &str, path: &str, yaml: &str) -> Result<()> {
         let payload = Some(value_of(yaml)?);
         self.call(|id| Message::Event {
             id: Some(id),
-            instance: instance.into(),
+            datastore: datastore.into(),
             path: path.into(),
             payload,
             sub: None,
@@ -498,12 +501,12 @@ impl Peer {
 
     /// Subscribe to `pattern`; the returned number tags what arrives for it.
     /// With `initial`, the current content comes first, then `Synced`.
-    pub fn subscribe(&mut self, instance: &str, pattern: &str, initial: bool) -> Result<u64> {
+    pub fn subscribe(&mut self, datastore: &str, pattern: &str, initial: bool) -> Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&Message::Subscribe {
             id,
-            instance: instance.into(),
+            datastore: datastore.into(),
             path: pattern.into(),
             initial,
         })?;
@@ -518,8 +521,8 @@ impl Peer {
     }
 
     /// The content at `path` now, or `None` if there is none.
-    pub fn snapshot(&mut self, instance: &str, path: &str) -> Result<Option<String>> {
-        let sub = self.subscribe(instance, path, true)?;
+    pub fn snapshot(&mut self, datastore: &str, path: &str) -> Result<Option<String>> {
+        let sub = self.subscribe(datastore, path, true)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut found = None;
         'wait: loop {
@@ -547,7 +550,7 @@ impl Peer {
     /// Send a request to the owner of `path` and wait for the answer (YAML).
     pub fn request(
         &mut self,
-        instance: &str,
+        datastore: &str,
         path: &str,
         yaml: Option<&str>,
         timeout: Duration,
@@ -559,7 +562,7 @@ impl Peer {
         self.send(&Message::Request {
             id,
             from: None,
-            instance: instance.into(),
+            datastore: datastore.into(),
             path: path.into(),
             timeout_ms: Some(ms),
             payload,

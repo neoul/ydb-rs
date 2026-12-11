@@ -6,11 +6,8 @@ use std::time::Duration;
 
 use ydb::Ydb;
 
-mod peer;
-
 const USAGE: &str = "\
 usage: ydb [options]
-       ydb peer COMMAND ...    talk to a hub (see `ydb peer --help`)
 
 data:
   -f, --file FILE         merge a YAML file (repeatable)
@@ -62,9 +59,6 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args().nth(1).as_deref() == Some("peer") {
-        return peer::run(std::env::args().skip(2).collect());
-    }
     let mut args = std::env::args().skip(1);
     let mut actions = Vec::new();
     let (mut addr, mut role, mut flags) = (None, "sub".to_owned(), Vec::<&str>::new());
