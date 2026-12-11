@@ -1,7 +1,7 @@
 //! `Yangdb::apply`: the edit operations of NETCONF `<edit-config>` and gNMI `Set`
 //! (docs/yangdb-apply-design.md).
 
-use ydb::{Edit, Error, Op, SchemaSet, Store, Yangdb};
+use ydb::{Edit, Error, Insert, Op, SchemaSet, Store, Yangdb};
 
 const YANG: &str = "module sys { yang-version 1.1; namespace \"urn:s\"; prefix s;
   container system {
@@ -11,6 +11,10 @@ const YANG: &str = "module sys { yang-version 1.1; namespace \"urn:s\"; prefix s
     list user { key name; leaf name { type string; } leaf uid { type uint8; } }
   }
   container other { leaf x { type string; } }
+  container fw {
+    list rule { key name; ordered-by user; leaf name { type string; } leaf act { type string; } }
+    leaf-list cipher { type string; ordered-by user; }
+  }
 }";
 
 fn ds(tag: &str) -> Yangdb {
@@ -28,6 +32,13 @@ fn ds(tag: &str) -> Yangdb {
         Store::Running,
         "/",
         "system:\n  hostname: r1\n  mtu: 1500\n  user:\n    - {name: ann, uid: 1}\n    - {name: bob, uid: 2}\n",
+    )
+    .unwrap();
+    d.edit(
+        "a",
+        Store::Running,
+        "/fw",
+        "rule:\n  - {name: a, act: x}\n  - {name: b, act: x}\n  - {name: c, act: x}\ncipher: [x, y, z]\n",
     )
     .unwrap();
     d
@@ -378,4 +389,185 @@ fn union_replace_is_remove_of_the_root_then_merges_in_one_transaction() {
         "{e}"
     );
     assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r9"));
+}
+
+fn order(d: &mut Yangdb, path: &str) -> String {
+    let n = d.root(Store::Running).at(path).unwrap();
+    n.children()
+        .map(|(_, c)| {
+            c.as_str()
+                .map(str::to_owned)
+                .or_else(|| c.get("name").and_then(|x| x.as_str()).map(str::to_owned))
+                .unwrap()
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn ins(path: &str, yaml: &str, at: Insert) -> Edit {
+    Edit::merge(path, yaml).at(at)
+}
+
+#[test]
+fn insert_places_a_list_entry_first_last_before_or_after() {
+    let mut d = ds("ins-list");
+    assert_eq!(order(&mut d, "/fw/rule"), "abc");
+    let run = |d: &mut Yangdb, e: Edit| d.apply("a", Store::Running, &[e]).unwrap();
+    run(
+        &mut d,
+        ins("/fw/rule[name=n1]", "name: n1\n", Insert::First),
+    );
+    assert_eq!(order(&mut d, "/fw/rule"), "n1abc");
+    run(&mut d, ins("/fw/rule[name=n2]", "name: n2\n", Insert::Last));
+    assert_eq!(order(&mut d, "/fw/rule"), "n1abcn2");
+    run(
+        &mut d,
+        ins(
+            "/fw/rule[name=n3]",
+            "name: n3\n",
+            Insert::Before("[name=b]".into()),
+        ),
+    );
+    assert_eq!(order(&mut d, "/fw/rule"), "n1an3bcn2");
+    run(
+        &mut d,
+        ins(
+            "/fw/rule[name=n4]",
+            "name: n4\n",
+            Insert::After("[name=b]".into()),
+        ),
+    );
+    assert_eq!(order(&mut d, "/fw/rule"), "n1an3bn4cn2");
+}
+
+#[test]
+fn insert_moves_an_existing_entry_and_without_insert_the_entry_stays() {
+    let mut d = ds("ins-move");
+    let run = |d: &mut Yangdb, e: Edit| d.apply("a", Store::Running, &[e]).unwrap();
+    run(&mut d, ins("/fw/rule[name=c]", "act: y\n", Insert::First));
+    assert_eq!(order(&mut d, "/fw/rule"), "cab");
+    assert_eq!(get(&mut d, "/fw/rule[name=c]/act").as_deref(), Some("y"));
+    // merge and replace without `insert` do not move the entry
+    run(&mut d, Edit::merge("/fw/rule[name=a]", "act: m\n"));
+    assert_eq!(order(&mut d, "/fw/rule"), "cab");
+    run(
+        &mut d,
+        Edit::replace("/fw/rule[name=a]", "name: a\nact: r\n"),
+    );
+    assert_eq!(order(&mut d, "/fw/rule"), "cab");
+    assert_eq!(get(&mut d, "/fw/rule[name=a]/act").as_deref(), Some("r"));
+    // replace with `insert` moves it
+    run(
+        &mut d,
+        Edit::replace("/fw/rule[name=a]", "name: a\n").at(Insert::Last),
+    );
+    assert_eq!(order(&mut d, "/fw/rule"), "cba");
+}
+
+#[test]
+fn create_without_insert_puts_the_entry_last() {
+    let mut d = ds("ins-create");
+    d.apply(
+        "a",
+        Store::Running,
+        &[Edit::create("/fw/rule[name=n]", "name: n\n")],
+    )
+    .unwrap();
+    assert_eq!(order(&mut d, "/fw/rule"), "abcn");
+}
+
+#[test]
+fn insert_before_a_missing_entry_is_a_bad_attribute() {
+    let mut d = ds("ins-missing");
+    for at in [
+        Insert::Before("[name=zz]".into()),
+        Insert::After("[name=zz]".into()),
+        Insert::Before("[name=n]".into()), // the entry itself
+        Insert::Before("name=a".into()),   // not key predicates
+    ] {
+        let e = d
+            .apply(
+                "a",
+                Store::Running,
+                &[ins("/fw/rule[name=n]", "name: n\n", at)],
+            )
+            .unwrap_err();
+        assert!(matches!(e, Error::BadAttribute(_)), "{e}");
+        assert_eq!(e.error_tag(), Some("bad-attribute"));
+        assert_eq!(e.error_app_tag(), Some("missing-instance"));
+    }
+    assert_eq!(order(&mut d, "/fw/rule"), "abc", "nothing changed");
+}
+
+#[test]
+fn insert_on_a_node_that_is_not_ordered_by_user_is_an_unknown_attribute() {
+    let mut d = ds("ins-unordered");
+    for e in [
+        ins("/system/user[name=zed]", "name: zed\n", Insert::First),
+        ins("/system", "mtu: 1\n", Insert::Last),
+        ins("/", "other: {x: y}\n", Insert::Last),
+    ] {
+        let err = d.apply("a", Store::Running, &[e]).unwrap_err();
+        assert!(matches!(err, Error::UnknownAttribute(_)), "{err}");
+        assert_eq!(err.error_tag(), Some("unknown-attribute"));
+    }
+}
+
+#[test]
+fn insert_with_delete_remove_or_none_is_an_invalid_value() {
+    let mut d = ds("ins-args");
+    for e in [
+        Edit::delete("/fw/rule[name=a]").at(Insert::First),
+        Edit::remove("/fw/rule[name=a]").at(Insert::First),
+        Edit::none("/fw/rule[name=a]").at(Insert::First),
+    ] {
+        let err = d.apply("a", Store::Running, &[e]).unwrap_err();
+        assert!(matches!(err, Error::InvalidValue(_)), "{err}");
+    }
+}
+
+#[test]
+fn insert_places_the_values_of_a_leaf_list() {
+    let mut d = ds("ins-leaf-list");
+    let run = |d: &mut Yangdb, e: Edit| d.apply("a", Store::Running, &[e]).unwrap();
+    assert_eq!(order(&mut d, "/fw/cipher"), "xyz");
+    run(&mut d, ins("/fw/cipher", "[n1]", Insert::First));
+    assert_eq!(order(&mut d, "/fw/cipher"), "n1xyz");
+    run(&mut d, ins("/fw/cipher", "[n2]", Insert::After("y".into())));
+    assert_eq!(order(&mut d, "/fw/cipher"), "n1xyn2z");
+    run(&mut d, ins("/fw/cipher", "[z]", Insert::Before("x".into())));
+    assert_eq!(order(&mut d, "/fw/cipher"), "n1zxyn2");
+    // several values: one at a time, in the order of the request
+    run(&mut d, ins("/fw/cipher", "[p, q]", Insert::Last));
+    assert_eq!(order(&mut d, "/fw/cipher"), "n1zxyn2pq");
+    let e = d
+        .apply(
+            "a",
+            Store::Running,
+            &[ins("/fw/cipher", "[w]", Insert::After("nope".into()))],
+        )
+        .unwrap_err();
+    assert!(matches!(e, Error::BadAttribute(_)), "{e}");
+    assert_eq!(order(&mut d, "/fw/cipher"), "n1zxyn2pq");
+}
+
+#[test]
+fn a_failed_insert_in_a_request_undoes_the_edits_before_it() {
+    let mut d = ds("ins-rollback");
+    let e = d
+        .apply(
+            "a",
+            Store::Running,
+            &[
+                ins("/fw/rule[name=n]", "name: n\n", Insert::First),
+                ins(
+                    "/fw/rule[name=m]",
+                    "name: m\n",
+                    Insert::After("[name=zz]".into()),
+                ),
+            ],
+        )
+        .unwrap_err();
+    assert!(matches!(e, Error::BadAttribute(_)), "{e}");
+    assert_eq!(order(&mut d, "/fw/rule"), "abc");
 }

@@ -681,6 +681,24 @@ impl Ydb {
         }
     }
 
+    /// What the list or leaf-list at `p` is: `Some((is_list, user_ordered))`, from the
+    /// schema or else from the tag of the node; `None` for any other node.
+    pub(crate) fn order_of(&self, p: &Path) -> Option<(bool, bool)> {
+        let (s, rel) = self.schema_of(p);
+        if let Some(Found::Node(sn)) = s.and_then(|s| s.find(&rel)) {
+            return match sn.kind {
+                SKind::List { user_ordered, .. } => Some((true, user_ordered)),
+                SKind::LeafList { user_ordered, .. } => Some((false, user_ordered)),
+                _ => None,
+            };
+        }
+        match self.root.at_path(p)?.schema()? {
+            Schema::List { user_ordered, .. } => Some((true, user_ordered)),
+            Schema::LeafList { user_ordered } => Some((false, user_ordered)),
+            _ => None,
+        }
+    }
+
     /// Check `node`, about to be written at `at`, against the schemas that
     /// apply, and split it into what is written where: the part under the root
     /// schema first, then the subtree of each attached schema.

@@ -70,7 +70,9 @@ Other rules:
 ```rust
 pub enum EditOp { Merge, Replace, Create, Delete, Remove, None }
 
-pub struct Edit { pub op: EditOp, pub path: String, pub yaml: Option<String> }
+pub struct Edit { pub op: EditOp, pub path: String, pub yaml: Option<String>, pub insert: Option<Insert> }
+
+pub enum Insert { First, Last, Before(String), After(String) }
 
 impl Yangdb {
     pub fn apply(&mut self, session: &str, s: Store, edits: &[Edit]) -> Result<Vec<Change>>;
@@ -83,7 +85,7 @@ store keeps its state from before the call.
 | `EditOp` | The edit does | Needs `yaml` |
 |---|---|---|
 | `Merge` | merges `yaml` at `path` (creates the parents) | yes |
-| `Replace` | deletes the node at `path` if it exists, then writes `yaml` there | yes |
+| `Replace` | deletes the node at `path` if it exists, then writes `yaml` there (an entry of an `ordered-by user` list keeps its place) | yes |
 | `Create` | like `Merge`, but gives `data-exists` if the node exists | yes |
 | `Delete` | deletes the nodes at `path`, and gives `data-missing` if there are none | no |
 | `Remove` | deletes the nodes at `path`, and ignores a missing node | no |
@@ -96,6 +98,23 @@ Rules for the arguments:
 - An edit with a missing or an extra `yaml` gives `invalid-value`.
 - Another session's lock on the path of an edit refuses the request (`in-use`, as for
   `transaction`).
+
+## `insert` in `apply`
+
+`Edit::at(Insert)` sets the place. It is allowed for `Merge`, `Replace` and `Create` only
+(else `invalid-value`).
+
+- A list: `path` names the entry (`/fw/rule[name=n]`). The text of `Before` and `After` is the
+  key predicates of the entry that is named (`[name=b]`), as in RFC 7950 §7.8.6.
+- A leaf-list: `path` names the leaf-list, `yaml` gives the values, and the text of `Before`
+  and `After` is a value. The values go in one at a time, in the order of the request.
+- An entry that exists moves. Without `insert`, `Merge` and `Replace` keep the place of the
+  entry (`Replace` deletes and writes the entry, so `apply` puts it back). `Create` without
+  `insert` puts the entry last.
+- Errors: `BadAttribute` (`bad-attribute`, app-tag `missing-instance`) when the entry that is
+  named does not exist, is the entry itself, or is not written as key predicates.
+  `UnknownAttribute` (`unknown-attribute`) when the node is not an `ordered-by user` list or
+  leaf-list.
 
 ## `union_replace` with `apply`
 
@@ -125,16 +144,15 @@ set one leaf to two values. `gnmid` must check this and return `INVALID_ARGUMENT
 - O1: the default value rule of gNMI `replace` (§3.4.4) is covered: a leaf that the request does
   not give is deleted, and `Ydb::get` returns its default (a test checks this for a leaf with a
   default). Whether the stored tree must hold the default value is not decided.
-- O2: `insert`, `key` and `value` (see above) are not supported. `Edit` has no field for them,
-  and `Merge`, `Replace` and `Create` never move an entry. The tag layer keeps the order of an
-  `ordered-by user` list (`yang.rs`), so the change is possible. The data that a request writes
-  with a whole list keeps the order of the request.
+- O2: `insert` is built for one entry or value for each edit. A `Replace` that covers the
+  whole list or leaf-list keeps the order of the request only because the data is written in
+  that order. No test covers it.
 - O3: the NETCONF `error-option` values `continue-on-error` and `rollback-on-error` are not
   supported. The behavior is always the rollback of gNMI.
 - O4: the key rules of gNMI §3.4.5 (a path with a subset of the keys, a key that conflicts with
   its own element) are not checked in `apply`. The path parser and `Ydb` decide today.
-- O5: a `Replace` of an entry in an `ordered-by user` list: the position of the new entry is not
-  decided and no test covers it.
+- O5: done. A `Replace` of an entry in an `ordered-by user` list keeps the place of the entry
+  (RFC 7950 §7.8.6).
 - O6a: the `union_replace` conflict check (two `Update` messages that set one leaf to two
   values) is not in `apply`. It is for `gnmid`.
 - O6: the NETCONF side (`netconfd`) and the gNMI side (`gnmid`) do not exist. The mapping above
