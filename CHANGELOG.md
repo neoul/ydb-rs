@@ -48,6 +48,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - Errors and warnings of the YANG loader are structured (`Error::Schema`, warning kinds
   `Unresolved`, `Conformance`, ...).
 
+### Removed
+- **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
+
 ### Fixed
 - YAML text that starts with a UTF-8 byte order mark is read without it; before, the mark became
   part of the first key (`"\u{feff}a"`) without an error (YAML 1.2.2 §5.2).

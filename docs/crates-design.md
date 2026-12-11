@@ -2,7 +2,9 @@
 
 Status: analysis and plan (2026-12-12). No code moves yet, except one rename (section 4).
 
-The workspace has two crates today: `ydb` (library and commands) and `ydb-ffi` (C ABI). This
+The workspace has one crate: `ydb` (library and commands). The crate `ydb-ffi` (C ABI) and the
+C, C++, Python and TypeScript bindings were removed on 2026-12-12 (owner decision). We build
+them again when we need them. This
 document shows the layers inside the `ydb` crate, and the steps to split it into more crates.
 The counts come from `use crate::` lines in the source. We did not read all the code.
 
@@ -52,7 +54,6 @@ The arrows show "depends on".
 | `ydb-ipc` | wire YAML, session, transport, hub, peer | `ydb-core`. `ydb-schema` when a hub datastore has a schema. |
 | `ydb` | `Ydb`, `Yangdb`, the old `Ipc`, the `ydb` command. It re-exports the crates above, so the public paths stay the same. | all |
 | `yhub`, `ypeer` | the hub and the peer commands | `ydb-ipc` |
-| `ydb-ffi` | C ABI | `ydb` |
 | `netconfd`, `gnmid` | protocol daemons (design only) | `ydb-ipc`, `ydb-schema` |
 
 ## 4. Steps
@@ -69,16 +70,14 @@ need their own pull requests.
    datastores (not built).
 3. Move the old IPC to the new protocol, then delete it. The old `Ipc` (`ipc/mod.rs`,
    `addr.rs`, `proto.rs`, about 880 lines) implements `Ydb::connect`, `serve`, `sync` and
-   `whisper`. The C ABI (`ydb-ffi`), the Python binding, the TypeScript binding and their
-   tests use these functions. So we must not only delete the code. The order is:
+   `whisper`. Only the `ydb` command and the tests of `ydb` use them now. The order is:
    Decisions of the owner (2026-12-12): a hub is always necessary. `sync` is deleted.
    `whisper_write` and `whisper_delete` are replaced by a request and a response. Step 3 is
    one pull request.
-   1. Build the `Peer` binding for the C ABI, Python and TypeScript.
-   2. Implement `Ydb::connect` and `Ydb::serve` on `Peer`. A hub is then always necessary.
+   1. Implement `Ydb::connect` and `Ydb::serve` on `Peer`. A hub is then always necessary.
       The old design had direct links between peers.
-   3. Change the tests of the bindings to the new behavior.
-   4. Delete the old `Ipc`, `Msg` and `WhisperOp`. The cycle between `db.rs` and `ipc`
+   2. Change the tests to the new behavior.
+   3. Delete the old `Ipc`, `Msg` and `WhisperOp`. The cycle between `db.rs` and `ipc`
       disappears.
 4. Make `ydb-core` a crate. Replace `pub(crate)` items that other layers use by `pub` items.
 5. Make `ydb-schema` a crate.
@@ -92,11 +91,8 @@ need their own pull requests.
   a publisher claims (the flags `pub` and `w` of the old API had no paths), and how
   `Ydb::fd` works, because `Peer` has no file descriptor. A read hook that a publisher ran on
   `sync` has no counterpart. The new way is a request to the provider of the path.
-- O8: the lists of the functions that the three bindings use are not made.
 - O2: we did not count the `pub(crate)` items that cross the planned crate borders. The count
   decides the size of step 4.
-- O3: we did not check if the `ydb-ffi` crate and the language bindings use any item that
-  moves.
 - O4: we did not decide the crate names, and we did not decide if the crates share one
   version number. The workspace has one version today.
 - O5: `SchemaSet` sharing: can several `Yangdb` stores or hub datastores share one `Arc<SchemaSet>`?

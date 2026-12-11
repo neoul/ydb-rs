@@ -870,7 +870,7 @@ is only an approximation:
   the others while it is applied. Not measured.
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
   provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
-  re-claiming after the hub restarts, C/C++/Python/TypeScript bindings for `Peer`, and
+  re-claiming after the hub restarts, bindings for `Peer` (the C ABI and the bindings were removed), and
   moving `Ydb::connect/serve/sync/whisper` onto this protocol.
 
 Everything else below is open.
