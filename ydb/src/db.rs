@@ -278,13 +278,20 @@ impl Ydb {
     /// many existed.
     pub fn remove(&mut self, path: &str) -> Result<usize> {
         let expr = Expr::parse(path)?;
+        let matching = |root: &Node| -> Vec<Path> {
+            select(root, &expr).into_iter().map(|(p, _)| p).collect()
+        };
         let mut targets = if expr.is_concrete() {
-            resolve_for_write(&self.root, &expr)?
+            match resolve_for_write(&self.root, &expr) {
+                Ok(t) => t,
+                // A list entry that names a subset of the keys (`[dst=10]` of a list with
+                // the keys `dst` and `via`) stands for every entry that matches
+                // (gNMI §3.4.6).
+                Err(Error::PathMismatch(_)) => matching(&self.root),
+                Err(e) => return Err(e),
+            }
         } else {
-            select(&self.root, &expr)
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect()
+            matching(&self.root)
         };
         // Later sequence entries first, so earlier indexes stay valid.
         targets.sort();

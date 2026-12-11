@@ -11,6 +11,9 @@ const YANG: &str = "module sys { yang-version 1.1; namespace \"urn:s\"; prefix s
     list user { key name; leaf name { type string; } leaf uid { type uint8; } }
   }
   container other { leaf x { type string; } }
+  container net {
+    list route { key \"dst via\"; leaf dst { type string; } leaf via { type string; } leaf metric { type uint8; } }
+  }
   container fw {
     list rule { key name; ordered-by user; leaf name { type string; } leaf act { type string; } }
     leaf-list cipher { type string; ordered-by user; }
@@ -39,6 +42,13 @@ fn ds(tag: &str) -> Yangdb {
         Store::Running,
         "/fw",
         "rule:\n  - {name: a, act: x}\n  - {name: b, act: x}\n  - {name: c, act: x}\ncipher: [x, y, z]\n",
+    )
+    .unwrap();
+    d.edit(
+        "a",
+        Store::Running,
+        "/net",
+        "route:\n  - {dst: \"10\", via: a, metric: 1}\n  - {dst: \"10\", via: b, metric: 2}\n  - {dst: \"20\", via: a, metric: 3}\n",
     )
     .unwrap();
     d
@@ -677,4 +687,113 @@ fn a_lock_on_the_part_before_a_wildcard_refuses_the_delete() {
     // a wildcard path elsewhere is free
     d.apply("a", Store::Running, &[Edit::remove("/fw/rule[name=*]")])
         .unwrap();
+}
+
+fn routes(d: &mut Yangdb) -> String {
+    d.root(Store::Running)
+        .at("/net/route")
+        .map(|n| {
+            n.children()
+                .map(|(_, c)| {
+                    format!(
+                        "{}{}",
+                        c.get("dst").and_then(|x| x.as_str()).unwrap(),
+                        c.get("via").and_then(|x| x.as_str()).unwrap()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn delete_with_a_subset_of_the_keys_removes_every_entry_that_matches() {
+    let mut d = ds("keys-subset");
+    assert_eq!(routes(&mut d), "10a,10b,20a");
+    d.apply("a", Store::Running, &[Edit::delete("/net/route[dst=10]")])
+        .unwrap();
+    assert_eq!(routes(&mut d), "20a", "both entries with dst 10 are gone");
+    let e = d
+        .apply("a", Store::Running, &[Edit::delete("/net/route[dst=10]")])
+        .unwrap_err();
+    assert!(matches!(e, Error::DataMissing(_)), "{e}");
+}
+
+#[test]
+fn delete_with_all_the_keys_removes_one_entry_and_a_key_with_a_wildcard_value_matches_any() {
+    let mut d = ds("keys-all");
+    d.apply(
+        "a",
+        Store::Running,
+        &[Edit::delete("/net/route[dst=10][via=b]")],
+    )
+    .unwrap();
+    assert_eq!(routes(&mut d), "10a,20a");
+    d.apply("a", Store::Running, &[Edit::remove("/net/route[via=a]")])
+        .unwrap();
+    assert_eq!(
+        routes(&mut d),
+        "",
+        "`via=a` matches the first key as any value"
+    );
+}
+
+#[test]
+fn a_write_with_a_subset_of_the_keys_is_refused_and_changes_nothing() {
+    // gNMI §3.4.5: a path with a subset of the keys is an error for `replace` and `update`
+    let mut d = ds("keys-write");
+    for e in [
+        Edit::merge("/net/route[dst=10]", "metric: 9\n"),
+        Edit::replace("/net/route[dst=10]", "metric: 9\n"),
+        Edit::create("/net/route[dst=30]", "metric: 9\n"),
+    ] {
+        let err = d.apply("a", Store::Running, &[e]).unwrap_err();
+        assert!(matches!(err, Error::PathMismatch(_)), "{err}");
+    }
+    assert_eq!(routes(&mut d), "10a,10b,20a");
+    assert_eq!(
+        get(&mut d, "/net/route[dst=10][via=a]/metric").as_deref(),
+        Some("1")
+    );
+}
+
+#[test]
+fn a_write_with_all_the_keys_creates_and_updates_one_entry() {
+    let mut d = ds("keys-full");
+    d.apply(
+        "a",
+        Store::Running,
+        &[
+            Edit::merge("/net/route[dst=\"10\"][via=a]", "metric: 7\n"),
+            Edit::create("/net/route[dst=\"30\"][via=c]", "metric: 4\n"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        get(&mut d, "/net/route[dst=10][via=a]/metric").as_deref(),
+        Some("7")
+    );
+    assert_eq!(
+        get(&mut d, "/net/route[dst=30][via=c]/metric").as_deref(),
+        Some("4")
+    );
+}
+
+#[test]
+fn a_key_in_the_data_that_conflicts_with_the_key_of_the_path_is_refused() {
+    // gNMI §3.4.5: the path says `dst=10`, the data says `dst: 99`
+    let mut d = ds("keys-conflict");
+    for e in [
+        Edit::merge("/net/route[dst=10][via=a]", "dst: \"99\"\nmetric: 5\n"),
+        Edit::replace("/net/route[dst=10][via=a]", "dst: \"99\"\nvia: a\n"),
+    ] {
+        let err = d.apply("a", Store::Running, &[e]).unwrap_err();
+        assert!(matches!(err, Error::Validation(_)), "{err}");
+    }
+    assert_eq!(routes(&mut d), "10a,10b,20a");
+    assert_eq!(
+        get(&mut d, "/net/route[dst=10][via=a]/metric").as_deref(),
+        Some("1")
+    );
 }

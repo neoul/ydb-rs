@@ -150,12 +150,14 @@ set one leaf to two values. `gnmid` must check this and return `INVALID_ARGUMENT
   default). Whether the stored tree must hold the default value is not decided.
 - O2: done. A `Replace` that covers the whole list or leaf-list takes the order of the request
   (RFC 7950 §7.8.6), and a test covers it for a list and a leaf-list.
-- O2a: a wildcard that names a subset of the keys of a list with several keys (gNMI §3.4.6,
-  `/a/f[k1=10]`) is not tested. The test model has lists with one key only.
+- O2a: done. A path with a subset of the keys of a list with several keys (`/net/route[dst=10]`)
+  deletes every entry that matches (gNMI §3.4.6; `Ydb::remove` falls back to the matching
+  entries). A write with a subset of the keys is refused with `PathMismatch` (gNMI §3.4.5).
+  The tests use a list with the keys `dst` and `via`.
 - O3: the NETCONF `error-option` values `continue-on-error` and `rollback-on-error` are not
   supported. The behavior is always the rollback of gNMI.
-- O4: the key rules of gNMI §3.4.5 (a path with a subset of the keys, a key that conflicts with
-  its own element) are not checked in `apply`. The path parser and `Ydb` decide today.
+- O4: done. The key rules of gNMI §3.4.5 hold: a write with a subset of the keys gives `PathMismatch`,
+  and a key in the data that conflicts with the key of the path gives `Validation`. Tests cover both.
 - O5: done. A `Replace` of an entry in an `ordered-by user` list keeps the place of the entry
   (RFC 7950 §7.8.6).
 - O6a: the `union_replace` conflict check (two `Update` messages that set one leaf to two
