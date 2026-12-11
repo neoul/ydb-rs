@@ -329,8 +329,14 @@ transport          message channel: send and receive one byte string at a time, 
   uid and pid), which the hub may use for authentication later. (Proposed 2026-12-11 after
   comparing with Zenoh's `LinkUnicast`, which carries `is_streamed`, the MTU and both
   locators; the names here are my call.)
+- **Scheme names** (owner approved 2026-12-11; the reason for the old `uss` is not recorded in
+  the repository): the canonical names say what they are: `unix` (a Unix socket file),
+  `unix-abstract` (a Linux abstract Unix socket, no file) and `tcp`. The names of the current
+  protocol stay as **aliases** and must keep working, because the C header and the bindings
+  use them: `us`, `uds` for `unix`, and `uss` for `unix-abstract`. New documentation and
+  examples use the canonical names; a transport reports its canonical name in `scheme()`.
 - **Address:** `scheme://location[#options]`. The part before `#` is what the scheme needs
-  (`tcp://host:3677`, `us:///run/ydb.sock`); the part after `#` carries settings of that
+  (`tcp://host:3677`, `unix:///run/ydb.sock`); the part after `#` carries settings of that
   transport as `key=value` pairs separated by `;` (for example `tcp://host:3677#nodelay=1`),
   so a setting can be added later without a new scheme. Unknown keys are an error
   (`InvalidAddress`), not ignored, so that a misspelled option is noticed. The existing
@@ -423,8 +429,7 @@ How the pieces are used:
   limit with `ErrorKind::InvalidData` before it allocates; the hub then closes the channel.
 - Errors other than `WouldBlock` end the channel; the hub releases the peer's claims. The
   channel does not reconnect (the session layer opens a new one).
-- `Transport` values are registered in a fixed table keyed by `scheme()` (`us`/`uds`/`unix`,
-  `uss`, `tcp`); `options` are the parsed `#key=value` pairs and an unknown key is an error.
+- `Transport` values are registered in a fixed table keyed by `scheme()`. `options` are the parsed `#key=value` pairs and an unknown key is an error.
 
 Open in this draft: whether `send` should take ownership of a `Vec<u8>` to avoid a copy; a
 write deadline next to the byte limit (NATS has both); whether a channel for a non-socket
@@ -742,6 +747,7 @@ Everything below is open; nothing is implemented.
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
 - **Transport trait:** the draft above is not implemented or tested; the points it lists as open.
+- **Scheme aliases in code:** `unix-abstract` is not accepted by `Address::from_str` yet (it parses `us`, `uds`, `unix`, `uss`, `tcp`); add it with a success and a failure test and a CHANGELOG "Added" line when the transport trait is implemented.
 - **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
 - **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
   current code has no limit).
