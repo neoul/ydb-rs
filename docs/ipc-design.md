@@ -321,6 +321,21 @@ transport          message channel: send and receive one byte string at a time, 
   datagrams, a shared-memory queue) pass messages through, so there is no double length
   prefix. The three existing transports become implementations; others can be added without
   touching the layers above.
+- **`is_streamed`:** a channel states whether it is a byte stream (true: the shared helper
+  adds and removes the length prefix) or keeps message boundaries (false: messages pass
+  through). The code above the transport never needs it; the helper and the tests do. A
+  channel also reports its largest message (`max_message`, from its own limit, for example
+  a datagram size) and **peer information** (remote address; for a Unix socket the peer's
+  uid and pid), which the hub may use for authentication later. (Proposed 2026-12-11 after
+  comparing with Zenoh's `LinkUnicast`, which carries `is_streamed`, the MTU and both
+  locators; the names here are my call.)
+- **Address:** `scheme://location[#options]`. The part before `#` is what the scheme needs
+  (`tcp://host:3677`, `us:///run/ydb.sock`); the part after `#` carries settings of that
+  transport as `key=value` pairs separated by `;` (for example `tcp://host:3677#nodelay=1`),
+  so a setting can be added later without a new scheme. Unknown keys are an error
+  (`InvalidAddress`), not ignored, so that a misspelled option is noticed. The existing
+  addresses stay valid and have no options. (Taken from the Zenoh `EndPoint` form
+  `locator[#config]`; the `;` and `=` syntax is my call. No option is defined yet.)
 - **Codec**: YAML for now, in a fixed **wire subset** (see "Wire YAML"). A new codec
   (JSON, MessagePack, CBOR, protobuf and so on) can be added later and is named in `Hello`.
   `Hello` and `Welcome` are read before any codec is agreed, so they are always in the wire
@@ -572,6 +587,8 @@ specifications (which are not in `docs/standards/`):
 | System | Used here for |
 |---|---|
 | DDS `OWNERSHIP`, `OWNERSHIP_STRENGTH`, liveliness | claims on one path ranked by priority (DDS: strength); losing ownership when liveliness is lost |
+| Zenoh `LinkUnicast`, `EndPoint` (`locator[#config]`) | channel properties (`is_streamed`, MTU, locators) and the address form with options |
+| NATS slow-consumer handling (`max_pending`, `write_deadline`) | a limit on a peer's send queue, the peer is disconnected when it is exceeded (see Backpressure) |
 | DDS-RPC, vendor Requester/Replier | request identity and correlation; time outs on the requester (see "Comparison with DDS") |
 | Zenoh key expressions, queryables, liveliness tokens | `*`/`**` patterns; request/reply; "provider gone" as a Delete |
 | gNMI Subscribe (`sync_response`, `updates_only`, ON_CHANGE) | initial content, completeness marker, changes only |
@@ -598,6 +615,7 @@ specifications (which are not in `docs/standards/`):
 | At-most-once, no duplicate detection | my call |
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
 | Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
+| Channel reports `is_streamed`, `max_message` and peer information; address form `scheme://location[#key=value;...]` | owner approved 2026-12-11; names and syntax my call |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
@@ -645,7 +663,8 @@ Everything below is open; nothing is implemented.
   as `lock` or `commit` maps to a request.
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
-- **Backpressure:** queue limits per peer and what the hub does with a slow consumer (the
+- **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
+- **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
   current code has no limit).
 - **Security:** authentication, authorization of claims (who may claim which path), TLS. The
   current TCP transport has none.
