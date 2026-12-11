@@ -57,15 +57,26 @@ The arrows show "depends on".
 
 ## 4. Steps
 
-Each step is one small commit. Each step keeps all tests green. Steps 3 to 6 need their own
-pull request after PR #14 is merged.
+Each step is one small commit. Each step keeps all tests green. Steps 2 to 6 need their own
+pull requests after PR #14 is merged.
 
 1. Done: rename `Datastores` to `Yangdb` and `store.rs` to `yangdb.rs`.
-2. Make the hub store hold a trait, not `Ydb`: `ipc/hub/store.rs` is the only file that
-   names `Ydb`. This lets `ydb-ipc` move without `Ydb`.
-3. Break the cycle of finding 3: move the old `Ipc` (`ipc/mod.rs`, `addr.rs`, `proto.rs`) out
-   of the `ydb` core, or migrate `Ydb::connect` to the new protocol (the plan in
-   ipc-design.md). The migration removes the old code.
+2. Make the hub store a trait. `ipc/hub/store.rs` holds one `Store` for each hub datastore.
+   A `Store` has a `Ydb` tree and the set of stale paths. It has the operations `put`,
+   `delete`, `get` and `mark_stale`. The hub calls it after the claim check. It is the only
+   place in the hub that names `Ydb`. A trait lets two implementations use the same place:
+   the schemaless `claimed` store (built) and a `Yangdb` store for `transactional`
+   datastores (not built).
+3. Move the old IPC to the new protocol, then delete it. The old `Ipc` (`ipc/mod.rs`,
+   `addr.rs`, `proto.rs`, about 880 lines) implements `Ydb::connect`, `serve`, `sync` and
+   `whisper`. The C ABI (`ydb-ffi`), the Python binding, the TypeScript binding and their
+   tests use these functions. So we must not only delete the code. The order is:
+   1. Build the `Peer` binding for the C ABI, Python and TypeScript.
+   2. Implement `Ydb::connect` and `Ydb::serve` on `Peer`. A hub is then always necessary.
+      The old design had direct links between peers.
+   3. Change the tests of the bindings to the new behavior.
+   4. Delete the old `Ipc`, `Msg` and `WhisperOp`. The cycle between `db.rs` and `ipc`
+      disappears.
 4. Make `ydb-core` a crate. Replace `pub(crate)` items that other layers use by `pub` items.
 5. Make `ydb-schema` a crate.
 6. Make `ydb-ipc` a crate, and `yhub` and `ypeer` its binaries.
@@ -73,6 +84,11 @@ pull request after PR #14 is merged.
 ## Remaining work
 
 - O1: step 2 to step 6 are not done.
+- O7: the new meaning of `Ydb::connect`, `serve`, `sync` and `whisper` is not defined. The new
+  structure needs a hub. It has no direct links between peers. `sync` and `whisper` (read
+  hooks across peers) have no counterpart in the new protocol. The owner must decide which
+  functions stay, change or go.
+- O8: the lists of the functions that the three bindings use are not made.
 - O2: we did not count the `pub(crate)` items that cross the planned crate borders. The count
   decides the size of step 4.
 - O3: we did not check if the `ydb-ffi` crate and the language bindings use any item that
