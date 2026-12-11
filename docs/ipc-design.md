@@ -321,6 +321,27 @@ transport          message channel: send and receive one byte string at a time, 
   datagrams, a shared-memory queue) pass messages through, so there is no double length
   prefix. The three existing transports become implementations; others can be added without
   touching the layers above.
+- **`is_streamed`:** a channel states whether it is a byte stream (true: the shared helper
+  adds and removes the length prefix) or keeps message boundaries (false: messages pass
+  through). The code above the transport never needs it; the helper and the tests do. A
+  channel also reports its largest message (`max_message`, from its own limit, for example
+  a datagram size) and **peer information** (remote address; for a Unix socket the peer's
+  uid and pid), which the hub may use for authentication later. (Proposed 2026-12-11 after
+  comparing with Zenoh's `LinkUnicast`, which carries `is_streamed`, the MTU and both
+  locators; the names here are my call.)
+- **Scheme names** (owner approved 2026-12-11; the reason for the old `uss` is not recorded in
+  the repository): the canonical names say what they are: `unix` (a Unix socket file),
+  `unix-abstract` (a Linux abstract Unix socket, no file) and `tcp`. The names of the current
+  protocol stay as **aliases** and must keep working, because the C header and the bindings
+  use them: `us`, `uds` for `unix`, and `uss` for `unix-abstract`. New documentation and
+  examples use the canonical names; a transport reports its canonical name in `scheme()`.
+- **Address:** `scheme://location[#options]`. The part before `#` is what the scheme needs
+  (`tcp://host:3677`, `unix:///run/ydb.sock`); the part after `#` carries settings of that
+  transport as `key=value` pairs separated by `;` (for example `tcp://host:3677#nodelay=1`),
+  so a setting can be added later without a new scheme. Unknown keys are an error
+  (`InvalidAddress`), not ignored, so that a misspelled option is noticed. The existing
+  addresses stay valid and have no options. (Taken from the Zenoh `EndPoint` form
+  `locator[#config]`; the `;` and `=` syntax is my call. No option is defined yet.)
 - **Codec**: YAML for now, in a fixed **wire subset** (see "Wire YAML"). A new codec
   (JSON, MessagePack, CBOR, protobuf and so on) can be added later and is named in `Hello`.
   `Hello` and `Welcome` are read before any codec is agreed, so they are always in the wire
@@ -337,6 +358,153 @@ transport          message channel: send and receive one byte string at a time, 
   snapshot on a connection delays heartbeats and acks behind it, which can expire a
   liveliness lease. **Open:** split large messages into fragments, give small messages
   priority on the connection, or leave it to a multiplexing transport (QUIC, HTTP/2).
+
+### Transport trait (draft, 2026-12-11)
+
+A sketch of the contract, event driven on `mio` as the current code is. It was **type-checked
+once** in a scratch crate (`cargo check` with `mio` 1.2.5) and nothing implements it yet; the
+names are my call. No async runtime: the hub (and a peer's `serve`) owns one `mio::Poll`, and
+channels only expose a source to register.
+
+```rust
+/// What a transport knows about the other end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PeerInfo {
+    pub address: String,
+    pub uid: Option<u32>,
+    pub pid: Option<u32>,
+}
+
+/// The result of queueing one message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Queued {
+    Ok,
+    /// The send queue is over its limit; the message was not queued.
+    Full,
+}
+
+/// One connection that carries whole messages, reliably and in order.
+pub trait Channel: Send {
+    fn is_streamed(&self) -> bool;
+    fn max_message(&self) -> usize;
+    fn peer(&self) -> &PeerInfo;
+    /// Queue one encoded message; never blocks. The bytes are shared: the same `Arc` may be
+    /// queued on many channels, so a message is encoded once for all its receivers.
+    fn send(&mut self, msg: Arc<[u8]>) -> io::Result<Queued>;
+    /// Bytes queued and not yet written.
+    fn queued_bytes(&self) -> usize;
+    /// Write as much of the queue as the OS accepts; true when the queue is empty.
+    fn flush(&mut self) -> io::Result<bool>;
+    /// Read what is available; push each complete message into `out`.
+    /// `Ok(false)` means the other side closed in order.
+    fn receive(&mut self, out: &mut Vec<Vec<u8>>) -> io::Result<bool>;
+    /// The handle to register with a `mio::Poll`.
+    fn source(&mut self) -> &mut dyn Source;
+}
+
+pub trait Listener: Send {
+    fn accept(&mut self) -> io::Result<Option<Box<dyn Channel>>>;
+    fn source(&mut self) -> &mut dyn Source;
+    fn local_address(&self) -> String;
+}
+
+pub trait Transport: Send + Sync {
+    fn scheme(&self) -> &'static str;
+    fn listen(&self, location: &str, options: &[(String, String)]) -> io::Result<Box<dyn Listener>>;
+    fn connect(&self, location: &str, options: &[(String, String)]) -> io::Result<Box<dyn Channel>>;
+}
+```
+
+How the pieces are used:
+
+- The hub registers `Listener::source` and every `Channel::source` in its poll. A readable
+  listener: call `accept` until `None`. A readable channel: `receive`; each message goes to
+  the session layer (first `hello`, then the codec). A writable channel: `flush`; the hub asks
+  for write interest only while `queued_bytes() > 0`.
+- `send` appends to a queue owned by the channel. A stream channel writes the `u32`
+  length prefix and the bytes into its queue; a message-keeping channel stores the message as
+  is. Before queueing, `send` returns `Queued::Full` when `queued_bytes()` plus the message
+  would pass the hub's byte limit (see Backpressure), and the hub disconnects that peer. A
+  message larger than `max_message()` is an error, not a `Full`.
+- `receive` on a stream channel reassembles frames and refuses a prefix above the hub's frame
+  limit with `ErrorKind::InvalidData` before it allocates; the hub then closes the channel.
+- Errors other than `WouldBlock` end the channel; the hub releases the peer's claims. The
+  channel does not reconnect (the session layer opens a new one).
+- `Transport` values are registered in a fixed table keyed by `scheme()`. `options` are the parsed `#key=value` pairs and an unknown key is an error.
+
+Open in this draft: a write deadline next to the byte limit (NATS has both); whether a channel for a non-socket
+transport (a shared-memory queue) can provide a `mio` source or needs a wakeup handle (not
+tried); the exact `mio::Interest` handling (who calls `reregister`).
+
+### First implementation and the Unix socket transport
+
+Proposals of 2026-12-11 (my call, not decided by the owner unless stated, nothing implemented):
+
+- **Scope of the first implementation:** the three transports that exist (Unix socket file,
+  abstract Unix socket, TCP) become implementations of the trait. TLS, WebSocket, QUIC and
+  shared memory are not built; the trait is only checked not to forbid them.
+- **Registration:** a fixed table keyed by scheme in the code; no plug-in loading yet.
+- **Frame header:** the `u32` length alone cannot grow. Proposed: a 4-byte length and a
+  1-byte flags field (bits for "fragment" and "compressed" reserved, all zero now), decided
+  before the first implementation because changing it later breaks the wire format. Still
+  open until the owner agrees.
+- **Reconnection** is not in the transport; the session layer opens a new channel and the
+  handshake issues a new `peer_id`.
+- **Lease ratio:** Zenoh requires a message every `lease / 4`; this design uses `lease / 3`.
+  Neither is justified by a source I read; keep it a hub setting.
+
+Unix socket transport (`unix` and `unix-abstract`):
+
+```
+UnixTransport                 scheme: unix (aliases us, uds), unix-abstract (alias uss)
+  listen  -> UnixListener     mio::net::UnixListener, the socket path to remove on close (file form)
+  connect -> UnixChannel      mio::net::UnixStream, read and send buffers, PeerInfo
+```
+
+- `is_streamed()` is true: the shared helper adds and removes the length prefix.
+- `accept` calls the listener until `WouldBlock` and makes a `UnixChannel` for each.
+- File form: if the path exists, connect to it; a live socket is `AlreadyConnected`, a stale
+  file is removed, then bind (as the code does now); the file is removed when the listener
+  closes. Access is controlled by the file's mode.
+- Abstract form: bind only; the name disappears with the socket; there is no access control
+  (any process in the network namespace may connect), so `PeerInfo` matters more here.
+- `PeerInfo` for Unix sockets carries the peer's uid and pid from `SO_PEERCRED`, which the
+  kernel records at connect time (the peer cannot lie about it). It is a place for a later
+  authorization rule (for example "only these uids may claim"), not used now. TCP has no
+  equivalent and reports the remote address only. Getting it from a `mio` stream was not
+  checked (`std`'s `peer_cred` is unstable; `libc` or `rustix` may be needed).
+- Option candidates, none decided: `mode=0660` (file form), `backlog=128`.
+
+### Buffering
+
+**As built (read from `ydb/src/ipc/mod.rs` and `db.rs`, not measured).** Each connection has
+one read buffer and one write buffer (`Vec<u8>`), and **neither the write buffer nor the
+number of connections is limited**. `send` appends the encoded message to the write buffer
+and tries to write at once; what the socket does not take stays, and write interest is
+registered only while something is left. A reader reads until `WouldBlock`, appends to the
+read buffer and cuts complete frames; a length above `MAX_FRAME` (64 MiB) closes the
+connection, but a peer that announces 64 MiB and sends slowly makes the hub hold up to that
+much for as long as it likes. Consequences: a slow consumer makes its write buffer grow
+without bound; draining the front of the buffer (`drain(..n)`) copies the rest each time;
+`publish` and `relay` build one `Msg` but `Ipc::send` encodes it again for **every**
+receiver and stores a private copy in each write buffer; one large message in front delays
+small ones behind it (acks, `ping`), which can expire a lease.
+
+**Proposed (my call, not implemented or measured).**
+
+| What | Proposal |
+|---|---|
+| Send queue per channel | limited in bytes by a hub setting, proposed default **16 MiB**; over the limit `send` returns `Queued::Full` and the hub disconnects the peer |
+| Slow writer | also a write deadline, proposed **10 s**: a channel with queued bytes and no progress for that long is disconnected (the NATS pair of limits) |
+| Largest message | `max_frame` of the handshake (default **16 MiB**, hub limit 64 MiB, the smaller of the two values wins; 1 MiB was first written as a copy of the `hello` example and was too small for a snapshot; the number is a guess, to be set from measured tree sizes); a larger announced length is refused before any buffer is reserved |
+| Read buffer | at most one frame (`max_frame`) per connection plus the 16 KiB read chunk; the number of connections is limited too (hub setting, value open) |
+| Encoding | once per message: the hub encodes to an `Arc<[u8]>` and every receiver's queue holds the same `Arc`; peers that need a different byte string (different codec, or a filtered view of the change) get their own |
+| Queue structure | a queue of `Arc<[u8]>` items with an offset into the first one, so removing what was written costs nothing; a stream channel puts the 4-byte length prefix in front of each item and may write several items with one `write_vectored` call (not tried on `mio` streams) |
+| Fairness | small messages (acks, `ping`) are not delayed behind a large one: open, see "Size and fairness"; the first version only limits sizes |
+| Message count | not limited separately; the byte limit covers it |
+
+The numbers are guesses to be replaced by measurements; NATS's defaults (64 MiB pending and
+10 s write deadline, from third-party pages) are the only outside reference.
 
 ## Wire YAML
 
@@ -513,7 +681,7 @@ roles:
 codecs:                  # in order of preference
   - yaml
 lease_ms: 10000          # a message at least this often, else the peer is lost
-max_frame: 1048576       # largest message this peer accepts
+max_frame: 16777216      # largest message this peer accepts (16 MiB)
 features: []             # optional capabilities, e.g. fragment, compress
 # auth:                  # reserved: the hub ignores it in the first version (local socket assumed)
 ```
@@ -526,7 +694,7 @@ codec: yaml              # first of the peer's codecs that the hub supports
 peer_id: fan-agent.7f3a   # issued by the hub: name + random suffix; new at every connection
 lease_ms: 10000          # the hub clamps the peer's value to 1000..60000 (default 10000)
 heartbeat_ms: 3000
-max_frame: 1048576       # the smaller of the two
+max_frame: 16777216      # the smaller of the two
 features: []             # the intersection
 hub:
   id: hub-a.17
@@ -572,6 +740,8 @@ specifications (which are not in `docs/standards/`):
 | System | Used here for |
 |---|---|
 | DDS `OWNERSHIP`, `OWNERSHIP_STRENGTH`, liveliness | claims on one path ranked by priority (DDS: strength); losing ownership when liveliness is lost |
+| Zenoh `LinkUnicast`, `EndPoint` (`locator[#config]`) | channel properties (`is_streamed`, MTU, locators) and the address form with options |
+| NATS slow-consumer handling (`max_pending`, `write_deadline`) | a limit on a peer's send queue, the peer is disconnected when it is exceeded (see Backpressure) |
 | DDS-RPC, vendor Requester/Replier | request identity and correlation; time outs on the requester (see "Comparison with DDS") |
 | Zenoh key expressions, queryables, liveliness tokens | `*`/`**` patterns; request/reply; "provider gone" as a Delete |
 | gNMI Subscribe (`sync_response`, `updates_only`, ON_CHANGE) | initial content, completeness marker, changes only |
@@ -598,8 +768,11 @@ specifications (which are not in `docs/standards/`):
 | At-most-once, no duplicate detection | my call |
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
 | Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
+| Frame header with a flags byte; first implementation limited to the three existing transports; fixed scheme table | my call, proposed 2026-12-11, owner has not decided |
+| Channel reports `is_streamed`, `max_message` and peer information; address form `scheme://location[#key=value;...]` | owner approved 2026-12-11; names and syntax my call |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
+| `max_frame` default 16 MiB, hub limit 64 MiB; the current code's limit is 64 MiB | my call, proposed 2026-12-11, value unmeasured |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Hub issues `peer_id`; no session resume; `auth` reserved | my call |
 | Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
@@ -645,7 +818,13 @@ Everything below is open; nothing is implemented.
   as `lock` or `commit` maps to a request.
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
-- **Backpressure:** queue limits per peer and what the hub does with a slow consumer (the
+- **Transport trait:** the draft above is not implemented or tested; the points it lists as open.
+- **Snapshot splitting:** the initial content of a subscription is sent as several `state` messages followed by `synced`; the rule that cuts it (for example at most N paths or about `max_frame / 4` bytes per message) is not written; a single value larger than `max_frame` is refused with `bad_request` and fragmentation of such values is open.
+- **Message size:** measure real tree sizes (`ydb` and `yangdb` content, a subscription snapshot) before fixing the `max_frame` default.
+- **Buffering:** the proposed limits and the shared encoding in "Buffering" are not implemented; the default values are guesses; measure the cost of encoding per receiver before and after.
+- **Scheme aliases in code:** `unix-abstract` is not accepted by `Address::from_str` yet (it parses `us`, `uds`, `unix`, `uss`, `tcp`); add it with a success and a failure test and a CHANGELOG "Added" line when the transport trait is implemented.
+- **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
+- **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
   current code has no limit).
 - **Security:** authentication, authorization of claims (who may claim which path), TLS. The
   current TCP transport has none.
