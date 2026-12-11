@@ -239,3 +239,10 @@ and `data-missing`. The message needs more fields (O2).
   them.
 - O8: the RFC 6241 sections not read: §7.2 beyond the default operation, §7.5 beyond what the
   lock tag needs, and all of §8.
+- O9: the `edit-config` operations are not built. `Yangdb::edit` only merges a YAML text at
+  one path, and `Yangdb::remove` does not fail when the node is missing. We need these:
+  `replace` of one node, `create` (error `data-exists`), `delete` (error `data-missing`), `none`
+  and the request value `default-operation`. A new input form must carry an operation for each
+  node. gNMI `Set` (delete, replace, update) needs the same `replace`. RFC 6241 §7.2 and §8.3.1
+  are not read. The plan is a `Yangdb::apply` function that takes a list of operations as one
+  transaction.

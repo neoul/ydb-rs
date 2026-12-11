@@ -24,7 +24,7 @@ use super::transport::Remote;
 use super::wire::{Limits, Value};
 use claims::Claims;
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
-use store::Store;
+use store::{Backend, ClaimedStore};
 use subs::{Sub, Subs};
 
 /// How long a connection may stay silent before its `hello`.
@@ -64,7 +64,7 @@ pub(crate) struct Hub {
     by_peer: HashMap<String, u64>,
     claims: Claims,
     subs: Subs,
-    stores: HashMap<String, Store>,
+    stores: HashMap<String, Box<dyn Backend>>,
     reqs: Requests,
     limits: Limits,
 }
@@ -99,7 +99,8 @@ impl Hub {
                     i.name
                 ));
             }
-            if stores.insert(i.name.clone(), Store::new(&i.name)).is_some() {
+            let backend: Box<dyn Backend> = Box::new(ClaimedStore::new(&i.name));
+            if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }
         }
