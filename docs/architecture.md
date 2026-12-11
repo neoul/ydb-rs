@@ -216,7 +216,7 @@ plays the role of the NETCONF datastore parameter and, for gNMI, of the `origin`
 ```yaml
 type: state
 datastore: operational
-path: /interfaces/interface[name=eth0]/state/oper-status
+path: /interfaces/interface[name=eth0]/oper-status
 payload: up
 ```
 

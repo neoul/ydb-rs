@@ -2,7 +2,7 @@
 //! own modules) must load without warnings, and loading needs their imports.
 
 use std::path::{Path, PathBuf};
-use ydb::{Error, SchemaSet};
+use ydb::{Error, SchemaSet, Ydb};
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/standards/yang")
@@ -31,7 +31,7 @@ fn every_kept_module_loads_without_warnings() {
             n += 1;
         }
     }
-    assert_eq!(n, 8, "the kept modules (docs/standards/README.md)");
+    assert_eq!(n, 11, "the kept modules (docs/standards/README.md)");
 }
 
 #[test]
@@ -47,9 +47,10 @@ fn file_names_match_the_module_and_its_latest_revision() {
             text.contains(&format!("module {module} {{")),
             "{name}: module statement"
         );
+        // The first `revision` statement starts a line; a description can contain the word.
         let first = text
-            .split("revision ")
-            .nth(1)
+            .lines()
+            .find_map(|l| l.trim_start().strip_prefix("revision "))
             .and_then(|t| t.split_whitespace().next())
             .unwrap();
         assert_eq!(first, rev, "{name}: revision");
@@ -77,4 +78,47 @@ fn a_module_whose_import_is_not_on_the_search_path_is_refused() {
         matches!(&e, Error::ModuleNotFound { name, .. } if name == "ietf-inet-types"),
         "{e}"
     );
+}
+
+fn interfaces_db() -> Ydb {
+    let mut db = Ydb::new("t");
+    db.add_yang_path(dir());
+    for m in ["iana-if-type", "ietf-interfaces", "ietf-ip"] {
+        db.load_yang_module(m).unwrap();
+    }
+    db
+}
+
+#[test]
+fn the_interface_samples_of_protocol_mapping_are_valid_data() {
+    let mut db = interfaces_db();
+    db.write(
+        "interfaces:\n  interface:\n    - name: eth0\n      type: iana-if-type:ethernetCsmacd\n      enabled: false\n      ietf-ip:ipv4:\n        mtu: 1500\n",
+    )
+    .unwrap();
+    let issues = db.validate();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(
+        db.get("/interfaces/interface[name=eth0]/enabled")
+            .as_deref(),
+        Some("false")
+    );
+}
+
+#[test]
+fn an_interface_without_a_type_or_with_an_mtu_out_of_range_is_refused() {
+    let mut db = interfaces_db();
+    db.write("interfaces:\n  interface:\n    - name: eth1\n      enabled: true\n")
+        .unwrap();
+    let issues = db.validate();
+    assert!(
+        issues.iter().any(|i| i.to_string().contains("type")),
+        "the mandatory leaf `type` is missing: {issues:?}"
+    );
+    let mut db = interfaces_db();
+    assert!(db
+        .write(
+            "interfaces:\n  interface:\n    - name: eth0\n      type: iana-if-type:ethernetCsmacd\n      ietf-ip:ipv4:\n        mtu: 70000\n"
+        )
+        .is_err());
 }

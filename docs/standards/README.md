@@ -19,6 +19,8 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | `rfc8342.txt` | NMDA | Datastore model for phase 3. Read: §5 to §5.2, §6; §7 (the `ietf-datastores` and `ietf-origin` modules); §5.3 (operational) only skimmed |
 | `gnmi-specification.md` | gRPC Network Management Interface (gNMI) 0.10.0, 2023-05-25. From `https://github.com/openconfig/reference` (`rpc/gnmi/gnmi-specification.md`, last commit of the file `ba9fb52d1456`, 2026-04-28), retrieved 2026-12-11 | How gNMI names data (`origin`, `target`, paths) and treats Get/Set, for [../architecture.md](../architecture.md). Read: §2.2.2, §2.2.2.1, §2.4.2, §2.6, §2.7, §3.3.1, §3.4 to §3.4.3; not read: §3.5 Subscribe, §2.1, §2.3, §3.2, §3.4.4 onwards, the extensions, path-conventions and `union_replace` documents it links |
 | `gnmi.proto` | `gnmi.proto` of `https://github.com/openconfig/gnmi` (`proto/gnmi/gnmi.proto`, last commit of the file `5588964b559c`, 2024-04-16), retrieved 2026-12-11 | The message definitions the gNMI specification refers to. Only grepped (no `datastore` in it); not read |
+| `rfc8343.txt` | A YANG Data Model for Interface Management | The interface samples of `../protocol-mapping.md`. Read: §1 to §3.1 (introduction, objectives, the tree). The module text (§5) and the other sections not read in full; `ydb/tests/standard_modules.rs` loads the module |
+| `rfc8344.txt` | A YANG Data Model for IP Management | The `mtu` and `address` leaves under `ipv4` (`../protocol-mapping.md`). Read: §1, §2 (the tree). The module text (§4) and the other sections not read in full |
 | `rfc8340.txt` | YANG Tree Diagrams | Format of `schema().tree()` |
 | `rfc8525.txt` | YANG Library | Describes which modules, revisions and features a schema has (obsoletes RFC 7895); used by schema mount |
 | `rfc8528.txt` | YANG Schema Mount | Planned: attach schemas at positions in the data tree |
@@ -41,6 +43,9 @@ here without warnings.
 | `ietf-netconf@2011-06-01.yang` | RFC 6241 | NETCONF operations and error types (`lock`, `commit`, ...) |
 | `ietf-netconf-partial-lock@2009-10-19.yang` | RFC 5717 | `partial-lock`, `partial-unlock`, `lock-id` (`uint32`). RFC 5717 gives the protocol as XML Schema; this YANG form was written for the repository, its text says "published as RFC 5717" |
 | `ietf-yang-library@2019-01-04.yang` | RFC 8525 | YANG library (schema mount, `../yang-datastore-design.md`) |
+| `ietf-interfaces@2018-02-20.yang` | RFC 8343 §5 | `/interfaces/interface`: `name`, `type`, `enabled`, `oper-status`, counters. The samples of `../protocol-mapping.md` use it |
+| `ietf-ip@2018-02-22.yang` | RFC 8344 §4 | Augments `interface` with `ipv4` and `ipv6` (`mtu`, `address`, `neighbor`). Imports `ietf-interfaces` |
+| `iana-if-type@2026-10-23.yang` | IANA (`standard/iana/` of the same repository and commit; not an RFC) | The interface type identities (`ethernetCsmacd` and others) that the `type` leaf of `ietf-interfaces` uses. This is the newest revision at the commit; the revision that RFC 7224 names is older |
 | `ietf-inet-types@2013-07-15.yang`, `ietf-yang-types@2013-07-15.yang` | RFC 6991 | Imported by `ietf-netconf` and `ietf-yang-library`; RFC 6991 is not downloaded or read |
 
 ## Updating
