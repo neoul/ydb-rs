@@ -57,11 +57,11 @@ The arrows show "depends on".
 
 ## 4. Steps
 
-Each step is one small commit. Each step keeps all tests green. Steps 2 to 6 need their own
-pull requests after PR #14 is merged.
+Each step is one small commit. Each step keeps all tests green. Step 2 is on the branch `hub-store-trait`, built on `ipc-session` (PR #14). Steps 3 to 6
+need their own pull requests.
 
 1. Done: rename `Datastores` to `Yangdb` and `store.rs` to `yangdb.rs`.
-2. Make the hub store a trait. `ipc/hub/store.rs` holds one `Store` for each hub datastore.
+2. Done: make the hub store a trait (`Backend`, with `ClaimedStore`). `ipc/hub/store.rs` holds one `Store` for each hub datastore.
    A `Store` has a `Ydb` tree and the set of stale paths. It has the operations `put`,
    `delete`, `get` and `mark_stale`. The hub calls it after the claim check. It is the only
    place in the hub that names `Ydb`. A trait lets two implementations use the same place:
@@ -83,7 +83,7 @@ pull requests after PR #14 is merged.
 
 ## Remaining work
 
-- O1: step 2 to step 6 are not done.
+- O1: step 3 to step 6 are not done. Step 2 has no `transactional` backend yet.
 - O7: the new meaning of `Ydb::connect`, `serve`, `sync` and `whisper` is not defined. The new
   structure needs a hub. It has no direct links between peers. `sync` and `whisper` (read
   hooks across peers) have no counterpart in the new protocol. The owner must decide which
