@@ -355,3 +355,6 @@ Everything below is open.
   session handling are not chosen.
 - O11: the older files in `docs/` are not yet in Simplified Technical English (AGENTS.md
   rule). Convert each file when someone next edits it.
+- O12: sample NETCONF messages and the NETCONF error mapping are in
+  [protocol-mapping.md](protocol-mapping.md). The wire `response` lacks the fields for
+  `error-app-tag` and `error-path`.
