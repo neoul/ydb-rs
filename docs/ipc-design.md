@@ -395,7 +395,7 @@ Decisions:
 
 - **On the wire a BOM is rejected** (owner, 2026-12-11): the wire is UTF-8 only and a peer
   that adds one has a configuration problem that should be reported, not hidden.
-- **The loader should accept it**: remove one leading U+FEFF before parsing (in
+- **The loader accepts it (done, PR #9)**: it removes one leading U+FEFF before parsing (in
   `parse_documents`), as the specification allows. No change to `yaml-rust2` is needed
   (it would be the scanner's `TODO`; stripping in our own code is one line). A scratch test
   showed that after removing one leading BOM, block and JSON texts parse like the same
@@ -467,12 +467,12 @@ Findings that changed the plan:
   **verbatim tags** (`!<tag:github.com/neoul/ydb-rs/yang/uint16>`), which is what
   `Node::to_yaml` already writes and what the parser accepts without a directive. The wire
   parser must not call `rewrite_ydb_tags` or `parse_documents`.
-- **That textual rewrite corrupts data in the existing loader.** It replaces `!yang!` and
+- **That textual rewrite corrupted data in the loader (fixed in PR #9: it now rewrites only real tag tokens found by the scanner).** It replaced `!yang!` and
   `!ydb!` wherever they appear, also inside strings. `Node::from_yaml` turned the value
   `see !yang!x here` (plain or quoted), the block text `use !yang!list:name ...` and the key
   `"!yang!k"` into text with `!<tag:github.com/neoul/ydb-rs/yang/...>` in it, without an
-  error. A value that merely mentions a handle is changed. This is a loader bug independent
-  of the wire (see Remaining work).
+  error. A value that merely mentions a handle is changed. This was a loader bug independent
+  of the wire.
 
 ### `%TAG` directives (YAML 1.2.2 §6.8.2, §9.1, §9.2; checked 2026-12-11)
 
@@ -624,18 +624,10 @@ Everything below is open; nothing is implemented.
   (the scratch tests are not kept; flow style is allowed, so aliases, anchors, merge keys,
   extra documents, duplicate and complex keys, a byte order mark and the limits are checked;
   all of these were tried in the scratch crate and work on the event stream);
-- **Handle rewrite in the loader:** `rewrite_ydb_tags` (`ydb/src/yaml.rs`) rewrites `!yang!`
-  and `!ydb!` inside strings and keys too and changes data silently; it should act only on
-  real tags (for example by declaring the handles with `%TAG` directives after checking that
-  the text has none of its own, or by rewriting only where the scanner reports a tag), with
-  a success test (tag still works) and a failure test (a string containing the handle is
-  unchanged), and a CHANGELOG "Fixed" line; the wire never uses it (verbatim tags);
-- **BOM in the loader:** strip one leading U+FEFF in `parse_documents` (`ydb/src/yaml.rs`) so
-  that files saved with a BOM load correctly (today the first key gets a `\u{feff}` prefix
-  without an error); needs its own branch with a success and a failure test (BOM removed;
-  second BOM kept, UTF-16 bytes rejected) and a CHANGELOG "Fixed" line; the wire keeps
-  rejecting a BOM; speed and size compared with JSON
-  and a binary codec (not measured); how `Node` tags map to the wire.
+- **Codec comparison:** speed and size of wire YAML compared with JSON and a binary codec
+  (not measured); how `Node` tags map to the wire.
+  (The two loader bugs found here, the byte order mark and the `!yang!` rewrite inside
+  strings, are fixed on `main` by PR #9.)
 - **Handshake:** session resume (the first version has none); the form of `auth` (it needs
   TLS or a local socket, because `hello` is plain text); `features` names; the time allowed
   for `hello`.

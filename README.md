@@ -269,8 +269,6 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 
 - YAML의 complex key(mapping이나 sequence를 mapping의 key로 쓰는 `? [a, b]` 형태)는 지원하지 않습니다(원본과 동일). YANG list의 `key "a b"`처럼 스칼라 leaf 여러 개로 이루어진 다중 key는 지원합니다(경로 `[a=1,b=2]`, 위 표 참고).
 - scalar만 있는 YAML 문서는 root에 merge할 수 없어서 error를 반환합니다.
-- YAML 텍스트에서 `!yang!`이나 `!ydb!`라는 글자는 문자열 값이나 key 안에 있어도 tag로 바뀝니다(예: `see !yang!x`가 `see !<tag:...>`가 됨). 오류 없이 값이 바뀝니다. 해결 계획은 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다.
-- UTF-8 BOM(U+FEFF)으로 시작하는 YAML 텍스트는 BOM을 제거하지 않고 읽습니다. 오류 없이 첫 key 앞에 `\u{feff}`가 붙습니다(Windows 편집기로 저장한 파일에서 생길 수 있음). 해결 계획은 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다.
 - subscriber는 자동으로 재연결하지 않습니다. 연결이 끊긴 publisher의 data도 지우지 않고 그대로 남습니다.
 - `sync`는 직접 연결된 publisher의 read hook만 실행합니다(다른 subscriber의 read hook으로는 전달하지 않음).
 - `serve()`는 호출한 thread를 block합니다. TypeScript에서는 `serveInBackground()`나 짧은 timeout을 사용하세요.
