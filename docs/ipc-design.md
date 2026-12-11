@@ -58,7 +58,9 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
   alive ones owns it, as DDS `OWNERSHIP` `EXCLUSIVE` does; the owner changes when a higher-priority
   claim appears, when priorities change or when the owner is lost. (Decided; DDS behavior
   taken from vendor documentation, not from the OMG text.)
-- Equal priorities: the claim made first keeps ownership. (My call.)
+- Equal priorities: the claim made first keeps ownership; later claims queue behind it in
+  order and take over in that order when the owner is lost. (My call: the owner does not flap.
+  DDS breaks ties differently, by writer GUID as far as I know; not read in the OMG text.)
 - A write by a peer that does not own the node: the writer chooses with an option
   `reject` (the write fails with an error) or `ignore` (it is dropped, as DDS does).
   Default `reject`, because a silent drop hides mistakes. (Decided that it is optional; the
@@ -75,6 +77,16 @@ Liveliness answers "is this provider still there?". The hub learns it in two way
    declared; silence for longer means it is gone even if the socket looks open (a hung
    process, a cut cable on TCP). DDS has the same idea with automatic and manual kinds; the
    kinds are not taken over here.
+
+Lease rules (my call, 2026-12-11):
+
+- Any message from a peer counts as a heartbeat. A peer with nothing to send sends `ping`
+  every `lease_ms / 3`.
+- If the hub receives nothing for `lease_ms`, it treats the peer as lost and closes the
+  connection. A normal close is handled at once, without waiting for the lease.
+- The other direction: the hub sends `ping` every `heartbeat_ms` when it has nothing else to
+  send; a peer that hears nothing from the hub for `3 * heartbeat_ms` closes the connection
+  and reconnects.
 
 **One clock.** Only the hub judges liveliness: a peer is alive while its connection is open
 and the hub has received some message from it within the lease (any message counts as a
@@ -97,8 +109,11 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
 - On subscribing a consumer may ask for the current content first, followed by a marker that
   says the content is complete, then changes; or changes only. (Modeled on gNMI's
   `sync_response` and `updates_only`; gNMI was read from vendor documentation only.)
-- Pattern syntax: **open**. A path of the existing path language with `*` and `**` as in
-  Zenoh key expressions is the likely choice.
+- Pattern syntax (my call, 2026-12-11): an absolute path whose segments may be `*` (exactly one
+  segment) or `**` (zero or more segments), as in Zenoh key expressions; `/**` is everything.
+  No predicates (`[name='eth0']`) and no XPath functions in the first version: a consumer who
+  needs a filter subscribes with `**` and filters itself. A pattern that is not an absolute
+  path is answered with `bad_request`. The hub matches by comparing segments only.
 
 ## Requests, answers and acknowledgements
 
@@ -177,6 +192,16 @@ An optional field `mid` on every message, separate from the request `id` (owner'
   is a new request with a new `id` that the owner may run a second time. No duplicate
   detection. (My call.)
 - A reply is one message, at most `max_frame`; streaming replies are not planned.
+
+### Time out
+
+(My call, 2026-12-11.) `timeout_ms` is optional; the default is **5000** and the hub's limit
+is **60000**. A value that is zero, negative, not a number or above the limit is answered
+with `bad_request` and the request is not forwarded: the hub does not clip the value, because
+the requester would not know it was shortened. There is no "wait forever". Each peer may have
+at most **1024** pending requests; the next one gets `busy` (a new error code, next to
+`timeout`, `no_owner` and the others). `timeout` itself is made later by the hub, when a valid
+request got no answer in time.
 
 ### The API
 
@@ -444,7 +469,6 @@ proto:
   min: 1
   max: 1
 name: fan-agent          # logical name
-id: fan-agent.4321       # unique per connection; becomes the provider id
 roles:
   - provider
   - consumer
@@ -453,7 +477,7 @@ codecs:                  # in order of preference
 lease_ms: 10000          # a message at least this often, else the peer is lost
 max_frame: 1048576       # largest message this peer accepts
 features: []             # optional capabilities, e.g. fragment, compress
-# auth:                  # open; the key is omitted when there is none
+# auth:                  # reserved: the hub ignores it in the first version (local socket assumed)
 ```
 
 ```yaml
@@ -461,8 +485,8 @@ features: []             # optional capabilities, e.g. fragment, compress
 type: welcome
 proto: 1                 # highest version in both ranges
 codec: yaml              # first of the peer's codecs that the hub supports
-peer_id: fan-agent.4321
-lease_ms: 10000          # the hub may adjust it
+peer_id: fan-agent.7f3a   # issued by the hub: name + random suffix; new at every connection
+lease_ms: 10000          # the hub clamps the peer's value to 1000..60000 (default 10000)
 heartbeat_ms: 3000
 max_frame: 1048576       # the smaller of the two
 features: []             # the intersection
@@ -487,7 +511,13 @@ supported:
 ```
 
 Error codes (candidates): `unsupported_version`, `no_common_codec`, `bad_hello`,
-`unauthorized`, `duplicate_id`.
+`unauthorized`.
+
+Decisions for the first version (my call, 2026-12-11): the **hub issues the `peer_id`**
+(the peer sends only its `name`); a reconnecting peer gets a new `peer_id`, there is no session
+resume, and it sends its claims and subscriptions again, so nothing of the old connection
+stays in the hub (`duplicate_id` is no longer needed). `auth` is reserved and ignored; security
+is a later step. A version mismatch gets `error` with `unsupported_version` and the hub closes.
 
 Rules (my call): `hello` must be the first message and arrive within a few seconds, else the
 hub closes; before `welcome` a small fixed frame limit applies (for example 64 KiB), after it
@@ -533,6 +563,11 @@ specifications (which are not in `docs/standards/`):
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
+| Hub issues `peer_id`; no session resume; `auth` reserved | my call |
+| Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
+| `timeout_ms` default 5000, limit 60000, out of range is `bad_request`, 1024 pending per peer then `busy` | my call |
+| Subscription pattern: `*` one segment, `**` any number, no predicates | my call |
+| Equal priorities: first claim keeps ownership, later ones queue | my call |
 | Message type means message kind: State, Event, Request/Response | owner |
 | Term names (hub, peer, provider, consumer, claim, priority, liveliness) | owner, DDS style |
 
@@ -563,17 +598,16 @@ Everything below is open; nothing is implemented.
   second BOM kept, UTF-16 bytes rejected) and a CHANGELOG "Fixed" line; the wire keeps
   rejecting a BOM; speed and size compared with JSON
   and a binary codec (not measured); how `Node` tags map to the wire.
-- **Handshake:** whether a reconnecting peer keeps its `id` (and what stops a second
-  connection with it, `duplicate_id`); who decides the lease (the hub adjusting the peer's
-  value is assumed); the form of `auth` (it needs TLS or a local socket, because `hello` is
-  plain text); `features` names; the time allowed for `hello`.
-- **Pattern syntax** for subscriptions and claims; whether claims can use wildcards.
-- **`on_lost` default and the "stale" mark;** lease duration defaults and the heartbeat
-  interval.
+- **Handshake:** session resume (the first version has none); the form of `auth` (it needs
+  TLS or a local socket, because `hello` is plain text); `features` names; the time allowed
+  for `hello`.
+- **Pattern syntax:** predicates and functions; whether claims (not only subscriptions) can
+  use wildcards (the first version: claims name one concrete path).
+- **`on_lost` default and the "stale" mark.**
 - **`end2end` for State writes:** what exactly is confirmed.
-- **Equal priorities:** the rule above (first claim wins) is a proposal.
+- **Equal priorities:** the rule above (first claim wins) is my call; compare with DDS after reading its text.
 - **Requests:** `mid` length limit and duplicate detection by `mid`;
-  the default and the limit of `timeout_ms`; whether `accepted` exists;
+  whether `accepted` exists;
   scatter-gather (one request to many owners, answers gathered) as its own message type;
   whether the hub should send `cancel` to the owner when the requester disconnects, and what
   an owner does with it; duplicate detection (none now); how `id` values are chosen and
