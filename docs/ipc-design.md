@@ -741,6 +741,26 @@ an unknown message type is answered with an `error` and the connection stays ope
 current code drops it). The old `writable` flag has no counterpart: a consumer sends
 requests to the owner, and a peer that writes declares the `provider` role.
 
+### Peers: names, ids and peer information (owner's direction, 2026-12-11)
+
+- Every participant joins with a **name** (chosen by it); the **id** (`peer_id`) is issued by
+  the hub. A peer can be **found by name**: the hub keeps a directory of connected peers.
+- The transport supplies **peer information** about each connection and the hub keeps it with
+  the peer ("my peer information, given to the hub"). **It differs by transport**: for a Unix
+  socket the kernel's `SO_PEERCRED` values (pid, uid, gid), for TCP the remote address, for
+  other transports whatever they know. So it is a transport-specific record, not one fixed
+  struct on the wire. (The code has `Remote` with an address and optional credentials; it is
+  not yet passed to the hub.)
+- **Open, to decide before building the directory:**
+  - Are names unique? Proposal: not required (a standby may run under the same name); the id
+    is the unique key; a lookup by name returns every match; addressing a peer by name works
+    only when exactly one matches, else the error `ambiguous`.
+  - What a lookup returns: proposal: id, name, roles, transport kind, address, and the
+    transport's peer information; first version shows all of it to every peer (local trust);
+    who may see credentials is part of authorization, which is open.
+  - How a peer addresses another by name or id (a `to` field on a request, as `whisper` does
+    today); the current requests address a path, whose owner is found by its claim.
+
 ## Prior art
 
 Read only from web search results and vendor documentation, not from the primary
@@ -785,6 +805,7 @@ specifications (which are not in `docs/standards/`):
 | `max_frame` default 16 MiB, hub limit 64 MiB; the current code's limit is 64 MiB | my call, proposed 2026-12-11, value unmeasured |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Hub issues `peer_id`; no session resume; `auth` reserved | my call |
+| Participants have a name, the hub issues the id, peers can be found by name; the transport's peer information (e.g. `SO_PEERCRED`) goes to the hub and differs by transport | owner, 2026-12-11; uniqueness and lookup details open |
 | Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
 | `timeout_ms` default 5000, limit 60000, out of range is `bad_request`, 1024 pending per peer then `busy` | my call |
 | Subscription pattern: `*` one segment, `**` any number, no predicates | my call |
