@@ -388,8 +388,9 @@ pub trait Channel: Send {
     fn is_streamed(&self) -> bool;
     fn max_message(&self) -> usize;
     fn peer(&self) -> &PeerInfo;
-    /// Queue one message; never blocks, never writes partially visible to the caller.
-    fn send(&mut self, msg: &[u8]) -> io::Result<Queued>;
+    /// Queue one encoded message; never blocks. The bytes are shared: the same `Arc` may be
+    /// queued on many channels, so a message is encoded once for all its receivers.
+    fn send(&mut self, msg: Arc<[u8]>) -> io::Result<Queued>;
     /// Bytes queued and not yet written.
     fn queued_bytes(&self) -> usize;
     /// Write as much of the queue as the OS accepts; true when the queue is empty.
@@ -431,10 +432,40 @@ How the pieces are used:
   channel does not reconnect (the session layer opens a new one).
 - `Transport` values are registered in a fixed table keyed by `scheme()`. `options` are the parsed `#key=value` pairs and an unknown key is an error.
 
-Open in this draft: whether `send` should take ownership of a `Vec<u8>` to avoid a copy; a
-write deadline next to the byte limit (NATS has both); whether a channel for a non-socket
+Open in this draft: a write deadline next to the byte limit (NATS has both); whether a channel for a non-socket
 transport (a shared-memory queue) can provide a `mio` source or needs a wakeup handle (not
 tried); the exact `mio::Interest` handling (who calls `reregister`).
+
+### Buffering
+
+**As built (read from `ydb/src/ipc/mod.rs` and `db.rs`, not measured).** Each connection has
+one read buffer and one write buffer (`Vec<u8>`), and **neither the write buffer nor the
+number of connections is limited**. `send` appends the encoded message to the write buffer
+and tries to write at once; what the socket does not take stays, and write interest is
+registered only while something is left. A reader reads until `WouldBlock`, appends to the
+read buffer and cuts complete frames; a length above `MAX_FRAME` (64 MiB) closes the
+connection, but a peer that announces 64 MiB and sends slowly makes the hub hold up to that
+much for as long as it likes. Consequences: a slow consumer makes its write buffer grow
+without bound; draining the front of the buffer (`drain(..n)`) copies the rest each time;
+`publish` and `relay` build one `Msg` but `Ipc::send` encodes it again for **every**
+receiver and stores a private copy in each write buffer; one large message in front delays
+small ones behind it (acks, `ping`), which can expire a lease.
+
+**Proposed (my call, not implemented or measured).**
+
+| What | Proposal |
+|---|---|
+| Send queue per channel | limited in bytes by a hub setting, proposed default **16 MiB**; over the limit `send` returns `Queued::Full` and the hub disconnects the peer |
+| Slow writer | also a write deadline, proposed **10 s**: a channel with queued bytes and no progress for that long is disconnected (the NATS pair of limits) |
+| Largest message | `max_frame` of the handshake (default 1 MiB, as in the `hello` example); a larger announced length is refused before any buffer is reserved |
+| Read buffer | at most one frame (`max_frame`) per connection plus the 16 KiB read chunk; the number of connections is limited too (hub setting, value open) |
+| Encoding | once per message: the hub encodes to an `Arc<[u8]>` and every receiver's queue holds the same `Arc`; peers that need a different byte string (different codec, or a filtered view of the change) get their own |
+| Queue structure | a queue of `Arc<[u8]>` items with an offset into the first one, so removing what was written costs nothing; a stream channel puts the 4-byte length prefix in front of each item and may write several items with one `write_vectored` call (not tried on `mio` streams) |
+| Fairness | small messages (acks, `ping`) are not delayed behind a large one: open, see "Size and fairness"; the first version only limits sizes |
+| Message count | not limited separately; the byte limit covers it |
+
+The numbers are guesses to be replaced by measurements; NATS's defaults (64 MiB pending and
+10 s write deadline, from third-party pages) are the only outside reference.
 
 ## Wire YAML
 
@@ -747,6 +778,7 @@ Everything below is open; nothing is implemented.
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
 - **Transport trait:** the draft above is not implemented or tested; the points it lists as open.
+- **Buffering:** the proposed limits and the shared encoding in "Buffering" are not implemented; the default values are guesses; measure the cost of encoding per receiver before and after.
 - **Scheme aliases in code:** `unix-abstract` is not accepted by `Address::from_str` yet (it parses `us`, `uds`, `unix`, `uss`, `tcp`); add it with a success and a failure test and a CHANGELOG "Added" line when the transport trait is implemented.
 - **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
 - **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
