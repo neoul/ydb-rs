@@ -436,6 +436,45 @@ Open in this draft: a write deadline next to the byte limit (NATS has both); whe
 transport (a shared-memory queue) can provide a `mio` source or needs a wakeup handle (not
 tried); the exact `mio::Interest` handling (who calls `reregister`).
 
+### First implementation and the Unix socket transport
+
+Proposals of 2026-12-11 (my call, not decided by the owner unless stated, nothing implemented):
+
+- **Scope of the first implementation:** the three transports that exist (Unix socket file,
+  abstract Unix socket, TCP) become implementations of the trait. TLS, WebSocket, QUIC and
+  shared memory are not built; the trait is only checked not to forbid them.
+- **Registration:** a fixed table keyed by scheme in the code; no plug-in loading yet.
+- **Frame header:** the `u32` length alone cannot grow. Proposed: a 4-byte length and a
+  1-byte flags field (bits for "fragment" and "compressed" reserved, all zero now), decided
+  before the first implementation because changing it later breaks the wire format. Still
+  open until the owner agrees.
+- **Reconnection** is not in the transport; the session layer opens a new channel and the
+  handshake issues a new `peer_id`.
+- **Lease ratio:** Zenoh requires a message every `lease / 4`; this design uses `lease / 3`.
+  Neither is justified by a source I read; keep it a hub setting.
+
+Unix socket transport (`unix` and `unix-abstract`):
+
+```
+UnixTransport                 scheme: unix (aliases us, uds), unix-abstract (alias uss)
+  listen  -> UnixListener     mio::net::UnixListener, the socket path to remove on close (file form)
+  connect -> UnixChannel      mio::net::UnixStream, read and send buffers, PeerInfo
+```
+
+- `is_streamed()` is true: the shared helper adds and removes the length prefix.
+- `accept` calls the listener until `WouldBlock` and makes a `UnixChannel` for each.
+- File form: if the path exists, connect to it; a live socket is `AlreadyConnected`, a stale
+  file is removed, then bind (as the code does now); the file is removed when the listener
+  closes. Access is controlled by the file's mode.
+- Abstract form: bind only; the name disappears with the socket; there is no access control
+  (any process in the network namespace may connect), so `PeerInfo` matters more here.
+- `PeerInfo` for Unix sockets carries the peer's uid and pid from `SO_PEERCRED`, which the
+  kernel records at connect time (the peer cannot lie about it). It is a place for a later
+  authorization rule (for example "only these uids may claim"), not used now. TCP has no
+  equivalent and reports the remote address only. Getting it from a `mio` stream was not
+  checked (`std`'s `peer_cred` is unstable; `libc` or `rustix` may be needed).
+- Option candidates, none decided: `mode=0660` (file form), `backlog=128`.
+
 ### Buffering
 
 **As built (read from `ydb/src/ipc/mod.rs` and `db.rs`, not measured).** Each connection has
@@ -729,6 +768,7 @@ specifications (which are not in `docs/standards/`):
 | At-most-once, no duplicate detection | my call |
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
 | Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
+| Frame header with a flags byte; first implementation limited to the three existing transports; fixed scheme table | my call, proposed 2026-12-11, owner has not decided |
 | Channel reports `is_streamed`, `max_message` and peer information; address form `scheme://location[#key=value;...]` | owner approved 2026-12-11; names and syntax my call |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
