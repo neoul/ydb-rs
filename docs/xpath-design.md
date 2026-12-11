@@ -104,10 +104,10 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   state data and running" (§6.4.1 says the accessible tree for an operation is the server's
   state and running); `Ydb::attach`ed schemas are not consulted; no JSON, XML or CBOR
   encoding of operation input, output or notifications (RFC 7951 §5.3, RFC 7950 §7.14.4
-  and §7.16.2 are not read); nothing ties an action's invocation to `Datastores`; no CLI,
+  and §7.16.2 are not read); nothing ties an action's invocation to `Yangdb`; no CLI,
   C/C++, Python or TypeScript binding; `when` on `rpc`/`action`/`notification` themselves
   (§7.21.5 allows none) is not looked at.
-- **Done (2026-12-10) §8.2, §8.3.2 edit semantics:** `Datastores` (not `Ydb::write`, which
+- **Done (2026-12-10) §8.2, §8.3.2 edit semantics:** `Yangdb` (not `Ydb::write`, which
   stays a plain merge) settles each modification after it is applied (`store.rs`, `settle`),
   using `SchemaSet::nodes_with_false_when` and `SchemaSet::case_conflicts`: data the request
   wrote under a false `when` is refused (`Error::Validation`, text names `unknown-element`);

@@ -5,8 +5,22 @@
 
 /// Channel addresses and connection options.
 pub mod addr;
+#[allow(dead_code)] // used by the hub, built in the next step
+pub(crate) mod directory;
+#[allow(dead_code)] // used by the hub, built in the next step
+pub(crate) mod handshake;
+/// The hub.
+pub mod hub;
+#[allow(dead_code)] // used by the hub, built in the next step
+pub(crate) mod message;
+/// A peer of the hub.
+pub mod peer;
 pub(crate) mod proto;
+#[allow(dead_code)] // used by the hub, built in the next step
+pub(crate) mod session;
 pub(crate) mod transport;
+#[allow(dead_code)] // used by the session and the hub, built in the next steps
+pub(crate) mod wire;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;

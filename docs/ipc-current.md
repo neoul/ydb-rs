@@ -123,9 +123,9 @@ of it is scheduled.
   listens on `0.0.0.0`. `writable` is trusted as the subscriber declares it in `Hello`.
 - **YANG features are not shared:** schemas attached with `Ydb::attach` (`mount.rs`) are not
   sent to peers, and remote changes are checked only against what the receiver has set;
-  `Datastores` (stores, locks, transactions, `store.rs`) and the operation validation
+  `Yangdb` (stores, locks, transactions, `yangdb.rs`) and the operation validation
   (`validate_input` etc.) work inside one process; the modification settling of
-  `Datastores` (RFC 7950 §8.2, §8.3.2) is not applied to remote `Patch`es; there is no remote
+  `Yangdb` (RFC 7950 §8.2, §8.3.2) is not applied to remote `Patch`es; there is no remote
   call of an `rpc` or `action`. How a datastore would be shared (one owner and peers as
   clients, or each peer holding a copy) is undecided.
 - **Origin as owner:** a container created by one instance keeps its origin when another

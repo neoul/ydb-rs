@@ -1,0 +1,371 @@
+//! The hub's I/O loop: one `mio::Poll` over the listeners and the channels,
+//! feeding [`Hub`] and carrying out what it returns.
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use mio::{Events, Interest, Poll, Token};
+
+use super::{Hub, Out};
+use crate::error::Result;
+use crate::ipc::addr::Address;
+use crate::ipc::session::HubConfig;
+use crate::ipc::transport::{self, Channel, Limits, Listener, Queued};
+
+pub(crate) struct Server {
+    poll: Poll,
+    events: Events,
+    hub: Hub,
+    listeners: HashMap<Token, (String, Box<dyn Listener>)>,
+    chans: HashMap<Token, (Box<dyn Channel>, bool)>,
+    next: usize,
+    limits: Limits,
+}
+
+impl Server {
+    pub(crate) fn new(cfg: HubConfig) -> Result<Server> {
+        let limits = Limits {
+            max_frame: cfg.max_frame,
+            send_queue: cfg.max_frame.saturating_mul(8),
+        };
+        let hub = Hub::new(cfg).map_err(crate::Error::InvalidValue)?;
+        Ok(Server {
+            poll: Poll::new()?,
+            events: Events::with_capacity(256),
+            hub,
+            listeners: HashMap::new(),
+            chans: HashMap::new(),
+            next: 1,
+            limits,
+        })
+    }
+
+    pub(crate) fn hub(&self) -> &Hub {
+        &self.hub
+    }
+
+    /// Start listening on `addr` (`unix:///run/ydb.sock`, `tcp://:3677`, ...).
+    pub(crate) fn listen(&mut self, addr: &str) -> Result<()> {
+        let a: Address = addr.parse()?;
+        let mut l = transport::transport_for(&a).listen(&a, self.limits)?;
+        let t = Token(self.next);
+        self.next += 1;
+        self.poll
+            .registry()
+            .register(l.source(), t, Interest::READABLE)?;
+        self.listeners.insert(t, (addr.to_owned(), l));
+        Ok(())
+    }
+
+    /// Serve until `stop` is set.
+    pub(crate) fn run(&mut self, stop: &AtomicBool) -> Result<()> {
+        while !stop.load(Ordering::Relaxed) {
+            self.run_once(Some(Duration::from_millis(200)))?;
+        }
+        Ok(())
+    }
+
+    /// Wait up to `max` for activity, handle it and the timers.
+    pub(crate) fn run_once(&mut self, max: Option<Duration>) -> Result<()> {
+        let now = Instant::now();
+        let wait = self.hub.next_tick(now);
+        let wait = max.map_or(wait, |m| m.min(wait));
+        match self.poll.poll(&mut self.events, Some(wait)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+        let ready: Vec<(Token, bool, bool)> = self
+            .events
+            .iter()
+            .map(|e| {
+                (
+                    e.token(),
+                    e.is_readable() || e.is_read_closed() || e.is_error(),
+                    e.is_writable(),
+                )
+            })
+            .collect();
+        let mut outs: Vec<Out> = Vec::new();
+        let mut dead: Vec<u64> = Vec::new();
+        let now = Instant::now();
+        for (t, readable, writable) in ready {
+            if self.listeners.contains_key(&t) {
+                self.accept(t, now);
+                continue;
+            }
+            if writable && !self.flush(t) {
+                dead.push(t.0 as u64);
+                continue;
+            }
+            if readable {
+                self.read(t, now, &mut outs, &mut dead);
+            }
+        }
+        outs.extend(self.hub.tick(now));
+        self.finish(outs, dead, now);
+        Ok(())
+    }
+
+    fn accept(&mut self, t: Token, now: Instant) {
+        loop {
+            let Some((addr, l)) = self.listeners.get_mut(&t) else {
+                return;
+            };
+            match l.accept() {
+                Ok(Some(mut chan)) => {
+                    let ct = Token(self.next);
+                    self.next += 1;
+                    if let Err(e) =
+                        self.poll
+                            .registry()
+                            .register(chan.source(), ct, Interest::READABLE)
+                    {
+                        log::warn!("ydb hub: registering a connection on {addr}: {e}");
+                        continue;
+                    }
+                    self.hub.connected(ct.0 as u64, chan.remote().clone(), now);
+                    self.chans.insert(ct, (chan, false));
+                }
+                Ok(None) => return,
+                Err(e) => {
+                    log::warn!("ydb hub: accept on {addr}: {e}");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Write what the OS takes; false when the channel failed.
+    fn flush(&mut self, t: Token) -> bool {
+        let Some((chan, want_write)) = self.chans.get_mut(&t) else {
+            return true;
+        };
+        let Ok(done) = chan.flush() else {
+            return false;
+        };
+        if !done != *want_write {
+            let interest = if done {
+                Interest::READABLE
+            } else {
+                Interest::READABLE | Interest::WRITABLE
+            };
+            if self
+                .poll
+                .registry()
+                .reregister(chan.source(), t, interest)
+                .is_err()
+            {
+                return false;
+            }
+            *want_write = !done;
+        }
+        true
+    }
+
+    fn read(&mut self, t: Token, now: Instant, outs: &mut Vec<Out>, dead: &mut Vec<u64>) {
+        let Some((chan, _)) = self.chans.get_mut(&t) else {
+            return;
+        };
+        let mut msgs = Vec::new();
+        let open = match chan.receive(&mut msgs) {
+            Ok(open) => open,
+            Err(e) => {
+                log::debug!("ydb hub: reading from connection {}: {e}", t.0);
+                false
+            }
+        };
+        for m in msgs {
+            let conn = t.0 as u64;
+            if m.len() > self.hub.frame_limit(conn) {
+                log::warn!(
+                    "ydb hub: connection {conn} sent {} bytes, more than allowed",
+                    m.len()
+                );
+                dead.push(conn);
+                return;
+            }
+            outs.extend(self.hub.message(conn, &m, now));
+        }
+        if !open {
+            dead.push(t.0 as u64);
+        }
+    }
+
+    /// Carry out the hub's orders; a connection that cannot take its data
+    /// is closed, which can give more orders.
+    fn finish(&mut self, mut outs: Vec<Out>, mut dead: Vec<u64>, now: Instant) {
+        loop {
+            for o in std::mem::take(&mut outs) {
+                match o {
+                    Out::Send(c, bytes) => {
+                        let t = Token(c as usize);
+                        let Some((chan, _)) = self.chans.get_mut(&t) else {
+                            continue;
+                        };
+                        match chan.send(bytes) {
+                            Ok(Queued::Ok) => {
+                                if !self.flush(t) {
+                                    dead.push(c);
+                                }
+                            }
+                            Ok(Queued::Full) => {
+                                log::warn!("ydb hub: closing connection {c}: it does not read");
+                                dead.push(c);
+                            }
+                            Err(e) => log::warn!("ydb hub: not sending on connection {c}: {e}"),
+                        }
+                    }
+                    Out::Close(c) => self.drop_chan(Token(c as usize)),
+                }
+            }
+            let Some(c) = dead.pop() else { break };
+            self.drop_chan(Token(c as usize));
+            outs.extend(self.hub.closed(c, now));
+        }
+    }
+
+    fn drop_chan(&mut self, t: Token) {
+        if let Some((mut chan, _)) = self.chans.remove(&t) {
+            let _ = chan.flush();
+            let _ = self.poll.registry().deregister(chan.source());
+        }
+    }
+}
+
+/// The setting of one datastore of a hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatastoreSpec {
+    /// The name that messages use to select the datastore.
+    pub name: String,
+    /// `claimed` (providers claim paths and write them) or `transactional`
+    /// (sessions write with validation, locks and commit). Only `claimed` works so far.
+    pub write_mode: String,
+    /// The name of the YANG schema of the datastore. `None` means no schema.
+    /// A schema is not supported so far.
+    pub schema: Option<String>,
+}
+
+impl DatastoreSpec {
+    /// A schemaless datastore in the mode `claimed`.
+    pub fn claimed(name: &str) -> DatastoreSpec {
+        DatastoreSpec {
+            name: name.into(),
+            write_mode: "claimed".into(),
+            schema: None,
+        }
+    }
+}
+
+/// Settings of a hub.
+#[derive(Clone, Debug)]
+pub struct HubOptions {
+    /// The datastores of the hub.
+    pub datastores: Vec<DatastoreSpec>,
+    /// Id the hub gives itself (`hub.<pid>` when empty).
+    pub id: String,
+    /// Lease for a peer that does not ask for one.
+    pub lease_default_ms: u64,
+    /// The hub raises a shorter lease to this.
+    pub lease_min_ms: u64,
+    /// The hub lowers a longer lease to this.
+    pub lease_max_ms: u64,
+    /// The hub pings a peer it has sent nothing to for this long.
+    pub heartbeat_ms: u64,
+    /// Largest message accepted after the handshake.
+    pub max_frame: usize,
+}
+
+impl Default for HubOptions {
+    fn default() -> Self {
+        let d = HubConfig::default();
+        HubOptions {
+            datastores: vec![DatastoreSpec::claimed("main")],
+            id: String::new(),
+            lease_default_ms: d.lease_default_ms,
+            lease_min_ms: d.lease_min_ms,
+            lease_max_ms: d.lease_max_ms,
+            heartbeat_ms: d.heartbeat_ms,
+            max_frame: d.max_frame,
+        }
+    }
+}
+
+/// A hub that serves peers on the addresses it listens on.
+pub struct HubServer {
+    inner: Server,
+}
+
+impl HubServer {
+    /// A hub with the given settings; it listens on nothing until [`HubServer::listen`].
+    pub fn new(opts: HubOptions) -> Result<HubServer> {
+        use crate::ipc::session::Datastore;
+        if opts.lease_min_ms == 0 || opts.lease_min_ms > opts.lease_max_ms {
+            return Err(crate::Error::InvalidValue(
+                "lease_min_ms must be above 0 and not above lease_max_ms".into(),
+            ));
+        }
+        if !(opts.lease_min_ms..=opts.lease_max_ms).contains(&opts.lease_default_ms) {
+            return Err(crate::Error::InvalidValue(
+                "lease_default_ms must be between lease_min_ms and lease_max_ms".into(),
+            ));
+        }
+        if opts.heartbeat_ms == 0 || opts.max_frame < 1024 {
+            return Err(crate::Error::InvalidValue(
+                "heartbeat_ms must be above 0 and max_frame at least 1024".into(),
+            ));
+        }
+        let cfg = HubConfig {
+            hub_id: if opts.id.is_empty() {
+                format!("hub.{}", std::process::id())
+            } else {
+                opts.id
+            },
+            lease_default_ms: opts.lease_default_ms,
+            lease_min_ms: opts.lease_min_ms,
+            lease_max_ms: opts.lease_max_ms,
+            heartbeat_ms: opts.heartbeat_ms,
+            max_frame: opts.max_frame,
+            datastores: opts
+                .datastores
+                .into_iter()
+                .map(|d| Datastore {
+                    name: d.name,
+                    write_mode: d.write_mode,
+                    schema: d.schema,
+                })
+                .collect(),
+            ..HubConfig::default()
+        };
+        Ok(HubServer {
+            inner: Server::new(cfg)?,
+        })
+    }
+
+    /// Listen on `addr` (`unix:///run/ydb.sock`, `unix-abstract://name`, `tcp://host:port`).
+    pub fn listen(&mut self, addr: &str) -> Result<()> {
+        self.inner.listen(addr)
+    }
+
+    /// Serve until `stop` is set.
+    pub fn run(&mut self, stop: &AtomicBool) -> Result<()> {
+        self.inner.run(stop)
+    }
+
+    /// Wait up to `max` for activity and handle it.
+    pub fn run_once(&mut self, max: Option<Duration>) -> Result<()> {
+        self.inner.run_once(max)
+    }
+
+    /// Connected peers that have said hello.
+    pub fn peer_count(&self) -> usize {
+        self.inner.hub().peers().len()
+    }
+
+    /// Claims held.
+    pub fn claim_count(&self) -> usize {
+        self.inner.hub().claim_count()
+    }
+}

@@ -30,10 +30,25 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
 
 - **Nothing goes into `main` directly; it changes only by merging a pull request.**
   Work on a feature branch (one per feature, for example "YANG 1.0/1.1 support").
-  Make small changes as separate commits on that branch and push the branch. When the
-  feature is complete, open one pull request for the whole branch. Do not open a
-  pull request per small change, and do not stack pull requests on each other. Do not
-  merge a pull request without the owner's say-so.
+  Make small changes as separate commits on that branch and push the branch. Open a
+  pull request when a coherent, tested part of the feature is done; a large feature may
+  be split into several pull requests, one after another. Keep at most one open pull
+  request per feature: start the next branch from `main` after the previous one is merged,
+  or, when the owner says so, from the previous branch (then say in the description which
+  pull request it builds on). Do not open a pull request per tiny change. Do not merge a
+  pull request without the owner's say-so.
+
+- **Write English text in ASD-STE100 Simplified Technical English.** New and changed English
+  prose follows the skill `simple-english` (`.claude/skills/simple-english/`, a copy of
+  <https://github.com/AminBlg/SimpleEnglish>, MIT): short sentences (20 words for instructions,
+  25 for descriptions), active voice, simple tenses, one word for one meaning, the condition
+  before the command, no `should`, no em-dash, no semicolon. This covers `docs/`, `CHANGELOG.md`,
+  `AGENTS.md`, commit messages, pull request texts, code comments and error messages. Use the
+  Plain mode; use the Strict mode only when the owner asks for it. The skill is not an official
+  ASD-STE100 tool and does not certify compliance. It does not apply to the Korean text of
+  `README.md`, to chat replies, to quoted standards, or to code, identifiers and quoted errors.
+  Existing text is converted when it is edited, not all at once (see "Remaining work" of
+  `docs/architecture.md`).
 
 - **Standards: download, read, and keep them in `docs/standards/`.** Before designing or
   implementing anything a standard (RFC, YANG module, ...) governs, download its

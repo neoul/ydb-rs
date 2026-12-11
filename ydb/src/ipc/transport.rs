@@ -47,6 +47,8 @@ impl Default for Limits {
 /// What a transport knows about the other end.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Remote {
+    /// The canonical scheme of the transport (`unix`, `unix-abstract`, `tcp`).
+    pub transport: &'static str,
     /// A printable address of the peer (`127.0.0.1:5000`, or `unix`).
     pub address: String,
     /// The peer's process id, user id and group id as the kernel recorded
@@ -87,10 +89,26 @@ pub(crate) fn peer_credentials(fd: &impl AsRawFd) -> io::Result<Credentials> {
     })
 }
 
+impl Remote {
+    /// What the transport knows about the peer, as `name`/`value` pairs. The
+    /// pairs differ by transport: a Unix socket gives the process, a TCP
+    /// connection only the address.
+    pub(crate) fn info(&self) -> Vec<(&'static str, String)> {
+        let mut v = vec![("address", self.address.clone())];
+        if let Some(c) = &self.credentials {
+            v.push(("pid", c.pid.to_string()));
+            v.push(("uid", c.uid.to_string()));
+            v.push(("gid", c.gid.to_string()));
+        }
+        v
+    }
+}
+
 /// The `Remote` of a Unix socket: credentials are filled in when the kernel
 /// can tell them.
-fn unix_remote(s: &impl AsRawFd) -> Remote {
+fn unix_remote(s: &impl AsRawFd, transport: &'static str) -> Remote {
     Remote {
+        transport,
         address: "unix".into(),
         credentials: peer_credentials(s).ok(),
     }
@@ -351,6 +369,7 @@ struct UnixTransport {
 }
 
 struct UnixListener {
+    scheme: &'static str,
     inner: mio::net::UnixListener,
     /// Socket file to remove when the listener goes away.
     unlink: Option<PathBuf>,
@@ -362,7 +381,7 @@ impl Listener for UnixListener {
         loop {
             match self.inner.accept() {
                 Ok((s, _)) => {
-                    let remote = unix_remote(&s);
+                    let remote = unix_remote(&s, self.scheme);
                     return Ok(Some(Box::new(StreamChannel::new(s, remote, self.limits))));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -430,6 +449,7 @@ impl Transport for UnixTransport {
         };
         l.set_nonblocking(true)?;
         Ok(Box::new(UnixListener {
+            scheme: self.scheme(),
             inner: mio::net::UnixListener::from_std(l),
             unlink,
             limits,
@@ -452,7 +472,7 @@ impl Transport for UnixTransport {
             }
         };
         s.set_nonblocking(true)?;
-        let remote = unix_remote(&s);
+        let remote = unix_remote(&s, self.scheme());
         Ok(Box::new(StreamChannel::new(
             mio::net::UnixStream::from_std(s),
             remote,
@@ -476,6 +496,7 @@ impl Listener for TcpListener {
                 Ok((s, peer)) => {
                     let _ = s.set_nodelay(true);
                     let remote = Remote {
+                        transport: "tcp",
                         address: peer.to_string(),
                         credentials: None,
                     };
@@ -520,6 +541,7 @@ impl Transport for TcpTransport {
         s.set_nodelay(true)?;
         s.set_nonblocking(true)?;
         let remote = Remote {
+            transport: "tcp",
             address: s
                 .peer_addr()
                 .map(|a| a.to_string())
@@ -847,6 +869,30 @@ mod tests {
         assert_eq!(c.uid, me().uid);
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn what_the_transport_knows_differs_by_transport() {
+        let unix = Address::Abstract(temp_name("info"));
+        let (client, server) = connect_and_accept(&unix);
+        assert_eq!(server.remote().transport, "unix-abstract");
+        assert_eq!(client.remote().transport, "unix-abstract");
+        let names: Vec<_> = server.remote().info().iter().map(|(k, _)| *k).collect();
+        assert_eq!(names, ["address", "pid", "uid", "gid"]);
+        let pid = server.remote().info()[1].1.clone();
+        assert_eq!(pid, std::process::id().to_string());
+
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let tcp = Address::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        let (_c, server) = connect_and_accept(&tcp);
+        assert_eq!(server.remote().transport, "tcp");
+        let names: Vec<_> = server.remote().info().iter().map(|(k, _)| *k).collect();
+        assert_eq!(names, ["address"]);
     }
 
     #[test]

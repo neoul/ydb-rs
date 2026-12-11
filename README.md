@@ -211,7 +211,7 @@ db.detach("/devices/device[name=*]/config")?;
 
 `encode_cbor(at)`/`decode_cbor(at, bytes)`는 RFC 9254 CBOR(이름 키)입니다. SID 키는 지원하지 않습니다(.sid 파일 필요).
 
-`Datastores`(`Store::{Running, Candidate, Startup}`)는 NETCONF 방식의 저장소입니다. 저장소 전체 또는 하위 트리 단위의 트랜잭션(`transaction`, `edit`, `remove`), 세션별 `lock`/`lock_subtree`, `copy`, `commit`, `discard`(각 `_subtree` 포함), `diff`, `save`/`load`, 스냅샷 + 변경 로그 영속화(`open`, `checkpoint`)를 제공합니다. CLI와 바인딩에는 아직 없습니다.
+`Yangdb`(`Store::{Running, Candidate, Startup}`)는 NETCONF 방식의 저장소입니다. 저장소 전체 또는 하위 트리 단위의 트랜잭션(`transaction`, `edit`, `remove`), 세션별 `lock`/`lock_subtree`, `copy`, `commit`, `discard`(각 `_subtree` 포함), `diff`, `save`/`load`, 스냅샷 + 변경 로그 영속화(`open`, `checkpoint`)를 제공합니다. CLI와 바인딩에는 아직 없습니다.
 
 마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/yang-datastore-design.md](docs/yang-datastore-design.md)의 "Remaining work"에 있습니다.
 
@@ -261,9 +261,26 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 - **sequence index 접근**: 원본은 sequence를 FIFO로만 다뤘지만, 이제 index로 읽기·쓰기·삭제가 가능합니다. YAML `write`/`delete`의 FIFO 동작(끝에 추가, 앞에서 N개 제거)은 유지됩니다.
 - **typed read/write**: printf/scanf 형식 대신 serde. 문자열로 저장된 scalar를 요청한 타입으로 변환합니다(`0x64`→100, `yes`→true 등).
 - **변경 기록 일원화**: 모든 수정이 `Change` 목록(부모 먼저 생성, 자식 먼저 삭제)을 만들고, 이 목록 하나로 hook 통지와 IPC 전송을 처리합니다.
-- **IPC protocol**: length-prefixed JSON message(Hello / Patch / SyncRequest / SyncResponse / Whisper). 원본 C 버전과 wire 호환은 없습니다.
+- **IPC protocol**: 길이(u32)와 flags(u16) header가 붙은 JSON message(Hello / Patch / SyncRequest / SyncResponse / Whisper). 원본 C 버전과 wire 호환은 없습니다.
 - **안전성**: FFI 경계에서 panic을 잡고(`YDB_E_PANIC`), 재진입 호출은 `YDB_E_BUSY`로 막습니다. valgrind 기준 leak 0입니다.
 - **제거**: 전역 registry(`ydb_get("/name/path")`), FIFO transport(`fifo://`), `!imap`, 가변 인자 API.
+
+## IPC hub와 peer (새 구조)
+
+설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 기존 `connect`/`serve`와는 별개로, 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자에게 **요청**합니다.
+
+```sh
+yhub --daemon --listen unix:///run/ydb.sock --pid-file /run/ydb.pid --log-file /var/log/yhub.log
+export YDB_HUB=unix:///run/ydb.sock                 # 또는 ypeer --addr ...
+ypeer put /system/fan 'speed: 10'                   # claim 후 쓰기 (put은 접속이 끊겨도 data를 남김)
+ypeer get /system/fan
+ypeer watch '/system/**'                         # 현재 내용, synced, 이후 변경
+ypeer serve /svc 'state: reset' &                # /svc를 claim하고 요청에 답함
+ypeer request /svc/reset 'kind: hard'            # 소유자에게 요청
+ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
+```
+
+Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub --help`, peer 명령은 `ypeer --help`를 보세요.
 
 ## 제한 사항
 
@@ -275,10 +292,12 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 
 ## 미완료 항목
 
+- **IPC hub**: 첫 구현의 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `transactional` datastore와 schema 없음(스키마 검사·lock·commit), 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, C/C++/Python/TypeScript 바인딩 없음, `Ydb::connect/serve/sync`는 아직 옛 프로토콜.
+
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 
 - **`when`/`must` 평가의 근사**: `validate()`가 `must`와 `when`을 XPath로 평가합니다(RFC 7950 §7.5.3, §7.21.5, §8.1). 거짓 `when` 아래의 데이터는 오류이고, `mandatory`/`min-elements`/mandatory `choice`는 노드나 조상의 `when`이 거짓일 때만 면제합니다. 남은 근사는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다(`when` 순환은 데이터에 있는 노드만 검출 등).
-- **연산 검증**: `validate_input`/`validate_output`/`validate_notification`이 `rpc`, `action`, `notification`의 파라미터를 검증합니다(타입, `mandatory`, `when`, `must`). 연산 입출력과 알림의 JSON/XML/CBOR 인코딩, CLI와 C/C++/Python/TypeScript 바인딩, `Datastores`와의 연결은 아직 없습니다. 자세한 한계는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다.
+- **연산 검증**: `validate_input`/`validate_output`/`validate_notification`이 `rpc`, `action`, `notification`의 파라미터를 검증합니다(타입, `mandatory`, `when`, `must`). 연산 입출력과 알림의 JSON/XML/CBOR 인코딩, CLI와 C/C++/Python/TypeScript 바인딩, `Yangdb`와의 연결은 아직 없습니다. 자세한 한계는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다.
 - **`must`의 `error-app-tag`**: `error-message`만 보관하고 `error-app-tag`(RFC 7950 §7.5.4.2)는 읽지도 저장하지도 않아서 `validate()`의 오류에 실리지 않습니다.
 - **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
 - **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3). 이전에는 반대여서 `"a\n  b"`의 공백이 들여쓰기로 잘못 지워졌습니다.

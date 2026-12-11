@@ -43,17 +43,19 @@ mod node;
 pub mod path;
 mod query;
 pub mod schema;
-mod store;
 mod tree;
 pub mod xpath;
 mod yaml;
 pub mod yang;
+mod yangdb;
 
 pub use change::{Change, Op};
 pub use db::{HookId, Ydb, DEFAULT_TIMEOUT};
 pub use de::{from_node, from_yaml, to_node, to_yaml};
 pub use error::{Error, Result};
 pub use ipc::addr::{Address, ConnectOptions, Role};
+pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer};
+pub use ipc::peer::{Incoming, IncomingRequest, Peer, PeerOptions, PeerSummary};
 pub use ipc::PeerInfo;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};
@@ -61,5 +63,5 @@ pub use schema::{
     Cbor, Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Warning, WarningClass,
     WarningKind, XValue, YangVersion,
 };
-pub use store::{Datastores, LockInfo, Store};
 pub use yang::{LeafType, Schema};
+pub use yangdb::{LockInfo, Store, Yangdb};

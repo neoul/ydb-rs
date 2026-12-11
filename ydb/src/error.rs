@@ -61,6 +61,15 @@ pub enum Error {
     /// A synchronous IPC request did not complete in time.
     #[error("timed out")]
     Timeout,
+    /// The hub or another peer answered with an error (docs/ipc-design.md,
+    /// "Error codes"): `code` is `no_owner`, `timeout`, `not_owner`, `busy`, ...
+    #[error("{code}: {message}")]
+    Remote {
+        /// The error code.
+        code: String,
+        /// The explanation for people.
+        message: String,
+    },
     /// A peer sent a malformed message.
     #[error("protocol error: {0}")]
     Protocol(String),

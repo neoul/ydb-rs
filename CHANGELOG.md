@@ -9,6 +9,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+- **IPC hub and peers (new structure, not yet used by `Ydb::connect`):** `yhub` (a command; `--daemon`, `--pid-file`, `--log-file`, several `--listen` addresses, `-D/--datastore NAME[:write_mode=...,schema=...]` (only `claimed` without a schema works so far), lease and frame options), `HubServer`/`HubOptions` and `Peer`/`PeerOptions` in the crate, and the command `ypeer` (`info|find|get|put|delete|event|watch|serve|request`). `ypeer` is a separate binary. The hub keeps a schemaless tree per datastore (`write_mode: claimed`), provider claims with priority (longest prefix wins; equal priority: first claim keeps it), state with `ack`, events, subscriptions with `*` and `**` and initial content, requests with `(from, id)`, deadlines and `owner_lost`, a lease per peer, and peers found by name. Follows docs/ipc-design.md (no RFC governs it); the design's DDS comparison is from vendor documentation. New error `Error::Remote { code, message }` for the hub's error codes.
+- **Wire YAML subset, session messages and handshake** (`hello`, `welcome`, `error`, `ping`) with version, codec, lease and frame-size negotiation; hub-issued peer ids (`name.xxxx`); names are not unique.
 - **Peer credentials of Unix socket connections** are read from the kernel (`SO_PEERCRED`: pid, uid, gid) into the transport's `Remote`; nothing uses them yet (authorization is open).
 - **Scheme names `unix://` and `unix-abstract://`** for the IPC addresses; `us://`, `uds://` and `uss://` stay as aliases.
 - **Data operations (XPath conformance branch, PR #7):** `validate_input`, `validate_output`
@@ -32,6 +34,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- **`Datastores` is now `Yangdb`** (file `ydb/src/yangdb.rs`). The type is the YANG store of running, candidate and startup. The name now matches the design documents. `Store` and `LockInfo` keep their names.
 - **IPC transport layer** (`docs/ipc-design.md`, "Transport trait"; **the frame header is now 6 bytes, a `u32` length and a `u16` flags field that must be 0, so this version cannot talk to the earlier one**): sockets sit behind `Channel`/`Listener`/`Transport` traits; a peer whose send queue passes 128 MiB is disconnected instead of growing the queue without limit; a `Patch` is encoded once for all subscribers; a frame length above the limit is refused as soon as its 4 length bytes arrive. An address may end in `#options`; no option is defined, so `tcp://h:1#x=1` is now `InvalidAddress` (a Unix socket path that contains `#` no longer works).
 - `must` is also checked on nodes that exist only through a default (a leaf or leaf-list
   `default`, a non-presence container) (§7.5.3, §6.4.1).

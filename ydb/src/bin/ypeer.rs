@@ -1,0 +1,236 @@
+//! `ypeer`: use a hub from the command line.
+
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use ydb::{Incoming, Peer, PeerOptions};
+
+const USAGE: &str = "\
+usage: ypeer [options] COMMAND [ARGS]
+
+commands:
+  info                       print this peer's id, the hub id and the datastores
+  find [NAME]                list the peers (all, or those called NAME)
+  get PATH                   print the content at PATH
+  put PATH YAML              claim PATH and write YAML there
+  delete PATH                claim PATH and delete what is there
+  event PATH YAML            claim PATH and send an event
+  watch PATTERN              print changes under PATTERN (* one segment, ** any)
+  serve PATH [REPLY_YAML]    claim PATH and answer its requests (default: echo)
+  request PATH [YAML]        send a request to the owner of PATH, print the answer
+
+options:
+  -a, --addr ADDR            hub address (default: $YDB_HUB or unix-abstract://yhub)
+  -D, --datastore NAME        datastore of the hub (default main)
+  -n, --name NAME            name of this peer (default ydb-cli)
+  -p, --priority N           claim priority (default 0)
+      --on-lost remove|stale|keep
+                             what happens to the data when this peer is lost
+                             (put: default keep; serve: default stale)
+      --no-initial           watch: do not print the current content first
+  -c, --count N              watch, serve: stop after N messages
+  -T, --timeout MS           request: time out (default 5000)
+  -h, --help";
+
+fn main() -> ExitCode {
+    match run(std::env::args().skip(1).collect()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ypeer: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+fn install_signals() {
+    // SAFETY: the handler only stores into an atomic.
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+    }
+}
+
+struct Opts {
+    addr: String,
+    datastore: String,
+    name: String,
+    priority: i64,
+    on_lost: Option<String>,
+    initial: bool,
+    count: Option<usize>,
+    timeout: u64,
+}
+
+fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut o = Opts {
+        addr: std::env::var("YDB_HUB").unwrap_or_else(|_| "unix-abstract://yhub".into()),
+        datastore: "main".into(),
+        name: "ydb-cli".into(),
+        priority: 0,
+        on_lost: None,
+        initial: true,
+        count: None,
+        timeout: 5000,
+    };
+    let mut rest = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().ok_or_else(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "-a" | "--addr" => o.addr = val()?,
+            "-D" | "--datastore" => o.datastore = val()?,
+            "-n" | "--name" => o.name = val()?,
+            "-p" | "--priority" => {
+                o.priority = val()?.parse().map_err(|_| "priority must be a number")?
+            }
+            "--on-lost" => o.on_lost = Some(val()?),
+            "--no-initial" => o.initial = false,
+            "-c" | "--count" => {
+                o.count = Some(val()?.parse().map_err(|_| "count must be a number")?)
+            }
+            "-T" | "--timeout" => {
+                o.timeout = val()?.parse().map_err(|_| "timeout must be a number")?
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            s if s.starts_with('-')
+                && s.len() > 1
+                && !s.starts_with("--")
+                && s.chars().nth(1).is_some_and(|c| c.is_alphabetic()) =>
+            {
+                return Err(format!("unknown option {s}\n{USAGE}").into())
+            }
+            _ => rest.push(a),
+        }
+    }
+    let Some((cmd, args)) = rest.split_first() else {
+        return Err(format!("no command\n{USAGE}").into());
+    };
+    let arg = |i: usize, what: &str| -> Result<&str, String> {
+        args.get(i)
+            .map(String::as_str)
+            .ok_or_else(|| format!("{cmd} needs {what}"))
+    };
+    install_signals();
+    let mut p = Peer::connect(&o.addr, PeerOptions::new(&o.name))?;
+    let inst = o.datastore.clone();
+    match cmd.as_str() {
+        "info" => {
+            println!("peer: {}", p.id());
+            println!("hub: {}", p.hub_id());
+            for (n, k) in p.datastores() {
+                println!("datastore: {n} ({k})");
+            }
+            println!("lease_ms: {}", p.lease().as_millis());
+        }
+        "find" => {
+            for s in p.peers(args.first().map(String::as_str))? {
+                let info: Vec<String> = s.info.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    s.id,
+                    s.name,
+                    s.roles.join(","),
+                    s.transport,
+                    info.join(" ")
+                );
+            }
+        }
+        "get" => match p.snapshot(&inst, arg(0, "PATH")?)? {
+            Some(y) => print!("{y}"),
+            None => return Err("nothing there".into()),
+        },
+        "put" => {
+            let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
+            p.claim(
+                &inst,
+                path,
+                o.priority,
+                o.on_lost.as_deref().unwrap_or("keep"),
+            )?;
+            p.write(&inst, path, yaml, false)?;
+        }
+        "delete" => {
+            let path = arg(0, "PATH")?;
+            p.claim(&inst, path, o.priority, "keep")?;
+            p.delete(&inst, path)?;
+            p.unclaim(&inst, path)?;
+        }
+        "event" => {
+            let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
+            p.claim(&inst, path, o.priority, "keep")?;
+            p.event(&inst, path, yaml)?;
+            p.unclaim(&inst, path)?;
+        }
+        "watch" => {
+            let sub = p.subscribe(&inst, arg(0, "PATTERN")?, o.initial)?;
+            let mut n = 0usize;
+            while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
+                for i in p.poll(Duration::from_millis(200))? {
+                    n += 1;
+                    match i {
+                        Incoming::State {
+                            path,
+                            yaml: Some(y),
+                            ..
+                        } => println!("state {path}\n{y}"),
+                        Incoming::State {
+                            path, yaml: None, ..
+                        } => println!("delete {path}"),
+                        Incoming::Event { path, yaml, .. } => {
+                            println!("event {path}\n{}", yaml.unwrap_or_default())
+                        }
+                        Incoming::Stale { path, .. } => println!("stale {path}"),
+                        Incoming::Synced { .. } => println!("synced"),
+                        Incoming::Error { code, message } => println!("error {code}: {message}"),
+                        _ => {}
+                    }
+                }
+            }
+            p.unsubscribe(sub)?;
+        }
+        "serve" => {
+            let path = arg(0, "PATH")?;
+            let reply = args.get(1).cloned();
+            p.claim(
+                &inst,
+                path,
+                o.priority,
+                o.on_lost.as_deref().unwrap_or("stale"),
+            )?;
+            let mut n = 0usize;
+            while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
+                for i in p.poll(Duration::from_millis(200))? {
+                    if let Incoming::Request(r) = i {
+                        n += 1;
+                        println!("request {} {} from {}", r.id, r.path, r.from);
+                        let answer = reply.clone().or_else(|| r.payload.clone());
+                        p.respond(&r, answer.as_deref())?;
+                    }
+                }
+            }
+        }
+        "request" => {
+            let a = p.request(
+                &inst,
+                arg(0, "PATH")?,
+                args.get(1).map(String::as_str),
+                Duration::from_millis(o.timeout),
+            )?;
+            if let Some(y) = a {
+                print!("{y}");
+            }
+        }
+        other => return Err(format!("unknown command {other}\n{USAGE}").into()),
+    }
+    Ok(())
+}

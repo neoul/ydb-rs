@@ -1,7 +1,7 @@
-//! Datastores: running, candidate and startup with locks, transactions, commit,
+//! Yangdb: running, candidate and startup with locks, transactions, commit,
 //! discard, copy, diff, files, and the snapshot + log persistence.
 
-use ydb::{Datastores, Error, Op, SchemaSet, Store};
+use ydb::{Error, Op, SchemaSet, Store, Yangdb};
 
 const YANG: &str = "module sys { yang-version 1.1; namespace \"urn:s\"; prefix s;
   container system {
@@ -27,8 +27,8 @@ fn build(tag: String) -> impl Fn() -> SchemaSet {
     }
 }
 
-fn ds(tag: &str) -> Datastores {
-    Datastores::new(build(tag.into()))
+fn ds(tag: &str) -> Yangdb {
+    Yangdb::new(build(tag.into()))
 }
 
 fn tmp(tag: &str) -> std::path::PathBuf {
@@ -530,7 +530,7 @@ fn loading_a_bad_file_leaves_the_store_as_it_was() {
 fn changes_survive_a_restart_through_the_log() {
     let dir = tmp("log");
     {
-        let mut d = Datastores::open(&dir, build("log".into())).unwrap();
+        let mut d = Yangdb::open(&dir, build("log".into())).unwrap();
         d.edit(
             "a",
             Store::Running,
@@ -550,7 +550,7 @@ fn changes_survive_a_restart_through_the_log() {
         d.edit("a", Store::Candidate, "/", "other: {x: c}\n")
             .unwrap();
     }
-    let mut d = Datastores::open(&dir, build("log2".into())).unwrap();
+    let mut d = Yangdb::open(&dir, build("log2".into())).unwrap();
     assert_eq!(d.get(Store::Running, "/system/mtu").as_deref(), Some("2"));
     assert_eq!(
         d.get(Store::Running, "/system/ntp/enabled").as_deref(),
@@ -564,7 +564,7 @@ fn changes_survive_a_restart_through_the_log() {
 #[test]
 fn a_checkpoint_writes_a_snapshot_and_empties_the_log() {
     let dir = tmp("ckpt");
-    let mut d = Datastores::open(&dir, build("ckpt".into())).unwrap();
+    let mut d = Yangdb::open(&dir, build("ckpt".into())).unwrap();
     d.edit("a", Store::Running, "/", GOOD).unwrap();
     assert!(std::fs::metadata(dir.join("running.log")).unwrap().len() > 0);
     d.checkpoint().unwrap();
@@ -572,7 +572,7 @@ fn a_checkpoint_writes_a_snapshot_and_empties_the_log() {
     assert!(dir.join("running.yaml").exists());
     d.edit("a", Store::Running, "/system", "mtu: 7\n").unwrap();
     drop(d);
-    let mut d = Datastores::open(&dir, build("ckpt2".into())).unwrap();
+    let mut d = Yangdb::open(&dir, build("ckpt2".into())).unwrap();
     assert_eq!(
         d.get(Store::Running, "/system/hostname").as_deref(),
         Some("r1"),
@@ -589,7 +589,7 @@ fn a_checkpoint_writes_a_snapshot_and_empties_the_log() {
 fn a_failed_transaction_is_not_logged_and_a_torn_last_line_is_ignored() {
     let dir = tmp("torn");
     {
-        let mut d = Datastores::open(&dir, build("torn".into())).unwrap();
+        let mut d = Yangdb::open(&dir, build("torn".into())).unwrap();
         d.edit("a", Store::Running, "/", GOOD).unwrap();
         assert!(d
             .edit("a", Store::Running, "/system", "mtu: abc\n")
@@ -601,7 +601,7 @@ fn a_failed_transaction_is_not_logged_and_a_torn_last_line_is_ignored() {
     let mut text = std::fs::read_to_string(&log).unwrap();
     text.push_str("{\"seq\": 9, \"chan"); // a crash while writing
     std::fs::write(&log, text).unwrap();
-    let mut d = Datastores::open(&dir, build("torn2".into())).unwrap();
+    let mut d = Yangdb::open(&dir, build("torn2".into())).unwrap();
     assert_eq!(
         d.get(Store::Running, "/system/mtu").as_deref(),
         Some("1500")
@@ -619,5 +619,5 @@ fn checkpoint_needs_persistence_and_a_bad_log_is_an_error() {
         "{\"seq\":1,\"changes\":[{\"op\":\"x\",\"path\":\".a\"}]}\n",
     )
     .unwrap();
-    assert!(Datastores::open(&dir, build("badlog".into())).is_err());
+    assert!(Yangdb::open(&dir, build("badlog".into())).is_err());
 }

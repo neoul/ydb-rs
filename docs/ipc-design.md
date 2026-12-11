@@ -23,7 +23,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | R7 | The same channel carries commands, status and other information. |
 | R8 | The transport can be extended; the serialization is YAML to start with and can be replaced. |
 | R9 | The hub can be redundant (two or more processes). |
-| R10 | The hub owns several `ydb` (datablock) and `yangdb` (store) instances. |
+| R10 | The hub owns several datastores. A datastore has a write mode and an optional schema. |
 
 ## Concepts
 
@@ -33,11 +33,11 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Peer** | One connection to the hub, whatever its roles. |
 | **Provider** | A peer role: declares claims and writes the data they cover. |
 | **Consumer** | A peer role: subscribes, reads, sends requests. A peer may be provider and consumer at once. |
-| **Instance** | A database the hub owns: kind `ydb` (a YAML data tree, `Ydb`) or `yangdb` (a YANG store, `Datastores`). Named. Messages address an instance and a path. |
-| **Claim** | A provider's declaration `(instance, path, message type, priority)`. Replaces what the old protocol called *origin* for ownership purposes. |
+| **Datastore** | A named store of data that the hub owns. It has a write mode (`claimed` or `transactional`) and an optional schema. Messages address a datastore and a path. The term replaces "instance". See [architecture.md](architecture.md). |
+| **Claim** | A provider's declaration `(datastore, path, message type, priority)`. Replaces what the old protocol called *origin* for ownership purposes. |
 | **Provider ID** | The id of the peer that made a claim. The old *origin* (last writer) becomes this for owned data. |
 | **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS; renamed by the owner 2026-12-11. |
-| **Merged state** | What the hub holds per instance: the union of all providers' data. |
+| **Merged state** | What the hub holds per datastore: the union of all providers' data. |
 | **Subscription** | A consumer's path (with wildcards) and options. |
 | **Liveliness** | How the hub knows a peer is alive; see below. |
 
@@ -122,7 +122,7 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
 
 ## Subscriptions
 
-- A consumer subscribes to `(instance, path pattern)`. The hub filters: only changes under
+- A consumer subscribes to `(datastore, path pattern)`. The hub filters: only changes under
   the pattern are sent. (Decided.)
 - On subscribing a consumer may ask for the current content first, followed by a marker that
   says the content is complete, then changes; or changes only. (Modeled on gNMI's
@@ -145,7 +145,7 @@ owner's request, the details are my calls unless marked.)
 | Message with an `id` | Terminal reply | Notes |
 |---|---|---|
 | `request` | `response` (`status: ok` or `error`) | from the owner, or an error from the hub |
-| `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `yangdb` instance); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
+| `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `transactional` datastore); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
 | `subscribe` | `ack` (`status: ok` or `error`) | after it, the data comes as `state` messages tagged `sub: <id>`; the end of the initial content is a `synced` message with the same `sub` |
 | `cancel` | none | tells the hub to drop a pending request (see below) |
 | `state`, `event` with `ack: none` and no `id` | none | |
@@ -177,8 +177,8 @@ It never replaces the `response`. (Open: whether to have it at all.)
 # consumer A -> hub          # hub -> owner P              # owner P -> hub        # hub -> consumer A
 type: request                type: request                 type: response          type: response
 id: 7                        id: 7                         to: A.4321              id: 7
-instance: main               from: A.4321   # by the hub   id: 7                   status: ok
-path: /system/fan            instance: main                status: ok              payload:
+datastore: main               from: A.4321   # by the hub   id: 7                   status: ok
+path: /system/fan            datastore: main               status: ok              payload:
 timeout_ms: 5000             path: /system/fan             payload:                  state: reset
 payload:                     timeout_ms: 4990  # time left    state: reset
   action: reset              payload:
@@ -278,23 +278,23 @@ scatter-gather type. The rule that a request already forwarded stays with the ol
 the ownership changes has **no counterpart in DDS** (DDS ownership is about data samples, not
 requests in flight); it is my call and not backed by DDS.
 
-## The hub and its instances
+## The hub and its datastores
 
-- The hub owns any number of instances. A `ydb` instance is a schemaless tree; a `yangdb`
-  instance is a `Datastores` store (running, candidate, startup) with a schema, so writes to
-  it are validated as `Ydb` and `Datastores` already do, with locks and transactions kept in
-  the hub. This removes the "YANG features are not shared" gap of the current IPC.
-- Claims, subscriptions and requests carry the instance name. **Open:** how a path names its
-  instance (a field of the message, or a prefix of the path), and how a `yangdb` datastore
-  (running, candidate) is addressed.
+- The hub owns any number of datastores. A datastore has a name, a write mode and an optional
+  schema. A schema is a named set of YANG modules. Several datastores can use one schema.
+- Write mode `claimed`: providers claim paths and write them. Clients only read. The hub
+  does not save the data. Write mode `transactional`: sessions write with validation, locks
+  and commit. The hub can save the data. See [architecture.md](architecture.md), section 5.
+- Claims, subscriptions and requests carry the datastore name in the field `datastore`. The
+  path is the plain path of the data. Decision D1 of architecture.md.
 
 ### Redundancy
 
 The hub can run as two or more processes. **Open:** the design is not decided. What is known:
 
-- Soft state: for `ydb` instances the providers own the data, so a new hub can be refilled
+- Soft state: for `claimed` datastores the providers own the data, so a new hub can be refilled
   when providers reconnect and publish their claims and state again.
-- Hard state: a `yangdb` instance holds data no provider owns (configuration), which is
+- Hard state: a `transactional` datastore holds data no provider owns (configuration), which is
   persisted (snapshot and log) and must be copied to the standby.
 - Candidate design (not chosen): active/standby. One hub is active; a standby follows it as a
   consumer of everything (`**`) over the same protocol; peers are given a list of hub
@@ -305,7 +305,7 @@ The hub can run as two or more processes. **Open:** the design is not decided. W
 ## Layers
 
 ```
-hub semantics      claims, ownership, subscriptions, requests, ack, instances
+hub semantics      claims, ownership, subscriptions, requests, ack, datastores
 session            Hello (version, codec, roles, lease), keep-alive, reconnect
 codec              message <-> bytes. YAML (wire subset) first; chosen per connection in Hello
 transport          message channel: send and receive one byte string at a time, pluggable
@@ -708,11 +708,12 @@ features: []             # the intersection
 hub:
   id: hub-a.17
   state: active          # or standby (redundancy, open)
-instances:               # shape open, see "The hub and its instances"
+datastores:
   - name: main
-    kind: ydb
-  - name: cfg
-    kind: yangdb
+    write_mode: claimed
+  - name: running
+    write_mode: transactional
+    schema: device       # optional; the key is absent for a schemaless datastore
 ```
 
 ```yaml
@@ -725,8 +726,10 @@ supported:
   max: 3
 ```
 
-Error codes (candidates): `unsupported_version`, `no_common_codec`, `bad_hello`,
-`unauthorized`.
+Error codes of the session messages (implemented in `ydb/src/ipc/session.rs`): `unsupported_version`,
+`no_common_codec`, `bad_hello`, `unauthorized` (reserved, nothing makes it yet), and, usable
+also after the handshake, `unknown_type` (a `type` the receiver does not know) and `bad_request`
+(not wire YAML, a field missing or wrong, a `ping` with other fields).
 
 Decisions for the first version (my call, 2026-12-11): the **hub issues the `peer_id`**
 (the peer sends only its `name`); a reconnecting peer gets a new `peer_id`, there is no session
@@ -790,7 +793,7 @@ specifications (which are not in `docs/standards/`):
 | Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
 | `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
-| Hub owns several `ydb` and `yangdb` instances | owner |
+| Hub owns several datastores (write mode, optional schema) | owner |
 | Hub redundancy is a goal | owner (design open) |
 | Request/response matches 1:1: one terminal reply per `id`, guaranteed by the hub | owner (2026-12-11); the rules under "Requests, answers and acknowledgements" are my calls |
 | Request identity is the pair `(from, id)`; the hub does not rewrite `id`; hub sets `from`, checks the responder, rejects duplicate pending ids | owner's choice (2026-12-11); the three checks are my call |
@@ -817,19 +820,74 @@ specifications (which are not in `docs/standards/`):
 
 ## Remaining work
 
-Everything below is open; nothing is implemented.
+### Implemented (branch `ipc-session`): the first hub
 
-- **Instance addressing:** how messages name an instance and a `yangdb` datastore.
+`ydb/src/ipc/`: `wire.rs` (wire YAML), `session.rs`, `directory.rs`, `handshake.rs`,
+`message.rs` (all message types as structs), `hub/` (`mod.rs`: the logic without I/O, tested
+with simulated connections; `claims.rs`, `subs.rs`, `requests.rs`, `store.rs`, `path.rs`;
+`server.rs`: the `mio` loop and the public `HubServer`), `peer.rs` (the public `Peer`).
+Commands: `yhub` and `ypeer`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
+`whisper_*`) is untouched and does not talk to the hub. What the first hub does and where it
+is only an approximation:
+
+- **Datastores:** only `write_mode: claimed` without a schema. The hub refuses another write
+  mode or a schema at start (no schema checks, locks or commit).
+- **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
+  without an `id` gets no answer. A write at `P` is refused (`not_owner`) if `P` has no owner,
+  another peer owns it, or another peer owns data below `P` (a write cannot overwrite it);
+  with `on_not_owner: ignore` it is dropped and acknowledged.
+- **Subscriptions are not filtered inside a change:** a subscriber gets a change when it is
+  above, on or below a node the pattern matches (`relevant`), and gets the whole change, not
+  only the part that matches. The initial content is the whole subtree at the pattern's
+  literal prefix (`/a/*/c` gives `/a`), also unfiltered. A subscription always ends the
+  initial phase with `synced` (also with `initial: false`, then with no content before it).
+- **Stale:** a lost or unclaiming provider's data is marked stale (kept in the store, a
+  `stale` message goes to concerned subscribers); a write at or above the marked path clears
+  it, a write below it does not. The mark is not part of the initial content, so a new
+  subscriber cannot tell stale from current data. `on_lost: remove` deletes the subtree and
+  puts back what other providers own below it (subscribers see a delete, then those writes).
+- **`ack: end2end`** behaves as `back2back`: the hub applies and queues in one step.
+- **Requests:** as designed (`from` set by the hub, the checks, `busy` at 1024, default 5000
+  ms, limit 60000 ms, `timeout`, `owner_lost`, `cancel` to the owner when the requester is
+  lost or cancels). A requester that owns the path is not refused. `accepted` does not exist.
+- **Lease:** any message renews it; the hub pings a peer it sent nothing to for
+  `heartbeat_ms`; a peer pings every `lease / 3` **only while it is inside a `Peer` call or
+  `Peer::poll`**: an application that does not call them is dropped after its lease. The peer
+  side closes after `3 * heartbeat_ms` of silence.
+- **Payloads** are wire YAML values without tags (so no `!yang!` list definitions); scalars
+  are text; a stored `null` reads back as an empty string.
+- **Frame limit:** the transport reads up to `max_frame` of the hub's settings (16 MiB by
+  default) before the handshake too; the 64 KiB limit before the handshake is checked after the
+  frame is read, so it does not yet bound memory.
+- **Peers:** the `peers` message lists every peer (or those with a name) with transport
+  information; there is no addressing of a peer by name or id (`to`) yet.
+- **Daemon:** `--daemon` forks after the sockets are bound (address errors reach the
+  terminal), `setsid`, stdio to `/dev/null`, `chdir /`; no second fork, no privilege drop, no
+  `systemd` notification. The hub id (`hub.<pid>`) is made before the fork, so it shows the
+  parent's pid unless `--id` is given. A stale socket file is not removed at start (the bind
+  fails).
+- **Single thread:** the hub serves all peers in one thread; a large `Patch`-like write blocks
+  the others while it is applied. Not measured.
+- **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
+  provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
+  re-claiming after the hub restarts, C/C++/Python/TypeScript bindings for `Peer`, and
+  moving `Ydb::connect/serve/sync/whisper` onto this protocol.
+
+Everything else below is open.
+
+- **Datastore settings:** the schema definition (`--schema NAME=files`), the `transactional`
+  write mode and the datastore list message (`datastores`, like gNMI `Capabilities`) are not built.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
   state to the standby; how peers pick a hub; how the active hub is decided.
 - **Framing and codec:** the meaning of the frame flags (fragment, compressed; none defined);
   the frame size limit as a hub setting; fragmentation or priority so that large messages do
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
-- **Wire YAML:** implement the checked subset as a function with tests in the repository
-  (the scratch tests are not kept; flow style is allowed, so aliases, anchors, merge keys,
-  extra documents, duplicate and complex keys, a byte order mark and the limits are checked;
-  all of these were tried in the scratch crate and work on the event stream);
+- **Wire YAML payloads:** the subset is implemented in `ydb/src/ipc/wire.rs` (`parse`, `emit`)
+  with tests, and the session messages use it. It refuses **every tag**, which is right for
+  the session messages but not for payloads that carry `!yang!` types as verbatim tags: how a
+  payload with tags is read (and the limit on its size) is not done. The scalar reading is
+  by field, as designed; `emit` writes plain scalars where it can and double quotes otherwise.
 - **Codec comparison:** speed and size of wire YAML compared with JSON and a binary codec
   (not measured); how `Node` tags map to the wire.
   (The two loader bugs found here, the byte order mark and the `!yang!` rewrite inside
@@ -870,6 +928,6 @@ Everything below is open; nothing is implemented.
   Zenoh specification,
   the gNMI specification, RFC 7047, RFC 8641 and RFC 8639. Download and read them
   (`docs/standards/`) before the corresponding part is built.
-- **Datastores in the hub:** how the `Datastores` locks of a session map to peers (a peer is
+- **Datastores in the hub:** how the `Yangdb` locks of a session map to peers (a peer is
   a session) and whether commands such as `lock`, `commit` and `edit-config` become
   requests.
