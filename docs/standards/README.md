@@ -17,6 +17,8 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | `rfc6241.txt` | NETCONF | Datastore operations for phase 3 (`../yang-datastore-design.md`). Used by `ydb/src/store.rs`. Read: §7.5 lock, §8.3.1 candidate; rest not read |
 | `rfc5717.txt` | NETCONF Partial Lock | Subtree locks of `Datastores` (`../yang-datastore-design.md`). Read: §2.1, §2.2, §2.4 to §2.6; §3 (security), §4 (IANA) and the XML schema not read |
 | `rfc8342.txt` | NMDA | Datastore model for phase 3. Read: §5 to §5.2, §6; §7 (the `ietf-datastores` and `ietf-origin` modules); §5.3 (operational) only skimmed |
+| `gnmi-specification.md` | gRPC Network Management Interface (gNMI) 0.10.0, 2023-05-25. From `https://github.com/openconfig/reference` (`rpc/gnmi/gnmi-specification.md`, last commit of the file `ba9fb52d1456`, 2026-04-28), retrieved 2026-12-11 | How gNMI names data (`origin`, `target`, paths) and treats Get/Set, for [../architecture.md](../architecture.md). Read: §2.2.2, §2.2.2.1, §2.4.2, §2.6, §2.7, §3.3.1, §3.4 to §3.4.3; not read: §3.5 Subscribe, §2.1, §2.3, §3.2, §3.4.4 onwards, the extensions, path-conventions and `union_replace` documents it links |
+| `gnmi.proto` | `gnmi.proto` of `https://github.com/openconfig/gnmi` (`proto/gnmi/gnmi.proto`, last commit of the file `5588964b559c`, 2024-04-16), retrieved 2026-12-11 | The message definitions the gNMI specification refers to. Only grepped (no `datastore` in it); not read |
 | `rfc8340.txt` | YANG Tree Diagrams | Format of `schema().tree()` |
 | `rfc8525.txt` | YANG Library | Describes which modules, revisions and features a schema has (obsoletes RFC 7895); used by schema mount |
 | `rfc8528.txt` | YANG Schema Mount | Planned: attach schemas at positions in the data tree |
