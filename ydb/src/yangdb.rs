@@ -141,7 +141,7 @@ impl Edit {
         }
     }
     /// The same edit with an `insert` place. Only `Merge`, `Replace` and `Create` take it.
-    pub fn at(mut self, insert: Insert) -> Edit {
+    pub fn with_insert(mut self, insert: Insert) -> Edit {
         self.insert = Some(insert);
         self
     }

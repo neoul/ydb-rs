@@ -405,7 +405,7 @@ fn order(d: &mut Yangdb, path: &str) -> String {
 }
 
 fn ins(path: &str, yaml: &str, at: Insert) -> Edit {
-    Edit::merge(path, yaml).at(at)
+    Edit::merge(path, yaml).with_insert(at)
 }
 
 #[test]
@@ -459,7 +459,7 @@ fn insert_moves_an_existing_entry_and_without_insert_the_entry_stays() {
     // replace with `insert` moves it
     run(
         &mut d,
-        Edit::replace("/fw/rule[name=a]", "name: a\n").at(Insert::Last),
+        Edit::replace("/fw/rule[name=a]", "name: a\n").with_insert(Insert::Last),
     );
     assert_eq!(order(&mut d, "/fw/rule"), "cba");
 }
@@ -517,9 +517,9 @@ fn insert_on_a_node_that_is_not_ordered_by_user_is_an_unknown_attribute() {
 fn insert_with_delete_remove_or_none_is_an_invalid_value() {
     let mut d = ds("ins-args");
     for e in [
-        Edit::delete("/fw/rule[name=a]").at(Insert::First),
-        Edit::remove("/fw/rule[name=a]").at(Insert::First),
-        Edit::none("/fw/rule[name=a]").at(Insert::First),
+        Edit::delete("/fw/rule[name=a]").with_insert(Insert::First),
+        Edit::remove("/fw/rule[name=a]").with_insert(Insert::First),
+        Edit::none("/fw/rule[name=a]").with_insert(Insert::First),
     ] {
         let err = d.apply("a", Store::Running, &[e]).unwrap_err();
         assert!(matches!(err, Error::InvalidValue(_)), "{err}");

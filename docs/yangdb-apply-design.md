@@ -101,7 +101,7 @@ Rules for the arguments:
 
 ## `insert` in `apply`
 
-`Edit::at(Insert)` sets the place. It is allowed for `Merge`, `Replace` and `Create` only
+`Edit::with_insert(Insert)` sets the place. It is allowed for `Merge`, `Replace` and `Create` only
 (else `invalid-value`).
 
 - A list: `path` names the entry (`/fw/rule[name=n]`). The text of `Before` and `After` is the
