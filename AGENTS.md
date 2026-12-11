@@ -28,15 +28,17 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   existing tests of that area (`ydb/tests/`, `ydb/src/**` `#[cfg(test)]`, or the
   language bindings' tests for FFI behavior).
 
-- **Nothing goes into `main` directly; it changes only by merging a pull request.**
-  Work on a feature branch (one per feature, for example "YANG 1.0/1.1 support").
-  Make small changes as separate commits on that branch and push the branch. Open a
-  pull request when a coherent, tested part of the feature is done; a large feature may
-  be split into several pull requests, one after another. Keep at most one open pull
-  request per feature: start the next branch from `main` after the previous one is merged,
-  or, when the owner says so, from the previous branch (then say in the description which
-  pull request it builds on). Do not open a pull request per tiny change. Do not merge a
-  pull request without the owner's say-so.
+- **Nothing goes into `main` directly. `main` changes only when a pull request is merged.**
+  Do not merge a pull request without the owner's say-so. Use this process (the owner
+  defined steps 0 to 3; more steps can follow):
+  0. Make the first branch of a feature from `main`.
+  1. Put small tasks on the branch as separate commits. Push the branch.
+  2. If new work is outside the common feature of the branch, make a new branch from the
+     current work branch. Then make a pull request from the current work branch to the
+     branch that it came from. Say in the description which branch the new work comes from.
+  3. When the new work is complete, make a pull request from the new branch to the branch
+     that it came from, and merge it.
+  Do not open a pull request for a tiny change.
 
 - **Write English text in ASD-STE100 Simplified Technical English.** New and changed English
   prose follows the skill `simple-english` (`.claude/skills/simple-english/`, a copy of
