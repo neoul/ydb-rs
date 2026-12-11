@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::ops::ControlFlow;
-use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -49,11 +48,10 @@ pub enum Value {
 pub struct Node {
     pub(crate) value: Value,
     pub(crate) tag: Option<String>,
-    pub(crate) origin: Option<Arc<str>>,
 }
 
 impl PartialEq for Node {
-    /// Compares value and tag; the origin is ignored.
+    /// Compares value and tag.
     fn eq(&self, other: &Self) -> bool {
         self.value == other.value && self.tag == other.tag
     }
@@ -65,9 +63,6 @@ impl fmt::Debug for Node {
         d.field("value", &self.value);
         if let Some(t) = &self.tag {
             d.field("tag", t);
-        }
-        if let Some(o) = &self.origin {
-            d.field("origin", o);
         }
         d.finish()
     }
@@ -165,7 +160,6 @@ impl Node {
         Node {
             value: Value::Scalar(v.into()),
             tag: None,
-            origin: None,
         }
     }
     /// A null (empty) scalar.
@@ -177,7 +171,6 @@ impl Node {
         Node {
             value: Value::Map(BTreeMap::new()),
             tag: None,
-            origin: None,
         }
     }
     /// An empty ordered mapping (`!!omap`).
@@ -185,7 +178,6 @@ impl Node {
         Node {
             value: Value::OMap(IndexMap::new()),
             tag: None,
-            origin: None,
         }
     }
     /// An empty sequence.
@@ -193,7 +185,6 @@ impl Node {
         Node {
             value: Value::Seq(VecDeque::new()),
             tag: None,
-            origin: None,
         }
     }
     /// An empty node of the given kind.
@@ -272,10 +263,6 @@ impl Node {
     /// The explicit tag (`!!str`, `!!binary`, `!!set`, `!custom`...), if any.
     pub fn tag(&self) -> Option<&str> {
         self.tag.as_deref()
-    }
-    /// Name of the instance that last wrote this node (`name.pid`), if known.
-    pub fn origin(&self) -> Option<&str> {
-        self.origin.as_deref()
     }
     /// True for a leaf value.
     pub fn is_scalar(&self) -> bool {
@@ -561,7 +548,6 @@ impl Node {
             J::Array(a) => Node {
                 value: Value::Seq(a.iter().map(Node::from_json).collect()),
                 tag: None,
-                origin: None,
             },
             J::Object(o) => Node {
                 value: Value::Map(
@@ -570,7 +556,6 @@ impl Node {
                         .collect(),
                 ),
                 tag: None,
-                origin: None,
             },
         }
     }
@@ -588,22 +573,11 @@ impl Node {
         Node {
             value,
             tag: self.tag.clone(),
-            origin: self.origin.clone(),
         }
     }
 
     pub(crate) fn is_delete_marker(&self) -> bool {
         self.tag.as_deref() == Some(DELETE_TAG)
-    }
-
-    pub(crate) fn set_origin_deep(&mut self, origin: &Option<Arc<str>>) {
-        self.origin.clone_from(origin);
-        match &mut self.value {
-            Value::Scalar(_) => {}
-            Value::Map(m) => m.values_mut().for_each(|c| c.set_origin_deep(origin)),
-            Value::OMap(m) => m.values_mut().for_each(|c| c.set_origin_deep(origin)),
-            Value::Seq(q) => q.iter_mut().for_each(|c| c.set_origin_deep(origin)),
-        }
     }
 
     /// Remove `!ydb!delete` markers from a subtree that is about to be created.

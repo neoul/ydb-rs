@@ -1,7 +1,6 @@
 //! [`Ydb`]: the YAML DataBlock instance.
 
 use std::ops::ControlFlow;
-use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -41,7 +40,6 @@ struct Hook<F> {
 /// ```
 pub struct Ydb {
     name: String,
-    id: Arc<str>,
     root: Node,
     write_hooks: Vec<Hook<WriteFn>>,
     batch_hooks: Vec<Hook<BatchFn>>,
@@ -56,21 +54,18 @@ pub struct Ydb {
 impl std::fmt::Debug for Ydb {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Ydb")
-            .field("id", &self.id)
+            .field("name", &self.name)
             .field("root", &self.root)
             .finish_non_exhaustive()
     }
 }
 
 impl Ydb {
-    /// Create an empty instance. Its id (used as the origin of the data it
-    /// writes) is `name.pid`.
+    /// Create an empty data block called `name`.
     pub fn new(name: impl Into<String>) -> Self {
         let name = name.into();
-        let id: Arc<str> = format!("{}.{}", name, std::process::id()).into();
         Ydb {
             name,
-            id,
             root: Node::map(),
             write_hooks: Vec::new(),
             batch_hooks: Vec::new(),
@@ -85,14 +80,6 @@ impl Ydb {
     /// The name given to [`Ydb::new`].
     pub fn name(&self) -> &str {
         &self.name
-    }
-    /// The instance id (`name.pid`).
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-    /// Override the instance id (must be unique among connected instances).
-    pub fn set_id(&mut self, id: impl Into<String>) {
-        self.id = id.into().into();
     }
     /// The whole tree, without running read hooks.
     pub fn root(&self) -> &Node {
@@ -903,7 +890,6 @@ impl Ydb {
         let r = {
             let mut ed = Editor {
                 changes: &mut changes,
-                origin: Some(self.id.clone()),
             };
             f(&mut ed, &mut self.root)
         };
@@ -978,10 +964,6 @@ mod tests {
         assert_eq!(db.get("/system/fan-speed").as_deref(), Some("100"));
         assert_eq!(db.read::<u32>(".system.fan-speed").unwrap(), 100);
         assert!(!db.read::<bool>(".system.fan-enable").unwrap());
-        assert_eq!(
-            db.root().at(".system.hostname").unwrap().origin(),
-            Some(db.id())
-        );
         db.write("system:\n  fan-speed: !ydb!delete\n").unwrap();
         assert_eq!(db.get("/system/fan-speed"), None);
         db.delete("system:\n  hostname:\n").unwrap();

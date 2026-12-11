@@ -90,9 +90,8 @@ need their own pull requests.
 - O7: `Ydb` cannot connect to a hub now. A later API can put a `Ydb` on a `Peer`: for example
   `sub` mirrors `**` into the tree and `pub=/path` claims a path and writes the local data
   there. The paths that a publisher claims and a file descriptor for an event loop are open.
-- O8: leftovers of the old IPC in the data model: `Ydb::id`, `Ydb::set_id`, the origin of a
-  node (`Node::origin`) and the origin of a `Change`. Nothing uses them to route data now.
-  We must decide if they stay.
+- O8: the origin of data (`Ydb::id`, `Ydb::set_id`, `Node::origin`, the origin of a `Change`) was removed
+  on 2026-12-12 (owner decision). The hub knows the owner of data through its claims.
 - O2: we did not count the `pub(crate)` items that cross the planned crate borders. The count
   decides the size of step 4.
 - O4: we did not decide the crate names, and we did not decide if the crates share one
