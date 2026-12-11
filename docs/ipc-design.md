@@ -751,15 +751,16 @@ requests to the owner, and a peer that writes declares the `provider` role.
   other transports whatever they know. So it is a transport-specific record, not one fixed
   struct on the wire. (The code has `Remote` with an address and optional credentials; it is
   not yet passed to the hub.)
-- **Open, to decide before building the directory:**
-  - Are names unique? Proposal: not required (a standby may run under the same name); the id
+- **Decided (owner, 2026-12-11):**
+  - Names are **not unique**: peers that provide the same function use the same name. The id
     is the unique key; a lookup by name returns every match; addressing a peer by name works
-    only when exactly one matches, else the error `ambiguous`.
-  - What a lookup returns: proposal: id, name, roles, transport kind, address, and the
-    transport's peer information; first version shows all of it to every peer (local trust);
-    who may see credentials is part of authorization, which is open.
-  - How a peer addresses another by name or id (a `to` field on a request, as `whisper` does
-    today); the current requests address a path, whose owner is found by its claim.
+    only when exactly one matches, else the error `ambiguous` (the error name is my call).
+  - A lookup returns the id, name, roles, transport kind, address and the transport's peer
+    information, and **every peer may see all of it** for now (local trust). Who may see
+    credentials belongs to authorization, which is open.
+- **Open:** how a peer addresses another by name or id (a `to` field on a request, as
+  `whisper` does today); the current requests address a path, whose owner is found by its
+  claim.
 
 ## Prior art
 
@@ -805,7 +806,7 @@ specifications (which are not in `docs/standards/`):
 | `max_frame` default 16 MiB, hub limit 64 MiB; the current code's limit is 64 MiB | my call, proposed 2026-12-11, value unmeasured |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Hub issues `peer_id`; no session resume; `auth` reserved | my call |
-| Participants have a name, the hub issues the id, peers can be found by name; the transport's peer information (e.g. `SO_PEERCRED`) goes to the hub and differs by transport | owner, 2026-12-11; uniqueness and lookup details open |
+| Participants have a name, the hub issues the id, peers can be found by name; the transport's peer information (e.g. `SO_PEERCRED`) goes to the hub and differs by transport | owner, 2026-12-11; names not unique, lookup shows everything to every peer; addressing by name open |
 | Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
 | `timeout_ms` default 5000, limit 60000, out of range is `bad_request`, 1024 pending per peer then `busy` | my call |
 | Subscription pattern: `*` one segment, `**` any number, no predicates | my call |
