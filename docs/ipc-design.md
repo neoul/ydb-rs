@@ -353,6 +353,84 @@ transport          message channel: send and receive one byte string at a time, 
   liveliness lease. **Open:** split large messages into fragments, give small messages
   priority on the connection, or leave it to a multiplexing transport (QUIC, HTTP/2).
 
+### Transport trait (draft, 2026-12-11)
+
+A sketch of the contract, event driven on `mio` as the current code is. It was **type-checked
+once** in a scratch crate (`cargo check` with `mio` 1.2.5) and nothing implements it yet; the
+names are my call. No async runtime: the hub (and a peer's `serve`) owns one `mio::Poll`, and
+channels only expose a source to register.
+
+```rust
+/// What a transport knows about the other end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PeerInfo {
+    pub address: String,
+    pub uid: Option<u32>,
+    pub pid: Option<u32>,
+}
+
+/// The result of queueing one message.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Queued {
+    Ok,
+    /// The send queue is over its limit; the message was not queued.
+    Full,
+}
+
+/// One connection that carries whole messages, reliably and in order.
+pub trait Channel: Send {
+    fn is_streamed(&self) -> bool;
+    fn max_message(&self) -> usize;
+    fn peer(&self) -> &PeerInfo;
+    /// Queue one message; never blocks, never writes partially visible to the caller.
+    fn send(&mut self, msg: &[u8]) -> io::Result<Queued>;
+    /// Bytes queued and not yet written.
+    fn queued_bytes(&self) -> usize;
+    /// Write as much of the queue as the OS accepts; true when the queue is empty.
+    fn flush(&mut self) -> io::Result<bool>;
+    /// Read what is available; push each complete message into `out`.
+    /// `Ok(false)` means the other side closed in order.
+    fn receive(&mut self, out: &mut Vec<Vec<u8>>) -> io::Result<bool>;
+    /// The handle to register with a `mio::Poll`.
+    fn source(&mut self) -> &mut dyn Source;
+}
+
+pub trait Listener: Send {
+    fn accept(&mut self) -> io::Result<Option<Box<dyn Channel>>>;
+    fn source(&mut self) -> &mut dyn Source;
+    fn local_address(&self) -> String;
+}
+
+pub trait Transport: Send + Sync {
+    fn scheme(&self) -> &'static str;
+    fn listen(&self, location: &str, options: &[(String, String)]) -> io::Result<Box<dyn Listener>>;
+    fn connect(&self, location: &str, options: &[(String, String)]) -> io::Result<Box<dyn Channel>>;
+}
+```
+
+How the pieces are used:
+
+- The hub registers `Listener::source` and every `Channel::source` in its poll. A readable
+  listener: call `accept` until `None`. A readable channel: `receive`; each message goes to
+  the session layer (first `hello`, then the codec). A writable channel: `flush`; the hub asks
+  for write interest only while `queued_bytes() > 0`.
+- `send` appends to a queue owned by the channel. A stream channel writes the `u32`
+  length prefix and the bytes into its queue; a message-keeping channel stores the message as
+  is. Before queueing, `send` returns `Queued::Full` when `queued_bytes()` plus the message
+  would pass the hub's byte limit (see Backpressure), and the hub disconnects that peer. A
+  message larger than `max_message()` is an error, not a `Full`.
+- `receive` on a stream channel reassembles frames and refuses a prefix above the hub's frame
+  limit with `ErrorKind::InvalidData` before it allocates; the hub then closes the channel.
+- Errors other than `WouldBlock` end the channel; the hub releases the peer's claims. The
+  channel does not reconnect (the session layer opens a new one).
+- `Transport` values are registered in a fixed table keyed by `scheme()` (`us`/`uds`/`unix`,
+  `uss`, `tcp`); `options` are the parsed `#key=value` pairs and an unknown key is an error.
+
+Open in this draft: whether `send` should take ownership of a `Vec<u8>` to avoid a copy; a
+write deadline next to the byte limit (NATS has both); whether a channel for a non-socket
+transport (a shared-memory queue) can provide a `mio` source or needs a wakeup handle (not
+tried); the exact `mio::Interest` handling (who calls `reregister`).
+
 ## Wire YAML
 
 The default codec writes every message as one YAML document in a fixed subset. The data is
@@ -663,6 +741,7 @@ Everything below is open; nothing is implemented.
   as `lock` or `commit` maps to a request.
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
+- **Transport trait:** the draft above is not implemented or tested; the points it lists as open.
 - **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
 - **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
   current code has no limit).
