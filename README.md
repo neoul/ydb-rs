@@ -261,7 +261,7 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 - **sequence index 접근**: 원본은 sequence를 FIFO로만 다뤘지만, 이제 index로 읽기·쓰기·삭제가 가능합니다. YAML `write`/`delete`의 FIFO 동작(끝에 추가, 앞에서 N개 제거)은 유지됩니다.
 - **typed read/write**: printf/scanf 형식 대신 serde. 문자열로 저장된 scalar를 요청한 타입으로 변환합니다(`0x64`→100, `yes`→true 등).
 - **변경 기록 일원화**: 모든 수정이 `Change` 목록(부모 먼저 생성, 자식 먼저 삭제)을 만들고, 이 목록 하나로 hook 통지와 IPC 전송을 처리합니다.
-- **IPC protocol**: length-prefixed JSON message(Hello / Patch / SyncRequest / SyncResponse / Whisper). 원본 C 버전과 wire 호환은 없습니다.
+- **IPC protocol**: 길이(u32)와 flags(u16) header가 붙은 JSON message(Hello / Patch / SyncRequest / SyncResponse / Whisper). 원본 C 버전과 wire 호환은 없습니다.
 - **안전성**: FFI 경계에서 panic을 잡고(`YDB_E_PANIC`), 재진입 호출은 `YDB_E_BUSY`로 막습니다. valgrind 기준 leak 0입니다.
 - **제거**: 전역 registry(`ydb_get("/name/path")`), FIFO transport(`fifo://`), `!imap`, 가변 인자 API.
 

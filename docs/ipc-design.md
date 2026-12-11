@@ -725,8 +725,10 @@ supported:
   max: 3
 ```
 
-Error codes (candidates): `unsupported_version`, `no_common_codec`, `bad_hello`,
-`unauthorized`.
+Error codes of the session messages (implemented in `ydb/src/ipc/session.rs`): `unsupported_version`,
+`no_common_codec`, `bad_hello`, `unauthorized` (reserved, nothing makes it yet), and, usable
+also after the handshake, `unknown_type` (a `type` the receiver does not know) and `bad_request`
+(not wire YAML, a field missing or wrong, a `ping` with other fields).
 
 Decisions for the first version (my call, 2026-12-11): the **hub issues the `peer_id`**
 (the peer sends only its `name`); a reconnecting peer gets a new `peer_id`, there is no session
@@ -826,10 +828,21 @@ Everything below is open; nothing is implemented.
   the frame size limit as a hub setting; fragmentation or priority so that large messages do
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
-- **Wire YAML:** implement the checked subset as a function with tests in the repository
-  (the scratch tests are not kept; flow style is allowed, so aliases, anchors, merge keys,
-  extra documents, duplicate and complex keys, a byte order mark and the limits are checked;
-  all of these were tried in the scratch crate and work on the event stream);
+- **Wire YAML payloads:** the subset is implemented in `ydb/src/ipc/wire.rs` (`parse`, `emit`)
+  with tests, and the session messages use it. It refuses **every tag**, which is right for
+  the session messages but not for payloads that carry `!yang!` types as verbatim tags: how a
+  payload with tags is read (and the limit on its size) is not done. The scalar reading is
+  by field, as designed; `emit` writes plain scalars where it can and double quotes otherwise.
+- **Session, directory and handshake (step 1, implemented, not yet used by `Ydb`):**
+  `ydb/src/ipc/session.rs` (`hello`, `welcome`, `error`, `ping` as structs, written and read
+  as wire YAML, and `negotiate`), `directory.rs` (the peer table: hub-issued ids, names not
+  unique, lookup by name with `NotFound`/`Ambiguous`, a description of each peer including
+  what its transport knows), `handshake.rs` (`accept`: the first message must be a `hello`,
+  limit of 64 KiB before the handshake, refused peers never enter the directory). Not done:
+  the hub loop that drives them over channels (reading `hello` within a time limit, closing
+  after an `error`, the lease and `ping` timers, an unknown message type after the handshake),
+  the wire message by which a peer asks the directory (it needs the request/response step),
+  and the use of the directory for addressing by name or id.
 - **Codec comparison:** speed and size of wire YAML compared with JSON and a binary codec
   (not measured); how `Node` tags map to the wire.
   (The two loader bugs found here, the byte order mark and the `!yang!` rewrite inside
