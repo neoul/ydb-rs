@@ -669,7 +669,7 @@ impl Ydb {
 
     /// Attach `schema` at `at`: the data at and below that path follows it, as
     /// if the subtree were a data tree of its own (see [`crate::schema`] and
-    /// `docs/plan-yang-datastore.md`). `at` names nodes and list entries; the
+    /// `docs/yang-datastore-design.md`). `at` names nodes and list entries; the
     /// value `*` for a list key matches every entry, as in
     /// `/devices/device[name=*]/config`. The last segment must be a node, not
     /// a list entry. One schema can be attached at several paths. Attached

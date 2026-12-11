@@ -1,4 +1,4 @@
-//! A schema attached at a path (phase 1 of docs/plan-yang-datastore.md). Each
+//! A schema attached at a path (phase 1 of docs/yang-datastore-design.md). Each
 //! rule has a case that works and one that is rejected or not covered.
 
 use std::sync::Arc;

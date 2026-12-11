@@ -2,7 +2,7 @@
 //!
 //! Follows the shape of NETCONF's datastore operations (RFC 6241 §7.5 `lock`,
 //! §8.3.1 candidate: `commit`, `discard-changes`), read there: §7.5 and §8.3.1 only.
-//! Differences and additions are marked in `docs/plan-yang-datastore.md`.
+//! Differences and additions are marked in `docs/yang-datastore-design.md`.
 //!
 //! * **Transactions** are whole-store or subtree. [`Datastores::transaction`] runs a
 //!   closure on one store: if it fails, or the result is invalid, the store is

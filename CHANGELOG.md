@@ -3,7 +3,7 @@
 All notable changes to ydb-rs. The format follows [Keep a Changelog](https://keepachangelog.com/);
 there are no releases yet (`Cargo.toml` is `0.1.0`), so everything is under "Unreleased".
 Entries name the RFC section a change follows. Gaps and approximations are not listed here:
-they are in "Remaining work" of `docs/plan-*.md`, `docs/xpath-design.md` and in the README
+they are in "Remaining work" of `docs/*-design.md` and in the README
 "미완료 항목".
 
 ## Unreleased

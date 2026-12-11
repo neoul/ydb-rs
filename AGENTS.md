@@ -63,7 +63,7 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   changelog. Docs-only, test-only and internal changes need no entry.
 
 - **Remaining work is always written down.** Every plan or design document
-  (`docs/plan-*.md`, `docs/*-design.md`) has a "Remaining work" section listing what
+  (`docs/*-design.md`) has a "Remaining work" section listing what
   is not done yet: open steps, known approximations, sections of a standard not read,
   and deferred decisions. Update it in the same commit that changes the state, so the
   document never claims more or less than the code does. When work is deferred or

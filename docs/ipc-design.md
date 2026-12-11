@@ -1,0 +1,663 @@
+# IPC design: a hub with providers and consumers
+
+Status: design draft, 2026-12-10. Nothing here is built. The IPC that exists today is
+described in [ipc-current.md](ipc-current.md). Items marked **open** are not decided; items
+marked **my call** were proposed by the writer, not decided by the owner.
+
+## Goal
+
+One channel between processes that carries state (data that stays), events (data that does
+not) and commands (requests with answers). A central **hub** holds the merged state. Peers
+connect to it as **providers** (they own data), **consumers** (they read it) or both.
+
+## Requirements
+
+| # | Requirement |
+|---|---|
+| R1 | The hub holds the merged state of everything its providers publish. |
+| R2 | A provider declares a path and owns the data there (a **claim**). A claim has an id, a message type and an ownership. |
+| R3 | Claims may overlap and nest. |
+| R4 | A consumer subscribes to a path; data below the path is selected by the hub. |
+| R5 | Request/response with an acknowledgement, as a synchronous and an asynchronous API. |
+| R6 | Stateless messaging (nothing is stored) is possible. |
+| R7 | The same channel carries commands, status and other information. |
+| R8 | The transport can be extended; the serialization is YAML to start with and can be replaced. |
+| R9 | The hub can be redundant (two or more processes). |
+| R10 | The hub owns several `ydb` (datablock) and `yangdb` (store) instances. |
+
+## Concepts
+
+| Term | Meaning |
+|---|---|
+| **Hub** | The central process. Holds the merged state, routes messages, enforces ownership. (Other names considered: switch, bridge, broker, bus, router. Hub is neutral: it stores and routes.) |
+| **Peer** | One connection to the hub, whatever its roles. |
+| **Provider** | A peer role: declares claims and writes the data they cover. |
+| **Consumer** | A peer role: subscribes, reads, sends requests. A peer may be provider and consumer at once. |
+| **Instance** | A database the hub owns: kind `ydb` (a YAML data tree, `Ydb`) or `yangdb` (a YANG store, `Datastores`). Named. Messages address an instance and a path. |
+| **Claim** | A provider's declaration `(instance, path, message type, priority)`. Replaces what the old protocol called *origin* for ownership purposes. |
+| **Provider ID** | The id of the peer that made a claim. The old *origin* (last writer) becomes this for owned data. |
+| **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS; renamed by the owner 2026-12-11. |
+| **Merged state** | What the hub holds per instance: the union of all providers' data. |
+| **Subscription** | A consumer's path (with wildcards) and options. |
+| **Liveliness** | How the hub knows a peer is alive; see below. |
+
+## Message types
+
+| Type | Stored in the merged state | Delivered to | Use |
+|---|---|---|---|
+| **State** | yes (put and delete at a path) | matching subscribers; a new subscriber first gets the current content | status, configuration |
+| **Event** | no | matching subscribers that exist now | notifications, telemetry samples |
+| **Request / Response** | no | the owner of the path, then the answer goes back | commands (today's `whisper` is one) |
+
+### Control messages: `ping`
+
+`ping` is a session message, not one of the three kinds above: it carries no data, is not
+stored, not routed and gets no reply (my call, 2026-12-11). It exists to keep the lease (see
+"Liveliness"); any other message does the same job, so a peer sends `ping` only when it has
+nothing else to send.
+
+```yaml
+type: ping
+mid: 12        # optional, like on every message
+```
+
+- Peer to hub: every `lease_ms / 3` when idle. Hub to peer: every `heartbeat_ms` when idle.
+- The receiver only notes the time; it does not answer. (A round-trip probe would need a
+  `pong`; not planned.)
+- It has no `id`, so the one-reply rule does not apply; it has no payload; a `ping` with other
+  fields is `bad_request`.
+
+## Ownership
+
+- The owner of a node is decided by the claims that cover it. **Longest prefix wins**: if P1
+  claims `/a` and P2 claims `/a/b`, then `/a/b/**` belongs to P2 and the rest of `/a` to P1.
+  (Decided.)
+- Several providers may claim the **same path**. The one with the highest priority among the
+  alive ones owns it, as DDS `OWNERSHIP` `EXCLUSIVE` does; the owner changes when a higher-priority
+  claim appears, when priorities change or when the owner is lost. (Decided; DDS behavior
+  taken from vendor documentation, not from the OMG text.)
+- Equal priorities: the claim made first keeps ownership; later claims queue behind it in
+  order and take over in that order when the owner is lost. (My call: the owner does not flap.
+  DDS breaks ties differently, by writer GUID as far as I know; not read in the OMG text.)
+- A write by a peer that does not own the node: the writer chooses with an option
+  `reject` (the write fails with an error) or `ignore` (it is dropped, as DDS does).
+  Default `reject`, because a silent drop hides mistakes. (Decided that it is optional; the
+  default is my call.)
+- A consumer changes data by sending a request to the owner; it does not write the state
+  directly. A peer that wants to write is a provider. (Decided.)
+
+### Liveliness
+
+Liveliness answers "is this provider still there?". The hub learns it in two ways:
+
+1. **The connection:** a closed or broken socket means the peer is gone at once.
+2. **A lease:** each peer sends a heartbeat (or any message) within a *lease duration* it
+   declared; silence for longer means it is gone even if the socket looks open (a hung
+   process, a cut cable on TCP). DDS has the same idea with automatic and manual kinds; the
+   kinds are not taken over here.
+
+Lease rules (my call, 2026-12-11):
+
+- Any message from a peer counts as a heartbeat. A peer with nothing to send sends `ping`
+  every `lease_ms / 3`.
+- If the hub receives nothing for `lease_ms`, it treats the peer as lost and closes the
+  connection. A normal close is handled at once, without waiting for the lease.
+- The other direction: the hub sends `ping` every `heartbeat_ms` when it has nothing else to
+  send; a peer that hears nothing from the hub for `3 * heartbeat_ms` closes the connection
+  and reconnects.
+
+**One clock.** Only the hub judges liveliness: a peer is alive while its connection is open
+and the hub has received some message from it within the lease (any message counts as a
+heartbeat; a peer with nothing to send sends a `ping`, name open). All consumers therefore see
+the same owner at the same time. (My call, after the comparison with DDS below: in DDS each
+reader decides with the writer's `lease_duration`, the specification was ambiguous about it
+(OMG issue DDS15-332), and readers can disagree for a moment.)
+
+When a peer is lost, each of its claims is **released**: the next-highest-priority claim on the same
+path takes over, and if there is none the path has no owner. What happens to the data the
+lost provider wrote is a per-claim option `on_lost`: `remove` (delete it, subscribers see
+deletes), `stale` (keep it and mark it as stale) or `keep` (keep it, as today). Default
+`stale`. (The default is my call; `open`: what a "stale" mark looks like to consumers.)
+Zenoh does the equivalent with liveliness tokens that turn into a Delete when dropped.
+
+## Subscriptions
+
+- A consumer subscribes to `(instance, path pattern)`. The hub filters: only changes under
+  the pattern are sent. (Decided.)
+- On subscribing a consumer may ask for the current content first, followed by a marker that
+  says the content is complete, then changes; or changes only. (Modeled on gNMI's
+  `sync_response` and `updates_only`; gNMI was read from vendor documentation only.)
+- Pattern syntax (my call, 2026-12-11): an absolute path whose segments may be `*` (exactly one
+  segment) or `**` (zero or more segments), as in Zenoh key expressions; `/**` is everything.
+  No predicates (`[name='eth0']`) and no XPath functions in the first version: a consumer who
+  needs a filter subscribes with `**` and filters itself. A pattern that is not an absolute
+  path is answered with `bad_request`. The hub matches by comparing segments only.
+
+## Requests, answers and acknowledgements
+
+Rule: **every message that carries an `id` gets exactly one terminal reply, and a message
+without an `id` gets none.** The terminal reply is a `response` for a request and an `ack`
+for everything else. The hub guarantees it: the reply comes from the real destination or,
+when that cannot answer, from the hub as an error. (Proposed 2026-12-11 after finding that
+the first draft left several cases without a reply or with more than one; the rule is the
+owner's request, the details are my calls unless marked.)
+
+| Message with an `id` | Terminal reply | Notes |
+|---|---|---|
+| `request` | `response` (`status: ok` or `error`) | from the owner, or an error from the hub |
+| `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `yangdb` instance); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
+| `subscribe` | `ack` (`status: ok` or `error`) | after it, the data comes as `state` messages tagged `sub: <id>`; the end of the initial content is a `synced` message with the same `sub` |
+| `cancel` | none | tells the hub to drop a pending request (see below) |
+| `state`, `event` with `ack: none` and no `id` | none | |
+
+`accepted` is an optional, non-terminal message: a request with `ack: back2back` is answered
+first by `accepted` (the hub found the owner and queued the request), then by the `response`.
+It never replaces the `response`. (Open: whether to have it at all.)
+
+### Ids
+
+- An `id` is chosen by the requester and is unique **among its own pending requests on one
+  connection**. The hub does **not** rewrite it.
+- The identity of a request all the way is the pair **`(from, id)`**, as `SampleIdentity` is in
+  DDS. `from` is the requester's peer id and **only the hub writes it**: a `from` sent by a
+  peer is ignored. The hub forwards the request to the owner with `from` added; the owner
+  copies `to: <from>` and `id` into its `response`.
+- The hub keeps a table of pending requests, `(from, id) -> (owner connection, deadline)`, for
+  deadlines, `owner_lost` and the checks below. It is removed when the terminal reply is sent.
+- Checks the hub makes (all three are needed, none is optional):
+  1. `from` is set by the hub only.
+  2. A `response` is forwarded only if it comes from the owner connection recorded in the
+     entry for `(to, id)`; otherwise it is dropped (a peer cannot answer for another).
+  3. A request whose `id` is already pending for that requester is answered with
+     `bad_request`.
+- The owner must treat the pair as the key: two requests with the same `id` from different
+  `from` are different requests.
+
+```yaml
+# consumer A -> hub          # hub -> owner P              # owner P -> hub        # hub -> consumer A
+type: request                type: request                 type: response          type: response
+id: 7                        id: 7                         to: A.4321              id: 7
+instance: main               from: A.4321   # by the hub   id: 7                   status: ok
+path: /system/fan            instance: main                status: ok              payload:
+timeout_ms: 5000             path: /system/fan             payload:                  state: reset
+payload:                     timeout_ms: 4990  # time left    state: reset
+  action: reset              payload:
+                               action: reset
+```
+
+### Error codes
+
+Used in `status: error` replies (`code`, and a `message` for people). The hub makes all of
+them except `denied` and `invalid` when the owner or the datastore says so (my call).
+
+| Code | Meaning | Made by |
+|---|---|---|
+| `bad_request` | the message is malformed or a value is out of range (`timeout_ms`, pattern, an `id` already pending) | hub |
+| `no_owner` | nobody owns the path | hub |
+| `owner_lost` | the owner was lost while the request was pending | hub |
+| `timeout` | no answer within `timeout_ms` | hub |
+| `connection_lost` | the connection to the hub closed while the call was pending | the local library |
+| `not_owner` | a write by a peer that does not own the node (option `reject`) | hub |
+| `denied` | the owner or the datastore refuses (not allowed) | owner or hub |
+| `invalid` | the value fails validation (`yangdb` schema) | hub |
+| `busy` | the peer already has 1024 pending requests; try again later, nothing was forwarded | hub |
+
+`busy` is a refusal because of load, not of the request: the same request may succeed later.
+It is not used for a slow owner (that is `timeout`).
+
+### Message id
+
+An optional field `mid` on every message, separate from the request `id` (owner's request,
+2026-12-11; the details are my call):
+
+- **`mid`** (message id): chosen by the sender, unique per sender and connection (a counter).
+  It names *this message* for logs, traces and duplicate detection. A reply carries
+  `re: <mid>` of the message it answers. `id` stays the request/ack correlation key and a
+  message may have both; a message with only `mid` gets no reply (the one-reply rule is about
+  `id`).
+- It counts as a scalar in the wire checks (length limit open, 64 bytes proposed).
+- A message tag was considered and left out by the owner.
+
+### Late replies, retries and cancel
+
+- A reply for an entry that no longer exists (the requester gave up, disconnected, or the
+  hub already sent a `timeout`) is dropped by the hub.
+- If the **requester disconnects**, the hub removes its entries and may send the owner a
+  `cancel` for each forwarded request (best effort; the owner may have done the work).
+- A requester that sends `cancel` for its own `id` ends the entry; there is no reply to
+  `cancel`, and the requester's call returns `cancelled` locally.
+- Delivery is **at most once**: the hub never repeats a request, and a retry after a timeout
+  is a new request with a new `id` that the owner may run a second time. No duplicate
+  detection. (My call.)
+- A reply is one message, at most `max_frame`; streaming replies are not planned.
+
+### Time out
+
+(My call, 2026-12-11.) `timeout_ms` is optional; the default is **5000** and the hub's limit
+is **60000**. A value that is zero, negative, not a number or above the limit is answered
+with `bad_request` and the request is not forwarded: the hub does not clip the value, because
+the requester would not know it was shortened. There is no "wait forever". Each peer may have
+at most **1024** pending requests; the next one gets `busy` (a new error code, next to
+`timeout`, `no_owner` and the others, see "Error codes"). `timeout` itself is made later by the hub, when a valid
+request got no answer in time.
+
+### The API
+
+Both forms use the same pending table of the library, keyed by `id`: the blocking call sends
+the request and serves the connection until the reply for its `id` arrives or its
+`timeout_ms` passes (the local time-out is slightly longer, so that the hub's `timeout` normally
+arrives first); the non-blocking call returns the `id` at once and delivers the reply to a
+callback, or to a poll of `serve`. Both fail the same way: the error codes above, and
+`connection_lost` when the connection to the hub closes while the entry is pending.
+
+### Acknowledgement scope (writes and subscribes)
+
+- `ack` has a scope, set per message by an option:
+  - `back2back`: the next hop confirms: the hub, once it has applied the write.
+  - `end2end`: the final destination confirms. For a write the destinations are the matching
+    subscribers: the hub confirms after applying and queuing to each of them (it does not
+    wait for the subscribers). (My call; the owner left the exact meaning open.)
+  - `none`: no acknowledgement and no `id` needed (my call; Events and cheap telemetry).
+- A request does not use the scope for its end: its terminal reply is the `response`.
+
+### Comparison with DDS (from vendor documentation and the OMG issue tracker, not from the specification text)
+
+| | DDS (DDS-RPC, Fast DDS and RTI Requester/Replier) | this design |
+|---|---|---|
+| request identity | `SampleIdentity` (writer GUID and sequence number) made by the middleware, unique everywhere; the replier copies it into `related_sample_identity` of the reply | `id` chosen by the requester; the pair `(from, id)` with `from` set by the hub is the identity, as in DDS |
+| replies per request | zero, one or many (several repliers, or several replies of one replier) | exactly one terminal reply |
+| time out | local to the requester; `wait_for_replies(min, max_wait)` may return fewer replies without an error | the hub measures the deadline and sends `timeout` |
+| the replier disappears | no notice found | the hub sends `owner_lost` |
+| who receives a request | every matching replier of the request topic; ownership is a property of data topics and is unrelated | the owner of the path; request routing and data ownership are one thing |
+| a write by a non-owner | dropped without error | option `reject` (default) or `ignore` |
+| who decides that an owner is lost | each reader, with the writer's lease | the hub, with one clock |
+
+What the comparison changed: the "One clock" rule above. What it did not change: exactly one
+reply per `id` is the owner's requirement, so DDS's many replies map to the later
+scatter-gather type. The rule that a request already forwarded stays with the old owner when
+the ownership changes has **no counterpart in DDS** (DDS ownership is about data samples, not
+requests in flight); it is my call and not backed by DDS.
+
+## The hub and its instances
+
+- The hub owns any number of instances. A `ydb` instance is a schemaless tree; a `yangdb`
+  instance is a `Datastores` store (running, candidate, startup) with a schema, so writes to
+  it are validated as `Ydb` and `Datastores` already do, with locks and transactions kept in
+  the hub. This removes the "YANG features are not shared" gap of the current IPC.
+- Claims, subscriptions and requests carry the instance name. **Open:** how a path names its
+  instance (a field of the message, or a prefix of the path), and how a `yangdb` datastore
+  (running, candidate) is addressed.
+
+### Redundancy
+
+The hub can run as two or more processes. **Open:** the design is not decided. What is known:
+
+- Soft state: for `ydb` instances the providers own the data, so a new hub can be refilled
+  when providers reconnect and publish their claims and state again.
+- Hard state: a `yangdb` instance holds data no provider owns (configuration), which is
+  persisted (snapshot and log) and must be copied to the standby.
+- Candidate design (not chosen): active/standby. One hub is active; a standby follows it as a
+  consumer of everything (`**`) over the same protocol; peers are given a list of hub
+  addresses and reconnect to the next one; who is active is decided by a lock, for example a
+  file lock or a lease. Consensus (Raft and similar) is not planned: it is needed only if
+  there must be no data loss and no split brain across machines.
+
+## Layers
+
+```
+hub semantics      claims, ownership, subscriptions, requests, ack, instances
+session            Hello (version, codec, roles, lease), keep-alive, reconnect
+codec              message <-> bytes. YAML (wire subset) first; chosen per connection in Hello
+transport          message channel: send and receive one byte string at a time, pluggable
+  (stream transports add framing inside: length-prefixed frames, shared helper)
+```
+
+- **Transport** is a trait over a *message channel*, not a byte stream: a listener that
+  accepts channels, a connector that opens one, and on a channel "send one message" and
+  "receive one message" (a message is a byte string). Requirement: reliable and ordered.
+  Framing is a detail of the transport that needs it. Stream transports (Unix socket file,
+  Linux abstract socket, TCP, TLS) use the shared length-prefix helper (u32 big endian, as
+  today); transports that keep message boundaries (WebSocket, `SOCK_SEQPACKET`, QUIC
+  datagrams, a shared-memory queue) pass messages through, so there is no double length
+  prefix. The three existing transports become implementations; others can be added without
+  touching the layers above.
+- **Codec**: YAML for now, in a fixed **wire subset** (see "Wire YAML"). A new codec
+  (JSON, MessagePack, CBOR, protobuf and so on) can be added later and is named in `Hello`.
+  `Hello` and `Welcome` are read before any codec is agreed, so they are always in the wire
+  YAML, whatever codec is chosen afterwards (the same approach as NATS `INFO`/`CONNECT` and
+  Kafka `ApiVersions`: the first messages have a fixed form).
+- The session layer adds what the current protocol lacks: a protocol version, unknown
+  message types that are answered with an error instead of dropping the connection, and
+  reconnection.
+- **Frame header** (stream transports): today it is only the length, so it cannot grow
+  without breaking the format. **Open:** whether to reserve a version/flags/codec byte
+  (flags for "fragment" and "compressed").
+- **Size and fairness:** the frame limit (64 MiB today, held whole in memory) must be
+  configurable on the hub, so that one peer cannot make it reserve a large buffer. A large
+  snapshot on a connection delays heartbeats and acks behind it, which can expire a
+  liveliness lease. **Open:** split large messages into fragments, give small messages
+  priority on the connection, or leave it to a multiplexing transport (QUIC, HTTP/2).
+
+## Wire YAML
+
+The default codec writes every message as one YAML document in a fixed subset. The data is
+YAML already (`Node::to_yaml`, `Node::from_yaml`, the `yaml-rust2` dependency), so envelope
+and payload use one syntax and need no conversion such as the old `kind`/`value`/`tag`
+split. Rules (my call; checked against `yaml-rust2`, see below):
+
+- one message is exactly one document; no `---` stream of several;
+- block and flow style are both allowed. Flow style gives the empty list `[]` and the empty
+  map `{}` and lets a plain JSON library produce a message (see "JSON as wire YAML");
+- mapping keys are unique scalars and the message has no byte order mark: the parser accepts
+  duplicate keys, so the wire check must reject them (YAML 1.2.2 §3.2.1.3 requires unique
+  keys, JSON does not); a key that is a list or a map (`? [a, b]`) is rejected (my call;
+  `Node` keys are strings);
+- no anchors, aliases or merge keys (they allow a small input to expand without limit);
+- tags only where the data model uses them (`!yang!` and the like, in payloads);
+- all scalars are read as **strings** and converted by the field they are in (`proto.min` is
+  an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
+  and `1e3` mean what the field says; this is how `Node` already holds scalars;
+- the size limit of the frame applies before parsing.
+
+**Checked 2026-12-10** with `yaml-rust2` 0.13.2 in a scratch crate (outside the repository,
+not kept), on the parser's event stream:
+
+| Rule | Result |
+|---|---|
+| no anchors, aliases, merge keys | enforceable: anchors show as a non-zero anchor id and aliases as `Alias` events, so they can be rejected; the parser itself does not expand aliases |
+| one document | enforceable: count `DocumentStart` events (0 and 2 are rejected; a leading `---` or a trailing `...` still counts one) |
+| block style only | tried and **dropped as a rule** (see the decision table): it can be detected by looking at the character at the event's position (`[` or `{`), but it gave no safety or simplicity and made empty collections impossible to write |
+| scalars are strings | yes: every scalar event carries its text and a style (plain, single, double quoted); `no`, `0x64`, `1e3`, `null`, `007` all arrive as plain text, and `'null'` is told apart from `null` by the style |
+| unique scalar keys | enforceable on the event stream with one set of keys per mapping (checked 2026-12-11): duplicates are found in block, flow and JSON mappings, nested ones and after a nested mapping; `'a'` and `"a"`, and `1` and `"1"`, count as the same key because keys are compared as text; the same key in different mappings or list entries is accepted; `? [a, b]` and `? {a: 1}` are rejected as complex keys. 4,900 keys (9,800 nodes) took 22 ms including parsing in a debug build |
+| byte order mark | enforceable: reject a text that starts with U+FEFF |
+| depth, node count, size | enforceable by counting events; the size is checked before parsing; the parser stops nested flow collections at about 256 levels by itself (100000 `[` returned an error in under a millisecond, no stack overflow) |
+
+### Byte order mark
+
+A byte order mark (BOM) is the character U+FEFF at the start of a text. UTF-16 and UTF-32
+need it to tell the byte order; UTF-8 does not, but some editors (mainly on Windows) write
+it as the bytes `EF BB BF` to mark a file as UTF-8. YAML 1.2.2 §5.2 says a processor must
+support UTF-8 and UTF-16, that a stream that begins with a BOM takes its encoding from it,
+and that a BOM may appear at the start of any document.
+
+State in this code base (checked 2026-12-11):
+
+- `yaml-rust2` 0.13.2 handles a BOM only in its byte decoder (`YamlDecoder`), which builds a
+  tree with its own loader (that expands aliases, so it cannot be used on the wire). The
+  `&str` scanner that `ydb/src/yaml.rs` and the wire check use does not: `scanner.rs` has a
+  `TODO(chenyh) BOM`, and a BOM is read as part of the first scalar.
+- So `Node::from_yaml("\u{feff}a: 1\n")` returns no error and a map with the key
+  `"\u{feff}a"`; `"\u{feff}{\"a\": 1}"` gives the key `"\u{feff}{\"a\""`. A file saved with a
+  BOM loads with a silently wrong first key. This is a bug of the loader, independent of the
+  wire.
+
+Decisions:
+
+- **On the wire a BOM is rejected** (owner, 2026-12-11): the wire is UTF-8 only and a peer
+  that adds one has a configuration problem that should be reported, not hidden.
+- **The loader accepts it (done, PR #9)**: it removes one leading U+FEFF before parsing (in
+  `parse_documents`), as the specification allows. No change to `yaml-rust2` is needed
+  (it would be the scanner's `TODO`; stripping in our own code is one line). A scratch test
+  showed that after removing one leading BOM, block and JSON texts parse like the same
+  texts without it; a second BOM stays in the data; a BOM inside a value is untouched; a
+  UTF-16 text is not valid UTF-8 and fails before parsing. Not implemented (see Remaining
+  work).
+
+### JSON as wire YAML
+
+YAML 1.2 was made to be a superset of JSON: the history in YAML 1.2.2 §1.2 says that "its
+primary focus was making YAML a strict superset of JSON", and several rules exist only for
+that purpose (§5.1 all non-C0 characters in quoted scalars, §6.6 no final line break needed,
+§7.4.2 a value may follow a JSON-like key without a space, as in `{"a":1}`; the spec file is
+`docs/standards/yaml-1.2.2.html`; the specification gives no one-line statement that every
+JSON text is valid YAML, so this is read from those rules). One difference is stated in the
+text: YAML mappings need unique keys (§3.2.1.3), JSON does not forbid duplicates.
+
+`yaml-rust2` 0.13.2 was given 17 JSON texts (objects, arrays, nested and empty collections,
+no spaces after colons, pretty printed, tab indentation, no final newline, top-level
+scalars, `\u00e9`, a surrogate pair, `\u0000`, `\/`, raw Korean and emoji, numbers such as
+`-0`, `1E+2` and `12345678901234567890`, an empty key, a 10,000-character string). All were
+parsed with the same strings that a JSON parser gives, and numbers arrive as text, so large
+integers are not rounded. Differences found:
+
+- a **duplicate key** is accepted without an error (two `a` scalars in one mapping);
+- a text that is not JSON, `{"a": 1,}` (trailing comma), is also accepted: the parser is
+  more lenient than JSON, which does not matter for reading JSON, but a JSON peer's text is
+  not validated as JSON;
+- a **byte order mark** in a `&str` is not removed: `\u{feff}{"a": 1}` was read as one plain
+  scalar. The wire rejects a message that starts with one.
+
+Consequences and findings:
+
+- **Flow style is allowed,** so an empty list is `[]`, an empty map `{}`, and a value that is
+  absent is left out (the key is omitted; `~` also reads as null in `Node`). The first
+  version of this subset forbade flow style so that every message had one shape; that
+  bought nothing (the parser gives the same events, the limits already bound depth and size)
+  and it left no way to write an empty collection.
+- **The existing loader expands aliases.** `Node::from_yaml` (`parse_documents`, `ydb/src/yaml.rs`)
+  copies the node at each alias: a 244-byte input with 8 levels of 4 references became
+  203,886 nodes in 157 ms (debug build), and each level multiplies the size. The wire parser
+  must reject aliases before building nodes, not use this loader as it is.
+- Not measured: speed and size against JSON or a binary codec. Not tried: very long scalars,
+  invalid input beyond the cases in this section.
+
+### Tags and odd input (checked 2026-12-11)
+
+Two doubts about the key check were tested on the event stream of `yaml-rust2` 0.13.2:
+
+- **Tags do not disturb the key tracking.** A tag is an attribute of the scalar or collection
+  event, not an event of its own. Tested: a tag on a flow list, a flow map, a block map and a
+  scalar; a tagged key (`!t a: 1` twice is found as a duplicate: keys are compared as text,
+  tags ignored, which is stricter than YAML §3.2.1.3 where the tag is part of node equality
+  and fine for string keys); `!!str`; a verbatim tag `!<tag:github.com/neoul/ydb-rs/yang/uint16>`;
+  and the same tag declared with a `%TAG` directive.
+- **Missing keys and values keep the pairs aligned.** The parser puts an empty scalar event
+  where a key or value is missing, so keys and values always alternate: `a:` (empty value),
+  `: v` (empty key), `? a` alone, `? a` followed by another key, `?` with a value, `{a, b: 1}`,
+  `{a, b}`, `{a, a}` (duplicate found), `~: 1` twice (found), `[a: 1, a: 2]` (two one-pair
+  mappings, correctly not a duplicate) and `{? a : 1, ? a : 2}` (found). The `""` key and the
+  empty key count as the same key; `~` and `""` do not, because keys are compared as text.
+
+Findings that changed the plan:
+
+- **The `!yang!` and `!ydb!` handles are not declared for the parser.** `a: !yang!uint16 5`
+  fails with "the handle wasn't declared", because `yaml-rust2` has no way to declare a
+  handle in advance (its tag table is private). The existing loader works around it with a
+  textual rewrite (`rewrite_ydb_tags` in `ydb/src/yaml.rs`). On the wire a peer sends
+  **verbatim tags** (`!<tag:github.com/neoul/ydb-rs/yang/uint16>`), which is what
+  `Node::to_yaml` already writes and what the parser accepts without a directive. The wire
+  parser must not call `rewrite_ydb_tags` or `parse_documents`.
+- **That textual rewrite corrupted data in the loader (fixed in PR #9: it now rewrites only real tag tokens found by the scanner).** It replaced `!yang!` and
+  `!ydb!` wherever they appear, also inside strings. `Node::from_yaml` turned the value
+  `see !yang!x here` (plain or quoted), the block text `use !yang!list:name ...` and the key
+  `"!yang!k"` into text with `!<tag:github.com/neoul/ydb-rs/yang/...>` in it, without an
+  error. A value that merely mentions a handle is changed. This was a loader bug independent
+  of the wire.
+
+### `%TAG` directives (YAML 1.2.2 §6.8.2, §9.1, §9.2; checked 2026-12-11)
+
+Read: §6.8, §6.8.2 with its two sub-sections, §9.1 and §9.2 in full, the start of §6.9.1.
+
+- A `%TAG` directive stands at the **start of a document** and a `---` line must end the list
+  of directives (§9.1.2, §9.1.5). Inside a document a line that starts with `%` is content.
+  A second document may have directives only after the first was ended with `...` (§9.2).
+- It applies to **that document only**; documents are independent (§9.1, example 6.21).
+- Several `%TAG` directives are allowed; only the same handle twice in one document is an
+  error (§6.8.2). A named handle such as `!yang!` must be declared before it is used (§6.8.2.1).
+- Prepending `%TAG` lines and `---` to a text is therefore valid only for a text with one
+  document, no directives of its own and not starting with `---`; otherwise the second `---`
+  opens a new document that has no handles, or the user's `%` line becomes content. This is
+  why the loader scans for real tags instead (see the table of costs in the pull request #9).
+- `yaml-rust2` 0.13.2 differs from the specification in two ways (tried): it keeps only the
+  **last** of several `%TAG` directives of a document, so `!yang!` and `!ydb!` cannot both be
+  declared; and it accepts the same handle declared twice. It does not read a directive that
+  follows a byte order mark. One directive with bare text, a directive after `...`, and a
+  directive per document all work.
+
+## Session handshake
+
+One round trip, in wire YAML, before any other message. The peer offers, the hub chooses
+(as WebSocket subprotocols and gRPC `grpc-accept-encoding` do; Kafka `ApiVersions` uses
+version ranges). Everything on this page is a proposal; **open** where marked.
+
+```yaml
+# peer -> hub
+type: hello
+proto:
+  min: 1
+  max: 1
+name: fan-agent          # logical name
+roles:
+  - provider
+  - consumer
+codecs:                  # in order of preference
+  - yaml
+lease_ms: 10000          # a message at least this often, else the peer is lost
+max_frame: 1048576       # largest message this peer accepts
+features: []             # optional capabilities, e.g. fragment, compress
+# auth:                  # reserved: the hub ignores it in the first version (local socket assumed)
+```
+
+```yaml
+# hub -> peer
+type: welcome
+proto: 1                 # highest version in both ranges
+codec: yaml              # first of the peer's codecs that the hub supports
+peer_id: fan-agent.7f3a   # issued by the hub: name + random suffix; new at every connection
+lease_ms: 10000          # the hub clamps the peer's value to 1000..60000 (default 10000)
+heartbeat_ms: 3000
+max_frame: 1048576       # the smaller of the two
+features: []             # the intersection
+hub:
+  id: hub-a.17
+  state: active          # or standby (redundancy, open)
+instances:               # shape open, see "The hub and its instances"
+  - name: main
+    kind: ydb
+  - name: cfg
+    kind: yangdb
+```
+
+```yaml
+# hub -> peer, then the hub closes the connection
+type: error
+code: unsupported_version
+message: hub supports proto 2..3
+supported:
+  min: 2
+  max: 3
+```
+
+Error codes (candidates): `unsupported_version`, `no_common_codec`, `bad_hello`,
+`unauthorized`.
+
+Decisions for the first version (my call, 2026-12-11): the **hub issues the `peer_id`**
+(the peer sends only its `name`); a reconnecting peer gets a new `peer_id`, there is no session
+resume, and it sends its claims and subscriptions again, so nothing of the old connection
+stays in the hub (`duplicate_id` is no longer needed). `auth` is reserved and ignored; security
+is a later step. A version mismatch gets `error` with `unsupported_version` and the hub closes.
+
+Rules (my call): `hello` must be the first message and arrive within a few seconds, else the
+hub closes; before `welcome` a small fixed frame limit applies (for example 64 KiB), after it
+`max_frame`; unknown fields are ignored and a version only adds fields; after the handshake
+an unknown message type is answered with an `error` and the connection stays open (the
+current code drops it). The old `writable` flag has no counterpart: a consumer sends
+requests to the owner, and a peer that writes declares the `provider` role.
+
+## Prior art
+
+Read only from web search results and vendor documentation, not from the primary
+specifications (which are not in `docs/standards/`):
+
+| System | Used here for |
+|---|---|
+| DDS `OWNERSHIP`, `OWNERSHIP_STRENGTH`, liveliness | claims on one path ranked by priority (DDS: strength); losing ownership when liveliness is lost |
+| DDS-RPC, vendor Requester/Replier | request identity and correlation; time outs on the requester (see "Comparison with DDS") |
+| Zenoh key expressions, queryables, liveliness tokens | `*`/`**` patterns; request/reply; "provider gone" as a Delete |
+| gNMI Subscribe (`sync_response`, `updates_only`, ON_CHANGE) | initial content, completeness marker, changes only |
+| MQTT retained messages | the State/Event split: the last value stays, the rest does not |
+| OVSDB `monitor` (RFC 7047) | initial content plus update notifications with conditions |
+| RFC 8641 YANG-Push | the standard form of a datastore subscription, if NETCONF or gNMI is built on this |
+
+## Decisions
+
+| Decision | Who |
+|---|---|
+| Hub holds merged state; providers claim paths; consumers subscribe to paths | owner |
+| Longest-prefix claim wins | owner |
+| Same-path claims allowed, ranked by priority (DDS style, where it is called strength) | owner |
+| Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
+| `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
+| Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
+| Hub owns several `ydb` and `yangdb` instances | owner |
+| Hub redundancy is a goal | owner (design open) |
+| Request/response matches 1:1: one terminal reply per `id`, guaranteed by the hub | owner (2026-12-11); the rules under "Requests, answers and acknowledgements" are my calls |
+| Request identity is the pair `(from, id)`; the hub does not rewrite `id`; hub sets `from`, checks the responder, rejects duplicate pending ids | owner's choice (2026-12-11); the three checks are my call |
+| Optional `mid` (message id) on every message; no message tag | owner's request; semantics my call |
+| A request addresses one concrete path with one owner; others are errors | my call |
+| At-most-once, no duplicate detection | my call |
+| Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
+| Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
+| Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
+| Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
+| Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
+| Hub issues `peer_id`; no session resume; `auth` reserved | my call |
+| Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
+| `timeout_ms` default 5000, limit 60000, out of range is `bad_request`, 1024 pending per peer then `busy` | my call |
+| Subscription pattern: `*` one segment, `**` any number, no predicates | my call |
+| Equal priorities: first claim keeps ownership, later ones queue | my call |
+| Message type means message kind: State, Event, Request/Response | owner |
+| Term names (hub, peer, provider, consumer, claim, priority, liveliness) | owner, DDS style |
+
+## Remaining work
+
+Everything below is open; nothing is implemented.
+
+- **Instance addressing:** how messages name an instance and a `yangdb` datastore.
+- **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
+  state to the standby; how peers pick a hub; how the active hub is decided.
+- **Framing and codec:** whether the stream frame header gets version and flags;
+  the frame size limit as a hub setting; fragmentation or priority so that large messages do
+  not delay heartbeats and acks. These are inferred from the structure, not tested or
+  compared with other systems.
+- **Wire YAML:** implement the checked subset as a function with tests in the repository
+  (the scratch tests are not kept; flow style is allowed, so aliases, anchors, merge keys,
+  extra documents, duplicate and complex keys, a byte order mark and the limits are checked;
+  all of these were tried in the scratch crate and work on the event stream);
+- **Codec comparison:** speed and size of wire YAML compared with JSON and a binary codec
+  (not measured); how `Node` tags map to the wire.
+  (The two loader bugs found here, the byte order mark and the `!yang!` rewrite inside
+  strings, are fixed on `main` by PR #9.)
+- **Handshake:** session resume (the first version has none); the form of `auth` (it needs
+  TLS or a local socket, because `hello` is plain text); `features` names; the time allowed
+  for `hello`.
+- **Pattern syntax:** predicates and functions; whether claims (not only subscriptions) can
+  use wildcards (the first version: claims name one concrete path).
+- **`on_lost` default and the "stale" mark.**
+- **`end2end` for State writes:** what exactly is confirmed.
+- **Equal priorities:** the rule above (first claim wins) is my call; compare with DDS after reading its text.
+- **Requests:** `mid` length limit and duplicate detection by `mid`;
+  whether `accepted` exists;
+  scatter-gather (one request to many owners, answers gathered) as its own message type;
+  whether the hub should send `cancel` to the owner when the requester disconnects, and what
+  an owner does with it; duplicate detection (none now); how `id` values are chosen and
+  reused (unique per connection, wrap-around is not specified); how a `yangdb` command such
+  as `lock` or `commit` maps to a request.
+- **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
+  whether an Event may carry an ack.
+- **Backpressure:** queue limits per peer and what the hub does with a slow consumer (the
+  current code has no limit).
+- **Security:** authentication, authorization of claims (who may claim which path), TLS. The
+  current TCP transport has none.
+- **Migration:** what happens to the current `Ydb::connect`, `serve`, `sync`, `whisper_*`,
+  the C ABI and the bindings; the old wire format is not kept.
+- **Standards and prior art not read:** the OMG DDS specification and DDS-RPC (the comparison
+  above is from vendor documentation; omg.org answered an automated download with HTTP 403,
+  so the PDFs have to be supplied by hand or taken from another source; read §7.2.3
+  "Request-Reply Correlation" of DDS-RPC and the OWNERSHIP and LIVELINESS parts of DDS), the
+  Zenoh specification,
+  the gNMI specification, RFC 7047, RFC 8641 and RFC 8639. Download and read them
+  (`docs/standards/`) before the corresponding part is built.
+- **Datastores in the hub:** how the `Datastores` locks of a session map to peers (a peer is
+  a session) and whether commands such as `lock`, `commit` and `edit-config` become
+  requests.
