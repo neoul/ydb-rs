@@ -12,11 +12,14 @@ Status: describes the code as of 2026-12-10 (`ydb/src/ipc/`, the IPC part of `yd
 Ydb (db.rs)                 meaning: what to send, how to apply a message
  |  connect / serve / flush / sync / whisper_* / peers / fd
  v
-Ipc (ipc/mod.rs)            transport: sockets, connection lifetime, read/write buffers
- |  one mio::Poll
- +- Listener  (publisher)   Unix file, Linux abstract socket, TCP
- +- Conn      (per link)    outbound?, ConnectOptions, PeerInfo, rbuf, wbuf
- +- proto.rs                length (u32 big endian) + JSON frames, at most 64 MiB
+Ipc (ipc/mod.rs)            connection lifetime, one mio::Poll, events for Ydb
+ |  +- Bound     (publisher)  a transport Listener
+ |  +- Conn      (per link)   outbound?, ConnectOptions, PeerInfo, a transport Channel
+ |
+ipc/transport.rs            Channel / Listener / Transport traits; StreamChannel adds the
+ |                          u32 big-endian length, keeps the send queue and the read buffer;
+ |                          Unix file, abstract Unix socket and TCP implementations
+proto.rs                    one JSON document per message (no framing)
 ```
 
 `Ipc` only moves messages. `Ydb::on_message` decides what they mean. Nothing here is
@@ -27,8 +30,8 @@ fd) in its own event loop.
 
 | Address | Meaning |
 |---|---|
-| `us://path`, `uds://path` | Unix socket file |
-| `uss://name` | Linux abstract Unix socket (no file) |
+| `unix://path` (aliases `us://`, `uds://`) | Unix socket file |
+| `unix-abstract://name` (alias `uss://`) | Linux abstract Unix socket (no file) |
 | `tcp://host:port` | port defaults to 3677; empty host = `0.0.0.0` for a publisher, localhost for a subscriber |
 
 Flags (`ConnectOptions`, parsed from libydb-style strings such as `"sub:w"`): `pub` listens;
@@ -106,7 +109,10 @@ of it is scheduled.
 - **Protocol:** no version in `Hello`; the `serde` enum has no unknown-message handling, so a
   new message type makes an older peer drop the connection (`decode` fails, the link closes);
   not compatible with the C libydb wire format. Frames are one JSON document each, up to
-  64 MiB, and are held whole in memory.
+  64 MiB, and are held whole in memory. Since the transport layer (docs/ipc-design.md,
+  "Transport trait") the send queue of a channel is limited (128 MiB, an interim value) and a
+  peer that exceeds it is disconnected; a message is encoded once for all receivers of a
+  `Patch`; an address may end in `#options` but no option exists, so any is an error.
 - **Alias expansion (normal loader behavior; a problem only for untrusted input):** the YAML
   text of a `Whisper` (and any `Node::from_yaml` input) is parsed by a loader that copies the
   node at every alias, as loaders for owned trees usually do, so a small message can expand to

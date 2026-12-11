@@ -1,0 +1,770 @@
+//! Transport layer (docs/ipc-design.md, "Transport trait"): reliable, ordered
+//! channels that carry whole messages, driven by one `mio::Poll`.
+//!
+//! A [`Channel`] sends and receives byte strings; what they mean is the
+//! business of the layers above. The stream transports (Unix socket file,
+//! abstract Unix socket, TCP) put a `u32` big-endian length in front of every
+//! message ([`StreamChannel`]). A transport never reconnects: the session
+//! layer opens a new channel.
+
+use std::collections::VecDeque;
+use std::io::{self, IoSlice, Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mio::event::Source;
+
+use super::addr::Address;
+use crate::error::{Error, Result};
+
+/// Largest accepted message (the same value as the protocol had before the
+/// transport layer existed).
+pub(crate) const DEFAULT_MAX_FRAME: usize = 64 * 1024 * 1024;
+
+/// Most bytes queued on one channel before the peer is considered too slow.
+/// Interim value: it has to hold at least one `DEFAULT_MAX_FRAME` message.
+pub(crate) const DEFAULT_SEND_QUEUE: usize = 128 * 1024 * 1024;
+
+/// Size limits of a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Limits {
+    /// Largest message, in bytes, that is sent or accepted.
+    pub max_frame: usize,
+    /// Most bytes that may wait in the send queue.
+    pub send_queue: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_frame: DEFAULT_MAX_FRAME,
+            send_queue: DEFAULT_SEND_QUEUE,
+        }
+    }
+}
+
+/// What a transport knows about the other end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Remote {
+    /// A printable address of the peer (`127.0.0.1:5000`, or `unix`).
+    pub address: String,
+}
+
+/// Result of queueing one message.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Queued {
+    /// The message is in the send queue.
+    Ok,
+    /// The send queue is over its limit; the message was not queued.
+    Full,
+}
+
+/// One connection that carries whole messages, reliably and in order.
+pub(crate) trait Channel: Send {
+    /// True for a byte stream (the transport adds length prefixes itself).
+    #[allow(dead_code)] // part of the contract; the tests use it
+    fn is_streamed(&self) -> bool;
+    /// Largest message this channel sends or accepts.
+    #[allow(dead_code)] // part of the contract; the tests use it
+    fn max_message(&self) -> usize;
+    /// The other end.
+    fn remote(&self) -> &Remote;
+    /// Queue one encoded message without blocking. The bytes are shared: the
+    /// same `Arc` may sit in the queues of many channels. A message larger
+    /// than [`Channel::max_message`] is an error.
+    fn send(&mut self, msg: Arc<[u8]>) -> io::Result<Queued>;
+    /// Bytes queued and not yet written.
+    fn queued_bytes(&self) -> usize;
+    /// Write as much of the queue as the OS takes; true when it is empty.
+    fn flush(&mut self) -> io::Result<bool>;
+    /// Read what is available and push every complete message into `out`.
+    /// `Ok(false)` means the other side closed in order. Messages pushed
+    /// before an error stay in `out`.
+    fn receive(&mut self, out: &mut Vec<Vec<u8>>) -> io::Result<bool>;
+    /// The handle to register with a `mio::Poll`.
+    fn source(&mut self) -> &mut dyn Source;
+}
+
+/// A bound endpoint that accepts channels.
+pub(crate) trait Listener: Send {
+    /// The next waiting connection, or `None` when there is none.
+    fn accept(&mut self) -> io::Result<Option<Box<dyn Channel>>>;
+    /// The handle to register with a `mio::Poll`.
+    fn source(&mut self) -> &mut dyn Source;
+}
+
+/// A way to open channels, chosen by the scheme of an address.
+pub(crate) trait Transport: Sync {
+    /// Canonical scheme name.
+    #[allow(dead_code)] // part of the contract; the tests use it
+    fn scheme(&self) -> &'static str;
+    /// Start listening on `addr`.
+    fn listen(&self, addr: &Address, limits: Limits) -> Result<Box<dyn Listener>>;
+    /// Open a channel to `addr`.
+    fn connect(&self, addr: &Address, limits: Limits) -> Result<Box<dyn Channel>>;
+}
+
+/// The transport that serves `addr`.
+pub(crate) fn transport_for(addr: &Address) -> &'static dyn Transport {
+    match addr {
+        Address::Unix(_) => &UnixTransport {
+            abstract_name: false,
+        },
+        Address::Abstract(_) => &UnixTransport {
+            abstract_name: true,
+        },
+        Address::Tcp { .. } => &TcpTransport,
+    }
+}
+
+struct Item {
+    prefix: [u8; 4],
+    body: Arc<[u8]>,
+    /// Bytes of `prefix` + `body` already written.
+    off: usize,
+}
+
+impl Item {
+    fn len(&self) -> usize {
+        4 + self.body.len()
+    }
+}
+
+/// A [`Channel`] over a byte stream: every message gets a `u32` big-endian
+/// length in front of it.
+pub(crate) struct StreamChannel<S> {
+    stream: S,
+    remote: Remote,
+    limits: Limits,
+    rbuf: Vec<u8>,
+    queue: VecDeque<Item>,
+    queued: usize,
+}
+
+impl<S> StreamChannel<S> {
+    pub(crate) fn new(stream: S, remote: Remote, limits: Limits) -> Self {
+        StreamChannel {
+            stream,
+            remote,
+            limits,
+            rbuf: Vec::new(),
+            queue: VecDeque::new(),
+            queued: 0,
+        }
+    }
+
+    /// Cut the complete frames off the front of the read buffer.
+    fn extract(&mut self, out: &mut Vec<Vec<u8>>) -> io::Result<()> {
+        let mut pos = 0;
+        let mut res = Ok(());
+        loop {
+            let rest = &self.rbuf[pos..];
+            if rest.len() < 4 {
+                break;
+            }
+            let len = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+            if len > self.limits.max_frame {
+                res = Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("frame of {len} bytes is too large"),
+                ));
+                break;
+            }
+            if rest.len() < 4 + len {
+                break;
+            }
+            out.push(rest[4..4 + len].to_vec());
+            pos += 4 + len;
+        }
+        self.rbuf.drain(..pos);
+        res
+    }
+}
+
+impl<S: Read + Write + Source + Send> Channel for StreamChannel<S> {
+    fn is_streamed(&self) -> bool {
+        true
+    }
+
+    fn max_message(&self) -> usize {
+        self.limits.max_frame
+    }
+
+    fn remote(&self) -> &Remote {
+        &self.remote
+    }
+
+    fn send(&mut self, msg: Arc<[u8]>) -> io::Result<Queued> {
+        if msg.len() > self.limits.max_frame {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "message of {} bytes is larger than {}",
+                    msg.len(),
+                    self.limits.max_frame
+                ),
+            ));
+        }
+        let n = 4 + msg.len();
+        if self.queued + n > self.limits.send_queue {
+            return Ok(Queued::Full);
+        }
+        self.queue.push_back(Item {
+            prefix: (msg.len() as u32).to_be_bytes(),
+            body: msg,
+            off: 0,
+        });
+        self.queued += n;
+        Ok(Queued::Ok)
+    }
+
+    fn queued_bytes(&self) -> usize {
+        self.queued
+    }
+
+    fn flush(&mut self) -> io::Result<bool> {
+        while let Some(item) = self.queue.front_mut() {
+            let (a, b): (&[u8], &[u8]) = if item.off < 4 {
+                (&item.prefix[item.off..], &item.body[..])
+            } else {
+                (&item.body[item.off - 4..], &[])
+            };
+            match self
+                .stream
+                .write_vectored(&[IoSlice::new(a), IoSlice::new(b)])
+            {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    item.off += n;
+                    self.queued -= n;
+                    if item.off >= item.len() {
+                        self.queue.pop_front();
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(true)
+    }
+
+    fn receive(&mut self, out: &mut Vec<Vec<u8>>) -> io::Result<bool> {
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Ok(false),
+                Ok(n) => {
+                    self.rbuf.extend_from_slice(&chunk[..n]);
+                    self.extract(out)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn source(&mut self) -> &mut dyn Source {
+        &mut self.stream
+    }
+}
+
+/// Unix sockets: a socket file (`unix`) or a Linux abstract name
+/// (`unix-abstract`).
+struct UnixTransport {
+    abstract_name: bool,
+}
+
+struct UnixListener {
+    inner: mio::net::UnixListener,
+    /// Socket file to remove when the listener goes away.
+    unlink: Option<PathBuf>,
+    limits: Limits,
+}
+
+impl Listener for UnixListener {
+    fn accept(&mut self) -> io::Result<Option<Box<dyn Channel>>> {
+        loop {
+            match self.inner.accept() {
+                Ok((s, _)) => {
+                    let remote = Remote {
+                        address: "unix".into(),
+                    };
+                    return Ok(Some(Box::new(StreamChannel::new(s, remote, self.limits))));
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn source(&mut self) -> &mut dyn Source {
+        &mut self.inner
+    }
+}
+
+impl Drop for UnixListener {
+    fn drop(&mut self) {
+        if let Some(p) = &self.unlink {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn abstract_addr(name: &str) -> io::Result<std::os::unix::net::SocketAddr> {
+    use std::os::linux::net::SocketAddrExt;
+    std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+}
+
+impl Transport for UnixTransport {
+    fn scheme(&self) -> &'static str {
+        if self.abstract_name {
+            "unix-abstract"
+        } else {
+            "unix"
+        }
+    }
+
+    fn listen(&self, addr: &Address, limits: Limits) -> Result<Box<dyn Listener>> {
+        let (l, unlink) = match addr {
+            Address::Unix(path) if !self.abstract_name => {
+                if path.exists() {
+                    // A live publisher answers; a stale socket file is removed.
+                    if std::os::unix::net::UnixStream::connect(path).is_ok() {
+                        return Err(Error::AlreadyConnected(format!(
+                            "{} is in use",
+                            path.display()
+                        )));
+                    }
+                    let _ = std::fs::remove_file(path);
+                }
+                (
+                    std::os::unix::net::UnixListener::bind(path)?,
+                    Some(path.clone()),
+                )
+            }
+            Address::Abstract(name) if self.abstract_name => (
+                std::os::unix::net::UnixListener::bind_addr(&abstract_addr(name)?)?,
+                None,
+            ),
+            _ => {
+                return Err(Error::InvalidAddress(format!(
+                    "{addr:?} for {}",
+                    self.scheme()
+                )))
+            }
+        };
+        l.set_nonblocking(true)?;
+        Ok(Box::new(UnixListener {
+            inner: mio::net::UnixListener::from_std(l),
+            unlink,
+            limits,
+        }))
+    }
+
+    fn connect(&self, addr: &Address, limits: Limits) -> Result<Box<dyn Channel>> {
+        let s = match addr {
+            Address::Unix(path) if !self.abstract_name => {
+                std::os::unix::net::UnixStream::connect(path)?
+            }
+            Address::Abstract(name) if self.abstract_name => {
+                std::os::unix::net::UnixStream::connect_addr(&abstract_addr(name)?)?
+            }
+            _ => {
+                return Err(Error::InvalidAddress(format!(
+                    "{addr:?} for {}",
+                    self.scheme()
+                )))
+            }
+        };
+        s.set_nonblocking(true)?;
+        let remote = Remote {
+            address: "unix".into(),
+        };
+        Ok(Box::new(StreamChannel::new(
+            mio::net::UnixStream::from_std(s),
+            remote,
+            limits,
+        )))
+    }
+}
+
+/// TCP (`tcp://host:port`).
+struct TcpTransport;
+
+struct TcpListener {
+    inner: mio::net::TcpListener,
+    limits: Limits,
+}
+
+impl Listener for TcpListener {
+    fn accept(&mut self) -> io::Result<Option<Box<dyn Channel>>> {
+        loop {
+            match self.inner.accept() {
+                Ok((s, peer)) => {
+                    let _ = s.set_nodelay(true);
+                    let remote = Remote {
+                        address: peer.to_string(),
+                    };
+                    return Ok(Some(Box::new(StreamChannel::new(s, remote, self.limits))));
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn source(&mut self) -> &mut dyn Source {
+        &mut self.inner
+    }
+}
+
+impl Transport for TcpTransport {
+    fn scheme(&self) -> &'static str {
+        "tcp"
+    }
+
+    fn listen(&self, addr: &Address, limits: Limits) -> Result<Box<dyn Listener>> {
+        let Address::Tcp { host, port } = addr else {
+            return Err(Error::InvalidAddress(format!("{addr:?} for tcp")));
+        };
+        let host = if host.is_empty() { "0.0.0.0" } else { host };
+        let l = std::net::TcpListener::bind((host, *port))?;
+        l.set_nonblocking(true)?;
+        Ok(Box::new(TcpListener {
+            inner: mio::net::TcpListener::from_std(l),
+            limits,
+        }))
+    }
+
+    fn connect(&self, addr: &Address, limits: Limits) -> Result<Box<dyn Channel>> {
+        let Address::Tcp { host, port } = addr else {
+            return Err(Error::InvalidAddress(format!("{addr:?} for tcp")));
+        };
+        let host = if host.is_empty() { "127.0.0.1" } else { host };
+        let s = std::net::TcpStream::connect((host, *port))?;
+        s.set_nodelay(true)?;
+        s.set_nonblocking(true)?;
+        let remote = Remote {
+            address: s
+                .peer_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| format!("{host}:{port}")),
+        };
+        Ok(Box::new(StreamChannel::new(
+            mio::net::TcpStream::from_std(s),
+            remote,
+            limits,
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mio::{Events, Interest, Poll, Token};
+    use std::time::{Duration, Instant};
+
+    fn pair(
+        limits: Limits,
+    ) -> (
+        StreamChannel<mio::net::UnixStream>,
+        StreamChannel<mio::net::UnixStream>,
+    ) {
+        let (a, b) = mio::net::UnixStream::pair().unwrap();
+        let r = Remote::default();
+        (
+            StreamChannel::new(a, r.clone(), limits),
+            StreamChannel::new(b, r, limits),
+        )
+    }
+
+    fn receive_all(ch: &mut (impl Channel + ?Sized), want: usize) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while out.len() < want {
+            assert!(Instant::now() < deadline, "messages did not arrive");
+            let _ = ch.receive(&mut out);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        out
+    }
+
+    fn bytes(s: &str) -> Arc<[u8]> {
+        s.as_bytes().into()
+    }
+
+    #[test]
+    fn messages_arrive_whole_and_in_order() {
+        let (mut a, mut b) = pair(Limits::default());
+        assert!(a.is_streamed());
+        for m in ["one", "two", "three"] {
+            assert_eq!(a.send(bytes(m)).unwrap(), Queued::Ok);
+        }
+        assert_eq!(a.queued_bytes(), 3 * 4 + 3 + 3 + 5);
+        assert!(a.flush().unwrap());
+        assert_eq!(a.queued_bytes(), 0);
+        let got = receive_all(&mut b, 3);
+        assert_eq!(
+            got,
+            vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
+        );
+    }
+
+    #[test]
+    fn one_shared_message_can_sit_in_several_queues() {
+        let (mut a, mut b) = pair(Limits::default());
+        let (mut c, mut d) = pair(Limits::default());
+        let m = bytes("shared");
+        a.send(m.clone()).unwrap();
+        c.send(m.clone()).unwrap();
+        assert_eq!(Arc::strong_count(&m), 3);
+        a.flush().unwrap();
+        c.flush().unwrap();
+        assert_eq!(receive_all(&mut b, 1), vec![b"shared".to_vec()]);
+        assert_eq!(receive_all(&mut d, 1), vec![b"shared".to_vec()]);
+    }
+
+    #[test]
+    fn a_message_larger_than_the_limit_is_an_error_and_is_not_queued() {
+        let limits = Limits {
+            max_frame: 8,
+            send_queue: 1024,
+        };
+        let (mut a, _b) = pair(limits);
+        assert_eq!(a.max_message(), 8);
+        assert_eq!(a.send(bytes("12345678")).unwrap(), Queued::Ok);
+        let e = a.send(bytes("123456789")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(a.queued_bytes(), 12);
+    }
+
+    #[test]
+    fn a_full_send_queue_refuses_the_message_and_keeps_the_queue() {
+        let limits = Limits {
+            max_frame: 100,
+            send_queue: 20,
+        };
+        let (mut a, _b) = pair(limits);
+        assert_eq!(a.send(bytes("0123456789")).unwrap(), Queued::Ok); // 14 bytes
+        assert_eq!(a.send(bytes("0123456789")).unwrap(), Queued::Full); // would be 28
+        assert_eq!(a.queued_bytes(), 14);
+        assert_eq!(a.send(bytes("01")).unwrap(), Queued::Ok); // 14 + 6 = 20, at the limit
+        assert_eq!(a.send(bytes("0")).unwrap(), Queued::Full);
+    }
+
+    #[test]
+    fn a_frame_longer_than_the_limit_is_refused_before_its_body_arrives() {
+        let limits = Limits {
+            max_frame: 16,
+            send_queue: 1024,
+        };
+        let (mut raw, b) = mio::net::UnixStream::pair().unwrap();
+        let mut b = StreamChannel::new(b, Remote::default(), limits);
+        // Only the 4-byte length arrives: 17 bytes announced.
+        raw.write_all(&17u32.to_be_bytes()).unwrap();
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let e = loop {
+            assert!(Instant::now() < deadline, "no error");
+            match b.receive(&mut out) {
+                Err(e) => break e,
+                Ok(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn complete_frames_before_a_bad_one_are_delivered() {
+        let limits = Limits {
+            max_frame: 16,
+            send_queue: 1024,
+        };
+        let (mut raw, b) = mio::net::UnixStream::pair().unwrap();
+        let mut b = StreamChannel::new(b, Remote::default(), limits);
+        raw.write_all(&2u32.to_be_bytes()).unwrap();
+        raw.write_all(b"ok").unwrap();
+        raw.write_all(&99u32.to_be_bytes()).unwrap();
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while b.receive(&mut out).is_ok() {
+            assert!(Instant::now() < deadline, "no error");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(out, vec![b"ok".to_vec()]);
+    }
+
+    #[test]
+    fn a_closed_peer_is_reported_as_closed_after_the_last_message() {
+        let (mut a, mut b) = pair(Limits::default());
+        a.send(bytes("bye")).unwrap();
+        a.flush().unwrap();
+        drop(a);
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "close not seen");
+            if !b.receive(&mut out).unwrap() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(out, vec![b"bye".to_vec()]);
+    }
+
+    #[test]
+    fn a_slow_reader_makes_the_queue_wait_and_flush_resumes() {
+        let (mut a, mut b) = pair(Limits::default());
+        let big: Arc<[u8]> = vec![7u8; 4 * 1024 * 1024].into();
+        a.send(big.clone()).unwrap();
+        // The socket buffer cannot hold 4 MiB: flush stops with data left.
+        assert!(!a.flush().unwrap());
+        assert!(a.queued_bytes() > 0);
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while out.is_empty() {
+            assert!(Instant::now() < deadline, "message did not arrive");
+            let _ = b.receive(&mut out);
+            let _ = a.flush().unwrap();
+        }
+        assert_eq!(out[0].len(), big.len());
+        assert_eq!(a.queued_bytes(), 0);
+    }
+
+    fn temp_name(tag: &str) -> String {
+        format!("ydb-test-{tag}-{}-{:?}", std::process::id(), Instant::now())
+            .replace([' ', ':', '{', '}', '.'], "_")
+    }
+
+    /// Listen on `addr`, connect to it, send one message each way.
+    fn round_trip(addr: &Address) {
+        let t = transport_for(addr);
+        let mut l = t.listen(addr, Limits::default()).unwrap();
+        let mut client = t.connect(addr, Limits::default()).unwrap();
+        let mut poll = Poll::new().unwrap();
+        poll.registry()
+            .register(l.source(), Token(1), Interest::READABLE)
+            .unwrap();
+        let mut events = Events::with_capacity(8);
+        let mut server = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.is_none() {
+            assert!(Instant::now() < deadline, "no connection accepted");
+            poll.poll(&mut events, Some(Duration::from_millis(10)))
+                .unwrap();
+            server = l.accept().unwrap();
+        }
+        let mut server = server.unwrap();
+        client.send(bytes("ping")).unwrap();
+        client.flush().unwrap();
+        assert_eq!(receive_all(&mut *server, 1), vec![b"ping".to_vec()]);
+        server.send(bytes("pong")).unwrap();
+        server.flush().unwrap();
+        assert_eq!(receive_all(&mut *client, 1), vec![b"pong".to_vec()]);
+    }
+
+    #[test]
+    fn unix_socket_file_transport_connects_and_removes_its_file() {
+        let path = std::env::temp_dir().join(temp_name("file"));
+        let addr = Address::Unix(path.clone());
+        assert_eq!(transport_for(&addr).scheme(), "unix");
+        round_trip(&addr);
+        assert!(
+            !path.exists(),
+            "the socket file is removed with the listener"
+        );
+    }
+
+    #[test]
+    fn abstract_unix_socket_transport_connects() {
+        let addr = Address::Abstract(temp_name("abs"));
+        assert_eq!(transport_for(&addr).scheme(), "unix-abstract");
+        round_trip(&addr);
+    }
+
+    #[test]
+    fn tcp_transport_connects() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let addr = Address::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        assert_eq!(transport_for(&addr).scheme(), "tcp");
+        round_trip(&addr);
+    }
+
+    #[test]
+    fn a_socket_file_in_use_is_refused() {
+        let path = std::env::temp_dir().join(temp_name("use"));
+        let addr = Address::Unix(path);
+        let t = transport_for(&addr);
+        let _first = t.listen(&addr, Limits::default()).unwrap();
+        assert!(matches!(
+            t.listen(&addr, Limits::default()),
+            Err(Error::AlreadyConnected(_))
+        ));
+    }
+
+    #[test]
+    fn a_stale_socket_file_is_replaced() {
+        let path = std::env::temp_dir().join(temp_name("stale"));
+        // Bind and drop a socket: the file stays, nobody listens.
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(path.exists());
+        let addr = Address::Unix(path);
+        assert!(transport_for(&addr)
+            .listen(&addr, Limits::default())
+            .is_ok());
+    }
+
+    #[test]
+    fn connecting_to_nothing_and_a_mismatched_address_fail() {
+        let none = Address::Abstract(temp_name("none"));
+        assert!(transport_for(&none)
+            .connect(&none, Limits::default())
+            .is_err());
+        // A port that was free a moment ago and has no listener now.
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let tcp = Address::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        assert!(transport_for(&tcp)
+            .connect(&tcp, Limits::default())
+            .is_err());
+        // A transport refuses an address of another scheme.
+        let unix = UnixTransport {
+            abstract_name: false,
+        };
+        assert!(matches!(
+            unix.listen(&none, Limits::default()),
+            Err(Error::InvalidAddress(_))
+        ));
+        assert!(matches!(
+            TcpTransport.connect(&none, Limits::default()),
+            Err(Error::InvalidAddress(_))
+        ));
+    }
+
+    #[test]
+    fn listening_twice_on_one_tcp_port_fails() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let addr = Address::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        assert!(transport_for(&addr)
+            .listen(&addr, Limits::default())
+            .is_err());
+    }
+}
