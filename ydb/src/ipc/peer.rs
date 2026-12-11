@@ -131,6 +131,17 @@ pub enum Incoming {
     },
 }
 
+/// A datastore of the hub, as the hub lists it in its welcome message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatastoreInfo {
+    /// The name that messages use to select the datastore.
+    pub name: String,
+    /// `claimed` or `transactional`.
+    pub write_mode: String,
+    /// The name of the schema of the datastore, if it has one.
+    pub schema: Option<String>,
+}
+
 /// A connection to the hub.
 pub struct Peer {
     chan: Box<dyn Channel>,
@@ -138,7 +149,7 @@ pub struct Peer {
     events: Events,
     id: String,
     hub_id: String,
-    datastores: Vec<(String, String)>,
+    datastores: Vec<DatastoreInfo>,
     lease: Duration,
     heartbeat: Duration,
     last_sent: Instant,
@@ -217,7 +228,11 @@ impl Peer {
                         peer.datastores = w
                             .datastores
                             .into_iter()
-                            .map(|i| (i.name, i.write_mode))
+                            .map(|i| DatastoreInfo {
+                                name: i.name,
+                                write_mode: i.write_mode,
+                                schema: i.schema,
+                            })
                             .collect();
                         Ok(peer)
                     }
@@ -246,8 +261,8 @@ impl Peer {
         &self.hub_id
     }
 
-    /// The datastores of the hub, as `(name, write_mode)`.
-    pub fn datastores(&self) -> &[(String, String)] {
+    /// The datastores of the hub, in the order that the hub lists them.
+    pub fn datastores(&self) -> &[DatastoreInfo] {
         &self.datastores
     }
 

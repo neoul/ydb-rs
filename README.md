@@ -237,6 +237,8 @@ ypeer request /svc/reset 'kind: hard'            # 소유자에게 요청
 ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
 ```
 
+`ypeer`는 `-D`가 없으면 hub가 알려 주는 첫 datastore를 씁니다. 없는 datastore를 지정하면 hub가 가진 목록과 함께 오류를 냅니다.
+
 Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub --help`, peer 명령은 `ypeer --help`를 보세요.
 
 ## 제한 사항

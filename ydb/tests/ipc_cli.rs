@@ -96,7 +96,7 @@ fn put_get_find_and_delete_through_a_hub() {
     assert!(o.status.success(), "{}", err(&o));
     let t = out(&o);
     assert!(
-        t.contains("peer: ydb-cli.") && t.contains("datastore: main (claimed)"),
+        t.contains("peer: ypeer.") && t.contains("datastore: main (claimed)"),
         "{t}"
     );
 
@@ -332,4 +332,33 @@ fn a_daemon_that_cannot_listen_reports_it_before_it_detaches() {
         .unwrap();
     assert!(!o.status.success());
     assert!(!err(&o).is_empty());
+}
+
+#[test]
+fn ypeer_uses_the_first_datastore_of_the_hub_when_none_is_named() {
+    let d = Dir::new();
+    let _h = hub(&d, &["--datastore", "alpha", "--datastore", "beta"]);
+    let o = peer(&d, &["put", "/a", "x: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["--datastore", "alpha", "get", "/a/x"]);
+    assert!(out(&o).contains('1'), "{}", out(&o));
+    // the other datastore does not have the data
+    let o = peer(&d, &["--datastore", "beta", "get", "/a/x"]);
+    assert!(!o.status.success() || !out(&o).contains('1'));
+}
+
+#[test]
+fn ypeer_refuses_a_datastore_that_the_hub_does_not_have() {
+    let d = Dir::new();
+    let _h = hub(&d, &["--datastore", "alpha"]);
+    let o = peer(&d, &["--datastore", "main", "get", "/a"]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    assert!(
+        e.contains("no datastore `main`") && e.contains("alpha"),
+        "{e}"
+    );
+    // `info` and `find` need no datastore
+    assert!(peer(&d, &["info"]).status.success());
+    assert!(peer(&d, &["find"]).status.success());
 }
