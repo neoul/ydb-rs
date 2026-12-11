@@ -350,9 +350,15 @@ transport          message channel: send and receive one byte string at a time, 
 - The session layer adds what the current protocol lacks: a protocol version, unknown
   message types that are answered with an error instead of dropping the connection, and
   reconnection.
-- **Frame header** (stream transports): today it is only the length, so it cannot grow
-  without breaking the format. **Open:** whether to reserve a version/flags/codec byte
-  (flags for "fragment" and "compressed").
+- **Frame header** (stream transports, decided 2026-12-11 by the owner): 6 bytes, a `u32`
+  big-endian length and a `u16` big-endian **flags** field. No flag is defined yet: a sender
+  writes 0 and a receiver refuses a frame with any bit set (`InvalidData`), so an unknown
+  flag is never ignored silently. Candidate uses: "fragment" (with a "last fragment" bit) and
+  "compressed". Per-connection properties (codec, version, size limit) are negotiated in the
+  handshake, not marked on every frame. The length is checked against the limit as soon as
+  its 4 bytes have arrived. (An alternative was to use the unused top bits of the `u32`
+  length; the owner chose a separate 2-byte field. This changes the wire format: peers of
+  the earlier format with a 4-byte header cannot talk to this one.)
 - **Size and fairness:** the frame limit (64 MiB today, held whole in memory) must be
   configurable on the hub, so that one peer cannot make it reserve a large buffer. A large
   snapshot on a connection delays heartbeats and acks behind it, which can expire a
@@ -444,10 +450,8 @@ Proposals of 2026-12-11 (my call, not decided by the owner unless stated, nothin
   abstract Unix socket, TCP) become implementations of the trait. TLS, WebSocket, QUIC and
   shared memory are not built; the trait is only checked not to forbid them.
 - **Registration:** a fixed table keyed by scheme in the code; no plug-in loading yet.
-- **Frame header:** the `u32` length alone cannot grow. Proposed: a 4-byte length and a
-  1-byte flags field (bits for "fragment" and "compressed" reserved, all zero now), decided
-  before the first implementation because changing it later breaks the wire format. Still
-  open until the owner agrees.
+- **Frame header:** a 4-byte length and a 2-byte flags field, all flags zero for now (owner,
+  2026-12-11; see the Layers section).
 - **Reconnection** is not in the transport; the session layer opens a new channel and the
   handshake issues a new `peer_id`.
 - **Lease ratio:** Zenoh requires a message every `lease / 4`; this design uses `lease / 3`.
@@ -471,8 +475,13 @@ UnixTransport                 scheme: unix (aliases us, uds), unix-abstract (ali
 - `PeerInfo` for Unix sockets carries the peer's uid and pid from `SO_PEERCRED`, which the
   kernel records at connect time (the peer cannot lie about it). It is a place for a later
   authorization rule (for example "only these uids may claim"), not used now. TCP has no
-  equivalent and reports the remote address only. Getting it from a `mio` stream was not
-  checked (`std`'s `peer_cred` is unstable; `libc` or `rustix` may be needed).
+  equivalent (its `getsockopt` call succeeds but returns pid 0 and uid 4294967295, which is
+  not a credential, so the code does not ask) and reports the remote address only. Tried on
+  2026-12-11: `libc::getsockopt(SO_PEERCRED)` on the file descriptor of a `mio` Unix stream
+  works for socket files and abstract sockets, on both ends, and for another process that
+  connects (the pid was that of the connecting process); `ydb` now depends on `libc` directly
+  (already in the lockfile through `mio`). Implemented as `peer_credentials` and
+  `Remote::credentials` in `ydb/src/ipc/transport.rs`.
 - Option candidates, none decided: `mode=0660` (file form), `backlog=128`.
 
 ### Buffering
@@ -499,7 +508,7 @@ small ones behind it (acks, `ping`), which can expire a lease.
 | Largest message | `max_frame` of the handshake (default **16 MiB**, hub limit 64 MiB, the smaller of the two values wins; 1 MiB was first written as a copy of the `hello` example and was too small for a snapshot; the number is a guess, to be set from measured tree sizes); a larger announced length is refused before any buffer is reserved |
 | Read buffer | at most one frame (`max_frame`) per connection plus the 16 KiB read chunk; the number of connections is limited too (hub setting, value open) |
 | Encoding | once per message: the hub encodes to an `Arc<[u8]>` and every receiver's queue holds the same `Arc`; peers that need a different byte string (different codec, or a filtered view of the change) get their own |
-| Queue structure | a queue of `Arc<[u8]>` items with an offset into the first one, so removing what was written costs nothing; a stream channel puts the 4-byte length prefix in front of each item and may write several items with one `write_vectored` call (not tried on `mio` streams) |
+| Queue structure | a queue of `Arc<[u8]>` items with an offset into the first one, so removing what was written costs nothing; a stream channel puts the 6-byte header in front of each item and may write several items with one `write_vectored` call (not tried on `mio` streams) |
 | Fairness | small messages (acks, `ping`) are not delayed behind a large one: open, see "Size and fairness"; the first version only limits sizes |
 | Message count | not limited separately; the byte limit covers it |
 
@@ -732,6 +741,27 @@ an unknown message type is answered with an `error` and the connection stays ope
 current code drops it). The old `writable` flag has no counterpart: a consumer sends
 requests to the owner, and a peer that writes declares the `provider` role.
 
+### Peers: names, ids and peer information (owner's direction, 2026-12-11)
+
+- Every participant joins with a **name** (chosen by it); the **id** (`peer_id`) is issued by
+  the hub. A peer can be **found by name**: the hub keeps a directory of connected peers.
+- The transport supplies **peer information** about each connection and the hub keeps it with
+  the peer ("my peer information, given to the hub"). **It differs by transport**: for a Unix
+  socket the kernel's `SO_PEERCRED` values (pid, uid, gid), for TCP the remote address, for
+  other transports whatever they know. So it is a transport-specific record, not one fixed
+  struct on the wire. (The code has `Remote` with an address and optional credentials; it is
+  not yet passed to the hub.)
+- **Decided (owner, 2026-12-11):**
+  - Names are **not unique**: peers that provide the same function use the same name. The id
+    is the unique key; a lookup by name returns every match; addressing a peer by name works
+    only when exactly one matches, else the error `ambiguous` (the error name is my call).
+  - A lookup returns the id, name, roles, transport kind, address and the transport's peer
+    information, and **every peer may see all of it** for now (local trust). Who may see
+    credentials belongs to authorization, which is open.
+- **Open:** how a peer addresses another by name or id (a `to` field on a request, as
+  `whisper` does today); the current requests address a path, whose owner is found by its
+  claim.
+
 ## Prior art
 
 Read only from web search results and vendor documentation, not from the primary
@@ -768,13 +798,15 @@ specifications (which are not in `docs/standards/`):
 | At-most-once, no duplicate detection | my call |
 | Transport is pluggable; serialization YAML first (wire subset), replaceable | owner (YAML default decided 2026-12-10) |
 | Transport contract is a message channel; framing is inside stream transports | my call (proposed 2026-12-10, agreed) |
-| Frame header with a flags byte; first implementation limited to the three existing transports; fixed scheme table | my call, proposed 2026-12-11, owner has not decided |
+| Frame header: `u32` length and `u16` flags (all zero, unknown flags refused) | owner, 2026-12-11 (first proposed as one byte; the owner chose two) |
+| First implementation limited to the three existing transports; fixed scheme table | my call, proposed 2026-12-11, owner has not decided |
 | Channel reports `is_streamed`, `max_message` and peer information; address form `scheme://location[#key=value;...]` | owner approved 2026-12-11; names and syntax my call |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
 | `max_frame` default 16 MiB, hub limit 64 MiB; the current code's limit is 64 MiB | my call, proposed 2026-12-11, value unmeasured |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Hub issues `peer_id`; no session resume; `auth` reserved | my call |
+| Participants have a name, the hub issues the id, peers can be found by name; the transport's peer information (e.g. `SO_PEERCRED`) goes to the hub and differs by transport | owner, 2026-12-11; names not unique, lookup shows everything to every peer; addressing by name open |
 | Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
 | `timeout_ms` default 5000, limit 60000, out of range is `bad_request`, 1024 pending per peer then `busy` | my call |
 | Subscription pattern: `*` one segment, `**` any number, no predicates | my call |
@@ -789,7 +821,7 @@ Everything below is open; nothing is implemented.
 - **Instance addressing:** how messages name an instance and a `yangdb` datastore.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
   state to the standby; how peers pick a hub; how the active hub is decided.
-- **Framing and codec:** whether the stream frame header gets version and flags;
+- **Framing and codec:** the meaning of the frame flags (fragment, compressed; none defined);
   the frame size limit as a hub setting; fragmentation or priority so that large messages do
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
@@ -822,7 +854,7 @@ Everything below is open; nothing is implemented.
 - **Snapshot splitting:** the initial content of a subscription is sent as several `state` messages followed by `synced`; the rule that cuts it (for example at most N paths or about `max_frame / 4` bytes per message) is not written; a single value larger than `max_frame` is refused with `bad_request` and fragmentation of such values is open.
 - **Message size:** measure real tree sizes (`ydb` and `yangdb` content, a subscription snapshot) before fixing the `max_frame` default.
 - **Buffering:** the proposed limits and the shared encoding in "Buffering" are not implemented; the default values are guesses; measure the cost of encoding per receiver before and after.
-- **Scheme aliases in code:** `unix-abstract` is not accepted by `Address::from_str` yet (it parses `us`, `uds`, `unix`, `uss`, `tcp`); add it with a success and a failure test and a CHANGELOG "Added" line when the transport trait is implemented.
+- **Implemented (branch `ipc-transport`):** the `Channel`/`Listener`/`Transport` traits, `StreamChannel`, the three transports, `unix-abstract://`, `#options` rejected, a send queue limit, one encoding per `Patch`. The frame header has the 2-byte flags field (no flag defined). Not done: a write deadline, `max_message` negotiated in the handshake (the limits are 64 MiB and a 128 MiB queue, fixed in code, until the handshake exists), `SO_PEERCRED` is read into `Remote::credentials` (pid, uid, gid; Unix sockets only, `None` for TCP) but nothing uses it yet, transport options (`mode`, `backlog`), and encoding once for the other message kinds (`send` still encodes per call).
 - **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
 - **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
   current code has no limit).

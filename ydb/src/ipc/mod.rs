@@ -6,77 +6,20 @@
 /// Channel addresses and connection options.
 pub mod addr;
 pub(crate) mod proto;
+pub(crate) mod transport;
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::fd::{AsRawFd, RawFd};
-use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use mio::event::Source;
-use mio::{Events, Interest, Poll, Registry, Token};
+use mio::{Events, Interest, Poll, Token};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use addr::{Address, ConnectOptions};
 use proto::Msg;
-
-enum Stream {
-    Unix(mio::net::UnixStream),
-    Tcp(mio::net::TcpStream),
-}
-
-impl Read for Stream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Stream::Unix(s) => s.read(buf),
-            Stream::Tcp(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for Stream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Stream::Unix(s) => s.write(buf),
-            Stream::Tcp(s) => s.write(buf),
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Source for Stream {
-    fn register(&mut self, r: &Registry, t: Token, i: Interest) -> io::Result<()> {
-        match self {
-            Stream::Unix(s) => s.register(r, t, i),
-            Stream::Tcp(s) => s.register(r, t, i),
-        }
-    }
-    fn reregister(&mut self, r: &Registry, t: Token, i: Interest) -> io::Result<()> {
-        match self {
-            Stream::Unix(s) => s.reregister(r, t, i),
-            Stream::Tcp(s) => s.reregister(r, t, i),
-        }
-    }
-    fn deregister(&mut self, r: &Registry) -> io::Result<()> {
-        match self {
-            Stream::Unix(s) => s.deregister(r),
-            Stream::Tcp(s) => s.deregister(r),
-        }
-    }
-}
-
-enum ListenerKind {
-    Unix(mio::net::UnixListener),
-    Tcp(mio::net::TcpListener),
-}
-
-struct Listener {
-    addr: String,
-    kind: ListenerKind,
-    unlink: Option<PathBuf>,
-}
+use transport::{Channel, Limits, Listener, Queued};
 
 /// What we know about the other end of a connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,10 +41,13 @@ pub(crate) struct Conn {
     /// Our options on this channel (meaningful for outbound connections).
     pub opts: ConnectOptions,
     pub peer: Option<PeerInfo>,
-    stream: Stream,
-    rbuf: Vec<u8>,
-    wbuf: Vec<u8>,
+    chan: Box<dyn Channel>,
     want_write: bool,
+}
+
+struct Bound {
+    addr: String,
+    listener: Box<dyn Listener>,
 }
 
 pub(crate) enum IpcEvent {
@@ -117,7 +63,8 @@ pub(crate) struct Ipc {
     poll: Poll,
     events: Events,
     next: usize,
-    listeners: HashMap<Token, Listener>,
+    listeners: HashMap<Token, Bound>,
+    limits: Limits,
     pub conns: BTreeMap<Token, Conn>,
     dead: Vec<Token>,
 }
@@ -129,6 +76,7 @@ impl Ipc {
             events: Events::with_capacity(64),
             next: 1,
             listeners: HashMap::new(),
+            limits: Limits::default(),
             conns: BTreeMap::new(),
             dead: Vec::new(),
         })
@@ -153,50 +101,25 @@ impl Ipc {
         !self.listeners.is_empty() || self.conns.values().any(|c| c.outbound)
     }
 
+    /// Set the size limits of channels opened from now on.
+    #[cfg(test)]
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
     pub fn listen(&mut self, addr_str: &str, addr: &Address) -> Result<()> {
-        let (kind, unlink) = match addr {
-            Address::Unix(path) => {
-                if path.exists() {
-                    // A live publisher answers; a stale socket file is removed.
-                    if std::os::unix::net::UnixStream::connect(path).is_ok() {
-                        return Err(Error::AlreadyConnected(format!("{addr_str} is in use")));
-                    }
-                    let _ = std::fs::remove_file(path);
-                }
-                let l = std::os::unix::net::UnixListener::bind(path)?;
-                l.set_nonblocking(true)?;
-                (
-                    ListenerKind::Unix(mio::net::UnixListener::from_std(l)),
-                    Some(path.clone()),
-                )
-            }
-            Address::Abstract(name) => {
-                let sa = abstract_addr(name)?;
-                let l = std::os::unix::net::UnixListener::bind_addr(&sa)?;
-                l.set_nonblocking(true)?;
-                (
-                    ListenerKind::Unix(mio::net::UnixListener::from_std(l)),
-                    None,
-                )
-            }
-            Address::Tcp { host, port } => {
-                let host = if host.is_empty() { "0.0.0.0" } else { host };
-                let l = std::net::TcpListener::bind((host, *port))?;
-                l.set_nonblocking(true)?;
-                (ListenerKind::Tcp(mio::net::TcpListener::from_std(l)), None)
-            }
-        };
+        let mut listener = transport::transport_for(addr).listen(addr, self.limits)?;
         let t = self.token();
-        let mut l = Listener {
-            addr: addr_str.to_owned(),
-            kind,
-            unlink,
-        };
-        match &mut l.kind {
-            ListenerKind::Unix(u) => self.poll.registry().register(u, t, Interest::READABLE)?,
-            ListenerKind::Tcp(s) => self.poll.registry().register(s, t, Interest::READABLE)?,
-        }
-        self.listeners.insert(t, l);
+        self.poll
+            .registry()
+            .register(listener.source(), t, Interest::READABLE)?;
+        self.listeners.insert(
+            t,
+            Bound {
+                addr: addr_str.to_owned(),
+                listener,
+            },
+        );
         Ok(())
     }
 
@@ -206,39 +129,21 @@ impl Ipc {
         addr: &Address,
         opts: ConnectOptions,
     ) -> Result<Token> {
-        let stream = match addr {
-            Address::Unix(path) => {
-                let s = std::os::unix::net::UnixStream::connect(path)?;
-                s.set_nonblocking(true)?;
-                Stream::Unix(mio::net::UnixStream::from_std(s))
-            }
-            Address::Abstract(name) => {
-                let s = std::os::unix::net::UnixStream::connect_addr(&abstract_addr(name)?)?;
-                s.set_nonblocking(true)?;
-                Stream::Unix(mio::net::UnixStream::from_std(s))
-            }
-            Address::Tcp { host, port } => {
-                let host = if host.is_empty() { "127.0.0.1" } else { host };
-                let s = std::net::TcpStream::connect((host, *port))?;
-                s.set_nodelay(true)?;
-                s.set_nonblocking(true)?;
-                Stream::Tcp(mio::net::TcpStream::from_std(s))
-            }
-        };
-        Ok(self.add_conn(addr_str.to_owned(), stream, true, opts)?)
+        let chan = transport::transport_for(addr).connect(addr, self.limits)?;
+        Ok(self.add_conn(addr_str.to_owned(), chan, true, opts)?)
     }
 
     fn add_conn(
         &mut self,
         addr: String,
-        mut stream: Stream,
+        mut chan: Box<dyn Channel>,
         outbound: bool,
         opts: ConnectOptions,
     ) -> io::Result<Token> {
         let t = self.token();
         self.poll
             .registry()
-            .register(&mut stream, t, Interest::READABLE)?;
+            .register(chan.source(), t, Interest::READABLE)?;
         self.conns.insert(
             t,
             Conn {
@@ -246,9 +151,7 @@ impl Ipc {
                 outbound,
                 opts,
                 peer: None,
-                stream,
-                rbuf: Vec::new(),
-                wbuf: Vec::new(),
+                chan,
                 want_write: false,
             },
         );
@@ -267,13 +170,8 @@ impl Ipc {
             .collect();
         for t in ls {
             if let Some(mut l) = self.listeners.remove(&t) {
-                let _ = match &mut l.kind {
-                    ListenerKind::Unix(u) => self.poll.registry().deregister(u),
-                    ListenerKind::Tcp(s) => self.poll.registry().deregister(s),
-                };
-                if let Some(p) = &l.unlink {
-                    let _ = std::fs::remove_file(p);
-                }
+                let _ = self.poll.registry().deregister(l.listener.source());
+                // Dropping the listener removes its socket file.
                 found = true;
             }
         }
@@ -293,16 +191,43 @@ impl Ipc {
 
     fn drop_conn(&mut self, t: Token) -> Option<Conn> {
         let mut c = self.conns.remove(&t)?;
-        let _ = self.poll.registry().deregister(&mut c.stream);
+        let _ = self.poll.registry().deregister(c.chan.source());
         Some(c)
+    }
+
+    /// Encode `msg` once, to be sent to any number of connections with
+    /// [`Ipc::send_bytes`].
+    pub fn encode(msg: &Msg) -> Arc<[u8]> {
+        proto::encode(msg)
     }
 
     /// Queue `msg` on connection `t` and try to write it now.
     pub fn send(&mut self, t: Token, msg: &Msg) {
+        self.send_bytes(t, Ipc::encode(msg));
+    }
+
+    /// Queue an encoded message on connection `t` and try to write it now. A
+    /// connection whose queue is over its limit is closed: its peer is too slow.
+    pub fn send_bytes(&mut self, t: Token, msg: Arc<[u8]>) {
         let Some(c) = self.conns.get_mut(&t) else {
             return;
         };
-        c.wbuf.extend_from_slice(&proto::encode(msg));
+        match c.chan.send(msg) {
+            Ok(Queued::Ok) => {}
+            Ok(Queued::Full) => {
+                log::warn!(
+                    "ydb: closing {}: {} bytes are waiting to be sent",
+                    c.addr,
+                    c.chan.queued_bytes()
+                );
+                self.dead.push(t);
+                return;
+            }
+            Err(e) => {
+                log::warn!("ydb: not sending on {}: {e}", c.addr);
+                return;
+            }
+        }
         if self.flush(t).is_err() {
             self.dead.push(t);
         }
@@ -310,25 +235,14 @@ impl Ipc {
 
     /// True while any connection has unsent data.
     pub fn pending_output(&self) -> bool {
-        self.conns.values().any(|c| !c.wbuf.is_empty())
+        self.conns.values().any(|c| c.chan.queued_bytes() > 0)
     }
 
     fn flush(&mut self, t: Token) -> io::Result<()> {
         let Some(c) = self.conns.get_mut(&t) else {
             return Ok(());
         };
-        while !c.wbuf.is_empty() {
-            match c.stream.write(&c.wbuf) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(n) => {
-                    c.wbuf.drain(..n);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
-        let want = !c.wbuf.is_empty();
+        let want = !c.chan.flush()?;
         if want != c.want_write {
             let interest = if want {
                 Interest::READABLE | Interest::WRITABLE
@@ -337,7 +251,7 @@ impl Ipc {
             };
             self.poll
                 .registry()
-                .reregister(&mut c.stream, t, interest)?;
+                .reregister(c.chan.source(), t, interest)?;
             c.want_write = want;
         }
         Ok(())
@@ -396,25 +310,19 @@ impl Ipc {
 
     fn accept(&mut self, t: Token, out: &mut Vec<IpcEvent>) {
         loop {
-            let Some(l) = self.listeners.get(&t) else {
+            let Some(l) = self.listeners.get_mut(&t) else {
                 return;
             };
             let addr = l.addr.clone();
-            let res = match &l.kind {
-                ListenerKind::Unix(u) => u.accept().map(|(s, _)| Stream::Unix(s)),
-                ListenerKind::Tcp(s) => s.accept().map(|(s, _)| {
-                    let _ = s.set_nodelay(true);
-                    Stream::Tcp(s)
-                }),
-            };
-            match res {
-                Ok(stream) => match self.add_conn(addr, stream, false, ConnectOptions::publisher())
-                {
-                    Ok(ct) => out.push(IpcEvent::Accepted(ct)),
-                    Err(e) => log::warn!("ydb: registering accepted connection failed: {e}"),
-                },
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            match l.listener.accept() {
+                Ok(Some(chan)) => {
+                    log::debug!("ydb: accepted {} on {addr}", chan.remote().address);
+                    match self.add_conn(addr, chan, false, ConnectOptions::publisher()) {
+                        Ok(ct) => out.push(IpcEvent::Accepted(ct)),
+                        Err(e) => log::warn!("ydb: registering accepted connection failed: {e}"),
+                    }
+                }
+                Ok(None) => return,
                 Err(e) => {
                     log::warn!("ydb: accept failed: {e}");
                     return;
@@ -427,27 +335,19 @@ impl Ipc {
         let Some(c) = self.conns.get_mut(&t) else {
             return;
         };
-        let mut buf = [0u8; 16 * 1024];
-        let mut closed = false;
-        loop {
-            match c.stream.read(&mut buf) {
-                Ok(0) => {
-                    closed = true;
-                    break;
+        let mut raw = Vec::new();
+        let mut closed = match c.chan.receive(&mut raw) {
+            Ok(open) => !open,
+            Err(e) => {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    log::warn!("ydb: dropping connection on {}: {e}", c.addr);
                 }
-                Ok(n) => c.rbuf.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => {
-                    closed = true;
-                    break;
-                }
+                true
             }
-        }
-        loop {
-            match proto::decode(&mut c.rbuf) {
-                Ok(Some(m)) => out.push(IpcEvent::Message(t, m)),
-                Ok(None) => break,
+        };
+        for bytes in raw {
+            match proto::decode(&bytes) {
+                Ok(m) => out.push(IpcEvent::Message(t, m)),
                 Err(e) => {
                     log::warn!("ydb: dropping connection on {}: {e}", c.addr);
                     closed = true;
@@ -467,15 +367,110 @@ impl Drop for Ipc {
         for t in tokens {
             let _ = self.flush(t);
         }
-        for l in self.listeners.values() {
-            if let Some(p) = &l.unlink {
-                let _ = std::fs::remove_file(p);
-            }
-        }
+        // Dropping the listeners removes their socket files.
     }
 }
 
-fn abstract_addr(name: &str) -> io::Result<std::os::unix::net::SocketAddr> {
-    use std::os::linux::net::SocketAddrExt;
-    std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::time::Instant;
+
+    fn abstract_name(tag: &str) -> String {
+        format!("ydb-ipc-{tag}-{}-{}", std::process::id(), {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        })
+    }
+
+    /// A server `Ipc` with one accepted connection and the raw client socket.
+    fn connected(limits: Limits) -> (Ipc, Token, std::os::unix::net::UnixStream) {
+        use std::os::linux::net::SocketAddrExt;
+        let name = abstract_name("q");
+        let mut ipc = Ipc::new().unwrap();
+        ipc.set_limits(limits);
+        let uri = format!("unix-abstract://{name}");
+        ipc.listen(&uri, &uri.parse().unwrap()).unwrap();
+        let sa = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+        let client = std::os::unix::net::UnixStream::connect_addr(&sa).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "not accepted");
+            for e in ipc.poll(Some(Duration::from_millis(10))).unwrap() {
+                if let IpcEvent::Accepted(t) = e {
+                    return (ipc, t, client);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_that_keeps_up_is_not_closed_and_gets_every_byte() {
+        let limits = Limits {
+            max_frame: 1 << 20,
+            send_queue: 1 << 20,
+        };
+        let (mut ipc, t, mut client) = connected(limits);
+        let reader = std::thread::spawn(move || {
+            let mut got = 0usize;
+            let mut buf = [0u8; 65536];
+            while got < 3 * (400_000 + transport::HEADER_LEN) {
+                got += client.read(&mut buf).unwrap();
+            }
+            got
+        });
+        for _ in 0..3 {
+            ipc.send_bytes(t, vec![1u8; 400_000].into());
+            // Keep serving so that queued bytes are written as the reader drains.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ipc.pending_output() {
+                assert!(Instant::now() < deadline, "output not drained");
+                for e in ipc.poll(Some(Duration::from_millis(5))).unwrap() {
+                    assert!(!matches!(e, IpcEvent::Closed { .. }), "closed too early");
+                }
+            }
+        }
+        assert_eq!(
+            reader.join().unwrap(),
+            3 * (400_000 + transport::HEADER_LEN)
+        );
+        assert!(ipc.conns.contains_key(&t));
+    }
+
+    #[test]
+    fn a_peer_that_does_not_read_is_closed_when_its_queue_is_full() {
+        let limits = Limits {
+            max_frame: 1 << 20,
+            send_queue: 600 * 1024,
+        };
+        let (mut ipc, t, _client) = connected(limits);
+        // The client never reads: the kernel buffer fills, then the queue.
+        for _ in 0..100 {
+            ipc.send_bytes(t, vec![1u8; 500 * 1024].into());
+        }
+        let events = ipc.poll(Some(Duration::from_millis(10))).unwrap();
+        assert!(
+            events.iter().any(|e| matches!(e, IpcEvent::Closed { .. })),
+            "the slow peer was not closed"
+        );
+        assert!(!ipc.conns.contains_key(&t));
+    }
+
+    #[test]
+    fn a_message_over_the_frame_limit_is_not_sent_and_does_not_close_the_connection() {
+        let limits = Limits {
+            max_frame: 1000,
+            send_queue: 1 << 20,
+        };
+        let (mut ipc, t, _client) = connected(limits);
+        ipc.send_bytes(t, vec![1u8; 1001].into());
+        let events = ipc.poll(Some(Duration::from_millis(10))).unwrap();
+        assert!(events.is_empty());
+        assert!(ipc.conns.contains_key(&t));
+        assert!(!ipc.pending_output());
+    }
 }

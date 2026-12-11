@@ -1252,12 +1252,12 @@ impl Ydb {
         if targets.is_empty() {
             return;
         }
-        let msg = Msg::Patch {
+        let msg = Ipc::encode(&Msg::Patch {
             origin: self.id.to_string(),
             changes: changes.iter().map(WireChange::from_change).collect(),
-        };
+        });
         for t in targets {
-            ipc.send(t, &msg);
+            ipc.send_bytes(t, msg.clone());
         }
     }
 
@@ -1275,9 +1275,9 @@ impl Ydb {
         if targets.is_empty() {
             return;
         }
-        let msg = Msg::Patch { origin, changes };
+        let msg = Ipc::encode(&Msg::Patch { origin, changes });
         for t in targets {
-            ipc.send(t, &msg);
+            ipc.send_bytes(t, msg.clone());
         }
     }
 

@@ -9,6 +9,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+- **Peer credentials of Unix socket connections** are read from the kernel (`SO_PEERCRED`: pid, uid, gid) into the transport's `Remote`; nothing uses them yet (authorization is open).
+- **Scheme names `unix://` and `unix-abstract://`** for the IPC addresses; `us://`, `uds://` and `uss://` stay as aliases.
 - **Data operations (XPath conformance branch, PR #7):** `validate_input`, `validate_output`
   and `validate_notification` (`SchemaSet` and `Ydb`) check the parameters of `rpc`, `action`
   and `notification`, with `when` and `must` evaluated at the operation node (RFC 7950 §6.4.1,
@@ -30,6 +32,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- **IPC transport layer** (`docs/ipc-design.md`, "Transport trait"; **the frame header is now 6 bytes, a `u32` length and a `u16` flags field that must be 0, so this version cannot talk to the earlier one**): sockets sit behind `Channel`/`Listener`/`Transport` traits; a peer whose send queue passes 128 MiB is disconnected instead of growing the queue without limit; a `Patch` is encoded once for all subscribers; a frame length above the limit is refused as soon as its 4 length bytes arrive. An address may end in `#options`; no option is defined, so `tcp://h:1#x=1` is now `InvalidAddress` (a Unix socket path that contains `#` no longer works).
 - `must` is also checked on nodes that exist only through a default (a leaf or leaf-list
   `default`, a non-presence container) (§7.5.3, §6.4.1).
 - `when` expressions are evaluated in dependency order, a node under a false `when` is hidden

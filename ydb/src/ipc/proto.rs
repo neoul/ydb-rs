@@ -1,4 +1,4 @@
-//! Wire protocol: length-prefixed (u32 big-endian) JSON messages.
+//! Wire protocol: JSON messages (the transport frames them, see `transport`).
 
 use serde::{Deserialize, Serialize};
 
@@ -6,9 +6,6 @@ use crate::change::{Change, Op};
 use crate::error::{Error, Result};
 use crate::node::{Kind, Node};
 use crate::path::Path;
-
-/// Largest accepted frame.
-pub(crate) const MAX_FRAME: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -148,31 +145,16 @@ pub(crate) fn snapshot(base: &Path, node: &Node, filter: Option<&str>) -> Vec<Wi
     out
 }
 
-pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
-    let body = serde_json::to_vec(msg).expect("messages always serialize");
-    let mut out = Vec::with_capacity(body.len() + 4);
-    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    out.extend_from_slice(&body);
-    out
+/// The bytes of one message (JSON). The transport adds the framing.
+pub(crate) fn encode(msg: &Msg) -> std::sync::Arc<[u8]> {
+    serde_json::to_vec(msg)
+        .expect("messages always serialize")
+        .into()
 }
 
-/// Take one complete frame from the front of `buf`.
-pub(crate) fn decode(buf: &mut Vec<u8>) -> Result<Option<Msg>> {
-    if buf.len() < 4 {
-        return Ok(None);
-    }
-    let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-    if len > MAX_FRAME {
-        return Err(Error::Protocol(format!(
-            "frame of {len} bytes is too large"
-        )));
-    }
-    if buf.len() < 4 + len {
-        return Ok(None);
-    }
-    let msg = serde_json::from_slice(&buf[4..4 + len]).map_err(|e| Error::Protocol(e.to_string()));
-    buf.drain(..4 + len);
-    msg.map(Some)
+/// Read one message from the bytes the transport delivered.
+pub(crate) fn decode(bytes: &[u8]) -> Result<Msg> {
+    serde_json::from_slice(bytes).map_err(|e| Error::Protocol(e.to_string()))
 }
 
 #[cfg(test)]
@@ -180,7 +162,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn framing() {
+    fn a_message_survives_encode_and_decode() {
         let m = Msg::Patch {
             origin: "a.1".into(),
             changes: vec![WireChange::create(
@@ -189,19 +171,21 @@ mod tests {
                 false,
             )],
         };
-        let mut buf = encode(&m);
-        buf.extend(encode(&Msg::SyncRequest {
+        assert_eq!(decode(&encode(&m)).unwrap(), m);
+        let r = Msg::SyncRequest {
             id: 7,
             paths: vec![Path::root()],
-        }));
-        let tail = buf.split_off(buf.len() - 3);
-        assert_eq!(decode(&mut buf).unwrap(), Some(m));
-        assert_eq!(decode(&mut buf).unwrap(), None);
-        buf.extend(tail);
+        };
+        assert_eq!(decode(&encode(&r)).unwrap(), r);
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_message_are_a_protocol_error() {
+        assert!(matches!(decode(b"not json"), Err(Error::Protocol(_))));
         assert!(matches!(
-            decode(&mut buf).unwrap(),
-            Some(Msg::SyncRequest { id: 7, .. })
+            decode(br#"{"type":"nonsense"}"#),
+            Err(Error::Protocol(_))
         ));
-        assert!(buf.is_empty());
+        assert!(matches!(decode(b""), Err(Error::Protocol(_))));
     }
 }
