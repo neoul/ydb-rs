@@ -30,10 +30,13 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
 
 - **Nothing goes into `main` directly; it changes only by merging a pull request.**
   Work on a feature branch (one per feature, for example "YANG 1.0/1.1 support").
-  Make small changes as separate commits on that branch and push the branch. When the
-  feature is complete, open one pull request for the whole branch. Do not open a
-  pull request per small change, and do not stack pull requests on each other. Do not
-  merge a pull request without the owner's say-so.
+  Make small changes as separate commits on that branch and push the branch. Open a
+  pull request when a coherent, tested part of the feature is done; a large feature may
+  be split into several pull requests, one after another. Keep at most one open pull
+  request per feature: start the next branch from `main` after the previous one is merged,
+  or, when the owner says so, from the previous branch (then say in the description which
+  pull request it builds on). Do not open a pull request per tiny change. Do not merge a
+  pull request without the owner's say-so.
 
 - **Standards: download, read, and keep them in `docs/standards/`.** Before designing or
   implementing anything a standard (RFC, YANG module, ...) governs, download its
