@@ -49,6 +49,24 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Event** | no | matching subscribers that exist now | notifications, telemetry samples |
 | **Request / Response** | no | the owner of the path, then the answer goes back | commands (today's `whisper` is one) |
 
+### Control messages: `ping`
+
+`ping` is a session message, not one of the three kinds above: it carries no data, is not
+stored, not routed and gets no reply (my call, 2026-12-11). It exists to keep the lease (see
+"Liveliness"); any other message does the same job, so a peer sends `ping` only when it has
+nothing else to send.
+
+```yaml
+type: ping
+mid: 12        # optional, like on every message
+```
+
+- Peer to hub: every `lease_ms / 3` when idle. Hub to peer: every `heartbeat_ms` when idle.
+- The receiver only notes the time; it does not answer. (A round-trip probe would need a
+  `pong`; not planned.)
+- It has no `id`, so the one-reply rule does not apply; it has no payload; a `ping` with other
+  fields is `bad_request`.
+
 ## Ownership
 
 - The owner of a node is decided by the claims that cover it. **Longest prefix wins**: if P1
@@ -167,6 +185,26 @@ payload:                     timeout_ms: 4990  # time left    state: reset
                                action: reset
 ```
 
+### Error codes
+
+Used in `status: error` replies (`code`, and a `message` for people). The hub makes all of
+them except `denied` and `invalid` when the owner or the datastore says so (my call).
+
+| Code | Meaning | Made by |
+|---|---|---|
+| `bad_request` | the message is malformed or a value is out of range (`timeout_ms`, pattern, an `id` already pending) | hub |
+| `no_owner` | nobody owns the path | hub |
+| `owner_lost` | the owner was lost while the request was pending | hub |
+| `timeout` | no answer within `timeout_ms` | hub |
+| `connection_lost` | the connection to the hub closed while the call was pending | the local library |
+| `not_owner` | a write by a peer that does not own the node (option `reject`) | hub |
+| `denied` | the owner or the datastore refuses (not allowed) | owner or hub |
+| `invalid` | the value fails validation (`yangdb` schema) | hub |
+| `busy` | the peer already has 1024 pending requests; try again later, nothing was forwarded | hub |
+
+`busy` is a refusal because of load, not of the request: the same request may succeed later.
+It is not used for a slow owner (that is `timeout`).
+
 ### Message id
 
 An optional field `mid` on every message, separate from the request `id` (owner's request,
@@ -200,7 +238,7 @@ is **60000**. A value that is zero, negative, not a number or above the limit is
 with `bad_request` and the request is not forwarded: the hub does not clip the value, because
 the requester would not know it was shortened. There is no "wait forever". Each peer may have
 at most **1024** pending requests; the next one gets `busy` (a new error code, next to
-`timeout`, `no_owner` and the others). `timeout` itself is made later by the hub, when a valid
+`timeout`, `no_owner` and the others, see "Error codes"). `timeout` itself is made later by the hub, when a valid
 request got no answer in time.
 
 ### The API
