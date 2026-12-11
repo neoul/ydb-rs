@@ -86,6 +86,25 @@ pub enum Error {
     /// `in-use`, app-tag `locked`).
     #[error("in use: {0}")]
     InUse(String),
+    /// A `create` found that the data exists (RFC 6241 §7.2 `data-exists`).
+    #[error("data exists: {0}")]
+    DataExists(String),
+    /// A `delete` or `none` found that the data does not exist (RFC 6241 §7.2
+    /// `data-missing`).
+    #[error("data missing: {0}")]
+    DataMissing(String),
+    /// Two updates of a `union_replace` set the same leaf to two values (gNMI
+    /// `union_replace` §5.3.3.2, §5.3.4: `INVALID_ARGUMENT`).
+    #[error("conflict: {0}")]
+    Conflict(String),
+    /// An `insert` names an entry that does not exist, or a bad key (RFC 7950 §15.7,
+    /// §8.3.1 `bad-attribute`, app-tag `missing-instance`).
+    #[error("bad attribute: {0}")]
+    BadAttribute(String),
+    /// An `insert` was used on a node that is not an `ordered-by user` list or leaf-list
+    /// (RFC 7950 §8.3.1 `unknown-attribute`).
+    #[error("unknown attribute: {0}")]
+    UnknownAttribute(String),
     /// An argument has a value that is not allowed: a lock id that is not held by the
     /// session or is already taken (RFC 5717 §2.4.2 `invalid-value`).
     #[error("invalid value: {0}")]
@@ -96,13 +115,18 @@ pub enum Error {
 }
 
 impl Error {
-    /// The NETCONF `error-tag` (RFC 6241 Appendix A) for lock errors, else `None`:
-    /// `lock-denied`, `in-use`, `invalid-value`.
+    /// The NETCONF `error-tag` (RFC 6241 Appendix A) for lock and edit errors, else `None`:
+    /// `lock-denied`, `in-use`, `invalid-value`, `data-exists`, `data-missing`, `bad-attribute`,
+    /// `unknown-attribute`.
     pub fn error_tag(&self) -> Option<&'static str> {
         match self {
             Error::LockDenied { .. } => Some("lock-denied"),
             Error::InUse(_) => Some("in-use"),
             Error::InvalidValue(_) => Some("invalid-value"),
+            Error::DataExists(_) => Some("data-exists"),
+            Error::DataMissing(_) => Some("data-missing"),
+            Error::BadAttribute(_) => Some("bad-attribute"),
+            Error::UnknownAttribute(_) => Some("unknown-attribute"),
             _ => None,
         }
     }
@@ -111,6 +135,7 @@ impl Error {
     pub fn error_app_tag(&self) -> Option<&'static str> {
         match self {
             Error::InUse(_) => Some("locked"),
+            Error::BadAttribute(_) => Some("missing-instance"),
             _ => None,
         }
     }

@@ -278,13 +278,20 @@ impl Ydb {
     /// many existed.
     pub fn remove(&mut self, path: &str) -> Result<usize> {
         let expr = Expr::parse(path)?;
+        let matching = |root: &Node| -> Vec<Path> {
+            select(root, &expr).into_iter().map(|(p, _)| p).collect()
+        };
         let mut targets = if expr.is_concrete() {
-            resolve_for_write(&self.root, &expr)?
+            match resolve_for_write(&self.root, &expr) {
+                Ok(t) => t,
+                // A list entry that names a subset of the keys (`[dst=10]` of a list with
+                // the keys `dst` and `via`) stands for every entry that matches
+                // (gNMI §3.4.6).
+                Err(Error::PathMismatch(_)) => matching(&self.root),
+                Err(e) => return Err(e),
+            }
         } else {
-            select(&self.root, &expr)
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect()
+            matching(&self.root)
         };
         // Later sequence entries first, so earlier indexes stay valid.
         targets.sort();
@@ -678,6 +685,24 @@ impl Ydb {
         match self.mount_of(p) {
             Some((m, rel)) => (Some(&*m.schema), rel),
             None => (self.schema.as_ref(), p.clone()),
+        }
+    }
+
+    /// What the list or leaf-list at `p` is: `Some((is_list, user_ordered))`, from the
+    /// schema or else from the tag of the node; `None` for any other node.
+    pub(crate) fn order_of(&self, p: &Path) -> Option<(bool, bool)> {
+        let (s, rel) = self.schema_of(p);
+        if let Some(Found::Node(sn)) = s.and_then(|s| s.find(&rel)) {
+            return match sn.kind {
+                SKind::List { user_ordered, .. } => Some((true, user_ordered)),
+                SKind::LeafList { user_ordered, .. } => Some((false, user_ordered)),
+                _ => None,
+            };
+        }
+        match self.root.at_path(p)?.schema()? {
+            Schema::List { user_ordered, .. } => Some((true, user_ordered)),
+            Schema::LeafList { user_ordered } => Some((false, user_ordered)),
+            _ => None,
         }
     }
 

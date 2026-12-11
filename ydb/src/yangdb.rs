@@ -25,8 +25,8 @@ use serde_json::{json, Value as J};
 use crate::change::{Change, Op};
 use crate::db::Ydb;
 use crate::error::{Error, Result};
-use crate::node::Node;
-use crate::path::Path;
+use crate::node::{Node, Value};
+use crate::path::{Expr, Path, Seg};
 use crate::schema::{Issue, SchemaSet};
 
 /// The three datastores (RFC 8342 names).
@@ -82,6 +82,334 @@ pub struct Yangdb {
     next_lock: u32,
     persist: Option<Persist>,
     seq: u64,
+}
+
+/// What an [`Edit`] does (RFC 6241 §7.2, gNMI §3.4.4; docs/yangdb-apply-design.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditOp {
+    /// Merge the value at the path; create the parents.
+    Merge,
+    /// Delete the node at the path if it exists, then write the value there.
+    Replace,
+    /// Like `Merge`, but the node must not exist (`data-exists`).
+    Create,
+    /// Delete the nodes at the path; there must be some (`data-missing`).
+    Delete,
+    /// Delete the nodes at the path; a missing node is no error.
+    Remove,
+    /// Change nothing; the node must exist (`data-missing`).
+    None,
+}
+
+/// The `insert` attribute of NETCONF (RFC 7950 §7.8.6): where an entry of an
+/// `ordered-by user` list goes. For a list, the text of `Before` and `After` is the key
+/// predicates of the entry that is named (`[name=ann]`). For a leaf-list it is the value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Insert {
+    /// At the start.
+    First,
+    /// At the end.
+    Last,
+    /// Before the entry that is named.
+    Before(String),
+    /// After the entry that is named.
+    After(String),
+}
+
+/// One step of [`Yangdb::apply`]: an operation, a path and, for `Merge`, `Replace` and
+/// `Create`, a YAML value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    /// Where to put the entry of an `ordered-by user` list or leaf-list (RFC 7950 §7.8.6,
+    /// §7.7.9); `None` leaves the order alone.
+    pub insert: Option<Insert>,
+    /// What to do.
+    pub op: EditOp,
+    /// The path (`/` is the whole store).
+    pub path: String,
+    /// The value, for `Merge`, `Replace` and `Create` only.
+    pub yaml: Option<String>,
+}
+
+impl Edit {
+    fn with(op: EditOp, path: &str, yaml: Option<&str>) -> Edit {
+        Edit {
+            insert: None,
+            op,
+            path: path.to_owned(),
+            yaml: yaml.map(str::to_owned),
+        }
+    }
+    /// The same edit with an `insert` place. Only `Merge`, `Replace` and `Create` take it.
+    pub fn with_insert(mut self, insert: Insert) -> Edit {
+        self.insert = Some(insert);
+        self
+    }
+    /// A `Merge` of `yaml` at `path`.
+    pub fn merge(path: &str, yaml: &str) -> Edit {
+        Edit::with(EditOp::Merge, path, Some(yaml))
+    }
+    /// A `Replace` of the node at `path` by `yaml`.
+    pub fn replace(path: &str, yaml: &str) -> Edit {
+        Edit::with(EditOp::Replace, path, Some(yaml))
+    }
+    /// A `Create` of `yaml` at `path`.
+    pub fn create(path: &str, yaml: &str) -> Edit {
+        Edit::with(EditOp::Create, path, Some(yaml))
+    }
+    /// A `Delete` of the nodes at `path`.
+    pub fn delete(path: &str) -> Edit {
+        Edit::with(EditOp::Delete, path, None)
+    }
+    /// A `Remove` of the nodes at `path`.
+    pub fn remove(path: &str) -> Edit {
+        Edit::with(EditOp::Remove, path, None)
+    }
+    /// A `None` check that the node at `path` exists.
+    pub fn none(path: &str) -> Edit {
+        Edit::with(EditOp::None, path, None)
+    }
+}
+
+/// The area that an edit touches, for the lock check: the path itself, or for a path with a
+/// wildcard the part before the first wildcard (gNMI §3.4.6 allows a wildcard in `delete`).
+fn scope(path: &str) -> Result<Path> {
+    Ok(Expr::parse(path)?.concrete_prefix())
+}
+
+fn is_root(path: &str) -> Result<bool> {
+    Ok(Expr::parse(path)?.steps.is_empty())
+}
+
+fn exists(db: &mut Ydb, path: &str) -> Result<bool> {
+    if is_root(path)? {
+        return Ok(!db.root().is_empty());
+    }
+    Ok(!db.query(path)?.is_empty())
+}
+
+fn write_at(db: &mut Ydb, path: &str, yaml: &str) -> Result<()> {
+    if norm(path)?.is_empty() {
+        db.write(yaml)
+    } else {
+        db.write_at(path, yaml).map(|_| ())
+    }
+}
+
+fn delete_at(db: &mut Ydb, path: &str) -> Result<usize> {
+    if is_root(path)? {
+        let n = usize::from(!db.root().is_empty());
+        db.clear();
+        Ok(n)
+    } else {
+        db.remove(path)
+    }
+}
+
+/// Where an ordered edit works: an entry of an `ordered-by user` list (the path names the
+/// entry), or the values of an `ordered-by user` leaf-list (the path names the leaf-list).
+enum Slot {
+    Entry { list: Path, key: String },
+    Values(Path),
+}
+
+fn slot_of(db: &Ydb, e: &Edit, path: &Path) -> Result<Option<Slot>> {
+    let unordered = || {
+        Error::UnknownAttribute(format!(
+            "`{}` is not an `ordered-by user` list or leaf-list",
+            e.path
+        ))
+    };
+    let slot = match path.segments().last() {
+        Some(s @ Seg::Keys(_)) if db.order_of(&path.parent()) == Some((true, true)) => {
+            Some(Slot::Entry {
+                list: path.parent(),
+                key: s.as_key().into_owned(),
+            })
+        }
+        _ if db.order_of(path) == Some((false, true)) => Some(Slot::Values(path.clone())),
+        _ => None,
+    };
+    match (&slot, &e.insert) {
+        (None, Some(_)) => Err(unordered()),
+        (Some(Slot::Entry { list, key }), Some(Insert::Before(r) | Insert::After(r))) => {
+            let rk = ref_key(r)?;
+            let has = |k: &str| match db.root().at_path(list).map(|n| &n.value) {
+                Some(Value::OMap(m)) => m.contains_key(k),
+                _ => false,
+            };
+            if rk == *key || !has(&rk) {
+                return Err(Error::BadAttribute(format!(
+                    "the entry `{r}` does not exist in `{list}`"
+                )));
+            }
+            Ok(slot)
+        }
+        (Some(Slot::Values(p)), Some(Insert::Before(r) | Insert::After(r))) => {
+            let has = db
+                .root()
+                .at_path(p)
+                .is_some_and(|n| n.children().any(|(_, c)| c.as_str() == Some(r.as_str())));
+            if !has {
+                return Err(Error::BadAttribute(format!(
+                    "the value `{r}` does not exist in `{p}`"
+                )));
+            }
+            Ok(slot)
+        }
+        _ => Ok(slot),
+    }
+}
+
+/// The internal key of the entry that the key predicates `[k=v]` name.
+fn ref_key(r: &str) -> Result<String> {
+    Path::parse(&format!("/x{r}"))
+        .ok()
+        .and_then(|p| match p.segments() {
+            [_, s @ Seg::Keys(_)] => Some(s.as_key().into_owned()),
+            _ => None,
+        })
+        .ok_or_else(|| Error::BadAttribute(format!("`{r}` is not key predicates like `[name=a]`")))
+}
+
+fn node_mut<'a>(n: &'a mut Node, p: &Path) -> Option<&'a mut Node> {
+    p.segments().iter().try_fold(n, |n, s| match &mut n.value {
+        Value::Map(m) => m.get_mut(s.as_key().as_ref()),
+        Value::OMap(m) => m.get_mut(s.as_key().as_ref()),
+        Value::Seq(q) => q.get_mut(s.as_index()?),
+        Value::Scalar(_) => None,
+    })
+}
+
+/// Put `item` (a position in a list of `len` items, where `named` is the position of the
+/// entry that `Before` or `After` names, after `item` left the list) as `at` says.
+fn target_pos(at: &Insert, len: usize, named: Option<usize>) -> usize {
+    match at {
+        Insert::First => 0,
+        Insert::Last => len,
+        Insert::Before(_) => named.unwrap_or(len),
+        Insert::After(_) => named.map_or(len, |i| i + 1),
+    }
+}
+
+fn place(
+    db: &mut Ydb,
+    slot: &Slot,
+    at: Option<&Insert>,
+    was: Option<usize>,
+    yaml: &str,
+) -> Result<()> {
+    let mut root = db.root().clone();
+    match slot {
+        Slot::Entry { list, key } => {
+            let Some(Node {
+                value: Value::OMap(m),
+                ..
+            }) = node_mut(&mut root, list)
+            else {
+                return Ok(());
+            };
+            let Some((k, v)) = m.shift_remove_entry(key) else {
+                return Ok(());
+            };
+            let pos = match at {
+                Some(a @ (Insert::Before(r) | Insert::After(r))) => {
+                    target_pos(a, m.len(), m.get_index_of(&ref_key(r)?))
+                }
+                Some(a) => target_pos(a, m.len(), None),
+                None => was.unwrap_or(m.len()).min(m.len()),
+            };
+            m.shift_insert(pos, k, v);
+        }
+        Slot::Values(p) => {
+            let Some(at) = at else { return Ok(()) };
+            let given = Node::from_yaml(yaml)?;
+            let values: Vec<String> = match given.as_str() {
+                Some(s) => vec![s.to_owned()],
+                None => given
+                    .children()
+                    .filter_map(|(_, c)| c.as_str().map(str::to_owned))
+                    .collect(),
+            };
+            let Some(Node {
+                value: Value::Seq(q),
+                ..
+            }) = node_mut(&mut root, p)
+            else {
+                return Ok(());
+            };
+            for v in values {
+                let Some(i) = q.iter().position(|c| c.as_str() == Some(v.as_str())) else {
+                    continue;
+                };
+                let item = q.remove(i).unwrap();
+                let named = match at {
+                    Insert::Before(r) | Insert::After(r) => {
+                        q.iter().position(|c| c.as_str() == Some(r.as_str()))
+                    }
+                    _ => None,
+                };
+                q.insert(target_pos(at, q.len(), named), item);
+            }
+        }
+    }
+    db.set_root(root);
+    Ok(())
+}
+
+fn apply_edit(db: &mut Ydb, e: &Edit) -> Result<()> {
+    let yaml = e.yaml.as_deref().unwrap_or("");
+    let ordered = matches!(e.op, EditOp::Merge | EditOp::Replace | EditOp::Create);
+    let slot = if ordered {
+        slot_of(db, e, &norm(&e.path)?)?
+    } else {
+        None
+    };
+    // `replace` and `merge` of an existing entry without `insert` keep its place (RFC 7950 §7.8.6)
+    let was = match &slot {
+        Some(Slot::Entry { list, key }) => match db.root().at_path(list).map(|n| &n.value) {
+            Some(Value::OMap(m)) => m.get_index_of(key),
+            _ => None,
+        },
+        _ => None,
+    };
+    let r = match e.op {
+        EditOp::Merge => write_at(db, &e.path, yaml),
+        EditOp::Replace => {
+            delete_at(db, &e.path)?;
+            write_at(db, &e.path, yaml)
+        }
+        EditOp::Create => {
+            if exists(db, &e.path)? {
+                return Err(Error::DataExists(e.path.clone()));
+            }
+            write_at(db, &e.path, yaml)
+        }
+        _ => return apply_plain(db, e),
+    };
+    r?;
+    match &slot {
+        Some(s) => place(db, s, e.insert.as_ref(), was, yaml),
+        None => Ok(()),
+    }
+}
+
+fn apply_plain(db: &mut Ydb, e: &Edit) -> Result<()> {
+    match e.op {
+        EditOp::Merge | EditOp::Replace | EditOp::Create => unreachable!(),
+        EditOp::Delete => match delete_at(db, &e.path)? {
+            0 => Err(Error::DataMissing(e.path.clone())),
+            _ => Ok(()),
+        },
+        EditOp::Remove => delete_at(db, &e.path).map(|_| ()),
+        EditOp::None => {
+            if exists(db, &e.path)? {
+                Ok(())
+            } else {
+                Err(Error::DataMissing(e.path.clone()))
+            }
+        }
+    }
 }
 
 fn norm(p: &str) -> Result<Path> {
@@ -374,10 +702,10 @@ impl Yangdb {
     {
         let at = norm(at)?;
         self.check_free(session, s, &at)?;
-        self.apply(s, f)
+        self.run_in(s, f)
     }
 
-    fn apply<F>(&mut self, s: Store, f: F) -> Result<Vec<Change>>
+    fn run_in<F>(&mut self, s: Store, f: F) -> Result<Vec<Change>>
     where
         F: FnOnce(&mut Ydb) -> Result<()>,
     {
@@ -426,6 +754,77 @@ impl Yangdb {
     pub fn remove(&mut self, session: &str, s: Store, path: &str) -> Result<Vec<Change>> {
         let p = path.to_owned();
         self.transaction(session, s, path, move |db| db.remove(&p).map(|_| ()))
+    }
+
+    /// Run `edits` in order as one transaction on the store `s` (docs/yangdb-apply-design.md).
+    /// If one edit fails, the store keeps its state from before the call. Another
+    /// session's lock on the path of an edit refuses the request.
+    pub fn apply(&mut self, session: &str, s: Store, edits: &[Edit]) -> Result<Vec<Change>> {
+        for e in edits {
+            let needs = matches!(e.op, EditOp::Merge | EditOp::Replace | EditOp::Create);
+            if !needs && e.insert.is_some() {
+                return Err(Error::InvalidValue(format!(
+                    "{:?} at `{}` does not take an insert place",
+                    e.op, e.path
+                )));
+            }
+            if needs != e.yaml.is_some() {
+                return Err(Error::InvalidValue(format!(
+                    "{:?} at `{}` {} a value",
+                    e.op,
+                    e.path,
+                    if needs { "needs" } else { "does not take" }
+                )));
+            }
+            self.check_free(session, s, &scope(&e.path)?)?;
+        }
+        let edits = edits.to_vec();
+        self.run_in(s, move |db| {
+            for e in &edits {
+                apply_edit(db, e)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The gNMI `union_replace` (docs/yangdb-apply-design.md): replace the whole store `s`
+    /// by the union of `updates`, each a path and a YAML value. It is one transaction. If two
+    /// updates set one leaf to two values, the call gives [`Error::Conflict`] and the store
+    /// keeps its state. The same value twice is no conflict, and the values of a leaf-list
+    /// are joined. Another session's lock on the store refuses the request.
+    pub fn union_replace(
+        &mut self,
+        session: &str,
+        s: Store,
+        updates: &[(&str, &str)],
+    ) -> Result<Vec<Change>> {
+        self.check_free(session, s, &Path::root())?;
+        let updates: Vec<(String, String)> = updates
+            .iter()
+            .map(|(p, y)| (p.to_string(), y.to_string()))
+            .collect();
+        self.run_in(s, move |db| {
+            delete_at(db, "/")?;
+            for (path, yaml) in &updates {
+                let before = db.root().clone();
+                write_at(db, path, yaml)?;
+                let mut changes = Vec::new();
+                diff_nodes(&before, db.root(), &Path::root(), &mut changes);
+                if let Some(c) = changes.iter().find(|c| {
+                    c.op == Op::Replace
+                        && matches!((&c.old, &c.new), (Some(o), Some(n))
+                            if o.is_scalar() && n.is_scalar() && o.as_str() != n.as_str())
+                }) {
+                    return Err(Error::Conflict(format!(
+                        "`{}` is set to `{}` and to `{}`",
+                        c.path,
+                        c.old.as_ref().and_then(Node::as_str).unwrap_or(""),
+                        c.new.as_ref().and_then(Node::as_str).unwrap_or("")
+                    )));
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Replace the whole store `to` with the content of `from` (`copy-config`).
