@@ -9,9 +9,35 @@ function, `Yangdb::apply`, that both protocols use through the command provider
 
 ## What the standards say
 
-Read: RFC 6241 §7.2 (`<edit-config>`), RFC 7950 §8.2 and §8.3 to §8.3.3, gNMI §3.4 to §3.4.7.
-Not read: RFC 7950 §7.8 (`insert`, `before`, `after` of ordered-by-user lists) and the gNMI
-`union_replace` document.
+Read: RFC 6241 §7.2 (`<edit-config>`), RFC 7950 §8.2 and §8.3 to §8.3.3, §7.7.7, §7.7.9, §7.8.6
+and §15.7 (`insert`), gNMI §3.4 to §3.4.7, and the `union_replace` document (all of it except
+the figure and the bootz and gNSI references). The first version of this document skipped
+`insert` and `union_replace` without a good reason. They are read now.
+
+### `insert` (RFC 7950 §7.8.6, §7.7.9, §15.7)
+
+- Only for a list or leaf-list that is `ordered-by user`. The attributes are `insert`
+  (`first`, `last`, `before`, `after`) and `key` (list) or `value` (leaf-list). `before` and
+  `after` need `key` or `value`, and it must name an existing entry.
+- `insert` works with `create`, `merge` and `replace`. With `merge` or `replace` on an
+  existing entry, the entry moves. Without `insert` an existing entry does not move.
+- `create` without `insert` puts the entry last.
+- Several entries in one request are handled one at a time, in the order of the request.
+  A `replace` of the whole list sets the order of the request.
+- Errors: `key` or `value` names a missing entry: `bad-attribute`, app-tag `missing-instance`
+  (§15.7). `before` or `after` with a bad key value: `bad-attribute` (§8.3.1). `insert` on a node
+  that is not an `ordered-by user` list: `unknown-attribute` (§8.3.1).
+- gNMI has no `insert`. gNMI `replace` of a whole list takes the order of the value.
+
+### `union_replace` (gNMI §3.4.1 and the `union_replace` document, §5.2.2, §5.3)
+
+- It replaces the whole configuration by the union of its `Update` messages. A request with
+  `union_replace` MUST NOT have `delete`, `replace` or `update` (gNMI §3.4).
+- The union comes from several origins (OpenConfig, native YANG, CLI). A conflict between two
+  origins is the error `INVALID_ARGUMENT` (§5.3.3.2, §5.3.4). A failure of the replacement is
+  `INTERNAL` and the rollback of §3.4.3 applies (§5.2.2).
+- The rules about factory defaults, bootz precedence and gNSI (§5.3.1, §5.3.2) belong to a
+  device with several origins. We have one data tree, so they do not apply.
 
 | Operation | NETCONF (RFC 6241 §7.2) | gNMI (§3.4) |
 |---|---|---|
@@ -71,6 +97,13 @@ Rules for the arguments:
 - Another session's lock on the path of an edit refuses the request (`in-use`, as for
   `transaction`).
 
+## `union_replace` with `apply`
+
+With one origin, `union_replace` is "remove all, then merge each `Update`":
+`[Remove("/"), Merge(p1, v1), Merge(p2, v2), ...]`. `apply` runs it as one transaction, so a
+failure keeps the old configuration. `apply` does not look for two `Update` messages that
+set one leaf to two values. `gnmid` must check this and return `INVALID_ARGUMENT`.
+
 ## The protocols
 
 - NETCONF `<edit-config>`: `netconfd` walks the `<config>` tree and makes one `Edit` for each
@@ -92,14 +125,18 @@ Rules for the arguments:
 - O1: the default value rule of gNMI `replace` (§3.4.4) is covered: a leaf that the request does
   not give is deleted, and `Ydb::get` returns its default (a test checks this for a leaf with a
   default). Whether the stored tree must hold the default value is not decided.
-- O2: `insert`, `before` and `after` for lists that are ordered by user (RFC 7950 §7.8) are not
-  supported. `Edit` has no field for them.
+- O2: `insert`, `key` and `value` (see above) are not supported. `Edit` has no field for them,
+  and `Merge`, `Replace` and `Create` never move an entry. The tag layer keeps the order of an
+  `ordered-by user` list (`yang.rs`), so the change is possible. The data that a request writes
+  with a whole list keeps the order of the request.
 - O3: the NETCONF `error-option` values `continue-on-error` and `rollback-on-error` are not
   supported. The behavior is always the rollback of gNMI.
 - O4: the key rules of gNMI §3.4.5 (a path with a subset of the keys, a key that conflicts with
   its own element) are not checked in `apply`. The path parser and `Ydb` decide today.
 - O5: a `Replace` of an entry in an `ordered-by user` list: the position of the new entry is not
   decided and no test covers it.
+- O6a: the `union_replace` conflict check (two `Update` messages that set one leaf to two
+  values) is not in `apply`. It is for `gnmid`.
 - O6: the NETCONF side (`netconfd`) and the gNMI side (`gnmid`) do not exist. The mapping above
   is a plan.
 - O7: `error-path` and `error-app-tag` for these errors are not carried on the wire

@@ -348,3 +348,34 @@ fn running_refuses_an_edit_that_breaks_a_constraint() {
     assert!(matches!(e, Error::Validation(_)), "{e}");
     assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r1"));
 }
+
+#[test]
+fn union_replace_is_remove_of_the_root_then_merges_in_one_transaction() {
+    let mut d = ds("union");
+    d.apply(
+        "a",
+        Store::Running,
+        &[
+            Edit::remove("/"),
+            Edit::merge("/system", "hostname: r9\n"),
+            Edit::merge("/other", "x: y\n"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r9"));
+    assert_eq!(get(&mut d, "/system/mtu"), None, "the old data is gone");
+    assert_eq!(get(&mut d, "/other/x").as_deref(), Some("y"));
+    // a failing step keeps the old configuration
+    let e = d
+        .apply(
+            "a",
+            Store::Running,
+            &[Edit::remove("/"), Edit::merge("/system", "mtu: 70000\n")],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, Error::Validation(_) | Error::InvalidValue(_)),
+        "{e}"
+    );
+    assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r9"));
+}
