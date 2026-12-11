@@ -797,3 +797,89 @@ fn a_key_in_the_data_that_conflicts_with_the_key_of_the_path_is_refused() {
         Some("1")
     );
 }
+
+#[test]
+fn union_replace_replaces_the_store_by_the_union_of_the_updates() {
+    let mut d = ds("union-ok");
+    d.union_replace(
+        "a",
+        Store::Running,
+        &[
+            ("/system", "hostname: r7\n"),
+            ("/system", "mtu: 900\n"),
+            ("/system", "mtu: 900\n"), // the same value twice is no conflict
+            ("/other", "x: y\n"),
+            ("/fw", "cipher: [p]\n"),
+            ("/fw", "cipher: [q]\n"), // the values of a leaf-list are joined
+        ],
+    )
+    .unwrap();
+    assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r7"));
+    assert_eq!(get(&mut d, "/system/mtu").as_deref(), Some("900"));
+    assert_eq!(get(&mut d, "/other/x").as_deref(), Some("y"));
+    assert_eq!(order(&mut d, "/fw/cipher"), "pq");
+    assert_eq!(
+        get(&mut d, "/system/user[name=ann]/uid"),
+        None,
+        "the old data is gone"
+    );
+    assert_eq!(routes(&mut d), "", "also the other containers");
+}
+
+#[test]
+fn union_replace_refuses_two_values_for_one_leaf_and_keeps_the_store() {
+    let mut d = ds("union-conflict");
+    for updates in [
+        vec![
+            ("/system", "hostname: r7\nmtu: 900\n"),
+            ("/system", "mtu: 1000\n"),
+        ],
+        vec![
+            ("/system", "hostname: r7\n"),
+            ("/system/user[name=zed]", "name: zed\nuid: 1\n"),
+            ("/system/user[name=zed]", "uid: 2\n"),
+        ],
+    ] {
+        let e = d.union_replace("a", Store::Running, &updates).unwrap_err();
+        assert!(matches!(e, Error::Conflict(_)), "{e}");
+    }
+    assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r1"));
+    assert_eq!(get(&mut d, "/system/mtu").as_deref(), Some("1500"));
+    assert_eq!(routes(&mut d), "10a,10b,20a");
+}
+
+#[test]
+fn union_replace_refuses_a_bad_value_a_missing_mandatory_leaf_and_a_lock() {
+    let mut d = ds("union-bad");
+    let e = d
+        .union_replace(
+            "a",
+            Store::Running,
+            &[("/system", "hostname: r7\nmtu: 70000\n")],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, Error::Validation(_) | Error::InvalidValue(_)),
+        "{e}"
+    );
+    // the container `system` exists, so its mandatory leaf `hostname` must be there
+    let e = d
+        .union_replace("a", Store::Running, &[("/system", "mtu: 5\n")])
+        .unwrap_err();
+    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r1"));
+    d.lock_subtree("b", Store::Running, "/other", None).unwrap();
+    let e = d
+        .union_replace("a", Store::Running, &[("/system", "hostname: r7\n")])
+        .unwrap_err();
+    assert!(matches!(e, Error::InUse(_)), "{e}");
+    assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r1"));
+}
+
+#[test]
+fn union_replace_of_the_candidate_may_leave_a_mandatory_leaf_out() {
+    let mut d = ds("union-candidate");
+    d.union_replace("a", Store::Candidate, &[("/other", "x: y\n")])
+        .unwrap();
+    assert_eq!(d.get(Store::Candidate, "/other/x").as_deref(), Some("y"));
+}

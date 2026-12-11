@@ -120,12 +120,18 @@ Rules for the arguments:
   `UnknownAttribute` (`unknown-attribute`) when the node is not an `ordered-by user` list or
   leaf-list.
 
-## `union_replace` with `apply`
+## `union_replace`
 
-With one origin, `union_replace` is "remove all, then merge each `Update`":
-`[Remove("/"), Merge(p1, v1), Merge(p2, v2), ...]`. `apply` runs it as one transaction, so a
-failure keeps the old configuration. `apply` does not look for two `Update` messages that
-set one leaf to two values. `gnmid` must check this and return `INVALID_ARGUMENT`.
+`Yangdb::union_replace(session, store, &[(path, yaml)])` replaces the whole store by the union
+of the updates, in one transaction. It runs `Remove /`, then merges each update in order. When
+a merge changes the value of a leaf that an earlier update set, the call gives
+`Error::Conflict` and the store keeps its state (gNMI `union_replace` §5.3.3.2, §5.3.4:
+`INVALID_ARGUMENT`). The same value twice is no conflict (§5.3.3.1, rule 2). The values of a
+leaf-list are joined. A lock of another session on the store refuses the request. The
+rollback of §5.2.2 (`INTERNAL`) is the rollback of the transaction.
+
+`gnmid` must still check that the request has no `delete`, `replace` or `update` with the
+`union_replace` (gNMI §3.4).
 
 ## The protocols
 
@@ -160,8 +166,10 @@ set one leaf to two values. `gnmid` must check this and return `INVALID_ARGUMENT
   and a key in the data that conflicts with the key of the path gives `Validation`. Tests cover both.
 - O5: done. A `Replace` of an entry in an `ordered-by user` list keeps the place of the entry
   (RFC 7950 §7.8.6).
-- O6a: the `union_replace` conflict check (two `Update` messages that set one leaf to two
-  values) is not in `apply`. It is for `gnmid`.
+- O6a: done. `Yangdb::union_replace` checks the conflict (see "`union_replace`" above). It compares the
+  values as text, so `1` and `01` for a number leaf count as two values. The check does not
+  look at the rules about origins (CLI, native, OpenConfig) of the `union_replace` document
+  §5.3, because ydb has one data tree.
 - O6: the NETCONF side (`netconfd`) and the gNMI side (`gnmid`) do not exist. The mapping above
   is a plan.
 - O7: `error-path` and `error-app-tag` for these errors are not carried on the wire

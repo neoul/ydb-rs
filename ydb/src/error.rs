@@ -93,6 +93,10 @@ pub enum Error {
     /// `data-missing`).
     #[error("data missing: {0}")]
     DataMissing(String),
+    /// Two updates of a `union_replace` set the same leaf to two values (gNMI
+    /// `union_replace` §5.3.3.2, §5.3.4: `INVALID_ARGUMENT`).
+    #[error("conflict: {0}")]
+    Conflict(String),
     /// An `insert` names an entry that does not exist, or a bad key (RFC 7950 §15.7,
     /// §8.3.1 `bad-attribute`, app-tag `missing-instance`).
     #[error("bad attribute: {0}")]

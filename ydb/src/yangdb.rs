@@ -787,6 +787,46 @@ impl Yangdb {
         })
     }
 
+    /// The gNMI `union_replace` (docs/yangdb-apply-design.md): replace the whole store `s`
+    /// by the union of `updates`, each a path and a YAML value. It is one transaction. If two
+    /// updates set one leaf to two values, the call gives [`Error::Conflict`] and the store
+    /// keeps its state. The same value twice is no conflict, and the values of a leaf-list
+    /// are joined. Another session's lock on the store refuses the request.
+    pub fn union_replace(
+        &mut self,
+        session: &str,
+        s: Store,
+        updates: &[(&str, &str)],
+    ) -> Result<Vec<Change>> {
+        self.check_free(session, s, &Path::root())?;
+        let updates: Vec<(String, String)> = updates
+            .iter()
+            .map(|(p, y)| (p.to_string(), y.to_string()))
+            .collect();
+        self.run_in(s, move |db| {
+            delete_at(db, "/")?;
+            for (path, yaml) in &updates {
+                let before = db.root().clone();
+                write_at(db, path, yaml)?;
+                let mut changes = Vec::new();
+                diff_nodes(&before, db.root(), &Path::root(), &mut changes);
+                if let Some(c) = changes.iter().find(|c| {
+                    c.op == Op::Replace
+                        && matches!((&c.old, &c.new), (Some(o), Some(n))
+                            if o.is_scalar() && n.is_scalar() && o.as_str() != n.as_str())
+                }) {
+                    return Err(Error::Conflict(format!(
+                        "`{}` is set to `{}` and to `{}`",
+                        c.path,
+                        c.old.as_ref().and_then(Node::as_str).unwrap_or(""),
+                        c.new.as_ref().and_then(Node::as_str).unwrap_or("")
+                    )));
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Replace the whole store `to` with the content of `from` (`copy-config`).
     pub fn copy(&mut self, session: &str, from: Store, to: Store) -> Result<Vec<Change>> {
         self.copy_subtree(session, from, to, "/")
