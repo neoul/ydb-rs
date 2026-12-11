@@ -9,6 +9,10 @@ pub mod addr;
 pub(crate) mod directory;
 #[allow(dead_code)] // used by the hub, built in the next step
 pub(crate) mod handshake;
+#[allow(dead_code)] // used by ydb-hub, built in the next step
+pub(crate) mod hub;
+#[allow(dead_code)] // used by the hub, built in the next step
+pub(crate) mod message;
 pub(crate) mod proto;
 #[allow(dead_code)] // used by the hub, built in the next step
 pub(crate) mod session;
