@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ydb::{Incoming, Peer, PeerOptions};
+use ydb::{DatastoreInfo, Incoming, Peer, PeerOptions};
 
 const USAGE: &str = "\
 usage: ypeer [options] COMMAND [ARGS]
@@ -22,8 +22,8 @@ commands:
 
 options:
   -a, --addr ADDR            hub address (default: $YDB_HUB or unix-abstract://yhub)
-  -D, --datastore NAME        datastore of the hub (default main)
-  -n, --name NAME            name of this peer (default ydb-cli)
+  -D, --datastore NAME       datastore of the hub (default: the first datastore of the hub)
+  -n, --name NAME            name of this peer (default ypeer)
   -p, --priority N           claim priority (default 0)
       --on-lost remove|stale|keep
                              what happens to the data when this peer is lost
@@ -59,7 +59,7 @@ fn install_signals() {
 
 struct Opts {
     addr: String,
-    datastore: String,
+    datastore: Option<String>,
     name: String,
     priority: i64,
     on_lost: Option<String>,
@@ -68,11 +68,32 @@ struct Opts {
     timeout: u64,
 }
 
+/// The datastore for a command: the one that the user named, or the first one of the hub.
+fn pick_datastore(wanted: Option<&str>, hub: &[DatastoreInfo]) -> Result<String, String> {
+    let names = || {
+        hub.iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match wanted {
+        Some(w) if hub.iter().any(|d| d.name == w) => Ok(w.to_owned()),
+        Some(w) => Err(format!(
+            "the hub has no datastore `{w}` (it has: {})",
+            names()
+        )),
+        None => hub
+            .first()
+            .map(|d| d.name.clone())
+            .ok_or_else(|| "the hub has no datastore".to_owned()),
+    }
+}
+
 fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut o = Opts {
         addr: std::env::var("YDB_HUB").unwrap_or_else(|_| "unix-abstract://yhub".into()),
-        datastore: "main".into(),
-        name: "ydb-cli".into(),
+        datastore: None,
+        name: "ypeer".into(),
         priority: 0,
         on_lost: None,
         initial: true,
@@ -85,7 +106,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let mut val = || it.next().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
             "-a" | "--addr" => o.addr = val()?,
-            "-D" | "--datastore" => o.datastore = val()?,
+            "-D" | "--datastore" => o.datastore = Some(val()?),
             "-n" | "--name" => o.name = val()?,
             "-p" | "--priority" => {
                 o.priority = val()?.parse().map_err(|_| "priority must be a number")?
@@ -122,13 +143,20 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     };
     install_signals();
     let mut p = Peer::connect(&o.addr, PeerOptions::new(&o.name))?;
-    let inst = o.datastore.clone();
+    let inst = if matches!(cmd.as_str(), "info" | "find") {
+        String::new()
+    } else {
+        pick_datastore(o.datastore.as_deref(), p.datastores())?
+    };
     match cmd.as_str() {
         "info" => {
             println!("peer: {}", p.id());
             println!("hub: {}", p.hub_id());
-            for (n, k) in p.datastores() {
-                println!("datastore: {n} ({k})");
+            for d in p.datastores() {
+                match &d.schema {
+                    Some(s) => println!("datastore: {} ({}, schema {s})", d.name, d.write_mode),
+                    None => println!("datastore: {} ({})", d.name, d.write_mode),
+                }
             }
             println!("lease_ms: {}", p.lease().as_millis());
         }
@@ -233,4 +261,32 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         other => return Err(format!("unknown command {other}\n{USAGE}").into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(name: &str) -> DatastoreInfo {
+        DatastoreInfo {
+            name: name.into(),
+            write_mode: "claimed".into(),
+            schema: None,
+        }
+    }
+
+    #[test]
+    fn the_first_datastore_of_the_hub_is_the_default() {
+        let hub = [info("alpha"), info("beta")];
+        assert_eq!(pick_datastore(None, &hub).unwrap(), "alpha");
+        assert_eq!(pick_datastore(Some("beta"), &hub).unwrap(), "beta");
+    }
+
+    #[test]
+    fn an_unknown_datastore_or_a_hub_without_datastores_is_an_error() {
+        let hub = [info("alpha"), info("beta")];
+        let e = pick_datastore(Some("gamma"), &hub).unwrap_err();
+        assert!(e.contains("gamma") && e.contains("alpha, beta"), "{e}");
+        assert!(pick_datastore(None, &[]).is_err());
+    }
 }

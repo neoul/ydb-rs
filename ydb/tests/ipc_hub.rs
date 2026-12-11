@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ydb::{DatastoreSpec, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions};
+use ydb::{
+    DatastoreInfo, DatastoreSpec, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions,
+};
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -72,7 +74,11 @@ fn a_peer_gets_an_id_and_sees_the_datastores() {
     assert_eq!(p.hub_id(), "hub-test");
     assert_eq!(
         p.datastores(),
-        [("main".to_string(), "claimed".to_string())]
+        [DatastoreInfo {
+            name: "main".into(),
+            write_mode: "claimed".into(),
+            schema: None
+        }]
     );
     assert_eq!(p.lease(), Duration::from_millis(10_000));
 }
