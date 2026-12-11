@@ -71,6 +71,9 @@ need their own pull requests.
    `addr.rs`, `proto.rs`, about 880 lines) implements `Ydb::connect`, `serve`, `sync` and
    `whisper`. The C ABI (`ydb-ffi`), the Python binding, the TypeScript binding and their
    tests use these functions. So we must not only delete the code. The order is:
+   Decisions of the owner (2026-12-12): a hub is always necessary. `sync` is deleted.
+   `whisper_write` and `whisper_delete` are replaced by a request and a response. Step 3 is
+   one pull request.
    1. Build the `Peer` binding for the C ABI, Python and TypeScript.
    2. Implement `Ydb::connect` and `Ydb::serve` on `Peer`. A hub is then always necessary.
       The old design had direct links between peers.
@@ -84,10 +87,11 @@ need their own pull requests.
 ## Remaining work
 
 - O1: step 3 to step 6 are not done. Step 2 has no `transactional` backend yet.
-- O7: the new meaning of `Ydb::connect`, `serve`, `sync` and `whisper` is not defined. The new
-  structure needs a hub. It has no direct links between peers. `sync` and `whisper` (read
-  hooks across peers) have no counterpart in the new protocol. The owner must decide which
-  functions stay, change or go.
+- O7: the new meaning of `Ydb::connect` and `serve` is not defined. Decided: a hub is always
+  necessary, `sync` is deleted, `whisper_*` become a request and a response. Open: which paths
+  a publisher claims (the flags `pub` and `w` of the old API had no paths), and how
+  `Ydb::fd` works, because `Peer` has no file descriptor. A read hook that a publisher ran on
+  `sync` has no counterpart. The new way is a request to the provider of the path.
 - O8: the lists of the functions that the three bindings use are not made.
 - O2: we did not count the `pub(crate)` items that cross the planned crate borders. The count
   decides the size of step 4.
