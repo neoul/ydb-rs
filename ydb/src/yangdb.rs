@@ -26,7 +26,7 @@ use crate::change::{Change, Op};
 use crate::db::Ydb;
 use crate::error::{Error, Result};
 use crate::node::{Node, Value};
-use crate::path::{Path, Seg};
+use crate::path::{Expr, Path, Seg};
 use crate::schema::{Issue, SchemaSet};
 
 /// The three datastores (RFC 8342 names).
@@ -171,8 +171,18 @@ impl Edit {
     }
 }
 
+/// The area that an edit touches, for the lock check: the path itself, or for a path with a
+/// wildcard the part before the first wildcard (gNMI §3.4.6 allows a wildcard in `delete`).
+fn scope(path: &str) -> Result<Path> {
+    Ok(Expr::parse(path)?.concrete_prefix())
+}
+
+fn is_root(path: &str) -> Result<bool> {
+    Ok(Expr::parse(path)?.steps.is_empty())
+}
+
 fn exists(db: &mut Ydb, path: &str) -> Result<bool> {
-    if norm(path)?.is_empty() {
+    if is_root(path)? {
         return Ok(!db.root().is_empty());
     }
     Ok(!db.query(path)?.is_empty())
@@ -187,7 +197,7 @@ fn write_at(db: &mut Ydb, path: &str, yaml: &str) -> Result<()> {
 }
 
 fn delete_at(db: &mut Ydb, path: &str) -> Result<usize> {
-    if norm(path)?.is_empty() {
+    if is_root(path)? {
         let n = usize::from(!db.root().is_empty());
         db.clear();
         Ok(n)
@@ -766,7 +776,7 @@ impl Yangdb {
                     if needs { "needs" } else { "does not take" }
                 )));
             }
-            self.check_free(session, s, &norm(&e.path)?)?;
+            self.check_free(session, s, &scope(&e.path)?)?;
         }
         let edits = edits.to_vec();
         self.run_in(s, move |db| {

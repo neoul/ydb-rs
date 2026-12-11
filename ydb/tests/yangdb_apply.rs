@@ -571,3 +571,110 @@ fn a_failed_insert_in_a_request_undoes_the_edits_before_it() {
     assert!(matches!(e, Error::BadAttribute(_)), "{e}");
     assert_eq!(order(&mut d, "/fw/rule"), "abc");
 }
+
+#[test]
+fn remove_and_delete_expand_a_wildcard_in_the_path() {
+    let mut d = ds("wild");
+    d.apply("a", Store::Running, &[Edit::remove("/system/user[name=*]")])
+        .unwrap();
+    assert_eq!(get(&mut d, "/system/user[name=ann]/uid"), None);
+    assert_eq!(get(&mut d, "/system/user[name=bob]/uid"), None);
+    assert_eq!(
+        get(&mut d, "/system/mtu").as_deref(),
+        Some("1500"),
+        "the rest stays"
+    );
+    // nothing matches now: `remove` is silent, `delete` gives `data-missing`
+    d.apply("a", Store::Running, &[Edit::remove("/system/user[name=*]")])
+        .unwrap();
+    let e = d
+        .apply("a", Store::Running, &[Edit::delete("/system/user[name=*]")])
+        .unwrap_err();
+    assert!(matches!(e, Error::DataMissing(_)), "{e}");
+}
+
+#[test]
+fn a_wildcard_for_one_node_name_deletes_every_child_that_matches() {
+    let mut d = ds("wild-name");
+    d.apply("a", Store::Running, &[Edit::remove("/fw/*")])
+        .unwrap();
+    assert!(d.root(Store::Running).at("/fw/rule").is_none());
+    assert!(d.root(Store::Running).at("/fw/cipher").is_none());
+    assert_eq!(
+        get(&mut d, "/system/mtu").as_deref(),
+        Some("1500"),
+        "other containers stay"
+    );
+}
+
+#[test]
+fn replace_of_a_whole_list_takes_the_order_of_the_request() {
+    let mut d = ds("replace-list");
+    d.apply(
+        "a",
+        Store::Running,
+        &[Edit::replace(
+            "/fw/rule",
+            "- {name: c, act: z}\n- {name: a}\n- {name: n}\n",
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        order(&mut d, "/fw/rule"),
+        "can",
+        "`b` is gone, the order is the request's"
+    );
+    assert_eq!(get(&mut d, "/fw/rule[name=c]/act").as_deref(), Some("z"));
+    assert_eq!(
+        get(&mut d, "/fw/rule[name=a]/act"),
+        None,
+        "`act` of `a` is gone"
+    );
+}
+
+#[test]
+fn replace_of_a_whole_leaf_list_takes_the_order_of_the_request() {
+    let mut d = ds("replace-leaf-list");
+    d.apply(
+        "a",
+        Store::Running,
+        &[Edit::replace("/fw/cipher", "[z, n, x]\n")],
+    )
+    .unwrap();
+    assert_eq!(order(&mut d, "/fw/cipher"), "znx", "`y` is gone");
+}
+
+#[test]
+fn replace_of_a_whole_list_with_a_bad_entry_keeps_the_old_list() {
+    let mut d = ds("replace-list-bad");
+    let e = d
+        .apply(
+            "a",
+            Store::Running,
+            &[Edit::replace("/fw/rule", "- {name: n}\n- {act: no-key}\n")],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, Error::Validation(_) | Error::InvalidValue(_)),
+        "{e}"
+    );
+    assert_eq!(order(&mut d, "/fw/rule"), "abc");
+}
+
+#[test]
+fn a_lock_on_the_part_before_a_wildcard_refuses_the_delete() {
+    let mut d = ds("wild-lock");
+    d.lock_subtree("b", Store::Running, "/system", None)
+        .unwrap();
+    let e = d
+        .apply("a", Store::Running, &[Edit::remove("/system/user[name=*]")])
+        .unwrap_err();
+    assert!(matches!(e, Error::InUse(_)), "{e}");
+    assert_eq!(
+        get(&mut d, "/system/user[name=ann]/uid").as_deref(),
+        Some("1")
+    );
+    // a wildcard path elsewhere is free
+    d.apply("a", Store::Running, &[Edit::remove("/fw/rule[name=*]")])
+        .unwrap();
+}

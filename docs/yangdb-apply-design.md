@@ -95,6 +95,10 @@ Rules for the arguments:
 
 - The path `/` is the whole store. `Replace` at `/` replaces the whole store. This is the
   NETCONF `default-operation` `replace`.
+- `Delete` and `Remove` accept a path with a wildcard (`/system/user[name=*]`, `/fw/*`), as
+  gNMI §3.4.6 requires. The wildcard is expanded when the edit runs. The lock check uses the
+  part of the path before the first wildcard, so it covers more than the nodes that match. The
+  other operations need a path without a wildcard (`invalid-path`).
 - An edit with a missing or an extra `yaml` gives `invalid-value`.
 - Another session's lock on the path of an edit refuses the request (`in-use`, as for
   `transaction`).
@@ -144,9 +148,10 @@ set one leaf to two values. `gnmid` must check this and return `INVALID_ARGUMENT
 - O1: the default value rule of gNMI `replace` (§3.4.4) is covered: a leaf that the request does
   not give is deleted, and `Ydb::get` returns its default (a test checks this for a leaf with a
   default). Whether the stored tree must hold the default value is not decided.
-- O2: `insert` is built for one entry or value for each edit. A `Replace` that covers the
-  whole list or leaf-list keeps the order of the request only because the data is written in
-  that order. No test covers it.
+- O2: done. A `Replace` that covers the whole list or leaf-list takes the order of the request
+  (RFC 7950 §7.8.6), and a test covers it for a list and a leaf-list.
+- O2a: a wildcard that names a subset of the keys of a list with several keys (gNMI §3.4.6,
+  `/a/f[k1=10]`) is not tested. The test model has lists with one key only.
 - O3: the NETCONF `error-option` values `continue-on-error` and `rollback-on-error` are not
   supported. The behavior is always the rollback of gNMI.
 - O4: the key rules of gNMI §3.4.5 (a path with a subset of the keys, a key that conflicts with
