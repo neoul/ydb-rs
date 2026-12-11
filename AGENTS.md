@@ -29,15 +29,16 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   language bindings' tests for FFI behavior).
 
 - **Nothing goes into `main` directly. `main` changes only when a pull request is merged.**
-  Do not merge a pull request without the owner's say-so. Use this process (the owner
-  defined steps 0 to 3; more steps can follow):
+  Do not merge a pull request into `main` without the owner's say-so. Use this process (the
+  owner defined steps 0 to 3; more steps can follow):
   0. Make the first branch of a feature from `main`.
   1. Put small tasks on the branch as separate commits. Push the branch.
   2. If new work is outside the common feature of the branch, make a new branch from the
      current work branch. Then make a pull request from the current work branch to the
      branch that it came from. Say in the description which branch the new work comes from.
   3. When the new work is complete, make a pull request from the new branch to the branch
-     that it came from, and merge it.
+     that it came from, and merge it. You can merge a pull request into a branch other than
+     `main` without asking the owner.
   Do not open a pull request for a tiny change.
 
 - **Write English text in ASD-STE100 Simplified Technical English.** New and changed English
