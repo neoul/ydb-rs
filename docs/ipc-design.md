@@ -34,9 +34,9 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Provider** | A peer role: declares claims and writes the data they cover. |
 | **Consumer** | A peer role: subscribes, reads, sends requests. A peer may be provider and consumer at once. |
 | **Instance** | A database the hub owns: kind `ydb` (a YAML data tree, `Ydb`) or `yangdb` (a YANG store, `Datastores`). Named. Messages address an instance and a path. |
-| **Claim** | A provider's declaration `(instance, path, message type, strength)`. Replaces what the old protocol called *origin* for ownership purposes. |
+| **Claim** | A provider's declaration `(instance, path, message type, priority)`. Replaces what the old protocol called *origin* for ownership purposes. |
 | **Provider ID** | The id of the peer that made a claim. The old *origin* (last writer) becomes this for owned data. |
-| **Strength** | DDS-style number that ranks claims on the same path. |
+| **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS; renamed by the owner 2026-12-11. |
 | **Merged state** | What the hub holds per instance: the union of all providers' data. |
 | **Subscription** | A consumer's path (with wildcards) and options. |
 | **Liveliness** | How the hub knows a peer is alive; see below. |
@@ -54,11 +54,11 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 - The owner of a node is decided by the claims that cover it. **Longest prefix wins**: if P1
   claims `/a` and P2 claims `/a/b`, then `/a/b/**` belongs to P2 and the rest of `/a` to P1.
   (Decided.)
-- Several providers may claim the **same path**. The one with the highest strength among the
-  alive ones owns it, as DDS `OWNERSHIP` `EXCLUSIVE` does; the owner changes when a stronger
-  claim appears, when strengths change or when the owner is lost. (Decided; DDS behavior
+- Several providers may claim the **same path**. The one with the highest priority among the
+  alive ones owns it, as DDS `OWNERSHIP` `EXCLUSIVE` does; the owner changes when a higher-priority
+  claim appears, when priorities change or when the owner is lost. (Decided; DDS behavior
   taken from vendor documentation, not from the OMG text.)
-- Equal strengths: the claim made first keeps ownership. (My call.)
+- Equal priorities: the claim made first keeps ownership. (My call.)
 - A write by a peer that does not own the node: the writer chooses with an option
   `reject` (the write fails with an error) or `ignore` (it is dropped, as DDS does).
   Default `reject`, because a silent drop hides mistakes. (Decided that it is optional; the
@@ -83,7 +83,7 @@ the same owner at the same time. (My call, after the comparison with DDS below: 
 reader decides with the writer's `lease_duration`, the specification was ambiguous about it
 (OMG issue DDS15-332), and readers can disagree for a moment.)
 
-When a peer is lost, each of its claims is **released**: the next-strongest claim on the same
+When a peer is lost, each of its claims is **released**: the next-highest-priority claim on the same
 path takes over, and if there is none the path has no owner. What happens to the data the
 lost provider wrote is a per-claim option `on_lost`: `remove` (delete it, subscribers see
 deletes), `stale` (keep it and mark it as stale) or `keep` (keep it, as today). Default
@@ -503,7 +503,7 @@ specifications (which are not in `docs/standards/`):
 
 | System | Used here for |
 |---|---|
-| DDS `OWNERSHIP`, `OWNERSHIP_STRENGTH`, liveliness | claims on one path ranked by strength; losing ownership when liveliness is lost |
+| DDS `OWNERSHIP`, `OWNERSHIP_STRENGTH`, liveliness | claims on one path ranked by priority (DDS: strength); losing ownership when liveliness is lost |
 | DDS-RPC, vendor Requester/Replier | request identity and correlation; time outs on the requester (see "Comparison with DDS") |
 | Zenoh key expressions, queryables, liveliness tokens | `*`/`**` patterns; request/reply; "provider gone" as a Delete |
 | gNMI Subscribe (`sync_response`, `updates_only`, ON_CHANGE) | initial content, completeness marker, changes only |
@@ -517,7 +517,7 @@ specifications (which are not in `docs/standards/`):
 |---|---|
 | Hub holds merged state; providers claim paths; consumers subscribe to paths | owner |
 | Longest-prefix claim wins | owner |
-| Same-path claims allowed, ranked by strength (DDS style) | owner |
+| Same-path claims allowed, ranked by priority (DDS style, where it is called strength) | owner |
 | Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
 | `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
@@ -534,7 +534,7 @@ specifications (which are not in `docs/standards/`):
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Message type means message kind: State, Event, Request/Response | owner |
-| Term names (hub, peer, provider, consumer, claim, strength, liveliness) | owner, DDS style |
+| Term names (hub, peer, provider, consumer, claim, priority, liveliness) | owner, DDS style |
 
 ## Remaining work
 
@@ -571,7 +571,7 @@ Everything below is open; nothing is implemented.
 - **`on_lost` default and the "stale" mark;** lease duration defaults and the heartbeat
   interval.
 - **`end2end` for State writes:** what exactly is confirmed.
-- **Equal strengths:** the rule above (first claim wins) is a proposal.
+- **Equal priorities:** the rule above (first claim wins) is a proposal.
 - **Requests:** `mid` length limit and duplicate detection by `mid`;
   the default and the limit of `timeout_ms`; whether `accepted` exists;
   scatter-gather (one request to many owners, answers gathered) as its own message type;
