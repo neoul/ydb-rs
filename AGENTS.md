@@ -69,3 +69,9 @@ TypeScript (`bindings/typescript`). See `README.md` for details.
   document never claims more or less than the code does. When work is deferred or
   found missing, add it there first; also keep the README "미완료 항목" list in step
   for user-visible gaps.
+
+- **Analysis of the original libydb goes into `docs/original-libydb.md`.** Every time the
+  original C code (<https://github.com/neoul/libydb>) is read to understand a behavior, add a
+  numbered section there: the commit read, the functions read, what was not read, what the
+  original does, how ydb-rs compares, and the open decisions (which live in the design
+  documents). Keep its "Remaining work" in step.
