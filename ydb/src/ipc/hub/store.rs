@@ -103,6 +103,7 @@ impl Store {
         self.stale.insert(path.to_vec());
     }
 
+    #[cfg(test)]
     pub(crate) fn is_stale(&self, path: &[String]) -> bool {
         self.stale.iter().any(|s| starts_with(path, s))
     }

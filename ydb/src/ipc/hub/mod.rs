@@ -8,7 +8,7 @@
 pub(crate) mod claims;
 pub(crate) mod path;
 pub(crate) mod requests;
-pub(crate) mod server;
+pub mod server;
 pub(crate) mod store;
 pub(crate) mod subs;
 
@@ -118,12 +118,9 @@ impl Hub {
         self.claims.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn pending_requests(&self) -> usize {
         self.reqs.len()
-    }
-
-    pub(crate) fn config(&self) -> &HubConfig {
-        &self.cfg
     }
 
     /// A connection was accepted.
@@ -159,12 +156,6 @@ impl Hub {
             *last_sent = now;
         }
         out.push(Out::Send(conn, bytes));
-    }
-
-    fn send_to_peer(&mut self, out: &mut Vec<Out>, peer: &str, msg: &Message, now: Instant) {
-        if let Some(&c) = self.by_peer.get(peer) {
-            self.send(out, c, msg, now);
-        }
     }
 
     fn peer_of(&self, conn: u64) -> Option<String> {

@@ -234,3 +234,110 @@ impl Server {
         }
     }
 }
+
+/// Settings of a hub.
+#[derive(Clone, Debug)]
+pub struct HubOptions {
+    /// The instances as `(name, kind)`; only the kind `ydb` exists so far.
+    pub instances: Vec<(String, String)>,
+    /// Id the hub gives itself (`hub.<pid>` when empty).
+    pub id: String,
+    /// Lease for a peer that does not ask for one.
+    pub lease_default_ms: u64,
+    /// The hub raises a shorter lease to this.
+    pub lease_min_ms: u64,
+    /// The hub lowers a longer lease to this.
+    pub lease_max_ms: u64,
+    /// The hub pings a peer it has sent nothing to for this long.
+    pub heartbeat_ms: u64,
+    /// Largest message accepted after the handshake.
+    pub max_frame: usize,
+}
+
+impl Default for HubOptions {
+    fn default() -> Self {
+        let d = HubConfig::default();
+        HubOptions {
+            instances: vec![("main".into(), "ydb".into())],
+            id: String::new(),
+            lease_default_ms: d.lease_default_ms,
+            lease_min_ms: d.lease_min_ms,
+            lease_max_ms: d.lease_max_ms,
+            heartbeat_ms: d.heartbeat_ms,
+            max_frame: d.max_frame,
+        }
+    }
+}
+
+/// A hub that serves peers on the addresses it listens on.
+pub struct HubServer {
+    inner: Server,
+}
+
+impl HubServer {
+    /// A hub with the given settings; it listens on nothing until [`HubServer::listen`].
+    pub fn new(opts: HubOptions) -> Result<HubServer> {
+        use crate::ipc::session::Instance;
+        if opts.lease_min_ms == 0 || opts.lease_min_ms > opts.lease_max_ms {
+            return Err(crate::Error::InvalidValue(
+                "lease_min_ms must be above 0 and not above lease_max_ms".into(),
+            ));
+        }
+        if !(opts.lease_min_ms..=opts.lease_max_ms).contains(&opts.lease_default_ms) {
+            return Err(crate::Error::InvalidValue(
+                "lease_default_ms must be between lease_min_ms and lease_max_ms".into(),
+            ));
+        }
+        if opts.heartbeat_ms == 0 || opts.max_frame < 1024 {
+            return Err(crate::Error::InvalidValue(
+                "heartbeat_ms must be above 0 and max_frame at least 1024".into(),
+            ));
+        }
+        let cfg = HubConfig {
+            hub_id: if opts.id.is_empty() {
+                format!("hub.{}", std::process::id())
+            } else {
+                opts.id
+            },
+            lease_default_ms: opts.lease_default_ms,
+            lease_min_ms: opts.lease_min_ms,
+            lease_max_ms: opts.lease_max_ms,
+            heartbeat_ms: opts.heartbeat_ms,
+            max_frame: opts.max_frame,
+            instances: opts
+                .instances
+                .into_iter()
+                .map(|(name, kind)| Instance { name, kind })
+                .collect(),
+            ..HubConfig::default()
+        };
+        Ok(HubServer {
+            inner: Server::new(cfg)?,
+        })
+    }
+
+    /// Listen on `addr` (`unix:///run/ydb.sock`, `unix-abstract://name`, `tcp://host:port`).
+    pub fn listen(&mut self, addr: &str) -> Result<()> {
+        self.inner.listen(addr)
+    }
+
+    /// Serve until `stop` is set.
+    pub fn run(&mut self, stop: &AtomicBool) -> Result<()> {
+        self.inner.run(stop)
+    }
+
+    /// Wait up to `max` for activity and handle it.
+    pub fn run_once(&mut self, max: Option<Duration>) -> Result<()> {
+        self.inner.run_once(max)
+    }
+
+    /// Connected peers that have said hello.
+    pub fn peer_count(&self) -> usize {
+        self.inner.hub().peers().len()
+    }
+
+    /// Claims held.
+    pub fn claim_count(&self) -> usize {
+        self.inner.hub().claim_count()
+    }
+}

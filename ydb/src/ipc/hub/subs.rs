@@ -58,6 +58,7 @@ impl Subs {
             .filter(move |s| s.instance == instance && relevant(&s.pattern, path))
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.list.len()
     }

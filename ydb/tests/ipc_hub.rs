@@ -1,0 +1,357 @@
+//! The hub and its peers over real sockets (docs/ipc-design.md).
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use ydb::{Error, HubOptions, HubServer, Incoming, Peer, PeerOptions};
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+struct Hub {
+    addr: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Hub {
+    fn start(mut opts: HubOptions) -> Hub {
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let addr = format!("unix-abstract://ydb-hub-test-{}-{n}", std::process::id());
+        opts.id = "hub-test".into();
+        let mut server = HubServer::new(opts).unwrap();
+        server.listen(&addr).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let thread = std::thread::spawn(move || server.run(&s2).unwrap());
+        Hub {
+            addr,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn peer(&self, name: &str) -> Peer {
+        Peer::connect(&self.addr, PeerOptions::new(name)).unwrap()
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn code(e: Error) -> String {
+    match e {
+        Error::Remote { code, .. } => code,
+        other => panic!("not a remote error: {other}"),
+    }
+}
+
+fn wait_for(p: &mut Peer, mut want: impl FnMut(&Incoming) -> bool) -> Incoming {
+    for _ in 0..50 {
+        for i in p.poll(Duration::from_millis(100)).unwrap() {
+            if want(&i) {
+                return i;
+            }
+        }
+    }
+    panic!("nothing arrived");
+}
+
+#[test]
+fn a_peer_gets_an_id_and_sees_the_instances() {
+    let hub = Hub::start(HubOptions::default());
+    let p = hub.peer("fan");
+    assert!(p.id().starts_with("fan."));
+    assert_eq!(p.hub_id(), "hub-test");
+    assert_eq!(p.instances(), [("main".to_string(), "ydb".to_string())]);
+    assert_eq!(p.lease(), Duration::from_millis(10_000));
+}
+
+#[test]
+fn connecting_to_nothing_fails() {
+    let r = Peer::connect("unix-abstract://ydb-no-such-hub", PeerOptions::new("x"));
+    assert!(r.is_err());
+    assert!(Peer::connect("nonsense", PeerOptions::new("x")).is_err());
+}
+
+#[test]
+fn a_peer_with_a_bad_name_is_refused_by_the_hub() {
+    let hub = Hub::start(HubOptions::default());
+    let e = Peer::connect(&hub.addr, PeerOptions::new(""))
+        .err()
+        .unwrap();
+    assert_eq!(code(e), "bad_hello");
+}
+
+#[test]
+fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
+    let hub = Hub::start(HubOptions::default());
+    let mut fan = hub.peer("fan");
+    let mut ui = hub.peer("ui");
+    fan.claim("main", "/system/fan", 0, "stale").unwrap();
+    fan.write("main", "/system/fan", "speed: 10\nmode: auto\n", false)
+        .unwrap();
+
+    // a snapshot of what is there now
+    let y = ui.snapshot("main", "/system/fan").unwrap().unwrap();
+    assert!(y.contains("speed: 10"), "{y}");
+    assert_eq!(ui.snapshot("main", "/system/led").unwrap(), None);
+
+    // a subscription gets the content, Synced, then changes
+    let sub = ui.subscribe("main", "/system/**", true).unwrap();
+    wait_for(
+        &mut ui,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    fan.write("main", "/system/fan", "speed: 20", false)
+        .unwrap();
+    let got = wait_for(&mut ui, |i| matches!(i, Incoming::State { .. }));
+    match got {
+        Incoming::State {
+            path,
+            yaml: Some(y),
+            ..
+        } => {
+            assert_eq!(path, "/system/fan");
+            assert!(y.contains("speed: 20"), "{y}");
+        }
+        other => panic!("{other:?}"),
+    }
+    fan.delete("main", "/system/fan").unwrap();
+    wait_for(&mut ui, |i| matches!(i, Incoming::State { yaml: None, .. }));
+    ui.unsubscribe(sub).unwrap();
+}
+
+#[test]
+fn writes_by_a_non_owner_and_to_unknown_instances_fail_with_codes() {
+    let hub = Hub::start(HubOptions::default());
+    let mut fan = hub.peer("fan");
+    let mut other = hub.peer("other");
+    fan.claim("main", "/fan", 0, "stale").unwrap();
+    assert_eq!(
+        code(other.write("main", "/fan", "x: 1", false).unwrap_err()),
+        "not_owner"
+    );
+    other.write("main", "/fan", "x: 1", true).unwrap();
+    assert_eq!(
+        code(fan.write("nope", "/fan", "x: 1", false).unwrap_err()),
+        "bad_request"
+    );
+    assert_eq!(
+        code(fan.claim("main", "fan", 0, "stale").unwrap_err()),
+        "bad_request"
+    );
+    assert!(matches!(
+        fan.claim("main", "/x", 0, "forget"),
+        Err(Error::InvalidValue(_))
+    ));
+    assert!(matches!(
+        fan.write("main", "/fan", "[unclosed", false),
+        Err(Error::Yaml(_))
+    ));
+}
+
+#[test]
+fn a_request_reaches_the_owner_and_its_answer_comes_back() {
+    let hub = Hub::start(HubOptions::default());
+    let mut fan = hub.peer("fan");
+    let mut ui = hub.peer("ui");
+    fan.claim("main", "/fan", 0, "stale").unwrap();
+    let t = std::thread::spawn(move || {
+        let Incoming::Request(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Request(_))) else {
+            unreachable!()
+        };
+        assert_eq!(r.path, "/fan/reset");
+        assert!(r.payload.as_deref().unwrap().contains("hard"));
+        fan.respond(&r, Some("state: reset")).unwrap();
+        // a second request is refused by the owner
+        let Incoming::Request(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Request(_))) else {
+            unreachable!()
+        };
+        fan.respond_error(&r, "denied", "not now").unwrap();
+        fan
+    });
+    let a = ui
+        .request(
+            "main",
+            "/fan/reset",
+            Some("kind: hard"),
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(a.contains("state: reset"), "{a}");
+    let e = ui
+        .request("main", "/fan/reset", None, Duration::from_secs(5))
+        .unwrap_err();
+    assert_eq!(code(e), "denied");
+    t.join().unwrap();
+}
+
+#[test]
+fn requests_without_an_owner_or_with_a_bad_timeout_fail() {
+    let hub = Hub::start(HubOptions::default());
+    let mut ui = hub.peer("ui");
+    let e = ui
+        .request("main", "/nobody", None, Duration::from_secs(1))
+        .unwrap_err();
+    assert_eq!(code(e), "no_owner");
+    let e = ui
+        .request("main", "/nobody", None, Duration::from_secs(3600))
+        .unwrap_err();
+    assert_eq!(code(e), "bad_request");
+}
+
+#[test]
+fn a_request_that_is_not_answered_times_out_and_a_lost_owner_is_reported() {
+    let hub = Hub::start(HubOptions::default());
+    let mut fan = hub.peer("fan");
+    let mut ui = hub.peer("ui");
+    fan.claim("main", "/fan", 0, "stale").unwrap();
+    let e = ui
+        .request("main", "/fan", None, Duration::from_millis(200))
+        .unwrap_err();
+    assert_eq!(code(e), "timeout");
+    // the owner sees the request and then the cancel
+    let got = fan.poll(Duration::from_millis(200)).unwrap();
+    assert!(got.iter().any(|i| matches!(i, Incoming::Request(_))));
+    // an owner that disappears while a request is pending
+    let t = std::thread::spawn(move || {
+        let _ = wait_for(&mut fan, |i| matches!(i, Incoming::Request(_)));
+        drop(fan);
+    });
+    let e = ui
+        .request("main", "/fan", None, Duration::from_secs(5))
+        .unwrap_err();
+    assert_eq!(code(e), "owner_lost");
+    t.join().unwrap();
+}
+
+#[test]
+fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
+    let hub = Hub::start(HubOptions::default());
+    let mut fan = hub.peer("fan");
+    let mut ui = hub.peer("ui");
+    fan.claim("main", "/fan", 0, "stale").unwrap();
+    fan.write("main", "/fan", "speed: 1", false).unwrap();
+    let sub = ui.subscribe("main", "/**", true).unwrap();
+    wait_for(
+        &mut ui,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    drop(fan);
+    let i = wait_for(&mut ui, |i| matches!(i, Incoming::Stale { .. }));
+    assert!(matches!(i, Incoming::Stale { path, .. } if path == "/fan"));
+    assert!(ui
+        .snapshot("main", "/fan")
+        .unwrap()
+        .unwrap()
+        .contains("speed: 1"));
+}
+
+#[test]
+fn peers_are_found_by_name_with_what_the_transport_knows() {
+    let hub = Hub::start(HubOptions::default());
+    let mut a = hub.peer("fan");
+    let b = hub.peer("fan");
+    let _c = hub.peer("led");
+    let found = a.peers(Some("fan")).unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().any(|p| p.id == b.id()));
+    let me = found.iter().find(|p| p.id == a.id()).unwrap();
+    assert_eq!(me.transport, "unix-abstract");
+    assert_eq!(me.roles, ["provider", "consumer"]);
+    assert!(me
+        .info
+        .iter()
+        .any(|(k, v)| k == "pid" && *v == std::process::id().to_string()));
+    assert_eq!(a.peers(None).unwrap().len(), 3);
+    assert!(a.peers(Some("nobody")).unwrap().is_empty());
+}
+
+#[test]
+fn a_peer_that_is_silent_is_dropped_after_its_lease() {
+    let hub = Hub::start(HubOptions {
+        lease_min_ms: 100,
+        lease_default_ms: 300,
+        lease_max_ms: 1000,
+        heartbeat_ms: 100,
+        ..HubOptions::default()
+    });
+    let mut watcher = hub.peer("watcher");
+    let mut quiet = hub.peer("quiet");
+    // `watcher` keeps polling (so it pings); `quiet` does not
+    let mut gone = false;
+    for _ in 0..30 {
+        let peers = watcher.peers(None).unwrap();
+        if peers.iter().all(|p| p.id != quiet.id()) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(gone, "the hub should have dropped the silent peer");
+    assert!(quiet.poll(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn a_polling_peer_stays_connected_beyond_its_lease() {
+    let hub = Hub::start(HubOptions {
+        lease_min_ms: 100,
+        lease_default_ms: 300,
+        lease_max_ms: 1000,
+        heartbeat_ms: 100,
+        ..HubOptions::default()
+    });
+    let mut p = hub.peer("alive");
+    for _ in 0..8 {
+        p.poll(Duration::from_millis(100)).unwrap();
+    }
+    assert_eq!(p.peers(None).unwrap().len(), 1);
+}
+
+#[test]
+fn a_hub_refuses_bad_settings() {
+    let bad = |f: fn(&mut HubOptions)| {
+        let mut o = HubOptions::default();
+        f(&mut o);
+        assert!(HubServer::new(o).is_err());
+    };
+    bad(|o| o.lease_min_ms = 0);
+    bad(|o| o.lease_min_ms = 70_000);
+    bad(|o| o.lease_default_ms = 100);
+    bad(|o| o.heartbeat_ms = 0);
+    bad(|o| o.max_frame = 10);
+    bad(|o| o.instances = vec![("a".into(), "yangdb".into())]);
+    assert!(HubServer::new(HubOptions::default()).is_ok());
+}
+
+#[test]
+fn a_hub_listens_on_tcp_too() {
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    drop(l);
+    let mut server = HubServer::new(HubOptions::default()).unwrap();
+    let addr = format!("tcp://127.0.0.1:{port}");
+    server.listen(&addr).unwrap();
+    assert!(server.listen(&addr).is_err(), "the port is taken");
+    let stop = Arc::new(AtomicBool::new(false));
+    let s2 = stop.clone();
+    let t = std::thread::spawn(move || server.run(&s2).unwrap());
+    let mut p = Peer::connect(&addr, PeerOptions::new("remote")).unwrap();
+    let me = &p.peers(None).unwrap()[0];
+    assert_eq!(me.transport, "tcp");
+    assert!(
+        me.info.iter().all(|(k, _)| k != "pid"),
+        "no credentials over TCP"
+    );
+    stop.store(true, Ordering::SeqCst);
+    t.join().unwrap();
+}

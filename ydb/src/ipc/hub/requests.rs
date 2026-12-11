@@ -106,6 +106,7 @@ impl Requests {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.map.len()
     }
@@ -114,6 +115,7 @@ impl Requests {
         self.map.values().map(|p| p.deadline).collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn pending_of(&self, from: &str) -> usize {
         self.count.get(from).copied().unwrap_or(0)
     }
