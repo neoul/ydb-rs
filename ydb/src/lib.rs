@@ -63,4 +63,4 @@ pub use schema::{
     WarningKind, XValue, YangVersion,
 };
 pub use yang::{LeafType, Schema};
-pub use yangdb::{LockInfo, Store, Yangdb};
+pub use yangdb::{Edit, EditOp, LockInfo, Store, Yangdb};

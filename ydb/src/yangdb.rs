@@ -84,6 +84,123 @@ pub struct Yangdb {
     seq: u64,
 }
 
+/// What an [`Edit`] does (RFC 6241 §7.2, gNMI §3.4.4; docs/yangdb-apply-design.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditOp {
+    /// Merge the value at the path; create the parents.
+    Merge,
+    /// Delete the node at the path if it exists, then write the value there.
+    Replace,
+    /// Like `Merge`, but the node must not exist (`data-exists`).
+    Create,
+    /// Delete the nodes at the path; there must be some (`data-missing`).
+    Delete,
+    /// Delete the nodes at the path; a missing node is no error.
+    Remove,
+    /// Change nothing; the node must exist (`data-missing`).
+    None,
+}
+
+/// One step of [`Yangdb::apply`]: an operation, a path and, for `Merge`, `Replace` and
+/// `Create`, a YAML value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    /// What to do.
+    pub op: EditOp,
+    /// The path (`/` is the whole store).
+    pub path: String,
+    /// The value, for `Merge`, `Replace` and `Create` only.
+    pub yaml: Option<String>,
+}
+
+impl Edit {
+    fn with(op: EditOp, path: &str, yaml: Option<&str>) -> Edit {
+        Edit {
+            op,
+            path: path.to_owned(),
+            yaml: yaml.map(str::to_owned),
+        }
+    }
+    /// A `Merge` of `yaml` at `path`.
+    pub fn merge(path: &str, yaml: &str) -> Edit {
+        Edit::with(EditOp::Merge, path, Some(yaml))
+    }
+    /// A `Replace` of the node at `path` by `yaml`.
+    pub fn replace(path: &str, yaml: &str) -> Edit {
+        Edit::with(EditOp::Replace, path, Some(yaml))
+    }
+    /// A `Create` of `yaml` at `path`.
+    pub fn create(path: &str, yaml: &str) -> Edit {
+        Edit::with(EditOp::Create, path, Some(yaml))
+    }
+    /// A `Delete` of the nodes at `path`.
+    pub fn delete(path: &str) -> Edit {
+        Edit::with(EditOp::Delete, path, None)
+    }
+    /// A `Remove` of the nodes at `path`.
+    pub fn remove(path: &str) -> Edit {
+        Edit::with(EditOp::Remove, path, None)
+    }
+    /// A `None` check that the node at `path` exists.
+    pub fn none(path: &str) -> Edit {
+        Edit::with(EditOp::None, path, None)
+    }
+}
+
+fn exists(db: &mut Ydb, path: &str) -> Result<bool> {
+    if norm(path)?.is_empty() {
+        return Ok(!db.root().is_empty());
+    }
+    Ok(!db.query(path)?.is_empty())
+}
+
+fn write_at(db: &mut Ydb, path: &str, yaml: &str) -> Result<()> {
+    if norm(path)?.is_empty() {
+        db.write(yaml)
+    } else {
+        db.write_at(path, yaml).map(|_| ())
+    }
+}
+
+fn delete_at(db: &mut Ydb, path: &str) -> Result<usize> {
+    if norm(path)?.is_empty() {
+        let n = usize::from(!db.root().is_empty());
+        db.clear();
+        Ok(n)
+    } else {
+        db.remove(path)
+    }
+}
+
+fn apply_edit(db: &mut Ydb, e: &Edit) -> Result<()> {
+    let yaml = e.yaml.as_deref().unwrap_or("");
+    match e.op {
+        EditOp::Merge => write_at(db, &e.path, yaml),
+        EditOp::Replace => {
+            delete_at(db, &e.path)?;
+            write_at(db, &e.path, yaml)
+        }
+        EditOp::Create => {
+            if exists(db, &e.path)? {
+                return Err(Error::DataExists(e.path.clone()));
+            }
+            write_at(db, &e.path, yaml)
+        }
+        EditOp::Delete => match delete_at(db, &e.path)? {
+            0 => Err(Error::DataMissing(e.path.clone())),
+            _ => Ok(()),
+        },
+        EditOp::Remove => delete_at(db, &e.path).map(|_| ()),
+        EditOp::None => {
+            if exists(db, &e.path)? {
+                Ok(())
+            } else {
+                Err(Error::DataMissing(e.path.clone()))
+            }
+        }
+    }
+}
+
 fn norm(p: &str) -> Result<Path> {
     if p.is_empty() || p == "/" || p == "." {
         Ok(Path::root())
@@ -374,10 +491,10 @@ impl Yangdb {
     {
         let at = norm(at)?;
         self.check_free(session, s, &at)?;
-        self.apply(s, f)
+        self.run_in(s, f)
     }
 
-    fn apply<F>(&mut self, s: Store, f: F) -> Result<Vec<Change>>
+    fn run_in<F>(&mut self, s: Store, f: F) -> Result<Vec<Change>>
     where
         F: FnOnce(&mut Ydb) -> Result<()>,
     {
@@ -426,6 +543,31 @@ impl Yangdb {
     pub fn remove(&mut self, session: &str, s: Store, path: &str) -> Result<Vec<Change>> {
         let p = path.to_owned();
         self.transaction(session, s, path, move |db| db.remove(&p).map(|_| ()))
+    }
+
+    /// Run `edits` in order as one transaction on the store `s` (docs/yangdb-apply-design.md).
+    /// If one edit fails, the store keeps its state from before the call. Another
+    /// session's lock on the path of an edit refuses the request.
+    pub fn apply(&mut self, session: &str, s: Store, edits: &[Edit]) -> Result<Vec<Change>> {
+        for e in edits {
+            let needs = matches!(e.op, EditOp::Merge | EditOp::Replace | EditOp::Create);
+            if needs != e.yaml.is_some() {
+                return Err(Error::InvalidValue(format!(
+                    "{:?} at `{}` {} a value",
+                    e.op,
+                    e.path,
+                    if needs { "needs" } else { "does not take" }
+                )));
+            }
+            self.check_free(session, s, &norm(&e.path)?)?;
+        }
+        let edits = edits.to_vec();
+        self.run_in(s, move |db| {
+            for e in &edits {
+                apply_edit(db, e)?;
+            }
+            Ok(())
+        })
     }
 
     /// Replace the whole store `to` with the content of `from` (`copy-config`).

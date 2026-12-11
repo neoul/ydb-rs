@@ -86,6 +86,13 @@ pub enum Error {
     /// `in-use`, app-tag `locked`).
     #[error("in use: {0}")]
     InUse(String),
+    /// A `create` found that the data exists (RFC 6241 §7.2 `data-exists`).
+    #[error("data exists: {0}")]
+    DataExists(String),
+    /// A `delete` or `none` found that the data does not exist (RFC 6241 §7.2
+    /// `data-missing`).
+    #[error("data missing: {0}")]
+    DataMissing(String),
     /// An argument has a value that is not allowed: a lock id that is not held by the
     /// session or is already taken (RFC 5717 §2.4.2 `invalid-value`).
     #[error("invalid value: {0}")]
@@ -96,13 +103,15 @@ pub enum Error {
 }
 
 impl Error {
-    /// The NETCONF `error-tag` (RFC 6241 Appendix A) for lock errors, else `None`:
-    /// `lock-denied`, `in-use`, `invalid-value`.
+    /// The NETCONF `error-tag` (RFC 6241 Appendix A) for lock and edit errors, else `None`:
+    /// `lock-denied`, `in-use`, `invalid-value`, `data-exists`, `data-missing`.
     pub fn error_tag(&self) -> Option<&'static str> {
         match self {
             Error::LockDenied { .. } => Some("lock-denied"),
             Error::InUse(_) => Some("in-use"),
             Error::InvalidValue(_) => Some("invalid-value"),
+            Error::DataExists(_) => Some("data-exists"),
+            Error::DataMissing(_) => Some("data-missing"),
             _ => None,
         }
     }
