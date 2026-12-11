@@ -121,7 +121,7 @@ struct Item {
     prefix: [u8; 4],
     body: Arc<[u8]>,
     /// Bytes of `prefix` + `body` already written.
-    offset: usize,
+    written: usize,
 }
 
 impl Item {
@@ -212,7 +212,7 @@ impl<S: Read + Write + Source + Send> Channel for StreamChannel<S> {
         self.queue.push_back(Item {
             prefix: (msg.len() as u32).to_be_bytes(),
             body: msg,
-            offset: 0,
+            written: 0,
         });
         self.queued += n;
         Ok(Queued::Ok)
@@ -224,10 +224,10 @@ impl<S: Read + Write + Source + Send> Channel for StreamChannel<S> {
 
     fn flush(&mut self) -> io::Result<bool> {
         while let Some(item) = self.queue.front_mut() {
-            let (a, b): (&[u8], &[u8]) = if item.offset < 4 {
-                (&item.prefix[item.offset..], &item.body[..])
+            let (a, b): (&[u8], &[u8]) = if item.written < 4 {
+                (&item.prefix[item.written..], &item.body[..])
             } else {
-                (&item.body[item.offset - 4..], &[])
+                (&item.body[item.written - 4..], &[])
             };
             match self
                 .stream
@@ -235,9 +235,9 @@ impl<S: Read + Write + Source + Send> Channel for StreamChannel<S> {
             {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
-                    item.offset += n;
+                    item.written += n;
                     self.queued -= n;
-                    if item.offset >= item.len() {
+                    if item.written >= item.len() {
                         self.queue.pop_front();
                     }
                 }
