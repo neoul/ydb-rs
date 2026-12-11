@@ -1,21 +1,14 @@
 //! [`Ydb`]: the YAML DataBlock instance.
 
-use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
-use std::os::fd::RawFd;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use mio::Token;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::change::{Change, Op};
+use crate::change::Change;
 use crate::de::{from_node, to_node};
 use crate::error::{Error, Result};
-use crate::ipc::addr::{Address, ConnectOptions, Role};
-use crate::ipc::proto::{snapshot, Msg, WhisperOp, WireChange};
-use crate::ipc::{Ipc, IpcEvent, PeerInfo};
 use crate::mount::Mount;
 use crate::node::{Node, WalkOptions};
 use crate::path::{parse_assignment_ext, Expr, Path, Seg};
@@ -24,9 +17,6 @@ use crate::schema::{Found, Issue, SKind, SNode, SchemaSet};
 use crate::tree::Editor;
 use crate::yaml::parse_documents;
 use crate::yang::{LeafType, Schema};
-
-/// Default timeout for [`Ydb::sync`] and [`Ydb::flush`] (3 s, as in libydb).
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(3000);
 
 /// Handle returned when a hook is registered; pass it to [`Ydb::remove_hook`].
 pub type HookId = u64;
@@ -41,8 +31,7 @@ struct Hook<F> {
     f: F,
 }
 
-/// A YAML DataBlock: a tree of YAML data with path access, change hooks and
-/// publish/subscribe synchronisation between processes.
+/// A YAML DataBlock: a tree of YAML data with path access and change hooks.
 ///
 /// ```
 /// let mut db = ydb::Ydb::new("demo");
@@ -58,12 +47,6 @@ pub struct Ydb {
     batch_hooks: Vec<Hook<BatchFn>>,
     read_hooks: Vec<Hook<ReadFn>>,
     next_hook: HookId,
-    ipc: Option<Ipc>,
-    timeout: Duration,
-    sync_seq: u64,
-    pending_sync: HashMap<u64, usize>,
-    failed_sync: HashSet<u64>,
-    origins: HashMap<String, Arc<str>>,
     schema: Option<SchemaSet>,
     /// Schemas attached below the root (see `mount.rs`).
     mounts: Vec<Mount>,
@@ -93,12 +76,6 @@ impl Ydb {
             batch_hooks: Vec::new(),
             read_hooks: Vec::new(),
             next_hook: 1,
-            ipc: None,
-            timeout: DEFAULT_TIMEOUT,
-            sync_seq: 0,
-            pending_sync: HashMap::new(),
-            failed_sync: HashSet::new(),
-            origins: HashMap::new(),
             schema: None,
             mounts: Vec::new(),
             strict: true,
@@ -120,10 +97,6 @@ impl Ydb {
     /// The whole tree, without running read hooks.
     pub fn root(&self) -> &Node {
         &self.root
-    }
-    /// Timeout used by [`Ydb::sync`] and [`Ydb::flush`].
-    pub fn set_timeout(&mut self, t: Duration) {
-        self.timeout = t;
     }
 
     // ------------------------------------------------------------------
@@ -815,16 +788,6 @@ impl Ydb {
     fn prepare_read(&mut self, expr: &Expr) {
         let prefix = expr.concrete_prefix();
         self.run_read_hooks(&prefix);
-        let sync = self.ipc.as_ref().is_some_and(|i| {
-            i.conns
-                .values()
-                .any(|c| c.outbound && c.opts.sync_before_read)
-        });
-        if sync {
-            if let Err(e) = self.sync_path(&prefix) {
-                log::debug!("ydb: sync before read of {prefix} failed: {e}");
-            }
-        }
     }
 
     fn run_read_hooks(&mut self, read: &Path) {
@@ -945,465 +908,7 @@ impl Ydb {
             f(&mut ed, &mut self.root)
         };
         self.dispatch(&changes);
-        self.publish(&changes);
         r
-    }
-
-    // ------------------------------------------------------------------
-    // IPC
-    // ------------------------------------------------------------------
-
-    /// Open an IPC channel (libydb `ydb_connect`).
-    ///
-    /// * `addr`: `us:///path/to/socket`, `uss://name` (abstract Unix socket)
-    ///   or `tcp://host:port`.
-    /// * `flags`: `pub` to publish, `sub` to subscribe; for subscribers add
-    ///   `w` (send local changes to the publisher), `u` (do not receive data)
-    ///   and `s` (sync before every read). Example: `"sub:w"`.
-    ///
-    /// Call [`Ydb::serve`] regularly (or when [`Ydb::fd`] is readable) to
-    /// process traffic.
-    pub fn connect(&mut self, addr: &str, flags: &str) -> Result<()> {
-        self.connect_with(addr, flags.parse()?)
-    }
-
-    /// [`Ydb::connect`] with typed options.
-    pub fn connect_with(&mut self, addr: &str, opts: ConnectOptions) -> Result<()> {
-        let address: Address = addr.parse()?;
-        if self.ipc.is_none() {
-            self.ipc = Some(Ipc::new()?);
-        }
-        let id = self.id.to_string();
-        let ipc = self.ipc.as_mut().unwrap();
-        if ipc.has_addr(addr) {
-            return Err(Error::AlreadyConnected(addr.to_owned()));
-        }
-        match opts.role {
-            Role::Publisher => ipc.listen(addr, &address)?,
-            Role::Subscriber => {
-                let t = ipc.connect(addr, &address, opts)?;
-                ipc.send(
-                    t,
-                    &Msg::Hello {
-                        name: id.clone(),
-                        publisher: false,
-                        writable: opts.writable,
-                        subscribe: opts.subscribe,
-                    },
-                );
-                if opts.writable {
-                    let changes = snapshot(&Path::root(), &self.root, Some(&id));
-                    if !changes.is_empty() {
-                        ipc.send(
-                            t,
-                            &Msg::Patch {
-                                origin: id,
-                                changes,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Close the channel opened with `addr` (libydb `ydb_disconnect`).
-    pub fn disconnect(&mut self, addr: &str) -> Result<()> {
-        if self.ipc.as_mut().is_some_and(|ipc| ipc.close_addr(addr)) {
-            Ok(())
-        } else {
-            Err(Error::NotConnected(addr.to_owned()))
-        }
-    }
-
-    /// True if any channel is open.
-    pub fn is_connected(&self) -> bool {
-        self.ipc.as_ref().is_some_and(Ipc::has_channels)
-    }
-
-    /// The instances currently connected to this one.
-    pub fn peers(&self) -> Vec<PeerInfo> {
-        self.ipc.as_ref().map_or_else(Vec::new, |i| {
-            i.conns.values().filter_map(|c| c.peer.clone()).collect()
-        })
-    }
-
-    /// The epoll file descriptor that becomes readable when [`Ydb::serve`]
-    /// has work, for use in an external event loop (libydb `ydb_fd`).
-    pub fn fd(&self) -> Option<RawFd> {
-        self.ipc.as_ref().map(Ipc::fd)
-    }
-
-    /// Process IPC traffic, waiting up to `timeout` (`None` waits forever)
-    /// for something to happen (libydb `ydb_serve`). Returns the number of
-    /// events handled.
-    pub fn serve(&mut self, timeout: Option<Duration>) -> Result<usize> {
-        let ipc = self
-            .ipc
-            .as_mut()
-            .ok_or_else(|| Error::NotConnected("no channel is open".into()))?;
-        let events = ipc.poll(timeout)?;
-        let n = events.len();
-        for ev in events {
-            match ev {
-                IpcEvent::Accepted(t) => {
-                    let hello = Msg::Hello {
-                        name: self.id.to_string(),
-                        publisher: true,
-                        writable: true,
-                        subscribe: true,
-                    };
-                    self.ipc_mut().send(t, &hello);
-                }
-                IpcEvent::Message(t, m) => self.on_message(t, m),
-                IpcEvent::Closed { addr, peer } => {
-                    log::info!(
-                        "ydb: {} disconnected from {addr}",
-                        peer.as_ref().map_or("peer", |p| p.name.as_str())
-                    );
-                    if peer.as_ref().is_some_and(|p| p.publisher) {
-                        let ids: Vec<u64> = self.pending_sync.keys().copied().collect();
-                        for id in ids {
-                            self.pending_sync.remove(&id);
-                            self.failed_sync.insert(id);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(n)
-    }
-
-    /// Serve until every queued message has been written (or the timeout set
-    /// with [`Ydb::set_timeout`] expires).
-    pub fn flush(&mut self) -> Result<()> {
-        let deadline = Instant::now() + self.timeout;
-        while self.ipc.as_ref().is_some_and(Ipc::pending_output) {
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(Error::Timeout);
-            }
-            self.serve(Some((deadline - now).min(Duration::from_millis(50))))?;
-        }
-        Ok(())
-    }
-
-    /// Ask the publisher(s) to refresh `path` (running their read hooks) and
-    /// wait for the result (libydb `ydb_sync`). Does nothing without an
-    /// outbound channel.
-    pub fn sync(&mut self, path: &str) -> Result<()> {
-        let p = Expr::parse(path)?.concrete_prefix();
-        self.sync_path(&p)
-    }
-
-    fn sync_path(&mut self, p: &Path) -> Result<()> {
-        let Some(ipc) = self.ipc.as_mut() else {
-            return Ok(());
-        };
-        let outs: Vec<Token> = ipc
-            .conns
-            .iter()
-            .filter(|(_, c)| c.outbound)
-            .map(|(t, _)| *t)
-            .collect();
-        if outs.is_empty() {
-            return Ok(());
-        }
-        self.sync_seq += 1;
-        let id = self.sync_seq;
-        for t in &outs {
-            ipc.send(
-                *t,
-                &Msg::SyncRequest {
-                    id,
-                    paths: vec![p.clone()],
-                },
-            );
-        }
-        self.pending_sync.insert(id, outs.len());
-        let deadline = Instant::now() + self.timeout;
-        while self.pending_sync.contains_key(&id) {
-            let now = Instant::now();
-            if now >= deadline {
-                self.pending_sync.remove(&id);
-                return Err(Error::Timeout);
-            }
-            self.serve(Some(deadline - now))?;
-        }
-        if self.failed_sync.remove(&id) {
-            return Err(Error::NotConnected(
-                "publisher closed the connection".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Write at `path` in the instance that owns the data there (the origin
-    /// of the deepest existing node on the path), instead of locally
-    /// (libydb `ydb_whisper_merge`). Takes an assignment like
-    /// [`Ydb::write_path`]. Data owned by this instance is written locally.
-    pub fn whisper_write(&mut self, assignment: &str) -> Result<()> {
-        let (expr, node) = assignment_node(assignment)?;
-        self.whisper(&expr, WhisperOp::Write, Some(node))
-    }
-
-    /// Delete at `path` in the instance that owns the data (libydb
-    /// `ydb_whisper_delete`).
-    pub fn whisper_delete(&mut self, path: &str) -> Result<()> {
-        let expr = Expr::parse(path)?;
-        self.whisper(&expr, WhisperOp::Delete, None)
-    }
-
-    fn whisper(&mut self, expr: &Expr, op: WhisperOp, node: Option<Node>) -> Result<()> {
-        let targets = resolve_for_write(&self.root, expr)?;
-        for p in targets {
-            let owner = self.owner_of(&p);
-            match owner {
-                Some(o) if *o != *self.id => {
-                    let msg = Msg::Whisper {
-                        target: o.to_string(),
-                        from: self.id.to_string(),
-                        op,
-                        path: p,
-                        yaml: node.as_ref().map(Node::to_yaml),
-                    };
-                    let to = self
-                        .route(&o, None)
-                        .ok_or_else(|| Error::NotConnected(o.to_string()))?;
-                    self.ipc_mut().send(to, &msg);
-                }
-                _ => self.apply_whisper(op, &p, node.clone())?,
-            }
-        }
-        Ok(())
-    }
-
-    fn apply_whisper(&mut self, op: WhisperOp, p: &Path, node: Option<Node>) -> Result<()> {
-        self.local(|ed, root| match op {
-            WhisperOp::Write => ed.merge_at(root, p, node.unwrap_or_else(Node::null)),
-            WhisperOp::Delete => ed.delete_at(root, p).map(|_| ()),
-        })
-    }
-
-    fn owner_of(&self, p: &Path) -> Option<Arc<str>> {
-        let mut cur = &self.root;
-        let mut owner = cur.origin.clone();
-        for seg in p.segments() {
-            match cur.child(seg) {
-                Some(c) => {
-                    if c.origin.is_some() {
-                        owner.clone_from(&c.origin);
-                    }
-                    cur = c;
-                }
-                None => break,
-            }
-        }
-        owner
-    }
-
-    /// Connection to send a message for instance `target` on: a direct
-    /// peer, otherwise our publisher.
-    fn route(&self, target: &str, except: Option<Token>) -> Option<Token> {
-        let ipc = self.ipc.as_ref()?;
-        ipc.conns
-            .iter()
-            .find(|(t, c)| Some(**t) != except && c.peer.as_ref().is_some_and(|p| p.name == target))
-            .or_else(|| {
-                ipc.conns
-                    .iter()
-                    .find(|(t, c)| Some(**t) != except && c.outbound)
-            })
-            .map(|(t, _)| *t)
-    }
-
-    fn ipc_mut(&mut self) -> &mut Ipc {
-        self.ipc.as_mut().expect("ipc is open")
-    }
-
-    fn intern(&mut self, origin: &str) -> Arc<str> {
-        if let Some(a) = self.origins.get(origin) {
-            return a.clone();
-        }
-        let a: Arc<str> = origin.into();
-        self.origins.insert(origin.to_owned(), a.clone());
-        a
-    }
-
-    /// Send local changes to subscribers, and to our publisher if writable.
-    fn publish(&mut self, changes: &[Change]) {
-        let Some(ipc) = self.ipc.as_mut() else { return };
-        if changes.is_empty() {
-            return;
-        }
-        let targets: Vec<Token> = ipc
-            .conns
-            .iter()
-            .filter(|(_, c)| {
-                if c.outbound {
-                    c.opts.writable
-                } else {
-                    c.peer.as_ref().is_some_and(|p| p.subscribe)
-                }
-            })
-            .map(|(t, _)| *t)
-            .collect();
-        if targets.is_empty() {
-            return;
-        }
-        let msg = Ipc::encode(&Msg::Patch {
-            origin: self.id.to_string(),
-            changes: changes.iter().map(WireChange::from_change).collect(),
-        });
-        for t in targets {
-            ipc.send_bytes(t, msg.clone());
-        }
-    }
-
-    /// Forward a remote patch to our own subscribers (except `from`).
-    fn relay(&mut self, from: Token, origin: String, changes: Vec<WireChange>) {
-        let Some(ipc) = self.ipc.as_mut() else { return };
-        let targets: Vec<Token> = ipc
-            .conns
-            .iter()
-            .filter(|(t, c)| {
-                **t != from && !c.outbound && c.peer.as_ref().is_some_and(|p| p.subscribe)
-            })
-            .map(|(t, _)| *t)
-            .collect();
-        if targets.is_empty() {
-            return;
-        }
-        let msg = Ipc::encode(&Msg::Patch { origin, changes });
-        for t in targets {
-            ipc.send_bytes(t, msg.clone());
-        }
-    }
-
-    fn apply_wire(&mut self, changes: &[WireChange], default_origin: &str) -> Vec<Change> {
-        let mut out = Vec::new();
-        for wc in changes {
-            let origin = self.intern(wc.origin.as_deref().unwrap_or(default_origin));
-            let mut ed = Editor {
-                changes: &mut out,
-                origin: Some(origin),
-            };
-            let r = match wc.op() {
-                Ok(Op::Delete) => ed.delete_at(&mut self.root, &wc.path).map(|_| ()),
-                Ok(_) => wc.node().and_then(|n| {
-                    for (p, n) in prepared(&self.schema, &self.mounts, false, n, &wc.path)? {
-                        ed.merge_at(&mut self.root, &p, n)?;
-                    }
-                    Ok(())
-                }),
-                Err(e) => Err(e),
-            };
-            if let Err(e) = r {
-                log::warn!(
-                    "ydb: remote change at {} from {default_origin} rejected: {e}",
-                    wc.path
-                );
-            }
-        }
-        out
-    }
-
-    fn on_message(&mut self, t: Token, msg: Msg) {
-        let Some(conn) = self.ipc.as_ref().and_then(|i| i.conns.get(&t)) else {
-            return;
-        };
-        let outbound = conn.outbound;
-        let peer = conn.peer.clone();
-        match msg {
-            Msg::Hello {
-                name,
-                publisher,
-                writable,
-                subscribe,
-            } => {
-                let info = PeerInfo {
-                    name,
-                    publisher,
-                    writable,
-                    subscribe,
-                };
-                log::info!("ydb: {} connected", info.name);
-                if let Some(c) = self.ipc_mut().conns.get_mut(&t) {
-                    c.peer = Some(info);
-                }
-                if !outbound && subscribe {
-                    let changes = snapshot(&Path::root(), &self.root, None);
-                    let origin = self.id.to_string();
-                    self.ipc_mut().send(t, &Msg::Patch { origin, changes });
-                }
-            }
-            Msg::Patch { origin, changes } => {
-                if !outbound && !peer.as_ref().is_some_and(|p| p.writable) {
-                    log::warn!("ydb: ignoring changes from read-only subscriber {origin}");
-                    return;
-                }
-                let applied = self.apply_wire(&changes, &origin);
-                self.dispatch(&applied);
-                self.relay(t, origin, changes);
-            }
-            Msg::SyncRequest { id, paths } => {
-                let mut changes = Vec::new();
-                for p in &paths {
-                    self.run_read_hooks(p);
-                    if let Some(n) = self.root.at_path(p) {
-                        changes.extend(snapshot(p, n, None));
-                    }
-                }
-                self.ipc_mut().send(t, &Msg::SyncResponse { id, changes });
-            }
-            Msg::SyncResponse { id, changes } => {
-                let origin = peer.map_or_else(|| "unknown".to_owned(), |p| p.name);
-                let applied = self.apply_wire(&changes, &origin);
-                self.dispatch(&applied);
-                if !changes.is_empty() {
-                    self.relay(t, origin, changes);
-                }
-                if let Some(n) = self.pending_sync.get_mut(&id) {
-                    *n -= 1;
-                    if *n == 0 {
-                        self.pending_sync.remove(&id);
-                    }
-                }
-            }
-            Msg::Whisper {
-                target,
-                from,
-                op,
-                path,
-                yaml,
-            } => {
-                if target == *self.id {
-                    let node = match yaml.as_deref().map(parse_documents) {
-                        Some(Ok(mut docs)) => docs.drain(..).next().or_else(|| Some(Node::null())),
-                        Some(Err(e)) => {
-                            log::warn!("ydb: bad whisper from {from}: {e}");
-                            return;
-                        }
-                        None => None,
-                    };
-                    if let Err(e) = self.apply_whisper(op, &path, node) {
-                        log::warn!("ydb: whisper from {from} at {path} failed: {e}");
-                    }
-                } else if let Some(to) = self.route(&target, Some(t)) {
-                    let msg = Msg::Whisper {
-                        target,
-                        from,
-                        op,
-                        path,
-                        yaml,
-                    };
-                    self.ipc_mut().send(to, &msg);
-                } else {
-                    log::warn!("ydb: no route to {target} for whisper from {from}");
-                }
-            }
-        }
     }
 }
 

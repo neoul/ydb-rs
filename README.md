@@ -1,6 +1,6 @@
 # ydb-rs — YAML DataBlock (Rust)
 
-[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 publish/subscribe 동기화)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust · C · C++ · Python · TypeScript** interface를 제공합니다.
+[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 동기화는 hub와 peer)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust · C · C++ · Python · TypeScript** interface를 제공합니다.
 
 ```
 ydb-rs/
@@ -44,7 +44,6 @@ cargo fmt --all --check                    # 형식 검사
 | `ydb/tests/schema_errors.rs` | YANG 모듈의 오류 하나하나: 문법 오류 9종과 줄 번호, 모듈 못 찾음, 로드 실패 시 상태 복원, 경고 종류별(strict에서 실패 / lenient에서 경고) |
 | `ydb/tests/schema.rs` | 실제 IETF 모듈(ietf-interfaces, ietf-ip, iana-if-type)에 대한 data 검증 |
 | `ydb/tests/yang.rs` | `!yang!` tag 기반 list, leaf-list, 타입 |
-| `ydb/tests/ipc.rs` | publish/subscribe 동기화 |
 
 YANG test용 모듈은 `ydb/tests/yang/`에 있고, 오류 test는 모듈을 임시 directory에 직접 써서 만듭니다. 모듈 수백 개를 한꺼번에 컴파일해 보는 점검은 `cargo run --release -p ydb --example yangcheck -- DIR`입니다.
 
@@ -209,8 +208,7 @@ Rust `Error` variant는 `ydb/src/error.rs`에 있습니다.
 | `ydb_write_hook_add` (suppressed 0/1) | `on_write` (node별) / `on_write_batch` (작업당 1회) |
 | `ydb_onchange_hook_add` | `on_write_batch("/", …)` |
 | `ydb_traverse` (leaf-only, val-only, leaf-first) | `walk(path, WalkOptions{…})` |
-| `ydb_connect` / `ydb_serve` / `ydb_fd` | `connect` / `serve` / `fd` |
-| `ydb_sync`, `ydb_whisper_merge/delete` | `sync`, `whisper_write/delete` |
+| `ydb_connect` / `ydb_serve` / `ydb_sync` / `ydb_whisper_*` | 제거. `yhub`와 `ypeer`(`Peer`)가 대신합니다 |
 | `ylist`, `ytree`, `ymap`, `ytrie`, `yarray`, `ystr` pool | Rust std `BTreeMap`/`VecDeque` + `indexmap`으로 대체 |
 | libyaml | `yaml-rust2` (pure Rust) |
 
@@ -226,7 +224,7 @@ Rust `Error` variant는 `ydb/src/error.rs`에 있습니다.
 
 ## IPC hub와 peer (새 구조)
 
-설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 기존 `connect`/`serve`와는 별개로, 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자에게 **요청**합니다.
+설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자에게 **요청**합니다.
 
 ```sh
 yhub --daemon --listen unix:///run/ydb.sock --pid-file /run/ydb.pid --log-file /var/log/yhub.log
@@ -245,9 +243,6 @@ Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub 
 
 - YAML의 complex key(mapping이나 sequence를 mapping의 key로 쓰는 `? [a, b]` 형태)는 지원하지 않습니다(원본과 동일). YANG list의 `key "a b"`처럼 스칼라 leaf 여러 개로 이루어진 다중 key는 지원합니다(경로 `[a=1,b=2]`, 위 표 참고).
 - scalar만 있는 YAML 문서는 root에 merge할 수 없어서 error를 반환합니다.
-- subscriber는 자동으로 재연결하지 않습니다. 연결이 끊긴 publisher의 data도 지우지 않고 그대로 남습니다.
-- `sync`는 직접 연결된 publisher의 read hook만 실행합니다(다른 subscriber의 read hook으로는 전달하지 않음).
-- `serve()`는 호출한 thread를 block합니다.
 
 ## 미완료 항목
 

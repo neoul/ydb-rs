@@ -68,7 +68,8 @@ need their own pull requests.
    place in the hub that names `Ydb`. A trait lets two implementations use the same place:
    the schemaless `claimed` store (built) and a `Yangdb` store for `transactional`
    datastores (not built).
-3. Move the old IPC to the new protocol, then delete it. The old `Ipc` (`ipc/mod.rs`,
+3. Done (decision A of the owner): delete the old IPC. `Ydb` has no network functions now.
+   The text below is the plan before this decision. The old `Ipc` (`ipc/mod.rs`,
    `addr.rs`, `proto.rs`, about 880 lines) implements `Ydb::connect`, `serve`, `sync` and
    `whisper`. Only the `ydb` command and the tests of `ydb` use them now. The order is:
    Decisions of the owner (2026-12-12): a hub is always necessary. `sync` is deleted.
@@ -85,12 +86,13 @@ need their own pull requests.
 
 ## Remaining work
 
-- O1: step 3 to step 6 are not done. Step 2 has no `transactional` backend yet.
-- O7: the new meaning of `Ydb::connect` and `serve` is not defined. Decided: a hub is always
-  necessary, `sync` is deleted, `whisper_*` become a request and a response. Open: which paths
-  a publisher claims (the flags `pub` and `w` of the old API had no paths), and how
-  `Ydb::fd` works, because `Peer` has no file descriptor. A read hook that a publisher ran on
-  `sync` has no counterpart. The new way is a request to the provider of the path.
+- O1: step 4 to step 6 are not done. Step 2 has no `transactional` backend yet.
+- O7: `Ydb` cannot connect to a hub now. A later API can put a `Ydb` on a `Peer`: for example
+  `sub` mirrors `**` into the tree and `pub=/path` claims a path and writes the local data
+  there. The paths that a publisher claims and a file descriptor for an event loop are open.
+- O8: leftovers of the old IPC in the data model: `Ydb::id`, `Ydb::set_id`, the origin of a
+  node (`Node::origin`) and the origin of a `Change`. Nothing uses them to route data now.
+  We must decide if they stay.
 - O2: we did not count the `pub(crate)` items that cross the planned crate borders. The count
   decides the size of step 4.
 - O4: we did not decide the crate names, and we did not decide if the crates share one

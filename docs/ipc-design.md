@@ -1,7 +1,7 @@
 # IPC design: a hub with providers and consumers
 
 Status: design draft, 2026-12-10. Nothing here is built. The IPC that exists today is
-described in [ipc-current.md](ipc-current.md). Items marked **open** are not decided; items
+described in `ipc-current.md` (deleted on 2026-12-12 with the old code; it is in the git history). Items marked **open** are not decided; items
 marked **my call** were proposed by the writer, not decided by the owner.
 
 ## Goal
@@ -827,7 +827,7 @@ specifications (which are not in `docs/standards/`):
 with simulated connections; `claims.rs`, `subs.rs`, `requests.rs`, `store.rs`, `path.rs`;
 `server.rs`: the `mio` loop and the public `HubServer`), `peer.rs` (the public `Peer`).
 Commands: `yhub` and `ypeer`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
-`whisper_*`) is untouched and does not talk to the hub. What the first hub does and where it
+`whisper_*`) was removed. What the first hub does and where it
 is only an approximation:
 
 - **Datastores:** only `write_mode: claimed` without a schema. The hub refuses another write

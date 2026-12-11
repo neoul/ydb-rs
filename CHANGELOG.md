@@ -49,6 +49,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Unresolved`, `Conformance`, ...).
 
 ### Removed
+- **The old IPC of `Ydb`:** `Ydb::connect`, `connect_with`, `disconnect`, `is_connected`, `peers`, `fd`, `serve`, `flush`, `sync`, `set_timeout`, `whisper_write`, `whisper_delete`, `DEFAULT_TIMEOUT`, `ConnectOptions`, `Role` and `PeerInfo`, and the options `-a`, `-r`, `-w`, `-u`, `-S` and `-d` of the `ydb` command. A peer now uses the hub (`yhub`, `Peer`, `ypeer`). `sync` and `whisper` have no replacement. A request to the owner of a path does the work of `whisper`.
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed

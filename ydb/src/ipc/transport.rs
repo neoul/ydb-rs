@@ -138,6 +138,7 @@ pub(crate) trait Channel: Send {
     /// than [`Channel::max_message`] is an error.
     fn send(&mut self, msg: Arc<[u8]>) -> io::Result<Queued>;
     /// Bytes queued and not yet written.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn queued_bytes(&self) -> usize;
     /// Write as much of the queue as the OS takes; true when it is empty.
     fn flush(&mut self) -> io::Result<bool>;
