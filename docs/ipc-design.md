@@ -496,7 +496,7 @@ small ones behind it (acks, `ping`), which can expire a lease.
 |---|---|
 | Send queue per channel | limited in bytes by a hub setting, proposed default **16 MiB**; over the limit `send` returns `Queued::Full` and the hub disconnects the peer |
 | Slow writer | also a write deadline, proposed **10 s**: a channel with queued bytes and no progress for that long is disconnected (the NATS pair of limits) |
-| Largest message | `max_frame` of the handshake (default 1 MiB, as in the `hello` example); a larger announced length is refused before any buffer is reserved |
+| Largest message | `max_frame` of the handshake (default **16 MiB**, hub limit 64 MiB, the smaller of the two values wins; 1 MiB was first written as a copy of the `hello` example and was too small for a snapshot; the number is a guess, to be set from measured tree sizes); a larger announced length is refused before any buffer is reserved |
 | Read buffer | at most one frame (`max_frame`) per connection plus the 16 KiB read chunk; the number of connections is limited too (hub setting, value open) |
 | Encoding | once per message: the hub encodes to an `Arc<[u8]>` and every receiver's queue holds the same `Arc`; peers that need a different byte string (different codec, or a filtered view of the change) get their own |
 | Queue structure | a queue of `Arc<[u8]>` items with an offset into the first one, so removing what was written costs nothing; a stream channel puts the 4-byte length prefix in front of each item and may write several items with one `write_vectored` call (not tried on `mio` streams) |
@@ -681,7 +681,7 @@ roles:
 codecs:                  # in order of preference
   - yaml
 lease_ms: 10000          # a message at least this often, else the peer is lost
-max_frame: 1048576       # largest message this peer accepts
+max_frame: 16777216      # largest message this peer accepts (16 MiB)
 features: []             # optional capabilities, e.g. fragment, compress
 # auth:                  # reserved: the hub ignores it in the first version (local socket assumed)
 ```
@@ -694,7 +694,7 @@ codec: yaml              # first of the peer's codecs that the hub supports
 peer_id: fan-agent.7f3a   # issued by the hub: name + random suffix; new at every connection
 lease_ms: 10000          # the hub clamps the peer's value to 1000..60000 (default 10000)
 heartbeat_ms: 3000
-max_frame: 1048576       # the smaller of the two
+max_frame: 16777216      # the smaller of the two
 features: []             # the intersection
 hub:
   id: hub-a.17
@@ -772,6 +772,7 @@ specifications (which are not in `docs/standards/`):
 | Channel reports `is_streamed`, `max_message` and peer information; address form `scheme://location[#key=value;...]` | owner approved 2026-12-11; names and syntax my call |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
+| `max_frame` default 16 MiB, hub limit 64 MiB; the current code's limit is 64 MiB | my call, proposed 2026-12-11, value unmeasured |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Hub issues `peer_id`; no session resume; `auth` reserved | my call |
 | Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
@@ -818,6 +819,8 @@ Everything below is open; nothing is implemented.
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
 - **Transport trait:** the draft above is not implemented or tested; the points it lists as open.
+- **Snapshot splitting:** the initial content of a subscription is sent as several `state` messages followed by `synced`; the rule that cuts it (for example at most N paths or about `max_frame / 4` bytes per message) is not written; a single value larger than `max_frame` is refused with `bad_request` and fragmentation of such values is open.
+- **Message size:** measure real tree sizes (`ydb` and `yangdb` content, a subscription snapshot) before fixing the `max_frame` default.
 - **Buffering:** the proposed limits and the shared encoding in "Buffering" are not implemented; the default values are guesses; measure the cost of encoding per receiver before and after.
 - **Scheme aliases in code:** `unix-abstract` is not accepted by `Address::from_str` yet (it parses `us`, `uds`, `unix`, `uss`, `tcp`); add it with a success and a failure test and a CHANGELOG "Added" line when the transport trait is implemented.
 - **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
