@@ -4,7 +4,7 @@
 //! §8.3.1 candidate: `commit`, `discard-changes`), read there: §7.5 and §8.3.1 only.
 //! Differences and additions are marked in `docs/yang-datastore-design.md`.
 //!
-//! * **Transactions** are whole-store or subtree. [`Datastores::transaction`] runs a
+//! * **Transactions** are whole-store or subtree. [`Yangdb::transaction`] runs a
 //!   closure on one store: if it fails, or the result is invalid, the store is
 //!   restored; otherwise the change is logged as one unit.
 //! * **Locks** belong to a session. A lock covers a whole store or a subtree
@@ -12,9 +12,9 @@
 //!   a lock on the same store whose path contains, or lies under, the written path.
 //! * **Validation**: `running` and `startup` are validated after every change and
 //!   restored when invalid; `candidate` may be incomplete until `validate` or `commit`.
-//! * **Persistence** (optional, [`Datastores::open`]): a snapshot file per store plus a
+//! * **Persistence** (optional, [`Yangdb::open`]): a snapshot file per store plus a
 //!   log with one line per transaction; `open` loads the snapshot and replays the log;
-//!   [`Datastores::checkpoint`] writes a new snapshot and empties the log.
+//!   [`Yangdb::checkpoint`] writes a new snapshot and empties the log.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -76,7 +76,7 @@ struct Persist {
 }
 
 /// The datastores of one device or process.
-pub struct Datastores {
+pub struct Yangdb {
     stores: BTreeMap<Store, Ydb>,
     locks: Vec<LockInfo>,
     next_lock: u32,
@@ -158,16 +158,16 @@ fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-impl Datastores {
+impl Yangdb {
     /// Three empty stores, each with its own copy of the schema `build` makes.
-    pub fn new(build: impl Fn() -> SchemaSet) -> Datastores {
+    pub fn new(build: impl Fn() -> SchemaSet) -> Yangdb {
         let mut stores = BTreeMap::new();
         for s in Store::ALL {
             let mut db = Ydb::new(s.name());
             db.set_schema(build());
             stores.insert(s, db);
         }
-        Datastores {
+        Yangdb {
             stores,
             locks: Vec::new(),
             next_lock: 1,
@@ -179,10 +179,10 @@ impl Datastores {
     /// Stores kept in `dir`: each store's snapshot (`<name>.yaml`) is loaded and its
     /// log (`<name>.log`) replayed. A last log line that is cut off (a crash while
     /// writing) is ignored. Changes from now on are appended to the logs.
-    pub fn open(dir: impl AsRef<FsPath>, build: impl Fn() -> SchemaSet) -> Result<Datastores> {
+    pub fn open(dir: impl AsRef<FsPath>, build: impl Fn() -> SchemaSet) -> Result<Yangdb> {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)?;
-        let mut ds = Datastores::new(build);
+        let mut ds = Yangdb::new(build);
         for s in Store::ALL {
             let snap = dir.join(format!("{}.yaml", s.name()));
             if snap.exists() {

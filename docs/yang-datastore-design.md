@@ -71,17 +71,17 @@ Design points that are not work items. Recorded 2026-12-09.
 
 - **Stores are separate `Ydb`s, not paths in one tree.** The plan's goal was one data tree
   with the same schema attached at `/datastores/running` and `/datastores/candidate`.
-  `Datastores` (`ydb/src/store.rs`) instead holds one `Ydb` per store, each with its own
+  `Yangdb` (`ydb/src/yangdb.rs`) instead holds one `Ydb` per store, each with its own
   root schema (`set_schema`). This was my call during Phase 3, not an owner decision, and
   it was not put to the owner as a choice.
   - Why: transactions clone a store and restore it on failure, which is simple for a whole
     `Ydb`; `copy`/`commit`/`discard` replace one tree with another; validation of a store
     is one `Ydb::validate()`; snapshot and log files are per store.
-  - Cost: `Datastores` does not call `attach` or expose it, so schemas cannot be mounted
+  - Cost: `Yangdb` does not call `attach` or expose it, so schemas cannot be mounted
     below a store's root, and the Phase 1 mount feature is not used by Phase 3. Locks,
     transactions and `diff` work on paths and are unaffected by mounts; validation covers
     mounts only if the store's `Ydb` has them.
-  - Options if this is revisited: (1) keep separate `Ydb`s and let `Datastores` take
+  - Options if this is revisited: (1) keep separate `Ydb`s and let `Yangdb` take
     per-store attach lists (small change); (2) one `Ydb` with the stores at
     `/datastores/<name>` and the schema attached at each (matches the plan; persistence,
     lock paths and `copy` as subtree copy would be reworked).
@@ -118,7 +118,7 @@ RFC 8342 (NMDA):
 - `running` MUST always be valid (§5.1.3): matches our validation of `running` after every
   transaction. For `startup` and `candidate` RFC 8342 states no such rule, but RFC 7950
   §8.3.3 does: `running` and `startup` are validated at the end of `edit-config` and
-  `copy-config`, `candidate` only at `commit` or `validate`, which is what `Datastores`
+  `copy-config`, `candidate` only at `commit` or `validate`, which is what `Yangdb`
   does (RFC 7950 §8 was read for XPath, `xpath-design.md`).
 - The conventional datastores share one schema so data can be copied between them
   (§5.1): matches one `build()` schema per store.
@@ -197,7 +197,7 @@ Updated 2026-12-09.
     verified, not an official source) holds some. SID support would need the `.sid` format
     (RFC 9595 §4, `ietf-sid-file`) and files supplied by the user.
   - Where encodings live: in the `ydb` crate for now (my call, owner may overrule).
-- **Phase 3 (datastore layer): core done**, in `ydb/src/store.rs` (`Datastores`, `Store`,
+- **Phase 3 (datastore layer): core done**, in `ydb/src/yangdb.rs` (`Yangdb`, `Store`,
   `LockInfo`; `ydb/tests/datastores.rs`, 18 tests). Owner decisions (2026-12-09): both
   snapshot and change log; transactions on the whole store and on subtrees. Done:
   running/candidate/startup; `transaction`/`edit`/`remove`; `copy`, `commit`, `discard`
@@ -220,11 +220,11 @@ Updated 2026-12-09.
     snapshot and log truncation replays changes the snapshot already has (harmless);
   - one process only: stores are not shared through IPC, and hooks of the inner `Ydb`
     are not reachable;
-  - a store's attached schemas (`attach`) are not configured through `Datastores`;
+  - a store's attached schemas (`attach`) are not configured through `Yangdb`;
   - not exposed in the CLI, C/C++ headers, Python or TypeScript bindings;
   - gNMI-style get/set/delete is available only as `get`, `edit`, `remove`
     (no gNMI paths, no encodings argument; use `Ydb::encode_json` etc. on a store's `Ydb`,
-    which `Datastores` does not hand out yet).
+    which `Yangdb` does not hand out yet).
 - **Open decisions (owner):** where encodings live (`ydb` crate or separate);
   module revisions and namespace-aware `leafref` together with the attach design.
 - **XPath work that remains** is in `xpath-design.md` "Remaining work".

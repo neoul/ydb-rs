@@ -107,7 +107,7 @@ also provides its state in `operational`.
 |---|---|---|
 | hub | merged state per datastore, claims and ownership, subscriptions, request routing with deadlines, leases, peer directory | built for `claimed` datastores without a schema |
 | `claimed` datastore | provider-written tree, for example `operational` and `cmd` | built (no schema yet) |
-| `transactional` datastore | session-written tree with validation, locks and commit, for example `running`, `candidate`, `startup` (section 5.3) | `Datastores` exists as a library ([yang-datastore-design.md](yang-datastore-design.md)), not in the hub |
+| `transactional` datastore | session-written tree with validation, locks and commit, for example `running`, `candidate`, `startup` (section 5.3) | `Yangdb` exists as a library ([yang-datastore-design.md](yang-datastore-design.md)), not in the hub |
 | `netconfd` | NETCONF server (RFC 6241), keeps the NETCONF sessions, maps operations to hub operations (section 5.3) | design only |
 | `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | design only |
 | command provider | provider of the command paths, runs `set` and CLI commands, writes `running` or drives the HAL | design only |
@@ -290,7 +290,7 @@ The datastore names are examples.
 | gNMI `Get` with type `CONFIG` (§3.3.1) | `get` in `running` |
 | gNMI `Get` with type `STATE` or `OPERATIONAL` | `get` in `operational` |
 | gNMI `Get` without a type | both datastores. `gnmid` merges them. |
-| gNMI `Set` (delete, replace, update, one transaction, §3.4.3) | request `set` with the whole `SetRequest`. The command provider applies it as one `Datastores` transaction on `running`. gNMI has no candidate. |
+| gNMI `Set` (delete, replace, update, one transaction, §3.4.3) | request `set` with the whole `SetRequest`. The command provider applies it as one `Yangdb` transaction on `running`. gNMI has no candidate. |
 | gNMI `Set` with a CLI origin (§2.7.1) | request to the command provider with the CLI text |
 | gNMI `Subscribe` and NETCONF notifications | `subscribe` in the needed datastores |
 | CLI command | request to the command provider |
@@ -354,7 +354,7 @@ Everything below is open.
   `operational`. Option 2: add a prepare and apply phase with the daemons. Option 2 is much
   more work. We have not read confirmed commit (RFC 6241 §8.4) and must decide about it.
 - O4: `operational` write path. It needs a light write path without transactions and without
-  semantic checks. We did not measure the cost of the `Datastores` transaction for frequent
+  semantic checks. We did not measure the cost of the `Yangdb` transaction for frequent
   state writes. We must also decide how the hub refuses or hides a node that breaks a
   syntactic rule.
 - O5: lock owner. A NETCONF session owns a lock, but a peer is a daemon with many sessions.

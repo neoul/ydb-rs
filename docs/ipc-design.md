@@ -928,6 +928,6 @@ Everything else below is open.
   Zenoh specification,
   the gNMI specification, RFC 7047, RFC 8641 and RFC 8639. Download and read them
   (`docs/standards/`) before the corresponding part is built.
-- **Datastores in the hub:** how the `Datastores` locks of a session map to peers (a peer is
+- **Datastores in the hub:** how the `Yangdb` locks of a session map to peers (a peer is
   a session) and whether commands such as `lock`, `commit` and `edit-config` become
   requests.
