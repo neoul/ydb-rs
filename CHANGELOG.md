@@ -9,6 +9,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+- **IPC hub and peers (new structure, not yet used by `Ydb::connect`):** `ydb-hub` (a command; `--daemon`, `--pid-file`, `--log-file`, several `--listen` addresses, `--instance`, lease and frame options), `HubServer`/`HubOptions` and `Peer`/`PeerOptions` in the crate, and the commands `ydb peer info|find|get|put|delete|event|watch|serve|request`. The hub keeps a `ydb` tree per instance, provider claims with priority (longest prefix wins; equal priority: first claim keeps it), state with `ack`, events, subscriptions with `*` and `**` and initial content, requests with `(from, id)`, deadlines and `owner_lost`, a lease per peer, and peers found by name. Follows docs/ipc-design.md (no RFC governs it); the design's DDS comparison is from vendor documentation. New error `Error::Remote { code, message }` for the hub's error codes.
+- **Wire YAML subset, session messages and handshake** (`hello`, `welcome`, `error`, `ping`) with version, codec, lease and frame-size negotiation; hub-issued peer ids (`name.xxxx`); names are not unique.
 - **Peer credentials of Unix socket connections** are read from the kernel (`SO_PEERCRED`: pid, uid, gid) into the transport's `Remote`; nothing uses them yet (authorization is open).
 - **Scheme names `unix://` and `unix-abstract://`** for the IPC addresses; `us://`, `uds://` and `uss://` stay as aliases.
 - **Data operations (XPath conformance branch, PR #7):** `validate_input`, `validate_output`

@@ -1,0 +1,335 @@
+//! `ydb-hub` and `ydb peer` as a user runs them.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Dir {
+        let d = std::env::temp_dir().join(format!(
+            "ydb-cli-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    fn sock(&self) -> String {
+        format!("unix://{}", self.0.join("hub.sock").display())
+    }
+
+    fn path(&self, f: &str) -> PathBuf {
+        self.0.join(f)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wait_for(p: &Path) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !p.exists() {
+        assert!(Instant::now() < end, "{} did not appear", p.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_gone(p: &Path) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while p.exists() {
+        assert!(Instant::now() < end, "{} did not go away", p.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A hub in the foreground, killed when dropped.
+struct Hub(Child);
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn hub(d: &Dir, extra: &[&str]) -> Hub {
+    let c = Command::new(env!("CARGO_BIN_EXE_ydb-hub"))
+        .args(["--listen", &d.sock()])
+        .args(extra)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(&d.path("hub.sock"));
+    Hub(c)
+}
+
+fn peer(d: &Dir, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ydb"))
+        .arg("peer")
+        .args(["--addr", &d.sock()])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn put_get_find_and_delete_through_a_hub() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let o = peer(&d, &["info"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let t = out(&o);
+    assert!(
+        t.contains("peer: ydb-cli.") && t.contains("instance: main (ydb)"),
+        "{t}"
+    );
+
+    let o = peer(&d, &["put", "/system/fan", "speed: 10"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["get", "/system/fan"]);
+    assert!(out(&o).contains("speed: 10"), "{} {}", out(&o), err(&o));
+    // the data was left by a peer that is gone: it stays (put keeps it)
+    let o = peer(&d, &["get", "/system"]);
+    assert!(out(&o).contains("fan"), "{}", out(&o));
+
+    let o = peer(&d, &["--name", "finder", "find", "finder"]);
+    let t = out(&o);
+    assert!(t.contains("finder\tprovider,consumer\tunix\t"), "{t}");
+    assert!(t.contains("pid=") && t.contains("uid="), "{t}");
+
+    let o = peer(&d, &["delete", "/system/fan"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["get", "/system/fan"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("nothing there"), "{}", err(&o));
+}
+
+#[test]
+fn a_peer_that_does_not_own_the_path_is_refused() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    // `serve` holds the claim
+    let mut s = Command::new(env!("CARGO_BIN_EXE_ydb"))
+        .args(["peer", "--addr", &d.sock(), "serve", "/svc", "--count", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let o = peer(&d, &["put", "/svc", "a: 1"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("not_owner"), "{}", err(&o));
+    let _ = s.kill();
+    let _ = s.wait();
+}
+
+#[test]
+fn request_and_serve() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let s = Command::new(env!("CARGO_BIN_EXE_ydb"))
+        .args([
+            "peer",
+            "--addr",
+            &d.sock(),
+            "serve",
+            "/svc",
+            "state: reset",
+            "-c",
+            "2",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let o = peer(&d, &["request", "/svc/reset", "kind: hard"]);
+    assert!(out(&o).contains("state: reset"), "{} {}", out(&o), err(&o));
+    // without a reply text the server echoes the payload
+    let o = peer(&d, &["request", "/svc/x", "a: 1"]);
+    assert!(o.status.success());
+    let o = s.wait_with_output().unwrap();
+    let t = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(t.matches("request ").count(), 2, "{t}");
+}
+
+#[test]
+fn a_request_without_an_owner_fails_with_its_code() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let o = peer(&d, &["request", "/nobody", "--timeout", "500"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("no_owner"), "{}", err(&o));
+}
+
+#[test]
+fn watch_prints_the_current_content_and_changes() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    peer(&d, &["put", "/a/b", "v: 1"]);
+    let w = Command::new(env!("CARGO_BIN_EXE_ydb"))
+        .args(["peer", "--addr", &d.sock(), "watch", "/a/**", "-c", "3"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    peer(&d, &["put", "/a/b", "v: 2"]);
+    let o = w.wait_with_output().unwrap();
+    let t = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        t.contains("state /a\n") || t.contains("state /a/b\n") || t.contains("state /a"),
+        "{t}"
+    );
+    assert!(t.contains("synced"), "{t}");
+    assert!(t.contains("v: 2"), "{t}");
+}
+
+#[test]
+fn bad_peer_commands_fail_with_a_message() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    for args in [
+        &["get"][..],
+        &["put", "/a"],
+        &["frobnicate"],
+        &["--bogus", "info"],
+        &["--instance", "nope", "get", "/a"],
+        &["--priority", "high", "info"],
+        &["put", "a/b", "x: 1"],
+        &["put", "/a", "[unclosed"],
+        &[],
+    ] {
+        let o = peer(&d, args);
+        assert!(!o.status.success(), "{args:?} succeeded");
+        assert!(!err(&o).is_empty(), "{args:?}: no message");
+    }
+    // no hub at the address
+    let o = Command::new(env!("CARGO_BIN_EXE_ydb"))
+        .args(["peer", "--addr", "unix:///nonexistent/hub.sock", "info"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}
+
+#[test]
+fn the_hub_takes_instances_and_lease_options() {
+    let d = Dir::new();
+    let _h = hub(
+        &d,
+        &[
+            "--instance",
+            "one",
+            "-i",
+            "two=ydb",
+            "--lease-default",
+            "2000",
+            "--id",
+            "hub-x",
+        ],
+    );
+    let o = peer(&d, &["info"]);
+    let t = out(&o);
+    assert!(
+        t.contains("hub: hub-x")
+            && t.contains("instance: one (ydb)")
+            && t.contains("instance: two (ydb)"),
+        "{t}"
+    );
+    assert!(t.contains("lease_ms: 2000"), "{t}");
+    let o = peer(&d, &["--instance", "two", "put", "/a", "x: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn the_hub_refuses_bad_options_and_a_taken_address() {
+    let d = Dir::new();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ydb-hub"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["--bogus"][..],
+        &["--listen"],
+        &["--lease-min", "soon"],
+        &["--lease-min", "0"],
+        &["--instance", "a=yangdb"],
+        &["--listen", "carrier-pigeon://x"],
+        &["--max-frame", "10"],
+    ] {
+        let o = run(args);
+        assert!(!o.status.success(), "{args:?} succeeded");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains("ydb-hub:"),
+            "{args:?}"
+        );
+    }
+    assert!(run(&["--help"]).status.success());
+    let _h = hub(&d, &[]);
+    let o = run(&["--listen", &d.sock()]);
+    assert!(!o.status.success(), "the address is taken");
+}
+
+#[test]
+fn the_hub_runs_as_a_daemon_and_stops_on_sigterm() {
+    let d = Dir::new();
+    let o = Command::new(env!("CARGO_BIN_EXE_ydb-hub"))
+        .args(["--daemon", "--listen", &d.sock()])
+        .args(["--pid-file", d.path("hub.pid").to_str().unwrap()])
+        .args(["--log-file", d.path("hub.log").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    wait_for(&d.path("hub.sock"));
+    wait_for(&d.path("hub.pid"));
+    let pid: i32 = std::fs::read_to_string(d.path("hub.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid > 0 && pid as u32 != std::process::id());
+    // it works while detached
+    let o = peer(&d, &["put", "/a", "x: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&peer(&d, &["get", "/a"])).contains("x: 1"));
+    // SAFETY: `pid` is the daemon this test started.
+    assert_eq!(unsafe { libc_kill(pid, 15) }, 0);
+    wait_gone(&d.path("hub.sock"));
+    wait_gone(&d.path("hub.pid"));
+    let log = std::fs::read_to_string(d.path("hub.log")).unwrap();
+    assert!(log.contains("serving") && log.contains("stopping"), "{log}");
+}
+
+extern "C" {
+    #[link_name = "kill"]
+    fn libc_kill(pid: i32, sig: i32) -> i32;
+}
+
+#[test]
+fn a_daemon_that_cannot_listen_reports_it_before_it_detaches() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let o = Command::new(env!("CARGO_BIN_EXE_ydb-hub"))
+        .args(["--daemon", "--listen", &d.sock()])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(!err(&o).is_empty());
+}

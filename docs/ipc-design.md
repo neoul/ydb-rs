@@ -819,7 +819,60 @@ specifications (which are not in `docs/standards/`):
 
 ## Remaining work
 
-Everything below is open; nothing is implemented.
+### Implemented (branch `ipc-session`): the first hub
+
+`ydb/src/ipc/`: `wire.rs` (wire YAML), `session.rs`, `directory.rs`, `handshake.rs`,
+`message.rs` (all message types as structs), `hub/` (`mod.rs`: the logic without I/O, tested
+with simulated connections; `claims.rs`, `subs.rs`, `requests.rs`, `store.rs`, `path.rs`;
+`server.rs`: the `mio` loop and the public `HubServer`), `peer.rs` (the public `Peer`).
+Commands: `ydb-hub` and `ydb peer ...`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
+`whisper_*`) is untouched and does not talk to the hub. What the first hub does and where it
+is only an approximation:
+
+- **Instances:** only kind `ydb`; `yangdb` is refused at start (no schema checks, locks or
+  commit).
+- **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
+  without an `id` gets no answer. A write at `P` is refused (`not_owner`) if `P` has no owner,
+  another peer owns it, or another peer owns data below `P` (a write cannot overwrite it);
+  with `on_not_owner: ignore` it is dropped and acknowledged.
+- **Subscriptions are not filtered inside a change:** a subscriber gets a change when it is
+  above, on or below a node the pattern matches (`relevant`), and gets the whole change, not
+  only the part that matches. The initial content is the whole subtree at the pattern's
+  literal prefix (`/a/*/c` gives `/a`), also unfiltered. A subscription always ends the
+  initial phase with `synced` (also with `initial: false`, then with no content before it).
+- **Stale:** a lost or unclaiming provider's data is marked stale (kept in the store, a
+  `stale` message goes to concerned subscribers); a write at or above the marked path clears
+  it, a write below it does not. The mark is not part of the initial content, so a new
+  subscriber cannot tell stale from current data. `on_lost: remove` deletes the subtree and
+  puts back what other providers own below it (subscribers see a delete, then those writes).
+- **`ack: end2end`** behaves as `back2back`: the hub applies and queues in one step.
+- **Requests:** as designed (`from` set by the hub, the checks, `busy` at 1024, default 5000
+  ms, limit 60000 ms, `timeout`, `owner_lost`, `cancel` to the owner when the requester is
+  lost or cancels). A requester that owns the path is not refused. `accepted` does not exist.
+- **Lease:** any message renews it; the hub pings a peer it sent nothing to for
+  `heartbeat_ms`; a peer pings every `lease / 3` **only while it is inside a `Peer` call or
+  `Peer::poll`**: an application that does not call them is dropped after its lease. The peer
+  side closes after `3 * heartbeat_ms` of silence.
+- **Payloads** are wire YAML values without tags (so no `!yang!` list definitions); scalars
+  are text; a stored `null` reads back as an empty string.
+- **Frame limit:** the transport reads up to `max_frame` of the hub's settings (16 MiB by
+  default) before the handshake too; the 64 KiB limit before the handshake is checked after the
+  frame is read, so it does not yet bound memory.
+- **Peers:** the `peers` message lists every peer (or those with a name) with transport
+  information; there is no addressing of a peer by name or id (`to`) yet.
+- **Daemon:** `--daemon` forks after the sockets are bound (address errors reach the
+  terminal), `setsid`, stdio to `/dev/null`, `chdir /`; no second fork, no privilege drop, no
+  `systemd` notification. The hub id (`hub.<pid>`) is made before the fork, so it shows the
+  parent's pid unless `--id` is given. A stale socket file is not removed at start (the bind
+  fails).
+- **Single thread:** the hub serves all peers in one thread; a large `Patch`-like write blocks
+  the others while it is applied. Not measured.
+- **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
+  provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
+  re-claiming after the hub restarts, C/C++/Python/TypeScript bindings for `Peer`, and
+  moving `Ydb::connect/serve/sync/whisper` onto this protocol.
+
+Everything else below is open.
 
 - **Instance addressing:** how messages name an instance and a `yangdb` datastore.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
@@ -833,16 +886,6 @@ Everything below is open; nothing is implemented.
   the session messages but not for payloads that carry `!yang!` types as verbatim tags: how a
   payload with tags is read (and the limit on its size) is not done. The scalar reading is
   by field, as designed; `emit` writes plain scalars where it can and double quotes otherwise.
-- **Session, directory and handshake (step 1, implemented, not yet used by `Ydb`):**
-  `ydb/src/ipc/session.rs` (`hello`, `welcome`, `error`, `ping` as structs, written and read
-  as wire YAML, and `negotiate`), `directory.rs` (the peer table: hub-issued ids, names not
-  unique, lookup by name with `NotFound`/`Ambiguous`, a description of each peer including
-  what its transport knows), `handshake.rs` (`accept`: the first message must be a `hello`,
-  limit of 64 KiB before the handshake, refused peers never enter the directory). Not done:
-  the hub loop that drives them over channels (reading `hello` within a time limit, closing
-  after an `error`, the lease and `ping` timers, an unknown message type after the handshake),
-  the wire message by which a peer asks the directory (it needs the request/response step),
-  and the use of the directory for addressing by name or id.
 - **Codec comparison:** speed and size of wire YAML compared with JSON and a binary codec
   (not measured); how `Node` tags map to the wire.
   (The two loader bugs found here, the byte order mark and the `!yang!` rewrite inside

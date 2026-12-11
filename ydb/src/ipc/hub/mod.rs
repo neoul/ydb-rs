@@ -1715,7 +1715,9 @@ mod tests {
         for i in 1..=requests::MAX_PENDING as u64 {
             s.request(ui, i, "/fan", None);
         }
-        s.inbox.get_mut(&ui).map(|q| q.clear());
+        if let Some(q) = s.inbox.get_mut(&ui) {
+            q.clear();
+        }
         s.request(ui, 99_999, "/fan", None);
         assert_eq!(response_code(s.take(ui)), (99_999, Code::Busy));
         assert_eq!(s.hub.pending_requests(), requests::MAX_PENDING);

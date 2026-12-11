@@ -206,9 +206,9 @@ impl Peer {
         peer.send(&Message::Session(Session::Hello(hello)))?;
         let deadline = Instant::now() + opts.connect_timeout;
         loop {
-            let msgs = peer.receive(deadline)?;
-            for m in msgs {
-                match m {
+            let mut msgs = peer.receive(deadline)?;
+            if !msgs.is_empty() {
+                return match msgs.remove(0) {
                     Message::Session(Session::Welcome(w)) => {
                         peer.id = w.peer_id;
                         peer.hub_id = w.hub_id;
@@ -216,20 +216,16 @@ impl Peer {
                         peer.heartbeat = Duration::from_millis(w.heartbeat_ms.max(1));
                         peer.instances =
                             w.instances.into_iter().map(|i| (i.name, i.kind)).collect();
-                        return Ok(peer);
+                        Ok(peer)
                     }
-                    Message::Session(Session::Error(e)) => {
-                        return Err(Error::Remote {
-                            code: e.code.as_str().to_owned(),
-                            message: e.message,
-                        })
-                    }
-                    other => {
-                        return Err(Error::Protocol(format!(
-                            "the hub answered hello with {other:?}"
-                        )))
-                    }
-                }
+                    Message::Session(Session::Error(e)) => Err(Error::Remote {
+                        code: e.code.as_str().to_owned(),
+                        message: e.message,
+                    }),
+                    other => Err(Error::Protocol(format!(
+                        "the hub answered hello with {other:?}"
+                    ))),
+                };
             }
             if Instant::now() >= deadline {
                 return Err(Error::Timeout);

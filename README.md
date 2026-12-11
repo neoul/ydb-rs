@@ -265,6 +265,23 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 - **안전성**: FFI 경계에서 panic을 잡고(`YDB_E_PANIC`), 재진입 호출은 `YDB_E_BUSY`로 막습니다. valgrind 기준 leak 0입니다.
 - **제거**: 전역 registry(`ydb_get("/name/path")`), FIFO transport(`fifo://`), `!imap`, 가변 인자 API.
 
+## IPC hub와 peer (새 구조)
+
+설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 기존 `connect`/`serve`와는 별개로, 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자에게 **요청**합니다.
+
+```sh
+ydb-hub --daemon --listen unix:///run/ydb.sock --pid-file /run/ydb.pid --log-file /var/log/ydb-hub.log
+export YDB_HUB=unix:///run/ydb.sock                 # 또는 ydb peer --addr ...
+ydb peer put /system/fan 'speed: 10'                # claim 후 쓰기 (put은 접속이 끊겨도 data를 남김)
+ydb peer get /system/fan
+ydb peer watch '/system/**'                         # 현재 내용, synced, 이후 변경
+ydb peer serve /svc 'state: reset' &                # /svc를 claim하고 요청에 답함
+ydb peer request /svc/reset 'kind: hard'            # 소유자에게 요청
+ydb peer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
+```
+
+Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `ydb-hub --help`, peer 명령은 `ydb peer --help`를 보세요.
+
 ## 제한 사항
 
 - YAML의 complex key(mapping이나 sequence를 mapping의 key로 쓰는 `? [a, b]` 형태)는 지원하지 않습니다(원본과 동일). YANG list의 `key "a b"`처럼 스칼라 leaf 여러 개로 이루어진 다중 key는 지원합니다(경로 `[a=1,b=2]`, 위 표 참고).
@@ -274,6 +291,8 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 - `serve()`는 호출한 thread를 block합니다. TypeScript에서는 `serveInBackground()`나 짧은 timeout을 사용하세요.
 
 ## 미완료 항목
+
+- **IPC hub**: 첫 구현의 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `yangdb` instance 없음(스키마 검사·lock·commit), 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, C/C++/Python/TypeScript 바인딩 없음, `Ydb::connect/serve/sync`는 아직 옛 프로토콜.
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 
