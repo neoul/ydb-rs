@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, IoSlice, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -48,6 +49,51 @@ impl Default for Limits {
 pub(crate) struct Remote {
     /// A printable address of the peer (`127.0.0.1:5000`, or `unix`).
     pub address: String,
+    /// The peer's process id, user id and group id as the kernel recorded
+    /// them when the connection was made (`SO_PEERCRED`): Unix sockets only.
+    /// The peer cannot choose these values.
+    pub credentials: Option<Credentials>,
+}
+
+/// Who is at the other end of a Unix socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Credentials {
+    pub pid: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// Read `SO_PEERCRED` of a connected Unix socket.
+pub(crate) fn peer_credentials(fd: &impl AsRawFd) -> io::Result<Credentials> {
+    let mut c: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `c` and `len` are valid for the call, and `len` is the size of `c`.
+    let r = unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut c as *mut libc::ucred as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Credentials {
+        pid: c.pid as u32,
+        uid: c.uid,
+        gid: c.gid,
+    })
+}
+
+/// The `Remote` of a Unix socket: credentials are filled in when the kernel
+/// can tell them.
+fn unix_remote(s: &impl AsRawFd) -> Remote {
+    Remote {
+        address: "unix".into(),
+        credentials: peer_credentials(s).ok(),
+    }
 }
 
 /// Result of queueing one message.
@@ -316,9 +362,7 @@ impl Listener for UnixListener {
         loop {
             match self.inner.accept() {
                 Ok((s, _)) => {
-                    let remote = Remote {
-                        address: "unix".into(),
-                    };
+                    let remote = unix_remote(&s);
                     return Ok(Some(Box::new(StreamChannel::new(s, remote, self.limits))));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -408,9 +452,7 @@ impl Transport for UnixTransport {
             }
         };
         s.set_nonblocking(true)?;
-        let remote = Remote {
-            address: "unix".into(),
-        };
+        let remote = unix_remote(&s);
         Ok(Box::new(StreamChannel::new(
             mio::net::UnixStream::from_std(s),
             remote,
@@ -435,6 +477,7 @@ impl Listener for TcpListener {
                     let _ = s.set_nodelay(true);
                     let remote = Remote {
                         address: peer.to_string(),
+                        credentials: None,
                     };
                     return Ok(Some(Box::new(StreamChannel::new(s, remote, self.limits))));
                 }
@@ -481,6 +524,7 @@ impl Transport for TcpTransport {
                 .peer_addr()
                 .map(|a| a.to_string())
                 .unwrap_or_else(|_| format!("{host}:{port}")),
+            credentials: None,
         };
         Ok(Box::new(StreamChannel::new(
             mio::net::TcpStream::from_std(s),
@@ -713,31 +757,120 @@ mod tests {
             .replace([' ', ':', '{', '}', '.'], "_")
     }
 
-    /// Listen on `addr`, connect to it, send one message each way.
-    fn round_trip(addr: &Address) {
+    /// Listen on `addr`, connect to it and accept: the client and server channels.
+    fn connect_and_accept(addr: &Address) -> (Box<dyn Channel>, Box<dyn Channel>) {
         let t = transport_for(addr);
         let mut l = t.listen(addr, Limits::default()).unwrap();
-        let mut client = t.connect(addr, Limits::default()).unwrap();
+        let client = t.connect(addr, Limits::default()).unwrap();
         let mut poll = Poll::new().unwrap();
         poll.registry()
             .register(l.source(), Token(1), Interest::READABLE)
             .unwrap();
         let mut events = Events::with_capacity(8);
-        let mut server = None;
         let deadline = Instant::now() + Duration::from_secs(5);
-        while server.is_none() {
+        loop {
             assert!(Instant::now() < deadline, "no connection accepted");
             poll.poll(&mut events, Some(Duration::from_millis(10)))
                 .unwrap();
-            server = l.accept().unwrap();
+            if let Some(server) = l.accept().unwrap() {
+                return (client, server);
+            }
         }
-        let mut server = server.unwrap();
+    }
+
+    /// Listen on `addr`, connect to it, send one message each way.
+    fn round_trip(addr: &Address) {
+        let (mut client, mut server) = connect_and_accept(addr);
         client.send(bytes("ping")).unwrap();
         client.flush().unwrap();
         assert_eq!(receive_all(&mut *server, 1), vec![b"ping".to_vec()]);
         server.send(bytes("pong")).unwrap();
         server.flush().unwrap();
         assert_eq!(receive_all(&mut *client, 1), vec![b"pong".to_vec()]);
+    }
+
+    fn me() -> Credentials {
+        Credentials {
+            pid: std::process::id(),
+            uid: unsafe { libc::getuid() },
+            gid: unsafe { libc::getgid() },
+        }
+    }
+
+    #[test]
+    fn unix_channels_report_the_peer_process() {
+        for addr in [
+            Address::Unix(std::env::temp_dir().join(temp_name("cred"))),
+            Address::Abstract(temp_name("cred-abs")),
+        ] {
+            let (client, server) = connect_and_accept(&addr);
+            // Both ends are this process: the kernel's record is exact.
+            assert_eq!(client.remote().credentials, Some(me()), "{addr:?}");
+            assert_eq!(server.remote().credentials, Some(me()), "{addr:?}");
+        }
+    }
+
+    #[test]
+    fn credentials_name_another_process_that_connects() {
+        let path = std::env::temp_dir().join(temp_name("cred-child"));
+        let addr = Address::Unix(path.clone());
+        let t = transport_for(&addr);
+        let mut l = t.listen(&addr, Limits::default()).unwrap();
+        let script = format!(
+            "import socket,time;s=socket.socket(socket.AF_UNIX);s.connect({:?});time.sleep(2)",
+            path.display().to_string()
+        );
+        let Ok(mut child) = std::process::Command::new("python3")
+            .args(["-I", "-c", &script])
+            .spawn()
+        else {
+            eprintln!("python3 is not available; skipping");
+            return;
+        };
+        let mut poll = Poll::new().unwrap();
+        poll.registry()
+            .register(l.source(), Token(1), Interest::READABLE)
+            .unwrap();
+        let mut events = Events::with_capacity(8);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let server = loop {
+            assert!(Instant::now() < deadline, "the child did not connect");
+            poll.poll(&mut events, Some(Duration::from_millis(10)))
+                .unwrap();
+            if let Some(c) = l.accept().unwrap() {
+                break c;
+            }
+        };
+        let c = server.remote().credentials.expect("credentials");
+        assert_eq!(c.pid, child.id());
+        assert_ne!(c.pid, std::process::id());
+        assert_eq!(c.uid, me().uid);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn tcp_channels_have_no_credentials() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let addr = Address::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        let (client, server) = connect_and_accept(&addr);
+        assert_eq!(client.remote().credentials, None);
+        assert_eq!(server.remote().credentials, None);
+        assert!(!server.remote().address.is_empty());
+    }
+
+    #[test]
+    fn peer_credentials_of_something_that_is_not_a_socket_is_an_error() {
+        let f = std::fs::File::open("/dev/null").unwrap();
+        let e = peer_credentials(&f).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOTSOCK));
+        let (a, _b) = mio::net::UnixStream::pair().unwrap();
+        assert_eq!(peer_credentials(&a).unwrap(), me());
     }
 
     #[test]

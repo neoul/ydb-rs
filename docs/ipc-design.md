@@ -475,8 +475,13 @@ UnixTransport                 scheme: unix (aliases us, uds), unix-abstract (ali
 - `PeerInfo` for Unix sockets carries the peer's uid and pid from `SO_PEERCRED`, which the
   kernel records at connect time (the peer cannot lie about it). It is a place for a later
   authorization rule (for example "only these uids may claim"), not used now. TCP has no
-  equivalent and reports the remote address only. Getting it from a `mio` stream was not
-  checked (`std`'s `peer_cred` is unstable; `libc` or `rustix` may be needed).
+  equivalent (its `getsockopt` call succeeds but returns pid 0 and uid 4294967295, which is
+  not a credential, so the code does not ask) and reports the remote address only. Tried on
+  2026-12-11: `libc::getsockopt(SO_PEERCRED)` on the file descriptor of a `mio` Unix stream
+  works for socket files and abstract sockets, on both ends, and for another process that
+  connects (the pid was that of the connecting process); `ydb` now depends on `libc` directly
+  (already in the lockfile through `mio`). Implemented as `peer_credentials` and
+  `Remote::credentials` in `ydb/src/ipc/transport.rs`.
 - Option candidates, none decided: `mode=0660` (file form), `backlog=128`.
 
 ### Buffering
@@ -827,7 +832,7 @@ Everything below is open; nothing is implemented.
 - **Snapshot splitting:** the initial content of a subscription is sent as several `state` messages followed by `synced`; the rule that cuts it (for example at most N paths or about `max_frame / 4` bytes per message) is not written; a single value larger than `max_frame` is refused with `bad_request` and fragmentation of such values is open.
 - **Message size:** measure real tree sizes (`ydb` and `yangdb` content, a subscription snapshot) before fixing the `max_frame` default.
 - **Buffering:** the proposed limits and the shared encoding in "Buffering" are not implemented; the default values are guesses; measure the cost of encoding per receiver before and after.
-- **Implemented (branch `ipc-transport`):** the `Channel`/`Listener`/`Transport` traits, `StreamChannel`, the three transports, `unix-abstract://`, `#options` rejected, a send queue limit, one encoding per `Patch`. The frame header has the 2-byte flags field (no flag defined). Not done: a write deadline, `max_message` negotiated in the handshake (the limits are 64 MiB and a 128 MiB queue, fixed in code, until the handshake exists), `SO_PEERCRED` (`Remote` has only an address), transport options (`mode`, `backlog`), and encoding once for the other message kinds (`send` still encodes per call).
+- **Implemented (branch `ipc-transport`):** the `Channel`/`Listener`/`Transport` traits, `StreamChannel`, the three transports, `unix-abstract://`, `#options` rejected, a send queue limit, one encoding per `Patch`. The frame header has the 2-byte flags field (no flag defined). Not done: a write deadline, `max_message` negotiated in the handshake (the limits are 64 MiB and a 128 MiB queue, fixed in code, until the handshake exists), `SO_PEERCRED` is read into `Remote::credentials` (pid, uid, gid; Unix sockets only, `None` for TCP) but nothing uses it yet, transport options (`mode`, `backlog`), and encoding once for the other message kinds (`send` still encodes per call).
 - **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
 - **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
   current code has no limit).

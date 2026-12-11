@@ -309,6 +309,7 @@ name = "ydb"
 version = "0.1.0"
 dependencies = [
  "indexmap",
+ "libc",
  "log",
  "mio",
  "regex",

@@ -9,6 +9,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+- **Peer credentials of Unix socket connections** are read from the kernel (`SO_PEERCRED`: pid, uid, gid) into the transport's `Remote`; nothing uses them yet (authorization is open).
 - **Scheme names `unix://` and `unix-abstract://`** for the IPC addresses; `us://`, `uds://` and `uss://` stay as aliases.
 - **Data operations (XPath conformance branch, PR #7):** `validate_input`, `validate_output`
   and `validate_notification` (`SchemaSet` and `Ydb`) check the parameters of `rpc`, `action`

@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 indexmap = "2"
+libc = "0.2"
 log = "0.4"
 mio = { version = "1", features = ["os-poll", "net"] }
 regex = "1.13.2"
