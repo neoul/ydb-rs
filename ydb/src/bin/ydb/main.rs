@@ -1,8 +1,7 @@
-//! `ydb` command-line tool: load, edit, query and share YAML DataBlocks.
+//! `ydb` command-line tool: load, edit and query YAML DataBlocks.
 
 use std::io::Read;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use ydb::Ydb;
 
@@ -27,15 +26,11 @@ yang:
       --lenient           keep data the modules do not define (default: reject)
       --lenient-schema    load modules that have unresolved references (default: fail)
 
-ipc:
-  -a, --addr ADDR         us:///path | uss://name | tcp://host:port
-  -r, --role pub|sub      role on the channel (default sub)
-  -w, --writable          subscriber sends its changes to the publisher
-  -u, --unsubscribe       subscriber does not receive data
-  -S, --sync-before-read  subscriber syncs before every read
-  -d, --daemon            keep serving until killed
+other:
   -v, --verbose           print every change (c/r/d) as it happens
-  -n, --name NAME         instance name (default ydb)
+  -n, --name NAME         name of the data block (default ydb)
+
+The hub `yhub` and the peer `ypeer` are separate commands.
   -h, --help";
 
 enum Action {
@@ -61,8 +56,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mut actions = Vec::new();
-    let (mut addr, mut role, mut flags) = (None, "sub".to_owned(), Vec::<&str>::new());
-    let (mut summary, mut daemon, mut verbose, mut name) = (false, false, false, "ydb".to_owned());
+    let (mut summary, mut verbose, mut name) = (false, false, "ydb".to_owned());
     let (mut yang, mut yang_path, mut tree, mut validate, mut lenient, mut lenient_schema) =
         (Vec::new(), Vec::new(), false, false, false, false);
     while let Some(a) = args.next() {
@@ -76,12 +70,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "-q" | "--query" => actions.push(Action::Query(val()?)),
             "-j" | "--json" => actions.push(Action::Json(val()?)),
             "-s" | "--summary" => summary = true,
-            "-a" | "--addr" => addr = Some(val()?),
-            "-r" | "--role" => role = val()?,
-            "-w" | "--writable" => flags.push("w"),
-            "-u" | "--unsubscribe" => flags.push("u"),
-            "-S" | "--sync-before-read" => flags.push("s"),
-            "-d" | "--daemon" => daemon = true,
             "-v" | "--verbose" => verbose = true,
             "-n" | "--name" => name = val()?,
             "-y" | "--yang" => yang.push(val()?),
@@ -118,19 +106,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if verbose {
         db.on_write("/", |_, c| println!("{c}"))?;
     }
-    if let Some(addr) = &addr {
-        let f = format!(
-            "{role}{}{}",
-            if flags.is_empty() { "" } else { ":" },
-            flags.join(",")
-        );
-        db.connect(addr, &f)?;
-        if role.starts_with("sub") {
-            // Wait for the publisher's data before acting on it.
-            db.sync("/")?;
-        }
-    }
-
     for act in actions {
         match act {
             Action::File(f) => db.load(&f)?,
@@ -168,17 +143,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if addr.is_some() {
-        db.flush()?;
-    }
-    if daemon {
-        if addr.is_none() {
-            return Err("--daemon needs --addr".into());
-        }
-        loop {
-            db.serve(Some(Duration::from_secs(1)))?;
-        }
-    }
     if summary {
         print!("{}", db.dump("/").unwrap_or_default());
     }

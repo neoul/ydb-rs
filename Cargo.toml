@@ -1,5 +1,5 @@
 [workspace]
-members = ["ydb", "ydb-ffi"]
+members = ["ydb"]
 resolver = "2"
 
 [workspace.package]

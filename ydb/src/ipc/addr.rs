@@ -53,82 +53,6 @@ impl FromStr for Address {
     }
 }
 
-/// Role on a channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Role {
-    /// Listens for subscribers and publishes every change to them.
-    Publisher,
-    /// Connects to a publisher and receives its data.
-    #[default]
-    Subscriber,
-}
-
-/// How to join a channel. Parsed from libydb-style flags with
-/// [`str::parse`]: `"pub"`, `"sub"`, `"sub:w"`, `"sub,writable,sync-before-read"`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ConnectOptions {
-    /// Publisher or subscriber.
-    pub role: Role,
-    /// Subscriber only: send local changes to the publisher (`w`).
-    pub writable: bool,
-    /// Subscriber only: receive the publisher's data (cleared by `u`).
-    pub subscribe: bool,
-    /// Subscriber only: call [`Ydb::sync`](crate::Ydb::sync) before every read (`s`).
-    pub sync_before_read: bool,
-}
-
-impl Default for ConnectOptions {
-    fn default() -> Self {
-        ConnectOptions {
-            role: Role::Subscriber,
-            writable: false,
-            subscribe: true,
-            sync_before_read: false,
-        }
-    }
-}
-
-impl ConnectOptions {
-    /// Publisher options.
-    pub fn publisher() -> Self {
-        ConnectOptions {
-            role: Role::Publisher,
-            writable: true,
-            ..Default::default()
-        }
-    }
-    /// Read-only subscriber options.
-    pub fn subscriber() -> Self {
-        ConnectOptions::default()
-    }
-    /// Make a subscriber writable.
-    pub fn writable(mut self) -> Self {
-        self.writable = true;
-        self
-    }
-}
-
-impl FromStr for ConnectOptions {
-    type Err = Error;
-    fn from_str(s: &str) -> Result<Self, Error> {
-        let mut o = ConnectOptions::default();
-        for tok in s.split([',', ':', ' ', '|']).filter(|t| !t.is_empty()) {
-            match tok {
-                "pub" | "publisher" => {
-                    o.role = Role::Publisher;
-                    o.writable = true;
-                }
-                "sub" | "subscriber" => o.role = Role::Subscriber,
-                "w" | "writable" => o.writable = true,
-                "u" | "unsubscribe" => o.subscribe = false,
-                "s" | "sync-before-read" => o.sync_before_read = true,
-                _ => return Err(Error::InvalidFlags(format!("{s}: unknown flag `{tok}`"))),
-            }
-        }
-        Ok(o)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,13 +82,6 @@ mod tests {
             }
         );
         assert!("x://y".parse::<Address>().is_err());
-        let o: ConnectOptions = "sub:w,s".parse().unwrap();
-        assert!(o.writable && o.sync_before_read && o.subscribe && o.role == Role::Subscriber);
-        assert_eq!(
-            "pub".parse::<ConnectOptions>().unwrap().role,
-            Role::Publisher
-        );
-        assert!("sub,zz".parse::<ConnectOptions>().is_err());
     }
 
     #[test]

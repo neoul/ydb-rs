@@ -1,7 +1,6 @@
 //! YANG-style data: keyed lists, leaf-lists, typed leaves, key predicates.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ydb::{Error, LeafType, Ydb};
@@ -339,67 +338,4 @@ fn user_ordered_list() {
         db.define_list(".acl.rule", &["other"], false).is_err(),
         "keys of a non-empty list cannot change"
     );
-}
-
-#[test]
-fn lists_over_ipc() {
-    let addr = format!("uss://ydb-yang-test-{}", std::process::id());
-    let mut p = Ydb::new("p");
-    p.set_id("p");
-    p.write(IETF_INTERFACES).unwrap();
-    p.connect(&addr, "pub").unwrap();
-    let mut s = Ydb::new("s");
-    s.set_id("s");
-    s.connect(&addr, "sub:w").unwrap();
-    let mut r = Ydb::new("r");
-    r.set_id("r");
-    r.connect(&addr, "sub").unwrap();
-    let pump = |dbs: &mut [&mut Ydb], done: &dyn Fn(&mut [&mut Ydb]) -> bool| {
-        let t = Instant::now();
-        while !done(dbs) {
-            assert!(t.elapsed() < Duration::from_secs(5));
-            for d in dbs.iter_mut() {
-                d.serve(Some(Duration::from_millis(5))).unwrap();
-            }
-        }
-    };
-    pump(&mut [&mut p, &mut s, &mut r], &|d| {
-        d[2].root()
-            .at(".routing.route")
-            .is_some_and(|n| n.len() == 2)
-    });
-    assert_eq!(
-        r.root(),
-        p.root(),
-        "the whole tree, tags and order included, is replicated"
-    );
-
-    s.set(".interfaces.interface[name=eth2].mtu", "1400")
-        .unwrap();
-    s.remove(".routing.route[prefix=10.0.0.0/8][next-hop=192.0.2.1]")
-        .unwrap();
-    s.write_path(".interfaces.dns[+] = 9.9.9.9").unwrap();
-    pump(&mut [&mut p, &mut s, &mut r], &|d| {
-        d[2].root().at(".interfaces.dns[.=9.9.9.9]").is_some()
-    });
-    assert_eq!(r.root(), s.root());
-    assert_eq!(
-        r.root()
-            .at(".interfaces.interface[name=eth2].mtu")
-            .unwrap()
-            .origin(),
-        Some("s")
-    );
-
-    // Whisper to the owner of an entry field.
-    r.whisper_write(".interfaces.interface[name=eth2].mtu = 1300")
-        .unwrap();
-    pump(&mut [&mut p, &mut s, &mut r], &|d| {
-        d.iter().all(|x| {
-            x.root()
-                .at(".interfaces.interface[name=eth2].mtu")
-                .and_then(|n| n.as_str())
-                == Some("1300")
-        })
-    });
 }

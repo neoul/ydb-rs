@@ -1,22 +1,15 @@
 # ydb-rs — YAML DataBlock (Rust)
 
-[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 publish/subscribe 동기화)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust · C · C++ · Python · TypeScript** interface를 제공합니다.
+[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 동기화는 hub와 peer)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust · C · C++ · Python · TypeScript** interface를 제공합니다.
 
 ```
 ydb-rs/
 ├── ydb/                  Rust core crate (lib + `ydb` CLI)
 │   ├── src/schema/       YANG parser, compiler, 검증 (.yang 파일)
 │   └── src/xpath/        XPath 1.0 interpreter (YANG when/must용)
-├── ydb-ffi/              C ABI → libydb.so / libydb.a (soname libydb.so.0)
-├── include/ydb.h         C header
-├── include/ydb.hpp       C++17 header-only wrapper (RAII, std::function hook, exception)
-├── bindings/python/      Python package (ctypes, 외부 의존성 없음)
-├── bindings/typescript/  Node.js/TypeScript module (koffi FFI)
-├── examples/{c,cpp}/     C/C++ example 겸 smoke test
 ├── docs/                 참고 문서: YANG RFC 목록, 1.0/1.1 비교, standards/ (RFC 원문 사본)
 ├── AGENTS.md             AI agent용 프로젝트 지침 (CLAUDE.md가 이 파일을 가리킴)
-├── Makefile              build / test / install
-└── ydb.pc.in             pkg-config
+└── Makefile              build / test / install
 ```
 
 Rust test는 `ydb/tests/`에 있고, YANG test용 모듈은 `ydb/tests/yang/`에 있습니다(아래 "Test 실행").
@@ -24,31 +17,16 @@ Rust test는 `ydb/tests/`에 있고, YANG test용 모듈은 `ydb/tests/yang/`에
 ## Build · Test · Install
 
 ```sh
-make            # cargo build --release → target/release/libydb.{so,a}, ydb CLI
-make test       # Rust + C + C++ + Python + TypeScript 전체 test
-sudo make install PREFIX=/usr/local   # lib, header, CLI, pkg-config 설치
+make            # cargo build --release → target/release/{ydb,yhub,ypeer}
+make test       # 전체 test (cargo test --workspace)
+sudo make install PREFIX=/usr/local   # ydb, yhub, ypeer 설치
 ```
 
-요구 사항: Rust 1.82+, (C/C++) gcc/g++, (Python) 3.9+, (TypeScript) Node.js 22.18+.
+요구 사항: Rust 1.82+.
 
 ### Test 실행
 
-`make test`가 전부 실행합니다. 언어별로 따로 돌릴 수도 있습니다.
-
-| 대상 | 명령 | 내용 |
-|---|---|---|
-| Rust | `make test-rust` (= `cargo test --workspace`) | core 단위·통합 test, doc test, FFI 오류 코드 매핑 |
-| C | `make test-c` | `examples/c/example.c`를 `-Wall -Wextra -Werror`로 빌드해 실행 (assert 기반) |
-| C++ | `make test-cpp` | `examples/cpp/example.cpp` |
-| Python | `make test-python` | `bindings/python/test_ydb.py` (`unittest`) |
-| TypeScript | `make test-ts` | `bindings/typescript/test/ydb.test.ts` (`node --test`) |
-
-C, C++, Python, TypeScript test는 먼저 `cargo build --release`로 `target/release/libydb.so`를 만든 뒤 그 library를 씁니다(`make`가 순서를 맞춥니다). Python이나 TypeScript test 파일을 직접 실행하려면 library 경로를 알려 줘야 합니다.
-
-```sh
-(cd bindings/python && YDB_LIBRARY=$OLDPWD/target/release/libydb.so python3 -m unittest -v test_ydb)
-(cd bindings/typescript && YDB_LIBRARY=$OLDPWD/target/release/libydb.so node --test test/ydb.test.ts)
-```
+`make test`는 `cargo test --workspace`를 실행합니다. C ABI(`ydb-ffi`)와 C, C++, Python, TypeScript 바인딩은 제거했습니다. 필요할 때 새로 만듭니다(git 이력에 있습니다).
 
 자주 쓰는 Rust test 실행:
 
@@ -66,7 +44,6 @@ cargo fmt --all --check                    # 형식 검사
 | `ydb/tests/schema_errors.rs` | YANG 모듈의 오류 하나하나: 문법 오류 9종과 줄 번호, 모듈 못 찾음, 로드 실패 시 상태 복원, 경고 종류별(strict에서 실패 / lenient에서 경고) |
 | `ydb/tests/schema.rs` | 실제 IETF 모듈(ietf-interfaces, ietf-ip, iana-if-type)에 대한 data 검증 |
 | `ydb/tests/yang.rs` | `!yang!` tag 기반 list, leaf-list, 타입 |
-| `ydb/tests/ipc.rs` | publish/subscribe 동기화 |
 
 YANG test용 모듈은 `ydb/tests/yang/`에 있고, 오류 test는 모듈을 임시 directory에 직접 써서 만듭니다. 모듈 수백 개를 한꺼번에 컴파일해 보는 점검은 `cargo run --release -p ydb --example yangcheck -- DIR`입니다.
 
@@ -125,7 +102,7 @@ routing:
 ```
 
 - **list 입력 형식**: RFC 7951처럼 entry의 sequence로 쓰거나, libydb처럼 `interface: {eth0: {mtu: 1500}}` mapping으로 써도 됩니다(key leaf 자동 추가). 이후 tag 없이 쓴 data도 기존 node의 schema를 따라 merge됩니다.
-- **schema 선언 API**: `define_list(".interfaces.interface", ["name"])`, `define_leaf_list(".dns")`, `set_typed(".mtu", "1500", LeafType::Uint16)`. C/C++/Python/TypeScript에도 같은 함수가 있습니다.
+- **schema 선언 API**: `define_list(".interfaces.interface", ["name"])`, `define_leaf_list(".dns")`, `set_typed(".mtu", "1500", LeafType::Uint16)`.
 - **key 보호**: 기존 entry의 key leaf를 바꾸거나 지우면 `Validation` 오류(C: `YDB_E_INVALID`)를 반환합니다. key가 일부 빠진 path로 새 entry를 만들려 해도 오류입니다.
 - **entry 생성**: `set("/interfaces/interface[name=eth1]/mtu", "9000")`은 key leaf `name: eth1`을 포함한 entry를 만듭니다. `.interface[+] = {name: eth2}`는 entry 안의 key leaf로 위치가 정해집니다.
 - **삭제**: YAML `delete`에서 key만 있는 entry는 entry 전체를, 다른 field가 있으면 그 field만 지웁니다. leaf-list는 값으로 지웁니다.
@@ -156,8 +133,6 @@ print!("{}", db.schema().unwrap().tree());                        // pyang 형�
 ydb -y ietf-ip.yang -y iana-if-type.yang -t                     # tree 출력
 ydb -y ietf-ip.yang -Y /usr/share/yang -f config.yaml -V        # 로드 후 전체 검증
 ```
-
-C/C++/Python/TypeScript에서는 `load_yang`, `add_yang_path`, `set_strict`, `set_lenient_schema`, `validate`(JSON), `schema_tree`를 씁니다.
 
 **지원 범위**
 
@@ -215,33 +190,17 @@ db.detach("/devices/device[name=*]/config")?;
 
 마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/yang-datastore-design.md](docs/yang-datastore-design.md)의 "Remaining work"에 있습니다.
 
-## 오류 코드
+## 오류
 
-Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `ydb::Error::code()`, Python은 `YdbError.code`, TypeScript는 `YdbError.code`로 같은 값을 받습니다.
-
-| Rust `Error` | C | 의미 |
-|---|---|---|
-| `Yaml` | `YDB_E_YAML` (2) | YAML 입력이 잘못되었거나 지원하지 않는 구문 |
-| `InvalidPath` | `YDB_E_PATH` (3) | path 문법 오류, 또는 이 연산에 쓸 수 없는 path (wildcard 등) |
-| `PathMismatch` | `YDB_E_PATH_MISMATCH` (16) | 문법은 맞지만 data와 안 맞는 path: sequence에 index 아닌 key, 범위 밖 index, list key 불일치 |
-| `NotFound` | `YDB_E_NOT_FOUND` (4) | 해당 node 없음 |
-| `Validation` | `YDB_E_INVALID` (13) | data가 YANG type, key, schema 위반 |
-| `Schema { file, line, msg }` | `YDB_E_SCHEMA` (14) | `.yang` 모듈 문법 오류, `module` 구문 없음, (strict일 때) 풀리지 않는 참조 |
-| `ModuleNotFound { name, search }` | `YDB_E_MODULE_NOT_FOUND` (15) | import/include/이름으로 지정한 모듈이 search path에 없음 |
-| `Deserialize` / `Serialize` | `YDB_E_TYPE` (5) | Rust 타입 변환 실패 |
-| `InvalidAddress` / `InvalidFlags` | `YDB_E_INVALID_ARGS` (1) | 잘못된 주소·flag·인자 |
-| `NotConnected` / `AlreadyConnected` | `YDB_E_NO_CONN` (8) / `YDB_E_CONN` (9) | IPC 연결 상태 |
-| `Timeout` / `Protocol` / `Io` | `YDB_E_TIMEOUT` (7) / `YDB_E_PROTOCOL` (10) / `YDB_E_IO` (6) | IPC·OS 오류 |
-
-`YDB_E_BUSY` (11)는 callback 안에서의 재진입, `YDB_E_PANIC` (12)는 내부 오류입니다.
+Rust `Error` variant는 `ydb/src/error.rs`에 있습니다.
 
 ## libydb 대응표
 
 | libydb (C) | ydb-rs |
 |---|---|
-| `ydb_open` / `ydb_close` | `Ydb::new` / drop · `ydb_open` / `ydb_close` |
+| `ydb_open` / `ydb_close` | `Ydb::new` / drop |
 | `ydb_write(db, fmt, ...)` | `write(yaml)` (formatting은 `format!` 등 언어 기능 사용) |
-| `ydb_read(db, fmt, &a, &b)` (scanf 방식) | `get(path)`, `read::<T>(path)` (serde), Python `to_python`, TS `toObject` |
+| `ydb_read(db, fmt, &a, &b)` (scanf 방식) | `get(path)`, `read::<T>(path)` (serde) |
 | `ydb_delete` | `delete(yaml)` |
 | `ydb_path_write` / `ydb_path_delete` / `ydb_path_read` | `write_path` / `remove` / `get` |
 | `!ydb!delete` tag | 동일 (`%TAG` 선언 없이도 동작) |
@@ -249,8 +208,7 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 | `ydb_write_hook_add` (suppressed 0/1) | `on_write` (node별) / `on_write_batch` (작업당 1회) |
 | `ydb_onchange_hook_add` | `on_write_batch("/", …)` |
 | `ydb_traverse` (leaf-only, val-only, leaf-first) | `walk(path, WalkOptions{…})` |
-| `ydb_connect` / `ydb_serve` / `ydb_fd` | `connect` / `serve` / `fd` |
-| `ydb_sync`, `ydb_whisper_merge/delete` | `sync`, `whisper_write/delete` |
+| `ydb_connect` / `ydb_serve` / `ydb_sync` / `ydb_whisper_*` | 제거. `yhub`와 `ypeer`(`Peer`)가 대신합니다 |
 | `ylist`, `ytree`, `ymap`, `ytrie`, `yarray`, `ystr` pool | Rust std `BTreeMap`/`VecDeque` + `indexmap`으로 대체 |
 | libyaml | `yaml-rust2` (pure Rust) |
 
@@ -262,12 +220,11 @@ Rust `Error` variant와 C 오류 코드(`ydb_res`)의 대응입니다. C++은 `y
 - **typed read/write**: printf/scanf 형식 대신 serde. 문자열로 저장된 scalar를 요청한 타입으로 변환합니다(`0x64`→100, `yes`→true 등).
 - **변경 기록 일원화**: 모든 수정이 `Change` 목록(부모 먼저 생성, 자식 먼저 삭제)을 만들고, 이 목록 하나로 hook 통지와 IPC 전송을 처리합니다.
 - **IPC protocol**: 길이(u32)와 flags(u16) header가 붙은 JSON message(Hello / Patch / SyncRequest / SyncResponse / Whisper). 원본 C 버전과 wire 호환은 없습니다.
-- **안전성**: FFI 경계에서 panic을 잡고(`YDB_E_PANIC`), 재진입 호출은 `YDB_E_BUSY`로 막습니다. valgrind 기준 leak 0입니다.
 - **제거**: 전역 registry(`ydb_get("/name/path")`), FIFO transport(`fifo://`), `!imap`, 가변 인자 API.
 
 ## IPC hub와 peer (새 구조)
 
-설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 기존 `connect`/`serve`와는 별개로, 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자에게 **요청**합니다.
+설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자에게 **요청**합니다.
 
 ```sh
 yhub --daemon --listen unix:///run/ydb.sock --pid-file /run/ydb.pid --log-file /var/log/yhub.log
@@ -280,15 +237,14 @@ ypeer request /svc/reset 'kind: hard'            # 소유자에게 요청
 ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
 ```
 
+`ypeer`는 `-D`가 없으면 hub가 알려 주는 첫 datastore를 씁니다. 없는 datastore를 지정하면 hub가 가진 목록과 함께 오류를 냅니다.
+
 Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub --help`, peer 명령은 `ypeer --help`를 보세요.
 
 ## 제한 사항
 
 - YAML의 complex key(mapping이나 sequence를 mapping의 key로 쓰는 `? [a, b]` 형태)는 지원하지 않습니다(원본과 동일). YANG list의 `key "a b"`처럼 스칼라 leaf 여러 개로 이루어진 다중 key는 지원합니다(경로 `[a=1,b=2]`, 위 표 참고).
 - scalar만 있는 YAML 문서는 root에 merge할 수 없어서 error를 반환합니다.
-- subscriber는 자동으로 재연결하지 않습니다. 연결이 끊긴 publisher의 data도 지우지 않고 그대로 남습니다.
-- `sync`는 직접 연결된 publisher의 read hook만 실행합니다(다른 subscriber의 read hook으로는 전달하지 않음).
-- `serve()`는 호출한 thread를 block합니다. TypeScript에서는 `serveInBackground()`나 짧은 timeout을 사용하세요.
 
 ## 미완료 항목
 
@@ -302,7 +258,7 @@ Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub 
 - **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
 - **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3). 이전에는 반대여서 `"a\n  b"`의 공백이 들여쓰기로 잘못 지워졌습니다.
 - **enum 값**: 파생 type의 `enum`에 `value`를 다시 쓸 때 base와 같은지는 검사하지 않습니다(이름만 비교).
-- **XPath 노출**: `SchemaSet::xpath`는 Rust API뿐입니다. CLI와 C/C++/Python/TypeScript 바인딩은 아직 없습니다.
+- **XPath 노출**: `SchemaSet::xpath`는 Rust API뿐입니다. CLI는 아직 없습니다.
 - **`if-feature`**: 평가하지만 `refine`의 `if-feature`는 적용하지 않고 경고(`RefineIfFeatureIgnored`)만 냅니다. feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션과 C/C++/Python/TypeScript 바인딩은 아직 없습니다.
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import해도 먼저 로드된 것을 씁니다.
 - **leafref namespace**: typedef 안의 leafref 경로에서 접두사를 무시하고 로컬 이름만 비교합니다.

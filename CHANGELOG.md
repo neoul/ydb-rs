@@ -34,6 +34,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- **`ypeer` datastore and name:** without `-D`, `ypeer` uses the first datastore that the hub lists (it was always `main`). It refuses a datastore that the hub does not have and names the datastores that exist. `ypeer info` shows the schema of each datastore. The default name of the peer is `ypeer` (it was `ydb-cli`). `Peer::datastores` returns `DatastoreInfo` (name, write mode, schema).
 - **`Datastores` is now `Yangdb`** (file `ydb/src/yangdb.rs`). The type is the YANG store of running, candidate and startup. The name now matches the design documents. `Store` and `LockInfo` keep their names.
 - **IPC transport layer** (`docs/ipc-design.md`, "Transport trait"; **the frame header is now 6 bytes, a `u32` length and a `u16` flags field that must be 0, so this version cannot talk to the earlier one**): sockets sit behind `Channel`/`Listener`/`Transport` traits; a peer whose send queue passes 128 MiB is disconnected instead of growing the queue without limit; a `Patch` is encoded once for all subscribers; a frame length above the limit is refused as soon as its 4 length bytes arrive. An address may end in `#options`; no option is defined, so `tcp://h:1#x=1` is now `InvalidAddress` (a Unix socket path that contains `#` no longer works).
 - `must` is also checked on nodes that exist only through a default (a leaf or leaf-list
@@ -47,6 +48,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - Whitespace is trimmed before escapes are substituted in YANG strings (§6.1.3).
 - Errors and warnings of the YANG loader are structured (`Error::Schema`, warning kinds
   `Unresolved`, `Conformance`, ...).
+
+### Removed
+- **The origin of data:** `Ydb::id`, `Ydb::set_id`, `Node::origin`. A node does not record which instance wrote it. The hub knows the owner through claims.
+- **The old IPC of `Ydb`:** `Ydb::connect`, `connect_with`, `disconnect`, `is_connected`, `peers`, `fd`, `serve`, `flush`, `sync`, `set_timeout`, `whisper_write`, `whisper_delete`, `DEFAULT_TIMEOUT`, `ConnectOptions`, `Role` and `PeerInfo`, and the options `-a`, `-r`, `-w`, `-u`, `-S` and `-d` of the `ydb` command. A peer now uses the hub (`yhub`, `Peer`, `ypeer`). `sync` and `whisper` have no replacement. A request to the owner of a path does the work of `whisper`.
+- **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
 - YAML text that starts with a UTF-8 byte order mark is read without it; before, the mark became

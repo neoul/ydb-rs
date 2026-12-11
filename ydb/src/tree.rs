@@ -1,12 +1,11 @@
 //! Tree editing. Every mutation goes through [`Editor`], which records a
-//! [`Change`] for each node it touches and stamps new nodes with an origin.
+//! [`Change`] for each node it touches.
 //!
 //! YANG semantics (see [`crate::yang`]) are applied here: list entries are
 //! merged by key, leaf-lists never hold a value twice, key leaves of an
 //! existing entry cannot change, and typed leaves are validated.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -18,7 +17,6 @@ use crate::yang::{self, Schema};
 
 pub(crate) struct Editor<'c> {
     pub changes: &'c mut Vec<Change>,
-    pub origin: Option<Arc<str>>,
 }
 
 fn compatible(a: Kind, b: Kind) -> bool {
@@ -143,10 +141,6 @@ impl Editor<'_> {
         });
     }
 
-    fn stamp(&self, node: &mut Node) {
-        node.set_origin_deep(&self.origin);
-    }
-
     /// Record creation of `node` and its subtree (parent first).
     fn created(&mut self, path: &mut Path, node: &Node) {
         self.record(Op::Create, path, None, Some(node.shell()));
@@ -172,7 +166,6 @@ impl Editor<'_> {
     fn create(&mut self, path: &mut Path, mut node: Node) -> Result<Node> {
         node.strip_delete_markers();
         yang::normalize(&mut node)?;
-        self.stamp(&mut node);
         self.created(path, &node);
         Ok(node)
     }
@@ -217,7 +210,6 @@ impl Editor<'_> {
                     let old = target.shell();
                     target.value = src.value;
                     target.tag = src.tag;
-                    target.origin.clone_from(&self.origin);
                     let new = target.shell();
                     self.record(Op::Replace, path, Some(old), Some(new));
                 }
@@ -247,7 +239,6 @@ impl Editor<'_> {
                     let old = std::mem::replace(target, Node::empty(b));
                     self.deleted(path, &old);
                     target.tag = src.tag.clone();
-                    self.stamp(target);
                     let shell = target.shell();
                     self.created(path, &shell);
                     return self.merge_children(target, src, path);
@@ -447,7 +438,6 @@ impl Editor<'_> {
         if cur.is_scalar() || to_list {
             let old = std::mem::replace(cur, container_for(Some(next)));
             self.deleted(path, &old);
-            self.stamp(cur);
             let shell = cur.shell();
             self.created(path, &shell);
         }
@@ -674,7 +664,6 @@ impl Editor<'_> {
         let old = Node {
             value: std::mem::replace(&mut node.value, empty),
             tag: node.tag.clone(),
-            origin: None,
         };
         for (seg, c) in old.entries().rev() {
             path.push(seg);
@@ -717,10 +706,7 @@ mod tests {
 
     fn run(root: &mut Node, f: impl FnOnce(&mut Editor, &mut Node)) -> Vec<String> {
         let mut ch = vec![];
-        let mut ed = Editor {
-            changes: &mut ch,
-            origin: Some("me".into()),
-        };
+        let mut ed = Editor { changes: &mut ch };
         f(&mut ed, root);
         ch.iter().map(|c| c.to_string()).collect()
     }
@@ -729,10 +715,7 @@ mod tests {
     fn check_replay(before: &Node, after: &Node, changes: &[Change]) {
         let mut copy = before.clone();
         let mut sink = vec![];
-        let mut ed = Editor {
-            changes: &mut sink,
-            origin: None,
-        };
+        let mut ed = Editor { changes: &mut sink };
         for c in changes {
             match c.op {
                 Op::Delete => {
@@ -772,7 +755,6 @@ mod tests {
         {
             let mut ed = Editor {
                 changes: &mut changes,
-                origin: None,
             };
             ed.merge_root(
                 &mut root,
@@ -806,7 +788,6 @@ mod tests {
         {
             let mut ed = Editor {
                 changes: &mut changes,
-                origin: None,
             };
             ed.merge_root(&mut root, doc("a:\n  c:\n    d: 1\n"))
                 .unwrap();
@@ -822,7 +803,6 @@ mod tests {
         {
             let mut ed = Editor {
                 changes: &mut changes,
-                origin: None,
             };
             ed.delete_template(&mut root, &doc("a:\n  c:\n"), &mut Path::root());
         }
@@ -841,7 +821,6 @@ mod tests {
         {
             let mut ed = Editor {
                 changes: &mut changes,
-                origin: None,
             };
             ed.merge_at(
                 &mut root,
@@ -893,7 +872,6 @@ mod tests {
         {
             let mut ed = Editor {
                 changes: &mut changes,
-                origin: None,
             };
             ed.clear(&mut root);
         }
