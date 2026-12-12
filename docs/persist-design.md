@@ -1,7 +1,7 @@
 # Saved data of a hub datastore (`persist`)
 
 Status: proposed on 2026-12-13 and changed the same day on the direction of the owner. The
-owner approved it. The code does not exist yet.
+owner approved it. Built on 2026-12-13.
 
 ## Intent
 
@@ -59,18 +59,18 @@ owner. Before, the mark stayed until a write at or above it.
 
 | File | Content |
 |---|---|
-| `snapshot.json` | the saved data, and the number of the last change that it holds |
-| `log` | one JSON line for each `edit` after that: its number and its changes |
+| `snapshot.yaml` | the YAML dump of the tree, with its `!yang!` tags. The first line is a comment with the number of the last change that it holds. |
+| `log` | one YAML document for each `edit` after that: its number and its changes. The line `...` ends it. |
 | `lock` | empty. The hub holds a lock on it while it runs. |
 
-A line holds the changes that the `edit` made, not the request: each delete and each written
+A record holds the changes that the `edit` made, not the request: each delete and each written
 value. The deletes of RFC 7950 §8.2 are in it. So the replay needs no checks and gives the
 same tree.
 
 ## Write
 
 1. Apply the `edit` and check it, as today.
-2. Append the line and call `fdatasync`.
+2. Append the record and call `fdatasync`.
 3. Send the reply and the notifications.
 
 If step 2 fails, the hub takes the `edit` back and answers `storage_failed` (a new error
@@ -82,7 +82,7 @@ starts again, because the state of the file is not sure. It is possible that the
 
 The hub writes a new snapshot when the log is larger than the last snapshot and larger than
 1 MiB (my call), and after a start that replayed a log. It writes a temporary file, calls
-`fsync`, renames it, calls `fsync` on the directory and then empties the log. A line with a
+`fsync`, renames it, calls `fsync` on the directory and then empties the log. A record with a
 number that the snapshot holds is skipped, so a crash between these steps does no harm.
 
 The deletes of `on_lost: remove` are written the same way.
@@ -90,23 +90,38 @@ The deletes of `on_lost: remove` are written the same way.
 ## Start
 
 1. Read the snapshot.
-2. Apply the lines of the log. An incomplete last line is cut off: its `edit` got no reply. A
-   bad line before it stops the start.
+2. Apply the records of the log. A last record without `...` is cut off: its `edit` got no
+   reply. A bad record before it stops the start.
 3. With a schema, check the tree at the level of the datastore.
 
 A lock of a datastore is not saved, because it ends with the connection.
 
 ## Cost
 
-A change of a saved datastore takes about 1.4 ms and no longer 2 µs. The hub handles one
-message at a time, so other requests wait too. A snapshot of 100,000 entries stops the hub
-for about 0.1 s. Measure both after the build.
+Measured on 2026-12-13 with `cargo test --release -p ydb --lib measure_persist_cost --
+--ignored --nocapture` (WSL2, ext4; N entries of two leaves):
+
+| N | one change | one snapshot | start (read the snapshot) |
+|---|---|---|---|
+| 100 | 1.3 ms | 4.6 ms | 1.5 ms |
+| 10,000 | 1.4 ms | 13 ms | 30 ms |
+| 100,000 | 1.5 ms | 78 ms | 0.43 s |
+
+A change took 2 µs without `persist`. The hub handles one message at a time, so other requests
+wait during a change and a snapshot. The delay of the other requests is not measured.
+
+## YAML round trip
+
+The snapshot depends on this: the YAML dump of a tree, read into an empty tree, gives the same
+tree. `ydb/tests/yaml_roundtrip.rs` checks it with 57 texts as values, keys and entries, with
+empty nodes, tags, `!!omap` and an `ordered-by user` list. It is a set of cases, not a proof.
+A dump of values only is not enough: it loses the `!yang!` tags of the lists.
 
 ## Tests
 
 - data is there after a restart: merge, replace, delete, lists with their order, with and
   without a schema
-- the start: an incomplete last line, a bad line, data that the schema refuses, a directory in
+- the start: an incomplete last record, a bad record, data that the schema refuses, a directory in
   use, a setting that does not fit
 - `persist_content=config`: state is not on the disk, configuration is
 - `restore=stale`, and a write that takes only its part out of the mark
@@ -115,11 +130,15 @@ for about 0.1 s. Measure both after the build.
 
 ## Remaining work
 
-Everything above is open. Not in this design:
-
 - to save claims, and to apply `on_lost` after a restart
 - a disk thread, so that other requests do not wait (see also the `full` check in
   [schema-datastore-design.md](schema-datastore-design.md))
 - several changes in one `fdatasync`
 - backup, compression, encryption, the permissions of the files
 - the copy to a standby hub (O8)
+- `persist_content=config`: an entry or container that exists only because of state is not
+  saved. A `leafref` of the configuration to such an entry then stops the next start.
+- `restore=stale`: a large list gets one mark for each entry after a write in it. A `get` of
+  the list node itself does not name the marks of its entries. Sequences keep the whole mark.
+- `on_lost: remove` keeps what other owners have below the path as values. In a datastore
+  without a schema, a list there loses its `!yang!` tag (this was so before `persist`).

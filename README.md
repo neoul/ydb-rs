@@ -235,6 +235,7 @@ ypeer watch '/system/**'                         # 현재 내용, synced, 이후
 ypeer serve /svc 'state: reset' &                # /svc를 claim하고 호출에 답함
 ypeer call /svc/reset 'kind: hard'               # 소유자에게 동작 요청
 yhub --schema dev=a.yang,b.yang --yang-path DIR -D running:schema=dev,write_permission=any   # schema 검사
+yhub -D running:write_permission=any,persist=/var/ydb/running               # 저장
 ypeer -D running lock                             # any datastore 잠금 (멈출 때까지; yhub -D running:write_permission=any)
 ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
 ```
@@ -250,7 +251,7 @@ Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub 
 
 ## 미완료 항목
 
-- **IPC hub**: 첫 구현의 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: datastore의 candidate·commit·저장 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, C/C++/Python/TypeScript 바인딩 없음, `Ydb::connect/serve/sync`는 아직 옛 프로토콜.
+- **IPC hub**: 첫 구현의 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: datastore의 candidate·commit 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, C/C++/Python/TypeScript 바인딩 없음, `Ydb::connect/serve/sync`는 아직 옛 프로토콜.
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 

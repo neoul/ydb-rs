@@ -10,6 +10,9 @@ mod delivery;
 mod lock;
 mod ownership;
 pub(crate) mod path;
+mod persist;
+#[cfg(test)]
+mod persist_tests;
 mod read;
 pub(crate) mod requests;
 #[cfg(test)]

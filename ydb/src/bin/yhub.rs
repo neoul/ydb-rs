@@ -18,7 +18,8 @@ usage: yhub [options]
                           a datastore of the hub, repeatable (default main).
                           Keys: write_permission=owner|any (default owner),
                           schema=NAME (default none), validate=syntax|full
-                          (default syntax for owner, full for any).
+                          (default syntax for owner, full for any), persist=DIR,
+                          persist_content=all|config (default all), restore=current|stale.
       --schema NAME=FILE[,FILE]
                           a schema of YANG modules, repeatable
       --yang-path DIR     where to find imported modules, repeatable
@@ -136,6 +137,9 @@ fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
             Some(("write_permission", v)) => d.write_permission = v.to_owned(),
             Some(("schema", v)) => d.schema = Some(v.to_owned()),
             Some(("validate", v)) => d.validate = Some(v.to_owned()),
+            Some(("persist", v)) => d.persist = Some(v.into()),
+            Some(("persist_content", v)) => d.persist_content = Some(v.to_owned()),
+            Some(("restore", v)) => d.restore = Some(v.to_owned()),
             _ => return Err(format!("datastore `{name}`: bad setting `{item}`")),
         }
     }
