@@ -251,9 +251,9 @@ yhub --schema device=ietf-interfaces.yang,ietf-ip.yang --yang-path /usr/share/ya
      -D cmd
 ```
 
-The options `--schema`, `schema=` and `persist=` are design only. Today `yhub -D NAME` makes
-an `owner` datastore and `-D NAME:write_permission=any` an `any` datastore, both without a
-schema. The hub refuses the other settings at start. `intended` is not a datastore. Use `running`.
+The option `persist=` is design only. Today `yhub -D NAME` makes
+an `owner` datastore and `-D NAME:write_permission=any` an `any` datastore. `--schema` and
+`schema=` give a datastore a schema. The hub refuses the other settings at start. `intended` is not a datastore. Use `running`.
 
 ### Write permission
 
@@ -307,7 +307,7 @@ view, and `gnmid` handles it. The hub sees only the datastore and the YANG path.
 
 ### 5.4 One schema for configuration and state
 
-Decision D2: the state lives in the datastore `operational`. It uses the same schema as
+Decision D2 (a recommendation, not decided, see section 7): the state lives in the datastore `operational`. It uses the same schema as
 `running`. A separate store with another schema is not needed.
 
 - RFC 8342 §5.3 defines `<operational>` as one datastore. It holds the `config true` and the
@@ -338,6 +338,9 @@ This section is not decided. The open items are in O8.
 
 ## 7. Decisions for the owner
 
+The table shows recommendations. **D2 is not decided** (owner, 2026-12-13): configuration and
+state can be two datastores or one.
+
 | # | Question | Recommendation |
 |---|---|---|
 | D1 | How to name a store | the field `datastore`, plain YANG path. No "instance" concept (5.2) |
@@ -350,8 +353,8 @@ This section is not decided. The open items are in O8.
 Everything below is open.
 
 - O1: datastore settings in the hub. `write_permission: any` with `lock` and `unlock` is
-  built ([any-datastore-design.md](any-datastore-design.md)). The hub still refuses a schema.
-  We need the option `--schema`, validated writes (`invalid`), the datastore operations
+  built ([any-datastore-design.md](any-datastore-design.md)), and `--schema` with validated writes
+  ([schema-datastore-design.md](schema-datastore-design.md)). We need the datastore operations
   (`commit`, `copy`) as requests, saved data (`persist`), and the check that `copy` and
   `commit` use datastores with the same schema.
 - O2: command provider. The command names, paths and payloads are not defined. We must define

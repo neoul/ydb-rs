@@ -12,6 +12,9 @@ mod ownership;
 pub(crate) mod path;
 mod read;
 pub(crate) mod requests;
+#[cfg(test)]
+mod schema_tests;
+pub(crate) mod schemas;
 pub mod server;
 pub(crate) mod store;
 pub(crate) mod subs;
@@ -32,7 +35,8 @@ use super::wire::{Limits, Value};
 use claims::Claims;
 use lock::Permission;
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
-use store::{Backend, EditError, TreeStore};
+use schemas::Schemas;
+use store::{Backend, EditError};
 use subs::{Sub, Subs};
 
 /// How long a connection may stay silent before its `hello`.
@@ -100,8 +104,14 @@ fn cancel_of(target: u64, from: &str) -> Message {
 }
 
 impl Hub {
-    /// A hub with the datastores of `cfg`. Only schemaless datastores exist so far.
+    /// A hub with the datastores of `cfg`, none of them with a schema.
+    #[cfg(test)]
     pub(crate) fn new(cfg: HubConfig) -> Result<Hub, String> {
+        Hub::with_schemas(cfg, &Schemas::default())
+    }
+
+    /// A hub with the datastores of `cfg`, which can name the schemas of `schemas`.
+    pub(crate) fn with_schemas(cfg: HubConfig, schemas: &Schemas) -> Result<Hub, String> {
         let mut stores = HashMap::new();
         let mut permissions = HashMap::new();
         for i in &cfg.datastores {
@@ -115,14 +125,8 @@ impl Hub {
                     ))
                 }
             };
+            let backend: Box<dyn Backend> = Box::new(schemas.store(i, &permission)?);
             permissions.insert(i.name.clone(), permission);
-            if let Some(s) = &i.schema {
-                return Err(format!(
-                    "datastore `{}`: schema `{s}` is not supported yet (only schemaless)",
-                    i.name
-                ));
-            }
-            let backend: Box<dyn Backend> = Box::new(TreeStore::new(&i.name));
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }

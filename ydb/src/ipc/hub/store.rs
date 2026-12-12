@@ -6,12 +6,16 @@
 //! backend with a schema (docs/crates-design.md, step 2) will use the same trait.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use super::path::{starts_with, to_string};
+use super::path::{parse_path, starts_with, to_string};
 use super::undo::Undo;
 use crate::ipc::op::EditKind;
 use crate::ipc::wire::Value;
 use crate::node::Node;
+use crate::path::{Path, Seg};
+use crate::schema::{Found, SKind, SchemaSet};
+use crate::yangdb::settle;
 use crate::Ydb;
 
 /// A change that an edit made, for the subscribers.
@@ -31,6 +35,8 @@ pub(crate) enum EditError {
     Missing(String),
     /// The tree does not accept the path or the value.
     Bad(String),
+    /// The schema of the datastore does not permit the result.
+    Invalid(String),
 }
 
 /// One entry of an edit: what to do, where, and the value.
@@ -60,6 +66,21 @@ pub(crate) trait Backend: Send {
 pub(crate) struct TreeStore {
     db: Ydb,
     stale: BTreeSet<Vec<String>>,
+    checks: Checks,
+}
+
+/// What a datastore checks beyond the form of the tree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checks {
+    /// No schema.
+    None,
+    /// Names, types and keys of each written value (`validate=syntax`).
+    Syntax,
+    /// Also every constraint of the whole tree after an edit (`validate=full`).
+    Full {
+        /// A change can delete other data (RFC 7950 §8.2).
+        settles: bool,
+    },
 }
 
 /// A wire value as a node (scalars are text).
@@ -105,6 +126,7 @@ impl TreeStore {
         TreeStore {
             db,
             stale: BTreeSet::new(),
+            checks: Checks::None,
         }
     }
 
@@ -133,6 +155,9 @@ impl TreeStore {
             if matches!(kind, EditKind::Delete | EditKind::Remove)
                 || (*kind == EditKind::Replace && there)
             {
+                if *kind != EditKind::Replace {
+                    self.keeps_keys(path)?;
+                }
                 self.delete(path).map_err(EditError::Bad)?;
                 done.push(Done {
                     path: path.clone(),
@@ -156,6 +181,64 @@ impl TreeStore {
         TreeStore {
             db: Ydb::new(name),
             stale: BTreeSet::new(),
+            checks: Checks::None,
+        }
+    }
+
+    /// A datastore with a schema; `full` checks every constraint after each edit.
+    pub(crate) fn checked(name: &str, schema: Arc<SchemaSet>, full: bool) -> TreeStore {
+        let checks = if full {
+            Checks::Full {
+                settles: schema.has_choice_or_when(),
+            }
+        } else {
+            Checks::Syntax
+        };
+        let mut s = TreeStore::new(name);
+        s.db.share_schema(schema);
+        s.checks = checks;
+        s
+    }
+
+    /// A key leaf goes only with its entry (RFC 7950 §8.1).
+    fn keeps_keys(&self, path: &[String]) -> Result<(), EditError> {
+        let (Some(schema), Ok(p)) = (self.db.schema(), Path::parse(&to_string(path))) else {
+            return Ok(());
+        };
+        let segments = p.segments();
+        let [parent @ .., Seg::Key(leaf)] = segments else {
+            return Ok(());
+        };
+        let parent = Path::from_segments(parent.iter().cloned());
+        match schema.find(&parent) {
+            Some(Found::Entry(list)) => match &list.kind {
+                SKind::List { keys, .. } if keys.contains(leaf) => Err(EditError::Invalid(
+                    format!("`{}` is a key of its list entry", to_string(path)),
+                )),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// After the entries: the deletes of §8.2, then every constraint.
+    fn check_all(&mut self, before: Option<&Node>, done: &mut Vec<Done>) -> Result<(), EditError> {
+        if let Some(before) = before {
+            let gone =
+                settle(&mut self.db, before).map_err(|e| EditError::Invalid(e.to_string()))?;
+            for p in gone {
+                let path = parse_path(&p.to_slash()).map_err(EditError::Bad)?;
+                self.stale.retain(|s| !starts_with(s, &path));
+                done.push(Done {
+                    path,
+                    delete: true,
+                    payload: None,
+                });
+            }
+        }
+        match self.db.validate().first() {
+            Some(issue) => Err(EditError::Invalid(issue.to_string())),
+            None => Ok(()),
         }
     }
 }
@@ -164,18 +247,39 @@ impl Backend for TreeStore {
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
         // One merge, create, delete or remove changes the tree once or not at all.
         // More than that can fail half way, so note what each entry can change.
-        let many = entries.len() > 1 || entries.iter().any(|e| e.0 == EditKind::Replace);
+        // With `full`, the check after the entries can fail too. The deletes of §8.2 can
+        // change places that no entry names, so then the whole tree is kept.
+        let full = matches!(self.checks, Checks::Full { .. });
+        let copy =
+            matches!(self.checks, Checks::Full { settles: true }).then(|| self.db.root().clone());
+        let many = full || entries.len() > 1 || entries.iter().any(|e| e.0 == EditKind::Replace);
         let stale = many.then(|| self.stale.clone());
         let mut undo = Vec::new();
-        let r = self.apply(entries, many.then_some(&mut undo));
+        let notes = (many && copy.is_none()).then_some(&mut undo);
+        let mut r = self.apply(entries, notes);
+        if full {
+            r = r.and_then(|mut done| {
+                self.check_all(copy.as_ref(), &mut done)?;
+                Ok(done)
+            });
+        }
         if let (Err(_), Some(stale)) = (&r, stale) {
-            // the latest first: an earlier note saw the tree before the later entries
-            for u in undo.into_iter().rev() {
-                u.restore(self.db.root_mut());
+            match copy {
+                Some(root) => *self.db.root_mut() = root,
+                // the latest first: an earlier note saw the tree before the later entries
+                None => {
+                    for u in undo.into_iter().rev() {
+                        u.restore(self.db.root_mut());
+                    }
+                }
             }
             self.stale = stale;
         }
-        r
+        // what a schema refuses is `invalid`, not a bad request
+        match r {
+            Err(EditError::Bad(m)) if self.checks != Checks::None => Err(EditError::Invalid(m)),
+            r => r,
+        }
     }
 
     /// Merge `value` at `path`; a write above stale paths makes them current.
@@ -240,7 +344,6 @@ impl Backend for TreeStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::hub::path::parse_path;
     use crate::ipc::wire::parse;
 
     fn p(s: &str) -> Vec<String> {

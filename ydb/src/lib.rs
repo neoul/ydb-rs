@@ -55,7 +55,7 @@ pub use db::{HookId, Ydb};
 pub use de::{from_node, from_yaml, to_node, to_yaml};
 pub use error::{Error, Result};
 pub use ipc::addr::Address;
-pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer};
+pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, SchemaSpec};
 pub use ipc::peer::{
     Content, DatastoreInfo, Incoming, IncomingCall, Peer, PeerOptions, PeerSummary,
 };

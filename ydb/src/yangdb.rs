@@ -427,14 +427,17 @@ fn norm(p: &str) -> Result<Path> {
 ///
 /// Nodes with a false `when` before the request, and several cases that all changed,
 /// are left for validation to report.
-fn settle(db: &mut Ydb, before: &Node) -> Result<()> {
+///
+/// Returns the paths that it deleted.
+pub(crate) fn settle(db: &mut Ydb, before: &Node) -> Result<Vec<Path>> {
     let mut req = Vec::new();
     diff_nodes(before, db.root(), &Path::root(), &mut req);
     let touched = |p: &Path| req.iter().any(|c| overlaps(&c.path, p));
     let pre: Vec<Path> = match db.schema() {
         Some(s) => s.nodes_with_false_when(before),
-        None => return Ok(()),
+        None => return Ok(Vec::new()),
     };
+    let mut deleted = Vec::new();
     for _ in 0..32 {
         let (conflicts, falses) = {
             let s = db.schema().expect("checked above");
@@ -453,6 +456,7 @@ fn settle(db: &mut Ydb, before: &Node) -> Result<()> {
                     if i != keep {
                         for p in g {
                             db.remove(&p.to_string())?;
+                            deleted.push(p.clone());
                             changed = true;
                         }
                     }
@@ -473,13 +477,14 @@ fn settle(db: &mut Ydb, before: &Node) -> Result<()> {
                 )));
             }
             db.remove(&p.to_string())?;
+            deleted.push(p);
             changed = true;
         }
         if !changed {
             break;
         }
     }
-    Ok(())
+    Ok(deleted)
 }
 
 fn overlaps(a: &Path, b: &Path) -> bool {
@@ -713,7 +718,7 @@ impl Yangdb {
         let db = self.db_mut(s);
         let mut res = f(db);
         if res.is_ok() {
-            res = settle(db, &before);
+            res = settle(db, &before).map(|_| ());
         }
         if res.is_ok() && s.always_valid() {
             if let Some(i) = db.validate().first() {

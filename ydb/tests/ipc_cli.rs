@@ -419,3 +419,27 @@ fn any_datastore_is_written_without_a_claim_and_locked_by_a_command() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn yhub_loads_a_schema_and_ypeer_is_told_what_is_invalid() {
+    let d = Dir::new();
+    let file = d.path("t.yang");
+    std::fs::write(
+        &file,
+        "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; } } }",
+    )
+    .unwrap();
+    let schema = format!("device={}", file.display());
+    let _h = hub(&d, &["--schema", &schema, "-D", "main:schema=device"]);
+    let o = peer(&d, &["info"]);
+    assert!(
+        out(&o).contains("main (owner, schema device)"),
+        "{}",
+        out(&o)
+    );
+    let o = peer(&d, &["merge", "/sys/level", "3"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["merge", "/sys/level", "many"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("invalid"), "{}", err(&o));
+}

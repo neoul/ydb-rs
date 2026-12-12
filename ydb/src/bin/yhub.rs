@@ -6,7 +6,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ydb::{DatastoreSpec, HubOptions, HubServer};
+use ydb::{DatastoreSpec, HubOptions, HubServer, SchemaSpec};
 
 const USAGE: &str = "\
 usage: yhub [options]
@@ -17,8 +17,11 @@ usage: yhub [options]
   -D, --datastore NAME[:KEY=VALUE,...]
                           a datastore of the hub, repeatable (default main).
                           Keys: write_permission=owner|any (default owner),
-                          schema=NAME (default none). Only datastores without
-                          a schema work so far.
+                          schema=NAME (default none), validate=syntax|full
+                          (default syntax for owner, full for any).
+      --schema NAME=FILE[,FILE]
+                          a schema of YANG modules, repeatable
+      --yang-path DIR     where to find imported modules, repeatable
       --id ID             id of the hub (default hub.<pid>)
       --lease-default MS  lease for peers that ask for none (default 10000)
       --lease-min MS      shortest lease (default 1000)
@@ -132,13 +135,33 @@ fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
         match item.split_once('=') {
             Some(("write_permission", v)) => d.write_permission = v.to_owned(),
             Some(("schema", v)) => d.schema = Some(v.to_owned()),
+            Some(("validate", v)) => d.validate = Some(v.to_owned()),
             _ => return Err(format!("datastore `{name}`: bad setting `{item}`")),
         }
     }
     Ok(d)
 }
 
+/// Read `NAME=FILE[,FILE]` into a schema setting.
+fn parse_schema(text: &str) -> Result<SchemaSpec, String> {
+    let (name, files) = text.split_once('=').unwrap_or((text, ""));
+    let files: Vec<_> = files
+        .split(',')
+        .filter(|f| !f.is_empty())
+        .map(Into::into)
+        .collect();
+    if name.is_empty() || files.is_empty() {
+        return Err(format!("schema `{text}` is not NAME=FILE[,FILE]"));
+    }
+    Ok(SchemaSpec {
+        name: name.to_owned(),
+        files,
+        search: Vec::new(),
+    })
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut search: Vec<std::path::PathBuf> = Vec::new();
     let mut o = HubOptions::default();
     let mut listen: Vec<String> = Vec::new();
     let mut datastores: Vec<DatastoreSpec> = Vec::new();
@@ -154,6 +177,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         match a.as_str() {
             "-l" | "--listen" => listen.push(val()?),
             "-D" | "--datastore" => datastores.push(parse_datastore(&val()?)?),
+            "--schema" => o.schemas.push(parse_schema(&val()?)?),
+            "--yang-path" => search.push(val()?.into()),
             "--id" => o.id = val()?,
             "--lease-default" => o.lease_default_ms = num(val()?)?,
             "--lease-min" => o.lease_min_ms = num(val()?)?,
@@ -173,6 +198,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if !datastores.is_empty() {
         o.datastores = datastores;
+    }
+    for s in &mut o.schemas {
+        s.search = search.clone();
     }
     if listen.is_empty() {
         listen.push("unix-abstract://yhub".into());
@@ -234,7 +262,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_datastore;
+    use super::{parse_datastore, parse_schema};
 
     #[test]
     fn a_datastore_option_has_a_name_and_optional_settings() {
@@ -255,5 +283,16 @@ mod tests {
         assert!(parse_datastore(":schema=x").is_err());
         assert!(parse_datastore("a:colour=red").is_err());
         assert!(parse_datastore("a:schema").is_err());
+    }
+
+    #[test]
+    fn a_schema_option_is_a_name_and_files() {
+        let d = parse_datastore("a:schema=s,validate=full").unwrap();
+        assert_eq!(d.validate.as_deref(), Some("full"));
+        let s = parse_schema("device=a.yang,b.yang").unwrap();
+        assert_eq!((s.name.as_str(), s.files.len()), ("device", 2));
+        for bad in ["device", "=a.yang", "device="] {
+            assert!(parse_schema(bad).is_err(), "{bad}");
+        }
     }
 }

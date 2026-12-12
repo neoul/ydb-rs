@@ -114,7 +114,8 @@ The **write permission** of a datastore tells who can change its content.
 | `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit` and `discard` are not built. |
 
 The other settings do not depend on the write permission: `schema`, `validate` (`syntax` or
-`full`) and `persist` (a file). None of the three is built.
+`full`) and `persist` (a file). `schema` and `validate` are built
+([schema-datastore-design.md](schema-datastore-design.md)). `persist` is not built.
 
 ### Operations
 
@@ -1012,8 +1013,11 @@ Commands: `yhub` and `ypeer`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
 `whisper_*`) was removed. What the first hub does and where it
 is only an approximation:
 
-- **Datastores:** only datastores without a schema. `any` datastores have `lock` and `unlock`,
-  but no checks of the data and no saved data.
+- **A `full` check delays all requests (to check later):** the hub handles one message at a
+  time. The delay is not measured. See
+  [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
+- **Datastores:** no saved data, no `candidate` and no `commit`. What a schema does not check yet
+  is in [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with
   `invalid` and a message. The wire has no `error-tag` yet. A `replace` tells the subscribers a
   delete and then a change.
@@ -1066,9 +1070,9 @@ is only an approximation:
 
 Everything else below is open.
 
-- **Datastore settings:** the schema definition (`--schema NAME=files`), the operations
-  `commit`, `discard`, `copy`, `validate` and `union_replace` of an `any` datastore, and an
-  operation that lists the datastores (like gNMI `Capabilities`) are not built.
+- **Datastore settings:** the operations `commit`, `discard`, `copy`, `validate` and
+  `union_replace` of an `any` datastore, and an operation that lists the datastores (like gNMI
+  `Capabilities`) are not built.
 - **Events in an `any` datastore:** not decided. No replay: a subscriber that comes later does
   not get an event. Decide this with `netconfd`, after RFC 5277 and RFC 8639 are read.
 - **`mid` and `re`** belong to the message layer. Only `ping` has `mid`.

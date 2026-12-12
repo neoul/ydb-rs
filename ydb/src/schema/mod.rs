@@ -610,6 +610,16 @@ impl SchemaSet {
         }
     }
 
+    /// Can a change make other data void: is there a `choice` or a `when` (RFC 7950 §8.2)?
+    pub(crate) fn has_choice_or_when(&self) -> bool {
+        fn any(nodes: &[SNode]) -> bool {
+            nodes.iter().any(|n| {
+                matches!(n.kind, SKind::Choice { .. } | SKind::Case) || n.when || any(&n.children)
+            })
+        }
+        any(&self.roots)
+    }
+
     /// Loaded modules (submodules are folded into their modules).
     pub fn modules(&self) -> &[ModuleInfo] {
         &self.modules

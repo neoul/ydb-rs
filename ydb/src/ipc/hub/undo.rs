@@ -15,12 +15,14 @@ pub(super) struct Undo {
     at: Vec<String>,
     /// What was there; `None` if nothing was.
     old: Option<Node>,
+    /// The position in an ordered mapping (a list with a schema), if the place is there.
+    index: Option<usize>,
 }
 
 /// The key under which `node` stores the child that `seg` names, if `node` is a mapping
 /// and `seg` names one child of it.
 fn key_of(node: &Node, seg: &Seg) -> Option<String> {
-    if !matches!(node.value, Value::Map(_)) {
+    if !matches!(node.value, Value::Map(_) | Value::OMap(_)) {
         return None;
     }
     match seg {
@@ -38,9 +40,11 @@ impl Undo {
         let whole = |at: Vec<String>, node: &Node| Undo {
             at,
             old: Some(node.clone()),
+            index: None,
         };
         let mut at = Vec::new();
         let mut node = root;
+        let mut index = None;
         if path.is_empty() {
             return whole(at, node);
         }
@@ -51,17 +55,28 @@ impl Undo {
             let Some(key) = key_of(node, seg) else {
                 return whole(at, node);
             };
-            let Value::Map(m) = &node.value else {
-                return whole(at, node);
+            let (child, position) = match &node.value {
+                Value::Map(m) => (m.get(&key), None),
+                Value::OMap(m) => (m.get(&key), m.get_index_of(&key)),
+                _ => return whole(at, node),
             };
-            let child = m.get(&key);
             at.push(key);
+            index = position;
             match child {
                 Some(c) => node = c,
-                None => return Undo { at, old: None },
+                None => {
+                    return Undo {
+                        at,
+                        old: None,
+                        index,
+                    }
+                }
             }
         }
-        whole(at, node)
+        Undo {
+            index,
+            ..whole(at, node)
+        }
     }
 
     /// Put the noted place back as it was.
@@ -74,17 +89,31 @@ impl Undo {
         };
         let mut node = root;
         for k in parents {
-            let Value::Map(m) = &mut node.value else {
-                return;
+            let child = match &mut node.value {
+                Value::Map(m) => m.get_mut(k),
+                Value::OMap(m) => m.get_mut(k),
+                _ => None,
             };
-            let Some(child) = m.get_mut(k) else { return };
+            let Some(child) = child else { return };
             node = child;
         }
-        if let Value::Map(m) = &mut node.value {
-            match self.old {
-                Some(old) => m.insert(last.clone(), old),
-                None => m.remove(last),
-            };
+        match (&mut node.value, self.old) {
+            (Value::Map(m), Some(old)) => {
+                m.insert(last.clone(), old);
+            }
+            (Value::Map(m), None) => {
+                m.remove(last);
+            }
+            (Value::OMap(m), Some(old)) => {
+                // back to where it was, also if the entry is there under another position
+                m.shift_remove(last);
+                let at = self.index.unwrap_or(m.len()).min(m.len());
+                m.shift_insert(at, last.clone(), old);
+            }
+            (Value::OMap(m), None) => {
+                m.shift_remove(last);
+            }
+            _ => {}
         }
     }
 }
