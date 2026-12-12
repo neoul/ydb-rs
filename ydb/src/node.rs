@@ -458,6 +458,22 @@ impl Node {
         })
     }
 
+    /// The entry that `seg` names, with its place and its segment as
+    /// [`Node::entries`] gives them. It does not make the segments of the other entries.
+    pub(crate) fn entry_at(&self, seg: &Seg) -> Option<(usize, Seg, &Node)> {
+        let found = self.child(seg)?;
+        let (pos, (key, node)) = self
+            .children()
+            .enumerate()
+            .find(|(_, (_, n))| std::ptr::eq(*n, found))?;
+        let keys = yang::list_keys(self).map(|(_, k, _)| k);
+        let seg = match (&keys, key) {
+            (Some(ks), Key::Name(name)) => yang::entry_seg(ks, name),
+            (_, key) => key.to_seg(),
+        };
+        Some((pos, seg, node))
+    }
+
     /// Node at a concrete path relative to this node.
     pub fn at_path(&self, path: &Path) -> Option<&Node> {
         path.segments().iter().try_fold(self, |n, s| n.child(s))

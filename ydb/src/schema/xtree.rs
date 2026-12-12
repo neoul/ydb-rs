@@ -120,6 +120,31 @@ impl<'a> Tree<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The data nodes made for expressions, to test what a step costs.
+    static MADE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Which children of a node are wanted.
+#[derive(Clone, Copy)]
+enum Want<'w> {
+    All,
+    /// Those of one name.
+    Named(&'w str),
+    /// One entry of the list of this name.
+    Entry(&'w str, &'w Seg),
+}
+
+impl Want<'_> {
+    fn takes(&self, name: &str) -> bool {
+        match self {
+            Want::All => true,
+            Want::Named(n) | Want::Entry(n, _) => *n == name,
+        }
+    }
+}
+
 struct Inner<'a> {
     tree: &'a Tree<'a>,
     /// The data, `None` for a node that exists only through a default.
@@ -129,7 +154,9 @@ struct Inner<'a> {
     /// Value of a leaf or leaf-list value that exists through its default.
     default: Option<String>,
     parent: Option<DNode<'a>>,
-    index: usize,
+    /// Where the node is among its siblings: the number of its schema node, then its
+    /// place in the list. It does not depend on which siblings are made.
+    index: (usize, usize),
     /// Data path of the node.
     segs: Vec<Seg>,
     /// The "dummy" of §7.21.5: same name, no value, no children.
@@ -168,7 +195,7 @@ impl<'a> DNode<'a> {
             snode: None,
             default: None,
             parent: None,
-            index: 0,
+            index: (0, 0),
             segs: Vec::new(),
             dummy: false,
             inh: Vec::new(),
@@ -185,7 +212,7 @@ impl<'a> DNode<'a> {
             snode: Some(s),
             default: None,
             parent: Some(self.clone()),
-            index: usize::MAX,
+            index: (usize::MAX, 0),
             segs,
             dummy: true,
             inh: Vec::new(),
@@ -223,13 +250,64 @@ impl<'a> DNode<'a> {
         let target = path.segments();
         let mut cur = self.clone();
         while cur.0.segs.len() < target.len() {
-            let next = cur
-                .children()
-                .into_iter()
-                .find(|c| target.starts_with(&c.0.segs))?;
+            let len = cur.0.segs.len();
+            let name = match &target[len] {
+                Seg::Key(k) => k.as_str(),
+                _ => return None,
+            };
+            let mut next = match target.get(len + 1) {
+                Some(entry) => cur.select(Want::Entry(name, entry)),
+                None => Vec::new(),
+            };
+            if !next.iter().any(|c| target.starts_with(&c.0.segs)) {
+                next = cur.select(Want::Named(name));
+            }
+            let next = next.into_iter().find(|c| target.starts_with(&c.0.segs))?;
             cur = next;
         }
         (cur.0.segs == target).then_some(cur)
+    }
+
+    /// The wanted children (see [`Want`]).
+    fn select(&self, want: Want<'_>) -> Vec<DNode<'a>> {
+        let i = &self.0;
+        if i.dummy {
+            return Vec::new();
+        }
+        let tree: &Tree<'_> = i.tree;
+        let schema: &[SNode] = match i.snode {
+            None => &tree.set.roots,
+            Some(s)
+                if matches!(
+                    s.kind,
+                    SKind::Container { .. } | SKind::List { .. } | SKind::Notification
+                ) =>
+            {
+                &s.children
+            }
+            // The parameters of an operation are its children (§6.4.1).
+            Some(s) if matches!(s.kind, SKind::Rpc | SKind::Action) => {
+                let part = tree.overlay.as_ref().map(|o| o.part);
+                match s.children.iter().find(|c| {
+                    matches!(
+                        (&c.kind, part),
+                        (SKind::Input, Some(OpPart::Input)) | (SKind::Output, Some(OpPart::Output))
+                    )
+                }) {
+                    Some(io) => &io.children,
+                    None => return Vec::new(),
+                }
+            }
+            Some(_) => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        let mut ordinal = 0;
+        self.collect(schema, &[], want, &mut ordinal, &mut out);
+        if i.snode.is_none() {
+            // `rpc` and top-level `notification` instances sit below the root.
+            self.collect(&tree.set.ops, &[], want, &mut ordinal, &mut out);
+        }
+        out
     }
 
     fn value(&self) -> Option<String> {
@@ -242,6 +320,7 @@ impl<'a> DNode<'a> {
             .or_else(|| self.0.node.and_then(Node::as_str).map(str::to_owned))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make(
         &self,
         node: Option<&'a Node>,
@@ -249,22 +328,34 @@ impl<'a> DNode<'a> {
         default: Option<String>,
         segs: Vec<Seg>,
         inh: &[&'a Condition],
+        index: (usize, usize),
         out: &mut Vec<DNode<'a>>,
     ) {
+        #[cfg(test)]
+        MADE.with(|m| m.set(m.get() + 1));
         out.push(DNode(Rc::new(Inner {
             tree: self.0.tree,
             node,
             snode: Some(s),
             default,
             parent: Some(self.clone()),
-            index: out.len(),
+            index,
             segs,
             dummy: false,
             inh: inh.to_vec(),
         })));
     }
 
-    fn collect(&self, schema: &'a [SNode], inh: &[&'a Condition], out: &mut Vec<DNode<'a>>) {
+    /// Make the wanted children that `schema` gives. `ordinal` counts the schema nodes
+    /// that are passed, wanted or not.
+    fn collect(
+        &self,
+        schema: &'a [SNode],
+        inh: &[&'a Condition],
+        want: Want<'_>,
+        ordinal: &mut usize,
+        out: &mut Vec<DNode<'a>>,
+    ) {
         let data = self.0.node;
         let base = &self.0.segs;
         let child_segs = |s: &SNode| {
@@ -273,6 +364,13 @@ impl<'a> DNode<'a> {
             v
         };
         for s in schema {
+            let at = *ordinal;
+            if !matches!(s.kind, SKind::Choice { .. }) {
+                *ordinal += 1;
+                if !want.takes(&s.name) {
+                    continue;
+                }
+            }
             match &s.kind {
                 SKind::Choice { default, .. } => {
                     let any = data.is_some_and(|d| s.children.iter().any(|c| case_present(d, c)));
@@ -285,21 +383,21 @@ impl<'a> DNode<'a> {
                             let mut inh = inh.to_vec();
                             inh.extend(s.whens.iter());
                             inh.extend(c.whens.iter());
-                            self.collect(&c.children, &inh, out);
+                            self.collect(&c.children, &inh, want, ordinal, out);
                         }
                     }
                 }
                 SKind::Container { presence } => {
                     let c = data.and_then(|d| lookup(d, s));
                     if c.is_some() || !presence {
-                        self.make(c, s, None, child_segs(s), inh, out);
+                        self.make(c, s, None, child_segs(s), inh, (at, 0), out);
                     }
                 }
                 SKind::Leaf { default, .. } => match data.and_then(|d| lookup(d, s)) {
-                    Some(n) => self.make(Some(n), s, None, child_segs(s), inh, out),
+                    Some(n) => self.make(Some(n), s, None, child_segs(s), inh, (at, 0), out),
                     None => {
                         if let Some(d) = default {
-                            self.make(None, s, Some(d.clone()), child_segs(s), inh, out);
+                            self.make(None, s, Some(d.clone()), child_segs(s), inh, (at, 0), out);
                         }
                     }
                 },
@@ -312,20 +410,32 @@ impl<'a> DNode<'a> {
                         .filter(|o| o.name == s.name && o.parent == *base)
                         .map(|o| o.node);
                     if let Some(n) = found {
-                        self.make(Some(n), s, None, child_segs(s), inh, out);
+                        self.make(Some(n), s, None, child_segs(s), inh, (at, 0), out);
                     }
                 }
                 SKind::Anydata => {
                     if let Some(n) = data.and_then(|d| lookup(d, s)) {
-                        self.make(Some(n), s, None, child_segs(s), inh, out);
+                        self.make(Some(n), s, None, child_segs(s), inh, (at, 0), out);
                     }
                 }
                 SKind::List { .. } => {
                     if let Some(l) = data.and_then(|d| lookup(d, s)) {
-                        for (seg, e) in l.entries() {
+                        let mut entry = |pos, seg, e| {
                             let mut segs = child_segs(s);
                             segs.push(seg);
-                            self.make(Some(e), s, None, segs, inh, out);
+                            self.make(Some(e), s, None, segs, inh, (at, pos), out);
+                        };
+                        match want {
+                            Want::Entry(_, seg) => {
+                                if let Some((pos, seg, e)) = l.entry_at(seg) {
+                                    entry(pos, seg, e);
+                                }
+                            }
+                            _ => {
+                                for (pos, (seg, e)) in l.entries().enumerate() {
+                                    entry(pos, seg, e);
+                                }
+                            }
                         }
                     }
                 }
@@ -333,17 +443,17 @@ impl<'a> DNode<'a> {
                     let l = data.and_then(|d| lookup(d, s));
                     match l.filter(|l| !l.is_empty()) {
                         Some(l) => {
-                            for (seg, v) in l.entries() {
+                            for (pos, (seg, v)) in l.entries().enumerate() {
                                 let mut segs = child_segs(s);
                                 segs.push(seg);
-                                self.make(Some(v), s, None, segs, inh, out);
+                                self.make(Some(v), s, None, segs, inh, (at, pos), out);
                             }
                         }
                         None => {
                             for (i, d) in defaults.iter().enumerate() {
                                 let mut segs = child_segs(s);
                                 segs.push(Seg::Index(i));
-                                self.make(None, s, Some(d.clone()), segs, inh, out);
+                                self.make(None, s, Some(d.clone()), segs, inh, (at, i), out);
                             }
                         }
                     }
@@ -474,43 +584,11 @@ impl XNode for DNode<'_> {
     }
 
     fn children(&self) -> Vec<Self> {
-        let i = &self.0;
-        if i.dummy {
-            return Vec::new();
-        }
-        let tree: &Tree<'_> = i.tree;
-        let schema: &[SNode] = match i.snode {
-            None => &tree.set.roots,
-            Some(s)
-                if matches!(
-                    s.kind,
-                    SKind::Container { .. } | SKind::List { .. } | SKind::Notification
-                ) =>
-            {
-                &s.children
-            }
-            // The parameters of an operation are its children (§6.4.1).
-            Some(s) if matches!(s.kind, SKind::Rpc | SKind::Action) => {
-                let part = tree.overlay.as_ref().map(|o| o.part);
-                match s.children.iter().find(|c| {
-                    matches!(
-                        (&c.kind, part),
-                        (SKind::Input, Some(OpPart::Input)) | (SKind::Output, Some(OpPart::Output))
-                    )
-                }) {
-                    Some(io) => &io.children,
-                    None => return Vec::new(),
-                }
-            }
-            Some(_) => return Vec::new(),
-        };
-        let mut out = Vec::new();
-        self.collect(schema, &[], &mut out);
-        if i.snode.is_none() {
-            // `rpc` and top-level `notification` instances sit below the root.
-            self.collect(&tree.set.ops, &[], &mut out);
-        }
-        out
+        self.select(Want::All)
+    }
+
+    fn children_named(&self, local: &str) -> Vec<Self> {
+        self.select(Want::Named(local))
     }
 
     fn name(&self) -> Option<(String, String)> {
@@ -541,7 +619,7 @@ impl XNode for DNode<'_> {
     fn order(&self) -> Vec<usize> {
         let mut o = self.0.parent.as_ref().map(XNode::order).unwrap_or_default();
         if self.0.parent.is_some() {
-            o.push(self.0.index);
+            o.extend([self.0.index.0, self.0.index.1]);
         }
         o
     }
@@ -1113,5 +1191,129 @@ impl SchemaSet {
                 self.false_whens(tree, &child, out);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod step_cost_tests {
+    use super::*;
+
+    const MODULE: &str = "module q { yang-version 1.1; namespace urn:q; prefix q;
+      rpc ping { input { leaf a { type string; } leaf b { type string; } } }
+      container c {
+        leaf limit { type uint32; }
+        leaf-list tag { type string; default x; default y; }
+        choice how { leaf one { type string; } leaf two { type string; } }
+        list port { key name; leaf name { type string; }
+          leaf mtu { type uint32; must \". <= /c/limit\"; } }
+        list pair { key \"a b\"; leaf a { type string; } leaf b { type string; } }
+        container opt { presence p; }
+        leaf last { type string; }
+      } }";
+
+    fn set() -> std::sync::Arc<SchemaSet> {
+        let d = std::env::temp_dir().join(format!(
+            "ydb-step-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("q.yang"), MODULE).unwrap();
+        let mut s = SchemaSet::new();
+        s.load_file(d.join("q.yang")).unwrap();
+        std::fs::remove_dir_all(d).unwrap();
+        std::sync::Arc::new(s)
+    }
+
+    fn data(set: &std::sync::Arc<SchemaSet>, ports: usize) -> crate::Ydb {
+        let mut db = crate::Ydb::new("d");
+        db.share_schema(set.clone());
+        let items: Vec<String> = (0..ports)
+            .map(|i| format!("{{name: p{i}, mtu: 1}}"))
+            .collect();
+        db.write(&format!(
+            "c: {{limit: 9, two: t, last: z, opt: {{}}, port: [{}], pair: [{{a: x, b: y}}]}}",
+            items.join(", ")
+        ))
+        .unwrap();
+        db
+    }
+
+    fn all<'a>(n: &DNode<'a>, out: &mut Vec<DNode<'a>>) {
+        for c in n.children() {
+            out.push(c.clone());
+            all(&c, out);
+        }
+    }
+
+    /// A step by name and `find` give the same nodes, with the same document order, as
+    /// the listing of all children.
+    #[test]
+    fn a_step_by_name_and_find_agree_with_the_full_listing() {
+        let set = set();
+        let db = data(&set, 3);
+        let tree = Tree::new(&set, db.root(), Scope::new("q", Default::default()));
+        let root = DNode::root(&tree);
+        let mut nodes = vec![root.clone()];
+        all(&root, &mut nodes);
+        for n in &nodes {
+            let full = n.children();
+            let mut names: Vec<String> =
+                full.iter().filter_map(|c| c.name()).map(|x| x.1).collect();
+            names.push("nothing".into());
+            for name in names {
+                let by_name: Vec<_> = n
+                    .children_named(&name)
+                    .iter()
+                    .map(|c| (c.path(), c.order()))
+                    .collect();
+                let filtered: Vec<_> = full
+                    .iter()
+                    .filter(|c| c.name().is_some_and(|x| x.1 == name))
+                    .map(|c| (c.path(), c.order()))
+                    .collect();
+                assert_eq!(by_name, filtered, "{} {name}", n.path());
+            }
+            let found = root.find(&n.path()).expect("a node of the tree");
+            assert_eq!(found.order(), n.order(), "{}", n.path());
+            assert_eq!(found.path(), n.path());
+        }
+        // document order is the order of the listing
+        let orders: Vec<_> = nodes.iter().map(XNode::order).collect();
+        assert!(orders.windows(2).all(|w| w[0] < w[1]), "{orders:?}");
+        for missing in [
+            "/c/port[name=p9]",
+            "/c/nothing",
+            "/c/one",
+            "/c/port[name=p1]/x",
+        ] {
+            assert!(
+                root.find(&Path::parse(missing).unwrap()).is_none(),
+                "{missing}"
+            );
+        }
+    }
+
+    fn made(f: impl FnOnce()) -> usize {
+        MADE.with(|m| m.set(0));
+        f();
+        MADE.with(Cell::get)
+    }
+
+    /// The nodes made for a check grow with the size of a list, not with its square, and
+    /// `find` of one entry does not make the others.
+    #[test]
+    fn a_path_above_a_list_does_not_make_all_its_entries() {
+        let set = set();
+        let (small, big) = (data(&set, 100), data(&set, 400));
+        let count = |db: &crate::Ydb| made(|| assert!(db.validate().is_empty()));
+        let (a, b) = (count(&small), count(&big));
+        assert!(b < a * 6, "{a} nodes for 100 entries, {b} for 400");
+        let tree = Tree::new(&set, big.root(), Scope::new("q", Default::default()));
+        let n = made(|| {
+            let p = Path::parse("/c/port[name=p399]").unwrap();
+            assert!(DNode::root(&tree).find(&p).is_some());
+        });
+        assert!(n <= 3, "{n} nodes to find one entry");
     }
 }

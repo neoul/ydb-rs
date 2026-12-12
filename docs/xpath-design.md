@@ -69,6 +69,9 @@ at least one success and one failure case (AGENTS.md).
 
 ## Remaining work
 
+- a predicate on a key (`port[name=current()]`) costs the length of the list (see "Cost of a
+  step on a large list")
+
 Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
 
 - **Read in full:** RFC 7950 §8 (§8.1, §8.2, §8.3). **Not read:** the RFC 7950 errata
@@ -134,3 +137,34 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   `leafref`.
 - **User-visible gaps:** `SchemaSet::xpath` is Rust-only; no CLI option and no
   C/C++/Python/TypeScript binding.
+
+## Cost of a step on a large list
+
+Analyzed and fixed on 2026-12-13.
+
+**Cause.** `DNode::children` (`ydb/src/schema/xtree.rs`) made an object for each data child of a
+node, and for each entry of a list below it. A step of a path and `DNode::find` called it, and
+then kept the one child that they wanted. So one step cost the number of all children, about
+0.27 µs for each. A `must` on each entry of a list that goes above the list cost N times N.
+
+**Fix.** A child step by name (`XNode::children_named`) makes only the children of that name.
+`find` makes only the list entry that its segment names. The place of a node among its siblings
+is the number of its schema node and its place in the list, so it does not depend on which
+siblings are made.
+
+One leaf changed in a `full` hub datastore (release build):
+
+| N entries | no `must` | `must . <= ../top` | `must . <= /c/limit`, before | after |
+|---|---|---|---|---|
+| 100 | 0.20 ms | 0.29 ms | 2.5 ms | 0.30 ms |
+| 1,000 | 1.7 ms | 2.6 ms | 0.30 s | 2.7 ms |
+| 4,000 | 7.2 ms | 10 ms | 4.2 s | 11 ms |
+
+A `call` on an entry of a list with 10,000 entries: 5.2 ms before and 15 µs after with no
+`must`, 8.1 ms before and 46 µs after with `must . <= /ports/limit`.
+
+Still slow: a predicate such as `port[name=current()]` makes all entries of the list and
+tests each one. It needs an index by key.
+
+Not measured: `when`, and `Yangdb` with the same `must`. The growth of the first load with
+4,000 entries is more than linear without a `must`; it was not analyzed.
