@@ -212,7 +212,10 @@ fn malformed_or_unsupported_xml_is_rejected_and_nothing_is_written() {
         ("text", "text outside an element"),
     ] {
         let e = d.decode_xml("/", xml).unwrap_err();
-        assert!(matches!(e, Error::Validation(_)), "{why}: {e}");
+        assert!(
+            matches!(e, Error::Validation(_) | Error::Constraint(_)),
+            "{why}: {e}"
+        );
     }
     assert!(d.node("/top").is_none());
 }

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use super::types::{QName, Type, TypeEnv};
+use super::types::{QName, Type, TypeEnv, TypeError};
 use super::xtree::{DNode, Scope, Tree};
 use super::{data_child, data_names, leafref_names, Condition, Found, SKind, SNode, SchemaSet};
 use crate::error::{Error, Result};
@@ -11,13 +11,42 @@ use crate::node::{Node, Value};
 use crate::path::{Path, Seg};
 use crate::yang::Schema as Tag;
 
-/// One problem found by [`SchemaSet::validate`].
+/// One problem found by [`SchemaSet::validate`] or by a write.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Issue {
     /// Where.
     pub path: Path,
     /// What.
     pub message: String,
+    /// The `error-tag` (RFC 6241 Appendix A, RFC 7950 §15).
+    pub error_tag: &'static str,
+    /// The `error-app-tag`, of the module or of RFC 7950 §15.
+    pub error_app_tag: Option<String>,
+    /// The `error-info` elements: name and value (§15.1, §15.6).
+    pub error_info: Vec<(String, String)>,
+}
+
+impl Issue {
+    pub(crate) fn new(path: Path, error_tag: &'static str, message: impl Into<String>) -> Issue {
+        Issue {
+            path,
+            message: message.into(),
+            error_tag,
+            error_app_tag: None,
+            error_info: Vec::new(),
+        }
+    }
+
+    pub(crate) fn app_tag(mut self, app_tag: impl Into<String>) -> Issue {
+        self.error_app_tag = Some(app_tag.into());
+        self
+    }
+
+    fn info(mut self, name: &str, value: impl Into<String>) -> Issue {
+        self.error_info.push((name.to_owned(), value.into()));
+        self
+    }
 }
 
 impl fmt::Display for Issue {
@@ -77,11 +106,29 @@ impl TypeEnv for Env<'_> {
                 data: None,
             },
         )
+        .map_err(|e| e.message)
     }
 }
 
+fn refused(issue: Issue) -> Error {
+    Error::Constraint(Box::new(issue))
+}
+
+/// The data has the wrong shape for its node.
 fn invalid(path: &Path, msg: impl fmt::Display) -> Error {
-    Error::Validation(format!("{path}: {msg}"))
+    refused(Issue::new(path.clone(), "bad-element", msg.to_string()))
+}
+
+fn unknown(path: &Path) -> Error {
+    let msg = "not defined in the loaded YANG modules";
+    refused(Issue::new(path.clone(), "unknown-element", msg))
+}
+
+/// A value that does not fit its type.
+fn bad_value(path: &Path, e: TypeError) -> Issue {
+    let mut issue = Issue::new(path.clone(), "invalid-value", e.message);
+    issue.error_app_tag = e.app_tag;
+    issue
 }
 
 impl SchemaSet {
@@ -91,7 +138,7 @@ impl SchemaSet {
             leaf: data_names(path),
             data: None,
         };
-        ty.check(v, &env).map_err(|e| invalid(path, e))
+        ty.check(v, &env).map_err(|e| refused(bad_value(path, e)))
     }
 
     /// Check `node`, about to be written at `path`, and give lists and
@@ -109,7 +156,7 @@ impl SchemaSet {
                 _ => Ok(()),
             },
             Some(Found::Any(_)) => Ok(()),
-            None if strict => Err(invalid(path, "not defined in the loaded YANG modules")),
+            None if strict => Err(unknown(path)),
             None => Ok(()),
         }
     }
@@ -125,9 +172,7 @@ impl SchemaSet {
             let p = path.join(Seg::Key(k.clone()));
             match data_child(schema, k) {
                 Some(s) => self.node(child, s, &p, strict)?,
-                None if strict => {
-                    return Err(invalid(&p, "not defined in the loaded YANG modules"))
-                }
+                None if strict => return Err(unknown(&p)),
                 None => {}
             }
         }
@@ -307,10 +352,7 @@ impl SchemaSet {
         out: &mut Vec<Issue>,
     ) {
         let issue = |out: &mut Vec<Issue>, p: &Path, m: String| {
-            out.push(Issue {
-                path: p.clone(),
-                message: m,
-            })
+            out.push(Issue::new(p.clone(), "unknown-element", m))
         };
         // Data children.
         for (k, c) in n.children() {
@@ -348,18 +390,15 @@ impl SchemaSet {
                 SKind::Leaf {
                     mandatory: true, ..
                 } if n.get(&s.name).is_none() && !self.exempt(x, path, s, chain) => {
-                    out.push(Issue {
-                        path: path.join(Seg::Key(s.name.clone())),
-                        message: "mandatory leaf is missing".into(),
-                    })
+                    let p = path.join(Seg::Key(s.name.clone()));
+                    out.push(Issue::new(p, "data-missing", "mandatory leaf is missing"))
                 }
                 SKind::List { min, .. } | SKind::LeafList { min, .. } if *min > 0 => {
                     let have = n.get(&s.name).map_or(0, Node::len) as u64;
                     if have < *min && !self.exempt(x, path, s, chain) {
-                        out.push(Issue {
-                            path: path.join(Seg::Key(s.name.clone())),
-                            message: format!("{have} entries; min-elements is {min}"),
-                        });
+                        let p = path.join(Seg::Key(s.name.clone()));
+                        let m = format!("{have} entries; min-elements is {min}");
+                        out.push(Issue::new(p, "operation-failed", m).app_tag("too-few-elements"));
                     }
                 }
                 SKind::Container { presence: false } if n.get(&s.name).is_none() => {
@@ -376,19 +415,19 @@ impl SchemaSet {
                         .collect();
                     if present.len() > 1 {
                         let names: Vec<&str> = present.iter().map(|c| c.name.as_str()).collect();
-                        out.push(Issue {
-                            path: path.clone(),
-                            message: format!(
-                                "choice `{}` has data from several cases: {}",
-                                s.name,
-                                names.join(", ")
-                            ),
-                        });
+                        let m = format!(
+                            "choice `{}` has data from several cases: {}",
+                            s.name,
+                            names.join(", ")
+                        );
+                        out.push(Issue::new(path.clone(), "bad-element", m));
                     } else if present.is_empty() && *mandatory && !self.exempt(x, path, s, chain) {
-                        out.push(Issue {
-                            path: path.clone(),
-                            message: format!("mandatory choice `{}` has no case", s.name),
-                        });
+                        let m = format!("mandatory choice `{}` has no case", s.name);
+                        out.push(
+                            Issue::new(path.clone(), "data-missing", m)
+                                .app_tag("missing-choice")
+                                .info("missing-choice", s.name.as_str()),
+                        );
                     } else if let Some(case) = present.first() {
                         let mut inner = chain.to_vec();
                         inner.extend(s.whens.iter());
@@ -412,12 +451,7 @@ impl SchemaSet {
         x: &Tree<'a>,
         out: &mut Vec<Issue>,
     ) {
-        let mut issue = |m: String| {
-            out.push(Issue {
-                path: path.clone(),
-                message: m,
-            })
-        };
+        let mut issue = |m: String| out.push(Issue::new(path.clone(), "bad-element", m));
         match &s.kind {
             SKind::Container { .. } => {
                 if n.is_scalar() && !n.is_empty() {
@@ -430,7 +464,11 @@ impl SchemaSet {
             } => {
                 if let Some(m) = max {
                     if n.len() as u64 > *m {
-                        issue(format!("{} entries; max-elements is {m}", n.len()));
+                        let msg = format!("{} entries; max-elements is {m}", n.len());
+                        out.push(
+                            Issue::new(path.clone(), "operation-failed", msg)
+                                .app_tag("too-many-elements"),
+                        );
                     }
                 }
                 let mut seen_unique: Vec<HashSet<Vec<String>>> = vec![HashSet::new(); unique.len()];
@@ -438,10 +476,8 @@ impl SchemaSet {
                     path.push(seg);
                     for k in keys {
                         if e.get(k).is_none() {
-                            out.push(Issue {
-                                path: path.clone(),
-                                message: format!("list key `{k}` is missing"),
-                            });
+                            let m = format!("list key `{k}` is missing");
+                            out.push(Issue::new(path.clone(), "missing-element", m));
                         }
                     }
                     for (u, set) in unique.iter().zip(seen_unique.iter_mut()) {
@@ -451,14 +487,18 @@ impl SchemaSet {
                             .collect();
                         if let Some(vals) = vals {
                             if !set.insert(vals.clone()) {
-                                out.push(Issue {
-                                    path: path.clone(),
-                                    message: format!(
-                                        "unique ({}) = ({}) is repeated",
-                                        u.join(" "),
-                                        vals.join(" ")
-                                    ),
-                                });
+                                let m = format!(
+                                    "unique ({}) = ({}) is repeated",
+                                    u.join(" "),
+                                    vals.join(" ")
+                                );
+                                let mut issue = Issue::new(path.clone(), "operation-failed", m)
+                                    .app_tag("data-not-unique");
+                                for leaf in u {
+                                    let at = format!("{}/{leaf}", path.to_slash());
+                                    issue = issue.info("non-unique", at);
+                                }
+                                out.push(issue);
                             }
                         }
                     }
@@ -469,7 +509,11 @@ impl SchemaSet {
             SKind::LeafList { ty, max, .. } => {
                 if let Some(m) = max {
                     if n.len() as u64 > *m {
-                        issue(format!("{} values; max-elements is {m}", n.len()));
+                        let msg = format!("{} values; max-elements is {m}", n.len());
+                        out.push(
+                            Issue::new(path.clone(), "operation-failed", msg)
+                                .app_tag("too-many-elements"),
+                        );
                     }
                 }
                 for (seg, v) in n.entries() {
@@ -485,10 +529,8 @@ impl SchemaSet {
 
     fn v_value(&self, ty: &Type, v: &Node, path: &Path, root: &Node, out: &mut Vec<Issue>) {
         let Some(value) = v.as_str() else {
-            return out.push(Issue {
-                path: path.clone(),
-                message: "a scalar value is expected".into(),
-            });
+            let m = "a scalar value is expected";
+            return out.push(Issue::new(path.clone(), "bad-element", m));
         };
         let env = Env {
             set: self,
@@ -496,10 +538,7 @@ impl SchemaSet {
             data: Some(root),
         };
         if let Err(e) = ty.check(value, &env) {
-            return out.push(Issue {
-                path: path.clone(),
-                message: e,
-            });
+            return out.push(bad_value(path, e));
         }
         // leafref with require-instance: the value must exist at the target.
         let mut refs = Vec::new();
@@ -508,10 +547,10 @@ impl SchemaSet {
             for p in refs {
                 let names = leafref_names(p, &env.leaf);
                 if !instances(data, &names).contains(&value) {
-                    out.push(Issue {
-                        path: path.clone(),
-                        message: format!("leafref `{value}` has no target at {p}"),
-                    });
+                    let m = format!("leafref `{value}` has no target at {p}");
+                    out.push(
+                        Issue::new(path.clone(), "data-missing", m).app_tag("instance-required"),
+                    );
                 }
             }
         }

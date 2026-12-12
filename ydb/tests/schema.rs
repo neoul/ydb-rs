@@ -26,6 +26,7 @@ fn db() -> Ydb {
 fn invalid<T: std::fmt::Debug>(r: ydb::Result<T>) -> String {
     match r {
         Err(Error::Validation(m)) => m,
+        Err(Error::Constraint(i)) => i.to_string(),
         other => panic!("expected a validation error, got {other:?}"),
     }
 }

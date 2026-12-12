@@ -282,6 +282,7 @@ fn answer(to: Option<&str>, id: u64, payload: Option<Value>) -> Message {
     Message::Reply {
         to: to.map(str::to_owned),
         reply: Reply {
+            detail: None,
             id,
             result: Ok(payload),
             stale: Vec::new(),
@@ -676,6 +677,7 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
         s.take(p),
         Message::Reply {
             reply: Reply {
+                detail: None,
                 result: Err((Code::BadRequest, _)),
                 ..
             },
@@ -1168,10 +1170,12 @@ fn peers_can_be_listed_and_found_by_name() {
     s.ask(a, Some(2), Operation::Peers { name: None });
     match s.take(a) {
         Message::Reply {
-            reply: Reply {
-                result: Ok(Some(p)),
-                ..
-            },
+            reply:
+                Reply {
+                    detail: None,
+                    result: Ok(Some(p)),
+                    ..
+                },
             ..
         } => {
             assert_eq!(p.get("peers").unwrap().as_list().unwrap().len(), 3);
@@ -1187,10 +1191,12 @@ fn peers_can_be_listed_and_found_by_name() {
     );
     match s.take(a) {
         Message::Reply {
-            reply: Reply {
-                result: Ok(Some(p)),
-                ..
-            },
+            reply:
+                Reply {
+                    detail: None,
+                    result: Ok(Some(p)),
+                    ..
+                },
             ..
         } => {
             assert!(p.get("peers").unwrap().as_list().unwrap().is_empty());
@@ -1536,6 +1542,7 @@ impl Sim {
 
     fn answer_with(&mut self, c: u64, to: &str, id: u64, payload: &str) {
         let reply = Reply {
+            detail: None,
             id,
             result: Ok((!payload.is_empty()).then(|| v(payload))),
             stale: Vec::new(),
@@ -1625,6 +1632,7 @@ fn the_output_of_a_call_is_checked() {
     // an error of the owner goes through as it is
     let from = ask(&mut s, 5);
     let reply = Reply {
+        detail: None,
         id: 5,
         result: Err((Code::Denied, "no".into())),
         stale: Vec::new(),
@@ -1725,4 +1733,94 @@ fn measure_call_check_cost() {
             println!("{n:>6} entries: call with {what} {:?}", t.elapsed() / 20);
         }
     }
+}
+
+/// The fields of a refusal (docs/error-detail-design.md).
+#[test]
+fn a_refusal_says_which_constraint_failed_and_where() {
+    let (mut s, fan, _, ui) = ops();
+    let detail = |m: Message| match m {
+        Message::Reply { reply, .. } => {
+            assert!(reply.result.is_err(), "{reply:?}");
+            let d = reply.detail.expect("a detail");
+            (
+                d.error_tag.unwrap_or_default(),
+                d.error_app_tag.unwrap_or_default(),
+                d.error_path.unwrap_or_default(),
+            )
+        }
+        other => panic!("{other:?}"),
+    };
+    let is = |a: (String, String, String), tag: &str, app: &str, path: &str| {
+        assert_eq!((a.0.as_str(), a.1.as_str(), a.2.as_str()), (tag, app, path));
+    };
+    // edit
+    for (kind, path, payload, want) in [
+        (
+            EditKind::Merge,
+            "/ports/limit",
+            Some("x"),
+            ("invalid-value", "", "/ports/limit"),
+        ),
+        (
+            EditKind::Create,
+            "/ports/limit",
+            Some("1"),
+            ("data-exists", "", "/ports/limit"),
+        ),
+        (
+            EditKind::Delete,
+            "/ports/port[name=z]",
+            None,
+            ("data-missing", "", "/ports/port[name=z]"),
+        ),
+        (
+            EditKind::Merge,
+            "/ports/nope",
+            Some("1"),
+            ("unknown-element", "", "/ports/nope"),
+        ),
+    ] {
+        let c = change(kind, path, payload);
+        s.ask(fan, Some(5), edit("main", vec![c], false));
+        let d = detail(s.take(fan));
+        is(d, want.0, want.1, want.2);
+    }
+    // the input of a call, and an event
+    s.call_with(ui, 1, "/ports/port[name=a]/reset", "{wait: 6}");
+    let d = detail(s.take(ui));
+    is(
+        d,
+        "operation-failed",
+        "must-violation",
+        "/ports/port[name=a]/reset/wait",
+    );
+    s.ask(
+        fan,
+        Some(6),
+        Operation::Event {
+            datastore: "main".into(),
+            path: "/restarted".into(),
+            payload: None,
+        },
+    );
+    let d = detail(s.take(fan));
+    is(d, "data-missing", "", "/restarted/reason");
+    // the output of a call
+    s.call_with(ui, 2, "/reboot", "{delay: 1}");
+    let from = match s.take(fan) {
+        Message::Request { from, .. } => from.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    s.answer_with(fan, &from, 2, "{at: x}");
+    let d = detail(s.take(ui));
+    is(d, "invalid-value", "", "/reboot/at");
+    // a refusal without a schema reason has no detail
+    s.call_with(ui, 3, "/reboot", "{delay: 1}");
+    s.take(fan);
+    s.call_with(ui, 3, "/reboot", "{delay: 1}");
+    assert!(matches!(
+        s.take(ui),
+        Message::Reply { reply, .. } if reply.detail.is_none()
+    ));
 }

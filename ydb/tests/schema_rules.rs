@@ -792,7 +792,9 @@ fn noncharacter_in_string_data_is_rejected_for_a_1_1_leaf() {
     let mut db = string_leaf_db("nc-11-bad", "1.1");
     let r = db.write("s: \"a\\uFFFFb\"\n");
     match r {
-        Err(Error::Validation(m)) => assert!(m.contains("noncharacter U+FFFF"), "{m}"),
+        Err(Error::Constraint(i)) => {
+            assert!(i.message.contains("noncharacter U+FFFF"), "{i}")
+        }
         other => panic!("expected a validation error, got {other:?}"),
     }
 }

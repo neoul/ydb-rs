@@ -70,7 +70,10 @@ fn running_is_restored_when_a_change_makes_it_invalid() {
     let e = d
         .remove("a", Store::Running, "/system/hostname")
         .unwrap_err();
-    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert!(
+        matches!(e, Error::Validation(_) | Error::Constraint(_)),
+        "{e}"
+    );
     assert_eq!(
         d.get(Store::Running, "/system/hostname").as_deref(),
         Some("r1")
@@ -107,7 +110,10 @@ fn a_transaction_closure_that_fails_leaves_nothing_behind() {
             Ok(())
         })
         .unwrap_err();
-    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert!(
+        matches!(e, Error::Validation(_) | Error::Constraint(_)),
+        "{e}"
+    );
     assert_eq!(
         d.get(Store::Running, "/system/mtu").as_deref(),
         Some("1500")
@@ -274,10 +280,7 @@ fn data_written_under_a_false_when_is_refused_and_the_store_is_unchanged() {
     let e = d
         .edit("a", Store::Running, "/feature", "mode: off\nextra: x\n")
         .unwrap_err();
-    assert!(
-        matches!(&e, Error::Validation(m) if m.contains("unknown-element")),
-        "{e}"
-    );
+    assert!(e.to_string().contains("unknown-element"), "{e}");
     assert_eq!(d.get(Store::Running, "/feature/mode"), None);
     // the same data with a true `when` is accepted
     d.edit("a", Store::Running, "/feature", "mode: on\nextra: x\n")
@@ -324,7 +327,10 @@ fn one_request_with_data_in_two_cases_is_invalid() {
     let e = d
         .edit("a", Store::Running, "/pick", "a: 1\nb: 2\n")
         .unwrap_err();
-    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert!(
+        matches!(e, Error::Validation(_) | Error::Constraint(_)),
+        "{e}"
+    );
     assert_eq!(d.get(Store::Running, "/pick/a"), None);
 }
 

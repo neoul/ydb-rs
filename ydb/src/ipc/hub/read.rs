@@ -1,6 +1,7 @@
 //! Reading: `get`, subscriptions and the notifications to subscribers.
 
 use super::*;
+use crate::ipc::message::Fault;
 
 /// The stale marks of `datastore` that touch `path`.
 fn s_marks(
@@ -93,7 +94,7 @@ impl Hub {
         match r {
             Err(e) => self.reply(out, conn, Some(id), Err(e), now),
             Ok(root) => {
-                self.reply(out, conn, Some(id), Ok(None), now);
+                self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
                 if initial {
                     let s = self.stores.get_mut(datastore).expect("known datastore");
                     if let Some(v) = s.get(&root) {
@@ -149,7 +150,7 @@ impl Hub {
         let p = match r {
             Ok(p) => p,
             Err((c, m)) => {
-                self.send(out, conn, &reply_to(id, Err((c, m))), now);
+                self.send(out, conn, &reply_to(id, Err((c, m).into())), now);
                 return;
             }
         };
@@ -162,13 +163,14 @@ impl Hub {
             id,
             result: Ok(s.get(&p)),
             stale,
+            detail: None,
         };
         let m = Message::Reply { to: None, reply };
         let bytes = m.to_bytes();
         if bytes.len() > self.cfg.max_frame {
             let msg = format!("the answer is larger than {} bytes", self.cfg.max_frame);
             let e = (Code::BadRequest, msg);
-            self.send(out, conn, &reply_to(id, Err(e)), now);
+            self.send(out, conn, &reply_to(id, Err(e.into())), now);
             return;
         }
         self.send_bytes(out, conn, bytes, now);

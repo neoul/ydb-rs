@@ -19,6 +19,7 @@ use super::op::{Ack, Change, EditKind, OnLost, Operation};
 use super::session::{Hello, Range, Role, Session};
 use super::transport::{self, Channel, Limits, Queued};
 use super::wire::{self, Value};
+use crate::error::ErrorDetail;
 use crate::error::{Error, Result};
 use crate::{Edit, EditOp};
 
@@ -171,10 +172,11 @@ pub struct Peer {
     closed: bool,
 }
 
-fn remote(code: Code, message: String) -> Error {
+fn remote(code: Code, message: String, detail: Option<Box<ErrorDetail>>) -> Error {
     Error::Remote {
         code: code.as_str().to_owned(),
         message,
+        detail,
     }
 }
 
@@ -251,6 +253,7 @@ impl Peer {
                     Message::Session(Session::Error(e)) => Err(Error::Remote {
                         code: e.code.as_str().to_owned(),
                         message: e.message,
+                        detail: None,
                     }),
                     other => Err(Error::Protocol(format!(
                         "the hub answered hello with {other:?}"
@@ -424,7 +427,7 @@ impl Peer {
             if let Some(r) = found {
                 return match r.result {
                     Ok(_) => Ok(r),
-                    Err((c, msg)) => Err(remote(c, msg)),
+                    Err((c, msg)) => Err(remote(c, msg, r.detail)),
                 };
             }
             if Instant::now() >= deadline {
@@ -641,6 +644,7 @@ impl Peer {
                 id: call.id,
                 result,
                 stale: Vec::new(),
+                detail: None,
             },
         })
     }

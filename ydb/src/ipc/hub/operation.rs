@@ -2,6 +2,8 @@
 
 use super::path::to_string;
 use super::store::node_of;
+use crate::error::ErrorDetail;
+use crate::ipc::message::{Code, Fault};
 use crate::ipc::wire::Value;
 use crate::node::Node;
 use crate::path::{Path, Seg};
@@ -26,12 +28,22 @@ pub(super) fn check(
     path: &[String],
     part: Part,
     payload: Option<&Value>,
-) -> Result<(), String> {
-    let op = Path::parse(&to_string(path)).map_err(|e| e.to_string())?;
+) -> Result<(), Fault> {
+    let at = to_string(path);
+    let invalid = |message: String, detail: ErrorDetail| Fault {
+        code: Code::Invalid,
+        message,
+        detail: Some(Box::new(detail)),
+    };
+    let op = Path::parse(&at)
+        .map_err(|e| invalid(e.to_string(), ErrorDetail::new("bad-element", &at)))?;
     let params = match payload {
         Some(v @ Value::Map(_)) => node_of(v),
         None => Node::map(),
-        Some(_) => return Err("the payload is not a mapping".into()),
+        Some(_) => {
+            let m = "the payload is not a mapping".into();
+            return Err(invalid(m, ErrorDetail::new("bad-element", &at)));
+        }
     };
     let issues = match part {
         Part::Input => schema.validate_input(data, &op, &params, true),
@@ -49,8 +61,16 @@ pub(super) fn check(
         }
         Part::Event => schema.validate_notification(data, &op, &params, true),
     };
-    match issues.map_err(|e| e.to_string())?.first() {
+    let issues = issues.map_err(|e| {
+        // no such operation, or the node that it belongs to is not there
+        let tag = match e {
+            crate::Error::NotFound(ref m) if m.contains("data tree") => "data-missing",
+            _ => "unknown-element",
+        };
+        invalid(e.to_string(), ErrorDetail::new(tag, &at))
+    })?;
+    match issues.first() {
         None => Ok(()),
-        Some(issue) => Err(issue.to_string()),
+        Some(issue) => Err(invalid(issue.to_string(), ErrorDetail::from(issue))),
     }
 }

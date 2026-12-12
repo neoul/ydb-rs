@@ -83,6 +83,8 @@ pub struct Condition {
     pub on_parent: bool,
     /// `error-message` of a `must`.
     pub message: Option<String>,
+    /// `error-app-tag` of a `must`.
+    pub app_tag: Option<String>,
     pub(crate) expr: crate::xpath::Xpath,
     /// Names the statement the condition was written in; its copies on the nodes
     /// that statement adds keep it (§7.21.5 removes those nodes while it is evaluated).

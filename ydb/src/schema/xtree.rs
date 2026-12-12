@@ -520,13 +520,11 @@ impl<'a> DNode<'a> {
             .map(|(k, _)| Path::from_segments(k.clone()).to_string())
             .collect();
         names.push(self.path().to_string());
-        let issue = Issue {
-            path: self.path(),
-            message: format!(
-                "`when` expressions depend on each other circularly: {} (RFC 7950 §7.21.5)",
-                names.join(" -> ")
-            ),
-        };
+        let message = format!(
+            "`when` expressions depend on each other circularly: {} (RFC 7950 §7.21.5)",
+            names.join(" -> ")
+        );
+        let issue = Issue::new(self.path(), "operation-failed", message);
         let mut c = t.cycles.borrow_mut();
         if !c
             .iter()
@@ -929,11 +927,10 @@ impl SchemaSet {
             } else {
                 ""
             };
-            let mut issue = |m: String| {
-                out.push(Issue {
-                    path: path.clone(),
-                    message: format!("{m}{note}"),
-                })
+            let mut issue = |tag, app_tag: Option<&str>, m: String| {
+                let mut i = Issue::new(path.clone(), tag, format!("{m}{note}"));
+                i.error_app_tag = app_tag.map(str::to_owned);
+                out.push(i)
             };
             let mut absent = false;
             for c in child.0.inh.iter().copied().chain(s.whens.iter()) {
@@ -945,12 +942,15 @@ impl SchemaSet {
                 match self.holds(tree, c, &ctx) {
                     Ok(true) => {}
                     Ok(false) if implicit => absent = true,
-                    Ok(false) => issue(format!(
-                        "`when {}` is false, the node must not exist",
-                        c.source
-                    )),
+                    Ok(false) => {
+                        let m = format!("`when {}` is false, the node must not exist", c.source);
+                        issue("unknown-element", None, m)
+                    }
                     Err(_) if implicit => absent = true,
-                    Err(e) => issue(format!("`when {}` cannot be evaluated: {e}", c.source)),
+                    Err(e) => {
+                        let m = format!("`when {}` cannot be evaluated: {e}", c.source);
+                        issue("operation-failed", None, m)
+                    }
                 }
             }
             if absent {
@@ -959,11 +959,18 @@ impl SchemaSet {
             for c in &s.musts {
                 match self.holds(tree, c, &child) {
                     Ok(true) => {}
-                    Ok(false) => issue(match &c.message {
-                        Some(m) => m.clone(),
-                        None => format!("`must {}` is false", c.source),
-                    }),
-                    Err(e) => issue(format!("`must {}` cannot be evaluated: {e}", c.source)),
+                    Ok(false) => {
+                        let m = match &c.message {
+                            Some(m) => m.clone(),
+                            None => format!("`must {}` is false", c.source),
+                        };
+                        let app_tag = c.app_tag.as_deref().unwrap_or("must-violation");
+                        issue("operation-failed", Some(app_tag), m)
+                    }
+                    Err(e) => {
+                        let m = format!("`must {}` cannot be evaluated: {e}", c.source);
+                        issue("operation-failed", None, m)
+                    }
                 }
             }
             self.v_xpath(tree, &child, out);
@@ -1141,17 +1148,18 @@ impl SchemaSet {
         for c in io.iter().flat_map(|i| i.musts.iter()).chain(&s.musts) {
             match self.holds(&tree, c, &node) {
                 Ok(true) => {}
-                Ok(false) => out.push(Issue {
-                    path: op.clone(),
-                    message: match &c.message {
+                Ok(false) => {
+                    let m = match &c.message {
                         Some(m) => m.clone(),
                         None => format!("`must {}` is false", c.source),
-                    },
-                }),
-                Err(e) => out.push(Issue {
-                    path: op.clone(),
-                    message: format!("`must {}` cannot be evaluated: {e}", c.source),
-                }),
+                    };
+                    let app_tag = c.app_tag.as_deref().unwrap_or("must-violation");
+                    out.push(Issue::new(op.clone(), "operation-failed", m).app_tag(app_tag))
+                }
+                Err(e) => {
+                    let m = format!("`must {}` cannot be evaluated: {e}", c.source);
+                    out.push(Issue::new(op.clone(), "operation-failed", m))
+                }
             }
         }
         self.v_xpath(&tree, &node, &mut out);

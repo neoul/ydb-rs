@@ -2,6 +2,7 @@
 
 use super::operation::Part;
 use super::*;
+use crate::ipc::message::Fault;
 
 impl Hub {
     pub(super) fn event(
@@ -12,7 +13,7 @@ impl Hub {
         path: &str,
         payload: Option<Value>,
         now: Instant,
-    ) -> Result<(), (Code, String)> {
+    ) -> Result<(), Fault> {
         self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
         self.may_write(peer, datastore, &p)?;
@@ -48,7 +49,7 @@ impl Hub {
         now: Instant,
     ) {
         let refuse = |hub: &mut Hub, out: &mut Vec<Out>, code, msg: String| {
-            hub.send(out, conn, &reply_to(id, Err((code, msg))), now);
+            hub.send(out, conn, &reply_to(id, Err((code, msg).into())), now);
         };
         if let Err((c, m)) = self.owner_only(datastore) {
             return refuse(self, out, c, m);
@@ -77,8 +78,8 @@ impl Hub {
         let Some(&owner_conn) = self.by_peer.get(&owner) else {
             return refuse(self, out, Code::OwnerLost, "the owner is gone".into());
         };
-        if let Err((c, m)) = self.check_message(datastore, &p, Part::Input, payload.as_ref()) {
-            return refuse(self, out, c, m);
+        if let Err(f) = self.check_message(datastore, &p, Part::Input, payload.as_ref()) {
+            return self.send(out, conn, &reply_to(id, Err(f)), now);
         }
         let entry = Pending {
             datastore: datastore.to_owned(),
@@ -138,14 +139,16 @@ impl Hub {
         }
         let p = self.reqs.remove(&to, reply.id).expect("just found");
         // what the owner says went wrong goes through as it is
+        let mut detail = reply.detail;
         let result = match reply.result {
             Ok(payload) => self
                 .check_message(&p.datastore, &p.path, Part::Output, payload.as_ref())
                 .map(|()| payload)
-                .map_err(|(c, m)| {
-                    let m = format!("the reply of the owner is not valid: {m}");
+                .map_err(|f| {
+                    let m = format!("the reply of the owner is not valid: {}", f.message);
                     log::warn!("ydb hub: call {} of {to}: {m}", reply.id);
-                    (c, m)
+                    detail = f.detail;
+                    (f.code, m)
                 }),
             error => error,
         };
@@ -155,6 +158,7 @@ impl Hub {
                 id: reply.id,
                 result,
                 stale: Vec::new(),
+                detail,
             },
         };
         self.send(out, p.requester_conn, &m, now);
@@ -166,10 +170,8 @@ impl Hub {
         path: &[String],
         part: Part,
         payload: Option<&Value>,
-    ) -> Result<(), (Code, String)> {
-        self.stores[datastore]
-            .check_message(path, part, payload)
-            .map_err(|m| (Code::Invalid, m))
+    ) -> Result<(), Fault> {
+        self.stores[datastore].check_message(path, part, payload)
     }
 
     pub(super) fn cancel(&mut self, out: &mut Vec<Out>, peer: &str, id: u64, now: Instant) {
