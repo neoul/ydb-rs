@@ -1,6 +1,6 @@
 # Schema in a hub datastore
 
-Status: built on 2026-12-13, except the rule for `config false` nodes (see "Open decision"). The
+Status: built on 2026-12-13. The rule for `config false` nodes is open (see "Remaining work"). The
 owner chose approach A and approved the design.
 
 ## Intent
@@ -94,11 +94,13 @@ configuration error gets a test. The undo tests run also with a schema.
 
 ## Remaining work
 
-Open decision (the owner asked for the reason on 2026-12-13): does an `any` datastore refuse
-`config false` nodes? RFC 8342 §3 and §5.1 say that configuration datastores hold
-configuration. They say nothing about a write permission, so to tie the rule to `any` was an
-inference. The proposal is a separate setting `content=config|all`, with the default `config`
-for `any` and `all` for `owner`. Today each datastore takes state nodes.
+**Open decision: are configuration and state one datastore or two?** Decision D2 of
+[architecture.md](architecture.md) (`running` and `operational`) is a recommendation, and the
+owner has not decided it. The rule for `config false` nodes depends on it. An earlier proposal
+(a setting `content=config|all` with a default by write permission) is withdrawn: nothing
+supports a default that follows the write permission. The same applies to the default of
+`validate` (`syntax` for `owner`, `full` for `any`), which is built. Review it with this
+decision. Today each datastore takes state nodes.
 
 **To check later (owner, 2026-12-13): a `full` check delays all other requests.** The hub
 handles one message at a time, also across datastores (one loop in `ipc/hub/server.rs`). While

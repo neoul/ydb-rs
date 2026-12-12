@@ -338,6 +338,9 @@ This section is not decided. The open items are in O8.
 
 ## 7. Decisions for the owner
 
+The table shows recommendations. **D2 is not decided** (owner, 2026-12-13): configuration and
+state can be two datastores or one.
+
 | # | Question | Recommendation |
 |---|---|---|
 | D1 | How to name a store | the field `datastore`, plain YANG path. No "instance" concept (5.2) |
