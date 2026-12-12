@@ -349,7 +349,7 @@ fn a_hub_refuses_bad_settings() {
     bad(|o| o.max_frame = 10);
     bad(|o| {
         o.datastores = vec![DatastoreSpec {
-            write_permission: "any".into(),
+            write_permission: "mine".into(),
             ..DatastoreSpec::owner("a")
         }]
     });
@@ -431,4 +431,33 @@ fn delete_needs_a_node_and_remove_does_not() {
     // only the owner removes
     let mut other = hub.peer("other");
     assert_eq!(code(other.remove("main", "/a").unwrap_err()), "not_owner");
+}
+
+#[test]
+fn a_lock_keeps_other_peers_from_writing_an_any_datastore() {
+    let hub = Hub::start(HubOptions {
+        datastores: vec![DatastoreSpec::any("running")],
+        ..HubOptions::default()
+    });
+    let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
+    assert_eq!(a.datastores()[0].write_permission, "any");
+    b.merge("running", "/x", "1", false).unwrap();
+    a.lock("running").unwrap();
+    assert_eq!(code(b.lock("running").unwrap_err()), "lock_denied");
+    assert_eq!(code(b.unlock("running").unwrap_err()), "lock_denied");
+    let refused = b.merge("running", "/x", "2", false).unwrap_err();
+    assert_eq!(code(refused), "in_use");
+    a.merge("running", "/x", "3", false).unwrap();
+    a.unlock("running").unwrap();
+    b.merge("running", "/x", "4", false).unwrap();
+    // a holder that goes away frees the lock
+    a.lock("running").unwrap();
+    drop(a);
+    for tries in 0.. {
+        match b.lock("running") {
+            Ok(()) => break,
+            Err(e) => assert!(tries < 100, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

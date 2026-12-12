@@ -13,12 +13,13 @@ commands:
   info                       print this peer's id, the hub id and the datastores
   find [NAME]                list the peers (all, or those called NAME)
   get PATH                   print the content at PATH
-  merge PATH YAML            claim PATH and merge YAML there
-  delete PATH                claim PATH and delete what is there; an error if nothing is
+  merge PATH YAML            merge YAML at PATH (claims PATH in an `owner` datastore)
+  delete PATH                delete what is at PATH; an error if nothing is
   remove PATH                like delete, but no error if nothing is there
   event PATH YAML            claim PATH and send an event
   watch PATTERN              print changes under PATTERN (* one segment, ** any)
   serve PATH [REPLY_YAML]    claim PATH and answer its calls (default: echo)
+  lock                       lock the `any` datastore until this program stops
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
 
 options:
@@ -149,6 +150,11 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         pick_datastore(o.datastore.as_deref(), p.datastores())?
     };
+    // an `owner` datastore takes a write only from the owner of the path
+    let owned = !p
+        .datastores()
+        .iter()
+        .any(|d| d.name == inst && d.write_permission == "any");
     match cmd.as_str() {
         "info" => {
             println!("peer: {}", p.id());
@@ -188,29 +194,40 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         }
         "merge" => {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
-            p.claim(
-                &inst,
-                path,
-                o.priority,
-                o.on_lost.as_deref().unwrap_or("keep"),
-            )?;
+            if owned {
+                let on_lost = o.on_lost.as_deref().unwrap_or("keep");
+                p.claim(&inst, path, o.priority, on_lost)?;
+            }
             p.merge(&inst, path, yaml, false)?;
         }
         "delete" | "remove" => {
             let path = arg(0, "PATH")?;
-            p.claim(&inst, path, o.priority, "keep")?;
+            if owned {
+                p.claim(&inst, path, o.priority, "keep")?;
+            }
             if cmd == "delete" {
                 p.delete(&inst, path)?;
             } else {
                 p.remove(&inst, path)?;
             }
-            p.unclaim(&inst, path)?;
+            if owned {
+                p.unclaim(&inst, path)?;
+            }
         }
         "event" => {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
             p.claim(&inst, path, o.priority, "keep")?;
             p.event(&inst, path, yaml)?;
             p.unclaim(&inst, path)?;
+        }
+        "lock" => {
+            p.lock(&inst)?;
+            println!("locked {inst}");
+            // poll, so that the hub does not drop the peer and free the lock
+            while !STOP.load(Ordering::SeqCst) {
+                p.poll(Duration::from_millis(200))?;
+            }
+            p.unlock(&inst)?;
         }
         "watch" => {
             let sub = p.subscribe(&inst, arg(0, "PATTERN")?, o.initial)?;

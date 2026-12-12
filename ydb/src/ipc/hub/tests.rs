@@ -322,7 +322,8 @@ fn a_hub_needs_owner_datastores_with_distinct_names() {
     };
     assert!(Hub::new(cfg(vec![inst("a", "owner"), inst("b", "owner")])).is_ok());
     assert!(Hub::new(cfg(vec![])).is_ok());
-    assert!(Hub::new(cfg(vec![inst("a", "any")])).is_err());
+    assert!(Hub::new(cfg(vec![inst("a", "any")])).is_ok());
+    assert!(Hub::new(cfg(vec![inst("a", "mine")])).is_err());
     assert!(Hub::new(cfg(vec![with_schema])).is_err());
     assert!(Hub::new(cfg(vec![inst("a", "owner"), inst("a", "owner")])).is_err());
 }
@@ -1310,4 +1311,159 @@ fn a_peer_may_not_send_what_only_the_hub_sends() {
             matches!(s.take(c), Message::Session(Session::Error(e)) if e.code == ErrorCode::BadRequest)
         );
     }
+}
+
+/// A hub with the `owner` datastore `main` and the `any` datastore `running`, and two peers.
+fn shared() -> (Sim, u64, u64) {
+    let ds = |name: &str, permission: &str| Datastore {
+        name: name.into(),
+        write_permission: permission.into(),
+        schema: None,
+    };
+    let mut s = Sim::with(HubConfig {
+        datastores: vec![ds("main", "owner"), ds("running", "any")],
+        ..HubConfig::default()
+    });
+    // no role is needed to write an `any` datastore
+    let (a, _) = s.consumer("a");
+    let (b, _) = s.consumer("b");
+    (s, a, b)
+}
+
+fn put(s: &mut Sim, c: u64, id: u64, path: &str, yaml: &str) {
+    s.ask(c, Some(id), edit("running", vec![merge(path, yaml)], false));
+}
+
+fn lock(s: &mut Sim, c: u64, id: u64, datastore: &str) {
+    let datastore = datastore.into();
+    s.ask(c, Some(id), Operation::Lock { datastore });
+}
+
+fn unlock(s: &mut Sim, c: u64, id: u64, datastore: &str) {
+    let datastore = datastore.into();
+    s.ask(c, Some(id), Operation::Unlock { datastore });
+}
+
+fn read(s: &mut Sim, c: u64, path: &str) -> Option<Value> {
+    let op = Operation::Get {
+        datastore: "running".into(),
+        path: path.into(),
+    };
+    s.ask(c, Some(99), op);
+    match s.take(c) {
+        Message::Reply {
+            reply: Reply { result: Ok(v), .. },
+            ..
+        } => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn each_peer_writes_an_any_datastore_and_the_others_see_it() {
+    let (mut s, a, b) = shared();
+    s.ask(b, Some(1), subscribe("running", "/", false));
+    s.ack_ok(b, 1);
+    s.synced(b, 1);
+    put(&mut s, a, 2, "/sys/name", "r1");
+    s.ack_ok(a, 2);
+    assert_eq!(s.change(b).1, "/sys/name");
+    put(&mut s, b, 3, "/sys/name", "r2");
+    assert_eq!(s.change(b).3, Some(Value::scalar("r2")));
+    s.ack_ok(b, 3);
+    assert_eq!(read(&mut s, a, "/sys/name"), Some(Value::scalar("r2")));
+    // all entries or none, and `on_not_owner` has no effect here
+    let edits = vec![
+        merge("/sys/name", "r3"),
+        change(EditKind::Delete, "/none", None),
+    ];
+    s.ask(a, Some(4), edit("running", edits, true));
+    assert_eq!(s.ack_err(a, 4), Code::Invalid);
+    assert_eq!(read(&mut s, a, "/sys/name"), Some(Value::scalar("r2")));
+}
+
+#[test]
+fn claim_event_and_call_are_only_for_owner_datastores() {
+    let (mut s, a, _) = shared();
+    let claim = Operation::Claim {
+        datastore: "running".into(),
+        path: "/sys".into(),
+        priority: 0,
+        on_lost: OnLost::Stale,
+    };
+    let unclaim = Operation::Unclaim {
+        datastore: "running".into(),
+        path: "/sys".into(),
+    };
+    let event = Operation::Event {
+        datastore: "running".into(),
+        path: "/sys".into(),
+        payload: None,
+    };
+    let call = Operation::Call {
+        datastore: "running".into(),
+        path: "/sys".into(),
+        timeout_ms: None,
+        payload: None,
+    };
+    for (id, op) in [(1, claim), (2, unclaim), (3, event), (4, call)] {
+        s.ask(a, Some(id), op);
+        assert_eq!(s.ack_err(a, id), Code::BadRequest);
+    }
+}
+
+#[test]
+fn only_the_holder_of_a_lock_writes_until_it_unlocks() {
+    let (mut s, a, b) = shared();
+    lock(&mut s, a, 1, "running");
+    s.ack_ok(a, 1);
+    put(&mut s, b, 2, "/x", "1");
+    assert_eq!(s.ack_err(b, 2), Code::InUse);
+    assert_eq!(read(&mut s, b, "/x"), None); // reading is free
+    put(&mut s, a, 3, "/x", "2");
+    s.ack_ok(a, 3);
+    unlock(&mut s, a, 4, "running");
+    s.ack_ok(a, 4);
+    put(&mut s, b, 5, "/x", "3");
+    s.ack_ok(b, 5);
+}
+
+#[test]
+fn a_lock_is_given_once_and_freed_only_by_its_holder() {
+    let (mut s, a, b) = shared();
+    unlock(&mut s, a, 1, "running"); // no lock exists
+    assert_eq!(s.ack_err(a, 1), Code::LockDenied);
+    lock(&mut s, a, 2, "running");
+    s.ack_ok(a, 2);
+    lock(&mut s, a, 3, "running"); // also not for the holder again
+    assert_eq!(s.ack_err(a, 3), Code::LockDenied);
+    lock(&mut s, b, 4, "running");
+    assert_eq!(s.ack_err(b, 4), Code::LockDenied);
+    unlock(&mut s, b, 5, "running");
+    assert_eq!(s.ack_err(b, 5), Code::LockDenied);
+    // an `owner` datastore has no lock, and the datastore must exist
+    lock(&mut s, a, 6, "main");
+    assert_eq!(s.ack_err(a, 6), Code::BadRequest);
+    unlock(&mut s, a, 7, "main");
+    assert_eq!(s.ack_err(a, 7), Code::BadRequest);
+    lock(&mut s, a, 8, "nowhere");
+    assert_eq!(s.ack_err(a, 8), Code::BadRequest);
+}
+
+#[test]
+fn a_lock_ends_with_the_connection_of_its_holder() {
+    let (mut s, a, b) = shared();
+    lock(&mut s, a, 1, "running");
+    s.ack_ok(a, 1);
+    s.closed_conn(a);
+    lock(&mut s, b, 2, "running");
+    s.ack_ok(b, 2);
+    // and with the lease of a holder that is silent
+    let (c, _) = s.consumer("c");
+    s.advance(1_500);
+    s.say(c, "type: ping\n");
+    s.advance(1_000);
+    s.inbox.remove(&c);
+    lock(&mut s, c, 3, "running");
+    s.ack_ok(c, 3);
 }

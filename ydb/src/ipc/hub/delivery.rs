@@ -12,7 +12,7 @@ impl Hub {
         payload: Option<Value>,
         now: Instant,
     ) -> Result<(), (Code, String)> {
-        self.known(datastore)?;
+        self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
         self.may_write(peer, datastore, &p)?;
         let targets: Vec<(u64, u64)> = self
@@ -48,7 +48,7 @@ impl Hub {
         let refuse = |hub: &mut Hub, out: &mut Vec<Out>, code, msg: String| {
             hub.send(out, conn, &reply_to(id, Err((code, msg))), now);
         };
-        if let Err((c, m)) = self.known(datastore) {
+        if let Err((c, m)) = self.owner_only(datastore) {
             return refuse(self, out, c, m);
         }
         let p = match path::parse_path(path_text) {

@@ -62,7 +62,7 @@ Each step is one small commit. Each step keeps all tests green. Step 2 is on the
 need their own pull requests.
 
 1. Done: rename `Datastores` to `Yangdb` and `store.rs` to `yangdb.rs`.
-2. Done: make the hub store a trait (`Backend`, with `OwnerStore`). `ipc/hub/store.rs` holds one `Store` for each hub datastore.
+2. Done: make the hub store a trait (`Backend`, with `TreeStore`). `ipc/hub/store.rs` holds one `Store` for each hub datastore.
    A `Store` has a `Ydb` tree and the set of stale paths. It has the operations `put`,
    `delete`, `get` and `mark_stale`. The hub calls it after the claim check. It is the only
    place in the hub that names `Ydb`. A trait lets two implementations use the same place:

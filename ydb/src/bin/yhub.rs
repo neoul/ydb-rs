@@ -17,8 +17,8 @@ usage: yhub [options]
   -D, --datastore NAME[:KEY=VALUE,...]
                           a datastore of the hub, repeatable (default main).
                           Keys: write_permission=owner|any (default owner),
-                          schema=NAME (default none). Only owner datastores
-                          without a schema work so far.
+                          schema=NAME (default none). Only datastores without
+                          a schema work so far.
       --id ID             id of the hub (default hub.<pid>)
       --lease-default MS  lease for peers that ask for none (default 10000)
       --lease-min MS      shortest lease (default 1000)

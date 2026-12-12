@@ -64,14 +64,16 @@ The owner approved the design and this order (2026-12-12).
    `write_permission`. Old and new peers cannot talk to each other.
 3. Done: measure the cost of `edit`, and use an undo log in place of the copy of the whole
    datastore ([ipc-design.md](ipc-design.md), "Cost of `edit`").
-4. Open: O1, the `any` datastores and their operations.
+4. Done in part: `any` datastores with `lock` and `unlock`
+   ([any-datastore-design.md](any-datastore-design.md)). Schema, `candidate`, `commit` and saved
+   data are open (O1).
 
 **Required by the owner:** this structure is the core logic of the IPC, and
 [ipc-design.md](ipc-design.md) MUST explain it. Step 2 wrote it there.
 
 ## Remaining work
 
-- Step 4 (O1 in [architecture.md](architecture.md)).
+- The open part of step 4 (O1 in [architecture.md](architecture.md)).
 - The other open points are in "Remaining work" of [ipc-design.md](ipc-design.md).
 - Not read: RFC 6241 §4.3 to §4.4 (`rpc-error`) for the error fields of `reply`, RFC 5277,
   RFC 8639 and RFC 8641 (notifications and subscriptions), gNMI §3.5.

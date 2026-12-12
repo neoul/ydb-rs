@@ -275,7 +275,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen"],
         &["--lease-min", "soon"],
         &["--lease-min", "0"],
-        &["--datastore", "a:write_permission=any"],
+        &["--datastore", "a:write_permission=mine"],
         &["--datastore", "a:schema=device"],
         &["--datastore", "a:colour=red"],
         &["--listen", "carrier-pigeon://x"],
@@ -384,4 +384,38 @@ fn get_warns_about_stale_data_on_standard_error() {
     assert!(err(&o).contains("stale: /sys/fan"), "{}", err(&o));
     let o = peer(&d, &["get", "/other"]);
     assert!(!err(&o).contains("stale"), "{}", err(&o));
+}
+
+#[test]
+fn any_datastore_is_written_without_a_claim_and_locked_by_a_command() {
+    use std::io::BufRead;
+    let d = Dir::new();
+    let _h = hub(&d, &["-D", "running:write_permission=any"]);
+    let o = peer(&d, &["merge", "/a", "v: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["delete", "/a/v"]);
+    assert!(o.status.success(), "{}", err(&o));
+
+    let mut l = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "lock"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(l.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "locked running\n");
+    let o = peer(&d, &["merge", "/a", "v: 2"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("in_use"), "{}", err(&o));
+    let o = peer(&d, &["lock"]);
+    assert!(err(&o).contains("lock_denied"), "{}", err(&o));
+    let _ = l.kill();
+    let _ = l.wait();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !peer(&d, &["merge", "/a", "v: 3"]).status.success() {
+        assert!(Instant::now() < end, "the lock stayed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

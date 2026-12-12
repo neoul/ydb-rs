@@ -11,7 +11,7 @@ impl Hub {
         priority: i64,
         on_lost: OnLost,
     ) -> Result<Option<Value>, (Code, String)> {
-        self.known(datastore)?;
+        self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
         let is_provider = self
             .dir
@@ -32,7 +32,7 @@ impl Hub {
         path: &str,
         now: Instant,
     ) -> Result<(), (Code, String)> {
-        self.known(datastore)?;
+        self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
         let c = self.claims.remove(peer, datastore, &p).ok_or((
             Code::BadRequest,

@@ -92,7 +92,7 @@ impl Undo {
 #[cfg(test)]
 mod tests {
     use super::super::path::parse_path;
-    use super::super::store::{node_of, Backend, EditError, Entry, OwnerStore};
+    use super::super::store::{node_of, Backend, EditError, Entry, TreeStore};
     use super::*;
     use crate::ipc::op::EditKind;
     use crate::ipc::wire::parse;
@@ -155,7 +155,7 @@ mod tests {
             ],
         ];
         for mut entries in cases {
-            let mut s = OwnerStore::with(tree());
+            let mut s = TreeStore::with(tree());
             let before = s.tree().to_yaml();
             let name = format!("{entries:?}");
             entries.push(fail());

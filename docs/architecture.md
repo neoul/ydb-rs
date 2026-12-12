@@ -251,9 +251,9 @@ yhub --schema device=ietf-interfaces.yang,ietf-ip.yang --yang-path /usr/share/ya
      -D cmd
 ```
 
-The options `--schema`, `schema=`, `persist=` and `write_permission=any` are design only.
-Today `yhub -D NAME` makes an `owner` datastore without a schema, and the hub refuses the
-other settings at start. `intended` is not a datastore. Use `running`.
+The options `--schema`, `schema=` and `persist=` are design only. Today `yhub -D NAME` makes
+an `owner` datastore and `-D NAME:write_permission=any` an `any` datastore, both without a
+schema. The hub refuses the other settings at start. `intended` is not a datastore. Use `running`.
 
 ### Write permission
 
@@ -349,10 +349,11 @@ This section is not decided. The open items are in O8.
 
 Everything below is open.
 
-- O1: datastore settings in the hub. The hub refuses `write_permission: any` and a
-  schema today. We need the option `--schema`, validated writes (`invalid`), the datastore
-  operations (`lock`, `commit`, `copy`) as requests, saved data (`persist`), and the check that
-  `copy` and `commit` use datastores with the same schema.
+- O1: datastore settings in the hub. `write_permission: any` with `lock` and `unlock` is
+  built ([any-datastore-design.md](any-datastore-design.md)). The hub still refuses a schema.
+  We need the option `--schema`, validated writes (`invalid`), the datastore operations
+  (`commit`, `copy`) as requests, saved data (`persist`), and the check that `copy` and
+  `commit` use datastores with the same schema.
 - O2: command provider. The command names, paths and payloads are not defined. We must define
   how one request carries a `SetRequest` (the delete, replace and update lists). The HAL
   request interface is also not defined.

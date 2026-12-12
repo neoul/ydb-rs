@@ -1,7 +1,6 @@
 # `any` datastore with a lock
 
-Status: proposed on 2026-12-13. The owner chose the scope (approach B). The code does not
-exist yet.
+Status: built on 2026-12-13. The owner chose the scope (approach B) and approved the design.
 
 ## Intent
 
@@ -53,7 +52,9 @@ The lock follows RFC 6241 §7.5 and §7.6:
 `lock_denied` and `in_use` are new error codes, after the `error-tag` values `lock-denied` and
 `in-use` (RFC 6241 Appendix A).
 
-The library gets `Peer::lock` and `Peer::unlock`. `ypeer` gets the command `lock`, which holds
+`ypeer merge`, `delete` and `remove` do not claim the path in an `any` datastore.
+
+The library gets `DatastoreSpec::any`, `Peer::lock` and `Peer::unlock`. `ypeer` gets the command `lock`, which holds
 the lock until the user stops the program. An `unlock` command is not useful, because the lock
 ends with the connection.
 
@@ -71,7 +72,7 @@ Each row of the two tables gets a test on the hub, with success and failure. `Pe
 
 ## Remaining work
 
-Everything above is open. Not in this design:
+Not built:
 
 - partial lock (RFC 5717), a time limit for a lock, permission to write (O6)
 - a session id for the lock holder (O5)

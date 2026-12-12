@@ -1,9 +1,9 @@
 //! The state of one datastore of the hub.
 //!
 //! [`Backend`] is what the hub needs from a datastore: write, delete and read data, and mark
-//! paths stale. [`OwnerStore`] is the schemaless backend for the write permission `owner`: a
-//! `Ydb` tree written by the owners, plus the paths that are marked stale. A backend for the
-//! write permission `any` (docs/crates-design.md, step 2) will use the same trait.
+//! paths stale. [`TreeStore`] is the schemaless backend for both write permissions: a `Ydb`
+//! tree, plus the paths that are marked stale (only an `owner` datastore has such paths). A
+//! backend with a schema (docs/crates-design.md, step 2) will use the same trait.
 
 use std::collections::BTreeSet;
 
@@ -56,8 +56,8 @@ pub(crate) trait Backend: Send {
     fn is_stale(&self, path: &[String]) -> bool;
 }
 
-/// The backend of a schemaless datastore with the write permission `owner`.
-pub(crate) struct OwnerStore {
+/// The backend of a schemaless datastore.
+pub(crate) struct TreeStore {
     db: Ydb,
     stale: BTreeSet<Vec<String>>,
 }
@@ -99,10 +99,10 @@ fn value_of_json(j: &serde_json::Value) -> Value {
     }
 }
 
-impl OwnerStore {
+impl TreeStore {
     #[cfg(test)]
-    pub(super) fn with(db: Ydb) -> OwnerStore {
-        OwnerStore {
+    pub(super) fn with(db: Ydb) -> TreeStore {
+        TreeStore {
             db,
             stale: BTreeSet::new(),
         }
@@ -152,15 +152,15 @@ impl OwnerStore {
         Ok(done)
     }
 
-    pub(crate) fn new(name: &str) -> OwnerStore {
-        OwnerStore {
+    pub(crate) fn new(name: &str) -> TreeStore {
+        TreeStore {
             db: Ydb::new(name),
             stale: BTreeSet::new(),
         }
     }
 }
 
-impl Backend for OwnerStore {
+impl Backend for TreeStore {
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
         // One merge, create, delete or remove changes the tree once or not at all.
         // More than that can fail half way, so note what each entry can change.
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_written_value_can_be_read_back_at_the_path_and_above() {
-        let mut s = OwnerStore::new("t");
+        let mut s = TreeStore::new("t");
         assert_eq!(s.get(&p("/")), None);
         s.put(&p("/system/fan"), &v("speed: 50\nmodes: [auto, manual]\n"))
             .unwrap();
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn writes_merge_and_deletes_remove() {
-        let mut s = OwnerStore::new("t");
+        let mut s = TreeStore::new("t");
         s.put(&p("/a"), &v("x: 1\ny: 2\n")).unwrap();
         s.put(&p("/a"), &v("y: 3\nz: 4\n")).unwrap();
         let a = s.get(&p("/a")).unwrap();
@@ -294,13 +294,13 @@ mod tests {
 
     #[test]
     fn a_bad_path_for_the_tree_is_an_error() {
-        let mut s = OwnerStore::new("t");
+        let mut s = TreeStore::new("t");
         assert!(s.put(&p("/a[b"), &v("1")).is_err());
     }
 
     #[test]
     fn stale_marks_cover_the_subtree_and_a_write_clears_them() {
-        let mut s = OwnerStore::new("t");
+        let mut s = TreeStore::new("t");
         s.put(&p("/a/b"), &v("1")).unwrap();
         s.mark_stale(&p("/a"));
         assert!(s.is_stale(&p("/a")));
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn the_hub_can_use_a_store_through_the_trait() {
-        let mut s: Box<dyn Backend> = Box::new(OwnerStore::new("t"));
+        let mut s: Box<dyn Backend> = Box::new(TreeStore::new("t"));
         s.put(&p("/a"), &v("x: 1")).unwrap();
         assert_eq!(s.get(&p("/a/x")).unwrap().as_str(), Some("1"));
         assert!(s.put(&p("/a[b"), &v("1")).is_err());
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn stale_marks_are_those_at_below_or_above_the_path() {
-        let mut s = OwnerStore::new("m");
+        let mut s = TreeStore::new("m");
         s.mark_stale(&p("/a/b"));
         s.mark_stale(&p("/c"));
         for path in ["/a/b", "/a", "/a/b/d"] {
@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn an_edit_that_fails_brings_back_the_data_and_the_stale_marks() {
-        let mut s = OwnerStore::new("t");
+        let mut s = TreeStore::new("t");
         s.put(&p("/a"), &v("x: 1")).unwrap();
         s.mark_stale(&p("/a"));
         let before = s.get(&[]);
@@ -365,7 +365,7 @@ mod tests {
     fn measure_edit_cost() {
         use std::time::Instant;
         for entries in [100usize, 1_000, 10_000, 100_000] {
-            let mut s = OwnerStore::new("m");
+            let mut s = TreeStore::new("m");
             for i in 0..entries {
                 let port = v(&format!("speed: {i}\nstate: up\nrx: 0\n"));
                 s.put(&p(&format!("/ports/p{i}")), &port).unwrap();

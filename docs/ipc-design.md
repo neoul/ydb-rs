@@ -111,7 +111,7 @@ The **write permission** of a datastore tells who can change its content.
 | `write_permission` | Who can write | Also used here | Built |
 |---|---|---|---|
 | `owner` | only the peer that owns the path by a claim | `claim`, `unclaim`, `event`, `call` | yes |
-| `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock`, `commit`, `discard` | no |
+| `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit` and `discard` are not built. |
 
 The other settings do not depend on the write permission: `schema`, `validate` (`syntax` or
 `full`) and `persist` (a file). None of the three is built.
@@ -124,6 +124,7 @@ Only `edit` changes content.
 |---|---|---|
 | read | `get`, `subscribe`, `unsubscribe`, `peers` | read content, or watch it |
 | write | `edit` | change the stored content |
+| lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
 | ownership | `claim`, `unclaim` | tell who takes care of a path. No content changes, but `unclaim` follows `on_lost`. |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). |
 
@@ -139,6 +140,7 @@ Only `edit` changes content.
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms` | needed | owner of the path | `owner` |
 | `cancel` | `target` (the `id` of the call) | not used | none | `owner` |
+| `lock`, `unlock` | `datastore` | needed | hub | `any` |
 
 An `op` that the hub does not know gets the error code `unknown_op`.
 
@@ -378,6 +380,8 @@ them except `denied` and `invalid` when the owner or the datastore says so (my c
 | `denied` | the owner or the datastore refuses (not allowed) | owner or hub |
 | `invalid` | the value fails validation, or `create` or `delete` of an `edit` cannot be done | hub or owner |
 | `unknown_op` | the hub does not know the `op` | hub |
+| `lock_denied` | the lock is not free, or the peer does not hold it | hub |
+| `in_use` | another peer holds the lock of the datastore | hub |
 | `busy` | the peer already has 1024 pending requests; try again later, nothing was forwarded | hub |
 
 `busy` is a refusal because of load, not of the request: the same request may succeed later.
@@ -1008,8 +1012,8 @@ Commands: `yhub` and `ypeer`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
 `whisper_*`) was removed. What the first hub does and where it
 is only an approximation:
 
-- **Datastores:** only `write_permission: owner` without a schema. The hub refuses `any` or a
-  schema at start (no schema checks, locks or commit). `validate` and `persist` do not exist.
+- **Datastores:** only datastores without a schema. `any` datastores have `lock` and `unlock`,
+  but no checks of the data and no saved data.
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with
   `invalid` and a message. The wire has no `error-tag` yet. A `replace` tells the subscribers a
   delete and then a change.
@@ -1062,10 +1066,9 @@ is only an approximation:
 
 Everything else below is open.
 
-- **Datastore settings:** the schema definition (`--schema NAME=files`), the write permission
-  `any` with its operations (`lock`, `unlock`, `commit`, `discard`, `copy`, `validate`,
-  `union_replace`) and an operation that lists the datastores (like gNMI `Capabilities`) are
-  not built.
+- **Datastore settings:** the schema definition (`--schema NAME=files`), the operations
+  `commit`, `discard`, `copy`, `validate` and `union_replace` of an `any` datastore, and an
+  operation that lists the datastores (like gNMI `Capabilities`) are not built.
 - **Events in an `any` datastore:** not decided. No replay: a subscriber that comes later does
   not get an event. Decide this with `netconfd`, after RFC 5277 and RFC 8639 are read.
 - **`mid` and `re`** belong to the message layer. Only `ping` has `mid`.
