@@ -349,33 +349,50 @@ impl Node {
         }
     }
 
-    /// The stored key that `key` refers to: itself, or the same local name
-    /// with or without a `module:` qualifier.
+    /// The stored key that `key` refers to: itself, or the same name with a `module:`
+    /// qualifier on one side only (RFC 7951 §4). Names of two modules are two names.
+    ///
+    /// Only YANG identifiers (RFC 7950 §6.2) are names. A key such as an address is matched
+    /// as it is, and so is the key of a list entry, which is a value. A name without a
+    /// qualifier is compared with every key of the mapping.
     pub(crate) fn resolve_key(&self, key: &str) -> Option<&str> {
-        let keys: Box<dyn Iterator<Item = &String>> = match &self.value {
-            Value::Map(m) => {
-                if let Some((k, _)) = m.get_key_value(key) {
-                    return Some(k);
-                }
-                Box::new(m.keys())
-            }
-            Value::OMap(m) => {
-                if let Some((k, _)) = m.get_key_value(key) {
-                    return Some(k);
-                }
-                Box::new(m.keys())
-            }
-            _ => return None,
-        };
-        let local = |k: &str| k.rsplit_once(':').map_or(k, |(_, l)| l).to_owned();
-        let want = local(key);
-        // Only module-qualified names are matched loosely.
-        let mut hits = keys.filter(|k| (k.contains(':') || key.contains(':')) && local(k) == want);
+        match &self.value {
+            Value::Map(m) => self.resolve_in(key, m.get_key_value(key), m.keys(), |k| {
+                m.get_key_value(k).map(|(k, _)| k)
+            }),
+            Value::OMap(m) => self.resolve_in(key, m.get_key_value(key), m.keys(), |k| {
+                m.get_key_value(k).map(|(k, _)| k)
+            }),
+            _ => None,
+        }
+    }
+
+    fn resolve_in<'a>(
+        &'a self,
+        key: &str,
+        exact: Option<(&'a String, &'a Node)>,
+        keys: impl Iterator<Item = &'a String>,
+        find: impl Fn(&str) -> Option<&'a String>,
+    ) -> Option<&'a str> {
+        if let Some((k, _)) = exact {
+            return Some(k);
+        }
+        if matches!(self.schema(), Some(Schema::List { .. })) {
+            return None;
+        }
+        if let Some(local) = local_name(key) {
+            return find(local).map(String::as_str);
+        }
+        if !is_identifier(key) {
+            return None;
+        }
+        let mut hits = keys.filter(|k| local_name(k) == Some(key));
         match (hits.next(), hits.next()) {
             (Some(k), None) => Some(k.as_str()),
             _ => None,
         }
     }
+
     pub(crate) fn child_mut(&mut self, seg: &Seg) -> Option<&mut Node> {
         if let Seg::Keys(kv) = seg {
             let internal = self.list_internal_key(seg);
@@ -601,6 +618,20 @@ impl Node {
             }
         }
     }
+}
+
+/// Is `s` a YANG identifier (RFC 7950 §6.2)?
+fn is_identifier(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next()
+        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && c.all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '-' | '.'))
+}
+
+/// The name in `module:name`, if `key` has that form.
+fn local_name(key: &str) -> Option<&str> {
+    let (module, name) = key.split_once(':')?;
+    (is_identifier(module) && is_identifier(name)).then_some(name)
 }
 
 /// True if `n` has every `key = value` of `kv` (`.` is the node's own value).

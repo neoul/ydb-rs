@@ -60,6 +60,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+- **A name matched the wrong key (data loss):** a path found any mapping key with the same text after a `:`. For example, a write to `/peers/2001::1` changed the entry `fd00::1`. Now only `name` and `module:name` match (RFC 7951 §4). Both must be YANG identifiers (RFC 7950 §6.2), and the key of a list entry never matches in this way. `a:x` no longer finds `b:x`.
 - A peer that subscribed after a provider was lost did not learn that the data was stale. The hub now sends `stale` after the initial content, before `synced` (docs/ipc-design.md, "Liveliness").
 - YAML text that starts with a UTF-8 byte order mark is read without it; before, the mark became
   part of the first key (`"\u{feff}a"`) without an error (YAML 1.2.2 §5.2).

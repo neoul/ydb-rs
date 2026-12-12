@@ -1010,10 +1010,13 @@ is only an approximation:
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with
   `invalid` and a message. The wire has no `error-tag` yet. A `replace` tells the subscribers a
   delete and then a change.
-- **Cost of a new key** (found 2026-12-13, not fixed): when a key does not exist, the `ydb`
-  core compares it with every sibling, to match names with and without a `module:` prefix
-  (`Node::resolve_key`). So to add an entry costs time in proportion to the number of entries
-  (see "Cost of `edit`"), and to load many entries one by one costs the square of it.
+- **Cost of a new key** (found and measured 2026-12-13, not fixed): when an identifier key
+  does not exist, the `ydb` core compares it with every sibling, to find a `module:` qualified
+  form (`Node::resolve_key`, RFC 7951 §4). So to add an entry costs time in proportion to the
+  number of entries (see "Cost of `edit`"), and to load many entries one by one costs the
+  square of it. With the comparison turned off, to add and remove one entry takes 4 µs with
+  100,000 entries, in place of 20 ms. A fix that keeps the matching needs the mapping to know
+  if it has a qualified key.
 - **Undo of an edit:** a sequence, a root `edit` and a path that the walk cannot follow are
   noted as a whole. Review this when a schema gives lists an order (O1).
 - **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
