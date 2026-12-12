@@ -69,6 +69,9 @@ at least one success and one failure case (AGENTS.md).
 
 ## Remaining work
 
+- a step on a large list is slow, and a `must` that goes above a list costs N times N (see
+  "Cost of a step on a large list")
+
 Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
 
 - **Read in full:** RFC 7950 §8 (§8.1, §8.2, §8.3). **Not read:** the RFC 7950 errata
@@ -134,3 +137,37 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   `leafref`.
 - **User-visible gaps:** `SchemaSet::xpath` is Rust-only; no CLI option and no
   C/C++/Python/TypeScript binding.
+
+## Cost of a step on a large list
+
+Analyzed on 2026-12-13. `DNode::children` (`ydb/src/schema/xtree.rs`) makes an object for each
+data child of a node, and for each entry of a list below it. Nothing keeps the result. A step
+of a path and `DNode::find` call it, and then they keep the one child that they want. So one
+step costs the number of all children, about 0.27 µs for each (10,000 entries: 2.8 ms).
+
+- A `call`, `event` or reply on a list entry looks for its parent two times (5.2 ms at 10,000
+  entries, also with no `must`).
+- A `must` on each entry of a list that goes above the list, for example `/c/limit` or
+  `../../limit`, costs N times N. This is the check of a `full` datastore and of `validate`.
+
+One leaf changed in a `full` hub datastore (release build):
+
+| N entries | no `must` | `must . <= ../top` | `must . <= /c/limit` |
+|---|---|---|---|
+| 100 | 0.23 ms | 0.32 ms | 2.5 ms |
+| 1,000 | 1.9 ms | 3.0 ms | 0.30 s |
+| 4,000 | 6.9 ms | 13 ms | 4.2 s |
+
+The hub handles one message at a time, so all other requests wait for that time.
+
+A fix, not built:
+
+1. A step by name makes only the children with that name. The entries of other lists are not
+   made. The order of nodes in a result must stay as it is.
+2. `find` takes the one entry that its segment names.
+3. Later: an index by key for a predicate such as `port[name=current()]`. Without it, such a
+   predicate still costs the length of the list.
+
+Not measured: `when`, and `Yangdb` with the same `must`. The growth of the first load with
+4,000 entries is also more than linear without a `must`; it was not analyzed.
+

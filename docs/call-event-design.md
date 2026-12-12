@@ -55,13 +55,14 @@ Measured on 2026-12-13 with `cargo test --release -p ydb --lib measure_call_chec
 --ignored --nocapture` (N list entries in the datastore, mean of 20 calls, the whole step of
 the hub):
 
-| N | input without XPath | one `must` | one `leafref` |
-|---|---|---|---|
-| 100 | 18 µs | 0.10 ms | 21 µs |
-| 10,000 | 16 µs | 7.9 ms | 0.24 ms |
+| N | `rpc` | `rpc` with `must` | `action` on an entry | `action` with `must` |
+|---|---|---|---|---|
+| 100 | 19 µs | 51 µs | 57 µs | 0.10 ms |
+| 10,000 | 16 µs | 2.8 ms | 5.2 ms | 8.1 ms |
 
-The cost of the `must` grows with the datastore. The reason was not analyzed. The hub handles
-one message at a time, so other requests wait during a check.
+The `must` in this table is `. <= /ports/limit`. The cause of the cost is in
+[xpath-design.md](xpath-design.md), "Cost of a step on a large list". The hub handles one
+message at a time, so other requests wait during a check.
 
 ## Tests
 
@@ -75,6 +76,6 @@ Each row of the table of messages has a success case and a failure case.
   there stays away. RFC 7950 §7.14.2, §7.14.3 and §7.16 require that the receiver behaves as
   if the default is there. Either the program of the receiver does it, or the hub fills it in.
 - an `action` or `notification` of a mounted schema is not checked here (the hub has no mounts)
-- a `must` on a large datastore is slow (see "Cost"); the reason is not analyzed. The output
-  and `notification` checks are not measured.
+- a `call` or `event` on a list entry, and a `must` that goes through a large list, are slow
+  (see "Cost")
 - `error-tag` and `error-app-tag` are not fields of the reply (O12)
