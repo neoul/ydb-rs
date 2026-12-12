@@ -14,6 +14,7 @@ pub(crate) mod requests;
 pub mod server;
 pub(crate) mod store;
 pub(crate) mod subs;
+mod undo;
 mod write;
 
 use std::collections::HashMap;

@@ -166,6 +166,39 @@ In an `owner` datastore the peer must own every path of the `edit`. If it does n
 them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
 The operations are those of `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-design.md)).
 
+#### All or none
+
+An `edit` of one entry changes the tree once or not at all. For an edit with more entries, and
+for a `replace`, the hub notes what each entry can change before it applies the entry
+(`ipc/hub/undo.rs`). After a failure it puts the notes back, the latest first. A note holds a
+place (the keys from the root) and what was there.
+
+| The path of the entry | Noted |
+|---|---|
+| exists | the node at the path |
+| is missing from some node on | that node, as "nothing there": to undo, remove it and the parents that the entry made |
+| is an entry of a list | that entry |
+| goes through a sequence, or is `/` | the whole sequence, or the whole tree |
+
+A datastore without a schema keeps its mappings sorted by key, so a node that is put back is
+where it was.
+
+#### Cost of `edit`
+
+Measured on 2026-12-13 with `cargo test --release -p ydb --lib measure_edit_cost --
+--ignored --nocapture` (one machine, WSL2). The datastore has N entries of three leaves. Each
+number is the mean of 50 runs. "Copy" is the first form, which copied the whole datastore.
+
+| N | 1 merge | 2 merges, copy | 2 merges, undo | `replace`, copy | `replace`, undo |
+|---|---|---|---|---|---|
+| 100 | 2 µs | 44 µs | 5 µs | 38 µs | 4 µs |
+| 1,000 | 2 µs | 431 µs | 5 µs | 389 µs | 4 µs |
+| 10,000 | 2 µs | 9.9 ms | 4 µs | 9.6 ms | 4 µs |
+| 100,000 | 2 µs | 110 ms | 5 µs | 108 ms | 4 µs |
+
+To add one new entry and remove it again takes 7 µs, 34 µs, 0.7 ms and 19 ms for the same N.
+This cost is not from the undo (see "Remaining work").
+
 ### Notifications
 
 | `kind` | Fields | Meaning | Stored |
@@ -976,13 +1009,13 @@ is only an approximation:
   schema at start (no schema checks, locks or commit). `validate` and `persist` do not exist.
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with
   `invalid` and a message. The wire has no `error-tag` yet. A `replace` tells the subscribers a
-  delete and then a change. An edit with more than one entry copies the whole datastore, so
-  that it can go back. See the next item.
-- **Cost of `edit`** (owner's direction, 2026-12-12: do this after the message and operation
-  layers are complete). Measure the cost of an `edit` with several entries, and of a
-  `replace`, with large datastores and frequent writes (`operational`). Then consider an undo
-  log: keep only the nodes that the edit changes, and put them back after a failure, in place
-  of the copy of the whole datastore. The copy is made also when the edit succeeds.
+  delete and then a change.
+- **Cost of a new key** (found 2026-12-13, not fixed): when a key does not exist, the `ydb`
+  core compares it with every sibling, to match names with and without a `module:` prefix
+  (`Node::resolve_key`). So to add an entry costs time in proportion to the number of entries
+  (see "Cost of `edit`"), and to load many entries one by one costs the square of it.
+- **Undo of an edit:** a sequence, a root `edit` and a path that the walk cannot follow are
+  noted as a whole. Review this when a schema gives lists an order (O1).
 - **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
   without an `id` gets no answer. An edit at `P` is refused (`not_owner`) if `P` has no owner,
   another peer owns it, or another peer owns data below `P` (a write cannot overwrite it);
