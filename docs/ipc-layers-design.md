@@ -97,7 +97,7 @@ mode (owner's direction, 2026-12-12): `provider` becomes `owner`, and `session` 
 
 | `write_permission` | Who can write | Also used here |
 |---|---|---|
-| `owner` | only the peer that owns the path by a claim | `claim`, `unclaim`, `publish`, `call` |
+| `owner` | only the peer that owns the path by a claim | `claim`, `unclaim`, `event`, `call` |
 | `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock`, `commit`, `discard` |
 
 `any` does not remove authorization. Authorization (O6 in [architecture.md](architecture.md))
@@ -134,6 +134,15 @@ a list entry, as in `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-desig
 In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
 them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
 
+The operations are in four groups. Only `edit` changes content.
+
+| Group | `op` | What it does |
+|---|---|---|
+| read | `get`, `subscribe`, `unsubscribe`, `peers` | read content, or watch it |
+| write | `edit` | change the stored content |
+| ownership | `claim`, `unclaim` | tell who takes care of a path. No content changes, but `unclaim` follows `on_lost`. |
+| delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). |
+
 The column "Answer from" tells who makes the `reply`.
 
 | `op` | Parameters | `id` | Answer from | `write_permission` | Today |
@@ -141,13 +150,13 @@ The column "Answer from" tells who makes the `reply`.
 | `get` | `datastore`, `path` | needed | hub | both | `get` |
 | `subscribe` | `datastore`, `path`, `initial` | needed, it becomes `sub` | hub | both | `subscribe` |
 | `unsubscribe` | `sub` | optional | hub | both | `unsubscribe` |
+| `peers` | `name` | needed | hub | no datastore | `peers` |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner` | optional | hub | both | `state` |
 | `claim` | `datastore`, `path`, `priority`, `on_lost` | optional | hub | `owner` | `claim` |
 | `unclaim` | `datastore`, `path` | optional | hub | `owner` | `unclaim` |
-| `publish` | `datastore`, `path`, `payload` | optional | hub | `owner` | `event` |
+| `event` | `datastore`, `path`, `payload` | optional | hub | `owner` | `event` |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms` | needed | owner of the path | `owner` | `request` |
 | `cancel` | `target` (the `id` of the call) | not used | none | `owner` | `cancel` |
-| `peers` | `name` | needed | hub | no datastore | `peers` |
 
 Operations for later, not built (O1 in [architecture.md](architecture.md)). All have an `id`
 and the hub answers: `union_replace`, `validate`, `lock`, `unlock`, `commit`, `discard`,
@@ -161,7 +170,7 @@ hub does not know gets the new error code `unknown_op`.
 | `kind` | Fields | Meaning | Today |
 |---|---|---|---|
 | `change` | `datastore`, `path`, `edit`, `payload` | the content changed, also the initial content | `state` with `sub` |
-| `event` | `datastore`, `path`, `payload` | a provider published an event | `event` with `sub` |
+| `event` | `datastore`, `path`, `payload` | a provider sent an event | `event` with `sub` |
 | `stale` | `datastore`, `path` | the data belongs to a provider that is gone | `stale` |
 | `synced` | none | the initial content is complete | `synced` |
 
@@ -175,13 +184,12 @@ One word for one operation in all places. These names are a proposal.
 | Today | New |
 |---|---|
 | `Peer::write` | `Peer::merge`. New: `Peer::edit` for more than one change. |
-| `Peer::event` | `Peer::publish` |
 | `Peer::request` | `Peer::call` |
 | `Incoming::Request`, `IncomingRequest` | `Incoming::Call`, `IncomingCall` |
-| `ypeer put`, `event`, `request` | `ypeer merge`, `publish`, `call` |
+| `ypeer put`, `request` | `ypeer merge`, `call` |
 
 `Peer::merge` and `Peer::delete` send an `edit` with one entry.
-`Peer::get`, `claim`, `unclaim`, `delete`, `subscribe`, `unsubscribe`, `respond`, `peers` and
+`Peer::event`, `get`, `claim`, `unclaim`, `delete`, `subscribe`, `unsubscribe`, `respond`, `peers` and
 `poll` keep their names.
 
 ## The project
@@ -214,7 +222,9 @@ case.
 
 - Nothing in this document is built.
 - Not decided: the library and command line names (section "Library and command line").
-- Not decided: whether `publish` is possible in an `any` datastore.
+- Not decided: whether `event` is possible in an `any` datastore.
+- No replay of events: a subscriber that comes later does not get them. Decide this with
+  `netconfd`, after RFC 5277 and RFC 8639 are read.
 - The parameters of the operations for later are not defined. O1 defines them.
 - [architecture.md](architecture.md) still uses the write modes. It changes with step 2.
 - `mid` and `re` ([ipc-design.md](ipc-design.md), "Message id") belong to the message layer.
