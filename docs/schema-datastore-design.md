@@ -115,5 +115,4 @@ Not built:
 - `syntax`: two cases of one `choice` in one datastore
 - `full` in an `owner` datastore: the writes of `on_lost: remove` are not checked
 - defaults in the answer of `get` (RFC 6243 is not read)
-- the `error-tag` and the path as fields of a `reply` (O12)
 - the choice of features

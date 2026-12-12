@@ -225,18 +225,18 @@ Appendix A. The sample `error-path` follows the style of RFC 6241.
 </rpc-reply>
 ```
 
-The wire `reply` has no place for `error-app-tag`, `error-path` and the `error-info` of
-`unique`. The code `invalid` alone does not select between `invalid-value`, `operation-failed`
-and `data-missing`. The message needs more fields (O2).
+The code `invalid` alone does not select between `invalid-value`, `operation-failed`
+and `data-missing`. The `reply` now has these fields
+([error-detail-design.md](error-detail-design.md)).
 
 ## Remaining work
 
 - O1: the command provider. The path `/cmd/set`, the datastore `cmd` and the payload of a `set`
   call are not defined. The name of the datastore and the form of `operations` need a
   decision ([architecture.md](architecture.md), O2).
-- O2: error fields on the wire. The `reply` needs `error-tag`, `error-app-tag`,
-  `error-path` and `error-info`, or one code for each case. The hub has only the codes of
-  [ipc-design.md](ipc-design.md).
+- O2: closed. The `reply` has `error_tag`, `error_app_tag`, `error_path` and `error_info`
+  ([error-detail-design.md](error-detail-design.md)). `netconfd` must still make the XPath
+  form of the path.
 - O3: gNMI samples (`Get`, `Set`, `Subscribe`) are not written. The gNMI specification sections
   3.5 (Subscribe) and the extensions are not read.
 - O4: `<lock>`, `<unlock>`, `<commit>`, `<discard-changes>` and `<copy-config>` have no

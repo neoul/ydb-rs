@@ -469,3 +469,24 @@ fn yhub_keeps_the_data_of_a_saved_datastore() {
         assert!(!o.status.success(), "{bad}");
     }
 }
+
+#[test]
+fn ypeer_says_which_constraint_failed() {
+    let d = Dir::new();
+    let file = d.path("m.yang");
+    std::fs::write(
+        &file,
+        "module m { namespace urn:m; prefix m; leaf n { type uint8; } }",
+    )
+    .unwrap();
+    let schema = format!("m={}", file.display());
+    let _hub = hub(&d, &["--schema", &schema, "-D", "main:schema=m"]);
+    let o = peer(&d, &["merge", "/n", "1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(!err(&o).contains("error-tag"), "{}", err(&o));
+    let o = peer(&d, &["merge", "/n", "x"]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    assert!(e.contains("error-tag invalid-value"), "{e}");
+    assert!(e.contains("error-path /n"), "{e}");
+}

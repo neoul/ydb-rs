@@ -8,6 +8,7 @@
 use super::op::{num, opt_num, opt_text, s, Operation};
 use super::session::{Invalid, Session};
 use super::wire::{self, Limits, Value};
+use crate::error::ErrorDetail;
 
 /// Error codes of `status: error` replies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,11 +74,48 @@ impl Code {
     }
 }
 
+/// Why the hub refuses a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fault {
+    pub code: Code,
+    pub message: String,
+    pub detail: Option<Box<ErrorDetail>>,
+}
+
+impl From<(Code, String)> for Fault {
+    fn from((code, message): (Code, String)) -> Fault {
+        Fault {
+            code,
+            message,
+            detail: None,
+        }
+    }
+}
+
+fn detail_from(v: &Value) -> Result<Option<Box<ErrorDetail>>, String> {
+    let mut d = ErrorDetail {
+        error_tag: opt_text(v, "error_tag")?,
+        error_app_tag: opt_text(v, "error_app_tag")?,
+        error_path: opt_text(v, "error_path")?,
+        error_info: Vec::new(),
+    };
+    if let Some(l) = v.get("error_info") {
+        for e in l.as_list().ok_or("`error_info` must be a list")? {
+            let name = opt_text(e, "name")?.ok_or("`error_info` needs a `name`")?;
+            let value = opt_text(e, "value")?.ok_or("`error_info` needs a `value`")?;
+            d.error_info.push((name, value));
+        }
+    }
+    Ok((d != ErrorDetail::default()).then(|| Box::new(d)))
+}
+
 /// The answer to a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reply {
     pub id: u64,
     pub result: Result<Option<Value>, (Code, String)>,
+    /// With an error: which constraint failed and where.
+    pub detail: Option<Box<ErrorDetail>>,
     /// In the answer to `get`: the stale paths that touch the content.
     pub stale: Vec<String>,
 }
@@ -127,6 +165,25 @@ pub(crate) enum Message {
     },
 }
 
+fn write_detail(m: &mut Vec<(String, Value)>, d: &ErrorDetail) {
+    for (key, value) in [
+        ("error_tag", &d.error_tag),
+        ("error_app_tag", &d.error_app_tag),
+        ("error_path", &d.error_path),
+    ] {
+        if let Some(v) = value {
+            m.push(s(key, v));
+        }
+    }
+    if !d.error_info.is_empty() {
+        let l = d
+            .error_info
+            .iter()
+            .map(|(n, v)| Value::Map(vec![s("name", n), s("value", v)]));
+        m.push(("error_info".into(), Value::List(l.collect())));
+    }
+}
+
 fn reply_from(v: &Value) -> Result<Reply, String> {
     let id = num(v, "id")?;
     let result = match opt_text(v, "status")?.as_deref() {
@@ -139,6 +196,10 @@ fn reply_from(v: &Value) -> Result<Reply, String> {
             ))
         }
         _ => return Err("`status` must be ok or error".into()),
+    };
+    let detail = match &result {
+        Err(_) => detail_from(v)?,
+        Ok(_) => None,
     };
     let stale = match v.get("stale") {
         None => Vec::new(),
@@ -153,7 +214,12 @@ fn reply_from(v: &Value) -> Result<Reply, String> {
             })
             .collect::<Result<_, _>>()?,
     };
-    Ok(Reply { id, result, stale })
+    Ok(Reply {
+        id,
+        result,
+        stale,
+        detail,
+    })
 }
 
 fn notice_from(v: &Value) -> Result<Notice, String> {
@@ -250,6 +316,9 @@ impl Message {
                         m.push(s("status", "error"));
                         m.push(s("code", c.as_str()));
                         m.push(s("message", msg));
+                        if let Some(d) = &reply.detail {
+                            write_detail(&mut m, d);
+                        }
                     }
                 }
                 if !reply.stale.is_empty() {
@@ -366,7 +435,12 @@ mod tests {
         };
         let reply = |to: Option<&str>, id, result, stale| Message::Reply {
             to: to.map(str::to_owned),
-            reply: Reply { id, result, stale },
+            reply: Reply {
+                id,
+                result,
+                stale,
+                detail: None,
+            },
         };
         let notify = |notice| Message::Notify { sub: 4, notice };
         vec![
@@ -574,5 +648,36 @@ mod tests {
             assert_eq!(Code::parse(c.as_str()), Some(c));
         }
         assert_eq!(Code::parse("nope"), None);
+    }
+
+    #[test]
+    fn the_detail_of_an_error_goes_over_the_wire() {
+        let detail = ErrorDetail {
+            error_tag: Some("operation-failed".into()),
+            error_app_tag: Some("data-not-unique".into()),
+            error_path: Some("/ports/port[name=b]".into()),
+            error_info: vec![("non-unique".into(), "/ports/port[name=b]/a".into())],
+        };
+        let m = Message::Reply {
+            to: None,
+            reply: Reply {
+                id: 3,
+                result: Err((Code::Invalid, "no".into())),
+                stale: Vec::new(),
+                detail: Some(Box::new(detail)),
+            },
+        };
+        let back = Message::from_text(
+            std::str::from_utf8(&m.to_bytes()).unwrap(),
+            &Default::default(),
+        );
+        assert_eq!(back.map_err(|e| e.message), Ok(m));
+        for bad in ["error_info: x", "error_info: [{name: a}]", "error_tag: [a]"] {
+            let text = format!("type: reply\nid: 3\nstatus: error\ncode: invalid\n{bad}\n");
+            assert!(
+                Message::from_text(&text, &Default::default()).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

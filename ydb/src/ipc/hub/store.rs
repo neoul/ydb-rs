@@ -13,6 +13,8 @@ use super::operation::{self, Part};
 use super::path::{parse_path, starts_with, to_string};
 use super::persist::{Record, Saved};
 use super::undo::Undo;
+use crate::error::ErrorDetail;
+use crate::ipc::message::Fault;
 use crate::ipc::op::EditKind;
 use crate::ipc::wire::Value;
 use crate::node::Node;
@@ -39,7 +41,7 @@ pub(crate) enum EditError {
     /// The tree does not accept the path or the value.
     Bad(String),
     /// The schema of the datastore does not permit the result.
-    Invalid(String),
+    Invalid(String, Option<Box<ErrorDetail>>),
     /// The change could not be saved.
     Storage(String),
 }
@@ -47,13 +49,34 @@ pub(crate) enum EditError {
 /// One entry of an edit: what to do, where, and the value.
 pub(crate) type Entry = (EditKind, Vec<String>, Option<Value>);
 
+impl EditError {
+    /// What went wrong, for people.
+    pub(super) fn message(self) -> String {
+        match self {
+            EditError::Exists(p) => format!("data exists at `{p}`"),
+            EditError::Missing(p) => format!("data is missing at `{p}`"),
+            EditError::Bad(m) | EditError::Invalid(m, _) | EditError::Storage(m) => m,
+        }
+    }
+}
+
+/// The error of the tree: a refusal of the schema keeps its detail.
+fn refusal(e: crate::Error) -> EditError {
+    match &e {
+        crate::Error::Constraint(i) => {
+            EditError::Invalid(e.to_string(), Some(Box::new(ErrorDetail::from(&**i))))
+        }
+        _ => EditError::Bad(e.to_string()),
+    }
+}
+
 /// The operations of the hub on the data of one datastore. A path is a list of segments;
 /// the empty list is the root.
 pub(crate) trait Backend: Send {
     /// Merge `value` at `path`. A write at or above a stale path makes it current.
-    fn put(&mut self, path: &[String], value: &Value) -> Result<(), String>;
+    fn put(&mut self, path: &[String], value: &Value) -> Result<(), EditError>;
     /// Delete the node at `path` (the whole tree for the root). A missing node is no error.
-    fn delete(&mut self, path: &[String]) -> Result<(), String>;
+    fn delete(&mut self, path: &[String]) -> Result<(), EditError>;
     /// The content at `path`, if there is any.
     fn get(&mut self, path: &[String]) -> Option<Value>;
     /// Apply all the entries in their order, or none of them.
@@ -69,7 +92,7 @@ pub(crate) trait Backend: Send {
         path: &[String],
         part: Part,
         payload: Option<&Value>,
-    ) -> Result<(), String>;
+    ) -> Result<(), Fault>;
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
     /// Is `path` at or below a stale mark?
     #[cfg(test)]
@@ -302,8 +325,8 @@ impl TreeStore {
             for r in records {
                 let path = parse_path(&r.path).map_err(fail)?;
                 match &r.value {
-                    Some(v) => self.put(&path, v).map_err(fail)?,
-                    None => self.delete(&path).map_err(fail)?,
+                    Some(v) => self.put(&path, v).map_err(|e| fail(e.message()))?,
+                    None => self.delete(&path).map_err(|e| fail(e.message()))?,
                 }
             }
         }
@@ -398,7 +421,7 @@ impl TreeStore {
                 if *kind != EditKind::Replace {
                     self.keeps_keys(path)?;
                 }
-                self.delete(path).map_err(EditError::Bad)?;
+                self.delete(path)?;
                 done.push(Done {
                     path: path.clone(),
                     delete: true,
@@ -406,7 +429,7 @@ impl TreeStore {
                 });
             }
             if let (true, Some(v)) = (kind.has_payload(), value) {
-                self.put(path, v).map_err(EditError::Bad)?;
+                self.put(path, v)?;
                 done.push(Done {
                     path: path.clone(),
                     delete: false,
@@ -456,6 +479,7 @@ impl TreeStore {
             Some(Found::Entry(list)) => match &list.kind {
                 SKind::List { keys, .. } if keys.contains(leaf) => Err(EditError::Invalid(
                     format!("`{}` is a key of its list entry", to_string(path)),
+                    Some(Box::new(ErrorDetail::new("bad-element", &to_string(path)))),
                 )),
                 _ => Ok(()),
             },
@@ -466,8 +490,7 @@ impl TreeStore {
     /// After the entries: the deletes of §8.2, then every constraint.
     fn check_all(&mut self, before: Option<&Node>, done: &mut Vec<Done>) -> Result<(), EditError> {
         if let Some(before) = before {
-            let gone =
-                settle(&mut self.db, before).map_err(|e| EditError::Invalid(e.to_string()))?;
+            let gone = settle(&mut self.db, before).map_err(refusal)?;
             for p in gone {
                 let path = parse_path(&p.to_slash()).map_err(EditError::Bad)?;
                 self.stale.retain(|s| !starts_with(s, &path));
@@ -479,7 +502,10 @@ impl TreeStore {
             }
         }
         match self.db.validate().first() {
-            Some(issue) => Err(EditError::Invalid(issue.to_string())),
+            Some(issue) => Err(EditError::Invalid(
+                issue.to_string(),
+                Some(Box::new(ErrorDetail::from(issue))),
+            )),
             None => Ok(()),
         }
     }
@@ -545,33 +571,31 @@ impl Backend for TreeStore {
         }
         // what a schema refuses is `invalid`, not a bad request
         match r {
-            Err(EditError::Bad(m)) if self.checks != Checks::None => Err(EditError::Invalid(m)),
+            Err(EditError::Bad(m)) if self.checks != Checks::None => {
+                Err(EditError::Invalid(m, None))
+            }
             r => r,
         }
     }
 
     /// Merge `value` at `path`; a write above stale paths makes them current.
-    fn put(&mut self, path: &[String], value: &Value) -> Result<(), String> {
+    fn put(&mut self, path: &[String], value: &Value) -> Result<(), EditError> {
         let node = node_of(value);
         if path.is_empty() {
-            self.db.put("/", node).map_err(|e| e.to_string())?;
+            self.db.put("/", node).map_err(refusal)?;
         } else {
-            self.db
-                .put(&to_string(path), node)
-                .map_err(|e| e.to_string())?;
+            self.db.put(&to_string(path), node).map_err(refusal)?;
         }
         self.written(path);
         Ok(())
     }
 
     /// Delete the node at `path` (the whole tree for the root).
-    fn delete(&mut self, path: &[String]) -> Result<(), String> {
+    fn delete(&mut self, path: &[String]) -> Result<(), EditError> {
         if path.is_empty() {
             self.db.clear();
         } else {
-            self.db
-                .remove(&to_string(path))
-                .map_err(|e| e.to_string())?;
+            self.db.remove(&to_string(path)).map_err(refusal)?;
         }
         self.written(path);
         Ok(())
@@ -600,7 +624,7 @@ impl Backend for TreeStore {
         path: &[String],
         part: Part,
         payload: Option<&Value>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Fault> {
         match self.db.schema() {
             Some(s) => operation::check(s, self.db.root(), path, part, payload),
             None => Ok(()),

@@ -72,6 +72,8 @@ pub enum Error {
         code: String,
         /// The explanation for people.
         message: String,
+        /// Which constraint failed and where, if the hub says.
+        detail: Option<Box<ErrorDetail>>,
     },
     /// A peer sent a malformed message.
     #[error("protocol error: {0}")]
@@ -117,6 +119,40 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
+/// The fields of a refusal that the hub sends with its code (docs/error-detail-design.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ErrorDetail {
+    /// The `error-tag` (RFC 6241 Appendix A, RFC 7950 §15).
+    pub error_tag: Option<String>,
+    /// The `error-app-tag`.
+    pub error_app_tag: Option<String>,
+    /// The path of the node.
+    pub error_path: Option<String>,
+    /// The `error-info` elements: name and value.
+    pub error_info: Vec<(String, String)>,
+}
+
+impl ErrorDetail {
+    pub(crate) fn new(tag: &str, path: &str) -> ErrorDetail {
+        ErrorDetail {
+            error_tag: Some(tag.to_owned()),
+            error_path: Some(path.to_owned()),
+            ..ErrorDetail::default()
+        }
+    }
+}
+
+impl From<&crate::schema::Issue> for ErrorDetail {
+    fn from(i: &crate::schema::Issue) -> ErrorDetail {
+        ErrorDetail {
+            error_tag: Some(i.error_tag.to_owned()),
+            error_app_tag: i.error_app_tag.clone(),
+            error_path: Some(i.path.to_slash()),
+            error_info: i.error_info.clone(),
+        }
+    }
+}
+
 impl Error {
     /// The NETCONF `error-tag` (RFC 6241 Appendix A) for lock and edit errors, else `None`:
     /// `lock-denied`, `in-use`, `invalid-value`, `data-exists`, `data-missing`, `bad-attribute`,
@@ -124,6 +160,7 @@ impl Error {
     pub fn error_tag(&self) -> Option<&str> {
         match self {
             Error::Constraint(i) => Some(i.error_tag),
+            Error::Remote { detail, .. } => detail.as_ref()?.error_tag.as_deref(),
             Error::LockDenied { .. } => Some("lock-denied"),
             Error::InUse(_) => Some("in-use"),
             Error::InvalidValue(_) => Some("invalid-value"),
@@ -139,6 +176,7 @@ impl Error {
     pub fn error_app_tag(&self) -> Option<&str> {
         match self {
             Error::Constraint(i) => i.error_app_tag.as_deref(),
+            Error::Remote { detail, .. } => detail.as_ref()?.error_app_tag.as_deref(),
             Error::InUse(_) => Some("locked"),
             Error::BadAttribute(_) => Some("missing-instance"),
             _ => None,
@@ -149,6 +187,7 @@ impl Error {
     pub fn error_path(&self) -> Option<String> {
         match self {
             Error::Constraint(i) => Some(i.path.to_slash()),
+            Error::Remote { detail, .. } => detail.as_ref()?.error_path.clone(),
             _ => None,
         }
     }
@@ -157,6 +196,9 @@ impl Error {
     pub fn error_info(&self) -> &[(String, String)] {
         match self {
             Error::Constraint(i) => &i.error_info,
+            Error::Remote {
+                detail: Some(d), ..
+            } => &d.error_info,
             _ => &[],
         }
     }

@@ -26,6 +26,7 @@ pub(crate) mod subs;
 mod undo;
 mod write;
 
+use crate::ipc::message::Fault;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -88,13 +89,19 @@ pub(crate) struct Hub {
     limits: Limits,
 }
 
-fn reply_to(id: u64, result: Result<Option<Value>, (Code, String)>) -> Message {
+fn reply_to(id: u64, result: Result<Option<Value>, Fault>) -> Message {
+    let mut detail = None;
+    let result = result.map_err(|f| {
+        detail = f.detail;
+        (f.code, f.message)
+    });
     Message::Reply {
         to: None,
         reply: Reply {
             id,
             result,
             stale: Vec::new(),
+            detail,
         },
     }
 }
@@ -397,14 +404,14 @@ impl Hub {
         out: &mut Vec<Out>,
         conn: u64,
         id: Option<u64>,
-        r: Result<Option<Value>, (Code, String)>,
+        r: Result<Option<Value>, impl Into<Fault>>,
         now: Instant,
     ) {
-        match (id, r) {
+        match (id, r.map_err(Into::into)) {
             (Some(id), r) => self.send(out, conn, &reply_to(id, r), now),
-            (None, Err((code, msg))) => {
+            (None, Err(Fault { code, message, .. })) => {
                 log::debug!(
-                    "ydb hub: refusing a request without id: {} {msg}",
+                    "ydb hub: refusing a request without id: {} {message}",
                     code.as_str()
                 );
             }
@@ -440,7 +447,10 @@ impl Hub {
         }
         // Requests it owned: the requesters get `owner_lost`.
         for p in self.reqs.remove_owned_by(&peer) {
-            let m = reply_to(p.id, Err((Code::OwnerLost, "the owner was lost".into())));
+            let m = reply_to(
+                p.id,
+                Err((Code::OwnerLost, "the owner was lost".into()).into()),
+            );
             self.send(&mut out, p.requester_conn, &m, now);
         }
         let claims = self.claims.remove_peer(&peer);
@@ -453,7 +463,10 @@ impl Hub {
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         for p in self.reqs.expired(now) {
-            let m = reply_to(p.id, Err((Code::Timeout, "no answer in time".into())));
+            let m = reply_to(
+                p.id,
+                Err((Code::Timeout, "no answer in time".into()).into()),
+            );
             self.send(&mut out, p.requester_conn, &m, now);
             let c = cancel_of(p.id, &p.from);
             self.send(&mut out, p.owner_conn, &c, now);

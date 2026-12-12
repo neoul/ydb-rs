@@ -1,6 +1,6 @@
 # Error details
 
-Status: approved by the owner on 2026-12-13 (approach A). It closes item O12 of
+Status: approved by the owner on 2026-12-13 (approach A). Built on 2026-12-13. It closes item O12 of
 [architecture.md](architecture.md).
 
 ## Intent
@@ -60,7 +60,7 @@ A `reply` with `status: error` can have:
 
 ```yaml
 code: invalid
-message: "/ports/port[name=a]/mtu: `must . <= /ports/limit` is false"
+message: ".ports.port[name=a].mtu: `must . <= /ports/limit` is false"
 error_tag: operation-failed
 error_app_tag: must-violation
 error_path: /ports/port[name=a]/mtu
@@ -75,6 +75,10 @@ error_info:
 ## Remaining work
 
 - the errors of JSON, XML and CBOR input have no tag
+- a write inside a mounted schema gives a path relative to the mount point
+- an error about a `when` or a `must` that cannot be evaluated is `operation-failed`
+- the check of a `leafref` reads all instances of the target for each value. The cost on a
+  large list is not measured.
 - a peer cannot give these fields in its own refusal of a `call`
 - `error-type` and `error-severity` are not sent. `netconfd` decides them.
 - the errors of `Yangdb` keep their old form

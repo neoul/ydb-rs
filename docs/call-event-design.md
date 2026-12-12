@@ -75,4 +75,3 @@ Each row of the table of messages has a success case and a failure case.
   there stays away. RFC 7950 §7.14.2, §7.14.3 and §7.16 require that the receiver behaves as
   if the default is there. Either the program of the receiver does it, or the hub fills it in.
 - an `action` or `notification` of a mounted schema is not checked here (the hub has no mounts)
-- `error-tag` and `error-app-tag` are not fields of the reply (O12)

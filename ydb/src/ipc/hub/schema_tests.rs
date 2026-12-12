@@ -74,7 +74,7 @@ fn all(s: &mut TreeStore) -> String {
 fn refused(s: &mut TreeStore, entries: Vec<Entry>) {
     let before = all(s);
     match s.edit(&entries) {
-        Err(EditError::Invalid(_)) => {}
+        Err(EditError::Invalid(..)) => {}
         other => panic!("{entries:?}: {other:?}"),
     }
     assert_eq!(all(s), before, "{entries:?}");

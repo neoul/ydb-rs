@@ -1,6 +1,8 @@
 //! Writing: the owner check and the change of the stored content.
 
 use super::*;
+use crate::error::ErrorDetail;
+use crate::ipc::message::Fault;
 use crate::ipc::op::Change;
 
 impl Hub {
@@ -34,11 +36,11 @@ impl Hub {
         edits: Vec<Change>,
         ignore: bool,
         now: Instant,
-    ) -> Result<(), (Code, String)> {
+    ) -> Result<(), Fault> {
         self.known(datastore)?;
         let bad = |m: String| (Code::BadRequest, m);
         if edits.is_empty() {
-            return Err(bad("`edits` is empty".into()));
+            return Err(bad("`edits` is empty".into()).into());
         }
         let mut list = Vec::new();
         for e in edits {
@@ -49,7 +51,7 @@ impl Hub {
                 } else {
                     "has no `payload`"
                 };
-                return Err(bad(format!("`{}` {what}", e.kind.as_str())));
+                return Err(bad(format!("`{}` {what}", e.kind.as_str())).into());
             }
             list.push((e.kind, p, e.payload));
         }
@@ -58,17 +60,30 @@ impl Hub {
         } else {
             for (_, p, _) in &list {
                 if let Err(e) = self.may_write(peer, datastore, p) {
-                    return if ignore { Ok(()) } else { Err(e) };
+                    return if ignore { Ok(()) } else { Err(e.into()) };
                 }
             }
         }
         let s = self.stores.get_mut(datastore).expect("known datastore");
-        let done = s.edit(&list).map_err(|e| match e {
-            EditError::Exists(p) => (Code::Invalid, format!("data exists at `{p}`")),
-            EditError::Missing(p) => (Code::Invalid, format!("data is missing at `{p}`")),
-            EditError::Bad(m) => bad(m),
-            EditError::Invalid(m) => (Code::Invalid, m),
-            EditError::Storage(m) => (Code::StorageFailed, m),
+        let done = s.edit(&list).map_err(|e| {
+            let (code, detail) = match &e {
+                EditError::Exists(p) => (
+                    Code::Invalid,
+                    Some(Box::new(ErrorDetail::new("data-exists", p))),
+                ),
+                EditError::Missing(p) => (
+                    Code::Invalid,
+                    Some(Box::new(ErrorDetail::new("data-missing", p))),
+                ),
+                EditError::Bad(_) => (Code::BadRequest, None),
+                EditError::Invalid(_, d) => (Code::Invalid, d.clone()),
+                EditError::Storage(_) => (Code::StorageFailed, None),
+            };
+            Fault {
+                code,
+                message: e.message(),
+                detail,
+            }
         })?;
         for d in done {
             self.notify(out, datastore, &d.path, d.delete, d.payload, now);
