@@ -12,8 +12,9 @@ The word "instance" is not used. The hub has datastores. A datastore has a name,
 and an optional schema (section 5).
 
 The IPC has layers: transport, session, message, operation and content. The message and
-operation layers are under redesign ([ipc-layers-design.md](ipc-layers-design.md)). Until the
-code changes, this document uses the message names of today.
+operation layers are under redesign ([ipc-layers-design.md](ipc-layers-design.md)). The write
+mode also becomes the write permission (`owner` or `any`). Until the code changes, this
+document uses the names of today.
 
 ## 1. The picture
 

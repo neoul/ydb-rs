@@ -13,8 +13,11 @@ sender wants.
 - `request` is a message type that names no operation.
 - `response` and `ack` are both replies.
 
-The `session` datastores will add operations (`apply`, `commit`, `lock`, ...). Without a rule,
-some operations become message types and some go inside `request`.
+The `session` datastores will add operations (`commit`, `lock`, ...). Without a rule, some
+operations become message types and some go inside `request`.
+
+The write modes `provider` and `session` are also not clear. The names tell a kind of peer and
+a kind of connection, not a rule.
 
 ## Approaches
 
@@ -46,8 +49,7 @@ Rules:
 
 - A layer uses only the layer below it.
 - A new function is a new `op` or a new parameter. It is not a new message type.
-- One word has one meaning. The word `session` is the exception that stays: the handshake
-  layer and the write mode `session` ([architecture.md](architecture.md) §5.2).
+- One word has one meaning. `session` means only the layer of the handshake.
 
 ## Message layer
 
@@ -88,32 +90,71 @@ datastore: operational
 path: /sys/fan
 ```
 
+## Datastore settings
+
+The write permission of a datastore tells who can change its content. It replaces the write
+mode (owner's direction, 2026-12-12): `provider` becomes `owner`, and `session` becomes `any`.
+
+| `write_permission` | Who can write | Also used here |
+|---|---|---|
+| `owner` | only the peer that owns the path by a claim | `claim`, `unclaim`, `publish`, `call` |
+| `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock`, `commit`, `discard` |
+
+`any` does not remove authorization. Authorization (O6 in [architecture.md](architecture.md))
+can refuse a peer later. The other settings do not depend on the write permission:
+
+| Setting | Values | Meaning |
+|---|---|---|
+| `schema` | a schema name, or none | the YANG modules of the datastore |
+| `validate` | `syntax` or `full` | `syntax` checks names, hierarchy and types. `full` also checks `must`, `when`, `mandatory` and the other constraints. |
+| `persist` | a file, or none | the hub saves the content |
+
+The default of `validate` is `syntax` for `owner` and `full` for `any` (my call). `operational`
+is `owner` and `syntax`, because the semantic constraints can be broken there (RFC 8342 §5.3).
+`running` is `any`, `full` and saved.
+
 ## Operation layer
+
+One operation, `edit`, changes content in all datastores. The write permission decides who can
+use it, not the form of the message.
+
+```yaml
+type: request
+id: 12                  # optional
+op: edit
+datastore: running      # the same form for operational
+edits:                  # all of them apply, or none
+  - {op: merge,  path: /system, payload: {hostname: r1}}
+  - {op: delete, path: /system/motd}
+```
+
+The `op` of an entry is `merge`, `replace`, `create`, `delete` or `remove`, with `insert` for
+a list entry, as in `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-design.md)).
+
+In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
+them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
 
 The column "Answer from" tells who makes the `reply`.
 
-| `op` | Parameters | `id` | Answer from | Write mode | Today |
+| `op` | Parameters | `id` | Answer from | `write_permission` | Today |
 |---|---|---|---|---|---|
 | `get` | `datastore`, `path` | needed | hub | both | `get` |
 | `subscribe` | `datastore`, `path`, `initial` | needed, it becomes `sub` | hub | both | `subscribe` |
 | `unsubscribe` | `sub` | optional | hub | both | `unsubscribe` |
-| `claim` | `datastore`, `path`, `priority`, `on_lost` | optional | hub | `provider` | `claim` |
-| `unclaim` | `datastore`, `path` | optional | hub | `provider` | `unclaim` |
-| `merge` | `datastore`, `path`, `payload`, `ack`, `on_not_owner` | optional | hub | `provider` | `state` |
-| `delete` | `datastore`, `path`, `ack`, `on_not_owner` | optional | hub | `provider` | `state` with `op: delete` |
-| `publish` | `datastore`, `path`, `payload` | optional | hub | `provider` | `event` |
-| `call` | `datastore`, `path`, `payload`, `timeout_ms` | needed | owner of the path | `provider` | `request` |
-| `cancel` | `target` (the `id` of the call) | not used | none | `provider` | `cancel` |
+| `edit` | `datastore`, `edits`, `ack`, `on_not_owner` | optional | hub | both | `state` |
+| `claim` | `datastore`, `path`, `priority`, `on_lost` | optional | hub | `owner` | `claim` |
+| `unclaim` | `datastore`, `path` | optional | hub | `owner` | `unclaim` |
+| `publish` | `datastore`, `path`, `payload` | optional | hub | `owner` | `event` |
+| `call` | `datastore`, `path`, `payload`, `timeout_ms` | needed | owner of the path | `owner` | `request` |
+| `cancel` | `target` (the `id` of the call) | not used | none | `owner` | `cancel` |
 | `peers` | `name` | needed | hub | no datastore | `peers` |
 
-Operations of the `session` datastores, not built (O1 in [architecture.md](architecture.md)).
-All have an `id` and the hub answers: `apply`, `union_replace`, `validate`, `lock`, `unlock`,
-`commit`, `discard`, `copy`. `lock` and `unlock` name one datastore. `commit` and `copy` name a
-source and a destination.
+Operations for later, not built (O1 in [architecture.md](architecture.md)). All have an `id`
+and the hub answers: `union_replace`, `validate`, `lock`, `unlock`, `commit`, `discard`,
+`copy`. `commit` and `copy` name a source and a destination, and the destination is `any`.
 
-An operation in the wrong write mode gets `bad_request`. So `merge` and `delete` cannot write
-a `session` datastore: a session writes with `apply`, with validation and locks. An `op` that
-the hub does not know gets the new error code `unknown_op`.
+An operation that the write permission does not allow gets `bad_request`. An `op` that the
+hub does not know gets the new error code `unknown_op`.
 
 ### Notifications
 
@@ -133,12 +174,13 @@ One word for one operation in all places. These names are a proposal.
 
 | Today | New |
 |---|---|
-| `Peer::write` | `Peer::merge` |
+| `Peer::write` | `Peer::merge`. New: `Peer::edit` for more than one change. |
 | `Peer::event` | `Peer::publish` |
 | `Peer::request` | `Peer::call` |
 | `Incoming::Request`, `IncomingRequest` | `Incoming::Call`, `IncomingCall` |
 | `ypeer put`, `event`, `request` | `ypeer merge`, `publish`, `call` |
 
+`Peer::merge` and `Peer::delete` send an `edit` with one entry.
 `Peer::get`, `claim`, `unclaim`, `delete`, `subscribe`, `unsubscribe`, `respond`, `peers` and
 `poll` keep their names.
 
@@ -148,9 +190,9 @@ One word for one operation in all places. These names are a proposal.
 |---|---|---|
 | `ydb` core | data tree, paths, YAML, XPath | built |
 | `ydb` schema and `Yangdb` | YANG, validation, stores, edit operations | built as a library |
-| IPC (`ydb/src/ipc`) | layers above | built for `provider` datastores |
+| IPC (`ydb/src/ipc`) | layers above | built for datastores without a schema, written by their owner |
 | `ydb`, `yhub`, `ypeer` | command line tools | built |
-| `session` datastores in the hub | O1 | design |
+| `any` datastores in the hub | O1 | design |
 | `netconfd`, `gnmid`, command provider | protocol daemons | design |
 
 The full picture of the daemons and datastores stays in [architecture.md](architecture.md).
@@ -159,10 +201,11 @@ The full picture of the daemons and datastores stays in [architecture.md](archit
 
 1. Split `ipc/hub/mod.rs` (2187 lines) by operation group: claims and writes, subscriptions,
    calls. No behavior change.
-2. Change the wire to `request`, `reply` and `notify`, with the names of this document. The
+2. Change the wire to `request`, `reply` and `notify`, with `edit`, `write_permission` and the
+   other names of this document. The
    codec, the hub, the peer, `ypeer`, the tests and `ipc-design.md` change in one pull
    request, because old and new peers cannot talk to each other.
-3. O1: the `session` datastores and their operations.
+3. O1: the `any` datastores and their operations.
 
 Each rule of the message and operation tables gets a test with a success case and a failure
 case.
@@ -171,8 +214,9 @@ case.
 
 - Nothing in this document is built.
 - Not decided: the library and command line names (section "Library and command line").
-- Not decided: whether `publish` is possible in a `session` datastore.
-- The parameters of the `session` operations are not defined. O1 defines them.
+- Not decided: whether `publish` is possible in an `any` datastore.
+- The parameters of the operations for later are not defined. O1 defines them.
+- [architecture.md](architecture.md) still uses the write modes. It changes with step 2.
 - `mid` and `re` ([ipc-design.md](ipc-design.md), "Message id") belong to the message layer.
   Only `ping` has `mid` today.
 - Not read: RFC 6241 §4.3 to §4.4 (`rpc-error`) for the error fields of `reply`, RFC 5277,
