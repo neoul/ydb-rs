@@ -134,8 +134,8 @@ must give the same tree. So:
   list stands for its list, so that the order stays.
 
 Result: an entry that state created stays after a restart, with its keys and its configuration.
-It stays also if its provider is gone, because the hub cannot tell it from an entry that a person
-made. The first build logged only the configuration that was written. Then a `leafref` to such
+It stays also if its provider is gone. `config` is a property of the schema node and does not
+say who made an entry. The hub does not record that (see "Remaining work"). The first build logged only the configuration that was written. Then a `leafref` to such
 an entry stopped the next start, but only if no snapshot was written first (found and fixed on
 2026-12-13).
 
@@ -171,3 +171,6 @@ A dump of values only is not enough: it loses the `!yang!` tags of the lists.
   the list node itself does not name the marks of its entries. Sequences keep the whole mark.
 - `on_lost: remove` keeps what other owners have below the path as values. In a datastore
   without a schema, a list there loses its `!yang!` tag (this was so before `persist`).
+- the origin of an entry: to record that a state write made it, and no person (RFC 8342
+  §5.3.4 names origins such as `intended`, `system` and `learned`; only that section was read
+  for this item)
