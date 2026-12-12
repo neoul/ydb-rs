@@ -1,0 +1,196 @@
+//! Reading: `get`, subscriptions and the notifications to subscribers.
+
+use super::*;
+
+/// The stale marks of `datastore` that touch `path`.
+fn s_marks(
+    stores: &HashMap<String, Box<dyn Backend>>,
+    datastore: &str,
+    path: &[String],
+) -> Vec<Vec<String>> {
+    stores
+        .get(datastore)
+        .map(|s| s.stale_marks(path))
+        .unwrap_or_default()
+}
+
+impl Hub {
+    pub(super) fn notify_stale(
+        &mut self,
+        out: &mut Vec<Out>,
+        datastore: &str,
+        path: &[String],
+        now: Instant,
+    ) {
+        let targets: Vec<(u64, u64)> = self
+            .subs
+            .matching(datastore, path)
+            .map(|s| (s.conn, s.id))
+            .collect();
+        for (conn, sub) in targets {
+            let notice = Notice::Stale {
+                datastore: datastore.to_owned(),
+                path: path::to_string(path),
+            };
+            let m = Message::Notify { sub, notice };
+            self.send(out, conn, &m, now);
+        }
+    }
+
+    /// Tell every subscriber a change concerns.
+    pub(super) fn notify(
+        &mut self,
+        out: &mut Vec<Out>,
+        datastore: &str,
+        path: &[String],
+        delete: bool,
+        payload: Option<Value>,
+        now: Instant,
+    ) {
+        let targets: Vec<(u64, u64)> = self
+            .subs
+            .matching(datastore, path)
+            .map(|s| (s.conn, s.id))
+            .collect();
+        for (conn, sub) in targets {
+            let notice = Notice::Change {
+                datastore: datastore.to_owned(),
+                path: path::to_string(path),
+                delete,
+                payload: payload.clone(),
+            };
+            let m = Message::Notify { sub, notice };
+            self.send(out, conn, &m, now);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn subscribe(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        id: u64,
+        datastore: &str,
+        pattern: &str,
+        initial: bool,
+        now: Instant,
+    ) {
+        let r = self.known(datastore).and_then(|_| {
+            let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadRequest, e))?;
+            let sub = Sub {
+                conn,
+                id,
+                datastore: datastore.to_owned(),
+                pattern: pat,
+            };
+            let root = sub.root();
+            if self.subs.add(sub) {
+                Ok(root)
+            } else {
+                Err((Code::BadRequest, format!("subscription {id} exists")))
+            }
+        });
+        match r {
+            Err(e) => self.reply(out, conn, Some(id), Err(e), now),
+            Ok(root) => {
+                self.reply(out, conn, Some(id), Ok(None), now);
+                if initial {
+                    let s = self.stores.get_mut(datastore).expect("known datastore");
+                    if let Some(v) = s.get(&root) {
+                        let notice = Notice::Change {
+                            datastore: datastore.to_owned(),
+                            path: path::to_string(&root),
+                            delete: false,
+                            payload: Some(v),
+                        };
+                        let m = Message::Notify { sub: id, notice };
+                        self.send(out, conn, &m, now);
+                    }
+                    // A new subscriber must learn which data is stale (the live
+                    // `stale` message reaches only those who subscribed before).
+                    for mark in s_marks(&self.stores, datastore, &root) {
+                        if self
+                            .subs
+                            .matching(datastore, &mark)
+                            .any(|s| s.conn == conn && s.id == id)
+                        {
+                            let notice = Notice::Stale {
+                                datastore: datastore.to_owned(),
+                                path: path::to_string(&mark),
+                            };
+                            let m = Message::Notify { sub: id, notice };
+                            self.send(out, conn, &m, now);
+                        }
+                    }
+                }
+                let synced = Message::Notify {
+                    sub: id,
+                    notice: Notice::Synced,
+                };
+                self.send(out, conn, &synced, now);
+            }
+        }
+    }
+
+    /// Answer `get`: the content that the hub holds at `path`, and the stale paths that
+    /// touch it. Any peer may read; no owner is asked.
+    pub(super) fn get(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        id: u64,
+        datastore: &str,
+        path_text: &str,
+        now: Instant,
+    ) {
+        let r = self
+            .known(datastore)
+            .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadRequest, e)));
+        let p = match r {
+            Ok(p) => p,
+            Err((c, m)) => {
+                self.send(out, conn, &reply_to(id, Err((c, m))), now);
+                return;
+            }
+        };
+        let stale = s_marks(&self.stores, datastore, &p)
+            .iter()
+            .map(|m| path::to_string(m))
+            .collect();
+        let s = self.stores.get_mut(datastore).expect("known datastore");
+        let reply = Reply {
+            id,
+            result: Ok(s.get(&p)),
+            stale,
+        };
+        let m = Message::Reply { to: None, reply };
+        let bytes = m.to_bytes();
+        if bytes.len() > self.cfg.max_frame {
+            let msg = format!("the answer is larger than {} bytes", self.cfg.max_frame);
+            let e = (Code::BadRequest, msg);
+            self.send(out, conn, &reply_to(id, Err(e)), now);
+            return;
+        }
+        self.send_bytes(out, conn, bytes, now);
+    }
+
+    /// Answer `peers`: all the peers, or those called `name`.
+    pub(super) fn list_peers(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        id: u64,
+        name: Option<String>,
+        now: Instant,
+    ) {
+        let list: Vec<Value> = self
+            .dir
+            .list()
+            .into_iter()
+            .filter(|p| name.as_ref().is_none_or(|n| p.name == *n))
+            .map(|p| p.describe())
+            .collect();
+        let peers = Value::Map(vec![("peers".into(), Value::List(list))]);
+        self.send(out, conn, &reply_to(id, Ok(Some(peers))), now);
+    }
+}

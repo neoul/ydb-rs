@@ -224,16 +224,16 @@ Rust `Error` variant는 `ydb/src/error.rs`에 있습니다.
 
 ## IPC hub와 peer (새 구조)
 
-설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자에게 **요청**합니다.
+설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자를 **호출**(`call`)합니다. 메시지는 `request`, `reply`, `notify` 셋이고, 하는 일은 `op`가 정합니다(docs/ipc-design.md의 "Structure").
 
 ```sh
 yhub --daemon --listen unix:///run/ydb.sock --pid-file /run/ydb.pid --log-file /var/log/yhub.log
 export YDB_HUB=unix:///run/ydb.sock                 # 또는 ypeer --addr ...
-ypeer put /system/fan 'speed: 10'                   # claim 후 쓰기 (put은 접속이 끊겨도 data를 남김)
+ypeer merge /system/fan 'speed: 10'                 # claim 후 쓰기 (접속이 끊겨도 data를 남김)
 ypeer get /system/fan
 ypeer watch '/system/**'                         # 현재 내용, synced, 이후 변경
-ypeer serve /svc 'state: reset' &                # /svc를 claim하고 요청에 답함
-ypeer request /svc/reset 'kind: hard'            # 소유자에게 요청
+ypeer serve /svc 'state: reset' &                # /svc를 claim하고 호출에 답함
+ypeer call /svc/reset 'kind: hard'               # 소유자에게 동작 요청
 ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
 ```
 
@@ -248,7 +248,7 @@ Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub 
 
 ## 미완료 항목
 
-- **IPC hub**: 첫 구현의 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `session` datastore와 schema 없음(스키마 검사·lock·commit), 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, C/C++/Python/TypeScript 바인딩 없음, `Ydb::connect/serve/sync`는 아직 옛 프로토콜.
+- **IPC hub**: 첫 구현의 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `write_permission: any` datastore와 schema 없음(스키마 검사·lock·commit), 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, C/C++/Python/TypeScript 바인딩 없음, `Ydb::connect/serve/sync`는 아직 옛 프로토콜.
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 

@@ -5,9 +5,9 @@ Status: proposal (2026-12-11). Part of [architecture.md](architecture.md).
 This document shows what `netconfd` receives from a NETCONF client, what it sends to the hub,
 and what it returns. The NETCONF examples follow RFC 6241. The hub messages mix two kinds:
 
-- Built: `subscribe`, `state`, `synced`, `request`, `response`, `ack`, and the fields they
-  have today ([ipc-design.md](ipc-design.md)).
-- Proposed: the datastore `cmd`, the path `/cmd/set` and the payload of a `set` request. The field `datastore` exists, but only for `provider` datastores without a schema. These are marked `# proposed` in the samples.
+- Built: the messages `request`, `reply` and `notify`, the operations `subscribe` and `call`,
+  and their fields ([ipc-design.md](ipc-design.md), "Structure").
+- Proposed: the datastore `cmd`, the path `/cmd/set` and the payload of a `set` call. The field `datastore` exists, but only for `owner` datastores without a schema. These are marked `# proposed` in the samples.
 
 The gNMI mapping has no samples yet (O3).
 
@@ -55,22 +55,24 @@ path, without a filter: `netconfd` applies the NETCONF filter itself. It also li
 paths.
 
 ```yaml
-type: subscribe
+type: request
 id: 5
-datastore: running                         # proposed (session, schema)
+op: subscribe
+datastore: running                         # proposed (any, schema)
 path: /interfaces/interface[name=eth0]
 ```
 
 The hub sends three messages. Each message travels in its own frame.
 
 ```yaml
-type: ack
+type: reply
 id: 5
 status: ok
 ```
 ```yaml
-type: state
+type: notify
 sub: 5
+kind: change
 datastore: running                         # proposed
 path: /interfaces/interface[name=eth0]
 payload:
@@ -79,8 +81,9 @@ payload:
   enabled: "true"
 ```
 ```yaml
-type: synced
+type: notify
 sub: 5
+kind: synced
 ```
 
 `netconfd` writes the XML reply from the payload. Each scalar is text. The schema gives the type.
@@ -105,20 +108,22 @@ RFC 6241 defines `<get>` as configuration plus state. `netconfd` makes two subsc
 the same path. Only the datastore differs. It merges the two payloads.
 
 ```yaml
-type: subscribe
+type: request
 id: 6
-datastore: running                         # proposed (session, schema)
+op: subscribe
+datastore: running                         # proposed (any, schema)
 path: /interfaces/interface[name=eth0]
 ```
 ```yaml
-type: subscribe
+type: request
 id: 7
+op: subscribe
 datastore: operational                     # proposed (schema)
 path: /interfaces/interface[name=eth0]
 ```
 
 The second subscription returns, for example, `oper-status: up`. A provider wrote it. If the
-provider stopped, the hub sends `type: stale` for the path. `netconfd` must decide what to
+provider stopped, the hub sends a `stale` notification for the path. `netconfd` must decide what to
 return then (O6).
 
 ## 4. `<edit-config>`: change the running configuration
@@ -138,14 +143,15 @@ NETCONF request. The default operation is `merge` (RFC 6241 §7.2).
 </rpc>
 ```
 
-`netconfd` does not write the data. It sends a request to the command provider. The fields
-`type`, `id`, `datastore`, `path`, `timeout_ms` and `payload` are built. The content of the
+`netconfd` does not write the data. It sends a `call` to the command provider. The fields
+`type`, `id`, `op`, `datastore`, `path`, `timeout_ms` and `payload` are built. The content of the
 payload and the path `/cmd/set` are proposed (O1).
 
 ```yaml
 type: request
 id: 12
-datastore: cmd                             # provider, no schema
+op: call
+datastore: cmd                             # owner, no schema
 path: /cmd/set                             # proposed
 timeout_ms: 5000
 payload:                                   # proposed
@@ -156,12 +162,12 @@ payload:                                   # proposed
       value: {enabled: "false"}
 ```
 
-The hub adds `from` (the peer id of `netconfd`) and sends the request to the owner of
+The hub adds `from` (the peer id of `netconfd`) and sends the call to the owner of
 `/cmd/set`. The command provider validates the change and writes it to `running` in one
 transaction. Then it answers.
 
 ```yaml
-type: response
+type: reply
 to: netconfd.4f2a
 id: 12
 status: ok
@@ -194,7 +200,7 @@ errors.
 Example. The command provider refuses a value that is outside the range of its type.
 
 ```yaml
-type: response
+type: reply
 to: netconfd.4f2a
 id: 12
 status: error
@@ -219,17 +225,17 @@ Appendix A. The sample `error-path` follows the style of RFC 6241.
 </rpc-reply>
 ```
 
-The wire `response` has no place for `error-app-tag`, `error-path` and the `error-info` of
+The wire `reply` has no place for `error-app-tag`, `error-path` and the `error-info` of
 `unique`. The code `invalid` alone does not select between `invalid-value`, `operation-failed`
 and `data-missing`. The message needs more fields (O2).
 
 ## Remaining work
 
 - O1: the command provider. The path `/cmd/set`, the datastore `cmd` and the payload of a `set`
-  request are not defined. The name of the datastore and the form of `operations` need a
+  call are not defined. The name of the datastore and the form of `operations` need a
   decision ([architecture.md](architecture.md), O2).
-- O2: error fields on the wire. The `response` needs `error-tag`, `error-app-tag`,
-  `error-path` and `error-info`, or one code for each case. The hub has only the nine codes of
+- O2: error fields on the wire. The `reply` needs `error-tag`, `error-app-tag`,
+  `error-path` and `error-info`, or one code for each case. The hub has only the codes of
   [ipc-design.md](ipc-design.md).
 - O3: gNMI samples (`Get`, `Set`, `Subscribe`) are not written. The gNMI specification sections
   3.5 (Subscribe) and the extensions are not read.

@@ -13,12 +13,12 @@ commands:
   info                       print this peer's id, the hub id and the datastores
   find [NAME]                list the peers (all, or those called NAME)
   get PATH                   print the content at PATH
-  put PATH YAML              claim PATH and write YAML there
+  merge PATH YAML            claim PATH and merge YAML there
   delete PATH                claim PATH and delete what is there
   event PATH YAML            claim PATH and send an event
   watch PATTERN              print changes under PATTERN (* one segment, ** any)
-  serve PATH [REPLY_YAML]    claim PATH and answer its requests (default: echo)
-  request PATH [YAML]        send a request to the owner of PATH, print the answer
+  serve PATH [REPLY_YAML]    claim PATH and answer its calls (default: echo)
+  call PATH [YAML]           ask the owner of PATH to do something, print the answer
 
 options:
   -a, --addr ADDR            hub address (default: $YDB_HUB or unix-abstract://yhub)
@@ -27,10 +27,10 @@ options:
   -p, --priority N           claim priority (default 0)
       --on-lost remove|stale|keep
                              what happens to the data when this peer is lost
-                             (put: default keep; serve: default stale)
+                             (merge: default keep; serve: default stale)
       --no-initial           watch: do not print the current content first
   -c, --count N              watch, serve: stop after N messages
-  -T, --timeout MS           request: time out (default 5000)
+  -T, --timeout MS           call: time out (default 5000)
   -h, --help";
 
 fn main() -> ExitCode {
@@ -154,8 +154,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             println!("hub: {}", p.hub_id());
             for d in p.datastores() {
                 match &d.schema {
-                    Some(s) => println!("datastore: {} ({}, schema {s})", d.name, d.write_mode),
-                    None => println!("datastore: {} ({})", d.name, d.write_mode),
+                    Some(s) => {
+                        println!("datastore: {} ({}, schema {s})", d.name, d.write_permission)
+                    }
+                    None => println!("datastore: {} ({})", d.name, d.write_permission),
                 }
             }
             println!("lease_ms: {}", p.lease().as_millis());
@@ -183,7 +185,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 None => return Err("nothing there".into()),
             }
         }
-        "put" => {
+        "merge" => {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
             p.claim(
                 &inst,
@@ -191,7 +193,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 o.priority,
                 o.on_lost.as_deref().unwrap_or("keep"),
             )?;
-            p.write(&inst, path, yaml, false)?;
+            p.merge(&inst, path, yaml, false)?;
         }
         "delete" => {
             let path = arg(0, "PATH")?;
@@ -212,12 +214,12 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 for i in p.poll(Duration::from_millis(200))? {
                     n += 1;
                     match i {
-                        Incoming::State {
+                        Incoming::Change {
                             path,
                             yaml: Some(y),
                             ..
-                        } => println!("state {path}\n{y}"),
-                        Incoming::State {
+                        } => println!("change {path}\n{y}"),
+                        Incoming::Change {
                             path, yaml: None, ..
                         } => println!("delete {path}"),
                         Incoming::Event { path, yaml, .. } => {
@@ -244,17 +246,17 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let mut n = 0usize;
             while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
                 for i in p.poll(Duration::from_millis(200))? {
-                    if let Incoming::Request(r) = i {
+                    if let Incoming::Call(r) = i {
                         n += 1;
-                        println!("request {} {} from {}", r.id, r.path, r.from);
+                        println!("call {} {} from {}", r.id, r.path, r.from);
                         let answer = reply.clone().or_else(|| r.payload.clone());
                         p.respond(&r, answer.as_deref())?;
                     }
                 }
             }
         }
-        "request" => {
-            let a = p.request(
+        "call" => {
+            let a = p.call(
                 &inst,
                 arg(0, "PATH")?,
                 args.get(1).map(String::as_str),
@@ -276,7 +278,7 @@ mod tests {
     fn info(name: &str) -> DatastoreInfo {
         DatastoreInfo {
             name: name.into(),
-            write_mode: "provider".into(),
+            write_permission: "owner".into(),
             schema: None,
         }
     }

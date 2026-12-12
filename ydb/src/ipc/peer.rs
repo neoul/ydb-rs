@@ -14,11 +14,13 @@ use std::time::{Duration, Instant};
 use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
-use super::message::{Ack, Code, Message, OnLost, Op, Reply};
+use super::message::{Code, Message, Notice, Reply};
+use super::op::{Ack, Change, EditKind, OnLost, Operation};
 use super::session::{Hello, Range, Role, Session};
 use super::transport::{self, Channel, Limits, Queued};
 use super::wire::{self, Value};
 use crate::error::{Error, Result};
+use crate::{Edit, EditOp};
 
 /// How a peer introduces itself.
 #[derive(Clone, Debug)]
@@ -65,7 +67,7 @@ pub struct PeerSummary {
 
 /// A request to answer with [`Peer::respond`] or [`Peer::respond_error`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IncomingRequest {
+pub struct IncomingCall {
     /// The requester's peer id (set by the hub).
     pub from: String,
     /// The requester's id for the request.
@@ -84,7 +86,7 @@ pub struct IncomingRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Incoming {
     /// A change under a subscription.
-    State {
+    Change {
         /// The subscription (the number [`Peer::subscribe`] returned).
         sub: u64,
         /// Where the change is.
@@ -113,9 +115,9 @@ pub enum Incoming {
         /// The subscription.
         sub: u64,
     },
-    /// A request to answer with [`Peer::respond`] or [`Peer::respond_error`].
-    Request(IncomingRequest),
-    /// The requester gave up (or is gone).
+    /// A call to answer with [`Peer::respond`] or [`Peer::respond_error`].
+    Call(IncomingCall),
+    /// The caller gave up (or is gone).
     Cancelled {
         /// The requester's peer id.
         from: String,
@@ -146,8 +148,8 @@ pub struct Content {
 pub struct DatastoreInfo {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// `provider` or `session`.
-    pub write_mode: String,
+    /// `owner` or `any`.
+    pub write_permission: String,
     /// The name of the schema of the datastore, if it has one.
     pub schema: Option<String>,
 }
@@ -240,7 +242,7 @@ impl Peer {
                             .into_iter()
                             .map(|i| DatastoreInfo {
                                 name: i.name,
-                                write_mode: i.write_mode,
+                                write_permission: i.write_permission,
                                 schema: i.schema,
                             })
                             .collect();
@@ -348,41 +350,36 @@ impl Peer {
 
     fn keep(&mut self, m: Message) {
         let i = match m {
-            Message::State {
-                sub: Some(sub),
-                path,
-                op,
-                payload,
-                ..
-            } => Incoming::State {
-                sub,
-                path,
-                yaml: if op == Op::Delete {
-                    None
-                } else {
-                    yaml_of(&payload)
+            Message::Notify { sub, notice } => match notice {
+                Notice::Change {
+                    path,
+                    delete,
+                    payload,
+                    ..
+                } => Incoming::Change {
+                    sub,
+                    path,
+                    yaml: if delete { None } else { yaml_of(&payload) },
                 },
+                Notice::Event { path, payload, .. } => Incoming::Event {
+                    sub,
+                    path,
+                    yaml: yaml_of(&payload),
+                },
+                Notice::Stale { path, .. } => Incoming::Stale { sub, path },
+                Notice::Synced => Incoming::Synced { sub },
             },
-            Message::Event {
-                sub: Some(sub),
-                path,
-                payload,
-                ..
-            } => Incoming::Event {
-                sub,
-                path,
-                yaml: yaml_of(&payload),
-            },
-            Message::Stale { sub, path, .. } => Incoming::Stale { sub, path },
-            Message::Synced { sub } => Incoming::Synced { sub },
             Message::Request {
-                id,
+                id: Some(id),
                 from,
-                datastore,
-                path,
-                timeout_ms,
-                payload,
-            } => Incoming::Request(IncomingRequest {
+                op:
+                    Operation::Call {
+                        datastore,
+                        path,
+                        timeout_ms,
+                        payload,
+                    },
+            } => Incoming::Call(IncomingCall {
                 from: from.unwrap_or_default(),
                 id,
                 datastore,
@@ -390,9 +387,13 @@ impl Peer {
                 timeout_ms: timeout_ms.unwrap_or(0),
                 payload: yaml_of(&payload),
             }),
-            Message::Cancel { id, from } => Incoming::Cancelled {
+            Message::Request {
+                from,
+                op: Operation::Cancel { target },
+                ..
+            } => Incoming::Cancelled {
                 from: from.unwrap_or_default(),
-                id,
+                id: target,
             },
             Message::Session(Session::Error(e)) => Incoming::Error {
                 code: e.code.as_str().to_owned(),
@@ -408,29 +409,21 @@ impl Peer {
 
     /// Wait for the reply to `id`, keeping everything else.
     fn wait_reply(&mut self, id: u64, timeout: Duration) -> Result<Reply> {
-        self.wait_content(id, timeout).map(|(r, _)| r)
-    }
-
-    /// Like `wait_reply`, with the `stale` paths of a `response` to `get`.
-    fn wait_content(&mut self, id: u64, timeout: Duration) -> Result<(Reply, Vec<String>)> {
         let deadline = Instant::now() + timeout;
         loop {
             let mut found = None;
             // Messages that arrived with the reply are kept, not dropped.
             for m in self.receive(deadline)? {
                 match m {
-                    Message::Ack(r) if r.id == id && found.is_none() => {
-                        found = Some((r, Vec::new()))
-                    }
-                    Message::Response { reply, stale, .. } if reply.id == id && found.is_none() => {
-                        found = Some((reply, stale))
+                    Message::Reply { reply, .. } if reply.id == id && found.is_none() => {
+                        found = Some(reply)
                     }
                     other => self.keep(other),
                 }
             }
-            if let Some((r, stale)) = found {
+            if let Some(r) = found {
                 return match r.result {
-                    Ok(_) => Ok((r, stale)),
+                    Ok(_) => Ok(r),
                     Err((c, msg)) => Err(remote(c, msg)),
                 };
             }
@@ -440,11 +433,21 @@ impl Peer {
         }
     }
 
-    fn call(&mut self, build: impl FnOnce(u64) -> Message) -> Result<Reply> {
+    /// Send a request and wait for its reply; returns the id that was used.
+    fn ask(&mut self, op: Operation, timeout: Duration) -> Result<(u64, Reply)> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&build(id))?;
-        self.wait_reply(id, Duration::from_secs(10))
+        self.send(&Message::Request {
+            id: Some(id),
+            from: None,
+            op,
+        })?;
+        Ok((id, self.wait_reply(id, timeout)?))
+    }
+
+    /// Send a request whose reply carries nothing.
+    fn run(&mut self, op: Operation) -> Result<()> {
+        self.ask(op, Duration::from_secs(10)).map(|_| ())
     }
 
     /// Claim `path` (and everything below it) in `datastore`.
@@ -465,111 +468,124 @@ impl Peer {
                 )))
             }
         };
-        self.call(|id| Message::Claim {
-            id: Some(id),
+        self.run(Operation::Claim {
             datastore: datastore.into(),
             path: path.into(),
             priority,
             on_lost,
         })
-        .map(|_| ())
     }
 
     /// Give up a claim; what happens to the data is the claim's `on_lost`.
     pub fn unclaim(&mut self, datastore: &str, path: &str) -> Result<()> {
-        self.call(|id| Message::Unclaim {
-            id: Some(id),
+        self.run(Operation::Unclaim {
             datastore: datastore.into(),
             path: path.into(),
         })
-        .map(|_| ())
     }
 
-    /// Merge `yaml` at `path`. `ignore` drops the write silently when this
-    /// peer does not own the path.
-    pub fn write(&mut self, datastore: &str, path: &str, yaml: &str, ignore: bool) -> Result<()> {
-        let payload = Some(value_of(yaml)?);
-        self.call(|id| Message::State {
-            id: Some(id),
-            ack: Ack::Back2Back,
+    fn send_edit(&mut self, datastore: &str, edits: Vec<Change>, ignore: bool) -> Result<()> {
+        self.run(Operation::Edit {
             datastore: datastore.into(),
-            path: path.into(),
-            op: Op::Merge,
-            payload,
-            sub: None,
+            edits,
+            ack: Ack::Back2Back,
             ignore,
         })
-        .map(|_| ())
     }
 
-    /// Delete the node at `path`.
-    pub fn delete(&mut self, datastore: &str, path: &str) -> Result<()> {
-        self.call(|id| Message::State {
-            id: Some(id),
-            ack: Ack::Back2Back,
-            datastore: datastore.into(),
+    /// Merge `yaml` at `path`. `ignore` drops the edit silently when this
+    /// peer does not own the path.
+    pub fn merge(&mut self, datastore: &str, path: &str, yaml: &str, ignore: bool) -> Result<()> {
+        let change = Change {
+            kind: EditKind::Merge,
             path: path.into(),
-            op: Op::Delete,
+            payload: Some(value_of(yaml)?),
+        };
+        self.send_edit(datastore, vec![change], ignore)
+    }
+
+    /// Delete the node at `path`. It is an error if there is none.
+    pub fn delete(&mut self, datastore: &str, path: &str) -> Result<()> {
+        let change = Change {
+            kind: EditKind::Delete,
+            path: path.into(),
             payload: None,
-            sub: None,
-            ignore: false,
-        })
-        .map(|_| ())
+        };
+        self.send_edit(datastore, vec![change], false)
+    }
+
+    /// Make several changes at once: the hub applies all of them, or none. `ignore` drops
+    /// the whole edit silently when this peer does not own one of the paths. A datastore
+    /// without a schema has no `insert`.
+    pub fn edit(&mut self, datastore: &str, edits: &[Edit], ignore: bool) -> Result<()> {
+        let mut changes = Vec::new();
+        for e in edits {
+            let kind = match e.op {
+                EditOp::Merge => EditKind::Merge,
+                EditOp::Replace => EditKind::Replace,
+                EditOp::Create => EditKind::Create,
+                EditOp::Delete => EditKind::Delete,
+                EditOp::Remove => EditKind::Remove,
+                EditOp::None => {
+                    return Err(Error::InvalidValue("the hub has no `none` edit".into()))
+                }
+            };
+            if e.insert.is_some() {
+                return Err(Error::InvalidValue(
+                    "`insert` needs a datastore with a schema".into(),
+                ));
+            }
+            changes.push(Change {
+                kind,
+                path: e.path.clone(),
+                payload: e.yaml.as_deref().map(value_of).transpose()?,
+            });
+        }
+        self.send_edit(datastore, changes, ignore)
     }
 
     /// Send an event (not stored) under `path`.
     pub fn event(&mut self, datastore: &str, path: &str, yaml: &str) -> Result<()> {
         let payload = Some(value_of(yaml)?);
-        self.call(|id| Message::Event {
-            id: Some(id),
+        self.run(Operation::Event {
             datastore: datastore.into(),
             path: path.into(),
             payload,
-            sub: None,
         })
-        .map(|_| ())
     }
 
     /// Subscribe to `pattern`; the returned number tags what arrives for it.
     /// With `initial`, the current content comes first, then `Synced`.
     pub fn subscribe(&mut self, datastore: &str, pattern: &str, initial: bool) -> Result<u64> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(&Message::Subscribe {
-            id,
+        let op = Operation::Subscribe {
             datastore: datastore.into(),
             path: pattern.into(),
             initial,
-        })?;
-        self.wait_reply(id, Duration::from_secs(10))?;
-        Ok(id)
+        };
+        self.ask(op, Duration::from_secs(10)).map(|(id, _)| id)
     }
 
     /// End a subscription.
     pub fn unsubscribe(&mut self, sub: u64) -> Result<()> {
-        self.call(|id| Message::Unsubscribe { id: Some(id), sub })
-            .map(|_| ())
+        self.run(Operation::Unsubscribe { sub })
     }
 
-    /// The content at `path` now, read once with the message `get`. The answer also
+    /// The content at `path` now, read once with the operation `get`. The answer also
     /// names the stale paths that touch it.
     pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(&Message::Get {
-            id,
+        let op = Operation::Get {
             datastore: datastore.into(),
             path: path.into(),
-        })?;
-        let (reply, stale) = self.wait_content(id, Duration::from_secs(10))?;
+        };
+        let (_, reply) = self.ask(op, Duration::from_secs(10))?;
         Ok(Content {
             yaml: yaml_of(&reply.result.ok().flatten()),
-            stale,
+            stale: reply.stale,
         })
     }
 
-    /// Send a request to the owner of `path` and wait for the answer (YAML).
-    pub fn request(
+    /// Ask the owner of `path` to do something and wait for the answer (YAML).
+    pub fn call(
         &mut self,
         datastore: &str,
         path: &str,
@@ -577,65 +593,52 @@ impl Peer {
         timeout: Duration,
     ) -> Result<Option<String>> {
         let payload = yaml.map(value_of).transpose()?;
-        let id = self.next_id;
-        self.next_id += 1;
         let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-        self.send(&Message::Request {
-            id,
-            from: None,
+        let op = Operation::Call {
             datastore: datastore.into(),
             path: path.into(),
             timeout_ms: Some(ms),
             payload,
-        })?;
+        };
         // The hub answers `timeout` itself; wait a little longer than it.
-        let r = self.wait_reply(id, timeout + Duration::from_secs(2))?;
+        let (_, r) = self.ask(op, timeout + Duration::from_secs(2))?;
         Ok(r.result.ok().flatten().map(|v| wire::emit(&v)))
     }
 
-    /// Answer a request.
-    pub fn respond(&mut self, req: &IncomingRequest, yaml: Option<&str>) -> Result<()> {
-        let payload = yaml.map(value_of).transpose()?;
-        self.send(&Message::Response {
-            to: Some(req.from.clone()),
-            stale: Vec::new(),
+    fn answer_call(
+        &mut self,
+        call: &IncomingCall,
+        result: std::result::Result<Option<Value>, (Code, String)>,
+    ) -> Result<()> {
+        self.send(&Message::Reply {
+            to: Some(call.from.clone()),
             reply: Reply {
-                id: req.id,
-                response: true,
-                result: Ok(payload),
+                id: call.id,
+                result,
+                stale: Vec::new(),
             },
         })
     }
 
-    /// Answer a request with an error (`denied`, `invalid`, ...).
-    pub fn respond_error(
-        &mut self,
-        req: &IncomingRequest,
-        code: &str,
-        message: &str,
-    ) -> Result<()> {
+    /// Answer a call.
+    pub fn respond(&mut self, call: &IncomingCall, yaml: Option<&str>) -> Result<()> {
+        let payload = yaml.map(value_of).transpose()?;
+        self.answer_call(call, Ok(payload))
+    }
+
+    /// Answer a call with an error (`denied`, `invalid`, ...).
+    pub fn respond_error(&mut self, call: &IncomingCall, code: &str, message: &str) -> Result<()> {
         let code = Code::parse(code)
             .ok_or_else(|| Error::InvalidValue(format!("unknown error code `{code}`")))?;
-        self.send(&Message::Response {
-            to: Some(req.from.clone()),
-            stale: Vec::new(),
-            reply: Reply {
-                id: req.id,
-                response: true,
-                result: Err((code, message.to_owned())),
-            },
-        })
+        self.answer_call(call, Err((code, message.to_owned())))
     }
 
     /// The peers the hub knows, all or those called `name`.
     pub fn peers(&mut self, name: Option<&str>) -> Result<Vec<PeerSummary>> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(&Message::Peers {
-            id,
+        let op = Operation::Peers {
             name: name.map(str::to_owned),
-        })?;
-        let r = self.wait_reply(id, Duration::from_secs(10))?;
+        };
+        let (_, r) = self.ask(op, Duration::from_secs(10))?;
         let Some(Value::Map(m)) = r.result.ok().flatten() else {
             return Err(Error::Protocol("`peers` answered without a list".into()));
         };
