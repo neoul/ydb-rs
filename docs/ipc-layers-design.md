@@ -1,6 +1,6 @@
 # IPC layers: messages and operations
 
-Status: design for the owner's approval (2026-12-12). No code follows this document yet.
+Status: approved by the owner (2026-12-12). The work order is below. The wire is not changed yet.
 The code and [ipc-design.md](ipc-design.md) still use the message types of today.
 
 ## Problem
@@ -207,13 +207,20 @@ The full picture of the daemons and datastores stays in [architecture.md](archit
 
 ## Work order
 
-1. Split `ipc/hub/mod.rs` (2187 lines) by operation group: claims and writes, subscriptions,
-   calls. No behavior change.
+The owner approved the design and this order (2026-12-12).
+
+1. Split `ipc/hub/mod.rs` by operation group: `read.rs` (get, subscriptions, peers,
+   notifications), `write.rs`, `ownership.rs` and `delivery.rs` (events and calls). Move the
+   tests to `tests.rs`. No behavior change, and the number of tests stays the same.
 2. Change the wire to `request`, `reply` and `notify`, with `edit`, `write_permission` and the
-   other names of this document. The
-   codec, the hub, the peer, `ypeer`, the tests and `ipc-design.md` change in one pull
-   request, because old and new peers cannot talk to each other.
+   other names of this document. The codec, the hub, the peer, `ypeer`, `yhub` and the tests
+   change in one pull request, because old and new peers cannot talk to each other.
 3. O1: the `any` datastores and their operations.
+
+**Required by the owner:** this structure is the core logic of the IPC. When the work is
+complete, [ipc-design.md](ipc-design.md) MUST explain it: the layers, the three message types,
+the datastore settings, the operation groups and the notifications. Step 2 writes it there,
+and this document then keeps only the decisions and the history.
 
 Each rule of the message and operation tables gets a test with a success case and a failure
 case.
