@@ -362,3 +362,16 @@ fn ypeer_refuses_a_datastore_that_the_hub_does_not_have() {
     assert!(peer(&d, &["info"]).status.success());
     assert!(peer(&d, &["find"]).status.success());
 }
+
+#[test]
+fn get_warns_about_stale_data_on_standard_error() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let o = peer(&d, &["put", "/sys/fan", "speed: 10", "--on-lost", "stale"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["get", "/sys"]);
+    assert!(out(&o).contains("speed: 10"), "{}", err(&o));
+    assert!(err(&o).contains("stale: /sys/fan"), "{}", err(&o));
+    let o = peer(&d, &["get", "/other"]);
+    assert!(!err(&o).contains("stale"), "{}", err(&o));
+}

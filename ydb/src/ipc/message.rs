@@ -178,12 +178,20 @@ pub(crate) enum Message {
     Response {
         to: Option<String>,
         reply: Reply,
+        /// Hub to peer, in the reply to `get`: the stale paths that touch the answer.
+        stale: Vec<String>,
     },
     Ack(Reply),
     /// Requester to hub, hub to owner.
     Cancel {
         id: u64,
         from: Option<String>,
+    },
+    /// Read the content at a path once. The hub answers with a `response`.
+    Get {
+        id: u64,
+        datastore: String,
+        path: String,
     },
     /// Ask the hub for the peers (all, or those called `name`).
     Peers {
@@ -344,6 +352,24 @@ fn message_from(ty: &str, v: &Value) -> Result<Message, String> {
         "response" => Message::Response {
             to: opt_text(v, "to")?,
             reply: reply_from(v, true)?,
+            stale: match v.get("stale") {
+                None => Vec::new(),
+                Some(l) => l
+                    .as_list()
+                    .ok_or("`stale` must be a list of paths")?
+                    .iter()
+                    .map(|p| {
+                        p.as_str()
+                            .map(str::to_owned)
+                            .ok_or("`stale` must be a list of paths")
+                    })
+                    .collect::<Result<_, _>>()?,
+            },
+        },
+        "get" => Message::Get {
+            id: num(v, "id")?,
+            datastore: text(v, "datastore")?.to_owned(),
+            path: text(v, "path")?.to_owned(),
         },
         "ack" => Message::Ack(reply_from(v, false)?),
         "cancel" => Message::Cancel {
@@ -511,12 +537,26 @@ impl Message {
                     m.push(("payload".into(), p.clone()));
                 }
             }
-            Message::Response { to, reply } => {
+            Message::Response { to, reply, stale } => {
                 m.push(s("type", "response"));
                 if let Some(t) = to {
                     m.push(s("to", t));
                 }
                 reply_fields(reply, &mut m);
+                if !stale.is_empty() {
+                    let l = stale.iter().map(|p| Value::Scalar(p.clone())).collect();
+                    m.push(("stale".into(), Value::List(l)));
+                }
+            }
+            Message::Get {
+                id,
+                datastore,
+                path,
+            } => {
+                m.push(s("type", "get"));
+                m.push(s("id", id));
+                m.push(s("datastore", datastore));
+                m.push(s("path", path));
             }
             Message::Ack(reply) => {
                 m.push(s("type", "ack"));
@@ -564,7 +604,7 @@ impl Message {
                 code: ErrorCode::BadRequest,
                 message: "`type` is missing".into(),
             })?;
-        const OURS: [&str; 13] = [
+        const OURS: [&str; 14] = [
             "claim",
             "unclaim",
             "state",
@@ -578,6 +618,7 @@ impl Message {
             "ack",
             "cancel",
             "peers",
+            "get",
         ];
         if OURS.contains(&ty) {
             message_from(ty, v).map_err(|message| Invalid {
@@ -671,6 +712,7 @@ mod tests {
                 payload: Some(doc()),
             },
             Message::Response {
+                stale: Vec::new(),
                 to: Some("a.1234".into()),
                 reply: Reply {
                     id: 7,
@@ -679,6 +721,7 @@ mod tests {
                 },
             },
             Message::Response {
+                stale: Vec::new(),
                 to: None,
                 reply: Reply {
                     id: 7,
@@ -691,6 +734,20 @@ mod tests {
                 response: false,
                 result: Ok(None),
             }),
+            Message::Get {
+                id: 9,
+                datastore: "main".into(),
+                path: "/system".into(),
+            },
+            Message::Response {
+                stale: vec!["/a".into(), "/b/c".into()],
+                to: None,
+                reply: Reply {
+                    id: 9,
+                    response: true,
+                    result: Ok(None),
+                },
+            },
             Message::Cancel { id: 7, from: None },
             Message::Peers {
                 id: 8,
@@ -734,6 +791,10 @@ mod tests {
             "type: response\nid: 1\nstatus: error\ncode: whoops\n",
             "type: ack\nstatus: ok\n",
             "type: cancel\n",
+            "type: get\ndatastore: main\npath: /a\n",
+            "type: get\nid: 1\ndatastore: main\n",
+            "type: response\nid: 1\nstatus: ok\nstale: /a\n",
+            "type: response\nid: 1\nstatus: ok\nstale: [{a: b}]\n",
             "type: peers\nid: 1\nname: [a]\n",
         ] {
             assert_eq!(read(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");

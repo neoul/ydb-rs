@@ -117,7 +117,9 @@ When a peer is lost, each of its claims is **released**: the next-highest-priori
 path takes over, and if there is none the path has no owner. What happens to the data the
 lost provider wrote is a per-claim option `on_lost`: `remove` (delete it, subscribers see
 deletes), `stale` (keep it and mark it as stale) or `keep` (keep it, as today). Default
-`stale`. (The default is my call; `open`: what a "stale" mark looks like to consumers.)
+`stale`. (The default is my call.) A consumer learns of a mark in three ways: the message `stale` when
+the owner is lost, the message `stale` after the initial content of a new subscription (before
+`synced`), and the field `stale` in the reply to `get`.
 Zenoh does the equivalent with liveliness tokens that turn into a Delete when dropped.
 
 ## Subscriptions
@@ -133,6 +135,31 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
   needs a filter subscribes with `**` and filters itself. A pattern that is not an absolute
   path is answered with `bad_request`. The hub matches by comparing segments only.
 
+## Reading once: `get`
+
+(Owner's direction, 2026-12-12.) `get` reads the content at one path without a subscription.
+The hub answers itself; it does not ask the owner, and any peer may read.
+
+```yaml
+type: get                 # peer -> hub
+id: 11
+datastore: operational
+path: /interfaces/interface[name=eth0]
+
+type: response            # hub -> peer
+id: 11
+status: ok
+payload:                  # no `payload` if there is nothing at the path (status is still ok)
+  oper-status: up
+stale: [/interfaces/interface[name=eth0]]   # only if a stale mark touches the path
+```
+
+- The path has no wildcard (`bad_request`). An unknown datastore is `bad_request`.
+- The hub runs on one thread, so the answer is the content of one moment.
+- `stale` lists the stale marks at, below or above the path. A mark means the data at and below
+  it belongs to a provider that is gone.
+- An answer that is larger than `max_frame` is `bad_request`. Read a smaller part.
+
 ## Requests, answers and acknowledgements
 
 Rule: **every message that carries an `id` gets exactly one terminal reply, and a message
@@ -145,6 +172,7 @@ owner's request, the details are my calls unless marked.)
 | Message with an `id` | Terminal reply | Notes |
 |---|---|---|
 | `request` | `response` (`status: ok` or `error`) | from the owner, or an error from the hub |
+| `get` | `response` (`status: ok` or `error`) | from the hub, with the content that it holds (see "Reading once") |
 | `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `session` datastore); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
 | `subscribe` | `ack` (`status: ok` or `error`) | after it, the data comes as `state` messages tagged `sub: <id>`; the end of the initial content is a `synced` message with the same `sub` |
 | `cancel` | none | tells the hub to drop a pending request (see below) |
@@ -843,8 +871,9 @@ is only an approximation:
   initial phase with `synced` (also with `initial: false`, then with no content before it).
 - **Stale:** a lost or unclaiming provider's data is marked stale (kept in the store, a
   `stale` message goes to concerned subscribers); a write at or above the marked path clears
-  it, a write below it does not. The mark is not part of the initial content, so a new
-  subscriber cannot tell stale from current data. `on_lost: remove` deletes the subtree and
+  it, a write below it does not. A new subscription with `initial` gets a `stale` message for
+  each mark that concerns it, after the content and before `synced`. No message says that a
+  mark is gone: the new `state` says it. `on_lost: remove` deletes the subtree and
   puts back what other providers own below it (subscribers see a delete, then those writes).
 - **`ack: end2end`** behaves as `back2back`: the hub applies and queues in one step.
 - **Requests:** as designed (`from` set by the hub, the checks, `busy` at 1024, default 5000

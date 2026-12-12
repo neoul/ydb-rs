@@ -109,9 +109,9 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
         .unwrap();
 
     // a snapshot of what is there now
-    let y = ui.snapshot("main", "/system/fan").unwrap().unwrap();
+    let y = ui.get("main", "/system/fan").unwrap().yaml.unwrap();
     assert!(y.contains("speed: 10"), "{y}");
-    assert_eq!(ui.snapshot("main", "/system/led").unwrap(), None);
+    assert_eq!(ui.get("main", "/system/led").unwrap().yaml, None);
 
     // a subscription gets the content, Synced, then changes
     let sub = ui.subscribe("main", "/system/**", true).unwrap();
@@ -258,11 +258,17 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
     drop(fan);
     let i = wait_for(&mut ui, |i| matches!(i, Incoming::Stale { .. }));
     assert!(matches!(i, Incoming::Stale { path, .. } if path == "/fan"));
-    assert!(ui
-        .snapshot("main", "/fan")
-        .unwrap()
-        .unwrap()
-        .contains("speed: 1"));
+    let c = ui.get("main", "/fan").unwrap();
+    assert!(c.yaml.unwrap().contains("speed: 1"));
+    assert_eq!(c.stale, ["/fan"]);
+    // a peer that subscribes now learns it too
+    let late = ui.subscribe("main", "/fan", true).unwrap();
+    wait_for(
+        &mut ui,
+        |i| matches!(i, Incoming::Stale { sub, path } if *sub == late && path == "/fan"),
+    );
+    assert_eq!(code(ui.get("nope", "/fan").unwrap_err()), "bad_request");
+    assert_eq!(code(ui.get("main", "/*").unwrap_err()), "bad_request");
 }
 
 #[test]

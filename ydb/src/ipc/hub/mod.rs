@@ -69,6 +69,18 @@ pub(crate) struct Hub {
     limits: Limits,
 }
 
+/// The stale marks of `datastore` that touch `path`.
+fn s_marks(
+    stores: &HashMap<String, Box<dyn Backend>>,
+    datastore: &str,
+    path: &[String],
+) -> Vec<Vec<String>> {
+    stores
+        .get(datastore)
+        .map(|s| s.stale_marks(path))
+        .unwrap_or_default()
+}
+
 fn error_reply(id: u64, response: bool, code: Code, msg: impl Into<String>) -> Message {
     let reply = Reply {
         id,
@@ -76,7 +88,11 @@ fn error_reply(id: u64, response: bool, code: Code, msg: impl Into<String>) -> M
         result: Err((code, msg.into())),
     };
     if response {
-        Message::Response { to: None, reply }
+        Message::Response {
+            to: None,
+            reply,
+            stale: Vec::new(),
+        }
     } else {
         Message::Ack(reply)
     }
@@ -322,7 +338,12 @@ impl Hub {
             } => self.request(
                 out, conn, peer, id, &datastore, &path, timeout_ms, payload, now,
             ),
-            Message::Response { to, reply } => self.response(out, conn, to, reply, now),
+            Message::Response { to, reply, .. } => self.response(out, conn, to, reply, now),
+            Message::Get {
+                id,
+                datastore,
+                path,
+            } => self.get(out, conn, id, &datastore, &path, now),
             Message::Cancel { id, .. } => self.cancel(out, peer, id, now),
             Message::Peers { id, name } => {
                 let list: Vec<Value> = self
@@ -337,7 +358,16 @@ impl Hub {
                     response: true,
                     result: Ok(Some(Value::Map(vec![("peers".into(), Value::List(list))]))),
                 };
-                self.send(out, conn, &Message::Response { to: None, reply }, now);
+                self.send(
+                    out,
+                    conn,
+                    &Message::Response {
+                        to: None,
+                        reply,
+                        stale: Vec::new(),
+                    },
+                    now,
+                );
             }
             Message::Stale { .. } | Message::Synced { .. } | Message::Ack(_) => self
                 .protocol_error(
@@ -642,10 +672,76 @@ impl Hub {
                         };
                         self.send(out, conn, &m, now);
                     }
+                    // A new subscriber must learn which data is stale (the live
+                    // `stale` message reaches only those who subscribed before).
+                    for mark in s_marks(&self.stores, datastore, &root) {
+                        if self
+                            .subs
+                            .matching(datastore, &mark)
+                            .any(|s| s.conn == conn && s.id == id)
+                        {
+                            let m = Message::Stale {
+                                datastore: datastore.to_owned(),
+                                path: path::to_string(&mark),
+                                sub: id,
+                            };
+                            self.send(out, conn, &m, now);
+                        }
+                    }
                 }
                 self.send(out, conn, &Message::Synced { sub: id }, now);
             }
         }
+    }
+
+    /// Answer `get`: the content that the hub holds at `path`, and the stale paths that
+    /// touch it. Any peer may read; no owner is asked.
+    fn get(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        id: u64,
+        datastore: &str,
+        path_text: &str,
+        now: Instant,
+    ) {
+        let r = self
+            .known(datastore)
+            .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadRequest, e)));
+        let p = match r {
+            Ok(p) => p,
+            Err((c, m)) => {
+                self.send(out, conn, &error_reply(id, true, c, m), now);
+                return;
+            }
+        };
+        let stale = s_marks(&self.stores, datastore, &p)
+            .iter()
+            .map(|m| path::to_string(m))
+            .collect();
+        let s = self.stores.get_mut(datastore).expect("known datastore");
+        let reply = Reply {
+            id,
+            response: true,
+            result: Ok(s.get(&p)),
+        };
+        let m = Message::Response {
+            to: None,
+            reply,
+            stale,
+        };
+        let bytes = m.to_bytes();
+        if bytes.len() > self.cfg.max_frame {
+            let msg = format!("the answer is larger than {} bytes", self.cfg.max_frame);
+            self.send(
+                out,
+                conn,
+                &error_reply(id, true, Code::BadRequest, msg),
+                now,
+            );
+            return;
+        }
+        self.send_bytes(out, conn, bytes, now);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -747,7 +843,11 @@ impl Hub {
         self.send(
             out,
             p.requester_conn,
-            &Message::Response { to: None, reply },
+            &Message::Response {
+                to: None,
+                reply,
+                stale: Vec::new(),
+            },
             now,
         );
     }
@@ -1456,6 +1556,165 @@ mod tests {
         assert_eq!(s.ack_err(ui, 3), Code::BadRequest);
     }
 
+    fn get(s: &mut Sim, c: u64, id: u64, datastore: &str, path: &str) {
+        s.send(
+            c,
+            &Message::Get {
+                id,
+                datastore: datastore.into(),
+                path: path.into(),
+            },
+        );
+    }
+
+    fn content(s: &mut Sim, c: u64) -> (Option<Value>, Vec<String>) {
+        match s.take(c) {
+            Message::Response {
+                reply: Reply { result: Ok(p), .. },
+                stale,
+                ..
+            } => (p, stale),
+            other => panic!("expected a response, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn get_reads_what_the_hub_holds_once_and_any_peer_may_ask() {
+        let mut s = Sim::new();
+        let (p, _) = s.provider("p");
+        let (ui, _) = s.consumer("ui");
+        s.claim(p, 1, "/a", 0, OnLost::Stale);
+        s.ack_ok(p, 1);
+        s.write(p, Some(2), "/a", "x: 1");
+        s.ack_ok(p, 2);
+        get(&mut s, ui, 1, "main", "/a");
+        assert_eq!(content(&mut s, ui), (Some(v("x: \"1\"")), vec![]));
+        get(&mut s, ui, 2, "main", "/nothing");
+        assert_eq!(content(&mut s, ui), (None, vec![]));
+        // no subscription is left behind
+        s.write(p, Some(3), "/a", "x: 2");
+        s.ack_ok(p, 3);
+        s.none(ui);
+    }
+
+    #[test]
+    fn get_of_an_unknown_datastore_or_a_bad_path_is_refused() {
+        let mut s = Sim::new();
+        let (ui, _) = s.consumer("ui");
+        for (id, ds, path) in [(1, "zzz", "/a"), (2, "main", "a"), (3, "main", "/a/*")] {
+            get(&mut s, ui, id, ds, path);
+            match s.take(ui) {
+                Message::Response {
+                    reply:
+                        Reply {
+                            id: i,
+                            result: Err((Code::BadRequest, _)),
+                            ..
+                        },
+                    ..
+                } => assert_eq!(i, id),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_larger_than_the_frame_limit_is_an_error() {
+        let mut s = Sim::with(HubConfig {
+            datastores: vec![Datastore {
+                name: "main".into(),
+                write_mode: "provider".into(),
+                schema: None,
+            }],
+            max_frame: 200,
+            ..HubConfig::default()
+        });
+        let (p, _) = s.provider("p");
+        s.claim(p, 1, "/a", 0, OnLost::Stale);
+        s.ack_ok(p, 1);
+        for i in 0..20 {
+            s.write(p, None, "/a", &format!("key{i}: value-{i}"));
+        }
+        get(&mut s, p, 9, "main", "/a");
+        assert!(matches!(
+            s.take(p),
+            Message::Response {
+                reply: Reply {
+                    result: Err((Code::BadRequest, _)),
+                    ..
+                },
+                ..
+            }
+        ));
+        get(&mut s, p, 10, "main", "/a/key1");
+        assert!(content(&mut s, p).0.is_some(), "a small part still fits");
+    }
+
+    #[test]
+    fn get_and_a_new_subscription_say_which_data_is_stale() {
+        let mut s = Sim::new();
+        let (p, _) = s.provider("p");
+        let (ui, _) = s.consumer("ui");
+        s.claim(p, 1, "/a", 0, OnLost::Stale);
+        s.ack_ok(p, 1);
+        s.write(p, Some(2), "/a", "x: 1");
+        s.ack_ok(p, 2);
+        s.closed_conn(p);
+        // the path itself, a path below it and a path above it
+        for (id, path) in [(1, "/a"), (2, "/a/x"), (3, "/")] {
+            get(&mut s, ui, id, "main", path);
+            assert_eq!(content(&mut s, ui).1, ["/a"], "{path}");
+        }
+        get(&mut s, ui, 4, "main", "/other");
+        assert!(content(&mut s, ui).1.is_empty());
+
+        // a subscription gets the content, then `stale`, then `synced`
+        s.subscribe(ui, 5, "/**");
+        s.ack_ok(ui, 5);
+        assert!(matches!(s.take(ui), Message::State { .. }));
+        assert!(matches!(s.take(ui), Message::Stale { path, sub: 5, .. } if path == "/a"));
+        assert!(matches!(s.take(ui), Message::Synced { sub: 5 }));
+        s.none(ui);
+    }
+
+    #[test]
+    fn stale_is_not_sent_without_initial_content_or_outside_the_pattern_or_after_a_write() {
+        let mut s = Sim::new();
+        let (p, _) = s.provider("p");
+        let (ui, _) = s.consumer("ui");
+        s.claim(p, 1, "/a", 0, OnLost::Stale);
+        s.ack_ok(p, 1);
+        s.write(p, Some(2), "/a", "x: 1");
+        s.ack_ok(p, 2);
+        s.closed_conn(p);
+        s.send(
+            ui,
+            &Message::Subscribe {
+                id: 1,
+                datastore: "main".into(),
+                path: "/**".into(),
+                initial: false,
+            },
+        );
+        s.ack_ok(ui, 1);
+        assert!(matches!(s.take(ui), Message::Synced { sub: 1 }));
+        s.subscribe(ui, 2, "/b/**");
+        s.ack_ok(ui, 2);
+        assert!(matches!(s.take(ui), Message::Synced { sub: 2 }));
+        s.none(ui);
+        // a new owner writes: the data is current again
+        let (q, _) = s.provider("q");
+        s.claim(q, 1, "/a", 0, OnLost::Stale);
+        s.ack_ok(q, 1);
+        s.write(q, Some(2), "/a", "x: 2");
+        s.ack_ok(q, 2);
+        while s.inbox.get(&ui).is_some_and(|i| !i.is_empty()) {
+            s.take(ui);
+        }
+        get(&mut s, ui, 3, "main", "/a");
+        assert_eq!(content(&mut s, ui).1, Vec::<String>::new());
+    }
+
     #[test]
     fn events_reach_subscribers_but_are_not_stored() {
         let mut s = Sim::new();
@@ -1665,6 +1924,7 @@ mod tests {
         s.send(
             p,
             &Message::Response {
+                stale: Vec::new(),
                 to: Some(uid.clone()),
                 reply: Reply {
                     id: 7,
@@ -1675,6 +1935,7 @@ mod tests {
         );
         match s.take(ui) {
             Message::Response {
+                stale: _,
                 to: None,
                 reply:
                     Reply {
@@ -1758,6 +2019,7 @@ mod tests {
         s.request(ui, 7, "/fan", None);
         s.take(p);
         let forged = Message::Response {
+            stale: Vec::new(),
             to: Some(uid.clone()),
             reply: Reply {
                 id: 7,
@@ -1776,6 +2038,7 @@ mod tests {
         s.send(
             p,
             &Message::Response {
+                stale: Vec::new(),
                 to: Some(uid.clone()),
                 reply: Reply {
                     id: 8,
@@ -1787,6 +2050,7 @@ mod tests {
         s.send(
             p,
             &Message::Response {
+                stale: Vec::new(),
                 to: None,
                 reply: Reply {
                     id: 7,
