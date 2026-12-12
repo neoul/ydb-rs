@@ -70,8 +70,10 @@ Each row of the table of messages has a success case and a failure case.
 ## Remaining work
 
 - XPath reads one datastore only (see "What XPath reads")
-- the defaults of an input, an output and a notification are not added to the payload
-  (§7.14.2, §7.14.3, §7.16 require that the receiver behaves as if they are there)
+- **open (the owner wants to think more, 2026-12-13): default values.** The hub does not add
+  the defaults of an input, an output or a notification to the payload. A leaf that is not
+  there stays away. RFC 7950 §7.14.2, §7.14.3 and §7.16 require that the receiver behaves as
+  if the default is there. Either the program of the receiver does it, or the hub fills it in.
 - an `action` or `notification` of a mounted schema is not checked here (the hub has no mounts)
 - a `must` on a large datastore is slow (see "Cost"); the reason is not analyzed. The output
   and `notification` checks are not measured.
