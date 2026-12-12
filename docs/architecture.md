@@ -11,6 +11,10 @@ and the command provider are design only.
 The word "instance" is not used. The hub has datastores. A datastore has a name, a write mode
 and an optional schema (section 5).
 
+The IPC has layers: transport, session, message, operation and content. The message and
+operation layers are under redesign ([ipc-layers-design.md](ipc-layers-design.md)). Until the
+code changes, this document uses the message names of today.
+
 ## 1. The picture
 
 ```mermaid
