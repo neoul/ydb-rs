@@ -307,7 +307,7 @@ view, and `gnmid` handles it. The hub sees only the datastore and the YANG path.
 
 ### 5.4 One schema for configuration and state
 
-Decision D2: the state lives in the datastore `operational`. It uses the same schema as
+Decision D2 (a recommendation, not decided, see section 7): the state lives in the datastore `operational`. It uses the same schema as
 `running`. A separate store with another schema is not needed.
 
 - RFC 8342 §5.3 defines `<operational>` as one datastore. It holds the `config true` and the
