@@ -115,7 +115,8 @@ The **write permission** of a datastore tells who can change its content.
 
 The other settings do not depend on the write permission: `schema`, `validate` (`syntax` or
 `full`) and `persist` (a file). `schema` and `validate` are built
-([schema-datastore-design.md](schema-datastore-design.md)). `persist` is not built.
+([schema-datastore-design.md](schema-datastore-design.md)). `persist` is built
+([persist-design.md](persist-design.md)).
 
 ### Operations
 
@@ -311,7 +312,8 @@ subscription. The hub answers itself. It does not ask the owner, and any peer ma
 - The hub runs on one thread, so the answer is the content of one moment.
 - The `reply` has no `payload` if there is nothing at the path (`status` is still `ok`).
 - `stale` in the `reply` lists the stale marks at, below or above the path. A mark means the
-  data at and below it belongs to a provider that is gone.
+  data at and below it belongs to a provider that is gone, or was loaded with
+  `restore=stale`.
 - An answer that is larger than `max_frame` is `bad_request`. Read a smaller part.
 
 ## Requests, answers and acknowledgements
@@ -1016,7 +1018,7 @@ is only an approximation:
 - **A `full` check delays all requests (to check later):** the hub handles one message at a
   time. The delay is not measured. See
   [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
-- **Datastores:** no saved data, no `candidate` and no `commit`. What a schema does not check yet
+- **Datastores:** no `candidate` and no `commit`. What a schema does not check yet
   is in [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with
   `invalid` and a message. The wire has no `error-tag` yet. A `replace` tells the subscribers a
@@ -1037,7 +1039,8 @@ is only an approximation:
   initial phase with `synced` (also with `initial: false`, then with no content before it).
 - **Stale:** a lost or unclaiming provider's data is marked stale (kept in the store, a
   `stale` notification goes to concerned subscribers); a write at or above the marked path clears
-  it, a write below it does not. A new subscription with `initial` gets a `stale` message for
+  it. A write below it takes only the written part out of the mark: the other children on the
+  way keep a mark ([persist-design.md](persist-design.md)). A new subscription with `initial` gets a `stale` message for
   each mark that concerns it, after the content and before `synced`. No message says that a
   mark is gone: the new `change` says it. `on_lost: remove` deletes the subtree and
   puts back what other providers own below it (subscribers see a delete, then those writes).

@@ -443,3 +443,29 @@ fn yhub_loads_a_schema_and_ypeer_is_told_what_is_invalid() {
     assert!(!o.status.success());
     assert!(err(&o).contains("invalid"), "{}", err(&o));
 }
+
+#[test]
+fn yhub_keeps_the_data_of_a_saved_datastore() {
+    let d = Dir::new();
+    let setting = format!("main:persist={}", d.path("saved").display());
+    let first = hub(&d, &["-D", &setting]);
+    let o = peer(&d, &["merge", "/a", "v: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    drop(first);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    let _second = hub(&d, &["-D", &format!("{setting},restore=stale")]);
+    let o = peer(&d, &["get", "/a"]);
+    assert!(out(&o).contains("v: 1"), "{} {}", out(&o), err(&o));
+    assert!(err(&o).contains("stale"), "{}", err(&o));
+    // settings that do not fit
+    for bad in [
+        "main:restore=stale",
+        "main:persist=x,persist_content=config",
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
+            .args(["--listen", &Dir::new().sock(), "-D", bad])
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{bad}");
+    }
+}

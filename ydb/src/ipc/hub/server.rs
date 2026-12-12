@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use mio::{Events, Interest, Poll, Token};
 
-use super::schemas::Schemas;
+use super::schemas::{SaveSpec, Schemas};
 use super::{Hub, Out};
 use crate::error::Result;
 use crate::ipc::addr::Address;
@@ -253,6 +253,14 @@ pub struct DatastoreSpec {
     /// What a datastore with a schema checks: `syntax` (names, types, keys) or `full`
     /// (every constraint). `None` means `syntax` for `owner` and `full` for `any`.
     pub validate: Option<String>,
+    /// The directory where the datastore is saved. `None` means it is not saved.
+    pub persist: Option<PathBuf>,
+    /// What is saved: `all` (when `None`) or `config`, the `config true` nodes, which
+    /// needs a schema.
+    pub persist_content: Option<String>,
+    /// With `stale`, all data that the hub loads is marked stale. `None` or `current`
+    /// loads it as current.
+    pub restore: Option<String>,
 }
 
 /// A schema that datastores of a hub can name: a set of YANG modules.
@@ -295,6 +303,9 @@ impl DatastoreSpec {
             write_permission: "owner".into(),
             schema: None,
             validate: None,
+            persist: None,
+            persist_content: None,
+            restore: None,
         }
     }
 }
@@ -376,6 +387,14 @@ impl HubServer {
         for d in &opts.datastores {
             if let Some(v) = &d.validate {
                 schemas.validate.insert(d.name.clone(), v.clone());
+            }
+            if d.persist.is_some() || d.persist_content.is_some() || d.restore.is_some() {
+                let spec = SaveSpec {
+                    dir: d.persist.clone(),
+                    content: d.persist_content.clone(),
+                    restore: d.restore.clone(),
+                };
+                schemas.save.insert(d.name.clone(), spec);
             }
         }
         let cfg = HubConfig {

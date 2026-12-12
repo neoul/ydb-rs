@@ -2,6 +2,7 @@
 //! (docs/schema-datastore-design.md, "Configuration").
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::lock::Permission;
@@ -16,15 +17,56 @@ pub(crate) struct Schemas {
     pub sets: HashMap<String, Arc<SchemaSet>>,
     /// Datastore name → `syntax` or `full`, where one was asked for.
     pub validate: HashMap<String, String>,
+    /// Datastore name → how it is saved, where something was asked for.
+    pub save: HashMap<String, SaveSpec>,
+}
+
+/// The `persist`, `persist_content` and `restore` settings of a datastore.
+#[derive(Default)]
+pub(crate) struct SaveSpec {
+    pub dir: Option<PathBuf>,
+    pub content: Option<String>,
+    pub restore: Option<String>,
 }
 
 impl Schemas {
-    /// The store of the datastore `d`.
+    /// The store of the datastore `d`, with its saved data.
     pub(super) fn store(
         &self,
         d: &Datastore,
         permission: &Permission,
     ) -> Result<TreeStore, String> {
+        let mut store = self.checked(d, permission)?;
+        self.open(d, &mut store)?;
+        Ok(store)
+    }
+
+    fn open(&self, d: &Datastore, store: &mut TreeStore) -> Result<(), String> {
+        let name = &d.name;
+        let Some(spec) = self.save.get(name) else {
+            return Ok(());
+        };
+        let fail = |m: &str| Err(format!("datastore `{name}`: {m}"));
+        let Some(dir) = &spec.dir else {
+            return fail("`persist_content` and `restore` need `persist`");
+        };
+        let config_only = match spec.content.as_deref() {
+            None | Some("all") => false,
+            Some("config") if d.schema.is_some() => true,
+            Some("config") => return fail("`persist_content=config` needs a schema"),
+            Some(_) => return fail("`persist_content` is `all` or `config`"),
+        };
+        let stale = match spec.restore.as_deref() {
+            None | Some("current") => false,
+            Some("stale") => true,
+            Some(_) => return fail("`restore` is `current` or `stale`"),
+        };
+        store
+            .open_saved(dir, config_only, stale)
+            .map_err(|m| format!("datastore `{name}`: {m}"))
+    }
+
+    fn checked(&self, d: &Datastore, permission: &Permission) -> Result<TreeStore, String> {
         let name = &d.name;
         let level = self.validate.get(name).map(String::as_str);
         let Some(schema) = &d.schema else {

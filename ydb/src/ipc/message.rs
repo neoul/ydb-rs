@@ -27,6 +27,8 @@ pub(crate) enum Code {
     LockDenied,
     /// Another peer holds the lock of the datastore (RFC 6241 `in-use`).
     InUse,
+    /// The hub could not save the change.
+    StorageFailed,
 }
 
 impl Code {
@@ -45,6 +47,7 @@ impl Code {
             Code::UnknownOp => "unknown_op",
             Code::LockDenied => "lock_denied",
             Code::InUse => "in_use",
+            Code::StorageFailed => "storage_failed",
         }
     }
 
@@ -63,6 +66,7 @@ impl Code {
             Code::UnknownOp,
             Code::LockDenied,
             Code::InUse,
+            Code::StorageFailed,
         ]
         .into_iter()
         .find(|c| c.as_str() == s)
@@ -565,6 +569,7 @@ mod tests {
             Code::UnknownOp,
             Code::LockDenied,
             Code::InUse,
+            Code::StorageFailed,
         ] {
             assert_eq!(Code::parse(c.as_str()), Some(c));
         }

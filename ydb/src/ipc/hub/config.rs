@@ -1,0 +1,179 @@
+//! What a datastore with `persist_content=config` writes to its log
+//! (docs/persist-design.md, "State and the log").
+//!
+//! The log and the snapshot must give the same tree. A change of configuration alone is
+//! logged as it is. A change that has state in it can create a list entry, which is
+//! configuration. So the hub logs what such a change left at its place, taken out of the
+//! tree in the same way as for a snapshot.
+
+use super::path::to_string;
+use super::persist::Record;
+use crate::ipc::wire::Value;
+use crate::node::{self, Node};
+use crate::path::{Path, Seg};
+use crate::schema::{Found, SKind, SchemaSet};
+use crate::yang::Schema as Tag;
+
+fn is_state(schema: &SchemaSet, path: &Path) -> bool {
+    matches!(
+        schema.find(path),
+        Some(Found::Node(s) | Found::Entry(s) | Found::Value(s) | Found::Any(s)) if !s.config
+    )
+}
+
+/// The path, if the hub path `path` can be read.
+fn parsed(path: &[String]) -> Option<Path> {
+    Path::parse(&to_string(path)).ok()
+}
+
+/// Is there state at `path` or in the value written there?
+pub(super) fn has_state(schema: &SchemaSet, path: &[String], value: Option<&Value>) -> bool {
+    fn inside(schema: &SchemaSet, at: &Path, value: &Value) -> bool {
+        is_state(schema, at)
+            || match value {
+                Value::Map(m) => m
+                    .iter()
+                    .any(|(k, v)| inside(schema, &at.join(Seg::Key(k.clone())), v)),
+                Value::List(l) => l
+                    .iter()
+                    .any(|v| inside(schema, &at.join(Seg::Key("0".into())), v)),
+                Value::Scalar(_) => false,
+            }
+    }
+    parsed(path).is_some_and(|at| match value {
+        Some(v) => inside(schema, &at, v),
+        None => is_state(schema, &at),
+    })
+}
+
+/// Where the configuration that a change at `path` can touch is. For a path into state that
+/// is the last list entry above the state, which the change can create; `None` if there is
+/// no such entry. An entry of a list that the user orders stands for its list, so that the
+/// order stays.
+pub(super) fn place(schema: &SchemaSet, path: &[String]) -> Option<Path> {
+    place_of(schema, &parsed(path)?)
+}
+
+fn place_of(schema: &SchemaSet, at: &Path) -> Option<Path> {
+    let segments = at.segments();
+    let prefix = |len: usize| Path::from_segments(segments[..len].iter().cloned());
+    let state = (1..=segments.len()).find(|&len| is_state(schema, &prefix(len)));
+    let mut len = match state {
+        None => segments.len(),
+        Some(first) => (1..first)
+            .rev()
+            .find(|&len| matches!(schema.find(&prefix(len)), Some(Found::Entry(_))))?,
+    };
+    if let Some(Found::Entry(list)) = schema.find(&prefix(len)) {
+        if matches!(
+            list.kind,
+            SKind::List {
+                user_ordered: true,
+                ..
+            }
+        ) {
+            len -= 1;
+        }
+    }
+    Some(prefix(len))
+}
+
+/// The places of a `merge` of `value` at `at`: [`place`] of the path, but a list that the
+/// system orders stands for the entries that are written, not for the whole list.
+pub(super) fn merge_places(schema: &SchemaSet, at: &Path, value: &Value, out: &mut Vec<Path>) {
+    let found = schema.find(at);
+    match (found, value) {
+        (Some(Found::Node(s)), Value::List(entries)) if !is_state(schema, at) => {
+            if let SKind::List {
+                keys,
+                user_ordered: false,
+                ..
+            } = &s.kind
+            {
+                let places: Option<Vec<Path>> = entries
+                    .iter()
+                    .map(|e| {
+                        let kv = keys
+                            .iter()
+                            .map(|k| Some((k.clone(), e.get(k)?.as_str()?.to_owned())))
+                            .collect::<Option<Vec<_>>>()?;
+                        (!kv.is_empty()).then(|| at.join(Seg::Keys(kv)))
+                    })
+                    .collect();
+                if let Some(places) = places {
+                    out.extend(places);
+                    return;
+                }
+            }
+        }
+        (found, Value::Map(m)) if at.is_empty() || is_container(found) => {
+            for (k, v) in m {
+                merge_places(schema, &at.join(Seg::Key(k.clone())), v, out);
+            }
+            return;
+        }
+        _ => {}
+    }
+    out.extend(place_of(schema, at));
+}
+
+fn is_container(found: Option<Found>) -> bool {
+    matches!(found, Some(Found::Node(s)) if s.config && matches!(s.kind, SKind::Container { .. }))
+}
+
+/// Take the `config false` nodes out of the tree below `path`.
+pub(super) fn prune_state(schema: &SchemaSet, path: &Path, node: &mut Node) {
+    let mut keep = |k: &String, child: &mut Node| {
+        let at = path.join(Seg::Key(k.clone()));
+        if is_state(schema, &at) {
+            return false;
+        }
+        // what held only state goes with it
+        let held = !child.is_empty();
+        prune_state(schema, &at, child);
+        !(held && child.is_empty())
+    };
+    match &mut node.value {
+        node::Value::Map(m) => m.retain(&mut keep),
+        node::Value::OMap(m) => m.retain(&mut keep),
+        _ => {}
+    }
+}
+
+/// The data of a node as a wire value, each text as it is.
+fn value_of(n: &Node) -> Value {
+    match &n.value {
+        node::Value::Scalar(s) => Value::Scalar(s.clone()),
+        node::Value::Seq(q) => Value::List(q.iter().map(value_of).collect()),
+        node::Value::OMap(m) if matches!(n.schema(), Some(Tag::List { .. })) => {
+            Value::List(m.values().map(value_of).collect())
+        }
+        node::Value::Map(m) => {
+            Value::Map(m.iter().map(|(k, v)| (k.clone(), value_of(v))).collect())
+        }
+        node::Value::OMap(m) => {
+            Value::Map(m.iter().map(|(k, v)| (k.clone(), value_of(v))).collect())
+        }
+    }
+}
+
+/// The configuration at `place`, as a snapshot would hold it.
+pub(super) fn config_at(schema: &SchemaSet, root: &Node, place: &Path) -> Option<Value> {
+    let mut node = root.at_path(place)?.clone();
+    let held = !node.is_empty();
+    prune_state(schema, place, &mut node);
+    (!(held && node.is_empty())).then(|| value_of(&node))
+}
+
+/// The records that make `place` what it is now.
+pub(super) fn replace_records(place: &Path, now: Option<Value>) -> Vec<Record> {
+    let path = place.to_slash();
+    let mut records = vec![Record {
+        path: path.clone(),
+        value: None,
+    }];
+    if now.is_some() {
+        records.push(Record { path, value: now });
+    }
+    records
+}
