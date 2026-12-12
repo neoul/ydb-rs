@@ -62,8 +62,8 @@ The owner approved the design and this order (2026-12-12).
 1. Done: split `ipc/hub/mod.rs` by operation group.
 2. Done: change the wire to `request`, `reply` and `notify`, with `edit` and
    `write_permission`. Old and new peers cannot talk to each other.
-3. Next, after steps 1 and 2 (owner's direction, 2026-12-12): measure the cost of `edit` and
-   consider an undo log ([ipc-design.md](ipc-design.md), "Remaining work").
+3. Done: measure the cost of `edit`, and use an undo log in place of the copy of the whole
+   datastore ([ipc-design.md](ipc-design.md), "Cost of `edit`").
 4. Open: O1, the `any` datastores and their operations.
 
 **Required by the owner:** this structure is the core logic of the IPC, and
@@ -71,7 +71,7 @@ The owner approved the design and this order (2026-12-12).
 
 ## Remaining work
 
-- Steps 3 and 4 (O1 in [architecture.md](architecture.md)).
+- Step 4 (O1 in [architecture.md](architecture.md)).
 - The other open points are in "Remaining work" of [ipc-design.md](ipc-design.md).
 - Not read: RFC 6241 §4.3 to §4.4 (`rpc-error`) for the error fields of `reply`, RFC 5277,
   RFC 8639 and RFC 8641 (notifications and subscriptions), gNMI §3.5.

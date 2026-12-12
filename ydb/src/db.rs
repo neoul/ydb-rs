@@ -311,6 +311,11 @@ impl Ydb {
         self.root = root;
     }
 
+    /// The tree, to put parts of it back after a failed edit. Without hooks or checks.
+    pub(crate) fn root_mut(&mut self) -> &mut Node {
+        &mut self.root
+    }
+
     /// Remove everything (libydb `ydb_clear`).
     pub fn clear(&mut self) {
         let _ = self.local(|ed, root| {

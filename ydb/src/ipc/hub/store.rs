@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::path::{starts_with, to_string};
+use super::undo::Undo;
 use crate::ipc::op::EditKind;
 use crate::ipc::wire::Value;
 use crate::node::Node;
@@ -99,7 +100,24 @@ fn value_of_json(j: &serde_json::Value) -> Value {
 }
 
 impl OwnerStore {
-    fn apply(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
+    #[cfg(test)]
+    pub(super) fn with(db: Ydb) -> OwnerStore {
+        OwnerStore {
+            db,
+            stale: BTreeSet::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn tree(&self) -> &Node {
+        self.db.root()
+    }
+
+    fn apply(
+        &mut self,
+        entries: &[Entry],
+        mut undo: Option<&mut Vec<Undo>>,
+    ) -> Result<Vec<Done>, EditError> {
         let mut done = Vec::new();
         for (kind, path, value) in entries {
             let there = self.get(path).is_some();
@@ -108,6 +126,9 @@ impl OwnerStore {
                 EditKind::Delete if !there => return Err(EditError::Missing(to_string(path))),
                 EditKind::Remove if !there => continue,
                 _ => {}
+            }
+            if let Some(u) = undo.as_deref_mut() {
+                u.push(Undo::note(self.db.root(), path));
             }
             if matches!(kind, EditKind::Delete | EditKind::Remove)
                 || (*kind == EditKind::Replace && there)
@@ -142,16 +163,15 @@ impl OwnerStore {
 impl Backend for OwnerStore {
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
         // One merge, create, delete or remove changes the tree once or not at all.
-        // More than that can fail half way, so keep a copy.
+        // More than that can fail half way, so note what each entry can change.
         let many = entries.len() > 1 || entries.iter().any(|e| e.0 == EditKind::Replace);
-        let before = many.then(|| (self.db.root().clone(), self.stale.clone()));
-        let r = self.apply(entries);
-        if let (Err(_), Some((root, stale))) = (&r, before) {
-            self.db.clear();
-            if !root.is_empty() {
-                self.db
-                    .put("/", root)
-                    .map_err(|e| EditError::Bad(e.to_string()))?;
+        let stale = many.then(|| self.stale.clone());
+        let mut undo = Vec::new();
+        let r = self.apply(entries, many.then_some(&mut undo));
+        if let (Err(_), Some(stale)) = (&r, stale) {
+            // the latest first: an earlier note saw the tree before the later entries
+            for u in undo.into_iter().rev() {
+                u.restore(self.db.root_mut());
             }
             self.stale = stale;
         }
@@ -336,5 +356,41 @@ mod tests {
         let done = s.edit(&[ok]).unwrap();
         assert_eq!((done.len(), done[0].delete), (1, false));
         assert!(!s.is_stale(&p("/a")));
+    }
+
+    /// The cost of an `edit` by the size of the datastore. Run it with
+    /// `cargo test --release -p ydb --lib measure_edit_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn measure_edit_cost() {
+        use std::time::Instant;
+        for entries in [100usize, 1_000, 10_000, 100_000] {
+            let mut s = OwnerStore::new("m");
+            for i in 0..entries {
+                let port = v(&format!("speed: {i}\nstate: up\nrx: 0\n"));
+                s.put(&p(&format!("/ports/p{i}")), &port).unwrap();
+            }
+            let set = |n: usize| (EditKind::Merge, p(&format!("/ports/p{n}/rx")), Some(v("1")));
+            let replace = (EditKind::Replace, p("/ports/p1/rx"), Some(v("2")));
+            let create = (EditKind::Merge, p("/ports/new"), Some(v("1")));
+            let gone = (EditKind::Remove, p("/ports/new"), None);
+            let cases: [(&str, Vec<Entry>); 4] = [
+                ("1 merge", vec![set(0)]),
+                ("2 merges", vec![set(0), set(1)]),
+                ("1 replace", vec![replace]),
+                ("new key", vec![create, gone]),
+            ];
+            for (name, edit) in cases {
+                let rounds = 50;
+                let t = Instant::now();
+                for _ in 0..rounds {
+                    s.edit(&edit).unwrap();
+                }
+                println!(
+                    "{entries:>7} entries, {name:<9}: {:?}",
+                    t.elapsed() / rounds
+                );
+            }
+        }
     }
 }
