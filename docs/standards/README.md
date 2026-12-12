@@ -9,7 +9,7 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | File | Title | Why it is here |
 |---|---|---|
 | `rfc6020.txt` | YANG 1.0, a Data Modeling Language for NETCONF | YANG version 1 |
-| `rfc7950.txt` | The YANG 1.1 Data Modeling Language | YANG version 1.1; see [../yang-1.0-vs-1.1.md](../yang-1.0-vs-1.1.md) |
+| `rfc7950.txt` | The YANG 1.1 Data Modeling Language | §8 constraints (`../schema-datastore-design.md`). YANG version 1.1; see [../yang-1.0-vs-1.1.md](../yang-1.0-vs-1.1.md) |
 | `rfc7951.txt` | JSON Encoding of Data Modeled with YANG | Format of `Ydb::encode_json` / `decode_json` (`schema/json.rs`). Read: §3 to §7 in full |
 | `yaml-1.2.2.html` | YAML Ain’t Markup Language (YAML™) revision 1.2.2 (`https://yaml.org/spec/1.2.2/`, retrieved 2026-12-11) | The wire format of the planned IPC (`../ipc-design.md`) and the language of `ydb/src/yaml.rs`. Read: §1.2, §3.2.1.3, §5.1, §6.6, §7.4.2, §7.5, start of §10.2 (JSON compatibility, key uniqueness); the rest not read |
 | `rfc9254.txt` | Encoding of Data Modeled with YANG in CBOR | CBOR encoding (`schema/cbor.rs`). Read: §3, §3.3, §4.1-4.3, §6, §9.3 |
