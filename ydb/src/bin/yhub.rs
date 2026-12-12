@@ -16,8 +16,8 @@ usage: yhub [options]
                           default unix-abstract://yhub)
   -D, --datastore NAME[:KEY=VALUE,...]
                           a datastore of the hub, repeatable (default main).
-                          Keys: write_mode=claimed|transactional (default claimed),
-                          schema=NAME (default none). Only claimed datastores
+                          Keys: write_permission=owner|any (default owner),
+                          schema=NAME (default none). Only owner datastores
                           without a schema work so far.
       --id ID             id of the hub (default hub.<pid>)
       --lease-default MS  lease for peers that ask for none (default 10000)
@@ -127,10 +127,10 @@ fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
     if name.is_empty() {
         return Err(format!("datastore `{text}` has no name"));
     }
-    let mut d = DatastoreSpec::claimed(name);
+    let mut d = DatastoreSpec::owner(name);
     for item in rest.split(',').filter(|i| !i.is_empty()) {
         match item.split_once('=') {
-            Some(("write_mode", v)) => d.write_mode = v.to_owned(),
+            Some(("write_permission", v)) => d.write_permission = v.to_owned(),
             Some(("schema", v)) => d.schema = Some(v.to_owned()),
             _ => return Err(format!("datastore `{name}`: bad setting `{item}`")),
         }
@@ -240,12 +240,12 @@ mod tests {
     fn a_datastore_option_has_a_name_and_optional_settings() {
         let d = parse_datastore("main").unwrap();
         assert_eq!(
-            (d.name.as_str(), d.write_mode.as_str(), d.schema),
-            ("main", "claimed", None)
+            (d.name.as_str(), d.write_permission.as_str(), d.schema),
+            ("main", "owner", None)
         );
-        let d = parse_datastore("running:write_mode=transactional,schema=device").unwrap();
+        let d = parse_datastore("running:write_permission=any,schema=device").unwrap();
         assert_eq!(d.name, "running");
-        assert_eq!(d.write_mode, "transactional");
+        assert_eq!(d.write_permission, "any");
         assert_eq!(d.schema.as_deref(), Some("device"));
     }
 

@@ -240,20 +240,20 @@ impl Server {
 pub struct DatastoreSpec {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// `claimed` (providers claim paths and write them) or `transactional`
-    /// (sessions write with validation, locks and commit). Only `claimed` works so far.
-    pub write_mode: String,
+    /// Who can change the content: `owner` (only the peer that owns a path by a claim)
+    /// or `any` (each permitted peer, with locks and commit). Only `owner` works so far.
+    pub write_permission: String,
     /// The name of the YANG schema of the datastore. `None` means no schema.
     /// A schema is not supported so far.
     pub schema: Option<String>,
 }
 
 impl DatastoreSpec {
-    /// A schemaless datastore in the mode `claimed`.
-    pub fn claimed(name: &str) -> DatastoreSpec {
+    /// A schemaless datastore with the write permission `owner`.
+    pub fn owner(name: &str) -> DatastoreSpec {
         DatastoreSpec {
             name: name.into(),
-            write_mode: "claimed".into(),
+            write_permission: "owner".into(),
             schema: None,
         }
     }
@@ -282,7 +282,7 @@ impl Default for HubOptions {
     fn default() -> Self {
         let d = HubConfig::default();
         HubOptions {
-            datastores: vec![DatastoreSpec::claimed("main")],
+            datastores: vec![DatastoreSpec::owner("main")],
             id: String::new(),
             lease_default_ms: d.lease_default_ms,
             lease_min_ms: d.lease_min_ms,
@@ -333,7 +333,7 @@ impl HubServer {
                 .into_iter()
                 .map(|d| Datastore {
                     name: d.name,
-                    write_mode: d.write_mode,
+                    write_permission: d.write_permission,
                     schema: d.schema,
                 })
                 .collect(),

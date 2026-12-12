@@ -98,12 +98,12 @@ pub(crate) struct Hello {
     pub features: Vec<String>,
 }
 
-/// One datastore the hub owns. `write_mode` is `claimed` or `transactional`.
+/// One datastore the hub owns. `write_permission` is `owner` or `any`.
 /// `schema` names the YANG schema the datastore uses (none: schemaless).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Datastore {
     pub name: String,
-    pub write_mode: String,
+    pub write_permission: String,
     pub schema: Option<String>,
 }
 
@@ -293,7 +293,7 @@ fn welcome_from(v: &Value) -> Result<Welcome, String> {
             .map(|i| {
                 Ok(Datastore {
                     name: text(i, "name")?.to_owned(),
-                    write_mode: text(i, "write_mode")?.to_owned(),
+                    write_permission: text(i, "write_permission")?.to_owned(),
                     schema: match i.get("schema") {
                         None => None,
                         Some(_) => Some(text(i, "schema")?.to_owned()),
@@ -381,7 +381,10 @@ impl Session {
                             .map(|i| {
                                 let mut m = vec![
                                     ("name".into(), Value::scalar(&i.name)),
-                                    ("write_mode".into(), Value::scalar(&i.write_mode)),
+                                    (
+                                        "write_permission".into(),
+                                        Value::scalar(&i.write_permission),
+                                    ),
                                 ];
                                 if let Some(s) = &i.schema {
                                     m.push(("schema".into(), Value::scalar(s)));
@@ -575,12 +578,12 @@ mod tests {
             datastores: vec![
                 Datastore {
                     name: "main".into(),
-                    write_mode: "claimed".into(),
+                    write_permission: "owner".into(),
                     schema: None,
                 },
                 Datastore {
                     name: "running".into(),
-                    write_mode: "transactional".into(),
+                    write_permission: "any".into(),
                     schema: Some("device".into()),
                 },
             ],

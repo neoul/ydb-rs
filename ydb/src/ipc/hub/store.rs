@@ -1,16 +1,39 @@
 //! The state of one datastore of the hub.
 //!
 //! [`Backend`] is what the hub needs from a datastore: write, delete and read data, and mark
-//! paths stale. [`ClaimedStore`] is the schemaless backend for the write mode `claimed`: a
+//! paths stale. [`OwnerStore`] is the schemaless backend for the write permission `owner`: a
 //! `Ydb` tree written by the owners, plus the paths that are marked stale. A backend for the
-//! write mode `transactional` (docs/crates-design.md, step 2) will use the same trait.
+//! write permission `any` (docs/crates-design.md, step 2) will use the same trait.
 
 use std::collections::BTreeSet;
 
 use super::path::{starts_with, to_string};
+use crate::ipc::op::EditKind;
 use crate::ipc::wire::Value;
 use crate::node::Node;
 use crate::Ydb;
+
+/// A change that an edit made, for the subscribers.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Done {
+    pub path: Vec<String>,
+    pub delete: bool,
+    pub payload: Option<Value>,
+}
+
+/// Why an edit was not applied.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EditError {
+    /// `create` found data at the path.
+    Exists(String),
+    /// `delete` found no data at the path.
+    Missing(String),
+    /// The tree does not accept the path or the value.
+    Bad(String),
+}
+
+/// One entry of an edit: what to do, where, and the value.
+pub(crate) type Entry = (EditKind, Vec<String>, Option<Value>);
 
 /// The operations of the hub on the data of one datastore. A path is a list of segments;
 /// the empty list is the root.
@@ -21,15 +44,19 @@ pub(crate) trait Backend: Send {
     fn delete(&mut self, path: &[String]) -> Result<(), String>;
     /// The content at `path`, if there is any.
     fn get(&mut self, path: &[String]) -> Option<Value>;
+    /// Apply all the entries in their order, or none of them.
+    fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError>;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
+    /// The stale marks that touch `path`: at or below it, or above it.
+    fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
     /// Is `path` at or below a stale mark?
     #[cfg(test)]
     fn is_stale(&self, path: &[String]) -> bool;
 }
 
-/// The backend of a schemaless datastore with the write mode `claimed`.
-pub(crate) struct ClaimedStore {
+/// The backend of a schemaless datastore with the write permission `owner`.
+pub(crate) struct OwnerStore {
     db: Ydb,
     stale: BTreeSet<Vec<String>>,
 }
@@ -71,16 +98,66 @@ fn value_of_json(j: &serde_json::Value) -> Value {
     }
 }
 
-impl ClaimedStore {
-    pub(crate) fn new(name: &str) -> ClaimedStore {
-        ClaimedStore {
+impl OwnerStore {
+    fn apply(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
+        let mut done = Vec::new();
+        for (kind, path, value) in entries {
+            let there = self.get(path).is_some();
+            match kind {
+                EditKind::Create if there => return Err(EditError::Exists(to_string(path))),
+                EditKind::Delete if !there => return Err(EditError::Missing(to_string(path))),
+                EditKind::Remove if !there => continue,
+                _ => {}
+            }
+            if matches!(kind, EditKind::Delete | EditKind::Remove)
+                || (*kind == EditKind::Replace && there)
+            {
+                self.delete(path).map_err(EditError::Bad)?;
+                done.push(Done {
+                    path: path.clone(),
+                    delete: true,
+                    payload: None,
+                });
+            }
+            if let (true, Some(v)) = (kind.has_payload(), value) {
+                self.put(path, v).map_err(EditError::Bad)?;
+                done.push(Done {
+                    path: path.clone(),
+                    delete: false,
+                    payload: Some(v.clone()),
+                });
+            }
+        }
+        Ok(done)
+    }
+
+    pub(crate) fn new(name: &str) -> OwnerStore {
+        OwnerStore {
             db: Ydb::new(name),
             stale: BTreeSet::new(),
         }
     }
 }
 
-impl Backend for ClaimedStore {
+impl Backend for OwnerStore {
+    fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
+        // One merge, create, delete or remove changes the tree once or not at all.
+        // More than that can fail half way, so keep a copy.
+        let many = entries.len() > 1 || entries.iter().any(|e| e.0 == EditKind::Replace);
+        let before = many.then(|| (self.db.root().clone(), self.stale.clone()));
+        let r = self.apply(entries);
+        if let (Err(_), Some((root, stale))) = (&r, before) {
+            self.db.clear();
+            if !root.is_empty() {
+                self.db
+                    .put("/", root)
+                    .map_err(|e| EditError::Bad(e.to_string()))?;
+            }
+            self.stale = stale;
+        }
+        r
+    }
+
     /// Merge `value` at `path`; a write above stale paths makes them current.
     fn put(&mut self, path: &[String], value: &Value) -> Result<(), String> {
         let node = node_of(value);
@@ -126,6 +203,14 @@ impl Backend for ClaimedStore {
         self.stale.insert(path.to_vec());
     }
 
+    fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>> {
+        self.stale
+            .iter()
+            .filter(|s| starts_with(s, path) || starts_with(path, s))
+            .cloned()
+            .collect()
+    }
+
     #[cfg(test)]
     fn is_stale(&self, path: &[String]) -> bool {
         self.stale.iter().any(|s| starts_with(path, s))
@@ -148,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_written_value_can_be_read_back_at_the_path_and_above() {
-        let mut s = ClaimedStore::new("t");
+        let mut s = OwnerStore::new("t");
         assert_eq!(s.get(&p("/")), None);
         s.put(&p("/system/fan"), &v("speed: 50\nmodes: [auto, manual]\n"))
             .unwrap();
@@ -169,7 +254,7 @@ mod tests {
 
     #[test]
     fn writes_merge_and_deletes_remove() {
-        let mut s = ClaimedStore::new("t");
+        let mut s = OwnerStore::new("t");
         s.put(&p("/a"), &v("x: 1\ny: 2\n")).unwrap();
         s.put(&p("/a"), &v("y: 3\nz: 4\n")).unwrap();
         let a = s.get(&p("/a")).unwrap();
@@ -189,13 +274,13 @@ mod tests {
 
     #[test]
     fn a_bad_path_for_the_tree_is_an_error() {
-        let mut s = ClaimedStore::new("t");
+        let mut s = OwnerStore::new("t");
         assert!(s.put(&p("/a[b"), &v("1")).is_err());
     }
 
     #[test]
     fn stale_marks_cover_the_subtree_and_a_write_clears_them() {
-        let mut s = ClaimedStore::new("t");
+        let mut s = OwnerStore::new("t");
         s.put(&p("/a/b"), &v("1")).unwrap();
         s.mark_stale(&p("/a"));
         assert!(s.is_stale(&p("/a")));
@@ -212,11 +297,44 @@ mod tests {
 
     #[test]
     fn the_hub_can_use_a_store_through_the_trait() {
-        let mut s: Box<dyn Backend> = Box::new(ClaimedStore::new("t"));
+        let mut s: Box<dyn Backend> = Box::new(OwnerStore::new("t"));
         s.put(&p("/a"), &v("x: 1")).unwrap();
         assert_eq!(s.get(&p("/a/x")).unwrap().as_str(), Some("1"));
         assert!(s.put(&p("/a[b"), &v("1")).is_err());
         s.mark_stale(&p("/a"));
         assert!(s.is_stale(&p("/a/x")));
+    }
+
+    #[test]
+    fn stale_marks_are_those_at_below_or_above_the_path() {
+        let mut s = OwnerStore::new("m");
+        s.mark_stale(&p("/a/b"));
+        s.mark_stale(&p("/c"));
+        for path in ["/a/b", "/a", "/a/b/d"] {
+            assert_eq!(s.stale_marks(&p(path)), [p("/a/b")], "{path}");
+        }
+        assert_eq!(s.stale_marks(&p("/")).len(), 2);
+        assert!(s.stale_marks(&p("/a/x")).is_empty());
+        assert!(s.stale_marks(&p("/d")).is_empty());
+    }
+
+    #[test]
+    fn an_edit_that_fails_brings_back_the_data_and_the_stale_marks() {
+        let mut s = OwnerStore::new("t");
+        s.put(&p("/a"), &v("x: 1")).unwrap();
+        s.mark_stale(&p("/a"));
+        let before = s.get(&[]);
+        let ok = (EditKind::Merge, p("/a"), Some(v("x: 2")));
+        let bad = (EditKind::Delete, p("/none"), None);
+        assert_eq!(
+            s.edit(&[ok.clone(), bad]),
+            Err(EditError::Missing("/none".into()))
+        );
+        assert_eq!(s.get(&[]), before);
+        assert!(s.is_stale(&p("/a")));
+        // the same change alone is made
+        let done = s.edit(&[ok]).unwrap();
+        assert_eq!((done.len(), done[0].delete), (1, false));
+        assert!(!s.is_stale(&p("/a")));
     }
 }

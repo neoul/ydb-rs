@@ -6,7 +6,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ydb::{
-    DatastoreInfo, DatastoreSpec, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions,
+    DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Peer,
+    PeerOptions,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -76,7 +77,7 @@ fn a_peer_gets_an_id_and_sees_the_datastores() {
         p.datastores(),
         [DatastoreInfo {
             name: "main".into(),
-            write_mode: "claimed".into(),
+            write_permission: "owner".into(),
             schema: None
         }]
     );
@@ -105,13 +106,13 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
     fan.claim("main", "/system/fan", 0, "stale").unwrap();
-    fan.write("main", "/system/fan", "speed: 10\nmode: auto\n", false)
+    fan.merge("main", "/system/fan", "speed: 10\nmode: auto\n", false)
         .unwrap();
 
     // a snapshot of what is there now
-    let y = ui.snapshot("main", "/system/fan").unwrap().unwrap();
+    let y = ui.get("main", "/system/fan").unwrap().yaml.unwrap();
     assert!(y.contains("speed: 10"), "{y}");
-    assert_eq!(ui.snapshot("main", "/system/led").unwrap(), None);
+    assert_eq!(ui.get("main", "/system/led").unwrap().yaml, None);
 
     // a subscription gets the content, Synced, then changes
     let sub = ui.subscribe("main", "/system/**", true).unwrap();
@@ -119,11 +120,11 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
         &mut ui,
         |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
     );
-    fan.write("main", "/system/fan", "speed: 20", false)
+    fan.merge("main", "/system/fan", "speed: 20", false)
         .unwrap();
-    let got = wait_for(&mut ui, |i| matches!(i, Incoming::State { .. }));
+    let got = wait_for(&mut ui, |i| matches!(i, Incoming::Change { .. }));
     match got {
-        Incoming::State {
+        Incoming::Change {
             path,
             yaml: Some(y),
             ..
@@ -134,7 +135,9 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
         other => panic!("{other:?}"),
     }
     fan.delete("main", "/system/fan").unwrap();
-    wait_for(&mut ui, |i| matches!(i, Incoming::State { yaml: None, .. }));
+    wait_for(&mut ui, |i| {
+        matches!(i, Incoming::Change { yaml: None, .. })
+    });
     ui.unsubscribe(sub).unwrap();
 }
 
@@ -145,12 +148,12 @@ fn writes_by_a_non_owner_and_to_unknown_datastores_fail_with_codes() {
     let mut other = hub.peer("other");
     fan.claim("main", "/fan", 0, "stale").unwrap();
     assert_eq!(
-        code(other.write("main", "/fan", "x: 1", false).unwrap_err()),
+        code(other.merge("main", "/fan", "x: 1", false).unwrap_err()),
         "not_owner"
     );
-    other.write("main", "/fan", "x: 1", true).unwrap();
+    other.merge("main", "/fan", "x: 1", true).unwrap();
     assert_eq!(
-        code(fan.write("nope", "/fan", "x: 1", false).unwrap_err()),
+        code(fan.merge("nope", "/fan", "x: 1", false).unwrap_err()),
         "bad_request"
     );
     assert_eq!(
@@ -162,7 +165,7 @@ fn writes_by_a_non_owner_and_to_unknown_datastores_fail_with_codes() {
         Err(Error::InvalidValue(_))
     ));
     assert!(matches!(
-        fan.write("main", "/fan", "[unclosed", false),
+        fan.merge("main", "/fan", "[unclosed", false),
         Err(Error::Yaml(_))
     ));
 }
@@ -174,21 +177,21 @@ fn a_request_reaches_the_owner_and_its_answer_comes_back() {
     let mut ui = hub.peer("ui");
     fan.claim("main", "/fan", 0, "stale").unwrap();
     let t = std::thread::spawn(move || {
-        let Incoming::Request(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Request(_))) else {
+        let Incoming::Call(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Call(_))) else {
             unreachable!()
         };
         assert_eq!(r.path, "/fan/reset");
         assert!(r.payload.as_deref().unwrap().contains("hard"));
         fan.respond(&r, Some("state: reset")).unwrap();
         // a second request is refused by the owner
-        let Incoming::Request(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Request(_))) else {
+        let Incoming::Call(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Call(_))) else {
             unreachable!()
         };
         fan.respond_error(&r, "denied", "not now").unwrap();
         fan
     });
     let a = ui
-        .request(
+        .call(
             "main",
             "/fan/reset",
             Some("kind: hard"),
@@ -198,7 +201,7 @@ fn a_request_reaches_the_owner_and_its_answer_comes_back() {
         .unwrap();
     assert!(a.contains("state: reset"), "{a}");
     let e = ui
-        .request("main", "/fan/reset", None, Duration::from_secs(5))
+        .call("main", "/fan/reset", None, Duration::from_secs(5))
         .unwrap_err();
     assert_eq!(code(e), "denied");
     t.join().unwrap();
@@ -209,11 +212,11 @@ fn requests_without_an_owner_or_with_a_bad_timeout_fail() {
     let hub = Hub::start(HubOptions::default());
     let mut ui = hub.peer("ui");
     let e = ui
-        .request("main", "/nobody", None, Duration::from_secs(1))
+        .call("main", "/nobody", None, Duration::from_secs(1))
         .unwrap_err();
     assert_eq!(code(e), "no_owner");
     let e = ui
-        .request("main", "/nobody", None, Duration::from_secs(3600))
+        .call("main", "/nobody", None, Duration::from_secs(3600))
         .unwrap_err();
     assert_eq!(code(e), "bad_request");
 }
@@ -225,19 +228,19 @@ fn a_request_that_is_not_answered_times_out_and_a_lost_owner_is_reported() {
     let mut ui = hub.peer("ui");
     fan.claim("main", "/fan", 0, "stale").unwrap();
     let e = ui
-        .request("main", "/fan", None, Duration::from_millis(200))
+        .call("main", "/fan", None, Duration::from_millis(200))
         .unwrap_err();
     assert_eq!(code(e), "timeout");
     // the owner sees the request and then the cancel
     let got = fan.poll(Duration::from_millis(200)).unwrap();
-    assert!(got.iter().any(|i| matches!(i, Incoming::Request(_))));
+    assert!(got.iter().any(|i| matches!(i, Incoming::Call(_))));
     // an owner that disappears while a request is pending
     let t = std::thread::spawn(move || {
-        let _ = wait_for(&mut fan, |i| matches!(i, Incoming::Request(_)));
+        let _ = wait_for(&mut fan, |i| matches!(i, Incoming::Call(_)));
         drop(fan);
     });
     let e = ui
-        .request("main", "/fan", None, Duration::from_secs(5))
+        .call("main", "/fan", None, Duration::from_secs(5))
         .unwrap_err();
     assert_eq!(code(e), "owner_lost");
     t.join().unwrap();
@@ -249,7 +252,7 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
     fan.claim("main", "/fan", 0, "stale").unwrap();
-    fan.write("main", "/fan", "speed: 1", false).unwrap();
+    fan.merge("main", "/fan", "speed: 1", false).unwrap();
     let sub = ui.subscribe("main", "/**", true).unwrap();
     wait_for(
         &mut ui,
@@ -258,11 +261,17 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
     drop(fan);
     let i = wait_for(&mut ui, |i| matches!(i, Incoming::Stale { .. }));
     assert!(matches!(i, Incoming::Stale { path, .. } if path == "/fan"));
-    assert!(ui
-        .snapshot("main", "/fan")
-        .unwrap()
-        .unwrap()
-        .contains("speed: 1"));
+    let c = ui.get("main", "/fan").unwrap();
+    assert!(c.yaml.unwrap().contains("speed: 1"));
+    assert_eq!(c.stale, ["/fan"]);
+    // a peer that subscribes now learns it too
+    let late = ui.subscribe("main", "/fan", true).unwrap();
+    wait_for(
+        &mut ui,
+        |i| matches!(i, Incoming::Stale { sub, path } if *sub == late && path == "/fan"),
+    );
+    assert_eq!(code(ui.get("nope", "/fan").unwrap_err()), "bad_request");
+    assert_eq!(code(ui.get("main", "/*").unwrap_err()), "bad_request");
 }
 
 #[test]
@@ -340,17 +349,17 @@ fn a_hub_refuses_bad_settings() {
     bad(|o| o.max_frame = 10);
     bad(|o| {
         o.datastores = vec![DatastoreSpec {
-            write_mode: "transactional".into(),
-            ..DatastoreSpec::claimed("a")
+            write_permission: "any".into(),
+            ..DatastoreSpec::owner("a")
         }]
     });
     bad(|o| {
         o.datastores = vec![DatastoreSpec {
             schema: Some("device".into()),
-            ..DatastoreSpec::claimed("a")
+            ..DatastoreSpec::owner("a")
         }]
     });
-    bad(|o| o.datastores = vec![DatastoreSpec::claimed("a"), DatastoreSpec::claimed("a")]);
+    bad(|o| o.datastores = vec![DatastoreSpec::owner("a"), DatastoreSpec::owner("a")]);
     assert!(HubServer::new(HubOptions::default()).is_ok());
 }
 
@@ -375,4 +384,51 @@ fn a_hub_listens_on_tcp_too() {
     );
     stop.store(true, Ordering::SeqCst);
     t.join().unwrap();
+}
+
+#[test]
+fn a_peer_makes_several_changes_at_once_or_none() {
+    let hub = Hub::start(HubOptions::default());
+    let mut p = hub.peer("p");
+    p.claim("main", "/a", 0, "stale").unwrap();
+    p.merge("main", "/a", "x: 1", false).unwrap();
+    let edits = [Edit::create("/a/y", "2"), Edit::delete("/a/x")];
+    p.edit("main", &edits, false).unwrap();
+    let after = p.get("main", "/a").unwrap().yaml.unwrap();
+    assert!(after.contains('y') && !after.contains('x'), "{after}");
+
+    // `create` of what is there refuses the whole edit
+    let edits = [Edit::merge("/a/z", "3"), Edit::create("/a/y", "4")];
+    assert_eq!(code(p.edit("main", &edits, false).unwrap_err()), "invalid");
+    assert_eq!(p.get("main", "/a").unwrap().yaml.unwrap(), after);
+    // so does `delete` of what is not there
+    assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "invalid");
+
+    // a datastore without a schema has no `insert` and the hub has no `none`
+    let insert = [Edit::merge("/a/z", "3").with_insert(Insert::First)];
+    assert!(matches!(
+        p.edit("main", &insert, false),
+        Err(Error::InvalidValue(_))
+    ));
+    let none = [Edit::none("/a")];
+    assert!(matches!(
+        p.edit("main", &none, false),
+        Err(Error::InvalidValue(_))
+    ));
+}
+
+#[test]
+fn delete_needs_a_node_and_remove_does_not() {
+    let hub = Hub::start(HubOptions::default());
+    let mut p = hub.peer("p");
+    p.claim("main", "/a", 0, "stale").unwrap();
+    p.merge("main", "/a", "x: 1\ny: 2", false).unwrap();
+    p.remove("main", "/a/x").unwrap();
+    assert_eq!(p.get("main", "/a/x").unwrap().yaml, None);
+    p.remove("main", "/a/x").unwrap();
+    assert_eq!(code(p.delete("main", "/a/x").unwrap_err()), "invalid");
+    p.delete("main", "/a/y").unwrap();
+    // only the owner removes
+    let mut other = hub.peer("other");
+    assert_eq!(code(other.remove("main", "/a").unwrap_err()), "not_owner");
 }
