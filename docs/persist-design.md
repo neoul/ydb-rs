@@ -1,6 +1,7 @@
 # Saved data of a hub datastore (`persist`)
 
-Status: proposed on 2026-12-13. The owner chose approach B. The code does not exist yet.
+Status: proposed on 2026-12-13 and changed the same day on the direction of the owner. The
+owner approved it. The code does not exist yet.
 
 ## Intent
 
@@ -20,24 +21,45 @@ release build): an append with `fdatasync` took 1.4 ms.
 
 ## Configuration
 
-`yhub -D running:write_permission=any,persist=/var/ydb/running`, or
-`DatastoreSpec::persist` in the library. The value is a directory. The hub makes it if it does
-not exist. A path with `,` cannot be given to `yhub`.
+The settings do not depend on the write permission.
 
-In this first part only an `any` datastore can have `persist` (my call). The data of an `owner`
-datastore would come back without a claim, and nothing says if that data is stale.
+```
+yhub -D running:schema=device,persist=/var/ydb/running,persist_content=config
+yhub -D operational:persist=/var/ydb/operational,restore=stale
+```
+
+| Key | Values | Meaning |
+|---|---|---|
+| `persist` | a directory | save the datastore there. The hub makes the directory. |
+| `persist_content` | `all` (default), `config` | what is saved. `config` saves only `config true` nodes and needs a schema. |
+| `restore` | `current` (default), `stale` | with `stale`, all data that the hub loads is marked stale |
+
+`DatastoreSpec` gets the fields `persist`, `persist_content` and `restore`. A path with `,`
+cannot be given to `yhub`.
+
+With `persist_content=config`, a write of state does not touch the disk. The saved
+configuration stays valid, because a constraint on configuration reads only configuration
+(RFC 7950 §6.4.1).
+
+The hub does not save claims. A restart does not apply `on_lost`.
 
 The hub does not start if
 
-- an `owner` datastore has `persist`
+- `persist_content` or `restore` has no `persist`, or `config` has no schema
 - another process or another datastore uses the directory (a lock on the file `lock`)
 - the saved data cannot be read, or the schema of the datastore refuses it
+
+### Stale marks
+
+A write below a stale mark now takes only the written part out of the mark. The other
+children on the way keep a mark. This applies to every stale mark, also after the loss of an
+owner. Before, the mark stayed until a write at or above it.
 
 ## Files
 
 | File | Content |
 |---|---|
-| `snapshot.yaml` | the whole datastore, and the number of the last change that it holds |
+| `snapshot.json` | the saved data, and the number of the last change that it holds |
 | `log` | one JSON line for each `edit` after that: its number and its changes |
 | `lock` | empty. The hub holds a lock on it while it runs. |
 
@@ -63,6 +85,8 @@ The hub writes a new snapshot when the log is larger than the last snapshot and 
 `fsync`, renames it, calls `fsync` on the directory and then empties the log. A line with a
 number that the snapshot holds is skipped, so a crash between these steps does no harm.
 
+The deletes of `on_lost: remove` are written the same way.
+
 ## Start
 
 1. Read the snapshot.
@@ -83,7 +107,9 @@ for about 0.1 s. Measure both after the build.
 - data is there after a restart: merge, replace, delete, lists with their order, with and
   without a schema
 - the start: an incomplete last line, a bad line, data that the schema refuses, a directory in
-  use, `persist` on an `owner` datastore
+  use, a setting that does not fit
+- `persist_content=config`: state is not on the disk, configuration is
+- `restore=stale`, and a write that takes only its part out of the mark
 - a crash between the snapshot and the empty log
 - a failed write: the `edit` is taken back, and the next one is refused
 
@@ -91,7 +117,7 @@ for about 0.1 s. Measure both after the build.
 
 Everything above is open. Not in this design:
 
-- `persist` for an `owner` datastore
+- to save claims, and to apply `on_lost` after a restart
 - a disk thread, so that other requests do not wait (see also the `full` check in
   [schema-datastore-design.md](schema-datastore-design.md))
 - several changes in one `fdatasync`
