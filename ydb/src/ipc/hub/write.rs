@@ -1,9 +1,10 @@
 //! Writing: the owner check and the change of the stored content.
 
 use super::*;
+use crate::ipc::op::Change;
 
 impl Hub {
-    /// The owner check of a write or an event.
+    /// The owner check of an edit or an event.
     pub(super) fn may_write(
         &self,
         peer: &str,
@@ -24,33 +25,48 @@ impl Hub {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn write(
+    /// Apply the entries of an `edit`: all of them, or none.
+    pub(super) fn edit(
         &mut self,
         out: &mut Vec<Out>,
         peer: &str,
         datastore: &str,
-        path: &str,
-        op: Op,
-        payload: Option<Value>,
+        edits: Vec<Change>,
         ignore: bool,
         now: Instant,
     ) -> Result<(), (Code, String)> {
         self.known(datastore)?;
-        let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
-        if op == Op::Merge && payload.is_none() {
-            return Err((Code::BadRequest, "`payload` is missing".into()));
+        let bad = |m: String| (Code::BadRequest, m);
+        if edits.is_empty() {
+            return Err(bad("`edits` is empty".into()));
         }
-        if let Err(e) = self.may_write(peer, datastore, &p) {
-            return if ignore { Ok(()) } else { Err(e) };
+        let mut list = Vec::new();
+        for e in edits {
+            let p = path::parse_path(&e.path).map_err(bad)?;
+            if e.kind.has_payload() != e.payload.is_some() {
+                let what = if e.kind.has_payload() {
+                    "needs a `payload`"
+                } else {
+                    "has no `payload`"
+                };
+                return Err(bad(format!("`{}` {what}", e.kind.as_str())));
+            }
+            list.push((e.kind, p, e.payload));
+        }
+        for (_, p, _) in &list {
+            if let Err(e) = self.may_write(peer, datastore, p) {
+                return if ignore { Ok(()) } else { Err(e) };
+            }
         }
         let s = self.stores.get_mut(datastore).expect("known datastore");
-        match (&op, &payload) {
-            (Op::Merge, Some(v)) => s.put(&p, v),
-            _ => s.delete(&p),
+        let done = s.edit(&list).map_err(|e| match e {
+            EditError::Exists(p) => (Code::Invalid, format!("data exists at `{p}`")),
+            EditError::Missing(p) => (Code::Invalid, format!("data is missing at `{p}`")),
+            EditError::Bad(m) => bad(m),
+        })?;
+        for d in done {
+            self.notify(out, datastore, &d.path, d.delete, d.payload, now);
         }
-        .map_err(|e| (Code::BadRequest, e))?;
-        self.notify(out, datastore, &p, op, payload, now);
         Ok(())
     }
 }

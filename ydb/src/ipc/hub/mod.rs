@@ -22,13 +22,14 @@ use std::time::{Duration, Instant};
 
 use super::directory::Directory;
 use super::handshake::{accept, Accepted};
-use super::message::{Ack, Code, Message, OnLost, Op, Reply};
+use super::message::{Code, Message, Notice, Reply};
+use super::op::{OnLost, Operation};
 use super::session::{ErrorCode, Failure, HubConfig, Role, Session, HANDSHAKE_MAX_FRAME};
 use super::transport::Remote;
 use super::wire::{Limits, Value};
 use claims::Claims;
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
-use store::{Backend, ProviderStore};
+use store::{Backend, EditError, OwnerStore};
 use subs::{Sub, Subs};
 
 /// How long a connection may stay silent before its `hello`.
@@ -73,32 +74,35 @@ pub(crate) struct Hub {
     limits: Limits,
 }
 
-fn error_reply(id: u64, response: bool, code: Code, msg: impl Into<String>) -> Message {
-    let reply = Reply {
-        id,
-        response,
-        result: Err((code, msg.into())),
-    };
-    if response {
-        Message::Response {
-            to: None,
-            reply,
+fn reply_to(id: u64, result: Result<Option<Value>, (Code, String)>) -> Message {
+    Message::Reply {
+        to: None,
+        reply: Reply {
+            id,
+            result,
             stale: Vec::new(),
-        }
-    } else {
-        Message::Ack(reply)
+        },
+    }
+}
+
+/// What tells an owner that the caller of the call `target` gave up.
+fn cancel_of(target: u64, from: &str) -> Message {
+    Message::Request {
+        id: None,
+        from: Some(from.to_owned()),
+        op: Operation::Cancel { target },
     }
 }
 
 impl Hub {
-    /// A hub with the datastores of `cfg`. Only schemaless `provider` datastores exist so far.
+    /// A hub with the datastores of `cfg`. Only schemaless `owner` datastores exist so far.
     pub(crate) fn new(cfg: HubConfig) -> Result<Hub, String> {
         let mut stores = HashMap::new();
         for i in &cfg.datastores {
-            if i.write_mode != "provider" {
+            if i.write_permission != "owner" {
                 return Err(format!(
-                    "datastore `{}`: write mode `{}` is not supported yet (only `provider`)",
-                    i.name, i.write_mode
+                    "datastore `{}`: write permission `{}` is not supported yet (only `owner`)",
+                    i.name, i.write_permission
                 ));
             }
             if let Some(s) = &i.schema {
@@ -107,7 +111,7 @@ impl Hub {
                     i.name
                 ));
             }
-            let backend: Box<dyn Backend> = Box::new(ProviderStore::new(&i.name));
+            let backend: Box<dyn Backend> = Box::new(OwnerStore::new(&i.name));
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }
@@ -266,91 +270,100 @@ impl Hub {
                 "a session message after the handshake",
                 now,
             ),
-            Message::Claim {
-                id,
+            // `from` is written by the hub only, so the one of a peer is ignored
+            Message::Request { id, op, .. } => self.operation(out, conn, peer, id, op, now),
+            Message::Reply {
+                to: Some(to),
+                reply,
+            } => self.answer(out, conn, to, reply, now),
+            Message::Reply { to: None, .. } | Message::Notify { .. } => self.protocol_error(
+                out,
+                conn,
+                ErrorCode::BadRequest,
+                "a message that only the hub sends",
+                now,
+            ),
+        }
+    }
+
+    /// Do what a request asks.
+    fn operation(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        peer: &str,
+        id: Option<u64>,
+        op: Operation,
+        now: Instant,
+    ) {
+        // the codec refuses these four without an `id`
+        let asked = id.unwrap_or_default();
+        match op {
+            Operation::Claim {
                 datastore,
                 path,
                 priority,
                 on_lost,
             } => {
                 let r = self.claim(peer, &datastore, &path, priority, on_lost);
-                self.ack(out, conn, id, r, now);
+                self.reply(out, conn, id, r, now);
             }
-            Message::Unclaim {
-                id,
-                datastore,
-                path,
-            } => {
+            Operation::Unclaim { datastore, path } => {
                 let r = self.unclaim(out, peer, &datastore, &path, now);
-                self.ack(out, conn, id, r.map(|_| None), now);
+                self.reply(out, conn, id, r.map(|_| None), now);
             }
-            Message::State {
-                id,
+            Operation::Edit {
                 datastore,
-                path,
-                op,
-                payload,
+                edits,
                 ignore,
                 ..
             } => {
-                let r = self.write(out, peer, &datastore, &path, op, payload, ignore, now);
-                self.ack(out, conn, id, r.map(|_| None), now);
+                let r = self.edit(out, peer, &datastore, edits, ignore, now);
+                self.reply(out, conn, id, r.map(|_| None), now);
             }
-            Message::Event {
-                id,
+            Operation::Event {
                 datastore,
                 path,
                 payload,
-                ..
             } => {
                 let r = self.event(out, peer, &datastore, &path, payload, now);
-                self.ack(out, conn, id, r.map(|_| None), now);
+                self.reply(out, conn, id, r.map(|_| None), now);
             }
-            Message::Subscribe {
-                id,
+            Operation::Subscribe {
                 datastore,
                 path,
                 initial,
-            } => self.subscribe(out, conn, id, &datastore, &path, initial, now),
-            Message::Unsubscribe { id, sub } => {
+            } => self.subscribe(out, conn, asked, &datastore, &path, initial, now),
+            Operation::Unsubscribe { sub } => {
                 let r = if self.subs.remove(conn, sub) {
                     Ok(None)
                 } else {
                     Err((Code::BadRequest, format!("no subscription {sub}")))
                 };
-                self.ack(out, conn, id, r, now);
+                self.reply(out, conn, id, r, now);
             }
-            Message::Request {
-                id,
+            Operation::Call {
                 datastore,
                 path,
                 timeout_ms,
                 payload,
-                ..
-            } => self.request(
-                out, conn, peer, id, &datastore, &path, timeout_ms, payload, now,
+            } => self.call(
+                out, conn, peer, asked, &datastore, &path, timeout_ms, payload, now,
             ),
-            Message::Response { to, reply, .. } => self.response(out, conn, to, reply, now),
-            Message::Get {
-                id,
-                datastore,
-                path,
-            } => self.get(out, conn, id, &datastore, &path, now),
-            Message::Cancel { id, .. } => self.cancel(out, peer, id, now),
-            Message::Peers { id, name } => self.list_peers(out, conn, id, name, now),
-            Message::Stale { .. } | Message::Synced { .. } | Message::Ack(_) => self
-                .protocol_error(
-                    out,
-                    conn,
-                    ErrorCode::BadRequest,
-                    "a message that only the hub sends",
-                    now,
-                ),
+            Operation::Get { datastore, path } => {
+                self.get(out, conn, asked, &datastore, &path, now)
+            }
+            Operation::Cancel { target } => self.cancel(out, peer, target, now),
+            Operation::Peers { name } => self.list_peers(out, conn, asked, name, now),
+            Operation::Unknown { name } => {
+                let e = (Code::UnknownOp, format!("unknown operation `{name}`"));
+                self.reply(out, conn, id, Err(e), now);
+            }
         }
     }
 
-    /// Answer a message that had an `id`; one without an `id` gets nothing.
-    fn ack(
+    /// Answer a request that had an `id`; one without an `id` gets nothing.
+    fn reply(
         &mut self,
         out: &mut Vec<Out>,
         conn: u64,
@@ -359,17 +372,10 @@ impl Hub {
         now: Instant,
     ) {
         match (id, r) {
-            (Some(id), r) => {
-                let m = Message::Ack(Reply {
-                    id,
-                    response: false,
-                    result: r,
-                });
-                self.send(out, conn, &m, now);
-            }
+            (Some(id), r) => self.send(out, conn, &reply_to(id, r), now),
             (None, Err((code, msg))) => {
                 log::debug!(
-                    "ydb hub: refusing a message without id: {} {msg}",
+                    "ydb hub: refusing a request without id: {} {msg}",
                     code.as_str()
                 );
             }
@@ -399,15 +405,12 @@ impl Hub {
         self.subs.remove_conn(conn);
         // Requests it asked: the owner is told to stop.
         for p in self.reqs.remove_from(&peer) {
-            let m = Message::Cancel {
-                id: p.id,
-                from: Some(peer.clone()),
-            };
+            let m = cancel_of(p.id, &peer);
             self.send(&mut out, p.owner_conn, &m, now);
         }
         // Requests it owned: the requesters get `owner_lost`.
         for p in self.reqs.remove_owned_by(&peer) {
-            let m = error_reply(p.id, true, Code::OwnerLost, "the owner was lost");
+            let m = reply_to(p.id, Err((Code::OwnerLost, "the owner was lost".into())));
             self.send(&mut out, p.requester_conn, &m, now);
         }
         let claims = self.claims.remove_peer(&peer);
@@ -420,12 +423,9 @@ impl Hub {
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         for p in self.reqs.expired(now) {
-            let m = error_reply(p.id, true, Code::Timeout, "no answer in time");
+            let m = reply_to(p.id, Err((Code::Timeout, "no answer in time".into())));
             self.send(&mut out, p.requester_conn, &m, now);
-            let c = Message::Cancel {
-                id: p.id,
-                from: Some(p.from),
-            };
+            let c = cancel_of(p.id, &p.from);
             self.send(&mut out, p.owner_conn, &c, now);
         }
         let heartbeat = Duration::from_millis(self.cfg.heartbeat_ms);

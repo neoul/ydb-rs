@@ -3,7 +3,7 @@
 //! priorities, the claim made first.
 
 use super::path::starts_with;
-use crate::ipc::message::OnLost;
+use crate::ipc::op::OnLost;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Claim {

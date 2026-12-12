@@ -79,11 +79,11 @@ impl Hub {
                     };
                     let s = self.stores.get_mut(&c.datastore).expect("known datastore");
                     if s.delete(&c.path).is_ok() {
-                        self.notify(out, &c.datastore, &c.path, Op::Delete, None, now);
+                        self.notify(out, &c.datastore, &c.path, true, None, now);
                         for (q, v) in keep {
                             let s = self.stores.get_mut(&c.datastore).expect("known datastore");
                             if s.put(&q, &v).is_ok() {
-                                self.notify(out, &c.datastore, &q, Op::Merge, Some(v), now);
+                                self.notify(out, &c.datastore, &q, false, Some(v), now);
                             }
                         }
                     }

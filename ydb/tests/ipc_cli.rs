@@ -96,11 +96,11 @@ fn put_get_find_and_delete_through_a_hub() {
     assert!(o.status.success(), "{}", err(&o));
     let t = out(&o);
     assert!(
-        t.contains("peer: ypeer.") && t.contains("datastore: main (provider)"),
+        t.contains("peer: ypeer.") && t.contains("datastore: main (owner)"),
         "{t}"
     );
 
-    let o = peer(&d, &["put", "/system/fan", "speed: 10"]);
+    let o = peer(&d, &["merge", "/system/fan", "speed: 10"]);
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["get", "/system/fan"]);
     assert!(out(&o).contains("speed: 10"), "{} {}", out(&o), err(&o));
@@ -132,7 +132,7 @@ fn a_peer_that_does_not_own_the_path_is_refused() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    let o = peer(&d, &["put", "/svc", "a: 1"]);
+    let o = peer(&d, &["merge", "/svc", "a: 1"]);
     assert!(!o.status.success());
     assert!(err(&o).contains("not_owner"), "{}", err(&o));
     let _ = s.kill();
@@ -157,21 +157,21 @@ fn request_and_serve() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    let o = peer(&d, &["request", "/svc/reset", "kind: hard"]);
+    let o = peer(&d, &["call", "/svc/reset", "kind: hard"]);
     assert!(out(&o).contains("state: reset"), "{} {}", out(&o), err(&o));
     // without a reply text the server echoes the payload
-    let o = peer(&d, &["request", "/svc/x", "a: 1"]);
+    let o = peer(&d, &["call", "/svc/x", "a: 1"]);
     assert!(o.status.success());
     let o = s.wait_with_output().unwrap();
     let t = String::from_utf8_lossy(&o.stdout);
-    assert_eq!(t.matches("request ").count(), 2, "{t}");
+    assert_eq!(t.matches("call ").count(), 2, "{t}");
 }
 
 #[test]
 fn a_request_without_an_owner_fails_with_its_code() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let o = peer(&d, &["request", "/nobody", "--timeout", "500"]);
+    let o = peer(&d, &["call", "/nobody", "--timeout", "500"]);
     assert!(!o.status.success());
     assert!(err(&o).contains("no_owner"), "{}", err(&o));
 }
@@ -180,18 +180,18 @@ fn a_request_without_an_owner_fails_with_its_code() {
 fn watch_prints_the_current_content_and_changes() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    peer(&d, &["put", "/a/b", "v: 1"]);
+    peer(&d, &["merge", "/a/b", "v: 1"]);
     let w = Command::new(env!("CARGO_BIN_EXE_ypeer"))
         .args(["--addr", &d.sock(), "watch", "/a/**", "-c", "3"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    peer(&d, &["put", "/a/b", "v: 2"]);
+    peer(&d, &["merge", "/a/b", "v: 2"]);
     let o = w.wait_with_output().unwrap();
     let t = String::from_utf8_lossy(&o.stdout);
     assert!(
-        t.contains("state /a\n") || t.contains("state /a/b\n") || t.contains("state /a"),
+        t.contains("change /a\n") || t.contains("change /a/b\n") || t.contains("change /a"),
         "{t}"
     );
     assert!(t.contains("synced"), "{t}");
@@ -204,13 +204,13 @@ fn bad_peer_commands_fail_with_a_message() {
     let _h = hub(&d, &[]);
     for args in [
         &["get"][..],
-        &["put", "/a"],
+        &["merge", "/a"],
         &["frobnicate"],
         &["--bogus", "info"],
         &["--datastore", "nope", "get", "/a"],
         &["--priority", "high", "info"],
-        &["put", "a/b", "x: 1"],
-        &["put", "/a", "[unclosed"],
+        &["merge", "a/b", "x: 1"],
+        &["merge", "/a", "[unclosed"],
         &[],
     ] {
         let o = peer(&d, args);
@@ -234,7 +234,7 @@ fn the_hub_takes_datastores_and_lease_options() {
             "--datastore",
             "one",
             "-D",
-            "two:write_mode=provider",
+            "two:write_permission=owner",
             "--lease-default",
             "2000",
             "--id",
@@ -245,12 +245,12 @@ fn the_hub_takes_datastores_and_lease_options() {
     let t = out(&o);
     assert!(
         t.contains("hub: hub-x")
-            && t.contains("datastore: one (provider)")
-            && t.contains("datastore: two (provider)"),
+            && t.contains("datastore: one (owner)")
+            && t.contains("datastore: two (owner)"),
         "{t}"
     );
     assert!(t.contains("lease_ms: 2000"), "{t}");
-    let o = peer(&d, &["--datastore", "two", "put", "/a", "x: 1"]);
+    let o = peer(&d, &["--datastore", "two", "merge", "/a", "x: 1"]);
     assert!(o.status.success(), "{}", err(&o));
 }
 
@@ -268,7 +268,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen"],
         &["--lease-min", "soon"],
         &["--lease-min", "0"],
-        &["--datastore", "a:write_mode=session"],
+        &["--datastore", "a:write_permission=any"],
         &["--datastore", "a:schema=device"],
         &["--datastore", "a:colour=red"],
         &["--listen", "carrier-pigeon://x"],
@@ -306,7 +306,7 @@ fn the_hub_runs_as_a_daemon_and_stops_on_sigterm() {
         .unwrap();
     assert!(pid > 0 && pid as u32 != std::process::id());
     // it works while detached
-    let o = peer(&d, &["put", "/a", "x: 1"]);
+    let o = peer(&d, &["merge", "/a", "x: 1"]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(out(&peer(&d, &["get", "/a"])).contains("x: 1"));
     // SAFETY: `pid` is the daemon this test started.
@@ -338,7 +338,7 @@ fn a_daemon_that_cannot_listen_reports_it_before_it_detaches() {
 fn ypeer_uses_the_first_datastore_of_the_hub_when_none_is_named() {
     let d = Dir::new();
     let _h = hub(&d, &["--datastore", "alpha", "--datastore", "beta"]);
-    let o = peer(&d, &["put", "/a", "x: 1"]);
+    let o = peer(&d, &["merge", "/a", "x: 1"]);
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["--datastore", "alpha", "get", "/a/x"]);
     assert!(out(&o).contains('1'), "{}", out(&o));
@@ -367,7 +367,10 @@ fn ypeer_refuses_a_datastore_that_the_hub_does_not_have() {
 fn get_warns_about_stale_data_on_standard_error() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let o = peer(&d, &["put", "/sys/fan", "speed: 10", "--on-lost", "stale"]);
+    let o = peer(
+        &d,
+        &["merge", "/sys/fan", "speed: 10", "--on-lost", "stale"],
+    );
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["get", "/sys"]);
     assert!(out(&o).contains("speed: 10"), "{}", err(&o));

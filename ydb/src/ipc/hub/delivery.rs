@@ -21,20 +21,19 @@ impl Hub {
             .map(|s| (s.conn, s.id))
             .collect();
         for (conn, sub) in targets {
-            let m = Message::Event {
-                id: None,
+            let notice = Notice::Event {
                 datastore: datastore.to_owned(),
                 path: path.to_owned(),
                 payload: payload.clone(),
-                sub: Some(sub),
             };
+            let m = Message::Notify { sub, notice };
             self.send(out, conn, &m, now);
         }
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn request(
+    pub(super) fn call(
         &mut self,
         out: &mut Vec<Out>,
         conn: u64,
@@ -47,7 +46,7 @@ impl Hub {
         now: Instant,
     ) {
         let refuse = |hub: &mut Hub, out: &mut Vec<Out>, code, msg: String| {
-            hub.send(out, conn, &error_reply(id, true, code, msg), now);
+            hub.send(out, conn, &reply_to(id, Err((code, msg))), now);
         };
         if let Err((c, m)) = self.known(datastore) {
             return refuse(self, out, c, m);
@@ -99,54 +98,51 @@ impl Hub {
             Ok(()) => {}
         }
         let m = Message::Request {
-            id,
+            id: Some(id),
             from: Some(peer.to_owned()),
-            datastore: datastore.to_owned(),
-            path: path_text.to_owned(),
-            timeout_ms: Some(timeout),
-            payload,
+            op: Operation::Call {
+                datastore: datastore.to_owned(),
+                path: path_text.to_owned(),
+                timeout_ms: Some(timeout),
+                payload,
+            },
         };
         self.send(out, owner_conn, &m, now);
     }
 
-    pub(super) fn response(
+    /// The reply of an owner to a call, forwarded to the requester.
+    pub(super) fn answer(
         &mut self,
         out: &mut Vec<Out>,
         conn: u64,
-        to: Option<String>,
+        to: String,
         reply: Reply,
         now: Instant,
     ) {
-        let Some(to) = to else {
-            log::debug!("ydb hub: response without `to` dropped");
-            return;
-        };
         match self.reqs.get(&to, reply.id) {
             Some(p) if p.owner_conn == conn => {}
             _ => {
-                log::debug!("ydb hub: response {} for {to} dropped (no such request, or not from its owner)", reply.id);
+                log::debug!(
+                    "ydb hub: reply {} for {to} dropped (no such call, or not from its owner)",
+                    reply.id
+                );
                 return;
             }
         }
         let p = self.reqs.remove(&to, reply.id).expect("just found");
-        self.send(
-            out,
-            p.requester_conn,
-            &Message::Response {
-                to: None,
-                reply,
+        let m = Message::Reply {
+            to: None,
+            reply: Reply {
                 stale: Vec::new(),
+                ..reply
             },
-            now,
-        );
+        };
+        self.send(out, p.requester_conn, &m, now);
     }
 
     pub(super) fn cancel(&mut self, out: &mut Vec<Out>, peer: &str, id: u64, now: Instant) {
         if let Some(p) = self.reqs.remove(peer, id) {
-            let m = Message::Cancel {
-                id,
-                from: Some(peer.to_owned()),
-            };
+            let m = cancel_of(id, peer);
             self.send(out, p.owner_conn, &m, now);
         }
     }

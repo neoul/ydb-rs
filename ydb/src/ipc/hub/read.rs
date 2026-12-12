@@ -28,11 +28,11 @@ impl Hub {
             .map(|s| (s.conn, s.id))
             .collect();
         for (conn, sub) in targets {
-            let m = Message::Stale {
+            let notice = Notice::Stale {
                 datastore: datastore.to_owned(),
                 path: path::to_string(path),
-                sub,
             };
+            let m = Message::Notify { sub, notice };
             self.send(out, conn, &m, now);
         }
     }
@@ -43,7 +43,7 @@ impl Hub {
         out: &mut Vec<Out>,
         datastore: &str,
         path: &[String],
-        op: Op,
+        delete: bool,
         payload: Option<Value>,
         now: Instant,
     ) {
@@ -53,16 +53,13 @@ impl Hub {
             .map(|s| (s.conn, s.id))
             .collect();
         for (conn, sub) in targets {
-            let m = Message::State {
-                id: None,
-                ack: Ack::Back2Back,
+            let notice = Notice::Change {
                 datastore: datastore.to_owned(),
                 path: path::to_string(path),
-                op,
+                delete,
                 payload: payload.clone(),
-                sub: Some(sub),
-                ignore: false,
             };
+            let m = Message::Notify { sub, notice };
             self.send(out, conn, &m, now);
         }
     }
@@ -94,22 +91,19 @@ impl Hub {
             }
         });
         match r {
-            Err(e) => self.ack(out, conn, Some(id), Err(e), now),
+            Err(e) => self.reply(out, conn, Some(id), Err(e), now),
             Ok(root) => {
-                self.ack(out, conn, Some(id), Ok(None), now);
+                self.reply(out, conn, Some(id), Ok(None), now);
                 if initial {
                     let s = self.stores.get_mut(datastore).expect("known datastore");
                     if let Some(v) = s.get(&root) {
-                        let m = Message::State {
-                            id: None,
-                            ack: Ack::Back2Back,
+                        let notice = Notice::Change {
                             datastore: datastore.to_owned(),
                             path: path::to_string(&root),
-                            op: Op::Merge,
+                            delete: false,
                             payload: Some(v),
-                            sub: Some(id),
-                            ignore: false,
                         };
+                        let m = Message::Notify { sub: id, notice };
                         self.send(out, conn, &m, now);
                     }
                     // A new subscriber must learn which data is stale (the live
@@ -120,16 +114,20 @@ impl Hub {
                             .matching(datastore, &mark)
                             .any(|s| s.conn == conn && s.id == id)
                         {
-                            let m = Message::Stale {
+                            let notice = Notice::Stale {
                                 datastore: datastore.to_owned(),
                                 path: path::to_string(&mark),
-                                sub: id,
                             };
+                            let m = Message::Notify { sub: id, notice };
                             self.send(out, conn, &m, now);
                         }
                     }
                 }
-                self.send(out, conn, &Message::Synced { sub: id }, now);
+                let synced = Message::Notify {
+                    sub: id,
+                    notice: Notice::Synced,
+                };
+                self.send(out, conn, &synced, now);
             }
         }
     }
@@ -151,7 +149,7 @@ impl Hub {
         let p = match r {
             Ok(p) => p,
             Err((c, m)) => {
-                self.send(out, conn, &error_reply(id, true, c, m), now);
+                self.send(out, conn, &reply_to(id, Err((c, m))), now);
                 return;
             }
         };
@@ -162,23 +160,15 @@ impl Hub {
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let reply = Reply {
             id,
-            response: true,
             result: Ok(s.get(&p)),
-        };
-        let m = Message::Response {
-            to: None,
-            reply,
             stale,
         };
+        let m = Message::Reply { to: None, reply };
         let bytes = m.to_bytes();
         if bytes.len() > self.cfg.max_frame {
             let msg = format!("the answer is larger than {} bytes", self.cfg.max_frame);
-            self.send(
-                out,
-                conn,
-                &error_reply(id, true, Code::BadRequest, msg),
-                now,
-            );
+            let e = (Code::BadRequest, msg);
+            self.send(out, conn, &reply_to(id, Err(e)), now);
             return;
         }
         self.send_bytes(out, conn, bytes, now);
@@ -200,16 +190,7 @@ impl Hub {
             .filter(|p| name.as_ref().is_none_or(|n| p.name == *n))
             .map(|p| p.describe())
             .collect();
-        let reply = Reply {
-            id,
-            response: true,
-            result: Ok(Some(Value::Map(vec![("peers".into(), Value::List(list))]))),
-        };
-        let m = Message::Response {
-            to: None,
-            reply,
-            stale: Vec::new(),
-        };
-        self.send(out, conn, &m, now);
+        let peers = Value::Map(vec![("peers".into(), Value::List(list))]);
+        self.send(out, conn, &reply_to(id, Ok(Some(peers))), now);
     }
 }

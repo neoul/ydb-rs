@@ -1,5 +1,6 @@
 use super::*;
-use crate::ipc::message::Ack;
+use crate::ipc::message::{Message, Notice, Reply};
+use crate::ipc::op::{Ack, Change, EditKind, Operation};
 use crate::ipc::session::{Datastore, Hello, Range};
 use crate::ipc::wire::parse;
 use std::collections::VecDeque;
@@ -21,7 +22,7 @@ impl Sim {
         Sim::with(HubConfig {
             datastores: vec![Datastore {
                 name: "main".into(),
-                write_mode: "provider".into(),
+                write_permission: "owner".into(),
                 schema: None,
             }],
             ..HubConfig::default()
@@ -138,22 +139,30 @@ impl Sim {
 
     fn ack_ok(&mut self, c: u64, id: u64) {
         match self.take(c) {
-            Message::Ack(Reply {
-                id: i,
-                result: Ok(_),
+            Message::Reply {
+                reply:
+                    Reply {
+                        id: i,
+                        result: Ok(_),
+                        ..
+                    },
                 ..
-            }) => assert_eq!(i, id),
+            } => assert_eq!(i, id),
             other => panic!("expected ack ok, got {other:?}"),
         }
     }
 
     fn ack_err(&mut self, c: u64, id: u64) -> Code {
         match self.take(c) {
-            Message::Ack(Reply {
-                id: i,
-                result: Err((code, _)),
+            Message::Reply {
+                reply:
+                    Reply {
+                        id: i,
+                        result: Err((code, _)),
+                        ..
+                    },
                 ..
-            }) => {
+            } => {
                 assert_eq!(i, id);
                 code
             }
@@ -161,65 +170,128 @@ impl Sim {
         }
     }
 
+    fn ask(&mut self, c: u64, id: Option<u64>, op: Operation) {
+        self.send(c, &Message::Request { id, from: None, op });
+    }
+
     fn claim(&mut self, c: u64, id: u64, path: &str, prio: i64, on_lost: OnLost) {
-        self.send(
-            c,
-            &Message::Claim {
-                id: Some(id),
-                datastore: "main".into(),
-                path: path.into(),
-                priority: prio,
-                on_lost,
-            },
-        );
+        let op = Operation::Claim {
+            datastore: "main".into(),
+            path: path.into(),
+            priority: prio,
+            on_lost,
+        };
+        self.ask(c, Some(id), op);
     }
 
     fn write(&mut self, c: u64, id: Option<u64>, path: &str, yaml: &str) {
-        self.send(
-            c,
-            &Message::State {
-                id,
-                ack: Ack::Back2Back,
-                datastore: "main".into(),
-                path: path.into(),
-                op: Op::Merge,
-                payload: Some(v(yaml)),
-                sub: None,
-                ignore: false,
-            },
-        );
+        self.ask(c, id, edit("main", vec![merge(path, yaml)], false));
     }
 
     fn subscribe(&mut self, c: u64, id: u64, pat: &str) {
+        self.ask(c, Some(id), subscribe("main", pat, true));
+    }
+
+    fn call(&mut self, c: u64, id: u64, path: &str, timeout: Option<u64>) {
+        let op = Operation::Call {
+            datastore: "main".into(),
+            path: path.into(),
+            timeout_ms: timeout,
+            payload: Some(v("action: reset")),
+        };
+        // the hub ignores a `from` that a peer writes
+        let from = Some("forged.0000".into());
         self.send(
             c,
-            &Message::Subscribe {
-                id,
-                datastore: "main".into(),
-                path: pat.into(),
-                initial: true,
+            &Message::Request {
+                id: Some(id),
+                from,
+                op,
             },
         );
     }
 
-    fn request(&mut self, c: u64, id: u64, path: &str, timeout: Option<u64>) {
-        self.send(
-            c,
-            &Message::Request {
-                id,
-                from: Some("forged.0000".into()),
-                datastore: "main".into(),
-                path: path.into(),
-                timeout_ms: timeout,
-                payload: Some(v("action: reset")),
-            },
+    /// The next message, which must be a change: (sub, path, delete, payload).
+    fn change(&mut self, c: u64) -> (u64, String, bool, Option<Value>) {
+        match self.take(c) {
+            Message::Notify {
+                sub,
+                notice:
+                    Notice::Change {
+                        path,
+                        delete,
+                        payload,
+                        ..
+                    },
+            } => (sub, path, delete, payload),
+            other => panic!("expected a change, got {other:?}"),
+        }
+    }
+
+    /// The next message, which must be `synced` for `sub`.
+    fn synced(&mut self, c: u64, sub: u64) {
+        assert_eq!(
+            self.take(c),
+            Message::Notify {
+                sub,
+                notice: Notice::Synced
+            }
         );
+    }
+}
+
+fn change(kind: EditKind, path: &str, yaml: Option<&str>) -> Change {
+    Change {
+        kind,
+        path: path.into(),
+        payload: yaml.map(v),
+    }
+}
+
+fn merge(path: &str, yaml: &str) -> Change {
+    change(EditKind::Merge, path, Some(yaml))
+}
+
+fn edit(datastore: &str, edits: Vec<Change>, ignore: bool) -> Operation {
+    Operation::Edit {
+        datastore: datastore.into(),
+        edits,
+        ack: Ack::Back2Back,
+        ignore,
+    }
+}
+
+fn subscribe(datastore: &str, pattern: &str, initial: bool) -> Operation {
+    Operation::Subscribe {
+        datastore: datastore.into(),
+        path: pattern.into(),
+        initial,
+    }
+}
+
+fn event(path: &str, yaml: Option<&str>) -> Operation {
+    Operation::Event {
+        datastore: "main".into(),
+        path: path.into(),
+        payload: yaml.map(v),
+    }
+}
+
+/// The reply of an owner to a call.
+fn answer(to: Option<&str>, id: u64, payload: Option<Value>) -> Message {
+    Message::Reply {
+        to: to.map(str::to_owned),
+        reply: Reply {
+            id,
+            result: Ok(payload),
+            stale: Vec::new(),
+        },
     }
 }
 
 fn response_code(m: Message) -> (u64, Code) {
     match m {
-        Message::Response {
+        Message::Reply {
             reply:
                 Reply {
                     id,
@@ -233,26 +305,26 @@ fn response_code(m: Message) -> (u64, Code) {
 }
 
 #[test]
-fn a_hub_needs_provider_datastores_with_distinct_names() {
+fn a_hub_needs_owner_datastores_with_distinct_names() {
     let inst = |n: &str, k: &str| Datastore {
         name: n.into(),
-        write_mode: k.into(),
+        write_permission: k.into(),
         schema: None,
     };
     let with_schema = Datastore {
         name: "a".into(),
-        write_mode: "provider".into(),
+        write_permission: "owner".into(),
         schema: Some("device".into()),
     };
     let cfg = |i| HubConfig {
         datastores: i,
         ..HubConfig::default()
     };
-    assert!(Hub::new(cfg(vec![inst("a", "provider"), inst("b", "provider")])).is_ok());
+    assert!(Hub::new(cfg(vec![inst("a", "owner"), inst("b", "owner")])).is_ok());
     assert!(Hub::new(cfg(vec![])).is_ok());
-    assert!(Hub::new(cfg(vec![inst("a", "session")])).is_err());
+    assert!(Hub::new(cfg(vec![inst("a", "any")])).is_err());
     assert!(Hub::new(cfg(vec![with_schema])).is_err());
-    assert!(Hub::new(cfg(vec![inst("a", "provider"), inst("a", "provider")])).is_err());
+    assert!(Hub::new(cfg(vec![inst("a", "owner"), inst("a", "owner")])).is_err());
 }
 
 #[test]
@@ -307,7 +379,7 @@ fn bad_and_unknown_messages_get_an_error_and_the_connection_stays() {
     assert!(matches!(s.take(c), Message::Session(Session::Error(_))));
     s.say(c, "type: hello\n");
     assert!(matches!(s.take(c), Message::Session(Session::Error(_))));
-    s.say(c, "type: synced\nsub: 1\n");
+    s.say(c, "type: notify\nsub: 1\nkind: synced\n");
     assert!(matches!(s.take(c), Message::Session(Session::Error(_))));
     assert!(s.closed.is_empty());
     // and it still works
@@ -350,10 +422,10 @@ fn only_providers_may_claim_and_paths_must_be_valid() {
     assert_eq!(s.ack_err(p, 1), Code::BadRequest);
     s.claim(p, 2, "/a/*", 0, OnLost::Stale);
     assert_eq!(s.ack_err(p, 2), Code::BadRequest);
-    s.send(
+    s.ask(
         p,
-        &Message::Claim {
-            id: Some(3),
+        Some(3),
+        Operation::Claim {
             datastore: "nope".into(),
             path: "/a".into(),
             priority: 0,
@@ -384,19 +456,16 @@ fn only_the_owner_may_write_and_a_refused_write_changes_nothing() {
     s.ack_ok(p1, 3);
     s.subscribe(ui, 1, "/fan/**");
     s.ack_ok(ui, 1);
-    match s.take(ui) {
-        Message::State {
-            payload: Some(p),
-            path,
-            sub: Some(1),
-            ..
-        } => {
-            assert_eq!(path, "/fan");
-            assert_eq!(p.get("speed").unwrap().as_str(), Some("5"));
+    let (sub, path, _, p) = s.change(ui);
+    assert_eq!((sub, path.as_str()), (1, "/fan"));
+    assert_eq!(p.unwrap().get("speed").unwrap().as_str(), Some("5"));
+    assert!(matches!(
+        s.take(ui),
+        Message::Notify {
+            sub: 1,
+            notice: Notice::Synced
         }
-        other => panic!("{other:?}"),
-    }
-    assert!(matches!(s.take(ui), Message::Synced { sub: 1 }));
+    ));
 }
 
 #[test]
@@ -406,25 +475,23 @@ fn a_write_by_a_non_owner_can_be_ignored_instead_of_refused() {
     let (p2, _) = s.provider("p2");
     s.claim(p1, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p1, 1);
-    s.send(
+    s.ask(
         p2,
-        &Message::State {
-            id: Some(1),
-            ack: Ack::Back2Back,
-            datastore: "main".into(),
-            path: "/fan".into(),
-            op: Op::Merge,
-            payload: Some(v("speed: 9")),
-            sub: None,
-            ignore: true,
-        },
+        Some(1),
+        edit("main", vec![merge("/fan", "speed: 9")], true),
     );
     s.ack_ok(p2, 1);
     let (ui, _) = s.consumer("ui");
     s.subscribe(ui, 1, "/**");
     s.ack_ok(ui, 1);
     assert!(
-        matches!(s.take(ui), Message::Synced { .. }),
+        matches!(
+            s.take(ui),
+            Message::Notify {
+                notice: Notice::Synced,
+                ..
+            }
+        ),
         "nothing was stored"
     );
 }
@@ -435,35 +502,15 @@ fn a_write_needs_a_payload_and_a_valid_path_and_datastore() {
     let (p, _) = s.provider("p");
     s.claim(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
-    s.send(
+    s.ask(
         p,
-        &Message::State {
-            id: Some(2),
-            ack: Ack::Back2Back,
-            datastore: "main".into(),
-            path: "/a".into(),
-            op: Op::Merge,
-            payload: None,
-            sub: None,
-            ignore: false,
-        },
+        Some(2),
+        edit("main", vec![change(EditKind::Merge, "/a", None)], false),
     );
     assert_eq!(s.ack_err(p, 2), Code::BadRequest);
     s.write(p, Some(3), "a", "x: 1");
     assert_eq!(s.ack_err(p, 3), Code::BadRequest);
-    s.send(
-        p,
-        &Message::State {
-            id: Some(4),
-            ack: Ack::Back2Back,
-            datastore: "zzz".into(),
-            path: "/a".into(),
-            op: Op::Merge,
-            payload: Some(v("x: 1")),
-            sub: None,
-            ignore: false,
-        },
-    );
+    s.ask(p, Some(4), edit("zzz", vec![merge("/a", "x: 1")], false));
     assert_eq!(s.ack_err(p, 4), Code::BadRequest);
     // no id: nothing comes back, even for an error
     s.write(p, None, "/a/*", "x: 1");
@@ -480,66 +527,40 @@ fn subscribers_get_the_content_then_synced_then_changes_and_deletes() {
     s.write(p, None, "/sys/fan", "speed: 10");
     s.subscribe(ui, 7, "/sys/**");
     s.ack_ok(ui, 7);
-    assert!(matches!(s.take(ui), Message::State { sub: Some(7), .. }));
-    assert!(matches!(s.take(ui), Message::Synced { sub: 7 }));
-    s.write(p, None, "/sys/fan", "speed: 20");
-    match s.take(ui) {
-        Message::State {
-            sub: Some(7),
-            path,
-            payload: Some(pl),
-            op: Op::Merge,
-            ..
-        } => {
-            assert_eq!(path, "/sys/fan");
-            assert_eq!(pl.get("speed").unwrap().as_str(), Some("20"));
-        }
-        other => panic!("{other:?}"),
-    }
-    s.send(
-        p,
-        &Message::State {
-            id: Some(5),
-            ack: Ack::Back2Back,
-            datastore: "main".into(),
-            path: "/sys/fan".into(),
-            op: Op::Delete,
-            payload: None,
-            sub: None,
-            ignore: false,
-        },
-    );
-    s.ack_ok(p, 5);
+    assert_eq!(s.change(ui).0, 7);
     assert!(matches!(
         s.take(ui),
-        Message::State {
-            op: Op::Delete,
-            sub: Some(7),
-            ..
+        Message::Notify {
+            sub: 7,
+            notice: Notice::Synced
         }
     ));
+    s.write(p, None, "/sys/fan", "speed: 20");
+    let (sub, path, delete, pl) = s.change(ui);
+    assert_eq!((sub, path.as_str(), delete), (7, "/sys/fan", false));
+    assert_eq!(pl.unwrap().get("speed").unwrap().as_str(), Some("20"));
+    s.ask(
+        p,
+        Some(5),
+        edit(
+            "main",
+            vec![change(EditKind::Delete, "/sys/fan", None)],
+            false,
+        ),
+    );
+    s.ack_ok(p, 5);
+    let (sub, _, delete, _) = s.change(ui);
+    assert_eq!((sub, delete), (7, true));
     // a change outside the pattern is not sent; unsubscribe stops everything
     s.claim(p, 2, "/other", 0, OnLost::Stale);
     s.ack_ok(p, 2);
     s.write(p, None, "/other/x", "1");
     s.none(ui);
-    s.send(
-        ui,
-        &Message::Unsubscribe {
-            id: Some(8),
-            sub: 7,
-        },
-    );
+    s.ask(ui, Some(8), Operation::Unsubscribe { sub: 7 });
     s.ack_ok(ui, 8);
     s.write(p, None, "/sys/fan", "speed: 30");
     s.none(ui);
-    s.send(
-        ui,
-        &Message::Unsubscribe {
-            id: Some(9),
-            sub: 7,
-        },
-    );
+    s.ask(ui, Some(9), Operation::Unsubscribe { sub: 7 });
     assert_eq!(s.ack_err(ui, 9), Code::BadRequest);
 }
 
@@ -551,50 +572,41 @@ fn a_subscription_can_skip_the_initial_content_and_ids_and_patterns_are_checked(
     s.claim(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, None, "/a/x", "1");
-    s.send(
-        ui,
-        &Message::Subscribe {
-            id: 1,
-            datastore: "main".into(),
-            path: "/a/**".into(),
-            initial: false,
-        },
-    );
+    s.ask(ui, Some(1), subscribe("main", "/a/**", false));
     s.ack_ok(ui, 1);
-    assert!(matches!(s.take(ui), Message::Synced { sub: 1 }));
+    assert!(matches!(
+        s.take(ui),
+        Message::Notify {
+            sub: 1,
+            notice: Notice::Synced
+        }
+    ));
     s.none(ui);
     s.subscribe(ui, 1, "/b");
     assert_eq!(s.ack_err(ui, 1), Code::BadRequest, "id in use");
     s.subscribe(ui, 2, "b");
     assert_eq!(s.ack_err(ui, 2), Code::BadRequest);
-    s.send(
-        ui,
-        &Message::Subscribe {
-            id: 3,
-            datastore: "zzz".into(),
-            path: "/b".into(),
-            initial: true,
-        },
-    );
+    s.ask(ui, Some(3), subscribe("zzz", "/b", true));
     assert_eq!(s.ack_err(ui, 3), Code::BadRequest);
 }
 
 fn get(s: &mut Sim, c: u64, id: u64, datastore: &str, path: &str) {
-    s.send(
-        c,
-        &Message::Get {
-            id,
-            datastore: datastore.into(),
-            path: path.into(),
-        },
-    );
+    let op = Operation::Get {
+        datastore: datastore.into(),
+        path: path.into(),
+    };
+    s.ask(c, Some(id), op);
 }
 
 fn content(s: &mut Sim, c: u64) -> (Option<Value>, Vec<String>) {
     match s.take(c) {
-        Message::Response {
-            reply: Reply { result: Ok(p), .. },
-            stale,
+        Message::Reply {
+            reply:
+                Reply {
+                    result: Ok(p),
+                    stale,
+                    ..
+                },
             ..
         } => (p, stale),
         other => panic!("expected a response, got {other:?}"),
@@ -627,7 +639,7 @@ fn get_of_an_unknown_datastore_or_a_bad_path_is_refused() {
     for (id, ds, path) in [(1, "zzz", "/a"), (2, "main", "a"), (3, "main", "/a/*")] {
         get(&mut s, ui, id, ds, path);
         match s.take(ui) {
-            Message::Response {
+            Message::Reply {
                 reply:
                     Reply {
                         id: i,
@@ -646,7 +658,7 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
     let mut s = Sim::with(HubConfig {
         datastores: vec![Datastore {
             name: "main".into(),
-            write_mode: "provider".into(),
+            write_permission: "owner".into(),
             schema: None,
         }],
         max_frame: 200,
@@ -661,7 +673,7 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
     get(&mut s, p, 9, "main", "/a");
     assert!(matches!(
         s.take(p),
-        Message::Response {
+        Message::Reply {
             reply: Reply {
                 result: Err((Code::BadRequest, _)),
                 ..
@@ -694,9 +706,17 @@ fn get_and_a_new_subscription_say_which_data_is_stale() {
     // a subscription gets the content, then `stale`, then `synced`
     s.subscribe(ui, 5, "/**");
     s.ack_ok(ui, 5);
-    assert!(matches!(s.take(ui), Message::State { .. }));
-    assert!(matches!(s.take(ui), Message::Stale { path, sub: 5, .. } if path == "/a"));
-    assert!(matches!(s.take(ui), Message::Synced { sub: 5 }));
+    s.change(ui);
+    assert!(
+        matches!(s.take(ui), Message::Notify { sub: 5, notice: Notice::Stale { path, .. } } if path == "/a")
+    );
+    assert!(matches!(
+        s.take(ui),
+        Message::Notify {
+            sub: 5,
+            notice: Notice::Synced
+        }
+    ));
     s.none(ui);
 }
 
@@ -710,20 +730,24 @@ fn stale_is_not_sent_without_initial_content_or_outside_the_pattern_or_after_a_w
     s.write(p, Some(2), "/a", "x: 1");
     s.ack_ok(p, 2);
     s.closed_conn(p);
-    s.send(
-        ui,
-        &Message::Subscribe {
-            id: 1,
-            datastore: "main".into(),
-            path: "/**".into(),
-            initial: false,
-        },
-    );
+    s.ask(ui, Some(1), subscribe("main", "/**", false));
     s.ack_ok(ui, 1);
-    assert!(matches!(s.take(ui), Message::Synced { sub: 1 }));
+    assert!(matches!(
+        s.take(ui),
+        Message::Notify {
+            sub: 1,
+            notice: Notice::Synced
+        }
+    ));
     s.subscribe(ui, 2, "/b/**");
     s.ack_ok(ui, 2);
-    assert!(matches!(s.take(ui), Message::Synced { sub: 2 }));
+    assert!(matches!(
+        s.take(ui),
+        Message::Notify {
+            sub: 2,
+            notice: Notice::Synced
+        }
+    ));
     s.none(ui);
     // a new owner writes: the data is current again
     let (q, _) = s.provider("q");
@@ -748,36 +772,36 @@ fn events_reach_subscribers_but_are_not_stored() {
     s.ack_ok(p, 1);
     s.subscribe(ui, 1, "/ev/*");
     s.ack_ok(ui, 1);
-    assert!(matches!(s.take(ui), Message::Synced { .. }));
-    s.send(
-        p,
-        &Message::Event {
-            id: Some(2),
-            datastore: "main".into(),
-            path: "/ev/link".into(),
-            payload: Some(v("up")),
-            sub: None,
-        },
-    );
+    assert!(matches!(
+        s.take(ui),
+        Message::Notify {
+            notice: Notice::Synced,
+            ..
+        }
+    ));
+    s.ask(p, Some(2), event("/ev/link", Some("up")));
     s.ack_ok(p, 2);
-    assert!(matches!(s.take(ui), Message::Event { sub: Some(1), .. }));
-    s.send(
-        other,
-        &Message::Event {
-            id: Some(2),
-            datastore: "main".into(),
-            path: "/ev/link".into(),
-            payload: None,
-            sub: None,
-        },
-    );
+    assert!(matches!(
+        s.take(ui),
+        Message::Notify {
+            sub: 1,
+            notice: Notice::Event { .. }
+        }
+    ));
+    s.ask(other, Some(2), event("/ev/link", None));
     assert_eq!(s.ack_err(other, 2), Code::NotOwner);
     s.none(ui);
     // a later subscriber does not see the event
     let (late, _) = s.consumer("late");
     s.subscribe(late, 1, "/ev/**");
     s.ack_ok(late, 1);
-    assert!(matches!(s.take(late), Message::Synced { .. }));
+    assert!(matches!(
+        s.take(late),
+        Message::Notify {
+            notice: Notice::Synced,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -831,14 +855,16 @@ fn a_lost_provider_leaves_its_data_stale_and_subscribers_are_told() {
     s.take(ui);
     s.take(ui);
     s.closed_conn(p);
-    assert!(matches!(s.take(ui), Message::Stale { path, sub: 1, .. } if path == "/a"));
+    assert!(
+        matches!(s.take(ui), Message::Notify { sub: 1, notice: Notice::Stale { path, .. } } if path == "/a")
+    );
     assert_eq!(s.hub.claim_count(), 0);
     assert_eq!(s.hub.peers().len(), 1);
     // the data is still there for a new subscriber
     let (late, _) = s.consumer("late");
     s.subscribe(late, 1, "/a/x");
     s.ack_ok(late, 1);
-    assert!(matches!(s.take(late), Message::State { .. }));
+    s.change(late);
 }
 
 #[test]
@@ -858,19 +884,11 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     s.take(ui);
     s.take(ui);
     s.closed_conn(p1);
-    assert!(matches!(s.take(ui), Message::State { op: Op::Delete, path, .. } if path == "/a"));
-    match s.take(ui) {
-        Message::State {
-            op: Op::Merge,
-            path,
-            payload: Some(pl),
-            ..
-        } => {
-            assert_eq!(path, "/a/deep");
-            assert_eq!(pl.get("v").unwrap().as_str(), Some("2"));
-        }
-        other => panic!("{other:?}"),
-    }
+    let (_, path, delete, _) = s.change(ui);
+    assert_eq!((path.as_str(), delete), ("/a", true));
+    let (_, path, delete, pl) = s.change(ui);
+    assert_eq!((path.as_str(), delete), ("/a/deep", false));
+    assert_eq!(pl.unwrap().get("v").unwrap().as_str(), Some("2"));
     // on_lost keep, and a takeover, leave the data alone
     s.closed_conn(p2);
     s.none(ui);
@@ -885,7 +903,7 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     s.ack_ok(u2, 1);
     s.take(u2);
     s.write(q1, None, "/k/x", "1");
-    assert!(matches!(s.take(u2), Message::State { .. }));
+    s.change(u2);
     s.closed_conn(q1);
     s.none(u2);
 }
@@ -902,20 +920,20 @@ fn unclaiming_releases_like_losing_the_peer() {
     s.ack_ok(ui, 1);
     s.take(ui);
     s.take(ui);
-    s.send(
+    s.ask(
         p,
-        &Message::Unclaim {
-            id: Some(2),
+        Some(2),
+        Operation::Unclaim {
             datastore: "main".into(),
             path: "/a".into(),
         },
     );
     s.ack_ok(p, 2);
-    assert!(matches!(s.take(ui), Message::State { op: Op::Delete, .. }));
-    s.send(
+    assert!(s.change(ui).2);
+    s.ask(
         p,
-        &Message::Unclaim {
-            id: Some(3),
+        Some(3),
+        Operation::Unclaim {
             datastore: "main".into(),
             path: "/a".into(),
         },
@@ -930,35 +948,26 @@ fn a_request_goes_to_the_owner_and_the_response_comes_back() {
     let (ui, uid) = s.consumer("ui");
     s.claim(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
-    s.request(ui, 7, "/fan/reset", None);
+    s.call(ui, 7, "/fan/reset", None);
     match s.take(p) {
         Message::Request {
-            id: 7,
+            id: Some(7),
             from: Some(f),
-            timeout_ms: Some(5000),
-            payload: Some(_),
-            ..
+            op:
+                Operation::Call {
+                    timeout_ms: Some(5000),
+                    payload: Some(_),
+                    ..
+                },
         } => {
             assert_eq!(f, uid, "`from` is set by the hub, a forged one is ignored");
         }
         other => panic!("{other:?}"),
     }
     assert_eq!(s.hub.pending_requests(), 1);
-    s.send(
-        p,
-        &Message::Response {
-            stale: Vec::new(),
-            to: Some(uid.clone()),
-            reply: Reply {
-                id: 7,
-                response: true,
-                result: Ok(Some(v("state: reset"))),
-            },
-        },
-    );
+    s.send(p, &answer(Some(&uid), 7, Some(v("state: reset"))));
     match s.take(ui) {
-        Message::Response {
-            stale: _,
+        Message::Reply {
             to: None,
             reply:
                 Reply {
@@ -980,31 +989,33 @@ fn requests_that_cannot_be_forwarded_get_an_error_response() {
     let mut s = Sim::new();
     let (p, _) = s.provider("p");
     let (ui, _) = s.consumer("ui");
-    s.request(ui, 1, "/nobody", None);
+    s.call(ui, 1, "/nobody", None);
     assert_eq!(response_code(s.take(ui)), (1, Code::NoOwner));
     s.claim(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     for (id, t) in [(2, Some(0)), (3, Some(60_001))] {
-        s.request(ui, id, "/fan", t);
+        s.call(ui, id, "/fan", t);
         assert_eq!(response_code(s.take(ui)), (id, Code::BadRequest));
     }
-    s.request(ui, 4, "fan", None);
+    s.call(ui, 4, "fan", None);
     assert_eq!(response_code(s.take(ui)), (4, Code::BadRequest));
-    s.send(
-        ui,
-        &Message::Request {
-            id: 5,
-            from: None,
-            datastore: "zzz".into(),
-            path: "/fan".into(),
-            timeout_ms: None,
-            payload: None,
-        },
-    );
+    let op = Operation::Call {
+        datastore: "zzz".into(),
+        path: "/fan".into(),
+        timeout_ms: None,
+        payload: None,
+    };
+    s.ask(ui, Some(5), op);
     assert_eq!(response_code(s.take(ui)), (5, Code::BadRequest));
-    s.request(ui, 6, "/fan", Some(60_000));
-    assert!(matches!(s.take(p), Message::Request { .. }));
-    s.request(ui, 6, "/fan", None);
+    s.call(ui, 6, "/fan", Some(60_000));
+    assert!(matches!(
+        s.take(p),
+        Message::Request {
+            op: Operation::Call { .. },
+            ..
+        }
+    ));
+    s.call(ui, 6, "/fan", None);
     assert_eq!(
         response_code(s.take(ui)),
         (6, Code::BadRequest),
@@ -1021,12 +1032,12 @@ fn a_peer_with_too_many_pending_requests_gets_busy() {
     s.claim(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     for i in 1..=requests::MAX_PENDING as u64 {
-        s.request(ui, i, "/fan", None);
+        s.call(ui, i, "/fan", None);
     }
     if let Some(q) = s.inbox.get_mut(&ui) {
         q.clear();
     }
-    s.request(ui, 99_999, "/fan", None);
+    s.call(ui, 99_999, "/fan", None);
     assert_eq!(response_code(s.take(ui)), (99_999, Code::Busy));
     assert_eq!(s.hub.pending_requests(), requests::MAX_PENDING);
 }
@@ -1039,17 +1050,9 @@ fn a_response_from_anyone_but_the_owner_is_dropped() {
     let (ui, uid) = s.consumer("ui");
     s.claim(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
-    s.request(ui, 7, "/fan", None);
+    s.call(ui, 7, "/fan", None);
     s.take(p);
-    let forged = Message::Response {
-        stale: Vec::new(),
-        to: Some(uid.clone()),
-        reply: Reply {
-            id: 7,
-            response: true,
-            result: Ok(None),
-        },
-    };
+    let forged = answer(Some(&uid), 7, None);
     s.send(evil, &forged);
     s.none(ui);
     assert_eq!(
@@ -1058,33 +1061,12 @@ fn a_response_from_anyone_but_the_owner_is_dropped() {
         "the request is still waiting for its owner"
     );
     // a response with no matching request, or without `to`, is dropped too
-    s.send(
-        p,
-        &Message::Response {
-            stale: Vec::new(),
-            to: Some(uid.clone()),
-            reply: Reply {
-                id: 8,
-                response: true,
-                result: Ok(None),
-            },
-        },
-    );
-    s.send(
-        p,
-        &Message::Response {
-            stale: Vec::new(),
-            to: None,
-            reply: Reply {
-                id: 7,
-                response: true,
-                result: Ok(None),
-            },
-        },
-    );
+    s.send(p, &answer(Some(&uid), 8, None));
+    s.send(p, &answer(None, 7, None));
     s.none(ui);
+    assert!(matches!(s.take(p), Message::Session(Session::Error(_))));
     s.send(p, &forged);
-    assert!(matches!(s.take(ui), Message::Response { .. }));
+    assert!(matches!(s.take(ui), Message::Reply { .. }));
     s.send(p, &forged);
     s.none(ui);
 }
@@ -1096,7 +1078,7 @@ fn a_request_that_gets_no_answer_times_out_and_the_owner_is_told_to_stop() {
     let (ui, uid) = s.consumer("ui");
     s.claim(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
-    s.request(ui, 7, "/fan", Some(1000));
+    s.call(ui, 7, "/fan", Some(1000));
     s.take(p);
     s.send(ui, &Message::Session(Session::Ping { mid: None }));
     s.advance(999);
@@ -1105,7 +1087,9 @@ fn a_request_that_gets_no_answer_times_out_and_the_owner_is_told_to_stop() {
     s.send(p, &Message::Session(Session::Ping { mid: None }));
     s.advance(2);
     assert_eq!(response_code(s.take(ui)), (7, Code::Timeout));
-    assert!(matches!(s.take(p), Message::Cancel { id: 7, from: Some(f) } if f == uid));
+    assert!(
+        matches!(s.take(p), Message::Request { op: Operation::Cancel { target: 7 }, from: Some(f), .. } if f == uid)
+    );
     assert_eq!(s.hub.pending_requests(), 0);
 }
 
@@ -1116,7 +1100,7 @@ fn losing_the_owner_answers_pending_requests_with_owner_lost() {
     let (ui, _) = s.consumer("ui");
     s.claim(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
-    s.request(ui, 7, "/fan", None);
+    s.call(ui, 7, "/fan", None);
     s.take(p);
     s.closed_conn(p);
     assert_eq!(response_code(s.take(ui)), (7, Code::OwnerLost));
@@ -1130,18 +1114,26 @@ fn cancel_and_a_lost_requester_tell_the_owner() {
     let (ui, uid) = s.consumer("ui");
     s.claim(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
-    s.request(ui, 1, "/fan", None);
+    s.call(ui, 1, "/fan", None);
     s.take(p);
-    s.send(ui, &Message::Cancel { id: 1, from: None });
-    assert!(matches!(s.take(p), Message::Cancel { id: 1, from: Some(f) } if f == uid));
+    s.ask(ui, None, Operation::Cancel { target: 1 });
+    assert!(
+        matches!(s.take(p), Message::Request { op: Operation::Cancel { target: 1 }, from: Some(f), .. } if f == uid)
+    );
     s.none(ui);
     // cancelling what is not pending does nothing
-    s.send(ui, &Message::Cancel { id: 1, from: None });
+    s.ask(ui, None, Operation::Cancel { target: 1 });
     s.none(p);
-    s.request(ui, 2, "/fan", None);
+    s.call(ui, 2, "/fan", None);
     s.take(p);
     s.closed_conn(ui);
-    assert!(matches!(s.take(p), Message::Cancel { id: 2, .. }));
+    assert!(matches!(
+        s.take(p),
+        Message::Request {
+            op: Operation::Cancel { target: 2 },
+            ..
+        }
+    ));
     assert_eq!(s.hub.pending_requests(), 0);
 }
 
@@ -1151,15 +1143,15 @@ fn peers_can_be_listed_and_found_by_name() {
     let (a, _) = s.provider("fan");
     s.provider("fan");
     s.provider("led");
-    s.send(
+    s.ask(
         a,
-        &Message::Peers {
-            id: 1,
+        Some(1),
+        Operation::Peers {
             name: Some("fan".into()),
         },
     );
     match s.take(a) {
-        Message::Response {
+        Message::Reply {
             reply:
                 Reply {
                     id: 1,
@@ -1172,9 +1164,9 @@ fn peers_can_be_listed_and_found_by_name() {
         }
         other => panic!("{other:?}"),
     }
-    s.send(a, &Message::Peers { id: 2, name: None });
+    s.ask(a, Some(2), Operation::Peers { name: None });
     match s.take(a) {
-        Message::Response {
+        Message::Reply {
             reply: Reply {
                 result: Ok(Some(p)),
                 ..
@@ -1185,15 +1177,15 @@ fn peers_can_be_listed_and_found_by_name() {
         }
         other => panic!("{other:?}"),
     }
-    s.send(
+    s.ask(
         a,
-        &Message::Peers {
-            id: 3,
+        Some(3),
+        Operation::Peers {
             name: Some("nobody".into()),
         },
     );
     match s.take(a) {
-        Message::Response {
+        Message::Reply {
             reply: Reply {
                 result: Ok(Some(p)),
                 ..
@@ -1203,5 +1195,119 @@ fn peers_can_be_listed_and_found_by_name() {
             assert!(p.get("peers").unwrap().as_list().unwrap().is_empty());
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// A hub where `p` owns `/a`, and `ui` watches everything.
+fn watched() -> (Sim, u64, u64) {
+    let mut s = Sim::new();
+    let (p, _) = s.provider("p");
+    let (ui, _) = s.consumer("ui");
+    s.claim(p, 1, "/a", 0, OnLost::Stale);
+    s.ack_ok(p, 1);
+    s.write(p, Some(2), "/a", "x: 1\ny: 2");
+    s.ack_ok(p, 2);
+    s.subscribe(ui, 1, "/**");
+    s.ack_ok(ui, 1);
+    s.change(ui);
+    s.synced(ui, 1);
+    (s, p, ui)
+}
+
+fn content_of(s: &mut Sim, c: u64, path: &str) -> Option<Value> {
+    get(s, c, 900, "main", path);
+    content(s, c).0
+}
+
+#[test]
+fn an_edit_applies_all_its_entries_and_tells_each_change() {
+    let (mut s, p, ui) = watched();
+    let edits = vec![
+        change(EditKind::Create, "/a/z", Some("3")),
+        change(EditKind::Delete, "/a/x", None),
+        change(EditKind::Replace, "/a/y", Some("9")),
+        change(EditKind::Remove, "/a/none", None),
+    ];
+    s.ask(p, Some(3), edit("main", edits, false));
+    s.ack_ok(p, 3);
+    let told: Vec<(String, bool)> = std::iter::from_fn(|| {
+        s.inbox[&ui].front()?;
+        let (_, path, delete, _) = s.change(ui);
+        Some((path, delete))
+    })
+    .collect();
+    let want = [
+        ("/a/z", false),
+        ("/a/x", true),
+        ("/a/y", true),
+        ("/a/y", false),
+    ];
+    assert_eq!(told, want.map(|(a, b)| (a.to_owned(), b)));
+    assert_eq!(content_of(&mut s, p, "/a"), Some(v("y: \"9\"\nz: \"3\"")));
+}
+
+#[test]
+fn an_edit_with_one_bad_entry_changes_nothing_and_tells_nobody() {
+    let (mut s, p, ui) = watched();
+    let before = content_of(&mut s, p, "/a");
+    for (id, last) in [
+        (3, change(EditKind::Create, "/a/y", Some("5"))),
+        (4, change(EditKind::Delete, "/a/none", None)),
+    ] {
+        let edits = vec![
+            merge("/a/z", "3"),
+            change(EditKind::Remove, "/a/x", None),
+            last,
+        ];
+        s.ask(p, Some(id), edit("main", edits, false));
+        assert_eq!(s.ack_err(p, id), Code::Invalid);
+        assert_eq!(content_of(&mut s, p, "/a"), before);
+        s.none(ui);
+    }
+}
+
+#[test]
+fn an_edit_needs_entries_with_the_right_fields_and_one_owner_for_all_paths() {
+    let (mut s, p, ui) = watched();
+    for (id, edits) in [
+        (3, vec![]),
+        (4, vec![change(EditKind::Delete, "/a/x", Some("1"))]),
+        (5, vec![change(EditKind::Replace, "/a/x", None)]),
+    ] {
+        s.ask(p, Some(id), edit("main", edits, false));
+        assert_eq!(s.ack_err(p, id), Code::BadRequest);
+    }
+    // one path outside the claim refuses, or with `ignore` drops, the whole edit
+    let edits = vec![merge("/a/x", "7"), merge("/other", "1")];
+    s.ask(p, Some(6), edit("main", edits.clone(), false));
+    assert_eq!(s.ack_err(p, 6), Code::NotOwner);
+    s.ask(p, Some(7), edit("main", edits, true));
+    s.ack_ok(p, 7);
+    s.none(ui);
+    assert_eq!(content_of(&mut s, p, "/a/x"), Some(Value::scalar("1")));
+}
+
+#[test]
+fn an_unknown_operation_is_answered_only_with_an_id() {
+    let mut s = Sim::new();
+    let (c, _) = s.consumer("ui");
+    s.say(c, "type: request\nid: 4\nop: dance\n");
+    assert_eq!(response_code(s.take(c)), (4, Code::UnknownOp));
+    s.say(c, "type: request\nop: dance\n");
+    s.none(c);
+}
+
+#[test]
+fn a_peer_may_not_send_what_only_the_hub_sends() {
+    let mut s = Sim::new();
+    let (c, _) = s.provider("p");
+    for text in [
+        "type: notify\nsub: 1\nkind: synced\n",
+        "type: reply\nid: 1\nstatus: ok\n",
+    ] {
+        s.say(c, text);
+        assert!(
+            matches!(s.take(c), Message::Session(Session::Error(e)) if e.code == ErrorCode::BadRequest)
+        );
     }
 }

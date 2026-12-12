@@ -1,0 +1,415 @@
+//! The operation layer (docs/ipc-design.md, "Operations"): what a `request` asks for,
+//! as the field `op` and its parameters.
+
+use super::wire::Value;
+
+/// What the hub does with the data of a lost owner (docs/ipc-design.md,
+/// "Liveliness").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum OnLost {
+    Remove,
+    #[default]
+    Stale,
+    Keep,
+}
+
+impl OnLost {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            OnLost::Remove => "remove",
+            OnLost::Stale => "stale",
+            OnLost::Keep => "keep",
+        }
+    }
+}
+
+/// The scope of the reply to an `edit` (docs/ipc-design.md, "Acknowledgement scope").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Ack {
+    /// The hub applied the edit.
+    #[default]
+    Back2Back,
+    /// The hub applied it and queued it to every matching subscriber.
+    End2End,
+}
+
+/// What one entry of an `edit` does (the operations of `Yangdb::apply`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EditKind {
+    /// Merge the payload at the path.
+    Merge,
+    /// Delete the node at the path, then write the payload there.
+    Replace,
+    /// Like `Merge`, but there must be no node at the path.
+    Create,
+    /// Delete the node at the path, which must exist.
+    Delete,
+    /// Delete the node at the path if it exists.
+    Remove,
+}
+
+impl EditKind {
+    const ALL: [EditKind; 5] = [
+        EditKind::Merge,
+        EditKind::Replace,
+        EditKind::Create,
+        EditKind::Delete,
+        EditKind::Remove,
+    ];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            EditKind::Merge => "merge",
+            EditKind::Replace => "replace",
+            EditKind::Create => "create",
+            EditKind::Delete => "delete",
+            EditKind::Remove => "remove",
+        }
+    }
+
+    /// Whether the entry carries a value.
+    pub(crate) fn has_payload(self) -> bool {
+        matches!(self, EditKind::Merge | EditKind::Replace | EditKind::Create)
+    }
+}
+
+/// One entry of an `edit`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub kind: EditKind,
+    pub path: String,
+    pub payload: Option<Value>,
+}
+
+/// The operation of a `request`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Operation {
+    /// Read the content at a path once.
+    Get {
+        datastore: String,
+        path: String,
+    },
+    Subscribe {
+        datastore: String,
+        path: String,
+        /// Send the current content first.
+        initial: bool,
+    },
+    Unsubscribe {
+        sub: u64,
+    },
+    /// Ask the hub for the peers (all, or those called `name`).
+    Peers {
+        name: Option<String>,
+    },
+    /// Change the content: all entries apply, or none.
+    Edit {
+        datastore: String,
+        edits: Vec<Change>,
+        ack: Ack,
+        /// An edit by a peer that does not own the path is dropped, not refused.
+        ignore: bool,
+    },
+    /// Take care of a path (and everything below it).
+    Claim {
+        datastore: String,
+        path: String,
+        priority: i64,
+        on_lost: OnLost,
+    },
+    Unclaim {
+        datastore: String,
+        path: String,
+    },
+    /// Tell the subscribers that something happened; the hub does not store it.
+    Event {
+        datastore: String,
+        path: String,
+        payload: Option<Value>,
+    },
+    /// Ask the owner of a path to do something.
+    Call {
+        datastore: String,
+        path: String,
+        timeout_ms: Option<u64>,
+        payload: Option<Value>,
+    },
+    /// Give up the call with the id `target`.
+    Cancel {
+        target: u64,
+    },
+    /// An operation that this version does not know.
+    Unknown {
+        name: String,
+    },
+}
+
+fn text(v: &Value, k: &str) -> Result<String, String> {
+    v.get(k)
+        .ok_or_else(|| format!("`{k}` is missing"))?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("`{k}` must be a string"))
+}
+
+pub(super) fn opt_text(v: &Value, k: &str) -> Result<Option<String>, String> {
+    match v.get(k) {
+        None => Ok(None),
+        Some(_) => text(v, k).map(Some),
+    }
+}
+
+pub(super) fn num(v: &Value, k: &str) -> Result<u64, String> {
+    let t = text(v, k)?;
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("`{k}` must be a number"));
+    }
+    t.parse().map_err(|_| format!("`{k}` is too large"))
+}
+
+pub(super) fn opt_num(v: &Value, k: &str) -> Result<Option<u64>, String> {
+    match v.get(k) {
+        None => Ok(None),
+        Some(_) => num(v, k).map(Some),
+    }
+}
+
+fn signed(v: &Value, k: &str) -> Result<Option<i64>, String> {
+    match opt_text(v, k)? {
+        None => Ok(None),
+        Some(t) => t
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("`{k}` must be a number")),
+    }
+}
+
+fn flag(v: &Value, k: &str) -> Result<Option<bool>, String> {
+    match v.get(k).map(|x| x.as_str()) {
+        None => Ok(None),
+        Some(Some("true")) => Ok(Some(true)),
+        Some(Some("false")) => Ok(Some(false)),
+        _ => Err(format!("`{k}` must be true or false")),
+    }
+}
+
+fn change_from(v: &Value) -> Result<Change, String> {
+    let op = text(v, "op")?;
+    let kind = EditKind::ALL
+        .into_iter()
+        .find(|k| k.as_str() == op)
+        .ok_or_else(|| {
+            format!("`op` of an edit is merge, replace, create, delete or remove, not `{op}`")
+        })?;
+    Ok(Change {
+        kind,
+        path: text(v, "path")?,
+        payload: v.get("payload").cloned(),
+    })
+}
+
+pub(super) fn s(k: &str, v: impl ToString) -> (String, Value) {
+    (k.to_string(), Value::scalar(v.to_string()))
+}
+
+impl Operation {
+    /// The value of the field `op`.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Operation::Get { .. } => "get",
+            Operation::Subscribe { .. } => "subscribe",
+            Operation::Unsubscribe { .. } => "unsubscribe",
+            Operation::Peers { .. } => "peers",
+            Operation::Edit { .. } => "edit",
+            Operation::Claim { .. } => "claim",
+            Operation::Unclaim { .. } => "unclaim",
+            Operation::Event { .. } => "event",
+            Operation::Call { .. } => "call",
+            Operation::Cancel { .. } => "cancel",
+            Operation::Unknown { name } => name,
+        }
+    }
+
+    /// Whether the request must have an `id`, because its reply is the result.
+    fn needs_id(&self) -> bool {
+        matches!(
+            self,
+            Operation::Get { .. }
+                | Operation::Subscribe { .. }
+                | Operation::Peers { .. }
+                | Operation::Call { .. }
+        )
+    }
+
+    /// Read the field `op` and the parameters of the request `v`.
+    pub(super) fn read(v: &Value, id: Option<u64>) -> Result<Operation, String> {
+        let name = text(v, "op")?;
+        let datastore = || text(v, "datastore");
+        let path = || text(v, "path");
+        let payload = || v.get("payload").cloned();
+        let op = match name.as_str() {
+            "get" => Operation::Get {
+                datastore: datastore()?,
+                path: path()?,
+            },
+            "subscribe" => Operation::Subscribe {
+                datastore: datastore()?,
+                path: path()?,
+                initial: flag(v, "initial")?.unwrap_or(true),
+            },
+            "unsubscribe" => Operation::Unsubscribe {
+                sub: num(v, "sub")?,
+            },
+            "peers" => Operation::Peers {
+                name: opt_text(v, "name")?,
+            },
+            "edit" => Operation::Edit {
+                datastore: datastore()?,
+                edits: v
+                    .get("edits")
+                    .and_then(Value::as_list)
+                    .ok_or("`edits` must be a list")?
+                    .iter()
+                    .map(change_from)
+                    .collect::<Result<_, _>>()?,
+                ack: match opt_text(v, "ack")?.as_deref() {
+                    None | Some("back2back") => Ack::Back2Back,
+                    Some("end2end") => Ack::End2End,
+                    Some(o) => return Err(format!("`ack` is back2back or end2end, not `{o}`")),
+                },
+                ignore: match opt_text(v, "on_not_owner")?.as_deref() {
+                    None | Some("reject") => false,
+                    Some("ignore") => true,
+                    Some(o) => {
+                        return Err(format!("`on_not_owner` is reject or ignore, not `{o}`"))
+                    }
+                },
+            },
+            "claim" => Operation::Claim {
+                datastore: datastore()?,
+                path: path()?,
+                priority: signed(v, "priority")?.unwrap_or(0),
+                on_lost: match opt_text(v, "on_lost")?.as_deref() {
+                    None | Some("stale") => OnLost::Stale,
+                    Some("remove") => OnLost::Remove,
+                    Some("keep") => OnLost::Keep,
+                    Some(o) => {
+                        return Err(format!("`on_lost` is remove, stale or keep, not `{o}`"))
+                    }
+                },
+            },
+            "unclaim" => Operation::Unclaim {
+                datastore: datastore()?,
+                path: path()?,
+            },
+            "event" => Operation::Event {
+                datastore: datastore()?,
+                path: path()?,
+                payload: payload(),
+            },
+            "call" => Operation::Call {
+                datastore: datastore()?,
+                path: path()?,
+                timeout_ms: opt_num(v, "timeout_ms")?,
+                payload: payload(),
+            },
+            "cancel" => Operation::Cancel {
+                target: num(v, "target")?,
+            },
+            _ => Operation::Unknown { name },
+        };
+        if op.needs_id() && id.is_none() {
+            return Err(format!("`{}` needs an `id`", op.name()));
+        }
+        Ok(op)
+    }
+
+    /// Append the parameters (not `op`) to the fields of a request.
+    pub(super) fn write(&self, m: &mut Vec<(String, Value)>) {
+        let at = |m: &mut Vec<(String, Value)>, datastore: &str, path: &str| {
+            m.push(s("datastore", datastore));
+            m.push(s("path", path));
+        };
+        let body = |m: &mut Vec<(String, Value)>, p: &Option<Value>| {
+            if let Some(p) = p {
+                m.push(("payload".into(), p.clone()));
+            }
+        };
+        match self {
+            Operation::Get { datastore, path } | Operation::Unclaim { datastore, path } => {
+                at(m, datastore, path)
+            }
+            Operation::Subscribe {
+                datastore,
+                path,
+                initial,
+            } => {
+                at(m, datastore, path);
+                if !initial {
+                    m.push(s("initial", "false"));
+                }
+            }
+            Operation::Unsubscribe { sub } => m.push(s("sub", sub)),
+            Operation::Peers { name } => {
+                if let Some(n) = name {
+                    m.push(s("name", n));
+                }
+            }
+            Operation::Edit {
+                datastore,
+                edits,
+                ack,
+                ignore,
+            } => {
+                m.push(s("datastore", datastore));
+                if *ack == Ack::End2End {
+                    m.push(s("ack", "end2end"));
+                }
+                if *ignore {
+                    m.push(s("on_not_owner", "ignore"));
+                }
+                let list = edits
+                    .iter()
+                    .map(|c| {
+                        let mut e = vec![s("op", c.kind.as_str()), s("path", &c.path)];
+                        body(&mut e, &c.payload);
+                        Value::Map(e)
+                    })
+                    .collect();
+                m.push(("edits".into(), Value::List(list)));
+            }
+            Operation::Claim {
+                datastore,
+                path,
+                priority,
+                on_lost,
+            } => {
+                at(m, datastore, path);
+                m.push(s("priority", priority));
+                m.push(s("on_lost", on_lost.as_str()));
+            }
+            Operation::Event {
+                datastore,
+                path,
+                payload,
+            } => {
+                at(m, datastore, path);
+                body(m, payload);
+            }
+            Operation::Call {
+                datastore,
+                path,
+                timeout_ms,
+                payload,
+            } => {
+                at(m, datastore, path);
+                if let Some(t) = timeout_ms {
+                    m.push(s("timeout_ms", t));
+                }
+                body(m, payload);
+            }
+            Operation::Cancel { target } => m.push(s("target", target)),
+            Operation::Unknown { .. } => {}
+        }
+    }
+}
