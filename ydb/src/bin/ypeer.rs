@@ -173,10 +173,16 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
-        "get" => match p.snapshot(&inst, arg(0, "PATH")?)? {
-            Some(y) => print!("{y}"),
-            None => return Err("nothing there".into()),
-        },
+        "get" => {
+            let c = p.get(&inst, arg(0, "PATH")?)?;
+            for path in &c.stale {
+                eprintln!("ypeer: stale: {path}");
+            }
+            match c.yaml {
+                Some(y) => print!("{y}"),
+                None => return Err("nothing there".into()),
+            }
+        }
         "put" => {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
             p.claim(

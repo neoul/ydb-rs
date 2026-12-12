@@ -131,6 +131,16 @@ pub enum Incoming {
     },
 }
 
+/// The answer of [`Peer::get`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Content {
+    /// The content as YAML; `None` if there is nothing at the path.
+    pub yaml: Option<String>,
+    /// The paths whose data belongs to a provider that is gone, at, above or below the
+    /// path that was read.
+    pub stale: Vec<String>,
+}
+
 /// A datastore of the hub, as the hub lists it in its welcome message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DatastoreInfo {
@@ -398,23 +408,29 @@ impl Peer {
 
     /// Wait for the reply to `id`, keeping everything else.
     fn wait_reply(&mut self, id: u64, timeout: Duration) -> Result<Reply> {
+        self.wait_content(id, timeout).map(|(r, _)| r)
+    }
+
+    /// Like `wait_reply`, with the `stale` paths of a `response` to `get`.
+    fn wait_content(&mut self, id: u64, timeout: Duration) -> Result<(Reply, Vec<String>)> {
         let deadline = Instant::now() + timeout;
         loop {
             let mut found = None;
             // Messages that arrived with the reply are kept, not dropped.
             for m in self.receive(deadline)? {
                 match m {
-                    Message::Ack(r) | Message::Response { reply: r, .. }
-                        if r.id == id && found.is_none() =>
-                    {
-                        found = Some(r)
+                    Message::Ack(r) if r.id == id && found.is_none() => {
+                        found = Some((r, Vec::new()))
+                    }
+                    Message::Response { reply, stale, .. } if reply.id == id && found.is_none() => {
+                        found = Some((reply, stale))
                     }
                     other => self.keep(other),
                 }
             }
-            if let Some(r) = found {
+            if let Some((r, stale)) = found {
                 return match r.result {
-                    Ok(_) => Ok(r),
+                    Ok(_) => Ok((r, stale)),
                     Err((c, msg)) => Err(remote(c, msg)),
                 };
             }
@@ -535,31 +551,21 @@ impl Peer {
             .map(|_| ())
     }
 
-    /// The content at `path` now, or `None` if there is none.
-    pub fn snapshot(&mut self, datastore: &str, path: &str) -> Result<Option<String>> {
-        let sub = self.subscribe(datastore, path, true)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut found = None;
-        'wait: loop {
-            while let Some(i) = self.inbox.pop_front() {
-                match i {
-                    Incoming::State { sub: s, yaml, .. } if s == sub => found = yaml,
-                    Incoming::Synced { sub: s } if s == sub => break 'wait,
-                    other => self.inbox.push_back(other),
-                }
-                if self.inbox.len() > 100_000 {
-                    break;
-                }
-            }
-            for m in self.receive(deadline)? {
-                self.keep(m);
-            }
-            if Instant::now() >= deadline {
-                return Err(Error::Timeout);
-            }
-        }
-        self.unsubscribe(sub)?;
-        Ok(found)
+    /// The content at `path` now, read once with the message `get`. The answer also
+    /// names the stale paths that touch it.
+    pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&Message::Get {
+            id,
+            datastore: datastore.into(),
+            path: path.into(),
+        })?;
+        let (reply, stale) = self.wait_content(id, Duration::from_secs(10))?;
+        Ok(Content {
+            yaml: yaml_of(&reply.result.ok().flatten()),
+            stale,
+        })
     }
 
     /// Send a request to the owner of `path` and wait for the answer (YAML).
@@ -592,6 +598,7 @@ impl Peer {
         let payload = yaml.map(value_of).transpose()?;
         self.send(&Message::Response {
             to: Some(req.from.clone()),
+            stale: Vec::new(),
             reply: Reply {
                 id: req.id,
                 response: true,
@@ -611,6 +618,7 @@ impl Peer {
             .ok_or_else(|| Error::InvalidValue(format!("unknown error code `{code}`")))?;
         self.send(&Message::Response {
             to: Some(req.from.clone()),
+            stale: Vec::new(),
             reply: Reply {
                 id: req.id,
                 response: true,

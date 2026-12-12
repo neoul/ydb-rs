@@ -23,6 +23,8 @@ pub(crate) trait Backend: Send {
     fn get(&mut self, path: &[String]) -> Option<Value>;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
+    /// The stale marks that touch `path`: at or below it, or above it.
+    fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
     /// Is `path` at or below a stale mark?
     #[cfg(test)]
     fn is_stale(&self, path: &[String]) -> bool;
@@ -126,6 +128,14 @@ impl Backend for ProviderStore {
         self.stale.insert(path.to_vec());
     }
 
+    fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>> {
+        self.stale
+            .iter()
+            .filter(|s| starts_with(s, path) || starts_with(path, s))
+            .cloned()
+            .collect()
+    }
+
     #[cfg(test)]
     fn is_stale(&self, path: &[String]) -> bool {
         self.stale.iter().any(|s| starts_with(path, s))
@@ -218,5 +228,18 @@ mod tests {
         assert!(s.put(&p("/a[b"), &v("1")).is_err());
         s.mark_stale(&p("/a"));
         assert!(s.is_stale(&p("/a/x")));
+    }
+
+    #[test]
+    fn stale_marks_are_those_at_below_or_above_the_path() {
+        let mut s = ProviderStore::new("m");
+        s.mark_stale(&p("/a/b"));
+        s.mark_stale(&p("/c"));
+        for path in ["/a/b", "/a", "/a/b/d"] {
+            assert_eq!(s.stale_marks(&p(path)), [p("/a/b")], "{path}");
+        }
+        assert_eq!(s.stale_marks(&p("/")).len(), 2);
+        assert!(s.stale_marks(&p("/a/x")).is_empty());
+        assert!(s.stale_marks(&p("/d")).is_empty());
     }
 }

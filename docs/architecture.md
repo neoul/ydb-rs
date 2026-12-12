@@ -78,7 +78,7 @@ How to read the picture:
 
 - Every peer on the device talks to the hub over the ydb channel. The protocol of the channel
   is in [ipc-design.md](ipc-design.md). Peers never talk to each other directly.
-- A dotted line is a read. A peer reads with `get` (a snapshot) or `subscribe` (the current
+- A dotted line is a read. A peer reads with `get` (once) or `subscribe` (the current
   content, then each change).
 - A bold line is a write. A `set` is a request to the command provider. It is not a data
   write by the protocol daemon (section 4.3).
@@ -121,9 +121,10 @@ also provides its state in `operational`.
 A peer reads configuration and state from datastores. The datastore name selects what the peer
 reads: `running`, `candidate`, `startup` or `operational`. They share one schema.
 
-- Snapshot: `get` of a path (`Peer::snapshot`).
+- Once: the message `get` for a path (`Peer::get`). The answer also lists the stale paths.
 - Stream: `subscribe` with a pattern. The hub sends the content, then `synced`, then each
-  change. A lost provider's data arrives marked `stale`.
+  change. A lost provider's data is marked with a `stale` message, also for
+  a new subscriber.
 - Providers own the data in `operational`. A feature daemon claims
   `/interfaces/interface[name=eth0]/state` (an example path) and is the only writer below it.
   If the daemon stops, the hub marks its data stale (default) or removes it. A reader can then

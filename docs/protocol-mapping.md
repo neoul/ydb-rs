@@ -50,8 +50,9 @@ NETCONF request. The filter selects one list entry. The leaf `<name>` is a conte
 </rpc>
 ```
 
-The hub has no single `get` message. `netconfd` makes a subscription and waits for `synced`.
-Then it ends the subscription. `Peer::snapshot` does the same.
+`netconfd` reads with the message `get` of the hub (`Peer::get`). The answer is the content at a
+path, without a filter: `netconfd` applies the NETCONF filter itself. It also lists the stale
+paths.
 
 ```yaml
 type: subscribe
