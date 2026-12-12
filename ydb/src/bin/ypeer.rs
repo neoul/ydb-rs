@@ -14,7 +14,8 @@ commands:
   find [NAME]                list the peers (all, or those called NAME)
   get PATH                   print the content at PATH
   merge PATH YAML            claim PATH and merge YAML there
-  delete PATH                claim PATH and delete what is there
+  delete PATH                claim PATH and delete what is there; an error if nothing is
+  remove PATH                like delete, but no error if nothing is there
   event PATH YAML            claim PATH and send an event
   watch PATTERN              print changes under PATTERN (* one segment, ** any)
   serve PATH [REPLY_YAML]    claim PATH and answer its calls (default: echo)
@@ -195,10 +196,14 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             )?;
             p.merge(&inst, path, yaml, false)?;
         }
-        "delete" => {
+        "delete" | "remove" => {
             let path = arg(0, "PATH")?;
             p.claim(&inst, path, o.priority, "keep")?;
-            p.delete(&inst, path)?;
+            if cmd == "delete" {
+                p.delete(&inst, path)?;
+            } else {
+                p.remove(&inst, path)?;
+            }
             p.unclaim(&inst, path)?;
         }
         "event" => {

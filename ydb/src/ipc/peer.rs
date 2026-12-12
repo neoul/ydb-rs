@@ -504,10 +504,19 @@ impl Peer {
         self.send_edit(datastore, vec![change], ignore)
     }
 
-    /// Delete the node at `path`. It is an error if there is none.
+    /// Delete the node at `path`. It is an error (`invalid`) if there is none.
     pub fn delete(&mut self, datastore: &str, path: &str) -> Result<()> {
+        self.delete_as(EditKind::Delete, datastore, path)
+    }
+
+    /// Delete the node at `path` if it exists.
+    pub fn remove(&mut self, datastore: &str, path: &str) -> Result<()> {
+        self.delete_as(EditKind::Remove, datastore, path)
+    }
+
+    fn delete_as(&mut self, kind: EditKind, datastore: &str, path: &str) -> Result<()> {
         let change = Change {
-            kind: EditKind::Delete,
+            kind,
             path: path.into(),
             payload: None,
         };

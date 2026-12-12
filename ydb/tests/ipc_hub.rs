@@ -416,3 +416,19 @@ fn a_peer_makes_several_changes_at_once_or_none() {
         Err(Error::InvalidValue(_))
     ));
 }
+
+#[test]
+fn delete_needs_a_node_and_remove_does_not() {
+    let hub = Hub::start(HubOptions::default());
+    let mut p = hub.peer("p");
+    p.claim("main", "/a", 0, "stale").unwrap();
+    p.merge("main", "/a", "x: 1\ny: 2", false).unwrap();
+    p.remove("main", "/a/x").unwrap();
+    assert_eq!(p.get("main", "/a/x").unwrap().yaml, None);
+    p.remove("main", "/a/x").unwrap();
+    assert_eq!(code(p.delete("main", "/a/x").unwrap_err()), "invalid");
+    p.delete("main", "/a/y").unwrap();
+    // only the owner removes
+    let mut other = hub.peer("other");
+    assert_eq!(code(other.remove("main", "/a").unwrap_err()), "not_owner");
+}

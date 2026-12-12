@@ -118,6 +118,13 @@ fn put_get_find_and_delete_through_a_hub() {
     let o = peer(&d, &["get", "/system/fan"]);
     assert!(!o.status.success());
     assert!(err(&o).contains("nothing there"), "{}", err(&o));
+
+    // `delete` of nothing fails, `remove` of nothing does not
+    let o = peer(&d, &["delete", "/system/fan"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("data is missing"), "{}", err(&o));
+    let o = peer(&d, &["remove", "/system/fan"]);
+    assert!(o.status.success(), "{}", err(&o));
 }
 
 #[test]

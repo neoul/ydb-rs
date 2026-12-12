@@ -51,8 +51,9 @@ One word for one operation in all places. Steps 1 and 2 made these names.
 | `ypeer put`, `request` | `ypeer merge`, `call` |
 | `write_mode: provider`, `session` | `write_permission: owner`, `any` |
 
-`Peer::merge` and `Peer::delete` send an `edit` with one entry. `Peer::delete` of a node that
-does not exist is now an error (`invalid`), as `delete` of `Yangdb::apply` is (my call).
+`Peer::merge`, `Peer::delete` and `Peer::remove` send an `edit` with one entry. `Peer::delete`
+of a node that does not exist is an error (`invalid`), as `delete` of `Yangdb::apply` is.
+`Peer::remove` accepts it (owner's direction, 2026-12-13).
 
 ## Work order
 
