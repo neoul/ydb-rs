@@ -34,6 +34,7 @@
 //! and addressed with key predicates: `.interfaces.interface[name=eth0].mtu`
 //! or `/interfaces/interface[name=eth0]/mtu`.
 
+use crate::names::Names;
 use std::cmp::Ordering;
 
 use indexmap::IndexMap;
@@ -446,7 +447,7 @@ pub(crate) fn entry_cmp(a: &str, b: &str) -> Ordering {
 
 /// Insert an entry into a list's storage at its place.
 pub(crate) fn insert_entry(
-    entries: &mut IndexMap<String, Node>,
+    entries: &mut Names<IndexMap<String, Node>>,
     user_ordered: bool,
     k: String,
     v: Node,
@@ -468,8 +469,8 @@ pub(crate) fn insert_entry(
 pub(crate) fn normalize(node: &mut Node) -> Result<()> {
     match node.schema() {
         Some(Schema::List { keys, user_ordered }) if !keys.is_empty() => {
-            let value = std::mem::replace(&mut node.value, Value::OMap(IndexMap::new()));
-            let mut entries = IndexMap::new();
+            let value = std::mem::replace(&mut node.value, Value::OMap(Default::default()));
+            let mut entries: Names<IndexMap<String, Node>> = Default::default();
             let items: Vec<(Option<String>, Node)> = match value {
                 Value::Seq(q) => q.into_iter().map(|e| (None, e)).collect(),
                 Value::Map(m) => m.into_iter().map(|(k, e)| (Some(k), e)).collect(),

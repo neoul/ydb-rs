@@ -1,5 +1,6 @@
 //! The data tree node.
 
+use crate::names::{is_identifier, local_name, Names};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::ops::ControlFlow;
@@ -32,9 +33,9 @@ pub enum Value {
     /// A leaf value. The empty string represents YAML null.
     Scalar(String),
     /// Sorted mapping.
-    Map(BTreeMap<String, Node>),
+    Map(Names<BTreeMap<String, Node>>),
     /// Insertion-ordered mapping.
-    OMap(IndexMap<String, Node>),
+    OMap(Names<IndexMap<String, Node>>),
     /// Sequence.
     Seq(VecDeque<Node>),
 }
@@ -169,14 +170,14 @@ impl Node {
     /// An empty sorted mapping.
     pub fn map() -> Self {
         Node {
-            value: Value::Map(BTreeMap::new()),
+            value: Value::Map(Default::default()),
             tag: None,
         }
     }
     /// An empty ordered mapping (`!!omap`).
     pub fn omap() -> Self {
         Node {
-            value: Value::OMap(IndexMap::new()),
+            value: Value::OMap(Default::default()),
             tag: None,
         }
     }
@@ -224,7 +225,7 @@ impl Node {
     /// into a sorted mapping first. Returns the previous child.
     pub fn insert(&mut self, key: impl Into<String>, child: Node) -> Option<Node> {
         if !self.is_mapping() {
-            self.value = Value::Map(BTreeMap::new());
+            self.value = Value::Map(Default::default());
         }
         match &mut self.value {
             Value::Map(m) => m.insert(key.into(), child),
@@ -354,15 +355,19 @@ impl Node {
     ///
     /// Only YANG identifiers (RFC 7950 §6.2) are names. A key such as an address is matched
     /// as it is, and so is the key of a list entry, which is a value. A name without a
-    /// qualifier is compared with every key of the mapping.
+    /// qualifier is compared with every key, but only in a mapping that has a qualified one.
     pub(crate) fn resolve_key(&self, key: &str) -> Option<&str> {
         match &self.value {
-            Value::Map(m) => self.resolve_in(key, m.get_key_value(key), m.keys(), |k| {
-                m.get_key_value(k).map(|(k, _)| k)
-            }),
-            Value::OMap(m) => self.resolve_in(key, m.get_key_value(key), m.keys(), |k| {
-                m.get_key_value(k).map(|(k, _)| k)
-            }),
+            Value::Map(m) => {
+                self.resolve_in(key, m.get_key_value(key), m.keys(), m.qualified(), |k| {
+                    m.get_key_value(k).map(|(k, _)| k)
+                })
+            }
+            Value::OMap(m) => {
+                self.resolve_in(key, m.get_key_value(key), m.keys(), m.qualified(), |k| {
+                    m.get_key_value(k).map(|(k, _)| k)
+                })
+            }
             _ => None,
         }
     }
@@ -372,6 +377,7 @@ impl Node {
         key: &str,
         exact: Option<(&'a String, &'a Node)>,
         keys: impl Iterator<Item = &'a String>,
+        qualified: usize,
         find: impl Fn(&str) -> Option<&'a String>,
     ) -> Option<&'a str> {
         if let Some((k, _)) = exact {
@@ -383,7 +389,7 @@ impl Node {
         if let Some(local) = local_name(key) {
             return find(local).map(String::as_str);
         }
-        if !is_identifier(key) {
+        if qualified == 0 || !is_identifier(key) {
             return None;
         }
         let mut hits = keys.filter(|k| local_name(k) == Some(key));
@@ -583,8 +589,8 @@ impl Node {
     pub(crate) fn shell(&self) -> Node {
         let value = match &self.value {
             Value::Scalar(s) => Value::Scalar(s.clone()),
-            Value::Map(_) => Value::Map(BTreeMap::new()),
-            Value::OMap(_) => Value::OMap(IndexMap::new()),
+            Value::Map(_) => Value::Map(Default::default()),
+            Value::OMap(_) => Value::OMap(Default::default()),
             Value::Seq(_) => Value::Seq(VecDeque::new()),
         };
         Node {
@@ -618,20 +624,6 @@ impl Node {
             }
         }
     }
-}
-
-/// Is `s` a YANG identifier (RFC 7950 §6.2)?
-fn is_identifier(s: &str) -> bool {
-    let mut c = s.chars();
-    c.next()
-        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
-        && c.all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '-' | '.'))
-}
-
-/// The name in `module:name`, if `key` has that form.
-fn local_name(key: &str) -> Option<&str> {
-    let (module, name) = key.split_once(':')?;
-    (is_identifier(module) && is_identifier(name)).then_some(name)
 }
 
 /// True if `n` has every `key = value` of `kv` (`.` is the node's own value).

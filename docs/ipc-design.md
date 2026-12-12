@@ -196,8 +196,11 @@ number is the mean of 50 runs. "Copy" is the first form, which copied the whole 
 | 10,000 | 2 µs | 9.9 ms | 4 µs | 9.6 ms | 4 µs |
 | 100,000 | 2 µs | 110 ms | 5 µs | 108 ms | 4 µs |
 
-To add one new entry and remove it again takes 7 µs, 34 µs, 0.7 ms and 19 ms for the same N.
-This cost is not from the undo (see "Remaining work").
+To add one new entry and remove it again took 7 µs, 34 µs, 0.7 ms and 20 ms for the same N.
+That cost was not from the undo: to find a `module:` form (RFC 7951 §4), the `ydb` core
+compared a missing key with every key. A mapping now counts its `module:name` keys
+(`Names`, `ydb/src/names.rs`), and does not search when the count is 0. The same four cases
+then take 3 to 4 µs.
 
 ### Notifications
 
@@ -1010,13 +1013,9 @@ is only an approximation:
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with
   `invalid` and a message. The wire has no `error-tag` yet. A `replace` tells the subscribers a
   delete and then a change.
-- **Cost of a new key** (found and measured 2026-12-13, not fixed): when an identifier key
-  does not exist, the `ydb` core compares it with every sibling, to find a `module:` qualified
-  form (`Node::resolve_key`, RFC 7951 §4). So to add an entry costs time in proportion to the
-  number of entries (see "Cost of `edit`"), and to load many entries one by one costs the
-  square of it. With the comparison turned off, to add and remove one entry takes 4 µs with
-  100,000 entries, in place of 20 ms. A fix that keeps the matching needs the mapping to know
-  if it has a qualified key.
+- **Cost of a new key in a mapping with qualified names:** when a mapping has at least one
+  `module:name` key, a missing identifier without a module is still compared with every key.
+  An index of local names would remove this cost. Do it if such a mapping is large.
 - **Undo of an edit:** a sequence, a root `edit` and a path that the walk cannot follow are
   noted as a whole. Review this when a schema gives lists an order (O1).
 - **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim

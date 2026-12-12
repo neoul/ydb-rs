@@ -39,6 +39,7 @@ mod emit;
 mod error;
 pub mod ipc;
 mod mount;
+mod names;
 mod node;
 pub mod path;
 mod query;
@@ -58,6 +59,7 @@ pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer};
 pub use ipc::peer::{
     Content, DatastoreInfo, Incoming, IncomingCall, Peer, PeerOptions, PeerSummary,
 };
+pub use names::Names;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};
 pub use schema::{
