@@ -1013,6 +1013,9 @@ Commands: `yhub` and `ypeer`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
 `whisper_*`) was removed. What the first hub does and where it
 is only an approximation:
 
+- **A `full` check delays all requests (to check later):** the hub handles one message at a
+  time. The delay is not measured. See
+  [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
 - **Datastores:** no saved data, no `candidate` and no `commit`. What a schema does not check yet
   is in [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with

@@ -100,6 +100,13 @@ configuration. They say nothing about a write permission, so to tie the rule to 
 inference. The proposal is a separate setting `content=config|all`, with the default `config`
 for `any` and `all` for `owner`. Today each datastore takes state nodes.
 
+**To check later (owner, 2026-12-13): a `full` check delays all other requests.** The hub
+handles one message at a time, also across datastores (one loop in `ipc/hub/server.rs`). While
+`running` is checked, a write to `operational`, a `get` and the notifications wait. The check
+itself takes 14 ms to 53 ms with 10,000 list entries (see "Cost"). **The delay of the other
+requests is not measured.** Measure it: the time of an `operational` write while `running`
+gets changes. If it is too long, design a check on another thread.
+
 Not built:
 
 - `candidate`, `commit`, `copy`, saved data
