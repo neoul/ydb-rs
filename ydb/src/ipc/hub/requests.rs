@@ -14,6 +14,9 @@ pub(crate) const MAX_TIMEOUT_MS: u64 = 60_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pending {
     pub from: String,
+    /// Where the call went, for the check of its reply.
+    pub datastore: String,
+    pub path: Vec<String>,
     pub id: u64,
     /// The peer id and connection that got the request.
     pub owner: String,
@@ -128,6 +131,8 @@ mod tests {
 
     fn pending(from: &str, id: u64, owner: &str, deadline: Instant) -> Pending {
         Pending {
+            datastore: "main".into(),
+            path: Vec::new(),
             from: from.into(),
             id,
             owner: owner.into(),

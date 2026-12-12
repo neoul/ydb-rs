@@ -1467,3 +1467,262 @@ fn a_lock_ends_with_the_connection_of_its_holder() {
     lock(&mut s, c, 3, "running");
     s.ack_ok(c, 3);
 }
+
+// -- schema checks of `call` and `event` (docs/call-event-design.md) ------------------
+
+const OPS: &str = "module o { yang-version 1.1; namespace urn:o; prefix o;
+  rpc reboot {
+    input { leaf delay { type uint8 { range 0..60; } mandatory true; }
+      leaf port { type leafref { path '/ports/port/name'; } } }
+    output { leaf at { type uint32; mandatory true; } }
+  }
+  notification restarted { leaf reason { type string; mandatory true; } }
+  container ports {
+    leaf limit { type uint8; }
+    list port {
+      key name; leaf name { type string; }
+      action reset {
+        input { leaf hard { type boolean; } leaf wait { type uint8; must \". <= /ports/limit\"; } }
+        output { leaf done { type boolean; mandatory true; } }
+      }
+      notification down { leaf code { type uint8; } }
+    }
+  }
+}";
+
+/// A hub whose datastore `main` has the schema `OPS`, with an owner of everything and the
+/// entry `a`.
+fn ops() -> (Sim, u64, String, u64) {
+    let dir = std::env::temp_dir().join(format!(
+        "ydb-hub-ops-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("o.yang"), OPS).unwrap();
+    let mut set = crate::schema::SchemaSet::new();
+    set.load_file(dir.join("o.yang")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let mut schemas = schemas::Schemas::default();
+    schemas.sets.insert("o".into(), std::sync::Arc::new(set));
+    let cfg = HubConfig {
+        datastores: vec![Datastore {
+            name: "main".into(),
+            write_permission: "owner".into(),
+            schema: Some("o".into()),
+        }],
+        ..HubConfig::default()
+    };
+    let mut s = Sim::with(HubConfig::default());
+    s.hub = Hub::with_schemas(cfg, &schemas).unwrap();
+    let (fan, fan_id) = s.provider("fan");
+    s.claim(fan, 1, "/", 0, OnLost::Stale);
+    s.write(fan, Some(2), "/ports", "{limit: 5, port: [{name: a}]}");
+    s.inbox.clear();
+    let (ui, _) = s.consumer("ui");
+    (s, fan, fan_id, ui)
+}
+
+impl Sim {
+    fn call_with(&mut self, c: u64, id: u64, path: &str, payload: &str) {
+        let op = Operation::Call {
+            datastore: "main".into(),
+            path: path.into(),
+            timeout_ms: None,
+            payload: (!payload.is_empty()).then(|| v(payload)),
+        };
+        self.ask(c, Some(id), op);
+    }
+
+    fn answer_with(&mut self, c: u64, to: &str, id: u64, payload: &str) {
+        let reply = Reply {
+            id,
+            result: Ok((!payload.is_empty()).then(|| v(payload))),
+            stale: Vec::new(),
+        };
+        self.send(
+            c,
+            &Message::Reply {
+                to: Some(to.into()),
+                reply,
+            },
+        );
+    }
+
+    fn refusal(&mut self, c: u64) -> String {
+        match self.take(c) {
+            Message::Reply { reply, .. } => match reply.result {
+                Err((Code::Invalid, m)) => m,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_input_of_a_call_is_checked() {
+    let (mut s, fan, _, ui) = ops();
+    for (id, (path, payload)) in [
+        ("/reboot", "{delay: 3}"),
+        ("/reboot", "{delay: 3, port: a}"),
+        ("/ports/port[name=a]/reset", ""),
+        ("/ports/port[name=a]/reset", "{hard: true, wait: 5}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.call_with(ui, id as u64, path, payload);
+        assert!(
+            matches!(s.take(fan), Message::Request { .. }),
+            "{path} {payload}"
+        );
+        s.none(ui);
+    }
+    for (path, payload, why) in [
+        ("/reboot", "", "delay"),
+        ("/reboot", "{delay: 99}", "delay"),
+        ("/reboot", "{delay: 1, nope: 2}", "nope"),
+        ("/reboot", "{delay: 1, port: z}", "port"),
+        ("/reboot", "[1]", "mapping"),
+        ("/ports/port[name=a]/reset", "{wait: 6}", "must"),
+        ("/ports/port[name=z]/reset", "", "data tree"),
+        ("/ports/limit", "", "not an rpc"),
+        ("/nothing", "", "not an rpc"),
+        ("/ports/port/reset", "", ""),
+        ("/ports/port[name=a]", "", "not an rpc"),
+        ("/ports/port[name=a]/down", "", "not an rpc"),
+    ] {
+        s.call_with(ui, 1, path, payload);
+        let m = s.refusal(ui);
+        assert!(m.contains(why), "{path} {payload}: {m}");
+        s.none(fan);
+    }
+}
+
+#[test]
+fn the_output_of_a_call_is_checked() {
+    let (mut s, fan, _, ui) = ops();
+    let ask = |s: &mut Sim, id| {
+        s.call_with(ui, id, "/reboot", "{delay: 1}");
+        match s.take(fan) {
+            Message::Request { from, .. } => from.unwrap(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let from = ask(&mut s, 1);
+    s.answer_with(fan, &from, 1, "{at: 7}");
+    assert!(matches!(
+        s.take(ui),
+        Message::Reply { reply, .. } if reply.result.is_ok()
+    ));
+    for (id, output) in [(2, ""), (3, "{at: x}"), (4, "{at: 1, more: 2}")] {
+        let from = ask(&mut s, id);
+        s.answer_with(fan, &from, id, output);
+        let m = s.refusal(ui);
+        assert!(m.contains("reply of the owner"), "{output}: {m}");
+    }
+    // an error of the owner goes through as it is
+    let from = ask(&mut s, 5);
+    let reply = Reply {
+        id: 5,
+        result: Err((Code::Denied, "no".into())),
+        stale: Vec::new(),
+    };
+    s.send(
+        fan,
+        &Message::Reply {
+            to: Some(from),
+            reply,
+        },
+    );
+    assert!(matches!(
+        s.take(ui),
+        Message::Reply { reply, .. } if reply.result == Err((Code::Denied, "no".into()))
+    ));
+}
+
+#[test]
+fn an_action_that_removed_its_node_still_gets_its_reply() {
+    let (mut s, fan, _, ui) = ops();
+    s.call_with(ui, 1, "/ports/port[name=a]/reset", "");
+    let from = match s.take(fan) {
+        Message::Request { from, .. } => from.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let gone = change(EditKind::Delete, "/ports/port[name=a]", None);
+    s.ask(fan, Some(2), edit("main", vec![gone], false));
+    s.inbox.clear();
+    s.answer_with(fan, &from, 1, "{done: true}");
+    assert!(matches!(
+        s.take(ui),
+        Message::Reply { reply, .. } if reply.result.is_ok()
+    ));
+}
+
+#[test]
+fn an_event_is_checked() {
+    let (mut s, fan, _, ui) = ops();
+    s.subscribe(ui, 1, "/");
+    s.inbox.clear();
+    let event = |path: &str, payload: &str| Operation::Event {
+        datastore: "main".into(),
+        path: path.into(),
+        payload: (!payload.is_empty()).then(|| v(payload)),
+    };
+    for (path, payload) in [
+        ("/restarted", "{reason: power}"),
+        ("/ports/port[name=a]/down", "{code: 1}"),
+    ] {
+        s.ask(fan, Some(2), event(path, payload));
+        assert!(matches!(s.take(fan), Message::Reply { .. }));
+        assert!(
+            matches!(s.take(ui), Message::Notify { .. }),
+            "{path} {payload}"
+        );
+        s.inbox.clear();
+    }
+    for (path, payload) in [
+        ("/restarted", ""),
+        ("/ports/port[name=a]/down", "{code: x}"),
+        ("/ports/port[name=z]/down", ""),
+        ("/reboot", "{delay: 1}"),
+        ("/ports/limit", ""),
+    ] {
+        s.ask(fan, Some(3), event(path, payload));
+        s.refusal(fan);
+        s.none(ui);
+    }
+}
+
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_call_check_cost() {
+    for n in [100usize, 10_000] {
+        let (mut s, fan, _, ui) = ops();
+        for part in (0..n).collect::<Vec<_>>().chunks(2_000) {
+            let items: Vec<String> = part.iter().map(|i| format!("{{name: p{i}}}")).collect();
+            s.write(
+                fan,
+                Some(9),
+                "/ports/port",
+                &format!("[{}]", items.join(", ")),
+            );
+            s.inbox.clear();
+        }
+        let mut id = 100;
+        for (what, path, payload) in [
+            ("no XPath", "/reboot", "{delay: 1}"),
+            ("one must", "/ports/port[name=a]/reset", "{wait: 1}"),
+            ("one leafref", "/reboot", "{delay: 1, port: p5}"),
+        ] {
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                id += 1;
+                s.call_with(ui, id, path, payload);
+                assert!(matches!(s.take(fan), Message::Request { .. }), "{what}");
+            }
+            println!("{n:>6} entries: call with {what} {:?}", t.elapsed() / 20);
+        }
+    }
+}

@@ -128,7 +128,7 @@ Only `edit` changes content.
 | write | `edit` | change the stored content |
 | lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
 | ownership | `claim`, `unclaim` | tell who takes care of a path. No content changes, but `unclaim` follows `on_lost`. |
-| delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). |
+| delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
 
 | `op` | Parameters | `id` | Answer from | `write_permission` |
 |---|---|---|---|---|
@@ -366,6 +366,10 @@ payload:                     timeout_ms: 5000
   action: reset              payload:
                                action: reset
 ```
+
+In a datastore with a schema, the `path` of a `call` names the operation itself, for example
+`/system/fan/reset`, and the `payload` holds its input
+([call-event-design.md](call-event-design.md)).
 
 ### Error codes
 

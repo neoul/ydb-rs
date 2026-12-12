@@ -9,6 +9,7 @@ pub(crate) mod claims;
 mod config;
 mod delivery;
 mod lock;
+mod operation;
 mod ownership;
 pub(crate) mod path;
 mod persist;
