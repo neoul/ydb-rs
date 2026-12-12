@@ -241,7 +241,7 @@ pub struct DatastoreSpec {
     /// The name that messages use to select the datastore.
     pub name: String,
     /// Who can change the content: `owner` (only the peer that owns a path by a claim)
-    /// or `any` (each permitted peer, with locks and commit). Only `owner` works so far.
+    /// or `any` (each peer, unless another peer holds the lock).
     pub write_permission: String,
     /// The name of the YANG schema of the datastore. `None` means no schema.
     /// A schema is not supported so far.
@@ -249,6 +249,14 @@ pub struct DatastoreSpec {
 }
 
 impl DatastoreSpec {
+    /// A schemaless datastore with the write permission `any`.
+    pub fn any(name: &str) -> DatastoreSpec {
+        DatastoreSpec {
+            write_permission: "any".into(),
+            ..DatastoreSpec::owner(name)
+        }
+    }
+
     /// A schemaless datastore with the write permission `owner`.
     pub fn owner(name: &str) -> DatastoreSpec {
         DatastoreSpec {

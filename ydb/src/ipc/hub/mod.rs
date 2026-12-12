@@ -7,6 +7,7 @@
 
 pub(crate) mod claims;
 mod delivery;
+mod lock;
 mod ownership;
 pub(crate) mod path;
 mod read;
@@ -29,8 +30,9 @@ use super::session::{ErrorCode, Failure, HubConfig, Role, Session, HANDSHAKE_MAX
 use super::transport::Remote;
 use super::wire::{Limits, Value};
 use claims::Claims;
+use lock::Permission;
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
-use store::{Backend, EditError, OwnerStore};
+use store::{Backend, EditError, TreeStore};
 use subs::{Sub, Subs};
 
 /// How long a connection may stay silent before its `hello`.
@@ -71,6 +73,8 @@ pub(crate) struct Hub {
     claims: Claims,
     subs: Subs,
     stores: HashMap<String, Box<dyn Backend>>,
+    /// The write permission of each datastore.
+    permissions: HashMap<String, Permission>,
     reqs: Requests,
     limits: Limits,
 }
@@ -96,23 +100,29 @@ fn cancel_of(target: u64, from: &str) -> Message {
 }
 
 impl Hub {
-    /// A hub with the datastores of `cfg`. Only schemaless `owner` datastores exist so far.
+    /// A hub with the datastores of `cfg`. Only schemaless datastores exist so far.
     pub(crate) fn new(cfg: HubConfig) -> Result<Hub, String> {
         let mut stores = HashMap::new();
+        let mut permissions = HashMap::new();
         for i in &cfg.datastores {
-            if i.write_permission != "owner" {
-                return Err(format!(
-                    "datastore `{}`: write permission `{}` is not supported yet (only `owner`)",
-                    i.name, i.write_permission
-                ));
-            }
+            let permission = match i.write_permission.as_str() {
+                "owner" => Permission::Owner,
+                "any" => Permission::Any { holder: None },
+                o => {
+                    return Err(format!(
+                        "datastore `{}`: write permission is `owner` or `any`, not `{o}`",
+                        i.name
+                    ))
+                }
+            };
+            permissions.insert(i.name.clone(), permission);
             if let Some(s) = &i.schema {
                 return Err(format!(
                     "datastore `{}`: schema `{s}` is not supported yet (only schemaless)",
                     i.name
                 ));
             }
-            let backend: Box<dyn Backend> = Box::new(OwnerStore::new(&i.name));
+            let backend: Box<dyn Backend> = Box::new(TreeStore::new(&i.name));
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }
@@ -125,6 +135,7 @@ impl Hub {
             claims: Claims::default(),
             subs: Subs::default(),
             stores,
+            permissions,
             reqs: Requests::default(),
             limits: Limits::default(),
         })
@@ -356,6 +367,14 @@ impl Hub {
             }
             Operation::Cancel { target } => self.cancel(out, peer, target, now),
             Operation::Peers { name } => self.list_peers(out, conn, asked, name, now),
+            Operation::Lock { datastore } => {
+                let r = self.lock(peer, &datastore);
+                self.reply(out, conn, id, r.map(|_| None), now);
+            }
+            Operation::Unlock { datastore } => {
+                let r = self.unlock(peer, &datastore);
+                self.reply(out, conn, id, r.map(|_| None), now);
+            }
             Operation::Unknown { name } => {
                 let e = (Code::UnknownOp, format!("unknown operation `{name}`"));
                 self.reply(out, conn, id, Err(e), now);
@@ -404,6 +423,7 @@ impl Hub {
         self.by_peer.remove(&peer);
         self.dir.remove(&peer);
         self.subs.remove_conn(conn);
+        self.unlock_all(&peer);
         // Requests it asked: the owner is told to stop.
         for p in self.reqs.remove_from(&peer) {
             let m = cancel_of(p.id, &peer);

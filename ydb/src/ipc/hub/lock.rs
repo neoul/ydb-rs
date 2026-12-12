@@ -1,0 +1,96 @@
+//! The write permission of a datastore, and the lock of an `any` datastore
+//! (docs/any-datastore-design.md, RFC 6241 §7.5 and §7.6).
+
+use super::*;
+
+/// The write permission of a datastore.
+pub(super) enum Permission {
+    /// Only the owner of a path writes it.
+    Owner,
+    /// Each peer writes, unless another peer holds the lock.
+    Any {
+        /// The id of the peer that holds the lock.
+        holder: Option<String>,
+    },
+}
+
+impl Hub {
+    /// `claim`, `unclaim`, `event` and `call` are for `owner` datastores.
+    pub(super) fn owner_only(&self, datastore: &str) -> Result<(), (Code, String)> {
+        self.known(datastore)?;
+        match self.permissions.get(datastore) {
+            Some(Permission::Any { .. }) => Err((
+                Code::BadRequest,
+                format!("`{datastore}` has no owners: its write permission is `any`"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The holder of the lock of an `any` datastore.
+    fn holder(&mut self, datastore: &str) -> Result<&mut Option<String>, (Code, String)> {
+        self.known(datastore)?;
+        match self.permissions.get_mut(datastore) {
+            Some(Permission::Any { holder }) => Ok(holder),
+            _ => Err((
+                Code::BadRequest,
+                format!("`{datastore}` has no lock: its write permission is `owner`"),
+            )),
+        }
+    }
+
+    /// The refusal that names the holder of a lock.
+    fn held(&self, code: Code, holder: &str, datastore: &str) -> (Code, String) {
+        let name = self.dir.get(holder).map_or("?", |r| r.name.as_str());
+        (
+            code,
+            format!("`{name}` ({holder}) holds the lock of `{datastore}`"),
+        )
+    }
+
+    /// May `peer` change the `any` datastore? Not while another peer holds the lock.
+    pub(super) fn unlocked_for(
+        &mut self,
+        peer: &str,
+        datastore: &str,
+    ) -> Result<(), (Code, String)> {
+        match self.holder(datastore)?.clone() {
+            Some(h) if h != peer => Err(self.held(Code::InUse, &h, datastore)),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn lock(&mut self, peer: &str, datastore: &str) -> Result<(), (Code, String)> {
+        let holder = self.holder(datastore)?;
+        match holder.clone() {
+            None => {
+                *holder = Some(peer.to_owned());
+                Ok(())
+            }
+            Some(h) => Err(self.held(Code::LockDenied, &h, datastore)),
+        }
+    }
+
+    pub(super) fn unlock(&mut self, peer: &str, datastore: &str) -> Result<(), (Code, String)> {
+        let holder = self.holder(datastore)?;
+        match holder.clone() {
+            Some(h) if h == peer => {
+                *holder = None;
+                Ok(())
+            }
+            Some(h) => Err(self.held(Code::LockDenied, &h, datastore)),
+            None => Err((Code::LockDenied, format!("`{datastore}` is not locked"))),
+        }
+    }
+
+    /// Free the locks of a peer whose connection ended.
+    pub(super) fn unlock_all(&mut self, peer: &str) {
+        for p in self.permissions.values_mut() {
+            if let Permission::Any { holder } = p {
+                if holder.as_deref() == Some(peer) {
+                    *holder = None;
+                }
+            }
+        }
+    }
+}

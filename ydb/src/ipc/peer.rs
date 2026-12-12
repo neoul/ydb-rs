@@ -484,6 +484,22 @@ impl Peer {
         })
     }
 
+    /// Keep the other peers from changing an `any` datastore. The lock ends with
+    /// [`Peer::unlock`] or with the connection. The error is `lock_denied` if the lock is
+    /// not free.
+    pub fn lock(&mut self, datastore: &str) -> Result<()> {
+        self.run(Operation::Lock {
+            datastore: datastore.into(),
+        })
+    }
+
+    /// Give up the lock. The error is `lock_denied` if this peer does not hold it.
+    pub fn unlock(&mut self, datastore: &str) -> Result<()> {
+        self.run(Operation::Unlock {
+            datastore: datastore.into(),
+        })
+    }
+
     fn send_edit(&mut self, datastore: &str, edits: Vec<Change>, ignore: bool) -> Result<()> {
         self.run(Operation::Edit {
             datastore: datastore.into(),

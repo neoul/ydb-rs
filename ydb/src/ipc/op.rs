@@ -138,6 +138,14 @@ pub(crate) enum Operation {
     Cancel {
         target: u64,
     },
+    /// Keep the other peers from changing a datastore (RFC 6241 §7.5).
+    Lock {
+        datastore: String,
+    },
+    /// Give up the lock (RFC 6241 §7.6).
+    Unlock {
+        datastore: String,
+    },
     /// An operation that this version does not know.
     Unknown {
         name: String,
@@ -226,6 +234,8 @@ impl Operation {
             Operation::Event { .. } => "event",
             Operation::Call { .. } => "call",
             Operation::Cancel { .. } => "cancel",
+            Operation::Lock { .. } => "lock",
+            Operation::Unlock { .. } => "unlock",
             Operation::Unknown { name } => name,
         }
     }
@@ -238,6 +248,8 @@ impl Operation {
                 | Operation::Subscribe { .. }
                 | Operation::Peers { .. }
                 | Operation::Call { .. }
+                | Operation::Lock { .. }
+                | Operation::Unlock { .. }
         )
     }
 
@@ -315,6 +327,12 @@ impl Operation {
             },
             "cancel" => Operation::Cancel {
                 target: num(v, "target")?,
+            },
+            "lock" => Operation::Lock {
+                datastore: datastore()?,
+            },
+            "unlock" => Operation::Unlock {
+                datastore: datastore()?,
             },
             _ => Operation::Unknown { name },
         };
@@ -407,6 +425,9 @@ impl Operation {
                     m.push(s("timeout_ms", t));
                 }
                 body(m, payload);
+            }
+            Operation::Lock { datastore } | Operation::Unlock { datastore } => {
+                m.push(s("datastore", datastore));
             }
             Operation::Cancel { target } => m.push(s("target", target)),
             Operation::Unknown { .. } => {}

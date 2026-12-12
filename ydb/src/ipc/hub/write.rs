@@ -53,9 +53,13 @@ impl Hub {
             }
             list.push((e.kind, p, e.payload));
         }
-        for (_, p, _) in &list {
-            if let Err(e) = self.may_write(peer, datastore, p) {
-                return if ignore { Ok(()) } else { Err(e) };
+        if let Some(Permission::Any { .. }) = self.permissions.get(datastore) {
+            self.unlocked_for(peer, datastore)?;
+        } else {
+            for (_, p, _) in &list {
+                if let Err(e) = self.may_write(peer, datastore, p) {
+                    return if ignore { Ok(()) } else { Err(e) };
+                }
             }
         }
         let s = self.stores.get_mut(datastore).expect("known datastore");

@@ -23,6 +23,10 @@ pub(crate) enum Code {
     Busy,
     UnknownType,
     UnknownOp,
+    /// The lock is not free, or the peer does not hold it (RFC 6241 `lock-denied`).
+    LockDenied,
+    /// Another peer holds the lock of the datastore (RFC 6241 `in-use`).
+    InUse,
 }
 
 impl Code {
@@ -39,6 +43,8 @@ impl Code {
             Code::Busy => "busy",
             Code::UnknownType => "unknown_type",
             Code::UnknownOp => "unknown_op",
+            Code::LockDenied => "lock_denied",
+            Code::InUse => "in_use",
         }
     }
 
@@ -55,6 +61,8 @@ impl Code {
             Code::Busy,
             Code::UnknownType,
             Code::UnknownOp,
+            Code::LockDenied,
+            Code::InUse,
         ]
         .into_iter()
         .find(|c| c.as_str() == s)
@@ -555,6 +563,8 @@ mod tests {
             Code::Busy,
             Code::UnknownType,
             Code::UnknownOp,
+            Code::LockDenied,
+            Code::InUse,
         ] {
             assert_eq!(Code::parse(c.as_str()), Some(c));
         }
