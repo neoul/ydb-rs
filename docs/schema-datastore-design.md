@@ -1,6 +1,7 @@
 # Schema in a hub datastore
 
-Status: proposed on 2026-12-13. The owner chose approach A. The code does not exist yet.
+Status: built on 2026-12-13, except the rule for `config false` nodes (see "Open decision"). The
+owner chose approach A and approved the design.
 
 ## Intent
 
@@ -50,8 +51,7 @@ The library gets `HubOptions::schemas` (a name, the files, the search directorie
 - `syntax` follows RFC 8342 §5.3: `<operational>` can break semantic constraints, but not
   syntax.
 - `full` follows RFC 7950 §8.1 and §8.3.3: `running` is valid after each change.
-- An `any` datastore with a schema refuses `config false` nodes, because it holds
-  configuration (my call).
+- A key leaf cannot be deleted from its list entry.
 
 An `edit` that fails a check gets `invalid` with the path and the reason. Nothing changes and
 no subscriber hears of it. The subscribers also get the deletes that §8.2 causes.
@@ -78,8 +78,14 @@ Measured on 2026-12-13 with `Yangdb` (release build, one leaf changed, N list en
 | 1,000 | 5.4 ms | 1.4 ms |
 | 10,000 | 68 ms | 16 ms |
 
-So `full` costs about the time of `validate` without `choice` and `when`, and more with them.
-This is an estimate. Measure it after the build.
+Measured after the build with `cargo test --release -p ydb --lib measure_schema_cost --
+--ignored --nocapture` (one leaf changed, mean of 10 runs):
+
+| N | `syntax` | `full` | `full`, schema with `when` |
+|---|---|---|---|
+| 100 | 7 µs | 0.13 ms | 0.44 ms |
+| 1,000 | 7 µs | 1.3 ms | 4.3 ms |
+| 10,000 | 8 µs | 14 ms | 53 ms |
 
 ## Tests
 
@@ -88,11 +94,18 @@ configuration error gets a test. The undo tests run also with a schema.
 
 ## Remaining work
 
-Everything above is open. Not in this design:
+Open decision (the owner asked for the reason on 2026-12-13): does an `any` datastore refuse
+`config false` nodes? RFC 8342 §3 and §5.1 say that configuration datastores hold
+configuration. They say nothing about a write permission, so to tie the rule to `any` was an
+inference. The proposal is a separate setting `content=config|all`, with the default `config`
+for `any` and `all` for `owner`. Today each datastore takes state nodes.
+
+Not built:
 
 - `candidate`, `commit`, `copy`, saved data
 - `syntax`: two cases of one `choice` in one datastore
 - `rpc`, `action` and `notification`: the hub does not check `call` and `event`
+- `full` in an `owner` datastore: the writes of `on_lost: remove` are not checked
 - defaults in the answer of `get` (RFC 6243 is not read)
 - the `error-tag` and the path as fields of a `reply` (O12)
 - the choice of features

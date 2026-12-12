@@ -67,6 +67,7 @@ impl Hub {
             EditError::Exists(p) => (Code::Invalid, format!("data exists at `{p}`")),
             EditError::Missing(p) => (Code::Invalid, format!("data is missing at `{p}`")),
             EditError::Bad(m) => bad(m),
+            EditError::Invalid(m) => (Code::Invalid, m),
         })?;
         for d in done {
             self.notify(out, datastore, &d.path, d.delete, d.payload, now);

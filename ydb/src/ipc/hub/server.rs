@@ -3,16 +3,20 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mio::{Events, Interest, Poll, Token};
 
+use super::schemas::Schemas;
 use super::{Hub, Out};
 use crate::error::Result;
 use crate::ipc::addr::Address;
 use crate::ipc::session::HubConfig;
 use crate::ipc::transport::{self, Channel, Limits, Listener, Queued};
+use crate::schema::SchemaSet;
 
 pub(crate) struct Server {
     poll: Poll,
@@ -25,12 +29,12 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub(crate) fn new(cfg: HubConfig) -> Result<Server> {
+    pub(crate) fn new(cfg: HubConfig, schemas: &Schemas) -> Result<Server> {
         let limits = Limits {
             max_frame: cfg.max_frame,
             send_queue: cfg.max_frame.saturating_mul(8),
         };
-        let hub = Hub::new(cfg).map_err(crate::Error::InvalidValue)?;
+        let hub = Hub::with_schemas(cfg, schemas).map_err(crate::Error::InvalidValue)?;
         Ok(Server {
             poll: Poll::new()?,
             events: Events::with_capacity(256),
@@ -243,9 +247,36 @@ pub struct DatastoreSpec {
     /// Who can change the content: `owner` (only the peer that owns a path by a claim)
     /// or `any` (each peer, unless another peer holds the lock).
     pub write_permission: String,
-    /// The name of the YANG schema of the datastore. `None` means no schema.
-    /// A schema is not supported so far.
+    /// The name of the YANG schema of the datastore ([`HubOptions::schemas`]). `None`
+    /// means no schema.
     pub schema: Option<String>,
+    /// What a datastore with a schema checks: `syntax` (names, types, keys) or `full`
+    /// (every constraint). `None` means `syntax` for `owner` and `full` for `any`.
+    pub validate: Option<String>,
+}
+
+/// A schema that datastores of a hub can name: a set of YANG modules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaSpec {
+    /// The name that [`DatastoreSpec::schema`] uses.
+    pub name: String,
+    /// The module files. All their features are on.
+    pub files: Vec<PathBuf>,
+    /// Where to find the modules that they import.
+    pub search: Vec<PathBuf>,
+}
+
+impl SchemaSpec {
+    fn load(&self) -> Result<SchemaSet> {
+        let mut set = SchemaSet::new();
+        for d in &self.search {
+            set.add_search_path(d);
+        }
+        for f in &self.files {
+            set.load_file(f)?;
+        }
+        Ok(set)
+    }
 }
 
 impl DatastoreSpec {
@@ -263,6 +294,7 @@ impl DatastoreSpec {
             name: name.into(),
             write_permission: "owner".into(),
             schema: None,
+            validate: None,
         }
     }
 }
@@ -272,6 +304,8 @@ impl DatastoreSpec {
 pub struct HubOptions {
     /// The datastores of the hub.
     pub datastores: Vec<DatastoreSpec>,
+    /// The schemas that the datastores can name.
+    pub schemas: Vec<SchemaSpec>,
     /// Id the hub gives itself (`hub.<pid>` when empty).
     pub id: String,
     /// Lease for a peer that does not ask for one.
@@ -291,6 +325,7 @@ impl Default for HubOptions {
         let d = HubConfig::default();
         HubOptions {
             datastores: vec![DatastoreSpec::owner("main")],
+            schemas: Vec::new(),
             id: String::new(),
             lease_default_ms: d.lease_default_ms,
             lease_min_ms: d.lease_min_ms,
@@ -325,6 +360,24 @@ impl HubServer {
                 "heartbeat_ms must be above 0 and max_frame at least 1024".into(),
             ));
         }
+        let mut schemas = Schemas::default();
+        for s in &opts.schemas {
+            if schemas
+                .sets
+                .insert(s.name.clone(), Arc::new(s.load()?))
+                .is_some()
+            {
+                return Err(crate::Error::InvalidValue(format!(
+                    "schema `{}` is defined twice",
+                    s.name
+                )));
+            }
+        }
+        for d in &opts.datastores {
+            if let Some(v) = &d.validate {
+                schemas.validate.insert(d.name.clone(), v.clone());
+            }
+        }
         let cfg = HubConfig {
             hub_id: if opts.id.is_empty() {
                 format!("hub.{}", std::process::id())
@@ -348,7 +401,7 @@ impl HubServer {
             ..HubConfig::default()
         };
         Ok(HubServer {
-            inner: Server::new(cfg)?,
+            inner: Server::new(cfg, &schemas)?,
         })
     }
 

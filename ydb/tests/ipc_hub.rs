@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ydb::{
     DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Peer,
-    PeerOptions,
+    PeerOptions, SchemaSpec,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -460,4 +460,60 @@ fn a_lock_keeps_other_peers_from_writing_an_any_datastore() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+const MODULE: &str = "module t { namespace urn:t; prefix t;
+  container sys { leaf level { type uint8; } leaf peer { type leafref { path '../level'; } } } }";
+
+#[test]
+fn a_datastore_with_a_schema_refuses_what_the_modules_do_not_permit() {
+    let dir = std::env::temp_dir().join(format!("ydb-hub-peer-schema-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.yang");
+    std::fs::write(&file, MODULE).unwrap();
+    let schema = |files| SchemaSpec {
+        name: "device".into(),
+        files,
+        search: vec![],
+    };
+    let datastore = |schema: &str, validate: Option<&str>| DatastoreSpec {
+        schema: Some(schema.into()),
+        validate: validate.map(str::to_owned),
+        ..DatastoreSpec::any("running")
+    };
+    let options = |s, d| HubOptions {
+        schemas: s,
+        datastores: vec![d],
+        ..HubOptions::default()
+    };
+    // settings that cannot work
+    let good = || vec![schema(vec![file.clone()])];
+    for bad in [
+        options(good(), datastore("other", None)),
+        options(good(), datastore("device", Some("some"))),
+        options(
+            good(),
+            DatastoreSpec {
+                validate: Some("full".into()),
+                ..DatastoreSpec::any("running")
+            },
+        ),
+        options(
+            vec![schema(vec![dir.join("no.yang")])],
+            datastore("device", None),
+        ),
+        options([good(), good()].concat(), datastore("device", None)),
+    ] {
+        assert!(HubServer::new(bad).is_err());
+    }
+    let hub = Hub::start(options(good(), datastore("device", None)));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut p = hub.peer("p");
+    assert_eq!(p.datastores()[0].schema.as_deref(), Some("device"));
+    p.merge("running", "/sys/level", "3", false).unwrap();
+    for (path, value) in [("/sys/level", "x"), ("/sys/none", "1"), ("/sys/peer", "4")] {
+        let e = p.merge("running", path, value, false).unwrap_err();
+        assert_eq!(code(e), "invalid", "{path}");
+    }
+    p.merge("running", "/sys/peer", "3", false).unwrap();
 }

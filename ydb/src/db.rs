@@ -16,6 +16,7 @@ use crate::schema::{Found, Issue, SKind, SNode, SchemaSet};
 use crate::tree::Editor;
 use crate::yaml::parse_documents;
 use crate::yang::{LeafType, Schema};
+use std::sync::Arc;
 
 /// Handle returned when a hook is registered; pass it to [`Ydb::remove_hook`].
 pub type HookId = u64;
@@ -45,7 +46,7 @@ pub struct Ydb {
     batch_hooks: Vec<Hook<BatchFn>>,
     read_hooks: Vec<Hook<ReadFn>>,
     next_hook: HookId,
-    schema: Option<SchemaSet>,
+    schema: Option<Arc<SchemaSet>>,
     /// Schemas attached below the root (see `mount.rs`).
     mounts: Vec<Mount>,
     strict: bool,
@@ -369,50 +370,51 @@ impl Ydb {
     /// Load modules before writing data: data already in the tree is not
     /// converted (use [`Ydb::validate`] to check it).
     pub fn load_yang(&mut self, file: impl AsRef<std::path::Path>) -> Result<String> {
-        self.schema
-            .get_or_insert_with(SchemaSet::new)
-            .load_file(file)
+        self.own_schema().load_file(file)
     }
 
     /// Load a module by name from the YANG search path.
     pub fn load_yang_module(&mut self, name: &str) -> Result<()> {
-        self.schema
-            .get_or_insert_with(SchemaSet::new)
-            .load_module(name)
+        self.own_schema().load_module(name)
     }
 
     /// Add a directory to search for YANG modules.
     pub fn add_yang_path(&mut self, dir: impl AsRef<std::path::Path>) {
-        self.schema
-            .get_or_insert_with(SchemaSet::new)
-            .add_search_path(dir);
+        self.own_schema().add_search_path(dir);
     }
 
     /// Strict (default): loading a YANG module fails when it has an unresolved
     /// reference (see [`SchemaSet::set_lenient_schema`]). Lenient: it loads and
     /// the problem is a warning. Applies to modules loaded after this call.
     pub fn set_lenient_schema(&mut self, lenient: bool) {
-        self.schema
-            .get_or_insert_with(SchemaSet::new)
-            .set_lenient_schema(lenient);
+        self.own_schema().set_lenient_schema(lenient);
     }
 
     /// Switch on exactly `features` of `module` (see [`SchemaSet::set_features`]).
     /// Every feature of a module is on until this is called for it.
     pub fn set_features(&mut self, module: &str, features: &[&str]) -> Result<()> {
-        self.schema
-            .get_or_insert_with(SchemaSet::new)
-            .set_features(module, features)
+        self.own_schema().set_features(module, features)
+    }
+
+    /// The schema to load more into. A shared schema cannot change.
+    fn own_schema(&mut self) -> &mut SchemaSet {
+        let s = self.schema.get_or_insert_with(Default::default);
+        Arc::get_mut(s).expect("a shared schema is not changed")
     }
 
     /// Use an already loaded schema.
     pub fn set_schema(&mut self, schema: SchemaSet) {
+        self.schema = Some(Arc::new(schema));
+    }
+
+    /// Use a schema that other trees use too.
+    pub(crate) fn share_schema(&mut self, schema: Arc<SchemaSet>) {
         self.schema = Some(schema);
     }
 
     /// The loaded schema, if any.
     pub fn schema(&self) -> Option<&SchemaSet> {
-        self.schema.as_ref()
+        self.schema.as_deref()
     }
 
     /// Strict (default): data the schema does not define is rejected.
@@ -689,7 +691,7 @@ impl Ydb {
     fn schema_of(&self, p: &Path) -> (Option<&SchemaSet>, Path) {
         match self.mount_of(p) {
             Some((m, rel)) => (Some(&*m.schema), rel),
-            None => (self.schema.as_ref(), p.clone()),
+            None => (self.schema.as_deref(), p.clone()),
         }
     }
 
@@ -942,7 +944,7 @@ fn assignment_node(assignment: &str) -> Result<(Expr, Node)> {
 /// The body of [`Ydb::prepare`], on the parts it needs, so that it can run while
 /// the tree is borrowed for writing.
 fn prepared(
-    schema: &Option<SchemaSet>,
+    schema: &Option<Arc<SchemaSet>>,
     mounts: &[Mount],
     strict: bool,
     mut node: Node,
