@@ -40,7 +40,7 @@ The counts come from `use crate::` lines in the source. We did not read all the 
    for each of `running`, `candidate` and `startup`. The names did not match. Section 4 fixes
    this.
 7. The hub setting `datastore` is a different thing from `Yangdb`. A hub datastore is a named
-   store. `Yangdb` is one implementation of the `transactional` write mode (architecture.md,
+   store. `Yangdb` is one implementation of the `session` write mode (architecture.md,
    section 5).
 
 ## 3. Target crates
@@ -62,11 +62,11 @@ Each step is one small commit. Each step keeps all tests green. Step 2 is on the
 need their own pull requests.
 
 1. Done: rename `Datastores` to `Yangdb` and `store.rs` to `yangdb.rs`.
-2. Done: make the hub store a trait (`Backend`, with `ClaimedStore`). `ipc/hub/store.rs` holds one `Store` for each hub datastore.
+2. Done: make the hub store a trait (`Backend`, with `ProviderStore`). `ipc/hub/store.rs` holds one `Store` for each hub datastore.
    A `Store` has a `Ydb` tree and the set of stale paths. It has the operations `put`,
    `delete`, `get` and `mark_stale`. The hub calls it after the claim check. It is the only
    place in the hub that names `Ydb`. A trait lets two implementations use the same place:
-   the schemaless `claimed` store (built) and a `Yangdb` store for `transactional`
+   the schemaless `provider` store (built) and a `Yangdb` store for `session`
    datastores (not built).
 3. Done (decision A of the owner): delete the old IPC. `Ydb` has no network functions now.
    The text below is the plan before this decision. The old `Ipc` (`ipc/mod.rs`,
@@ -86,7 +86,7 @@ need their own pull requests.
 
 ## Remaining work
 
-- O1: step 4 to step 6 are not done. Step 2 has no `transactional` backend yet.
+- O1: step 4 to step 6 are not done. Step 2 has no `session` backend yet.
 - O7: `Ydb` cannot connect to a hub now. A later API can put a `Ydb` on a `Peer`: for example
   `sub` mirrors `**` into the tree and `pub=/path` claims a path and writes the local data
   there. The paths that a publisher claims and a file descriptor for an event loop are open.

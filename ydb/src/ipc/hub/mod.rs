@@ -24,7 +24,7 @@ use super::transport::Remote;
 use super::wire::{Limits, Value};
 use claims::Claims;
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
-use store::{Backend, ClaimedStore};
+use store::{Backend, ProviderStore};
 use subs::{Sub, Subs};
 
 /// How long a connection may stay silent before its `hello`.
@@ -83,13 +83,13 @@ fn error_reply(id: u64, response: bool, code: Code, msg: impl Into<String>) -> M
 }
 
 impl Hub {
-    /// A hub with the datastores of `cfg`. Only schemaless `claimed` datastores exist so far.
+    /// A hub with the datastores of `cfg`. Only schemaless `provider` datastores exist so far.
     pub(crate) fn new(cfg: HubConfig) -> Result<Hub, String> {
         let mut stores = HashMap::new();
         for i in &cfg.datastores {
-            if i.write_mode != "claimed" {
+            if i.write_mode != "provider" {
                 return Err(format!(
-                    "datastore `{}`: write mode `{}` is not supported yet (only `claimed`)",
+                    "datastore `{}`: write mode `{}` is not supported yet (only `provider`)",
                     i.name, i.write_mode
                 ));
             }
@@ -99,7 +99,7 @@ impl Hub {
                     i.name
                 ));
             }
-            let backend: Box<dyn Backend> = Box::new(ClaimedStore::new(&i.name));
+            let backend: Box<dyn Backend> = Box::new(ProviderStore::new(&i.name));
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }
@@ -898,7 +898,7 @@ mod tests {
             Sim::with(HubConfig {
                 datastores: vec![Datastore {
                     name: "main".into(),
-                    write_mode: "claimed".into(),
+                    write_mode: "provider".into(),
                     schema: None,
                 }],
                 ..HubConfig::default()
@@ -1110,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hub_needs_claimed_datastores_with_distinct_names() {
+    fn a_hub_needs_provider_datastores_with_distinct_names() {
         let inst = |n: &str, k: &str| Datastore {
             name: n.into(),
             write_mode: k.into(),
@@ -1118,18 +1118,18 @@ mod tests {
         };
         let with_schema = Datastore {
             name: "a".into(),
-            write_mode: "claimed".into(),
+            write_mode: "provider".into(),
             schema: Some("device".into()),
         };
         let cfg = |i| HubConfig {
             datastores: i,
             ..HubConfig::default()
         };
-        assert!(Hub::new(cfg(vec![inst("a", "claimed"), inst("b", "claimed")])).is_ok());
+        assert!(Hub::new(cfg(vec![inst("a", "provider"), inst("b", "provider")])).is_ok());
         assert!(Hub::new(cfg(vec![])).is_ok());
-        assert!(Hub::new(cfg(vec![inst("a", "transactional")])).is_err());
+        assert!(Hub::new(cfg(vec![inst("a", "session")])).is_err());
         assert!(Hub::new(cfg(vec![with_schema])).is_err());
-        assert!(Hub::new(cfg(vec![inst("a", "claimed"), inst("a", "claimed")])).is_err());
+        assert!(Hub::new(cfg(vec![inst("a", "provider"), inst("a", "provider")])).is_err());
     }
 
     #[test]

@@ -96,7 +96,7 @@ fn put_get_find_and_delete_through_a_hub() {
     assert!(o.status.success(), "{}", err(&o));
     let t = out(&o);
     assert!(
-        t.contains("peer: ypeer.") && t.contains("datastore: main (claimed)"),
+        t.contains("peer: ypeer.") && t.contains("datastore: main (provider)"),
         "{t}"
     );
 
@@ -234,7 +234,7 @@ fn the_hub_takes_datastores_and_lease_options() {
             "--datastore",
             "one",
             "-D",
-            "two:write_mode=claimed",
+            "two:write_mode=provider",
             "--lease-default",
             "2000",
             "--id",
@@ -245,8 +245,8 @@ fn the_hub_takes_datastores_and_lease_options() {
     let t = out(&o);
     assert!(
         t.contains("hub: hub-x")
-            && t.contains("datastore: one (claimed)")
-            && t.contains("datastore: two (claimed)"),
+            && t.contains("datastore: one (provider)")
+            && t.contains("datastore: two (provider)"),
         "{t}"
     );
     assert!(t.contains("lease_ms: 2000"), "{t}");
@@ -268,7 +268,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen"],
         &["--lease-min", "soon"],
         &["--lease-min", "0"],
-        &["--datastore", "a:write_mode=transactional"],
+        &["--datastore", "a:write_mode=session"],
         &["--datastore", "a:schema=device"],
         &["--datastore", "a:colour=red"],
         &["--listen", "carrier-pigeon://x"],

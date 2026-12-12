@@ -1,9 +1,9 @@
 //! The state of one datastore of the hub.
 //!
 //! [`Backend`] is what the hub needs from a datastore: write, delete and read data, and mark
-//! paths stale. [`ClaimedStore`] is the schemaless backend for the write mode `claimed`: a
+//! paths stale. [`ProviderStore`] is the schemaless backend for the write mode `provider`: a
 //! `Ydb` tree written by the owners, plus the paths that are marked stale. A backend for the
-//! write mode `transactional` (docs/crates-design.md, step 2) will use the same trait.
+//! write mode `session` (docs/crates-design.md, step 2) will use the same trait.
 
 use std::collections::BTreeSet;
 
@@ -28,8 +28,8 @@ pub(crate) trait Backend: Send {
     fn is_stale(&self, path: &[String]) -> bool;
 }
 
-/// The backend of a schemaless datastore with the write mode `claimed`.
-pub(crate) struct ClaimedStore {
+/// The backend of a schemaless datastore with the write mode `provider`.
+pub(crate) struct ProviderStore {
     db: Ydb,
     stale: BTreeSet<Vec<String>>,
 }
@@ -71,16 +71,16 @@ fn value_of_json(j: &serde_json::Value) -> Value {
     }
 }
 
-impl ClaimedStore {
-    pub(crate) fn new(name: &str) -> ClaimedStore {
-        ClaimedStore {
+impl ProviderStore {
+    pub(crate) fn new(name: &str) -> ProviderStore {
+        ProviderStore {
             db: Ydb::new(name),
             stale: BTreeSet::new(),
         }
     }
 }
 
-impl Backend for ClaimedStore {
+impl Backend for ProviderStore {
     /// Merge `value` at `path`; a write above stale paths makes them current.
     fn put(&mut self, path: &[String], value: &Value) -> Result<(), String> {
         let node = node_of(value);
@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_written_value_can_be_read_back_at_the_path_and_above() {
-        let mut s = ClaimedStore::new("t");
+        let mut s = ProviderStore::new("t");
         assert_eq!(s.get(&p("/")), None);
         s.put(&p("/system/fan"), &v("speed: 50\nmodes: [auto, manual]\n"))
             .unwrap();
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn writes_merge_and_deletes_remove() {
-        let mut s = ClaimedStore::new("t");
+        let mut s = ProviderStore::new("t");
         s.put(&p("/a"), &v("x: 1\ny: 2\n")).unwrap();
         s.put(&p("/a"), &v("y: 3\nz: 4\n")).unwrap();
         let a = s.get(&p("/a")).unwrap();
@@ -189,13 +189,13 @@ mod tests {
 
     #[test]
     fn a_bad_path_for_the_tree_is_an_error() {
-        let mut s = ClaimedStore::new("t");
+        let mut s = ProviderStore::new("t");
         assert!(s.put(&p("/a[b"), &v("1")).is_err());
     }
 
     #[test]
     fn stale_marks_cover_the_subtree_and_a_write_clears_them() {
-        let mut s = ClaimedStore::new("t");
+        let mut s = ProviderStore::new("t");
         s.put(&p("/a/b"), &v("1")).unwrap();
         s.mark_stale(&p("/a"));
         assert!(s.is_stale(&p("/a")));
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn the_hub_can_use_a_store_through_the_trait() {
-        let mut s: Box<dyn Backend> = Box::new(ClaimedStore::new("t"));
+        let mut s: Box<dyn Backend> = Box::new(ProviderStore::new("t"));
         s.put(&p("/a"), &v("x: 1")).unwrap();
         assert_eq!(s.get(&p("/a/x")).unwrap().as_str(), Some("1"));
         assert!(s.put(&p("/a[b"), &v("1")).is_err());

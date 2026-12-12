@@ -76,7 +76,7 @@ fn a_peer_gets_an_id_and_sees_the_datastores() {
         p.datastores(),
         [DatastoreInfo {
             name: "main".into(),
-            write_mode: "claimed".into(),
+            write_mode: "provider".into(),
             schema: None
         }]
     );
@@ -340,17 +340,17 @@ fn a_hub_refuses_bad_settings() {
     bad(|o| o.max_frame = 10);
     bad(|o| {
         o.datastores = vec![DatastoreSpec {
-            write_mode: "transactional".into(),
-            ..DatastoreSpec::claimed("a")
+            write_mode: "session".into(),
+            ..DatastoreSpec::provider("a")
         }]
     });
     bad(|o| {
         o.datastores = vec![DatastoreSpec {
             schema: Some("device".into()),
-            ..DatastoreSpec::claimed("a")
+            ..DatastoreSpec::provider("a")
         }]
     });
-    bad(|o| o.datastores = vec![DatastoreSpec::claimed("a"), DatastoreSpec::claimed("a")]);
+    bad(|o| o.datastores = vec![DatastoreSpec::provider("a"), DatastoreSpec::provider("a")]);
     assert!(HubServer::new(HubOptions::default()).is_ok());
 }
 

@@ -136,7 +136,7 @@ pub enum Incoming {
 pub struct DatastoreInfo {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// `claimed` or `transactional`.
+    /// `provider` or `session`.
     pub write_mode: String,
     /// The name of the schema of the datastore, if it has one.
     pub schema: Option<String>,

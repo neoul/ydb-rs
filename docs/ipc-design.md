@@ -33,7 +33,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Peer** | One connection to the hub, whatever its roles. |
 | **Provider** | A peer role: declares claims and writes the data they cover. |
 | **Consumer** | A peer role: subscribes, reads, sends requests. A peer may be provider and consumer at once. |
-| **Datastore** | A named store of data that the hub owns. It has a write mode (`claimed` or `transactional`) and an optional schema. Messages address a datastore and a path. The term replaces "instance". See [architecture.md](architecture.md). |
+| **Datastore** | A named store of data that the hub owns. It has a write mode (`provider` or `session`) and an optional schema. Messages address a datastore and a path. The term replaces "instance". See [architecture.md](architecture.md). |
 | **Claim** | A provider's declaration `(datastore, path, message type, priority)`. Replaces what the old protocol called *origin* for ownership purposes. |
 | **Provider ID** | The id of the peer that made a claim. The old *origin* (last writer) becomes this for owned data. |
 | **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS; renamed by the owner 2026-12-11. |
@@ -145,7 +145,7 @@ owner's request, the details are my calls unless marked.)
 | Message with an `id` | Terminal reply | Notes |
 |---|---|---|
 | `request` | `response` (`status: ok` or `error`) | from the owner, or an error from the hub |
-| `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `transactional` datastore); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
+| `state` or `event` with `ack` other than `none` | `ack` (`status: ok` or `error`) | `back2back`: the hub applied it (validated, for a `session` datastore); `end2end`: applied and queued to every matching subscriber (the hub does not wait for the subscribers) |
 | `subscribe` | `ack` (`status: ok` or `error`) | after it, the data comes as `state` messages tagged `sub: <id>`; the end of the initial content is a `synced` message with the same `sub` |
 | `cancel` | none | tells the hub to drop a pending request (see below) |
 | `state`, `event` with `ack: none` and no `id` | none | |
@@ -282,8 +282,8 @@ requests in flight); it is my call and not backed by DDS.
 
 - The hub owns any number of datastores. A datastore has a name, a write mode and an optional
   schema. A schema is a named set of YANG modules. Several datastores can use one schema.
-- Write mode `claimed`: providers claim paths and write them. Clients only read. The hub
-  does not save the data. Write mode `transactional`: sessions write with validation, locks
+- Write mode `provider`: providers claim paths and write them. Clients only read. The hub
+  does not save the data. Write mode `session`: sessions write with validation, locks
   and commit. The hub can save the data. See [architecture.md](architecture.md), section 5.
 - Claims, subscriptions and requests carry the datastore name in the field `datastore`. The
   path is the plain path of the data. Decision D1 of architecture.md.
@@ -292,9 +292,9 @@ requests in flight); it is my call and not backed by DDS.
 
 The hub can run as two or more processes. **Open:** the design is not decided. What is known:
 
-- Soft state: for `claimed` datastores the providers own the data, so a new hub can be refilled
+- Soft state: for `provider` datastores the providers own the data, so a new hub can be refilled
   when providers reconnect and publish their claims and state again.
-- Hard state: a `transactional` datastore holds data no provider owns (configuration), which is
+- Hard state: a `session` datastore holds data no provider owns (configuration), which is
   persisted (snapshot and log) and must be copied to the standby.
 - Candidate design (not chosen): active/standby. One hub is active; a standby follows it as a
   consumer of everything (`**`) over the same protocol; peers are given a list of hub
@@ -710,9 +710,9 @@ hub:
   state: active          # or standby (redundancy, open)
 datastores:
   - name: main
-    write_mode: claimed
+    write_mode: provider
   - name: running
-    write_mode: transactional
+    write_mode: session
     schema: device       # optional; the key is absent for a schemaless datastore
 ```
 
@@ -830,7 +830,7 @@ Commands: `yhub` and `ypeer`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
 `whisper_*`) was removed. What the first hub does and where it
 is only an approximation:
 
-- **Datastores:** only `write_mode: claimed` without a schema. The hub refuses another write
+- **Datastores:** only `write_mode: provider` without a schema. The hub refuses another write
   mode or a schema at start (no schema checks, locks or commit).
 - **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
   without an `id` gets no answer. A write at `P` is refused (`not_owner`) if `P` has no owner,
@@ -875,7 +875,7 @@ is only an approximation:
 
 Everything else below is open.
 
-- **Datastore settings:** the schema definition (`--schema NAME=files`), the `transactional`
+- **Datastore settings:** the schema definition (`--schema NAME=files`), the `session`
   write mode and the datastore list message (`datastores`, like gNMI `Capabilities`) are not built.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
   state to the standby; how peers pick a hub; how the active hub is decided.

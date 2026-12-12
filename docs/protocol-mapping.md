@@ -7,7 +7,7 @@ and what it returns. The NETCONF examples follow RFC 6241. The hub messages mix 
 
 - Built: `subscribe`, `state`, `synced`, `request`, `response`, `ack`, and the fields they
   have today ([ipc-design.md](ipc-design.md)).
-- Proposed: the datastore `cmd`, the path `/cmd/set` and the payload of a `set` request. The field `datastore` exists, but only for `claimed` datastores without a schema. These are marked `# proposed` in the samples.
+- Proposed: the datastore `cmd`, the path `/cmd/set` and the payload of a `set` request. The field `datastore` exists, but only for `provider` datastores without a schema. These are marked `# proposed` in the samples.
 
 The gNMI mapping has no samples yet (O3).
 
@@ -56,7 +56,7 @@ Then it ends the subscription. `Peer::snapshot` does the same.
 ```yaml
 type: subscribe
 id: 5
-datastore: running                         # proposed (transactional, schema)
+datastore: running                         # proposed (session, schema)
 path: /interfaces/interface[name=eth0]
 ```
 
@@ -106,7 +106,7 @@ the same path. Only the datastore differs. It merges the two payloads.
 ```yaml
 type: subscribe
 id: 6
-datastore: running                         # proposed (transactional, schema)
+datastore: running                         # proposed (session, schema)
 path: /interfaces/interface[name=eth0]
 ```
 ```yaml
@@ -144,7 +144,7 @@ payload and the path `/cmd/set` are proposed (O1).
 ```yaml
 type: request
 id: 12
-datastore: cmd                             # claimed, no schema
+datastore: cmd                             # provider, no schema
 path: /cmd/set                             # proposed
 timeout_ms: 5000
 payload:                                   # proposed

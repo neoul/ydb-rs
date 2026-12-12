@@ -609,11 +609,11 @@ mod tests {
                 Value::List(vec![
                     Value::Map(vec![
                         ("name".into(), Value::scalar("main")),
-                        ("write_mode".into(), Value::scalar("claimed")),
+                        ("write_mode".into(), Value::scalar("provider")),
                     ]),
                     Value::Map(vec![
                         ("name".into(), Value::scalar("running")),
-                        ("write_mode".into(), Value::scalar("transactional")),
+                        ("write_mode".into(), Value::scalar("session")),
                         ("schema".into(), Value::scalar("device")),
                     ]),
                 ]),

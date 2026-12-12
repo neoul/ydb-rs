@@ -98,7 +98,7 @@ pub(crate) struct Hello {
     pub features: Vec<String>,
 }
 
-/// One datastore the hub owns. `write_mode` is `claimed` or `transactional`.
+/// One datastore the hub owns. `write_mode` is `provider` or `session`.
 /// `schema` names the YANG schema the datastore uses (none: schemaless).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Datastore {
@@ -575,12 +575,12 @@ mod tests {
             datastores: vec![
                 Datastore {
                     name: "main".into(),
-                    write_mode: "claimed".into(),
+                    write_mode: "provider".into(),
                     schema: None,
                 },
                 Datastore {
                     name: "running".into(),
-                    write_mode: "transactional".into(),
+                    write_mode: "session".into(),
                     schema: Some("device".into()),
                 },
             ],

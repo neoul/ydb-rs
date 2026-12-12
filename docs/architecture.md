@@ -2,10 +2,10 @@
 
 Status: proposal for discussion (2026-12-11, revised the same day).
 
-This document shows the whole system before we build the transactional datastores and the
+This document shows the whole system before we build the `session` datastores and the
 protocol daemons. The hub, `Peer`, `yhub` and `ypeer` exist already (branch `ipc-session`,
 PR #14, details in [ipc-design.md](ipc-design.md)). Only datastores with the write mode
-`claimed` and without a schema exist. Transactional datastores, schemas, `netconfd`, `gnmid`
+`provider` and without a schema exist. `session` datastores, schemas, `netconfd`, `gnmid`
 and the command provider are design only.
 
 The word "instance" is not used. The hub has datastores. A datastore has a name, a write mode
@@ -32,9 +32,9 @@ flowchart TB
     hubA["hub ACTIVE<br/>claims, subscriptions,<br/>requests, leases"]
     hubS["hub STANDBY<br/>follows the active hub"]
     subgraph inst["datastores"]
-      cfgd["running, candidate, startup<br/>schema device, transactional<br/>validated, locked, saved"]
-      opd["operational<br/>schema device, claimed<br/>written by providers, not saved"]
-      cmdd["cmd<br/>no schema, claimed<br/>command paths"]
+      cfgd["running, candidate, startup<br/>schema device, session<br/>validated, locked, saved"]
+      opd["operational<br/>schema device, provider<br/>written by providers, not saved"]
+      cmdd["cmd<br/>no schema, provider<br/>command paths"]
     end
     hubA --- inst
     hubA -. replicate saved data .-> hubS
@@ -105,9 +105,9 @@ also provides its state in `operational`.
 
 | Component | Task | Status |
 |---|---|---|
-| hub | merged state per datastore, claims and ownership, subscriptions, request routing with deadlines, leases, peer directory | built for `claimed` datastores without a schema |
-| `claimed` datastore | provider-written tree, for example `operational` and `cmd` | built (no schema yet) |
-| `transactional` datastore | session-written tree with validation, locks and commit, for example `running`, `candidate`, `startup` (section 5.3) | `Yangdb` exists as a library ([yang-datastore-design.md](yang-datastore-design.md)), not in the hub |
+| hub | merged state per datastore, claims and ownership, subscriptions, request routing with deadlines, leases, peer directory | built for `provider` datastores without a schema |
+| `provider` datastore | provider-written tree, for example `operational` and `cmd` | built (no schema yet) |
+| `session` datastore | session-written tree with validation, locks and commit, for example `running`, `candidate`, `startup` (section 5.3) | `Yangdb` exists as a library ([yang-datastore-design.md](yang-datastore-design.md)), not in the hub |
 | `netconfd` | NETCONF server (RFC 6241), keeps the NETCONF sessions, maps operations to hub operations (section 5.3) | design only |
 | `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | design only |
 | command provider | provider of the command paths, runs `set` and CLI commands, writes `running` or drives the HAL | design only |
@@ -225,8 +225,8 @@ A datastore has three settings. The hub reads them at start.
 | Setting | Values | Meaning |
 |---|---|---|
 | `schema` | a schema name, or none | The datastore checks data with this schema. Without a schema, the tree has no types. |
-| `write_mode` | `claimed` or `transactional` | How data enters the datastore (below). |
-| `persist` | none or a file | The hub saves the data. Only for `transactional`. Not built. |
+| `write_mode` | `provider` or `session` | How data enters the datastore (below). |
+| `persist` | none or a file | The hub saves the data. Only for `session`. Not built. |
 
 A schema is a named set of YANG modules, defined once in the hub configuration. Several
 datastores can use the same schema. A `copy` or a `commit` between two datastores is allowed
@@ -237,20 +237,25 @@ Example configuration:
 
 ```
 yhub --schema device=ietf-interfaces.yang,ietf-ip.yang --yang-path /usr/share/yang \
-     -D running:schema=device,write_mode=transactional,persist=/var/ydb/running \
-     -D candidate:schema=device,write_mode=transactional \
-     -D startup:schema=device,write_mode=transactional,persist=/var/ydb/startup \
-     -D operational:schema=device,write_mode=claimed \
+     -D running:schema=device,write_mode=session,persist=/var/ydb/running \
+     -D candidate:schema=device,write_mode=session \
+     -D startup:schema=device,write_mode=session,persist=/var/ydb/startup \
+     -D operational:schema=device,write_mode=provider \
      -D cmd
 ```
 
-The options `--schema`, `schema=`, `persist=` and `write_mode=transactional` are design only.
-Today `yhub -D NAME` makes a `claimed` datastore without a schema, and the hub refuses the
+The options `--schema`, `schema=`, `persist=` and `write_mode=session` are design only.
+Today `yhub -D NAME` makes a `provider` datastore without a schema, and the hub refuses the
 other settings at start. `intended` is not a datastore. Use `running`.
 
 ### Write modes
 
-| | `claimed` | `transactional` |
+The names say who writes the data. In a `provider` datastore, providers write the data that they
+make. In a `session` datastore, a user or a client writes in a session, for example a NETCONF
+session. This session is not the IPC message `session` of the handshake
+([ipc-design.md](ipc-design.md), "Session handshake").
+
+| | `provider` | `session` |
 |---|---|---|
 | Who writes | the program that makes the data (a provider) | the user or the client that manages the device (a session) |
 | Right to write | each path has one owner. Only the owner writes. | no owner. A permitted session writes. |
@@ -262,15 +267,15 @@ other settings at start. `intended` is not a datastore. Use `running`.
 | Saved to disk | no | by setting `persist` |
 | Standby copy | no. Providers write again after a switch. | yes, when saved |
 
-A request goes to a datastore and a path. In a `claimed` datastore, the hub sends the request
+A request goes to a datastore and a path. In a `provider` datastore, the hub sends the request
 to the provider that claimed the path, with the deadline and the errors `no_owner`,
-`owner_lost` and `timeout`. So `cmd` is a `claimed` datastore. The command provider claims
-`/cmd/set`. A request with no owner in a `transactional` datastore, for example `commit` or
+`owner_lost` and `timeout`. So `cmd` is a `provider` datastore. The command provider claims
+`/cmd/set`. A request with no owner in a `session` datastore, for example `commit` or
 `lock`, is answered by the hub itself.
 
-Example. `operational` is `claimed`. The interface daemon claims
+Example. `operational` is `provider`. The interface daemon claims
 `/interfaces/interface[name=eth0]/state` and writes `oper-status: up`. `netconfd` cannot write
-there. If the daemon stops, the value is marked stale. `running` is `transactional`. A NETCONF
+there. If the daemon stops, the value is marked stale. `running` is `session`. A NETCONF
 user writes `enabled: false` with `edit-config`. If user A holds the lock, user B cannot
 write. If validation fails, nothing changes. The device keeps `running` after a restart, so it
 is saved.
@@ -321,9 +326,9 @@ A datastore without a schema (for example `cmd`) stays for data that has no YANG
 The hub is a pair. One hub is active and one is standby. A peer knows a list of hub
 addresses. If the active hub fails, the peer connects to the other one.
 
-- Every `claimed` datastore, for example `operational`, is soft state. Providers own the data. After a
+- Every `provider` datastore, for example `operational`, is soft state. Providers own the data. After a
   switch, they connect again, claim again and write again.
-- The `transactional` datastores `running`, `candidate` and `startup` are hard state. No provider can refill them, so the hub
+- The `session` datastores `running`, `candidate` and `startup` are hard state. No provider can refill them, so the hub
   saves them. The standby must have the saved data before it becomes active.
 - A request in flight when the hub fails ends with `connection_lost`.
 
@@ -342,7 +347,7 @@ This section is not decided. The open items are in O8.
 
 Everything below is open.
 
-- O1: datastore settings in the hub. The hub refuses `write_mode: transactional` and a
+- O1: datastore settings in the hub. The hub refuses `write_mode: session` and a
   schema today. We need the option `--schema`, validated writes (`invalid`), the datastore
   operations (`lock`, `commit`, `copy`) as requests, saved data (`persist`), and the check that
   `copy` and `commit` use datastores with the same schema.

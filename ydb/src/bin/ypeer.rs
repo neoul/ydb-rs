@@ -270,7 +270,7 @@ mod tests {
     fn info(name: &str) -> DatastoreInfo {
         DatastoreInfo {
             name: name.into(),
-            write_mode: "claimed".into(),
+            write_mode: "provider".into(),
             schema: None,
         }
     }

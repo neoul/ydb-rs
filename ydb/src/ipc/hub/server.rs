@@ -240,8 +240,8 @@ impl Server {
 pub struct DatastoreSpec {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// `claimed` (providers claim paths and write them) or `transactional`
-    /// (sessions write with validation, locks and commit). Only `claimed` works so far.
+    /// `provider` (providers claim paths and write them) or `session`
+    /// (sessions write with validation, locks and commit). Only `provider` works so far.
     pub write_mode: String,
     /// The name of the YANG schema of the datastore. `None` means no schema.
     /// A schema is not supported so far.
@@ -249,11 +249,11 @@ pub struct DatastoreSpec {
 }
 
 impl DatastoreSpec {
-    /// A schemaless datastore in the mode `claimed`.
-    pub fn claimed(name: &str) -> DatastoreSpec {
+    /// A schemaless datastore in the mode `provider`.
+    pub fn provider(name: &str) -> DatastoreSpec {
         DatastoreSpec {
             name: name.into(),
-            write_mode: "claimed".into(),
+            write_mode: "provider".into(),
             schema: None,
         }
     }
@@ -282,7 +282,7 @@ impl Default for HubOptions {
     fn default() -> Self {
         let d = HubConfig::default();
         HubOptions {
-            datastores: vec![DatastoreSpec::claimed("main")],
+            datastores: vec![DatastoreSpec::provider("main")],
             id: String::new(),
             lease_default_ms: d.lease_default_ms,
             lease_min_ms: d.lease_min_ms,
