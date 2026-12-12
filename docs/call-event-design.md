@@ -57,12 +57,11 @@ the hub):
 
 | N | `rpc` | `rpc` with `must` | `action` on an entry | `action` with `must` |
 |---|---|---|---|---|
-| 100 | 19 µs | 51 µs | 57 µs | 0.10 ms |
-| 10,000 | 16 µs | 2.8 ms | 5.2 ms | 8.1 ms |
+| 100 | 15 µs | 16 µs | 14 µs | 20 µs |
+| 10,000 | 15 µs | 16 µs | 15 µs | 46 µs |
 
-The `must` in this table is `. <= /ports/limit`. The cause of the cost is in
-[xpath-design.md](xpath-design.md), "Cost of a step on a large list". The hub handles one
-message at a time, so other requests wait during a check.
+The `must` in this table is `. <= /ports/limit`. The first build took up to 8.1 ms
+([xpath-design.md](xpath-design.md), "Cost of a step on a large list").
 
 ## Tests
 
@@ -76,6 +75,4 @@ Each row of the table of messages has a success case and a failure case.
   there stays away. RFC 7950 §7.14.2, §7.14.3 and §7.16 require that the receiver behaves as
   if the default is there. Either the program of the receiver does it, or the hub fills it in.
 - an `action` or `notification` of a mounted schema is not checked here (the hub has no mounts)
-- a `call` or `event` on a list entry, and a `must` that goes through a large list, are slow
-  (see "Cost")
 - `error-tag` and `error-app-tag` are not fields of the reply (O12)

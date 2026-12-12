@@ -108,7 +108,12 @@ fn apply_steps<N: XNode>(
         let matcher = Matcher::new(&step.test, ctx)?;
         let mut next = Vec::new();
         for n in &cur {
-            let cand: Vec<N> = axis(step.axis, n)
+            // a child step by name need not make the other children
+            let on_axis = match (step.axis, &matcher) {
+                (Axis::Child, Matcher::Name { local, .. }) => n.children_named(local),
+                (a, _) => axis(a, n),
+            };
+            let cand: Vec<N> = on_axis
                 .into_iter()
                 .filter(|c| matcher.matches(c) && c.visible())
                 .collect();

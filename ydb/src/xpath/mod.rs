@@ -52,6 +52,14 @@ pub trait XNode: Clone + PartialEq {
     fn parent(&self) -> Option<Self>;
     /// The children, in document order.
     fn children(&self) -> Vec<Self>;
+    /// The children with the local name `local`, in document order, with their place in
+    /// [`XNode::order`] as in [`XNode::children`]. A tree can override it to make only
+    /// those.
+    fn children_named(&self, local: &str) -> Vec<Self> {
+        let mut all = self.children();
+        all.retain(|c| c.name().is_some_and(|(_, l)| l == local));
+        all
+    }
     /// `(namespace, local name)`; `None` for the root node. The namespace is
     /// whatever the prefix resolver of the [`Context`] returns for a prefix.
     fn name(&self) -> Option<(String, String)>;

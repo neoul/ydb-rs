@@ -69,8 +69,8 @@ at least one success and one failure case (AGENTS.md).
 
 ## Remaining work
 
-- a step on a large list is slow, and a `must` that goes above a list costs N times N (see
-  "Cost of a step on a large list")
+- a predicate on a key (`port[name=current()]`) costs the length of the list (see "Cost of a
+  step on a large list")
 
 Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
 
@@ -140,34 +140,31 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
 
 ## Cost of a step on a large list
 
-Analyzed on 2026-12-13. `DNode::children` (`ydb/src/schema/xtree.rs`) makes an object for each
-data child of a node, and for each entry of a list below it. Nothing keeps the result. A step
-of a path and `DNode::find` call it, and then they keep the one child that they want. So one
-step costs the number of all children, about 0.27 µs for each (10,000 entries: 2.8 ms).
+Analyzed and fixed on 2026-12-13.
 
-- A `call`, `event` or reply on a list entry looks for its parent two times (5.2 ms at 10,000
-  entries, also with no `must`).
-- A `must` on each entry of a list that goes above the list, for example `/c/limit` or
-  `../../limit`, costs N times N. This is the check of a `full` datastore and of `validate`.
+**Cause.** `DNode::children` (`ydb/src/schema/xtree.rs`) made an object for each data child of a
+node, and for each entry of a list below it. A step of a path and `DNode::find` called it, and
+then kept the one child that they wanted. So one step cost the number of all children, about
+0.27 µs for each. A `must` on each entry of a list that goes above the list cost N times N.
+
+**Fix.** A child step by name (`XNode::children_named`) makes only the children of that name.
+`find` makes only the list entry that its segment names. The place of a node among its siblings
+is the number of its schema node and its place in the list, so it does not depend on which
+siblings are made.
 
 One leaf changed in a `full` hub datastore (release build):
 
-| N entries | no `must` | `must . <= ../top` | `must . <= /c/limit` |
-|---|---|---|---|
-| 100 | 0.23 ms | 0.32 ms | 2.5 ms |
-| 1,000 | 1.9 ms | 3.0 ms | 0.30 s |
-| 4,000 | 6.9 ms | 13 ms | 4.2 s |
+| N entries | no `must` | `must . <= ../top` | `must . <= /c/limit`, before | after |
+|---|---|---|---|---|
+| 100 | 0.20 ms | 0.29 ms | 2.5 ms | 0.30 ms |
+| 1,000 | 1.7 ms | 2.6 ms | 0.30 s | 2.7 ms |
+| 4,000 | 7.2 ms | 10 ms | 4.2 s | 11 ms |
 
-The hub handles one message at a time, so all other requests wait for that time.
+A `call` on an entry of a list with 10,000 entries: 5.2 ms before and 15 µs after with no
+`must`, 8.1 ms before and 46 µs after with `must . <= /ports/limit`.
 
-A fix, not built:
-
-1. A step by name makes only the children with that name. The entries of other lists are not
-   made. The order of nodes in a result must stay as it is.
-2. `find` takes the one entry that its segment names.
-3. Later: an index by key for a predicate such as `port[name=current()]`. Without it, such a
-   predicate still costs the length of the list.
+Still slow: a predicate such as `port[name=current()]` makes all entries of the list and
+tests each one. It needs an index by key.
 
 Not measured: `when`, and `Yangdb` with the same `must`. The growth of the first load with
-4,000 entries is also more than linear without a `must`; it was not analyzed.
-
+4,000 entries is more than linear without a `must`; it was not analyzed.
