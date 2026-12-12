@@ -36,6 +36,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- `Value::Map` and `Value::OMap` hold a `Names<..>` in place of the bare `BTreeMap` or `IndexMap`. It reads like the map. To make one from a map, use `.into()`. With it, a new key in a large mapping without `module:name` keys no longer costs a look at every key (20 ms to 4 µs with 100,000 keys).
 - **IPC wire form (not compatible with the earlier form):** there are three message types, `request`, `reply` and `notify`, and a request names its operation in `op` (docs/ipc-design.md, "Structure"; the layers follow RFC 6241 §1.2). The operation `edit` replaces the message `state` and applies several changes, or none. Its entries are `merge`, `replace`, `create`, `delete` and `remove` (RFC 6241 §7.2). `call` replaces `request`, and `cancel` names its call in `target`. New error code `unknown_op`.
 - **IPC names:** the write mode `provider` is now the write permission `owner`, and `session` is now `any` (`write_permission`, `DatastoreSpec::owner`). `Peer::write` is now `Peer::merge`, `Peer::request` is now `Peer::call`, `Incoming::State` is now `Incoming::Change`, `Incoming::Request` and `IncomingRequest` are now `Incoming::Call` and `IncomingCall`, and the commands `ypeer put` and `ypeer request` are now `ypeer merge` and `ypeer call`. New `Peer::edit`.
 - **IPC delete and remove:** `Peer::delete` and `ypeer delete` of a node that does not exist are now an error (`invalid`), as RFC 6241 §7.2 `delete` is. The new `Peer::remove` and `ypeer remove` do not report this, as `remove` does not.
@@ -60,6 +61,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+- **A name matched the wrong key (data loss):** a path found any mapping key with the same text after a `:`. For example, a write to `/peers/2001::1` changed the entry `fd00::1`. Now only `name` and `module:name` match (RFC 7951 §4). Both must be YANG identifiers (RFC 7950 §6.2), and the key of a list entry never matches in this way. `a:x` no longer finds `b:x`.
 - A peer that subscribed after a provider was lost did not learn that the data was stale. The hub now sends `stale` after the initial content, before `synced` (docs/ipc-design.md, "Liveliness").
 - YAML text that starts with a UTF-8 byte order mark is read without it; before, the mark became
   part of the first key (`"\u{feff}a"`) without an error (YAML 1.2.2 §5.2).

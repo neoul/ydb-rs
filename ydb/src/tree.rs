@@ -5,9 +5,7 @@
 //! merged by key, leaf-lists never hold a value twice, key leaves of an
 //! existing entry cannot change, and typed leaves are validated.
 
-use std::collections::{BTreeMap, VecDeque};
-
-use indexmap::IndexMap;
+use std::collections::VecDeque;
 
 use crate::change::{Change, Op};
 use crate::error::{Error, Result};
@@ -658,8 +656,8 @@ impl Editor<'_> {
         let mut path = Path::root();
         let empty = match node.value {
             Value::Seq(_) => Value::Seq(VecDeque::new()),
-            Value::OMap(_) => Value::OMap(IndexMap::new()),
-            _ => Value::Map(BTreeMap::new()),
+            Value::OMap(_) => Value::OMap(Default::default()),
+            _ => Value::Map(Default::default()),
         };
         let old = Node {
             value: std::mem::replace(&mut node.value, empty),

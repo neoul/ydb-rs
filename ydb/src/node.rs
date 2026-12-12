@@ -1,5 +1,6 @@
 //! The data tree node.
 
+use crate::names::{is_identifier, local_name, Names};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::ops::ControlFlow;
@@ -32,9 +33,9 @@ pub enum Value {
     /// A leaf value. The empty string represents YAML null.
     Scalar(String),
     /// Sorted mapping.
-    Map(BTreeMap<String, Node>),
+    Map(Names<BTreeMap<String, Node>>),
     /// Insertion-ordered mapping.
-    OMap(IndexMap<String, Node>),
+    OMap(Names<IndexMap<String, Node>>),
     /// Sequence.
     Seq(VecDeque<Node>),
 }
@@ -169,14 +170,14 @@ impl Node {
     /// An empty sorted mapping.
     pub fn map() -> Self {
         Node {
-            value: Value::Map(BTreeMap::new()),
+            value: Value::Map(Default::default()),
             tag: None,
         }
     }
     /// An empty ordered mapping (`!!omap`).
     pub fn omap() -> Self {
         Node {
-            value: Value::OMap(IndexMap::new()),
+            value: Value::OMap(Default::default()),
             tag: None,
         }
     }
@@ -224,7 +225,7 @@ impl Node {
     /// into a sorted mapping first. Returns the previous child.
     pub fn insert(&mut self, key: impl Into<String>, child: Node) -> Option<Node> {
         if !self.is_mapping() {
-            self.value = Value::Map(BTreeMap::new());
+            self.value = Value::Map(Default::default());
         }
         match &mut self.value {
             Value::Map(m) => m.insert(key.into(), child),
@@ -349,33 +350,55 @@ impl Node {
         }
     }
 
-    /// The stored key that `key` refers to: itself, or the same local name
-    /// with or without a `module:` qualifier.
+    /// The stored key that `key` refers to: itself, or the same name with a `module:`
+    /// qualifier on one side only (RFC 7951 §4). Names of two modules are two names.
+    ///
+    /// Only YANG identifiers (RFC 7950 §6.2) are names. A key such as an address is matched
+    /// as it is, and so is the key of a list entry, which is a value. A name without a
+    /// qualifier is compared with every key, but only in a mapping that has a qualified one.
     pub(crate) fn resolve_key(&self, key: &str) -> Option<&str> {
-        let keys: Box<dyn Iterator<Item = &String>> = match &self.value {
+        match &self.value {
             Value::Map(m) => {
-                if let Some((k, _)) = m.get_key_value(key) {
-                    return Some(k);
-                }
-                Box::new(m.keys())
+                self.resolve_in(key, m.get_key_value(key), m.keys(), m.qualified(), |k| {
+                    m.get_key_value(k).map(|(k, _)| k)
+                })
             }
             Value::OMap(m) => {
-                if let Some((k, _)) = m.get_key_value(key) {
-                    return Some(k);
-                }
-                Box::new(m.keys())
+                self.resolve_in(key, m.get_key_value(key), m.keys(), m.qualified(), |k| {
+                    m.get_key_value(k).map(|(k, _)| k)
+                })
             }
-            _ => return None,
-        };
-        let local = |k: &str| k.rsplit_once(':').map_or(k, |(_, l)| l).to_owned();
-        let want = local(key);
-        // Only module-qualified names are matched loosely.
-        let mut hits = keys.filter(|k| (k.contains(':') || key.contains(':')) && local(k) == want);
+            _ => None,
+        }
+    }
+
+    fn resolve_in<'a>(
+        &'a self,
+        key: &str,
+        exact: Option<(&'a String, &'a Node)>,
+        keys: impl Iterator<Item = &'a String>,
+        qualified: usize,
+        find: impl Fn(&str) -> Option<&'a String>,
+    ) -> Option<&'a str> {
+        if let Some((k, _)) = exact {
+            return Some(k);
+        }
+        if matches!(self.schema(), Some(Schema::List { .. })) {
+            return None;
+        }
+        if let Some(local) = local_name(key) {
+            return find(local).map(String::as_str);
+        }
+        if qualified == 0 || !is_identifier(key) {
+            return None;
+        }
+        let mut hits = keys.filter(|k| local_name(k) == Some(key));
         match (hits.next(), hits.next()) {
             (Some(k), None) => Some(k.as_str()),
             _ => None,
         }
     }
+
     pub(crate) fn child_mut(&mut self, seg: &Seg) -> Option<&mut Node> {
         if let Seg::Keys(kv) = seg {
             let internal = self.list_internal_key(seg);
@@ -566,8 +589,8 @@ impl Node {
     pub(crate) fn shell(&self) -> Node {
         let value = match &self.value {
             Value::Scalar(s) => Value::Scalar(s.clone()),
-            Value::Map(_) => Value::Map(BTreeMap::new()),
-            Value::OMap(_) => Value::OMap(IndexMap::new()),
+            Value::Map(_) => Value::Map(Default::default()),
+            Value::OMap(_) => Value::OMap(Default::default()),
             Value::Seq(_) => Value::Seq(VecDeque::new()),
         };
         Node {
