@@ -68,6 +68,7 @@ impl Hub {
             EditError::Missing(p) => (Code::Invalid, format!("data is missing at `{p}`")),
             EditError::Bad(m) => bad(m),
             EditError::Invalid(m) => (Code::Invalid, m),
+            EditError::Storage(m) => (Code::StorageFailed, m),
         })?;
         for d in done {
             self.notify(out, datastore, &d.path, d.delete, d.payload, now);

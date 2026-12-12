@@ -9,10 +9,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::path::{parse_path, starts_with, to_string};
+use super::persist::{Record, Saved};
 use super::undo::Undo;
 use crate::ipc::op::EditKind;
 use crate::ipc::wire::Value;
-use crate::node::Node;
+use crate::node::{self, Node};
 use crate::path::{Path, Seg};
 use crate::schema::{Found, SKind, SchemaSet};
 use crate::yangdb::settle;
@@ -37,6 +38,8 @@ pub(crate) enum EditError {
     Bad(String),
     /// The schema of the datastore does not permit the result.
     Invalid(String),
+    /// The change could not be saved.
+    Storage(String),
 }
 
 /// One entry of an edit: what to do, where, and the value.
@@ -55,6 +58,9 @@ pub(crate) trait Backend: Send {
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError>;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
+    /// Save a removal that is not an edit: `on_lost: remove` deleted `path` and wrote
+    /// `kept` back.
+    fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]);
     /// The stale marks that touch `path`: at or below it, or above it.
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
     /// Is `path` at or below a stale mark?
@@ -67,6 +73,70 @@ pub(crate) struct TreeStore {
     db: Ydb,
     stale: BTreeSet<Vec<String>>,
     checks: Checks,
+    /// Where the data is saved, if it is.
+    saved: Option<Saved>,
+    /// Save only the `config true` nodes.
+    config_only: bool,
+}
+
+/// Take the `config false` nodes out of the tree below `path`.
+fn prune_state(schema: &SchemaSet, path: &Path, node: &mut Node) {
+    let mut keep = |k: &String, child: &mut Node| {
+        let at = path.join(Seg::Key(k.clone()));
+        if let Some(Found::Node(s) | Found::Entry(s)) = schema.find(&at) {
+            if !s.config {
+                return false;
+            }
+        }
+        // what held only state goes with it
+        let held = !child.is_empty();
+        prune_state(schema, &at, child);
+        !(held && child.is_empty())
+    };
+    match &mut node.value {
+        node::Value::Map(m) => m.retain(&mut keep),
+        node::Value::OMap(m) => m.retain(&mut keep),
+        _ => {}
+    }
+}
+
+/// The `config true` part of a value written at `path`; `None` if it has none.
+fn config_part(schema: &SchemaSet, path: &Path, value: &Value) -> Option<Value> {
+    let found = schema.find(path);
+    if let Some(Found::Node(s) | Found::Entry(s) | Found::Value(s) | Found::Any(s)) = found {
+        if !s.config {
+            return None;
+        }
+    }
+    let part = match value {
+        Value::Map(m) => Value::Map(
+            m.iter()
+                .filter_map(|(k, v)| {
+                    let at = path.join(Seg::Key(k.clone()));
+                    Some((k.clone(), config_part(schema, &at, v)?))
+                })
+                .collect(),
+        ),
+        Value::List(l) => match found {
+            Some(Found::Node(s)) if matches!(s.kind, SKind::List { .. }) => {
+                let entry = path.join(Seg::Key("0".into()));
+                Value::List(
+                    l.iter()
+                        .filter_map(|e| config_part(schema, &entry, e))
+                        .collect(),
+                )
+            }
+            _ => value.clone(),
+        },
+        Value::Scalar(_) => value.clone(),
+    };
+    // a mapping or a list that held only state is nothing to save
+    let emptied = match (&part, value) {
+        (Value::Map(a), Value::Map(b)) => a.is_empty() && !b.is_empty(),
+        (Value::List(a), Value::List(b)) => a.is_empty() && !b.is_empty(),
+        _ => false,
+    };
+    (!emptied).then_some(part)
 }
 
 /// What a datastore checks beyond the form of the tree.
@@ -127,12 +197,173 @@ impl TreeStore {
             db,
             stale: BTreeSet::new(),
             checks: Checks::None,
+            saved: None,
+            config_only: false,
         }
+    }
+
+    /// The files of a saved datastore, for tests that make them fail.
+    #[cfg(test)]
+    pub(super) fn files(&mut self) -> &mut Saved {
+        self.saved.as_mut().expect("a saved datastore")
     }
 
     #[cfg(test)]
     pub(super) fn tree(&self) -> &Node {
         self.db.root()
+    }
+
+    /// The part of the changes that is saved.
+    fn records(&self, done: &[Done]) -> Vec<Record> {
+        done.iter()
+            .filter_map(|d| {
+                let path = to_string(&d.path);
+                let value = d.payload.clone();
+                if !self.config_only {
+                    return Some(Record { path, value });
+                }
+                let schema = self.db.schema()?;
+                let at = Path::parse(&path).ok()?;
+                match value {
+                    // a delete of state is not saved
+                    None => config_part(schema, &at, &Value::Map(Vec::new()))
+                        .map(|_| Record { path, value: None }),
+                    Some(v) => config_part(schema, &at, &v).map(|v| Record {
+                        path,
+                        value: Some(v),
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    /// The saved part of the whole tree, as YAML.
+    fn saved_tree(&self) -> String {
+        match self.db.schema() {
+            Some(s) if self.config_only => {
+                let mut tree = self.db.root().clone();
+                prune_state(s, &Path::root(), &mut tree);
+                tree.to_yaml()
+            }
+            _ => self.db.root().to_yaml(),
+        }
+    }
+
+    /// Put the changes on the disk.
+    fn save(&mut self, done: &[Done]) -> Result<(), EditError> {
+        if self.saved.is_none() {
+            return Ok(());
+        }
+        let records = self.records(done);
+        if records.is_empty() {
+            return Ok(());
+        }
+        let saved = self.saved.as_mut().expect("checked above");
+        saved
+            .append(&records)
+            .map_err(|e| EditError::Storage(format!("cannot save the change: {e}")))
+    }
+
+    /// Write a new snapshot when the log has grown.
+    fn compact(&mut self) {
+        if !self.saved.as_ref().is_some_and(Saved::wants_snapshot) {
+            return;
+        }
+        let tree = self.saved_tree();
+        let saved = self.saved.as_mut().expect("checked above");
+        if let Err(e) = saved.snapshot(&tree) {
+            log::warn!("ydb hub: cannot write a snapshot: {e}");
+        }
+    }
+
+    /// Save the datastore in `dir`, and load what is there (docs/persist-design.md, "Start").
+    /// With `stale`, all that is loaded is marked stale.
+    pub(crate) fn open_saved(
+        &mut self,
+        dir: &std::path::Path,
+        config_only: bool,
+        stale: bool,
+    ) -> Result<(), String> {
+        let (saved, loaded) = Saved::open(dir)?;
+        let fail = |m: String| format!("`{}`: cannot load: {m}", dir.display());
+        if let Some(tree) = &loaded.snapshot {
+            self.db.write(tree).map_err(|e| fail(e.to_string()))?;
+        }
+        for records in &loaded.lines {
+            for r in records {
+                let path = parse_path(&r.path).map_err(fail)?;
+                match &r.value {
+                    Some(v) => self.put(&path, v).map_err(fail)?,
+                    None => self.delete(&path).map_err(fail)?,
+                }
+            }
+        }
+        if matches!(self.checks, Checks::Full { .. }) {
+            if let Some(issue) = self.db.validate().first() {
+                return Err(fail(issue.to_string()));
+            }
+        }
+        self.saved = Some(saved);
+        self.config_only = config_only;
+        if !loaded.lines.is_empty() {
+            let tree = self.saved_tree();
+            let saved = self.saved.as_mut().expect("set above");
+            saved.snapshot(&tree).map_err(|e| fail(e.to_string()))?;
+        }
+        if stale && !self.db.root().is_empty() {
+            self.mark_stale(&[]);
+        }
+        Ok(())
+    }
+
+    /// A write or delete at `path` makes that part of the stale marks current. A mark
+    /// above `path` is split: the other children on the way keep a mark.
+    fn written(&mut self, path: &[String]) {
+        let Ok(to) = Path::parse(&to_string(path)) else {
+            self.stale.retain(|s| !starts_with(s, path));
+            return;
+        };
+        for mark in std::mem::take(&mut self.stale) {
+            let Ok(from) = Path::parse(&to_string(&mark)) else {
+                self.stale.insert(mark);
+                continue;
+            };
+            if from.segments().starts_with(to.segments()) {
+                continue;
+            }
+            if !to.segments().starts_with(from.segments()) {
+                self.stale.insert(mark);
+                continue;
+            }
+            self.split(&from, &to);
+        }
+    }
+
+    /// Mark the children below `from` that are not on the way to `to`.
+    fn split(&mut self, from: &Path, to: &Path) {
+        let mut at = from.segments().to_vec();
+        let mut node = self.db.root().at_path(from);
+        let mut marks = Vec::new();
+        for seg in &to.segments()[from.len()..] {
+            let Some(n) = node else { break };
+            // the entries of a sequence have no lasting name: the mark stays
+            if n.is_seq() {
+                marks.push(Path::from_segments(at.iter().cloned()));
+                break;
+            }
+            let next = n.child(seg);
+            for (name, child) in n.entries() {
+                if !next.is_some_and(|x| std::ptr::eq(x, child)) {
+                    let mut other = at.clone();
+                    other.push(name);
+                    marks.push(Path::from_segments(other));
+                }
+            }
+            at.push(seg.clone());
+            node = next;
+        }
+        self.stale
+            .extend(marks.iter().filter_map(|p| parse_path(&p.to_slash()).ok()));
     }
 
     fn apply(
@@ -182,6 +413,8 @@ impl TreeStore {
             db: Ydb::new(name),
             stale: BTreeSet::new(),
             checks: Checks::None,
+            saved: None,
+            config_only: false,
         }
     }
 
@@ -252,7 +485,15 @@ impl Backend for TreeStore {
         let full = matches!(self.checks, Checks::Full { .. });
         let copy =
             matches!(self.checks, Checks::Full { settles: true }).then(|| self.db.root().clone());
-        let many = full || entries.len() > 1 || entries.iter().any(|e| e.0 == EditKind::Replace);
+        if self.saved.as_ref().is_some_and(|s| s.broken) {
+            return Err(EditError::Storage(
+                "an earlier write of the log failed; start the hub again".into(),
+            ));
+        }
+        let many = full
+            || self.saved.is_some()
+            || entries.len() > 1
+            || entries.iter().any(|e| e.0 == EditKind::Replace);
         let stale = many.then(|| self.stale.clone());
         let mut undo = Vec::new();
         let notes = (many && copy.is_none()).then_some(&mut undo);
@@ -263,6 +504,11 @@ impl Backend for TreeStore {
                 Ok(done)
             });
         }
+        // on the disk before anybody hears of it
+        r = r.and_then(|done| {
+            self.save(&done)?;
+            Ok(done)
+        });
         if let (Err(_), Some(stale)) = (&r, stale) {
             match copy {
                 Some(root) => *self.db.root_mut() = root,
@@ -274,6 +520,9 @@ impl Backend for TreeStore {
                 }
             }
             self.stale = stale;
+        }
+        if r.is_ok() {
+            self.compact();
         }
         // what a schema refuses is `invalid`, not a bad request
         match r {
@@ -292,7 +541,7 @@ impl Backend for TreeStore {
                 .put(&to_string(path), node)
                 .map_err(|e| e.to_string())?;
         }
-        self.stale.retain(|s| !starts_with(s, path));
+        self.written(path);
         Ok(())
     }
 
@@ -305,7 +554,7 @@ impl Backend for TreeStore {
                 .remove(&to_string(path))
                 .map_err(|e| e.to_string())?;
         }
-        self.stale.retain(|s| !starts_with(s, path));
+        self.written(path);
         Ok(())
     }
 
@@ -325,6 +574,24 @@ impl Backend for TreeStore {
 
     fn mark_stale(&mut self, path: &[String]) {
         self.stale.insert(path.to_vec());
+    }
+
+    fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]) {
+        let gone = Done {
+            path: path.to_vec(),
+            delete: true,
+            payload: None,
+        };
+        let back = kept.iter().map(|(p, v)| Done {
+            path: p.clone(),
+            delete: false,
+            payload: Some(v.clone()),
+        });
+        let done: Vec<Done> = std::iter::once(gone).chain(back).collect();
+        match self.save(&done) {
+            Ok(()) => self.compact(),
+            Err(e) => log::error!("ydb hub: {e:?}"),
+        }
     }
 
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>> {
@@ -409,9 +676,13 @@ mod tests {
         assert!(s.is_stale(&p("/a")));
         assert!(s.is_stale(&p("/a/b")));
         assert!(!s.is_stale(&p("/c")));
-        // a write below the mark does not make the rest of the subtree current
+        // a write below the mark makes only the written part current
+        s.put(&p("/a/c"), &v("1")).unwrap();
         s.put(&p("/a/b"), &v("2")).unwrap();
-        assert!(s.is_stale(&p("/a/b")));
+        assert!(!s.is_stale(&p("/a/b")));
+        s.mark_stale(&p("/a"));
+        s.put(&p("/a/b"), &v("2")).unwrap();
+        assert!(s.is_stale(&p("/a/c")) && !s.is_stale(&p("/a/b")));
         // a write at the marked path does
         s.put(&p("/a"), &v("b: 3")).unwrap();
         assert!(!s.is_stale(&p("/a")));

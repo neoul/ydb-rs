@@ -233,7 +233,7 @@ A datastore has these settings. The hub reads them at start.
 | `schema` | a schema name, or none | The datastore checks data with this schema. Without a schema, the tree has no types. |
 | `write_permission` | `owner` or `any` | Who can change the content (below). |
 | `validate` | `syntax` or `full` | Checks of names and types only, or all YANG constraints. Not built. |
-| `persist` | none or a file | The hub saves the data. Only for `any`. Not built. |
+| `persist` | none or a directory | The hub saves the data ([persist-design.md](persist-design.md)). |
 
 A schema is a named set of YANG modules, defined once in the hub configuration. Several
 datastores can use the same schema. A `copy` or a `commit` between two datastores is allowed
@@ -251,7 +251,7 @@ yhub --schema device=ietf-interfaces.yang,ietf-ip.yang --yang-path /usr/share/ya
      -D cmd
 ```
 
-The option `persist=` is design only. Today `yhub -D NAME` makes
+`persist=` saves a datastore ([persist-design.md](persist-design.md)). Today `yhub -D NAME` makes
 an `owner` datastore and `-D NAME:write_permission=any` an `any` datastore. `--schema` and
 `schema=` give a datastore a schema. The hub refuses the other settings at start. `intended` is not a datastore. Use `running`.
 
@@ -268,7 +268,7 @@ permitted peer writes: the user or the client that manages the device.
 | Change | `edit`: all changes apply or none | `edit`: all changes apply or none |
 | Check | `syntax` | `full` YANG validation |
 | Writer lost | the data is marked stale or removed (`on_lost`) | nothing happens, the data stays |
-| Saved to disk | no | by setting `persist` |
+| Saved to disk | by setting `persist` | by setting `persist` |
 | Standby copy | no. Providers write again after a switch. | yes, when saved |
 
 A `call` goes to a datastore and a path. In an `owner` datastore, the hub sends it to the peer
@@ -355,7 +355,7 @@ Everything below is open.
 - O1: datastore settings in the hub. `write_permission: any` with `lock` and `unlock` is
   built ([any-datastore-design.md](any-datastore-design.md)), and `--schema` with validated writes
   ([schema-datastore-design.md](schema-datastore-design.md)). We need the datastore operations
-  (`commit`, `copy`) as requests, saved data (`persist`), and the check that `copy` and
+  (`commit`, `copy`) as requests, and the check that `copy` and
   `commit` use datastores with the same schema.
 - O2: command provider. The command names, paths and payloads are not defined. We must define
   how one request carries a `SetRequest` (the delete, replace and update lists). The HAL
