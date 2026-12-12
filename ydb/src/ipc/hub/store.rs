@@ -8,12 +8,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::config::{config_at, has_state, merge_places, place, prune_state, replace_records};
 use super::path::{parse_path, starts_with, to_string};
 use super::persist::{Record, Saved};
 use super::undo::Undo;
 use crate::ipc::op::EditKind;
 use crate::ipc::wire::Value;
-use crate::node::{self, Node};
+use crate::node::Node;
 use crate::path::{Path, Seg};
 use crate::schema::{Found, SKind, SchemaSet};
 use crate::yangdb::settle;
@@ -61,7 +62,6 @@ pub(crate) trait Backend: Send {
     /// Save a removal that is not an edit: `on_lost: remove` deleted `path` and wrote
     /// `kept` back.
     fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]);
-    /// The stale marks that touch `path`: at or below it, or above it.
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
     /// Is `path` at or below a stale mark?
     #[cfg(test)]
@@ -77,66 +77,6 @@ pub(crate) struct TreeStore {
     saved: Option<Saved>,
     /// Save only the `config true` nodes.
     config_only: bool,
-}
-
-/// Take the `config false` nodes out of the tree below `path`.
-fn prune_state(schema: &SchemaSet, path: &Path, node: &mut Node) {
-    let mut keep = |k: &String, child: &mut Node| {
-        let at = path.join(Seg::Key(k.clone()));
-        if let Some(Found::Node(s) | Found::Entry(s)) = schema.find(&at) {
-            if !s.config {
-                return false;
-            }
-        }
-        // what held only state goes with it
-        let held = !child.is_empty();
-        prune_state(schema, &at, child);
-        !(held && child.is_empty())
-    };
-    match &mut node.value {
-        node::Value::Map(m) => m.retain(&mut keep),
-        node::Value::OMap(m) => m.retain(&mut keep),
-        _ => {}
-    }
-}
-
-/// The `config true` part of a value written at `path`; `None` if it has none.
-fn config_part(schema: &SchemaSet, path: &Path, value: &Value) -> Option<Value> {
-    let found = schema.find(path);
-    if let Some(Found::Node(s) | Found::Entry(s) | Found::Value(s) | Found::Any(s)) = found {
-        if !s.config {
-            return None;
-        }
-    }
-    let part = match value {
-        Value::Map(m) => Value::Map(
-            m.iter()
-                .filter_map(|(k, v)| {
-                    let at = path.join(Seg::Key(k.clone()));
-                    Some((k.clone(), config_part(schema, &at, v)?))
-                })
-                .collect(),
-        ),
-        Value::List(l) => match found {
-            Some(Found::Node(s)) if matches!(s.kind, SKind::List { .. }) => {
-                let entry = path.join(Seg::Key("0".into()));
-                Value::List(
-                    l.iter()
-                        .filter_map(|e| config_part(schema, &entry, e))
-                        .collect(),
-                )
-            }
-            _ => value.clone(),
-        },
-        Value::Scalar(_) => value.clone(),
-    };
-    // a mapping or a list that held only state is nothing to save
-    let emptied = match (&part, value) {
-        (Value::Map(a), Value::Map(b)) => a.is_empty() && !b.is_empty(),
-        (Value::List(a), Value::List(b)) => a.is_empty() && !b.is_empty(),
-        _ => false,
-    };
-    (!emptied).then_some(part)
 }
 
 /// What a datastore checks beyond the form of the tree.
@@ -213,7 +153,78 @@ impl TreeStore {
         self.db.root()
     }
 
-    /// The part of the changes that is saved.
+    /// The configuration at each place, as it is now.
+    fn config_at_places(&self, places: &[Path]) -> Vec<Option<Value>> {
+        match self.db.schema() {
+            Some(s) => places
+                .iter()
+                .map(|p| config_at(s, self.db.root(), p))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The places to compare before and after an edit that has state in it
+    /// (see [`super::config`]); `None` if the changes are logged as they are.
+    fn state_places(&self, entries: &[Entry]) -> Option<Vec<Path>> {
+        let schema = self.db.schema()?;
+        if !(self.config_only && self.saved.is_some()) {
+            return None;
+        }
+        let state = entries
+            .iter()
+            .any(|(_, path, value)| has_state(schema, path, value.as_ref()));
+        state.then(|| {
+            let mut places = Vec::new();
+            for (kind, path, value) in entries {
+                match (kind, value, Path::parse(&to_string(path))) {
+                    (EditKind::Merge, Some(v), Ok(at)) => merge_places(schema, &at, v, &mut places),
+                    _ => places.extend(place(schema, path)),
+                }
+            }
+            places.sort_by_key(Path::to_slash);
+            places.dedup();
+            places
+        })
+    }
+
+    /// What to log for an edit with state: the places that changed, and the deletes of
+    /// configuration elsewhere (RFC 7950 §8.2).
+    fn state_records(
+        &self,
+        places: &[Path],
+        before: &[Option<Value>],
+        done: &[Done],
+    ) -> Vec<Record> {
+        let Some(schema) = self.db.schema() else {
+            return Vec::new();
+        };
+        let mut records: Vec<Record> = done
+            .iter()
+            .filter(|d| d.delete && !has_state(schema, &d.path, None))
+            .filter(|d| {
+                !places.iter().any(|p| {
+                    Path::parse(&to_string(&d.path))
+                        .is_ok_and(|at| at.segments().starts_with(p.segments()))
+                })
+            })
+            .map(|d| Record {
+                path: to_string(&d.path),
+                value: None,
+            })
+            .collect();
+        for (place, (was, now)) in places
+            .iter()
+            .zip(before.iter().zip(self.config_at_places(places)))
+        {
+            if *was != now {
+                records.extend(replace_records(place, now));
+            }
+        }
+        records
+    }
+
+    /// The changes of configuration, as records.
     fn records(&self, done: &[Done]) -> Vec<Record> {
         done.iter()
             .filter_map(|d| {
@@ -222,17 +233,9 @@ impl TreeStore {
                 if !self.config_only {
                     return Some(Record { path, value });
                 }
+                // a delete of state is not saved
                 let schema = self.db.schema()?;
-                let at = Path::parse(&path).ok()?;
-                match value {
-                    // a delete of state is not saved
-                    None => config_part(schema, &at, &Value::Map(Vec::new()))
-                        .map(|_| Record { path, value: None }),
-                    Some(v) => config_part(schema, &at, &v).map(|v| Record {
-                        path,
-                        value: Some(v),
-                    }),
-                }
+                (!has_state(schema, &d.path, value.as_ref())).then_some(Record { path, value })
             })
             .collect()
     }
@@ -249,16 +252,14 @@ impl TreeStore {
         }
     }
 
-    /// Put the changes on the disk.
-    fn save(&mut self, done: &[Done]) -> Result<(), EditError> {
-        if self.saved.is_none() {
-            return Ok(());
-        }
-        let records = self.records(done);
+    /// Put the records on the disk.
+    fn save(&mut self, records: Vec<Record>) -> Result<(), EditError> {
         if records.is_empty() {
             return Ok(());
         }
-        let saved = self.saved.as_mut().expect("checked above");
+        let Some(saved) = self.saved.as_mut() else {
+            return Ok(());
+        };
         saved
             .append(&records)
             .map_err(|e| EditError::Storage(format!("cannot save the change: {e}")))
@@ -497,6 +498,10 @@ impl Backend for TreeStore {
         let stale = many.then(|| self.stale.clone());
         let mut undo = Vec::new();
         let notes = (many && copy.is_none()).then_some(&mut undo);
+        let places = self.state_places(entries);
+        let before = places
+            .as_deref()
+            .map_or_else(Vec::new, |p| self.config_at_places(p));
         let mut r = self.apply(entries, notes);
         if full {
             r = r.and_then(|mut done| {
@@ -506,7 +511,13 @@ impl Backend for TreeStore {
         }
         // on the disk before anybody hears of it
         r = r.and_then(|done| {
-            self.save(&done)?;
+            if self.saved.is_some() {
+                let records = match &places {
+                    Some(places) => self.state_records(places, &before, &done),
+                    None => self.records(&done),
+                };
+                self.save(records)?;
+            }
             Ok(done)
         });
         if let (Err(_), Some(stale)) = (&r, stale) {
@@ -577,18 +588,31 @@ impl Backend for TreeStore {
     }
 
     fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]) {
-        let gone = Done {
-            path: path.to_vec(),
-            delete: true,
-            payload: None,
+        if self.saved.is_none() {
+            return;
+        }
+        let records = match self.db.schema().filter(|_| self.config_only) {
+            // the tree holds the values that were written back
+            Some(schema) => match place(schema, path) {
+                Some(p) => replace_records(&p, config_at(schema, self.db.root(), &p)),
+                None => Vec::new(),
+            },
+            None => {
+                let gone = Done {
+                    path: path.to_vec(),
+                    delete: true,
+                    payload: None,
+                };
+                let back = kept.iter().map(|(p, v)| Done {
+                    path: p.clone(),
+                    delete: false,
+                    payload: Some(v.clone()),
+                });
+                let done: Vec<Done> = std::iter::once(gone).chain(back).collect();
+                self.records(&done)
+            }
         };
-        let back = kept.iter().map(|(p, v)| Done {
-            path: p.clone(),
-            delete: false,
-            payload: Some(v.clone()),
-        });
-        let done: Vec<Done> = std::iter::once(gone).chain(back).collect();
-        match self.save(&done) {
+        match self.save(records) {
             Ok(()) => self.compact(),
             Err(e) => log::error!("ydb hub: {e:?}"),
         }

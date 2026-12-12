@@ -6,6 +6,7 @@
 //! the transport.
 
 pub(crate) mod claims;
+mod config;
 mod delivery;
 mod lock;
 mod ownership;

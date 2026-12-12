@@ -80,14 +80,14 @@ impl Hub {
                     let s = self.stores.get_mut(&c.datastore).expect("known datastore");
                     if s.delete(&c.path).is_ok() {
                         self.notify(out, &c.datastore, &c.path, true, None, now);
-                        let s = self.stores.get_mut(&c.datastore).expect("known datastore");
-                        s.save_removal(&c.path, &keep);
-                        for (q, v) in keep {
+                        for (q, v) in &keep {
                             let s = self.stores.get_mut(&c.datastore).expect("known datastore");
-                            if s.put(&q, &v).is_ok() {
-                                self.notify(out, &c.datastore, &q, false, Some(v), now);
+                            if s.put(q, v).is_ok() {
+                                self.notify(out, &c.datastore, q, false, Some(v.clone()), now);
                             }
                         }
+                        let s = self.stores.get_mut(&c.datastore).expect("known datastore");
+                        s.save_removal(&c.path, &keep);
                     }
                 }
             }

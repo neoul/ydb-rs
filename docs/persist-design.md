@@ -107,8 +107,37 @@ Measured on 2026-12-13 with `cargo test --release -p ydb --lib measure_persist_c
 | 10,000 | 1.4 ms | 13 ms | 30 ms |
 | 100,000 | 1.5 ms | 78 ms | 0.43 s |
 
-A change took 2 µs without `persist`. The hub handles one message at a time, so other requests
+A change took 2 µs without `persist`.
+
+State writes with `persist_content=config` that create nothing do not touch the disk
+(`measure_state_write_cost`):
+
+| N | one state leaf | one entry, written at the list path | the same, without `persist` |
+|---|---|---|---|
+| 100 | 17 µs | 96 µs | 54 µs |
+| 10,000 | 17 µs | 12 ms | 5.9 ms |
+ The hub handles one message at a time, so other requests
 wait during a change and a snapshot. The delay of the other requests is not measured.
+
+## State and the log
+
+With `persist_content=config`, a write of state can create a list entry. The entry and its keys
+are configuration (the keys of a `config true` list, RFC 7950 §7.8.2). The log and the snapshot
+must give the same tree. So:
+
+- A change of configuration alone is logged as it is.
+- A change that has state in it is logged by its result. The hub takes the configuration at the
+  place of the change before and after it, in the same way as for a snapshot. If it changed, the
+  log gets a delete of the place and the new configuration there.
+- The place of a path into state is the last list entry above the state. The place of a `merge`
+  of a list that the system orders is each written entry. An entry of an `ordered-by user`
+  list stands for its list, so that the order stays.
+
+Result: an entry that state created stays after a restart, with its keys and its configuration.
+It stays also if its provider is gone, because the hub cannot tell it from an entry that a person
+made. The first build logged only the configuration that was written. Then a `leafref` to such
+an entry stopped the next start, but only if no snapshot was written first (found and fixed on
+2026-12-13).
 
 ## YAML round trip
 
@@ -136,8 +165,8 @@ A dump of values only is not enough: it loses the `!yang!` tags of the lists.
 - several changes in one `fdatasync`
 - backup, compression, encryption, the permissions of the files
 - the copy to a standby hub (O8)
-- `persist_content=config`: an entry or container that exists only because of state is not
-  saved. A `leafref` of the configuration to such an entry then stops the next start.
+- `persist_content=config`: a write of state at a whole `ordered-by user` list, or a `replace`
+  or `create` of a whole list, compares the whole list (cost grows with the list)
 - `restore=stale`: a large list gets one mark for each entry after a write in it. A `get` of
   the list node itself does not name the marks of its entries. Sequences keep the whole mark.
 - `on_lost: remove` keeps what other owners have below the path as values. In a datastore

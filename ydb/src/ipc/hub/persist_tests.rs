@@ -312,3 +312,169 @@ fn measure_persist_cost() {
         );
     }
 }
+
+const MIXED: &str = "module q { namespace urn:q; prefix q;
+  container c {
+    leaf uplink { type leafref { path '/c/port/name'; } }
+    leaf uptime { config false; type uint32; }
+    list port { key name; leaf name { type string; } leaf mtu { type uint32; }
+      leaf rx { config false; type uint32; } }
+    list rule { key id; ordered-by user; leaf id { type string; } leaf act { type string; }
+      leaf hits { config false; type uint32; } } } }";
+
+fn mixed() -> Arc<SchemaSet> {
+    let d = Dir::new();
+    let file = d.0.join("q.yang");
+    std::fs::write(&file, MIXED).unwrap();
+    let mut s = SchemaSet::new();
+    s.load_file(&file).unwrap();
+    Arc::new(s)
+}
+
+/// A `full` datastore that saves configuration only; `snapshot` writes one after each edit.
+fn config_store(d: &Dir, snapshot: bool) -> TreeStore {
+    let mut s = TreeStore::checked("s", mixed(), true);
+    s.open_saved(&d.0, true, false).unwrap();
+    if snapshot {
+        s.files().log_limit = 0;
+    }
+    s
+}
+
+/// What a restart gives does not depend on whether the data is in the log or in a snapshot,
+/// and it is the configuration part of the tree before the restart.
+#[test]
+fn the_log_and_the_snapshot_give_the_same_configuration() {
+    let steps: Vec<Vec<Entry>> = vec![
+        // state creates an entry, then the configuration refers to it
+        vec![merge("/c/port[name=eth0]/rx", "7")],
+        vec![merge("/c/uplink", "eth0")],
+        vec![merge("/c/port", "[{name: eth1, rx: 1}]")],
+        vec![merge(
+            "/c",
+            "{uptime: 3, port: [{name: eth2, mtu: 9, rx: 2}]}",
+        )],
+        vec![of(
+            EditKind::Replace,
+            "/c/port[name=eth2]",
+            Some("{name: eth2, rx: 4}"),
+        )],
+        vec![merge("/c/rule", "[{id: b, act: x}, {id: a, act: y}]")],
+        vec![merge("/c/rule[id=b]/hits", "1")],
+        vec![merge("/c/rule", "[{id: b, act: z, hits: 2}]")],
+        vec![merge("/c/rule[id=new]/hits", "1")],
+        vec![
+            merge("/c/port[name=eth3]/rx", "1"),
+            of(EditKind::Delete, "/c/port[name=eth1]", None),
+        ],
+        vec![merge("/", "{c: {uptime: 1, port: [{name: eth4, rx: 1}]}}")],
+        vec![merge(
+            "/c/port",
+            "[{name: \"a]b/c'd\", rx: 1}, {name: eth0, mtu: 3}]",
+        )],
+    ];
+    for upto in 1..=steps.len() {
+        let results: Vec<String> = [false, true]
+            .into_iter()
+            .map(|snapshot| {
+                let d = Dir::new();
+                let mut s = config_store(&d, snapshot);
+                for edit in &steps[..upto] {
+                    s.edit(edit).unwrap_or_else(|e| panic!("{edit:?}: {e:?}"));
+                }
+                drop(s);
+                yaml(&config_store(&d, false))
+            })
+            .collect();
+        assert_eq!(results[0], results[1], "after step {upto}");
+        assert!(!results[0].contains("rx") && !results[0].contains("hits"));
+    }
+    let d = Dir::new();
+    let mut s = config_store(&d, false);
+    for edit in &steps {
+        s.edit(edit).unwrap();
+    }
+    drop(s);
+    let back = yaml(&config_store(&d, false));
+    for name in ["eth0", "eth2", "eth3", "eth4", "a]b/c", "uplink: eth0"] {
+        assert!(back.contains(name), "{name}: {back}");
+    }
+    assert!(!back.contains("eth1") && back.contains("mtu: 3"), "{back}");
+    // the order of a list that the user orders
+    let (b, a, new) = (back.find("id: b"), back.find("id: a"), back.find("id: new"));
+    assert!(b < a && a < new && b.is_some(), "{back}");
+}
+
+#[test]
+fn state_that_creates_nothing_does_not_touch_the_disk() {
+    let d = Dir::new();
+    let mut s = config_store(&d, false);
+    s.edit(&[merge("/c/port", "[{name: eth0, rx: 1}]")])
+        .unwrap();
+    s.edit(&[merge("/c/rule[id=a]/act", "x")]).unwrap();
+    let saved = d.file("log");
+    assert!(saved.contains("eth0"), "{saved}");
+    for state in [
+        merge("/c/port", "[{name: eth0, rx: 2}]"),
+        merge("/c/port[name=eth0]/rx", "3"),
+        merge("/c", "{uptime: 5}"),
+        merge("/c/uptime", "6"),
+        merge("/c/rule[id=a]/hits", "9"),
+        of(EditKind::Delete, "/c/port[name=eth0]/rx", None),
+    ] {
+        s.edit(std::slice::from_ref(&state))
+            .unwrap_or_else(|e| panic!("{state:?}: {e:?}"));
+        assert_eq!(d.file("log"), saved, "{state:?}");
+    }
+}
+
+#[test]
+fn a_removal_of_configuration_and_state_is_saved() {
+    let d = Dir::new();
+    let mut s = config_store(&d, false);
+    s.edit(&[merge(
+        "/c/port",
+        "[{name: a, mtu: 1, rx: 1}, {name: b, mtu: 2}]",
+    )])
+    .unwrap();
+    let port = p("/c/port[name=a]");
+    s.delete(&port).unwrap();
+    s.save_removal(&port, &[]);
+    drop(s);
+    let back = yaml(&config_store(&d, false));
+    assert!(
+        back.contains("name: b") && !back.contains("name: a"),
+        "{back}"
+    );
+}
+
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_state_write_cost() {
+    for n in [100usize, 10_000] {
+        let d = Dir::new();
+        let mut s = TreeStore::checked("s", mixed(), false);
+        s.open_saved(&d.0, true, false).unwrap();
+        for part in (0..n).collect::<Vec<_>>().chunks(2_000) {
+            let items: Vec<String> = part
+                .iter()
+                .map(|i| format!("{{name: p{i}, mtu: 1}}"))
+                .collect();
+            s.edit(&[merge("/c/port", &format!("[{}]", items.join(", ")))])
+                .unwrap();
+        }
+        for (what, path, value) in [
+            ("leaf", "/c/port[name=p1]/rx", "2"),
+            ("entry in the list", "/c/port", "[{name: p1, rx: 2}]"),
+        ] {
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                s.edit(&[merge(path, value)]).unwrap();
+            }
+            println!(
+                "{n:>6} entries: state write of a {what} {:?}",
+                t.elapsed() / 20
+            );
+        }
+    }
+}
