@@ -40,6 +40,9 @@ pub enum Error {
     /// Data does not fit its YANG annotation (type, list keys, key change).
     #[error("validation error: {0}")]
     Validation(String),
+    /// Data that a YANG schema does not permit.
+    #[error("validation error: {0}")]
+    Constraint(Box<crate::schema::Issue>),
     /// A value could not be converted into the requested Rust type.
     #[error("deserialize error: {0}")]
     Deserialize(String),
@@ -118,8 +121,9 @@ impl Error {
     /// The NETCONF `error-tag` (RFC 6241 Appendix A) for lock and edit errors, else `None`:
     /// `lock-denied`, `in-use`, `invalid-value`, `data-exists`, `data-missing`, `bad-attribute`,
     /// `unknown-attribute`.
-    pub fn error_tag(&self) -> Option<&'static str> {
+    pub fn error_tag(&self) -> Option<&str> {
         match self {
+            Error::Constraint(i) => Some(i.error_tag),
             Error::LockDenied { .. } => Some("lock-denied"),
             Error::InUse(_) => Some("in-use"),
             Error::InvalidValue(_) => Some("invalid-value"),
@@ -132,11 +136,28 @@ impl Error {
     }
 
     /// The `error-app-tag` that goes with [`Error::error_tag`]: `locked` for `InUse`.
-    pub fn error_app_tag(&self) -> Option<&'static str> {
+    pub fn error_app_tag(&self) -> Option<&str> {
         match self {
+            Error::Constraint(i) => i.error_app_tag.as_deref(),
             Error::InUse(_) => Some("locked"),
             Error::BadAttribute(_) => Some("missing-instance"),
             _ => None,
+        }
+    }
+
+    /// The path of the node that a schema error is about.
+    pub fn error_path(&self) -> Option<String> {
+        match self {
+            Error::Constraint(i) => Some(i.path.to_slash()),
+            _ => None,
+        }
+    }
+
+    /// The `error-info` elements of a schema error: name and value.
+    pub fn error_info(&self) -> &[(String, String)] {
+        match self {
+            Error::Constraint(i) => &i.error_info,
+            _ => &[],
         }
     }
 

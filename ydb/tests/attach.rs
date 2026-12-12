@@ -126,7 +126,10 @@ fn a_value_that_breaks_the_attached_schema_is_rejected_and_nothing_changes() {
     let e = d
         .write("devices:\n  device:\n    - name: r1\n      config:\n        system: {hostname: far-too-long-name}\n")
         .unwrap_err();
-    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert!(
+        matches!(e, Error::Validation(_) | Error::Constraint(_)),
+        "{e}"
+    );
     assert!(d.node("/devices").is_none(), "nothing was written");
 }
 
@@ -155,7 +158,10 @@ fn a_write_by_path_inside_the_mount_is_checked() {
     let e = d
         .set("/devices/device[name=r1]/config/system/mtu", "10")
         .unwrap_err();
-    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert!(
+        matches!(e, Error::Validation(_) | Error::Constraint(_)),
+        "{e}"
+    );
     assert_eq!(
         d.get("/devices/device[name=r1]/config/system/mtu")
             .as_deref(),

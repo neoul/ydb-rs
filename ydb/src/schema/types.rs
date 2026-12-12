@@ -32,6 +32,49 @@ impl Num {
     }
 }
 
+/// The `error-message` and `error-app-tag` of a restriction (RFC 7950 §7.5.4).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ErrorText {
+    /// `error-message`.
+    pub message: Option<String>,
+    /// `error-app-tag`.
+    pub app_tag: Option<String>,
+}
+
+/// Why a value does not fit its type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeError {
+    /// What, for people.
+    pub message: String,
+    /// The `error-app-tag` of the restriction that failed, if it has one.
+    pub app_tag: Option<String>,
+}
+
+impl std::fmt::Display for TypeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for TypeError {
+    fn from(message: String) -> TypeError {
+        TypeError {
+            message,
+            app_tag: None,
+        }
+    }
+}
+
+impl ErrorText {
+    /// The error of the restriction: its own text if it has one.
+    fn error(&self, or: impl FnOnce() -> String) -> TypeError {
+        TypeError {
+            message: self.message.clone().unwrap_or_else(or),
+            app_tag: self.app_tag.clone(),
+        }
+    }
+}
+
 /// A `pattern` restriction.
 #[derive(Clone, Debug)]
 pub struct Pattern {
@@ -39,6 +82,8 @@ pub struct Pattern {
     pub source: String,
     /// `modifier invert-match`.
     pub invert: bool,
+    /// Its `error-message` and `error-app-tag`.
+    pub text: ErrorText,
     re: Option<Regex>,
 }
 
@@ -55,6 +100,10 @@ pub struct Type {
     pub ranges: Vec<Vec<(Num, Num)>>,
     /// `length` restrictions, one set per level.
     pub lengths: Vec<Vec<(u64, u64)>>,
+    /// The texts of `ranges`, in the same order; shorter if the last ones have none.
+    pub range_texts: Vec<ErrorText>,
+    /// The texts of `lengths`, in the same way.
+    pub length_texts: Vec<ErrorText>,
     /// `pattern` restrictions (all must hold).
     pub patterns: Vec<Pattern>,
     /// Allowed `enum` names.
@@ -94,11 +143,39 @@ impl Type {
             bits: None,
             bit_positions: Vec::new(),
             fraction_digits: None,
+            range_texts: Vec::new(),
+            length_texts: Vec::new(),
             union: Vec::new(),
             bases: Vec::new(),
             path: None,
             require_instance: true,
             reject_noncharacters: false,
+        }
+    }
+
+    /// The texts of the restriction that was added last, of the kind `range`, `length` or
+    /// `pattern`.
+    pub fn set_error_text(&mut self, kind: &str, text: ErrorText) {
+        match kind {
+            "range" => {
+                self.range_texts
+                    .resize(self.ranges.len(), ErrorText::default());
+                if let Some(last) = self.range_texts.last_mut() {
+                    *last = text;
+                }
+            }
+            "length" => {
+                self.length_texts
+                    .resize(self.lengths.len(), ErrorText::default());
+                if let Some(last) = self.length_texts.last_mut() {
+                    *last = text;
+                }
+            }
+            _ => {
+                if let Some(last) = self.patterns.last_mut() {
+                    last.text = text;
+                }
+            }
         }
     }
 
@@ -163,6 +240,7 @@ impl Type {
             source: source.to_owned(),
             invert,
             re,
+            text: ErrorText::default(),
         });
         warn
     }
@@ -183,29 +261,34 @@ impl Type {
 
     /// Check `v` against everything this type says. Identityref and leafref
     /// need the schema and are checked through `env`.
-    pub fn check(&self, v: &str, env: &dyn TypeEnv) -> Result<(), String> {
+    pub fn check(&self, v: &str, env: &dyn TypeEnv) -> Result<(), TypeError> {
         match self.base {
             LeafType::Union => {
                 let mut errs = Vec::new();
                 for m in &self.union {
                     match m.check(v, env) {
                         Ok(()) => return Ok(()),
-                        Err(e) => errs.push(e),
+                        Err(e) => errs.push(e.message),
                     }
                 }
                 return Err(format!(
                     "`{v}` matches no member of union {} ({})",
                     self.name,
                     errs.join("; ")
-                ));
+                )
+                .into());
             }
             LeafType::Leafref => {
                 return match &self.path {
-                    Some(p) => env.leafref(p, v),
+                    Some(p) => env.leafref(p, v).map_err(TypeError::from),
                     None => Ok(()),
                 };
             }
-            LeafType::Identityref => return env.identity(v, &self.bases, &self.module),
+            LeafType::Identityref => {
+                return env
+                    .identity(v, &self.bases, &self.module)
+                    .map_err(TypeError::from)
+            }
             _ => {}
         }
         self.base.validate(v).map_err(|e| self.ctx(e))?;
@@ -243,15 +326,18 @@ impl Type {
                 for p in &self.patterns {
                     if let Some(re) = &p.re {
                         if re.is_match(v) == p.invert {
-                            return Err(self.ctx(format!(
-                                "`{v}` {} pattern `{}`",
-                                if p.invert {
-                                    "matches the excluded"
-                                } else {
-                                    "does not match"
-                                },
-                                p.source
-                            )));
+                            return Err(p.text.error(|| {
+                                self.ctx(format!(
+                                    "`{v}` {} pattern `{}`",
+                                    if p.invert {
+                                        "matches the excluded"
+                                    } else {
+                                        "does not match"
+                                    },
+                                    p.source
+                                ))
+                                .message
+                            }));
                         }
                     }
                 }
@@ -293,25 +379,29 @@ impl Type {
         Ok(())
     }
 
-    fn ctx(&self, msg: String) -> String {
+    fn ctx(&self, msg: String) -> TypeError {
         if self.name == self.base.name() {
-            msg
+            msg.into()
         } else {
-            format!("{msg} (type {})", self.name)
+            format!("{msg} (type {})", self.name).into()
         }
     }
 
-    fn check_ranges(&self, n: Num, v: &str) -> Result<(), String> {
-        for set in &self.ranges {
+    fn check_ranges(&self, n: Num, v: &str) -> Result<(), TypeError> {
+        for (i, set) in self.ranges.iter().enumerate() {
             if !set.iter().any(|(lo, hi)| lo.le(n) && n.le(*hi)) {
-                return Err(self.ctx(format!("`{v}` is outside range {}", fmt_ranges(set))));
+                let text = self.range_texts.get(i).cloned().unwrap_or_default();
+                return Err(text.error(|| {
+                    self.ctx(format!("`{v}` is outside range {}", fmt_ranges(set)))
+                        .message
+                }));
             }
         }
         Ok(())
     }
 
-    fn check_lengths(&self, n: u64, v: &str) -> Result<(), String> {
-        for set in &self.lengths {
+    fn check_lengths(&self, n: u64, v: &str) -> Result<(), TypeError> {
+        for (i, set) in self.lengths.iter().enumerate() {
             if !set.iter().any(|(lo, hi)| *lo <= n && n <= *hi) {
                 let s: Vec<String> = set
                     .iter()
@@ -323,7 +413,11 @@ impl Type {
                         }
                     })
                     .collect();
-                return Err(self.ctx(format!("length of `{v}` is outside {}", s.join(" | "))));
+                let text = self.length_texts.get(i).cloned().unwrap_or_default();
+                return Err(text.error(|| {
+                    self.ctx(format!("length of `{v}` is outside {}", s.join(" | ")))
+                        .message
+                }));
             }
         }
         Ok(())

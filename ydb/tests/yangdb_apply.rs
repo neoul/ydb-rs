@@ -91,7 +91,10 @@ fn a_failing_edit_undoes_the_edits_before_it() {
         )
         .unwrap_err();
     assert!(
-        matches!(e, Error::Validation(_) | Error::InvalidValue(_)),
+        matches!(
+            e,
+            Error::Validation(_) | Error::Constraint(_) | Error::InvalidValue(_)
+        ),
         "{e}"
     );
     assert_eq!(get(&mut d, "/system/mtu").as_deref(), Some("1500"));
@@ -162,7 +165,10 @@ fn replace_with_a_bad_value_keeps_the_old_node() {
         )
         .unwrap_err();
     assert!(
-        matches!(e, Error::Validation(_) | Error::InvalidValue(_)),
+        matches!(
+            e,
+            Error::Validation(_) | Error::Constraint(_) | Error::InvalidValue(_)
+        ),
         "{e}"
     );
     assert_eq!(
@@ -354,7 +360,7 @@ fn candidate_may_be_incomplete_until_commit() {
         .unwrap();
     let e = d.commit("a").unwrap_err();
     assert!(
-        matches!(e, Error::Validation(_)),
+        matches!(e, Error::Validation(_) | Error::Constraint(_)),
         "the commit validates: {e}"
     );
     assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r1"));
@@ -366,7 +372,10 @@ fn running_refuses_an_edit_that_breaks_a_constraint() {
     let e = d
         .apply("a", Store::Running, &[Edit::delete("/system/hostname")])
         .unwrap_err();
-    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert!(
+        matches!(e, Error::Validation(_) | Error::Constraint(_)),
+        "{e}"
+    );
     assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r1"));
 }
 
@@ -395,7 +404,10 @@ fn union_replace_is_remove_of_the_root_then_merges_in_one_transaction() {
         )
         .unwrap_err();
     assert!(
-        matches!(e, Error::Validation(_) | Error::InvalidValue(_)),
+        matches!(
+            e,
+            Error::Validation(_) | Error::Constraint(_) | Error::InvalidValue(_)
+        ),
         "{e}"
     );
     assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r9"));
@@ -665,7 +677,10 @@ fn replace_of_a_whole_list_with_a_bad_entry_keeps_the_old_list() {
         )
         .unwrap_err();
     assert!(
-        matches!(e, Error::Validation(_) | Error::InvalidValue(_)),
+        matches!(
+            e,
+            Error::Validation(_) | Error::Constraint(_) | Error::InvalidValue(_)
+        ),
         "{e}"
     );
     assert_eq!(order(&mut d, "/fw/rule"), "abc");
@@ -789,7 +804,10 @@ fn a_key_in_the_data_that_conflicts_with_the_key_of_the_path_is_refused() {
         Edit::replace("/net/route[dst=10][via=a]", "dst: \"99\"\nvia: a\n"),
     ] {
         let err = d.apply("a", Store::Running, &[e]).unwrap_err();
-        assert!(matches!(err, Error::Validation(_)), "{err}");
+        assert!(
+            matches!(err, Error::Validation(_) | Error::Constraint(_)),
+            "{err}"
+        );
     }
     assert_eq!(routes(&mut d), "10a,10b,20a");
     assert_eq!(
@@ -859,14 +877,20 @@ fn union_replace_refuses_a_bad_value_a_missing_mandatory_leaf_and_a_lock() {
         )
         .unwrap_err();
     assert!(
-        matches!(e, Error::Validation(_) | Error::InvalidValue(_)),
+        matches!(
+            e,
+            Error::Validation(_) | Error::Constraint(_) | Error::InvalidValue(_)
+        ),
         "{e}"
     );
     // the container `system` exists, so its mandatory leaf `hostname` must be there
     let e = d
         .union_replace("a", Store::Running, &[("/system", "mtu: 5\n")])
         .unwrap_err();
-    assert!(matches!(e, Error::Validation(_)), "{e}");
+    assert!(
+        matches!(e, Error::Validation(_) | Error::Constraint(_)),
+        "{e}"
+    );
     assert_eq!(get(&mut d, "/system/hostname").as_deref(), Some("r1"));
     d.lock_subtree("b", Store::Running, "/other", None).unwrap();
     let e = d

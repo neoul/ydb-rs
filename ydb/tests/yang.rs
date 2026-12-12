@@ -148,7 +148,7 @@ fn merge_by_key() {
 #[test]
 fn keys_and_types_are_enforced() {
     let mut db = db();
-    let v = |r: ydb::Result<usize>| matches!(r, Err(Error::Validation(_)));
+    let v = |r: ydb::Result<usize>| matches!(r, Err(Error::Validation(_) | Error::Constraint(_)));
     assert!(
         v(db.set(".interfaces.interface[name=eth10].name", "eth11")),
         "key leaf change"

@@ -210,7 +210,10 @@ fn a_json_type_that_does_not_fit_the_yang_type_is_rejected() {
         (json!({"top:top": []}), "array for container"),
     ] {
         let e = d.decode_json("/", &bad).unwrap_err();
-        assert!(matches!(e, Error::Validation(_)), "{why}: {e}");
+        assert!(
+            matches!(e, Error::Validation(_) | Error::Constraint(_)),
+            "{why}: {e}"
+        );
     }
     assert!(d.node("/top").is_none(), "nothing was written");
 }

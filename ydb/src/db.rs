@@ -483,12 +483,9 @@ impl Ydb {
         for (m, inst) in inner {
             for (p, n) in inst {
                 for i in m.schema.validate(n, self.strict) {
-                    out.push(Issue {
-                        path: Path::from_segments(
-                            p.segments().iter().chain(i.path.segments()).cloned(),
-                        ),
-                        message: i.message,
-                    });
+                    let path =
+                        Path::from_segments(p.segments().iter().chain(i.path.segments()).cloned());
+                    out.push(Issue { path, ..i });
                 }
             }
         }

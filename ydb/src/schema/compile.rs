@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::parse::Stmt;
-use super::types::{QName, Type};
+use super::types::{ErrorText, QName, Type};
 use super::{
     Condition, FeatureInfo, ModuleInfo, SKind, SNode, Source, Warning, WarningKind, YangVersion,
 };
@@ -317,13 +317,18 @@ impl<'a> Compiler<'a> {
         }
         for s in &ts.subs {
             let r: Result<(), String> = match s.keyword.as_str() {
-                "range" => ty.add_range(s.arg()),
-                "length" => ty.add_length(s.arg()),
+                "range" => ty
+                    .add_range(s.arg())
+                    .map(|()| ty.set_error_text("range", error_text(s))),
+                "length" => ty
+                    .add_length(s.arg())
+                    .map(|()| ty.set_error_text("length", error_text(s))),
                 "pattern" => {
                     let invert = s.sub_arg("modifier") == Some("invert-match");
                     if let Some(w) = ty.add_pattern(s.arg(), invert) {
                         self.warn(WarningKind::PatternNotEnforced, &module, s.line, w);
                     }
+                    ty.set_error_text("pattern", error_text(s));
                     Ok(())
                 }
                 "enum" => {
@@ -671,6 +676,7 @@ impl<'a> Compiler<'a> {
                     prefixes: prefixes.clone(),
                     on_parent,
                     message: w.sub_arg("error-message").map(str::to_owned),
+                    app_tag: w.sub_arg("error-app-tag").map(str::to_owned),
                     expr,
                     id: super::next_condition_id(),
                 }),
@@ -1321,5 +1327,13 @@ pub(crate) fn compile(
             w.extend(super::version::check(sources));
             w
         },
+    }
+}
+
+/// The `error-message` and `error-app-tag` of a restriction statement.
+fn error_text(s: &Stmt) -> ErrorText {
+    ErrorText {
+        message: s.sub_arg("error-message").map(str::to_owned),
+        app_tag: s.sub_arg("error-app-tag").map(str::to_owned),
     }
 }
