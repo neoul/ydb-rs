@@ -113,7 +113,6 @@ Not built:
 
 - `candidate`, `commit`, `copy`, saved data
 - `syntax`: two cases of one `choice` in one datastore
-- `rpc`, `action` and `notification`: the hub does not check `call` and `event`
 - `full` in an `owner` datastore: the writes of `on_lost: remove` are not checked
 - defaults in the answer of `get` (RFC 6243 is not read)
 - the `error-tag` and the path as fields of a `reply` (O12)

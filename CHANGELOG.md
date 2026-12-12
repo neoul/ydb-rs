@@ -9,6 +9,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+- **Schema checks of `call` and `event` in the hub:** in a datastore with a schema, the hub checks the input and the output of a `call` and the content of an `event` (RFC 7950 §8.1). A refused message gets `invalid`. XPath reads only that datastore.
 - **Saved datastores in the hub:** `-D NAME:persist=DIR[,persist_content=all|config][,restore=current|stale]` (`DatastoreSpec::persist`, `persist_content`, `restore`). An `edit` is on the disk before its reply. The files are YAML. `config` saves only `config true` nodes (RFC 7950 §6.4.1) and needs a schema. `stale` marks the loaded data as stale. New error code `storage_failed`. A struct literal of `DatastoreSpec` needs the new fields.
 - **Schemas in the hub:** `yhub --schema NAME=FILE[,FILE] --yang-path DIR -D DS:schema=NAME[,validate=syntax|full]` (`SchemaSpec`, `HubOptions::schemas`, `DatastoreSpec::validate`). `syntax`, the default for `owner`, refuses unknown nodes, wrong types and list entries without keys (RFC 8342 §5.3). `full`, the default for `any`, also checks every constraint after an `edit`, and deletes what a change makes void (RFC 7950 §8.1, §8.2, §8.3.3). A refused `edit` gets `invalid` and changes nothing. A struct literal of `DatastoreSpec` or `HubOptions` needs the new field.
 - **`any` datastores in the hub:** `yhub -D NAME:write_permission=any` (`DatastoreSpec::any`). Each peer can change it with `edit`, without a claim. `lock` and `unlock` (`Peer::lock`, `Peer::unlock`, `ypeer lock`) keep the other peers from changing it (RFC 6241 §7.5, §7.6). New error codes `lock_denied` and `in_use`. `ypeer merge`, `delete` and `remove` do not claim the path in such a datastore. The data is not saved.
@@ -39,6 +40,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- **`call` and `event` with a schema:** the `path` must name an `rpc`, `action` or `notification` of the schema (RFC 7950 §7.14 to §7.16). Before, any path under a claim passed.
 - **Stale marks in the hub:** a write below a stale mark now takes the written part out of the mark, and the other children on the way keep a mark. Before, the mark stayed until a write at or above it.
 - `Value::Map` and `Value::OMap` hold a `Names<..>` in place of the bare `BTreeMap` or `IndexMap`. It reads like the map. To make one from a map, use `.into()`. With it, a new key in a large mapping without `module:name` keys no longer costs a look at every key (20 ms to 4 µs with 100,000 keys).
 - **IPC wire form (not compatible with the earlier form):** there are three message types, `request`, `reply` and `notify`, and a request names its operation in `op` (docs/ipc-design.md, "Structure"; the layers follow RFC 6241 §1.2). The operation `edit` replaces the message `state` and applies several changes, or none. Its entries are `merge`, `replace`, `create`, `delete` and `remove` (RFC 6241 §7.2). `call` replaces `request`, and `cancel` names its call in `target`. New error code `unknown_op`.

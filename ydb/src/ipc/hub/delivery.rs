@@ -1,5 +1,6 @@
 //! Delivery: events to subscribers, and calls to the owner of a path.
 
+use super::operation::Part;
 use super::*;
 
 impl Hub {
@@ -15,6 +16,7 @@ impl Hub {
         self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
         self.may_write(peer, datastore, &p)?;
+        self.check_message(datastore, &p, Part::Event, payload.as_ref())?;
         let targets: Vec<(u64, u64)> = self
             .subs
             .matching(datastore, &p)
@@ -75,7 +77,12 @@ impl Hub {
         let Some(&owner_conn) = self.by_peer.get(&owner) else {
             return refuse(self, out, Code::OwnerLost, "the owner is gone".into());
         };
+        if let Err((c, m)) = self.check_message(datastore, &p, Part::Input, payload.as_ref()) {
+            return refuse(self, out, c, m);
+        }
         let entry = Pending {
+            datastore: datastore.to_owned(),
+            path: p,
             from: peer.to_owned(),
             id,
             owner: owner.clone(),
@@ -130,14 +137,39 @@ impl Hub {
             }
         }
         let p = self.reqs.remove(&to, reply.id).expect("just found");
+        // what the owner says went wrong goes through as it is
+        let result = match reply.result {
+            Ok(payload) => self
+                .check_message(&p.datastore, &p.path, Part::Output, payload.as_ref())
+                .map(|()| payload)
+                .map_err(|(c, m)| {
+                    let m = format!("the reply of the owner is not valid: {m}");
+                    log::warn!("ydb hub: call {} of {to}: {m}", reply.id);
+                    (c, m)
+                }),
+            error => error,
+        };
         let m = Message::Reply {
             to: None,
             reply: Reply {
+                id: reply.id,
+                result,
                 stale: Vec::new(),
-                ..reply
             },
         };
         self.send(out, p.requester_conn, &m, now);
+    }
+
+    fn check_message(
+        &self,
+        datastore: &str,
+        path: &[String],
+        part: Part,
+        payload: Option<&Value>,
+    ) -> Result<(), (Code, String)> {
+        self.stores[datastore]
+            .check_message(path, part, payload)
+            .map_err(|m| (Code::Invalid, m))
     }
 
     pub(super) fn cancel(&mut self, out: &mut Vec<Out>, peer: &str, id: u64, now: Instant) {

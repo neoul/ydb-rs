@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::config::{config_at, has_state, merge_places, place, prune_state, replace_records};
+use super::operation::{self, Part};
 use super::path::{parse_path, starts_with, to_string};
 use super::persist::{Record, Saved};
 use super::undo::Undo;
@@ -62,6 +63,13 @@ pub(crate) trait Backend: Send {
     /// Save a removal that is not an edit: `on_lost: remove` deleted `path` and wrote
     /// `kept` back.
     fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]);
+    /// Check the payload of a `call` or an `event` against the schema, if there is one.
+    fn check_message(
+        &self,
+        path: &[String],
+        part: Part,
+        payload: Option<&Value>,
+    ) -> Result<(), String>;
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
     /// Is `path` at or below a stale mark?
     #[cfg(test)]
@@ -585,6 +593,18 @@ impl Backend for TreeStore {
 
     fn mark_stale(&mut self, path: &[String]) {
         self.stale.insert(path.to_vec());
+    }
+
+    fn check_message(
+        &self,
+        path: &[String],
+        part: Part,
+        payload: Option<&Value>,
+    ) -> Result<(), String> {
+        match self.db.schema() {
+            Some(s) => operation::check(s, self.db.root(), path, part, payload),
+            None => Ok(()),
+        }
     }
 
     fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]) {
