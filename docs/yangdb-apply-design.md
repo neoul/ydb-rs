@@ -4,8 +4,8 @@ Status: built (2026-12-12): `Yangdb::apply`, `Edit`, `EditOp`, the errors `DataE
 
 `Yangdb::edit` merges one YAML text at one path, and `Yangdb::remove` does not fail when the
 node is missing. NETCONF `<edit-config>` and gNMI `Set` need more. This document defines one
-function, `Yangdb::apply`, that both protocols use through the command provider
-([architecture.md](architecture.md), section 4.3).
+function, `Yangdb::apply`, for both protocols. In the hub, the protocol daemons send `edit`
+([architecture.md](architecture.md)).
 
 ## What the standards say
 

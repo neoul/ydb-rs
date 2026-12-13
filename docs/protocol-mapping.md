@@ -3,11 +3,8 @@
 Status: proposal (2026-12-11). Part of [architecture.md](architecture.md).
 
 This document shows what `netconfd` receives from a NETCONF client, what it sends to the hub,
-and what it returns. The NETCONF examples follow RFC 6241. The hub messages mix two kinds:
-
-- Built: the messages `request`, `reply` and `notify`, the operations `subscribe` and `call`,
-  and their fields ([ipc-design.md](ipc-design.md), "Structure").
-- Proposed: the datastore `cmd`, the path `/cmd/set` and the payload of a `set` call. The field `datastore` exists, but only for `owner` datastores without a schema. These are marked `# proposed` in the samples.
+and what it returns. The NETCONF examples follow RFC 6241. The hub messages are those of [ipc-design.md](ipc-design.md) ("Structure"). The hub has the
+operations and the datastores of the samples.
 
 The gNMI mapping has no samples yet (O3).
 
@@ -58,7 +55,7 @@ paths.
 type: request
 id: 5
 op: subscribe
-datastore: running                         # proposed (any, schema)
+datastore: running                          (any, schema)
 path: /interfaces/interface[name=eth0]
 ```
 
@@ -73,7 +70,7 @@ status: ok
 type: notify
 sub: 5
 kind: change
-datastore: running                         # proposed
+datastore: running
 path: /interfaces/interface[name=eth0]
 payload:
   name: eth0
@@ -111,14 +108,14 @@ the same path. Only the datastore differs. It merges the two payloads.
 type: request
 id: 6
 op: subscribe
-datastore: running                         # proposed (any, schema)
+datastore: running                          (any, schema)
 path: /interfaces/interface[name=eth0]
 ```
 ```yaml
 type: request
 id: 7
 op: subscribe
-datastore: operational                     # proposed (schema)
+datastore: operational                      (schema)
 path: /interfaces/interface[name=eth0]
 ```
 
@@ -143,32 +140,21 @@ NETCONF request. The default operation is `merge` (RFC 6241 §7.2).
 </rpc>
 ```
 
-`netconfd` does not write the data. It sends a `call` to the command provider. The fields
-`type`, `id`, `op`, `datastore`, `path`, `timeout_ms` and `payload` are built. The content of the
-payload and the path `/cmd/set` are proposed (O1).
+`netconfd` writes the datastore with one `edit`. All entries apply, or none.
 
 ```yaml
 type: request
 id: 12
-op: call
-datastore: cmd                             # owner, no schema
-path: /cmd/set                             # proposed
-timeout_ms: 5000
-payload:                                   # proposed
-  datastore: running
-  operations:
-    - op: merge
-      path: /interfaces/interface[name=eth0]
-      value: {enabled: "false"}
+op: edit
+datastore: running
+edits:
+  - op: merge
+    path: /interfaces/interface[name=eth0]
+    payload: {enabled: "false"}
 ```
-
-The hub adds `from` (the peer id of `netconfd`) and sends the call to the owner of
-`/cmd/set`. The command provider validates the change and writes it to `running` in one
-transaction. Then it answers.
 
 ```yaml
 type: reply
-to: netconfd.4f2a
 id: 12
 status: ok
 ```
@@ -177,17 +163,15 @@ status: ok
 <rpc-reply message-id="102" xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><ok/></rpc-reply>
 ```
 
-`<ok/>` means that `running` has the new value. It does not mean that the system applied it.
-The result of the application appears in `operational` later (architecture.md, section 4.2).
+`<ok/>` means that `running` has the new value. It does not mean that the system applied it
+([architecture.md](architecture.md), O3).
 
 ## 5. Errors
 
 The hub reports an error with `status: error`. `netconfd` writes an `<rpc-error>`. The codes,
 the tags and the table of YANG failures are in [errors.md](errors.md).
 
-Example. The command provider refuses a value that is outside the range of its type.
-`Peer` cannot send `error_tag` and `error_path` yet ([errors.md](errors.md), "Remaining
-work").
+Example. The hub refuses a value that is outside the range of its type.
 
 ```yaml
 type: reply
@@ -222,9 +206,7 @@ The `error_path` of the hub has the `/` form. `netconfd` changes it to XPath wit
 
 ## Remaining work
 
-- O1: the command provider. The path `/cmd/set`, the datastore `cmd` and the payload of a `set`
-  call are not defined. The name of the datastore and the form of `operations` need a
-  decision ([architecture.md](architecture.md), O2).
+- O1: closed. `<edit-config>` is an `edit` of the datastore (section 4).
 - O2: closed. The `reply` has `error_tag`, `error_app_tag`, `error_path` and `error_info`
   ([errors.md](errors.md)). `netconfd` must still make the XPath
   form of the path.
