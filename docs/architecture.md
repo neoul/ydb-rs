@@ -21,25 +21,28 @@ CLI or shell user ────────────────────�
                           │ datastores, YANG schema │
                           └──┬───────────────────┬──┘
                              │                   │
+                             │                   ▼
+                             │       configuration executor
+                             │       (CLI and shell peer)
+                             │                   │ commands
+                             │                   ▼
+                             │          system interfaces
+                             │                   │
                              ▼                   ▼
-                    protocol daemons     configuration executor
-                    (peers, C or         (CLI and shell peer)
-                    another language)            │ commands
-                             │                   ▼
-                             │            system interfaces
-                             │                   │
-                             │                   ▼
-                             │          other protocol daemons
-                             │                   │
-                             └───────▶ HAL ◀─────┘
+                          ┌─────────────────────────┐
+                          │     protocol daemons    │
+                          └────────────┬────────────┘
+                                       ▼
+                                      HAL
 ```
 
 - `netconfd` and `gnmid` are peers of the hub. For redundancy, they can also be the hub
   themselves (section 6).
-- A protocol daemon that can use a peer library connects to the hub directly. It reads its
-  configuration, writes its state and sends or receives notifications.
-- The configuration executor serves each program that cannot connect. It makes CLI or shell
-  commands from the data of the hub, runs them and gets the result of each one.
+- The protocol daemons get their configuration in one of two ways. A daemon that can use a
+  peer library connects to the hub directly. It reads its configuration, writes its state and
+  sends or receives notifications. For a daemon that cannot connect, the configuration
+  executor makes CLI or shell commands from the data of the hub. It runs them through the
+  system interfaces and gets the result of each one.
 - A user of the CLI or the shell is a peer too, for example `ypeer`.
 - Peers never talk to each other directly.
 
