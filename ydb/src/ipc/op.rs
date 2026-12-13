@@ -146,6 +146,18 @@ pub(crate) enum Operation {
     Unlock {
         datastore: String,
     },
+    /// Give the datastore of `commit_to` the content of the candidate (RFC 6241 §8.3.4.1).
+    Commit {
+        datastore: String,
+    },
+    /// Give the candidate the content of its `commit_to` again (§8.3.4.2).
+    Discard {
+        datastore: String,
+    },
+    /// Check all of a datastore against its schema (§8.6.4.1).
+    Validate {
+        datastore: String,
+    },
     /// An operation that this version does not know.
     Unknown {
         name: String,
@@ -236,6 +248,9 @@ impl Operation {
             Operation::Cancel { .. } => "cancel",
             Operation::Lock { .. } => "lock",
             Operation::Unlock { .. } => "unlock",
+            Operation::Commit { .. } => "commit",
+            Operation::Discard { .. } => "discard",
+            Operation::Validate { .. } => "validate",
             Operation::Unknown { name } => name,
         }
     }
@@ -250,6 +265,9 @@ impl Operation {
                 | Operation::Call { .. }
                 | Operation::Lock { .. }
                 | Operation::Unlock { .. }
+                | Operation::Commit { .. }
+                | Operation::Discard { .. }
+                | Operation::Validate { .. }
         )
     }
 
@@ -332,6 +350,15 @@ impl Operation {
                 datastore: datastore()?,
             },
             "unlock" => Operation::Unlock {
+                datastore: datastore()?,
+            },
+            "commit" => Operation::Commit {
+                datastore: datastore()?,
+            },
+            "discard" => Operation::Discard {
+                datastore: datastore()?,
+            },
+            "validate" => Operation::Validate {
                 datastore: datastore()?,
             },
             _ => Operation::Unknown { name },
@@ -426,7 +453,11 @@ impl Operation {
                 }
                 body(m, payload);
             }
-            Operation::Lock { datastore } | Operation::Unlock { datastore } => {
+            Operation::Lock { datastore }
+            | Operation::Unlock { datastore }
+            | Operation::Commit { datastore }
+            | Operation::Discard { datastore }
+            | Operation::Validate { datastore } => {
                 m.push(s("datastore", datastore));
             }
             Operation::Cancel { target } => m.push(s("target", target)),

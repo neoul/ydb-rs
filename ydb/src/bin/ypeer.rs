@@ -20,6 +20,7 @@ commands:
   watch PATTERN              print changes under PATTERN (* one segment, ** any)
   serve PATH [REPLY_YAML]    claim PATH and answer its calls (default: echo)
   lock                       lock the `any` datastore until this program stops
+  commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
 
 options:
@@ -175,6 +176,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 if d.message_defaults != "keep" {
                     settings.push_str(&format!(", message defaults {}", d.message_defaults));
                 }
+                if let Some(c) = &d.commit_to {
+                    settings.push_str(&format!(", commit to {c}"));
+                }
                 if let Some(c) = &d.config_from {
                     settings.push_str(&format!(", config from {c}"));
                 }
@@ -242,6 +246,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
             p.unlock(&inst)?;
         }
+        "commit" => p.commit(&inst)?,
+        "discard" => p.discard(&inst)?,
+        "validate" => p.validate(&inst)?,
         "watch" => {
             let sub = p.subscribe(&inst, arg(0, "PATTERN")?, o.initial)?;
             let mut n = 0usize;
@@ -318,6 +325,7 @@ mod tests {
             content: "all".into(),
             config_from: None,
             message_defaults: "keep".into(),
+            commit_to: None,
         }
     }
 

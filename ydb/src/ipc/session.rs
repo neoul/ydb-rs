@@ -111,6 +111,8 @@ pub(crate) struct Datastore {
     pub config_from: Option<String>,
     /// `keep` or `add`: does the hub add default values to `call` and `event` messages?
     pub message_defaults: String,
+    /// The datastore that a `commit` of this candidate changes.
+    pub commit_to: Option<String>,
 }
 
 /// The hub's answer to an acceptable `hello`.
@@ -308,6 +310,10 @@ fn welcome_from(v: &Value) -> Result<Welcome, String> {
                         None => "all".to_owned(),
                         Some(_) => text(i, "content")?.to_owned(),
                     },
+                    commit_to: match i.get("commit_to") {
+                        None => None,
+                        Some(_) => Some(text(i, "commit_to")?.to_owned()),
+                    },
                     message_defaults: match i.get("message_defaults") {
                         None => "keep".to_owned(),
                         Some(_) => text(i, "message_defaults")?.to_owned(),
@@ -412,6 +418,9 @@ impl Session {
                                     "message_defaults".into(),
                                     Value::scalar(&i.message_defaults),
                                 ));
+                                if let Some(c) = &i.commit_to {
+                                    m.push(("commit_to".into(), Value::scalar(c)));
+                                }
                                 if let Some(c) = &i.config_from {
                                     m.push(("config_from".into(), Value::scalar(c)));
                                 }
@@ -612,6 +621,7 @@ mod tests {
                     content: "all".into(),
                     config_from: None,
                     message_defaults: "keep".into(),
+                    commit_to: None,
                 },
                 Datastore {
                     name: "running".into(),
@@ -620,6 +630,7 @@ mod tests {
                     content: "config".into(),
                     config_from: Some("main".into()),
                     message_defaults: "add".into(),
+                    commit_to: Some("running".into()),
                 },
             ],
         }

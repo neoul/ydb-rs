@@ -166,7 +166,7 @@ pub(super) fn prune_state(schema: &SchemaSet, path: &Path, node: &mut Node) {
 }
 
 /// The data of a node as a wire value, each text as it is.
-fn value_of(n: &Node) -> Value {
+pub(super) fn value_of(n: &Node) -> Value {
     match &n.value {
         node::Value::Scalar(s) => Value::Scalar(s.clone()),
         node::Value::Seq(q) => Value::List(q.iter().map(value_of).collect()),

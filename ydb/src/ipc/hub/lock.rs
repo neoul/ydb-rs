@@ -64,6 +64,11 @@ impl Hub {
     }
 
     pub(super) fn lock(&mut self, peer: &str, datastore: &str) -> Result<(), Fault> {
+        // RFC 6241 §7.5: not a candidate with changes
+        if self.dirty.contains(datastore) && self.holder(datastore)?.is_none() {
+            let m = format!("`{datastore}` has changes that are not committed");
+            return Err((Code::LockDenied, m).into());
+        }
         let holder = self.holder(datastore)?;
         match holder.clone() {
             None => {
@@ -86,14 +91,17 @@ impl Hub {
         }
     }
 
-    /// Free the locks of a peer whose connection ended.
-    pub(super) fn unlock_all(&mut self, peer: &str) {
-        for p in self.permissions.values_mut() {
+    /// Free the locks of a peer whose connection ended; the names of the datastores.
+    pub(super) fn unlock_all(&mut self, peer: &str) -> Vec<String> {
+        let mut freed = Vec::new();
+        for (name, p) in &mut self.permissions {
             if let Permission::Any { holder } = p {
                 if holder.as_deref() == Some(peer) {
                     *holder = None;
+                    freed.push(name.clone());
                 }
             }
         }
+        freed
     }
 }

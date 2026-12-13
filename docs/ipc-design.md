@@ -111,7 +111,7 @@ The **write permission** of a datastore tells who can change its content.
 | `write_permission` | Who can write | Also used here | Built |
 |---|---|---|---|
 | `owner` | only the peer that owns the path by a claim | `claim`, `unclaim`, `event`, `call` | yes |
-| `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit` and `discard` are not built. |
+| `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit`, `discard` and `validate` are built ([candidate-design.md](candidate-design.md)). |
 
 The other settings do not depend on the write permission: `schema`, `validate` (`syntax` or
 `full`) and `persist` (a file). `schema` and `validate` are built
@@ -128,6 +128,7 @@ Only `edit` changes content.
 |---|---|---|
 | read | `get`, `subscribe`, `unsubscribe`, `peers` | read content, or watch it |
 | write | `edit` | change the stored content |
+| candidate | `commit`, `discard`, `validate` | apply or drop the candidate, or check a datastore |
 | lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
 | ownership | `claim`, `unclaim` | tell who takes care of a path. No content changes, but `unclaim` follows `on_lost`. |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
@@ -887,6 +888,7 @@ datastores:
     schema: device       # optional; the key is absent for a schemaless datastore
     content: config      # `all` or `config`
     message_defaults: keep # `keep` or `add`
+    commit_to: running     # optional: this datastore is a candidate
   - name: operational
     write_permission: owner
     schema: device
@@ -1070,8 +1072,7 @@ is only an approximation:
 
 Everything else below is open.
 
-- **Datastore settings:** the operations `commit`, `discard`, `copy`, `validate` and
-  `union_replace` of an `any` datastore, and an operation that lists the datastores (like gNMI
+- **Datastore settings:** the operations `copy` and `union_replace` of an `any` datastore, and an operation that lists the datastores (like gNMI
   `Capabilities`) are not built.
 - **Events in an `any` datastore:** not decided. No replay: a subscriber that comes later does
   not get an event. Decide this with `netconfd`, after RFC 5277 and RFC 8639 are read.

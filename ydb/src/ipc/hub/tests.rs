@@ -28,6 +28,7 @@ impl Sim {
                 content: "all".into(),
                 config_from: None,
                 message_defaults: "keep".into(),
+                commit_to: None,
             }],
             ..HubConfig::default()
         })
@@ -318,6 +319,7 @@ fn a_hub_needs_owner_datastores_with_distinct_names() {
         content: "all".into(),
         config_from: None,
         message_defaults: "keep".into(),
+        commit_to: None,
     };
     let with_schema = Datastore {
         name: "a".into(),
@@ -326,6 +328,7 @@ fn a_hub_needs_owner_datastores_with_distinct_names() {
         content: "all".into(),
         config_from: None,
         message_defaults: "keep".into(),
+        commit_to: None,
     };
     let cfg = |i| HubConfig {
         datastores: i,
@@ -675,6 +678,7 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
             content: "all".into(),
             config_from: None,
             message_defaults: "keep".into(),
+            commit_to: None,
         }],
         max_frame: 200,
         ..HubConfig::default()
@@ -1340,6 +1344,7 @@ fn shared() -> (Sim, u64, u64) {
         content: "all".into(),
         config_from: None,
         message_defaults: "keep".into(),
+        commit_to: None,
     };
     let mut s = Sim::with(HubConfig {
         datastores: vec![ds("main", "owner"), ds("running", "any")],
@@ -1534,6 +1539,7 @@ fn ops() -> (Sim, u64, String, u64) {
             content: "all".into(),
             config_from: None,
             message_defaults: "keep".into(),
+            commit_to: None,
         }],
         ..HubConfig::default()
     };
@@ -1860,6 +1866,7 @@ fn every_refusal_has_a_layer_and_a_tag() {
             content: "all".into(),
             config_from: None,
             message_defaults: "keep".into(),
+            commit_to: None,
         }],
         ..HubConfig::default()
     });

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::config::{
-    config_at, has_state, merge_places, place, prune_state, replace_records, state_in,
+    config_at, has_state, merge_places, place, prune_state, replace_records, state_in, value_of,
 };
 use super::operation::{self, Part};
 use super::path::{parse_path, starts_with, to_string};
@@ -62,7 +62,7 @@ impl EditError {
     }
 
     /// The path and the reason, for the log of the hub.
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let path = match self {
             EditError::Exists(p) | EditError::Missing(p) => Some(p.clone()),
             EditError::Bad(_, d) | EditError::Invalid(_, d) => {
@@ -100,6 +100,11 @@ pub(crate) trait Backend: Send {
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError>;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
+    /// All the content, each text as it is.
+    fn content(&self) -> Value;
+    fn schema(&self) -> Option<&SchemaSet>;
+    /// Check all the content against the schema.
+    fn validate(&self) -> Result<(), EditError>;
     /// Save a removal that is not an edit: `on_lost: remove` deleted `path` and wrote
     /// `kept` back.
     fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]);
@@ -686,6 +691,24 @@ impl Backend for TreeStore {
 
     fn mark_stale(&mut self, path: &[String]) {
         self.stale.insert(path.to_vec());
+    }
+
+    fn content(&self) -> Value {
+        value_of(self.db.root())
+    }
+
+    fn schema(&self) -> Option<&SchemaSet> {
+        self.db.schema()
+    }
+
+    fn validate(&self) -> Result<(), EditError> {
+        match self.db.validate().first() {
+            Some(issue) => Err(EditError::Invalid(
+                issue.message.clone(),
+                Some(Box::new(ErrorDetail::from(issue))),
+            )),
+            None => Ok(()),
+        }
     }
 
     fn check_message(

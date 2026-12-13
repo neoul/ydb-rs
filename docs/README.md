@@ -18,7 +18,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [ipc-design.md](ipc-design.md) | the hub, providers and consumers, the wire messages, the settings of `yhub` |
 | [ipc-layers-design.md](ipc-layers-design.md) | the split into messages and operations |
 | [any-datastore-design.md](any-datastore-design.md) | the `any` write permission and its lock |
-| [candidate-design.md](candidate-design.md) | `candidate`, `commit`, `discard` and `validate` in the hub (proposal) |
+| [candidate-design.md](candidate-design.md) | `candidate`, `commit`, `discard` and `validate` in the hub |
 | [schema-datastore-design.md](schema-datastore-design.md) | the YANG schema of a hub datastore |
 | [call-event-design.md](call-event-design.md) | the schema checks of `call` and `event` |
 | [persist-design.md](persist-design.md) | the saved data of a datastore |

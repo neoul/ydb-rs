@@ -1,7 +1,6 @@
 # `candidate`, `commit`, `discard` and `validate` in the hub
 
-Status: proposal (2026-12-13). Not built. The owner chose what makes a `commit` successful
-(approach A) and the settings and operations below are a proposal.
+Status: approved and built on 2026-12-13. The owner chose approach A.
 
 Sources: RFC 6241 §7.5 (`lock`), §7.6 (`unlock`), §8.3 (candidate), §8.6 (validate) and
 RFC 8342 §5.1.
@@ -40,8 +39,13 @@ The hub does not start in these cases:
 - Two datastores have the same `commit_to`.
 - The candidate has `persist` (RFC 8342 §5.1.2: it does not stay after a start).
 
-At the start the candidate gets the content of `NAME`. A candidate accepts content that is
-not complete, so its default is `validate=syntax`.
+A candidate accepts content that is not complete, so its default is `validate=syntax`.
+
+A candidate has **changes** after an `edit` of it, until `commit` or `discard`. A candidate
+without changes follows `NAME`: it gets the content of `NAME` at the start and after each
+`edit` of `NAME`. So a `commit` does not remove a change that another peer made in `NAME`
+before this peer started to work. A candidate with changes stays as it is, and its `commit`
+replaces the whole content of `NAME`.
 
 A hub with one datastore for configuration and state has no candidate. An `edit` applies at
 once, as today ([datastore-pair-design.md](datastore-pair-design.md)).
@@ -55,7 +59,7 @@ once, as today ([datastore-pair-design.md](datastore-pair-design.md)).
 | `validate` | each datastore with a schema | check all of it. Nothing changes. |
 
 - `commit` changes `NAME` completely or not at all. A subscriber of `NAME` gets only what is
-  different. If `NAME` has `persist`, the change is on the disk before the reply.
+  different. A change in an `ordered-by user` list or in a leaf-list sends the whole list. If `NAME` has `persist`, the change is on the disk before the reply.
 - `commit` fails with `in_use` if another peer holds the lock of the candidate or of `NAME`
   (RFC 6241 §8.3.4.1).
 - The hub refuses `lock` of a candidate that has changes which are not committed (§7.5).
@@ -63,7 +67,7 @@ once, as today ([datastore-pair-design.md](datastore-pair-design.md)).
   changes (§8.3.5.2).
 - A refusal of `commit` or `validate` has the error of the first constraint that is not met.
 - `commit` and `discard` on a datastore without `commit_to`, and `validate` on a datastore
-  without a schema, are `bad_request`.
+  without a schema, are `bad_value`.
 
 The library gets `Peer::commit`, `Peer::discard` and `Peer::validate`. `ypeer` gets the
 same three commands. `welcome` and `DatastoreInfo` get `commit_to`.
@@ -75,7 +79,6 @@ hub.
 
 ## Remaining work
 
-- All of the design above.
 - **A `commit` does not wait for the device (RFC 6241 §8.3.4.1).** The section says:
   - `commit` tells the device to implement the configuration in the candidate.
   - If the device cannot commit all of the changes, `running` MUST stay as it was.
