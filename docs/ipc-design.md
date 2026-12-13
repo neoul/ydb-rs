@@ -538,6 +538,8 @@ The layers are in "Structure". This section gives the lower layers.
   length; the owner chose a separate 2-byte field. This changes the wire format: peers of
   the earlier format with a 4-byte header cannot talk to this one.)
 - **Size and fairness:** the hub sets the frame limit with `--max-frame` (16 MiB by default).
+  `max_frame` of the handshake is the size limit of a message in both directions. It also
+  bounds the number of nodes. The nesting limit is 64.
   A large snapshot on a connection delays heartbeats and acks behind it, which can expire a
   liveliness lease. **Open:** split large messages into fragments, give small messages
   priority on the connection, or leave it to a multiplexing transport (QUIC, HTTP/2).
@@ -913,9 +915,10 @@ specifications (which are not in `docs/standards/`):
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
   provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
   re-claiming after the hub restarts, the call that does not block (R5).
-- **Wire reader limit:** the reader accepts at most 1 MiB and 100,000 nodes in one message.
-  This is less than `max_frame`. A larger snapshot or `get` answer fails in `Peer`.
-- **`max_frame` of a peer:** the hub does not apply it to what it sends.
+- **Large messages:** `Peer` always announces 16 MiB, so a larger `--max-frame` has no effect
+  on it. The hub does not apply the `max_frame` of a peer to notifications and forwarded
+  messages. A snapshot larger than `max_frame` closes the connection, because splitting is not
+  built. The memory that a message of many small nodes needs is not measured.
 
 Everything else below is open.
 

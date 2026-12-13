@@ -167,8 +167,9 @@ impl Hub {
         };
         let m = Message::Reply { to: None, reply };
         let bytes = m.to_bytes();
-        if bytes.len() > self.cfg.max_frame {
-            let msg = format!("the answer is larger than {} bytes", self.cfg.max_frame);
+        let max = self.frame_limit(conn);
+        if bytes.len() > max {
+            let msg = format!("the answer is larger than {max} bytes");
             let e = (Code::BadValue, msg);
             self.send(out, conn, &reply_to(id, Err(e.into())), now);
             return;

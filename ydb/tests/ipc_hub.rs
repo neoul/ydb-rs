@@ -1185,3 +1185,85 @@ fn settings_of_a_candidate_that_cannot_work_stop_the_hub() {
         assert!(bad.contains(why), "{why}: {bad}");
     }
 }
+
+/// A hub with one `any` datastore `running` and the given `max_frame`.
+fn frame_hub(max_frame: usize) -> Hub {
+    Hub::start(HubOptions {
+        datastores: vec![DatastoreSpec::any("running")],
+        max_frame,
+        ..HubOptions::default()
+    })
+}
+
+/// A YAML mapping with `n` keys.
+fn many_keys(n: usize) -> String {
+    (0..n).map(|i| format!("k{i}: v\n")).collect()
+}
+
+#[test]
+fn a_message_below_max_frame_passes_whatever_its_size_and_number_of_nodes() {
+    let hub = frame_hub(16 * 1024 * 1024);
+    let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
+    // more than 1 MiB of text, then more than 100,000 nodes
+    let long = "x".repeat(2 * 1024 * 1024);
+    a.merge("running", "/long", &long, false).unwrap();
+    a.merge("running", "/many", &many_keys(60_000), false)
+        .unwrap();
+    assert_eq!(
+        b.get("running", "/long").unwrap().yaml.unwrap().trim(),
+        long
+    );
+    let many = b.get("running", "/many").unwrap().yaml.unwrap();
+    assert_eq!(many.lines().count(), 60_000);
+    let sub = b.subscribe("running", "/**", true).unwrap();
+    wait_for(
+        &mut b,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+}
+
+#[test]
+fn a_request_over_max_frame_fails_in_the_peer_and_the_connection_stays() {
+    let hub = frame_hub(64 * 1024);
+    let mut a = hub.peer("a");
+    let e = a
+        .merge("running", "/big", &"x".repeat(100 * 1024), false)
+        .unwrap_err();
+    assert!(e.to_string().contains("larger than"), "{e}");
+    a.merge("running", "/small", "1", false).unwrap();
+    assert_eq!(a.get("running", "/big").unwrap().yaml, None);
+}
+
+#[test]
+fn an_answer_over_max_frame_is_refused() {
+    let hub = frame_hub(64 * 1024);
+    let mut a = hub.peer("a");
+    for k in ["/a", "/b"] {
+        a.merge("running", k, &"x".repeat(40 * 1024), false)
+            .unwrap();
+    }
+    assert!(a.get("running", "/a").is_ok());
+    assert_eq!(code(a.get("running", "/").unwrap_err()), "bad_value");
+}
+
+#[test]
+fn a_snapshot_over_max_frame_closes_the_connection_of_the_subscriber() {
+    let hub = frame_hub(64 * 1024);
+    let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
+    for k in ["/a", "/b"] {
+        a.merge("running", k, &"x".repeat(40 * 1024), false)
+            .unwrap();
+    }
+    // the subscriber must not get `synced` as if it had the content
+    let mut failed = b.subscribe("running", "/**", true).is_err();
+    for _ in 0..50 {
+        if failed {
+            break;
+        }
+        match b.poll(Duration::from_millis(100)) {
+            Ok(got) => assert!(!got.iter().any(|i| matches!(i, Incoming::Synced { .. }))),
+            Err(_) => failed = true,
+        }
+    }
+    assert!(failed, "the connection stayed open");
+}

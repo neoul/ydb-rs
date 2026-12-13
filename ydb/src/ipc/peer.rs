@@ -166,6 +166,8 @@ pub struct DatastoreInfo {
 
 /// A connection to the hub.
 pub struct Peer {
+    /// The `max_frame` of the handshake.
+    max_frame: usize,
     chan: Box<dyn Channel>,
     poll: Poll,
     events: Events,
@@ -189,12 +191,16 @@ fn remote(code: Code, message: String, detail: Option<Box<ErrorDetail>>) -> Erro
     }
 }
 
+/// The `max_frame` that a peer announces.
+const MAX_FRAME: usize = 16 * 1024 * 1024;
+
 fn yaml_of(v: &Option<Value>) -> Option<String> {
     v.as_ref().map(wire::emit)
 }
 
+/// Read the YAML that a program gives. `send` checks the size of the message.
 fn value_of(yaml: &str) -> Result<Value> {
-    wire::parse(yaml, &wire::Limits::default()).map_err(|e| Error::Yaml(e.to_string()))
+    wire::parse(yaml, &wire::Limits::frame(usize::MAX)).map_err(|e| Error::Yaml(e.to_string()))
 }
 
 impl Peer {
@@ -225,6 +231,7 @@ impl Peer {
             last_sent: now,
             last_heard: now,
             next_id: 1,
+            max_frame: MAX_FRAME,
             inbox: VecDeque::new(),
             closed: false,
         };
@@ -234,7 +241,7 @@ impl Peer {
             roles,
             codecs: vec!["yaml".into()],
             lease_ms: opts.lease_ms,
-            max_frame: 16 * 1024 * 1024,
+            max_frame: MAX_FRAME,
             features: Vec::new(),
         };
         peer.send(&Message::Session(Session::Hello(hello)))?;
@@ -246,6 +253,7 @@ impl Peer {
                     Message::Session(Session::Welcome(w)) => {
                         peer.id = w.peer_id;
                         peer.hub_id = w.hub_id;
+                        peer.max_frame = w.max_frame;
                         peer.lease = Duration::from_millis(w.lease_ms);
                         peer.heartbeat = Duration::from_millis(w.heartbeat_ms.max(1));
                         peer.datastores = w
@@ -311,7 +319,18 @@ impl Peer {
         if self.closed {
             return Err(Error::NotConnected("the hub closed the connection".into()));
         }
-        match self.chan.send(m.to_bytes())? {
+        let bytes = m.to_bytes();
+        if bytes.len() > self.max_frame {
+            return Err(Error::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "message of {} bytes is larger than {}",
+                    bytes.len(),
+                    self.max_frame
+                ),
+            )));
+        }
+        match self.chan.send(bytes)? {
             Queued::Ok => {}
             Queued::Full => return Err(Error::Io(io::Error::other("send queue is full"))),
         }
@@ -347,7 +366,7 @@ impl Peer {
             self.last_heard = Instant::now();
             let text = std::str::from_utf8(&r)
                 .map_err(|_| Error::Protocol("the hub sent text that is not UTF-8".into()))?;
-            match Message::from_text(text, &wire::Limits::default()) {
+            match Message::from_text(text, &wire::Limits::frame(self.max_frame)) {
                 Ok(Message::Session(Session::Ping { .. })) => {}
                 Ok(m) => out.push(m),
                 Err(e) => return Err(Error::Protocol(e.message)),

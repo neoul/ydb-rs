@@ -219,7 +219,13 @@ impl Server {
                                 log::warn!("ydb hub: closing connection {c}: it does not read");
                                 dead.push(c);
                             }
-                            Err(e) => log::warn!("ydb hub: not sending on connection {c}: {e}"),
+                            // A message that is dropped leaves the peer with wrong content.
+                            Err(e) => {
+                                log::warn!("ydb hub: closing connection {c}: {e}");
+                                // Drop it now, so that no later message goes out.
+                                self.drop_chan(t);
+                                dead.push(c);
+                            }
                         }
                     }
                     Out::Close(c) => self.drop_chan(Token(c as usize)),
