@@ -10,6 +10,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Node package `ydbx`** (`ydbx/node/`): a peer of the hub in TypeScript, with `koffi` on
+  `libydbx`.
 - **Go package `ydbx`** (`ydbx/go/`): a peer of the hub with `cgo` on `libydbx`.
 - **C++ header `ydbx.hpp`** (C++17): classes on `libydbx`, with exceptions.
 - **Python package `ydbx`** (`ydbx/python/`): a peer of the hub with `ctypes` on `libydbx`.

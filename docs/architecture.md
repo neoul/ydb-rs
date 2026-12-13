@@ -66,7 +66,7 @@ is a consumer that holds a subscription.
 | `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | not built |
 | `restconfd` | RESTCONF server (RFC 8040) over HTTPS, maps HTTP methods to hub operations (section 5.3) | not built |
 | protocol daemons | apply their configuration, write state, send and receive notifications | not built |
-| peer library for C and other languages | what a daemon uses to connect | the C library `libydbx`, a C++ header, and Python and Go packages are built ([ffi-design.md](ffi-design.md)). |
+| peer library for C and other languages | what a daemon uses to connect | the C library `libydbx`, a C++ header, and Python, Go and Node packages are built ([ffi-design.md](ffi-design.md)). |
 | configuration executor | changes of configuration become commands (from an XPath or a ydb path), runs them, records each result | not built ([executor-design.md](executor-design.md)) |
 | CLI and shell | a user reads, writes and calls | `ypeer` is built |
 
@@ -397,11 +397,19 @@ Everything below is open.
 - O13: a message that lists the datastores with their settings, like gNMI `Capabilities`.
   The `welcome` message has the list today. The owner chose to decide later.
 - O14: a peer library for other languages. C has `libydbx`, a C ABI on `Peer`. C++ has a
-  header, and Python and Go have a package on it ([ffi-design.md](ffi-design.md)). The wrapper
-  for TypeScript is not built.
+  header, and Python, Go and TypeScript (Node) have a package on it
+  ([ffi-design.md](ffi-design.md)). No package is in a public registry.
 - O15: RESTCONF. The entity-tag of the datastore (RFC 8040 §3.4.1.2) can use the version of
   the hub and the `if_version` of an `edit` ([ipc-design.md](ipc-design.md), "Versions").
   `restconfd` must add the encoding to the tag. A plain `PATCH` must not create its target
   (§4.6), and `merge` of the hub creates it. `restconfd` must also give the YANG library
   (§1.3). `restconfd` is a separate daemon here (proposal). Not read: §3.5 to §3.8 except
   §3.5.2 and §3.5.3, §5, §7 to §12, RFC 8072 (YANG Patch).
+- O16: check if `ydb` and `ydbx` can support multithread use and calls that do not block.
+  - Today both have a blocking API. Each request of `Peer` takes `&mut self` and waits for
+    the reply. A `call` waits until the reply or its timeout. `Peer::fd()` and `poll` let a
+    program wait for events only.
+  - Today one thread uses a peer at a time (`ydbx.h`). The Go and Node packages add a thread
+    to hide this. Their calls of one peer still run one at a time.
+  - Check: a `Peer` that many threads share, a send of a request with the reply in `poll`,
+    and the cancel of a call ([ffi-design.md](ffi-design.md)).
