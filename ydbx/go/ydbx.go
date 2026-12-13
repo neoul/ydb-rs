@@ -3,9 +3,10 @@
 // Build with CGO_LDFLAGS="-L<directory of libydbx>". Data is YAML text. A failure is an
 // *Error. errors.Is tells its kind, for example errors.Is(err, ydbx.ErrRemote).
 //
-// Goroutines can share a Peer. One goroutine owns the connection and runs the calls one
-// at a time, so a long Call makes the other calls wait. What arrives without a call is
-// on Events.
+// Goroutines can share a Peer. One goroutine owns the connection and sends the requests
+// one at a time. A Call does not make the others wait for its reply. Start sends a
+// request and returns a channel for the reply. What arrives without a request is on
+// Events.
 package ydbx
 
 /*
@@ -154,6 +155,50 @@ type Event struct {
 	Code, Message   string
 }
 
+// RequestKind is what a Request of Start does.
+type RequestKind int
+
+const (
+	ReqClaim       RequestKind = C.YDBX_REQ_CLAIM
+	ReqUnclaim     RequestKind = C.YDBX_REQ_UNCLAIM
+	ReqLock        RequestKind = C.YDBX_REQ_LOCK
+	ReqUnlock      RequestKind = C.YDBX_REQ_UNLOCK
+	ReqCommit      RequestKind = C.YDBX_REQ_COMMIT
+	ReqDiscard     RequestKind = C.YDBX_REQ_DISCARD
+	ReqValidate    RequestKind = C.YDBX_REQ_VALIDATE
+	ReqEdit        RequestKind = C.YDBX_REQ_EDIT
+	ReqEvent       RequestKind = C.YDBX_REQ_EVENT
+	ReqSubscribe   RequestKind = C.YDBX_REQ_SUBSCRIBE
+	ReqUnsubscribe RequestKind = C.YDBX_REQ_UNSUBSCRIBE
+	ReqGet         RequestKind = C.YDBX_REQ_GET
+	ReqCall        RequestKind = C.YDBX_REQ_CALL
+	ReqPeers       RequestKind = C.YDBX_REQ_PEERS
+)
+
+// Request is a request of Start. ydbx.h says which fields each kind uses. An empty YAML,
+// Name or IfVersion is none.
+type Request struct {
+	Kind                  RequestKind
+	Datastore             string
+	Path                  string // the pattern of ReqSubscribe
+	YAML, Name, IfVersion string
+	Priority              int64
+	OnLost                OnLost // the zero value is OnLostRemove
+	Changes               []Change
+	IgnoreNotOwner        bool
+	NoInitial             bool // ReqSubscribe: no data of now
+	Sub                   uint64
+	Timeout               time.Duration // ReqCall, 0: 5 s
+}
+
+// Reply is the reply to a Request. Err is nil when the request did what it says.
+type Reply struct {
+	Err     error
+	Content Content       // of ReqGet
+	YAML    string        // of ReqCall
+	Peers   []PeerSummary // of ReqPeers
+}
+
 // Datastore is one datastore of the hub. An empty string is a value that is not set.
 type Datastore struct {
 	Name, WritePermission, Schema, Content, ConfigFrom, MessageDefaults, CommitTo string
@@ -180,6 +225,9 @@ type Peer struct {
 	lost     bool
 	wake     [2]int
 
+	// only the goroutine that owns the peer uses it
+	pending map[uint64]chan Reply
+
 	arrived chan struct{}
 	events  chan Event
 	quit    chan struct{}
@@ -200,6 +248,7 @@ func Connect(addr, name string, opts *Options) (*Peer, error) {
 		opts = &Options{}
 	}
 	p := &Peer{
+		pending: map[uint64]chan Reply{},
 		arrived: make(chan struct{}, 1),
 		events:  make(chan Event),
 		quit:    make(chan struct{}),
@@ -270,11 +319,13 @@ func (p *Peer) own(addr, name string, opts Options, connected chan<- error) {
 		}
 		if closed {
 			C.ydbx_close(peer)
+			p.failPending("the peer is closed")
 			return
 		}
 		// this also sends the heartbeat that keeps the lease
 		if fd >= 0 && !p.receive(peer) {
 			fd = -1
+			p.failPending("the connection is lost")
 		}
 		C.ydbx_go_wait(fd, C.int(p.wake[0]))
 	}
@@ -287,6 +338,10 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 	var events []Event
 	if err == nil {
 		for _, e := range unsafe.Slice(out.items, out.count) {
+			if e.kind == C.YDBX_EVENT_REPLY {
+				p.deliver(uint64(e.id), replyOf(e.reply))
+				continue
+			}
 			events = append(events, Event{
 				Kind: Kind(e.kind), Sub: uint64(e.sub), ID: uint64(e.id),
 				Timeout: time.Duration(e.timeout_ms) * time.Millisecond,
@@ -310,6 +365,135 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 		}
 	}
 	return err == nil
+}
+
+// deliver gives a reply to its channel. The channel has room for it.
+func (p *Peer) deliver(id uint64, r Reply) {
+	if c, waits := p.pending[id]; waits {
+		delete(p.pending, id)
+		c <- r
+		close(c)
+	}
+}
+
+func (p *Peer) failPending(why string) {
+	for id := range p.pending {
+		p.deliver(id, Reply{Err: &Error{Kind: ErrNotConnected, Message: why}})
+	}
+}
+
+func replyOf(r *C.struct_ydbx_reply) Reply {
+	var out Reply
+	if r.status != C.YDBX_OK {
+		out.Err = errorOf(r.status, r.error)
+	}
+	if r.content != nil {
+		out.Content = contentOf(r.content)
+	}
+	out.YAML = C.GoString(r.yaml)
+	if r.peers != nil {
+		out.Peers = peersOf(r.peers)
+	}
+	return out
+}
+
+func contentOf(c *C.ydbx_content) Content {
+	return Content{
+		YAML: C.GoString(c.yaml), Found: c.yaml != nil,
+		Stale: texts(c.stale, c.stale_count), Version: C.GoString(c.version),
+	}
+}
+
+func peersOf(found *C.ydbx_peers) []PeerSummary {
+	var list []PeerSummary
+	for _, q := range unsafe.Slice(found.items, found.count) {
+		summary := PeerSummary{
+			ID: C.GoString(q.id), Name: C.GoString(q.name),
+			Roles: texts(q.roles, q.role_count), Transport: C.GoString(q.transport),
+			Info: map[string]string{},
+		}
+		for _, pair := range unsafe.Slice(q.info, q.info_count) {
+			summary.Info[C.GoString(pair.name)] = C.GoString(pair.value)
+		}
+		list = append(list, summary)
+	}
+	return list
+}
+
+// Start sends a request and does not wait for the reply. The channel gets one Reply and
+// is then closed. The id of a ReqSubscribe is the number of the subscription.
+func (p *Peer) Start(r Request) (uint64, <-chan Reply, error) {
+	if r.Timeout == 0 {
+		r.Timeout = callTimeout
+	}
+	return p.start(context.Background(), r, nil)
+}
+
+// start is Start. With a timeout function, the timeout is asked when the turn comes.
+func (p *Peer) start(ctx context.Context, r Request,
+	timeout func() time.Duration) (uint64, <-chan Reply, error) {
+	var s cstrings
+	defer s.free()
+	// in C memory, because the request points at them
+	size := C.size_t(unsafe.Sizeof(C.ydbx_change{}))
+	changes := (*C.ydbx_change)(C.calloc(C.size_t(len(r.Changes)+1), size))
+	defer C.free(unsafe.Pointer(changes))
+	for i, c := range r.Changes {
+		to := &unsafe.Slice(changes, len(r.Changes))[i]
+		to.op, to.path = C.int(c.Op), s.add(c.Path)
+		if c.YAML != "" || (c.Op != OpDelete && c.Op != OpRemove) {
+			to.yaml = s.add(c.YAML)
+		}
+	}
+	var request C.ydbx_request
+	C.ydbx_request_init(&request, C.int(r.Kind))
+	request.datastore = s.add(r.Datastore)
+	request.path = s.add(r.Path)
+	request.yaml = s.optional(r.YAML)
+	request.name = s.optional(r.Name)
+	request.if_version = s.optional(r.IfVersion)
+	request.priority = C.int64_t(r.Priority)
+	request.on_lost = C.int(r.OnLost)
+	request.changes = changes
+	request.change_count = C.size_t(len(r.Changes))
+	if r.IgnoreNotOwner {
+		request.flags = C.YDBX_IGNORE_NOT_OWNER
+	}
+	request.initial = cbool(!r.NoInitial)
+	request.sub = C.uint64_t(r.Sub)
+	request.timeout_ms = C.uint64_t(r.Timeout.Milliseconds())
+	if s.bad {
+		return 0, nil, s.err()
+	}
+	var id C.uint64_t
+	reply := make(chan Reply, 1)
+	err := p.doContext(ctx, func(peer *C.ydbx_peer) error {
+		if timeout != nil {
+			request.timeout_ms = C.uint64_t(timeout().Milliseconds())
+		}
+		err := failure(C.ydbx_start(peer, &request, &id))
+		if err == nil {
+			p.pending[uint64(id)] = reply
+		}
+		return err
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return uint64(id), reply, nil
+}
+
+// Cancel drops a call that waits for its reply, and tells the hub. Its channel is closed
+// without a Reply. Only a call can be cancelled. An id that does not wait does nothing.
+func (p *Peer) Cancel(id uint64) error {
+	return p.do(func(peer *C.ydbx_peer) error {
+		err := failure(C.ydbx_cancel(peer, C.uint64_t(id)))
+		if c, waits := p.pending[id]; waits && err == nil {
+			delete(p.pending, id)
+			close(c)
+		}
+		return err
+	})
 }
 
 // forward sends the inbox to Events. A slow reader does not stop the calls.
@@ -507,10 +691,7 @@ func (p *Peer) Get(datastore, path string) (Content, error) {
 		var out *C.ydbx_content
 		status := C.ydbx_get(peer, d, at, &out)
 		if status == C.YDBX_OK {
-			content = Content{
-				YAML: C.GoString(out.yaml), Found: out.yaml != nil,
-				Stale: texts(out.stale, out.stale_count), Version: C.GoString(out.version),
-			}
+			content = contentOf(out)
 			C.ydbx_content_free(out)
 		}
 		return status
@@ -555,17 +736,7 @@ func (p *Peer) Peers(name string) ([]PeerSummary, error) {
 			return err
 		}
 		defer C.ydbx_peers_free(out)
-		for _, q := range unsafe.Slice(out.items, out.count) {
-			summary := PeerSummary{
-				ID: C.GoString(q.id), Name: C.GoString(q.name),
-				Roles: texts(q.roles, q.role_count), Transport: C.GoString(q.transport),
-				Info: map[string]string{},
-			}
-			for _, pair := range unsafe.Slice(q.info, q.info_count) {
-				summary.Info[C.GoString(pair.name)] = C.GoString(pair.value)
-			}
-			list = append(list, summary)
-		}
+		list = peersOf(out)
 		return nil
 	})
 	return list, err
@@ -614,8 +785,8 @@ const callTimeout = 5 * time.Second
 // the call, or 5 s without a deadline. When the deadline ends the call, errors.Is finds
 // context.DeadlineExceeded.
 //
-// A cancel of ctx ends the wait for a turn, and the call is then not sent. A call that was
-// sent cannot be cancelled: CallContext waits for its reply or its deadline.
+// A cancel of ctx ends the wait. The peer then cancels the call, and the hub tells the
+// owner.
 func (p *Peer) CallContext(ctx context.Context, datastore, path, yaml string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -629,33 +800,37 @@ func (p *Peer) CallContext(ctx context.Context, datastore, path, yaml string) (s
 		return max(time.Until(deadline).Truncate(time.Millisecond), time.Millisecond)
 	})
 	var e *Error
-	if limited && errors.As(err, &e) && (e.Code == "timeout" || e.Kind == ErrTimeout) {
+	if limited && errors.As(err, &e) && (e.Code == "timeout" || e.Kind == ErrTimeout) &&
+		!errors.Is(err, context.DeadlineExceeded) {
 		err = errors.Join(err, context.DeadlineExceeded)
 	}
 	return reply, err
 }
 
-// call asks for the timeout when its turn comes.
+// call starts a call and waits for its reply or the end of ctx.
 func (p *Peer) call(ctx context.Context, datastore, path, yaml string,
 	timeout func() time.Duration) (string, error) {
-	var s cstrings
-	defer s.free()
-	d, at, data := s.add(datastore), s.add(path), s.optional(yaml)
-	if s.bad {
-		return "", s.err()
+	r := Request{Kind: ReqCall, Datastore: datastore, Path: path, YAML: yaml}
+	id, reply, err := p.start(ctx, r, timeout)
+	if err != nil {
+		return "", err
 	}
-	var reply string
-	err := p.doContext(ctx, func(peer *C.ydbx_peer) error {
-		var out *C.char
-		ms := C.uint64_t(timeout().Milliseconds())
-		err := failure(C.ydbx_call(peer, d, at, data, ms, &out))
-		if err == nil {
-			reply = C.GoString(out)
-			C.ydbx_string_free(out)
-		}
-		return err
-	})
-	return reply, err
+	select {
+	case got := <-reply:
+		return got.YAML, got.Err
+	case <-ctx.Done():
+	}
+	// it fails only when the peer is closed, and the call ends then too
+	_ = p.Cancel(id)
+	// a reply that came before the cancel counts
+	if got, open := <-reply; open {
+		return got.YAML, got.Err
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		late := &Error{Kind: ErrTimeout, Message: "no answer in time"}
+		return "", errors.Join(late, context.DeadlineExceeded)
+	}
+	return "", ctx.Err()
 }
 
 // Respond answers a Called event. An empty yaml is a reply without data.
@@ -712,10 +887,15 @@ func (p *Peer) on2(a, b string, f func(*C.ydbx_peer, *C.char, *C.char) C.ydbx_st
 
 // failure makes the Error of a status. Call it on the thread of the call.
 func failure(status C.ydbx_status) error {
+	if status == C.YDBX_OK {
+		return nil
+	}
+	return errorOf(status, C.ydbx_last_error())
+}
+
+func errorOf(status C.ydbx_status, e *C.ydbx_error) error {
 	kind := ErrFailed
 	switch status {
-	case C.YDBX_OK:
-		return nil
 	case C.YDBX_REMOTE:
 		kind = ErrRemote
 	case C.YDBX_TIMEOUT:
@@ -727,7 +907,6 @@ func failure(status C.ydbx_status) error {
 	case C.YDBX_PANIC:
 		kind = ErrPanic
 	}
-	e := C.ydbx_last_error()
 	return &Error{
 		Kind: kind, Message: C.GoString(e.message), Code: C.GoString(e.code),
 		ErrorTag: C.GoString(e.error_tag), ErrorAppTag: C.GoString(e.error_app_tag),

@@ -178,7 +178,10 @@ func TestTheDeadlineOfTheContextIsTheTimeoutOfTheCall(t *testing.T) {
 		t.Fatal(call.Timeout)
 	}
 	r := <-done
-	refused(t, r.err, ydbx.ErrRemote, "timeout")
+	// the hub or the context ends it, whichever is first
+	if !errors.Is(r.err, ydbx.ErrRemote) && !errors.Is(r.err, ydbx.ErrTimeout) {
+		t.Fatal(r.err)
+	}
 	if !errors.Is(r.err, context.DeadlineExceeded) {
 		t.Fatal(r.err)
 	}
@@ -195,29 +198,7 @@ func TestACancelledContextSendsNothing(t *testing.T) {
 	quiet(t, p)
 }
 
-func TestCancelACallThatWaitsForItsTurn(t *testing.T) {
-	p, ui := owner(t)
-	first := start(context.Background(), ui)
-	call := next(t, p, ydbx.Called)
-	ctx, cancel := context.WithCancel(context.Background())
-	second := start(ctx, ui)
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-	select {
-	case r := <-second:
-		if !errors.Is(r.err, context.Canceled) {
-			t.Fatal(r.err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the cancel did not end the wait")
-	}
-	ok(t, p.Respond(call, "done"))
-	ok(t, (<-first).err)
-	quiet(t, p) // the second call was never sent
-}
-
-// The library cannot stop a call that was sent, so CallContext waits for its end.
-func TestCancelDoesNotEndACallThatWasSent(t *testing.T) {
+func TestCancelEndsACallThatWasSent(t *testing.T) {
 	p, ui := owner(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := start(ctx, ui)
@@ -225,13 +206,119 @@ func TestCancelDoesNotEndACallThatWasSent(t *testing.T) {
 	cancel()
 	select {
 	case r := <-done:
-		t.Fatalf("returned early: %+v", r)
-	case <-time.After(100 * time.Millisecond):
+		if !errors.Is(r.err, context.Canceled) {
+			t.Fatal(r.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the cancel did not end the wait")
 	}
-	ok(t, p.Respond(call, "done"))
-	if r := <-done; r.err != nil || !strings.HasPrefix(r.reply, "done") {
+	if next(t, p, ydbx.Cancelled).ID != call.ID {
+		t.Fatal("another call")
+	}
+}
+
+func TestACallDoesNotStopOtherCalls(t *testing.T) {
+	p, ui := owner(t)
+	first := start(context.Background(), ui)
+	call := next(t, p, ydbx.Called)
+	_, err := ui.Get("main", "/x")
+	ok(t, err)
+	second := start(context.Background(), ui)
+	ok(t, p.Respond(next(t, p, ydbx.Called), "two"))
+	if r := <-second; r.err != nil || !strings.HasPrefix(r.reply, "two") {
 		t.Fatalf("%+v", r)
 	}
+	ok(t, p.Respond(call, "one"))
+	if r := <-first; r.err != nil || !strings.HasPrefix(r.reply, "one") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func wait(t *testing.T, reply <-chan ydbx.Reply) ydbx.Reply {
+	t.Helper()
+	select {
+	case r := <-reply:
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatal("no reply")
+		return ydbx.Reply{}
+	}
+}
+
+func TestStartGivesEachRequestItsAnswer(t *testing.T) {
+	h := startHub(t)
+	p, ui := h.peer(t, "p"), h.peer(t, "ui")
+	done := func(r ydbx.Request) ydbx.Reply {
+		t.Helper()
+		_, reply, err := p.Start(r)
+		ok(t, err)
+		got := wait(t, reply)
+		ok(t, got.Err)
+		return got
+	}
+	done(ydbx.Request{Kind: ydbx.ReqClaim, Datastore: "main", Path: "/x", OnLost: ydbx.OnLostStale})
+	done(ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "main",
+		Changes: []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/y", YAML: "1"}}})
+	done(ydbx.Request{Kind: ydbx.ReqEvent, Datastore: "main", Path: "/x", YAML: "alarm"})
+	for _, kind := range []ydbx.RequestKind{ydbx.ReqLock, ydbx.ReqUnlock} {
+		done(ydbx.Request{Kind: kind, Datastore: "shared"})
+	}
+	for _, kind := range []ydbx.RequestKind{ydbx.ReqValidate, ydbx.ReqCommit, ydbx.ReqDiscard} {
+		done(ydbx.Request{Kind: kind, Datastore: "candidate"})
+	}
+	c := done(ydbx.Request{Kind: ydbx.ReqGet, Datastore: "main", Path: "/x/y"}).Content
+	if !c.Found || !strings.HasPrefix(c.YAML, "1") {
+		t.Fatalf("%+v", c)
+	}
+	if peers := done(ydbx.Request{Kind: ydbx.ReqPeers, Name: "ui"}).Peers; len(peers) != 1 || peers[0].ID != ui.ID() {
+		t.Fatalf("%+v", peers)
+	}
+	done(ydbx.Request{Kind: ydbx.ReqSubscribe, Datastore: "main", Path: "/x/**"})
+	synced := next(t, p, ydbx.Synced).Sub
+	done(ydbx.Request{Kind: ydbx.ReqUnsubscribe, Sub: synced})
+	done(ydbx.Request{Kind: ydbx.ReqUnclaim, Datastore: "main", Path: "/x"})
+	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqUnlock, Datastore: "shared"})
+	ok(t, err)
+	refused(t, wait(t, reply).Err, ydbx.ErrRemote, "lock_denied")
+}
+
+func TestStartAndCancel(t *testing.T) {
+	p, ui := owner(t)
+	call := ydbx.Request{Kind: ydbx.ReqCall, Datastore: "main", Path: "/x"}
+	id, reply, err := ui.Start(call)
+	ok(t, err)
+	next(t, p, ydbx.Called)
+	ok(t, ui.Cancel(id))
+	if _, open := <-reply; open {
+		t.Fatal("a cancelled call has a reply")
+	}
+	if next(t, p, ydbx.Cancelled).ID != id {
+		t.Fatal("another call")
+	}
+	ok(t, ui.Cancel(id))
+	get, answer, err := ui.Start(ydbx.Request{Kind: ydbx.ReqGet, Datastore: "main", Path: "/x"})
+	ok(t, err)
+	// the reply can be here already, and then the id does not wait
+	if err := ui.Cancel(get); err != nil {
+		refused(t, err, ydbx.ErrInvalid, "")
+	}
+	ok(t, wait(t, answer).Err)
+	_, _, err = ui.Start(ydbx.Request{Kind: 99})
+	refused(t, err, ydbx.ErrInvalid, "")
+	_, _, err = ui.Start(ydbx.Request{Kind: ydbx.ReqGet, Datastore: "a\x00b"})
+	refused(t, err, ydbx.ErrInvalid, "")
+	ui.Close()
+	_, _, err = ui.Start(call)
+	refused(t, err, ydbx.ErrInvalid, "")
+}
+
+func TestCloseEndsTheRequestsThatWait(t *testing.T) {
+	p, ui := owner(t)
+	_, reply, err := ui.Start(ydbx.Request{Kind: ydbx.ReqCall, Datastore: "main", Path: "/x"})
+	ok(t, err)
+	next(t, p, ydbx.Called)
+	ui.Close()
+	refused(t, wait(t, reply).Err, ydbx.ErrNotConnected, "")
 }
 
 func TestAQuietPeerKeepsItsLease(t *testing.T) {
