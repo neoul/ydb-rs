@@ -515,7 +515,7 @@ fn a_datastore_with_a_schema_refuses_what_the_modules_do_not_permit() {
         let e = p.merge("running", path, value, false).unwrap_err();
         assert_eq!(code(e), "invalid", "{path}");
     }
-    // what the hub says as data (docs/error-detail-design.md)
+    // what the hub says as data (docs/errors.md)
     let e = p.merge("running", "/sys/level", "x", false).unwrap_err();
     assert_eq!(e.error_tag(), "invalid-value", "{e:?}");
     assert_eq!(e.error_app_tag(), None);

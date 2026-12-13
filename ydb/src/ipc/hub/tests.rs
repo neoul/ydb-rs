@@ -1740,7 +1740,7 @@ fn measure_call_check_cost() {
     }
 }
 
-/// The fields of a refusal (docs/error-detail-design.md).
+/// The fields of a refusal (docs/errors.md).
 #[test]
 fn a_refusal_says_which_constraint_failed_and_where() {
     let (mut s, fan, _, ui) = ops();

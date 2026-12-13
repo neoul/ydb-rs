@@ -1,4 +1,4 @@
-//! What a schema error says as data (docs/error-detail-design.md, RFC 7950 §15).
+//! What a schema error says as data (docs/errors.md, RFC 7950 §15).
 
 use ydb::{Error, Ydb};
 

@@ -385,6 +385,6 @@ Everything below is open.
   rule). Convert each file when someone next edits it.
 - O12: sample NETCONF messages and the NETCONF error mapping are in
   [protocol-mapping.md](protocol-mapping.md). The fields of the wire `reply` are built
-  ([error-detail-design.md](error-detail-design.md)). `netconfd` must still map them.
+  ([errors.md](errors.md)). `netconfd` must still map them.
 - O13: a message that lists the datastores with their settings (schema, write permission), like gNMI
   `Capabilities`. The `welcome` message has the list today. The owner chose to decide later.

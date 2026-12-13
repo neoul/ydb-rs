@@ -35,6 +35,8 @@ wrong, and a message is not data of a datastore.
 | `ok` reply to a `call` | the output | `invalid` to the caller. **The owner did the operation already.** |
 | `event` | the content | `invalid` to the sender. No subscriber gets it. |
 
+- If the node that a `call` belongs to is not in the datastore, the code is `missing`. The
+  fields of each refusal are in [errors.md](errors.md).
 - An error reply of the owner goes to the caller as it is.
 - If an `action` removed its own node, the hub cannot check the output. It sends the reply as
   it is.

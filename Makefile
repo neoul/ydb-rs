@@ -3,7 +3,7 @@ PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
 OUT     := target/release
 
-.PHONY: all build test test-rust install uninstall clean
+.PHONY: all build test test-rust check-docs install uninstall clean
 
 all: build
 
@@ -14,6 +14,9 @@ test: test-rust
 
 test-rust:
 	cargo test --workspace
+
+check-docs:
+	cargo test -p repo-checks
 
 install: build
 	install -d $(DESTDIR)$(BINDIR)

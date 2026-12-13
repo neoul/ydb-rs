@@ -87,10 +87,7 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   the dummy), which also means the cycle test skips them; an expression that cannot be
   evaluated counts as true when ordering (`v_xpath` reports it); `v_xpath` still visits and
   checks `must` below a false `when`.
-- **`error-app-tag` of `must` (§7.5.4.2):** only `error-message` is kept
-  (`Condition.message`); `error-app-tag` is not read or stored, so `validate()` cannot
-  report it with an issue. `error-message` and `error-app-tag` of the `when` statement do
-  not exist (§13: `when` has only `description` and `reference`).
+- **Error fields of `when` (§7.21.5):** `error-message` and `error-app-tag` of the `when` statement do not exist (§13: `when` has only `description` and `reference`).
 - **Done (2026-12-10):** `must` of nodes that exist only through a default (leaf or
   leaf-list value with a `default`, non-presence container without data) is checked
   (§7.5.3, §6.4.1, `v_xpath`); a false `when` on such a node (or an ancestor) makes it not
