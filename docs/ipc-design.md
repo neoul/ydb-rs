@@ -913,6 +913,8 @@ specifications (which are not in `docs/standards/`):
   each segment. `eth[name=e0]`, `eth[name='e0']` and `eth/e0` name one node. So a second
   provider can claim another spelling and write over the data of the owner, and a subscriber
   of one spelling does not get a write of another. The hub must make one form of each path.
+- **A key value with `/`:** the hub splits a path at each `/`, also inside `[...]`. So a
+  path cannot name the entry `eth[name=ge-0/0/1]`.
 - **Large messages:** a message larger than `max_frame` of the connection is not sent. A large
   call or answer gets `bad_value`. A large notification or snapshot closes the connection,
   because splitting is not built. The memory that a message of many small nodes needs is not
