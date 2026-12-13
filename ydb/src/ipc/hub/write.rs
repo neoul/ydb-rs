@@ -4,6 +4,7 @@ use super::*;
 use crate::error::ErrorDetail;
 use crate::ipc::message::Fault;
 use crate::ipc::op::Change;
+use store::Entry;
 
 impl Hub {
     /// The owner check of an edit or an event.
@@ -68,30 +69,48 @@ impl Hub {
                 }
             }
         }
+        if self.apply(out, datastore, &list, now)? {
+            self.changed(out, datastore, now);
+        }
+        Ok(())
+    }
+
+    /// Change the store, and tell the subscribers. True if something changed.
+    pub(super) fn apply(
+        &mut self,
+        out: &mut Vec<Out>,
+        datastore: &str,
+        list: &[Entry],
+        now: Instant,
+    ) -> Result<bool, Fault> {
         let s = self.stores.get_mut(datastore).expect("known datastore");
-        let done = s.edit(&list).map_err(|e| {
-            let (code, detail) = match &e {
-                EditError::Exists(p) => (
-                    Code::Exists,
-                    Some(Box::new(ErrorDetail::new("data-exists", p))),
-                ),
-                EditError::Missing(p) => (
-                    Code::Missing,
-                    Some(Box::new(ErrorDetail::new("data-missing", p))),
-                ),
-                EditError::Bad(_, d) => (Code::BadValue, d.clone()),
-                EditError::Invalid(_, d) => (Code::Invalid, d.clone()),
-                EditError::Storage(_) => (Code::StorageFailed, None),
-            };
-            Fault {
-                code,
-                message: e.message(),
-                detail,
-            }
-        })?;
+        let done = s.edit(list).map_err(refused)?;
+        let changed = !done.is_empty();
         for d in done {
             self.notify(out, datastore, &d.path, d.delete, d.payload, now);
         }
-        Ok(())
+        Ok(changed)
+    }
+}
+
+/// The answer for an edit that the store refused.
+pub(super) fn refused(e: EditError) -> Fault {
+    let (code, detail) = match &e {
+        EditError::Exists(p) => (
+            Code::Exists,
+            Some(Box::new(ErrorDetail::new("data-exists", p))),
+        ),
+        EditError::Missing(p) => (
+            Code::Missing,
+            Some(Box::new(ErrorDetail::new("data-missing", p))),
+        ),
+        EditError::Bad(_, d) => (Code::BadValue, d.clone()),
+        EditError::Invalid(_, d) => (Code::Invalid, d.clone()),
+        EditError::Storage(_) => (Code::StorageFailed, None),
+    };
+    Fault {
+        code,
+        message: e.message(),
+        detail,
     }
 }

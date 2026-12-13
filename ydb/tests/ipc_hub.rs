@@ -82,6 +82,7 @@ fn a_peer_gets_an_id_and_sees_the_datastores() {
             content: "all".into(),
             config_from: None,
             message_defaults: "keep".into(),
+            commit_to: None,
         }]
     );
     assert_eq!(p.lease(), Duration::from_millis(10_000));
@@ -894,4 +895,293 @@ fn a_reply_is_checked_below_a_container_without_data() {
         .unwrap_err();
     assert_eq!(e.code(), "invalid", "{e}");
     t.join().unwrap();
+}
+
+const CANDIDATE_MODULE: &str = r#"
+module cand {
+  yang-version 1.1;
+  namespace "urn:cand";
+  prefix c;
+  container sys {
+    leaf host { type string; }
+    leaf domain { type string; }
+    list port {
+      key name;
+      leaf name { type string; }
+      leaf mtu { type uint16; }
+      leaf speed { type uint16; mandatory true; }
+    }
+    list rule {
+      key id;
+      ordered-by user;
+      leaf id { type string; }
+    }
+    leaf-list dns { type string; }
+    leaf up { type leafref { path "../port/name"; } }
+  }
+}
+"#;
+
+fn candidate_datastores() -> Vec<DatastoreSpec> {
+    let config = |name: &str, commit_to: Option<&str>| DatastoreSpec {
+        schema: Some("cand".into()),
+        content: Some("config".into()),
+        commit_to: commit_to.map(str::to_owned),
+        ..DatastoreSpec::any(name)
+    };
+    vec![
+        config("running", None),
+        config("candidate", Some("running")),
+    ]
+}
+
+fn candidate_options(name: &str, datastores: Vec<DatastoreSpec>) -> HubOptions {
+    let dir = std::env::temp_dir().join(format!("ydb-cand-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cand.yang");
+    std::fs::write(&file, CANDIDATE_MODULE).unwrap();
+    HubOptions {
+        schemas: vec![SchemaSpec {
+            name: "cand".into(),
+            files: vec![file],
+            search: vec![],
+        }],
+        datastores,
+        ..HubOptions::default()
+    }
+}
+
+fn content(p: &mut Peer, datastore: &str) -> String {
+    p.get(datastore, "/sys").unwrap().yaml.unwrap_or_default()
+}
+
+const START: &str = "{host: a, domain: d, port: [{name: e0, speed: 1}, {name: e1, speed: 1}], \
+                     rule: [{id: r1}, {id: r2}], dns: [x], up: e0}";
+
+/// Put `START` in `running`.
+fn started(p: &mut Peer) {
+    p.merge("running", "/sys", START, false).unwrap();
+}
+
+#[test]
+fn a_commit_gives_running_the_content_of_the_candidate() {
+    let hub = Hub::start(candidate_options("commit", candidate_datastores()));
+    let mut ui = hub.peer("ui");
+    let mut program = hub.peer("portd");
+    started(&mut ui);
+    // a candidate without changes follows running
+    same_data(
+        &content(&mut ui, "candidate"),
+        &content(&mut program, "running"),
+    );
+    let edits = [
+        Edit::merge("/sys/port[name=e0]/mtu", "9000"),
+        Edit::delete("/sys/port[name=e1]"),
+        Edit::merge("/sys/port", "[{name: e2, speed: 2}]"),
+        Edit::delete("/sys/domain"),
+    ];
+    ui.edit("candidate", &edits, false).unwrap();
+    // a new order of a list of the user, and of a leaf-list
+    ui.delete("candidate", "/sys/rule").unwrap();
+    ui.merge("candidate", "/sys/rule", "[{id: r2}, {id: r1}]", false)
+        .unwrap();
+    ui.delete("candidate", "/sys/dns").unwrap();
+    ui.merge("candidate", "/sys/dns", "[y, x]", false).unwrap();
+    // nothing changes before the commit
+    assert!(content(&mut program, "running").contains("e1"));
+    let sub = program.subscribe("running", "/sys/**", false).unwrap();
+    wait_for(
+        &mut program,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    ui.commit("candidate").unwrap();
+    same_data(
+        &content(&mut ui, "running"),
+        &content(&mut program, "candidate"),
+    );
+    let running = content(&mut ui, "running");
+    assert!(running.contains("9000") && !running.contains("e1") && !running.contains("domain"));
+    assert!(
+        running.find("r2").unwrap() < running.find("r1").unwrap(),
+        "{running}"
+    );
+    // only what is different is told: not the host, which did not change
+    let mut paths = Vec::new();
+    loop {
+        let got = program.poll(Duration::from_millis(300)).unwrap();
+        if got.is_empty() {
+            break;
+        }
+        for i in got {
+            if let Incoming::Change { path, .. } = i {
+                paths.push(path);
+            }
+        }
+    }
+    assert!(
+        !paths.is_empty() && !paths.iter().any(|p| p.contains("host")),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn an_invalid_candidate_is_not_committed() {
+    let hub = Hub::start(candidate_options("invalid", candidate_datastores()));
+    let mut ui = hub.peer("ui");
+    started(&mut ui);
+    // incomplete content is fine in the candidate
+    ui.merge("candidate", "/sys/port", "[{name: e9}]", false)
+        .unwrap();
+    for e in [
+        ui.validate("candidate").unwrap_err(),
+        ui.commit("candidate").unwrap_err(),
+    ] {
+        assert_eq!((e.layer(), e.code()), (Layer::Schema, "invalid"), "{e}");
+        assert_eq!(e.error_tag(), "data-missing", "{e}");
+    }
+    assert!(!content(&mut ui, "running").contains("e9"));
+    ui.validate("running").unwrap();
+    ui.merge("candidate", "/sys/port[name=e9]/speed", "1", false)
+        .unwrap();
+    ui.validate("candidate").unwrap();
+    ui.commit("candidate").unwrap();
+    assert!(content(&mut ui, "running").contains("e9"));
+}
+
+#[test]
+fn discard_gives_the_candidate_the_content_of_running_again() {
+    let hub = Hub::start(candidate_options("discard", candidate_datastores()));
+    let mut ui = hub.peer("ui");
+    started(&mut ui);
+    ui.merge("candidate", "/sys/host", "b", false).unwrap();
+    // a change of running does not remove the changes of the candidate
+    ui.merge("running", "/sys/domain", "e", false).unwrap();
+    assert!(content(&mut ui, "candidate").contains("b"));
+    ui.discard("candidate").unwrap();
+    same_data(
+        &content(&mut ui, "candidate"),
+        &content(&mut hub.peer("x"), "running"),
+    );
+    // and after that it follows running
+    ui.merge("running", "/sys/domain", "f", false).unwrap();
+    assert!(content(&mut ui, "candidate").contains("f"));
+}
+
+#[test]
+fn a_lock_keeps_others_out_and_its_end_discards_the_changes() {
+    let hub = Hub::start(candidate_options("lock", candidate_datastores()));
+    let mut ui = hub.peer("ui");
+    let mut other = hub.peer("other");
+    started(&mut ui);
+    ui.merge("candidate", "/sys/host", "b", false).unwrap();
+    // a candidate with changes cannot be locked
+    assert_eq!(other.lock("candidate").unwrap_err().code(), "lock_denied");
+    ui.discard("candidate").unwrap();
+    for datastore in ["candidate", "running"] {
+        other.lock(datastore).unwrap();
+        let e = ui.commit("candidate").unwrap_err();
+        assert_eq!(e.code(), "in_use", "{e}");
+        other.unlock(datastore).unwrap();
+    }
+    ui.lock("candidate").unwrap();
+    assert_eq!(other.discard("candidate").unwrap_err().code(), "in_use");
+    ui.merge("candidate", "/sys/host", "c", false).unwrap();
+    ui.unlock("candidate").unwrap();
+    assert!(!content(&mut ui, "candidate").contains("host: c"));
+    // the same when the connection ends
+    let mut gone = hub.peer("gone");
+    gone.lock("candidate").unwrap();
+    gone.merge("candidate", "/sys/host", "z", false).unwrap();
+    drop(gone);
+    for _ in 0..50 {
+        if !content(&mut ui, "candidate").contains("host: z") {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the changes stayed");
+}
+
+#[test]
+fn a_commit_is_saved_with_running() {
+    let dir = std::env::temp_dir().join(format!("ydb-cand-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let datastores = || {
+        let mut d = candidate_datastores();
+        d[0].persist = Some(dir.clone());
+        d
+    };
+    {
+        let hub = Hub::start(candidate_options("saved", datastores()));
+        let mut ui = hub.peer("ui");
+        started(&mut ui);
+        ui.merge("candidate", "/sys/host", "saved", false).unwrap();
+        ui.commit("candidate").unwrap();
+    }
+    let hub = Hub::start(candidate_options("saved", datastores()));
+    let mut ui = hub.peer("ui");
+    // the candidate gets the content of running at the start
+    assert!(content(&mut ui, "candidate").contains("saved"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_operation_in_the_wrong_datastore_is_refused() {
+    let hub = Hub::start(candidate_options("wrong", candidate_datastores()));
+    let mut ui = hub.peer("ui");
+    assert_eq!(ui.commit("running").unwrap_err().code(), "bad_value");
+    assert_eq!(ui.discard("running").unwrap_err().code(), "bad_value");
+    assert_eq!(ui.commit("nowhere").unwrap_err().code(), "bad_value");
+    assert_eq!(
+        hub.peer("x").datastores()[1].commit_to.as_deref(),
+        Some("running")
+    );
+    let plain = Hub::start(HubOptions::default());
+    let e = plain.peer("ui").validate("main").unwrap_err();
+    assert_eq!(e.code(), "bad_value", "{e}");
+}
+
+#[test]
+fn settings_of_a_candidate_that_cannot_work_stop_the_hub() {
+    let change = |f: fn(&mut Vec<DatastoreSpec>)| {
+        let mut d = candidate_datastores();
+        f(&mut d);
+        match HubServer::new(candidate_options("bad", d)) {
+            Ok(_) => panic!("the hub started"),
+            Err(e) => e.to_string(),
+        }
+    };
+    for (bad, why) in [
+        (
+            change(|d| d[1].commit_to = Some("nowhere".into())),
+            "no datastore",
+        ),
+        (
+            change(|d| d[1].commit_to = Some("candidate".into())),
+            "itself",
+        ),
+        (
+            change(|d| d[0].commit_to = Some("candidate".into())),
+            "candidate itself",
+        ),
+        (
+            change(|d| d[1].write_permission = "owner".into()),
+            "write_permission=any",
+        ),
+        (change(|d| d[0].content = None), "content=config"),
+        (
+            change(|d| d[1].persist = Some("/tmp/never".into())),
+            "no `persist`",
+        ),
+        (
+            change(|d| {
+                let mut second = d[1].clone();
+                second.name = "other".into();
+                d.push(second);
+            }),
+            "more than one candidate",
+        ),
+    ] {
+        assert!(bad.contains(why), "{why}: {bad}");
+    }
 }

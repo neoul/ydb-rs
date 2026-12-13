@@ -62,7 +62,7 @@ ends with the connection.
 
 - The holder is a peer, not a NETCONF session (O5). Until that changes, a daemon with several
   sessions must keep them apart itself.
-- The hub has no `candidate`, so the rule about a changed `candidate` does not apply.
+- The rules for the lock of a candidate are in [candidate-design.md](candidate-design.md).
 - There is no `kill-session`. No peer can break the lock of another peer.
 
 ## Tests
@@ -76,6 +76,5 @@ Not built:
 
 - partial lock (RFC 5717), a time limit for a lock, permission to write (O6)
 - a session id for the lock holder (O5)
-- schema, validation, `candidate`, `commit`, `copy` (approach C)
-- saved data (`persist`): the data of an `any` datastore is lost when the hub stops
+- `copy` (see [candidate-design.md](candidate-design.md))
 - events in an `any` datastore

@@ -160,6 +160,8 @@ pub struct DatastoreInfo {
     /// `add`: the hub adds default values to `call` and `event` messages. With `keep`, the
     /// program that gets a message adds them itself.
     pub message_defaults: String,
+    /// The datastore that a `commit` of this candidate changes.
+    pub commit_to: Option<String>,
 }
 
 /// A connection to the hub.
@@ -256,6 +258,7 @@ impl Peer {
                                 content: i.content,
                                 config_from: i.config_from,
                                 message_defaults: i.message_defaults,
+                                commit_to: i.commit_to,
                             })
                             .collect();
                         Ok(peer)
@@ -517,6 +520,29 @@ impl Peer {
     /// Give up the lock. The error is `lock_denied` if this peer does not hold it.
     pub fn unlock(&mut self, datastore: &str) -> Result<()> {
         self.run(Operation::Unlock {
+            datastore: datastore.into(),
+        })
+    }
+
+    /// Give the `commit_to` datastore of `candidate` the content of the candidate
+    /// (RFC 6241 §8.3.4.1). The hub checks all of the candidate first. Success means that
+    /// the datastore has the content, not that a program applied it.
+    pub fn commit(&mut self, candidate: &str) -> Result<()> {
+        self.run(Operation::Commit {
+            datastore: candidate.into(),
+        })
+    }
+
+    /// Give `candidate` the content of its `commit_to` datastore again.
+    pub fn discard(&mut self, candidate: &str) -> Result<()> {
+        self.run(Operation::Discard {
+            datastore: candidate.into(),
+        })
+    }
+
+    /// Check all of `datastore` against its schema. Nothing changes.
+    pub fn validate(&mut self, datastore: &str) -> Result<()> {
+        self.run(Operation::Validate {
             datastore: datastore.into(),
         })
     }

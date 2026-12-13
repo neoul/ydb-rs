@@ -5,6 +5,7 @@
 //! no I/O, so every rule is tested without sockets; [`server`] connects it to
 //! the transport.
 
+mod candidate;
 pub(crate) mod claims;
 mod config;
 mod delivery;
@@ -27,7 +28,7 @@ mod undo;
 mod write;
 
 use crate::ipc::message::{complete, Fault};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -89,6 +90,8 @@ pub(crate) struct Hub {
     permissions: HashMap<String, Permission>,
     reqs: Requests,
     limits: Limits,
+    /// The candidates that have changes which are not committed.
+    dirty: HashSet<String>,
 }
 
 /// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
@@ -115,6 +118,40 @@ fn check_pair(d: &Datastore, all: &[Datastore]) -> Result<(), String> {
         Some(c) if c.content != "config" => fail(format!("`{from}` needs `content=config`")),
         Some(c) if c.schema != d.schema => fail(format!("`{from}` does not have the same schema")),
         Some(_) => Ok(()),
+    }
+}
+
+/// The `commit_to` of datastore `d` (docs/candidate-design.md).
+fn check_candidate(d: &Datastore, all: &[Datastore], schemas: &Schemas) -> Result<(), String> {
+    let Some(to) = &d.commit_to else {
+        return Ok(());
+    };
+    let fail = |m: String| Err(format!("datastore `{}`: {m}", d.name));
+    let conventional = |c: &Datastore| c.write_permission == "any" && c.content == "config";
+    let Some(target) = all.iter().find(|c| c.name == *to) else {
+        return fail(format!("`commit_to`: no datastore `{to}`"));
+    };
+    if target.name == d.name {
+        fail("`commit_to` names the datastore itself".into())
+    } else if target.commit_to.is_some() {
+        fail(format!("`{to}` is a candidate itself"))
+    } else if !conventional(d) || !conventional(target) {
+        fail(format!(
+            "`commit_to` needs `write_permission=any` and `content=config` here and in `{to}`"
+        ))
+    } else if target.schema != d.schema {
+        fail(format!("`{to}` does not have the same schema"))
+    } else if all
+        .iter()
+        .filter(|c| c.commit_to.as_ref() == Some(to))
+        .count()
+        > 1
+    {
+        fail(format!("`{to}` has more than one candidate"))
+    } else if schemas.save.get(&d.name).is_some_and(|s| s.dir.is_some()) {
+        fail("a candidate has no `persist`".into())
+    } else {
+        Ok(())
     }
 }
 
@@ -167,13 +204,14 @@ impl Hub {
                 }
             };
             check_pair(i, &cfg.datastores)?;
+            check_candidate(i, &cfg.datastores, schemas)?;
             let backend: Box<dyn Backend> = Box::new(schemas.store(i, &permission)?);
             permissions.insert(i.name.clone(), permission);
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }
         }
-        Ok(Hub {
+        let mut hub = Hub {
             cfg,
             dir: Directory::new(),
             conns: HashMap::new(),
@@ -184,7 +222,10 @@ impl Hub {
             permissions,
             reqs: Requests::default(),
             limits: Limits::default(),
-        })
+            dirty: HashSet::new(),
+        };
+        hub.fill_candidates()?;
+        Ok(hub)
     }
 
     pub(crate) fn peers(&self) -> &Directory {
@@ -419,6 +460,22 @@ impl Hub {
             }
             Operation::Unlock { datastore } => {
                 let r = self.unlock(peer, &datastore);
+                if r.is_ok() {
+                    // the changes go with the lock (RFC 6241 §8.3.5.2)
+                    self.drop_changes(out, &datastore, now);
+                }
+                self.reply(out, conn, id, r.map(|_| None), now);
+            }
+            Operation::Commit { datastore } => {
+                let r = self.commit(out, peer, &datastore, now);
+                self.reply(out, conn, id, r.map(|_| None), now);
+            }
+            Operation::Discard { datastore } => {
+                let r = self.discard(out, peer, &datastore, now);
+                self.reply(out, conn, id, r.map(|_| None), now);
+            }
+            Operation::Validate { datastore } => {
+                let r = self.validate(&datastore);
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
             Operation::Unknown { name } => {
@@ -469,7 +526,9 @@ impl Hub {
         self.by_peer.remove(&peer);
         self.dir.remove(&peer);
         self.subs.remove_conn(conn);
-        self.unlock_all(&peer);
+        for datastore in self.unlock_all(&peer) {
+            self.drop_changes(&mut out, &datastore, now);
+        }
         // Requests it asked: the owner is told to stop.
         for p in self.reqs.remove_from(&peer) {
             let m = cancel_of(p.id, &peer);

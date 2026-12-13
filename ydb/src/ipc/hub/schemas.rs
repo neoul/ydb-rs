@@ -82,7 +82,8 @@ impl Schemas {
             .get(schema)
             .ok_or_else(|| format!("datastore `{name}`: no schema `{schema}`"))?;
         let full = match level {
-            None => matches!(permission, Permission::Any { .. }),
+            // a candidate can hold content that is not complete yet
+            None => matches!(permission, Permission::Any { .. }) && d.commit_to.is_none(),
             Some("syntax") => false,
             Some("full") => true,
             Some(o) => {
