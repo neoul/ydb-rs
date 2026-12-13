@@ -389,7 +389,9 @@ them except `denied` and `invalid` when the owner or the datastore says so (my c
 | `connection_lost` | the connection to the hub closed while the call was pending | the local library |
 | `not_owner` | an `edit` by a peer that does not own the node (option `reject`) | hub |
 | `denied` | the owner or the datastore refuses (not allowed) | owner or hub |
-| `invalid` | the value fails validation, or `create` or `delete` of an `edit` cannot be done | hub or owner |
+| `invalid` | the value fails validation, or another rule of the edit does not permit it | hub or owner |
+| `exists` | a `create` of an `edit` found the data | hub |
+| `missing` | the data that a `delete`, `none` or `call` needs is not there | hub |
 | `unknown_op` | the hub does not know the `op` | hub |
 | `lock_denied` | the lock is not free, or the peer does not hold it | hub |
 | `in_use` | another peer holds the lock of the datastore | hub |

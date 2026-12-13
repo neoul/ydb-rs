@@ -42,14 +42,6 @@ impl fmt::Display for Layer {
     }
 }
 
-/// `<layer> <error-tag>: <path>: <message>`.
-pub(crate) fn text_form(layer: Layer, tag: &str, path: Option<&str>, message: &str) -> String {
-    match path {
-        Some(p) => format!("{layer} {tag}: {p}: {message}"),
-        None => format!("{layer} {tag}: {message}"),
-    }
-}
-
 /// Errors returned by ydb operations.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -208,16 +200,20 @@ impl std::error::Error for Error {
     }
 }
 
-/// The text form `<layer> <error-tag>: <path>: <message>`.
+/// The text form `<layer> <error-tag> (<code>): <path>: <message>`.
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let path = self.error_path();
-        f.write_str(&text_form(
+        write!(
+            f,
+            "{} {} ({}): ",
             self.layer(),
             self.error_tag(),
-            path.as_deref(),
-            &self.message(),
-        ))
+            self.code()
+        )?;
+        if let Some(p) = self.error_path() {
+            write!(f, "{p}: ")?;
+        }
+        f.write_str(&self.message())
     }
 }
 
@@ -254,6 +250,35 @@ impl Error {
                 .as_ref()
                 .and_then(|d| d.layer)
                 .unwrap_or_else(|| of_code(code).0),
+        }
+    }
+
+    /// The class of the error, for a program. The hub and the library use the same codes
+    /// (docs/error-model-design.md).
+    pub fn code(&self) -> &str {
+        match self {
+            Error::Yaml(_) | Error::Protocol(_) => "bad_request",
+            Error::NotConnected(_) => "connection_lost",
+            Error::Io(_) => "io_error",
+            Error::InvalidAddress(_) | Error::InvalidFlags(_) | Error::AlreadyConnected(_) => {
+                "bad_address"
+            }
+            Error::Timeout => "timeout",
+            Error::LockDenied { .. } => "lock_denied",
+            Error::InUse(_) => "in_use",
+            Error::DataExists(_) => "exists",
+            Error::NotFound(_) | Error::DataMissing(_) => "missing",
+            Error::InvalidPath(_) | Error::PathMismatch(_) => "bad_path",
+            Error::InvalidValue(_)
+            | Error::Deserialize(_)
+            | Error::Serialize(_)
+            | Error::Conflict(_)
+            | Error::BadAttribute(_)
+            | Error::UnknownAttribute(_)
+            | Error::Validation(_)
+            | Error::Constraint(_) => "invalid",
+            Error::Schema { .. } | Error::ModuleNotFound { .. } => "bad_module",
+            Error::Remote { code, .. } => code,
         }
     }
 
@@ -376,6 +401,8 @@ pub(crate) fn of_code(code: &str) -> (Layer, &'static str) {
             (Layer::Transport, "operation-not-supported")
         }
         "connection_lost" => (Layer::Transport, "operation-failed"),
+        "exists" => (Layer::Data, "data-exists"),
+        "missing" => (Layer::Data, "data-missing"),
         "not_owner" | "denied" | "unauthorized" => (Layer::Protocol, "access-denied"),
         "busy" => (Layer::Protocol, "resource-denied"),
         "lock_denied" => (Layer::Protocol, "lock-denied"),

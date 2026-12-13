@@ -399,10 +399,10 @@ fn a_peer_makes_several_changes_at_once_or_none() {
 
     // `create` of what is there refuses the whole edit
     let edits = [Edit::merge("/a/z", "3"), Edit::create("/a/y", "4")];
-    assert_eq!(code(p.edit("main", &edits, false).unwrap_err()), "invalid");
+    assert_eq!(code(p.edit("main", &edits, false).unwrap_err()), "exists");
     assert_eq!(p.get("main", "/a").unwrap().yaml.unwrap(), after);
     // so does `delete` of what is not there
-    assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "invalid");
+    assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "missing");
 
     // a datastore without a schema has no `insert` and the hub has no `none`
     let insert = [Edit::merge("/a/z", "3").with_insert(Insert::First)];
@@ -426,7 +426,7 @@ fn delete_needs_a_node_and_remove_does_not() {
     p.remove("main", "/a/x").unwrap();
     assert_eq!(p.get("main", "/a/x").unwrap().yaml, None);
     p.remove("main", "/a/x").unwrap();
-    assert_eq!(code(p.delete("main", "/a/x").unwrap_err()), "invalid");
+    assert_eq!(code(p.delete("main", "/a/x").unwrap_err()), "missing");
     p.delete("main", "/a/y").unwrap();
     // only the owner removes
     let mut other = hub.peer("other");

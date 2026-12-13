@@ -31,12 +31,17 @@ pub(super) fn check(
 ) -> Result<(), Fault> {
     let at = to_string(path);
     let invalid = |message: String, mut detail: ErrorDetail| {
-        // a missing node is about the data, each other refusal about the schema
-        if detail.error_tag.as_deref() != Some("data-missing") {
+        // a node that is not there is about the data, each other refusal about the schema
+        let code = if detail.layer == Some(Layer::Data)
+            && detail.error_tag.as_deref() == Some("data-missing")
+        {
+            Code::Missing
+        } else {
             detail.layer = Some(Layer::Schema);
-        }
+            Code::Invalid
+        };
         Fault {
-            code: Code::Invalid,
+            code,
             message,
             detail: Some(Box::new(detail)),
         }

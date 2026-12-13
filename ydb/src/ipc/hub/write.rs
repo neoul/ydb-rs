@@ -72,11 +72,11 @@ impl Hub {
         let done = s.edit(&list).map_err(|e| {
             let (code, detail) = match &e {
                 EditError::Exists(p) => (
-                    Code::Invalid,
+                    Code::Exists,
                     Some(Box::new(ErrorDetail::new("data-exists", p))),
                 ),
                 EditError::Missing(p) => (
-                    Code::Invalid,
+                    Code::Missing,
                     Some(Box::new(ErrorDetail::new("data-missing", p))),
                 ),
                 EditError::Bad(_, d) => (Code::BadRequest, d.clone()),

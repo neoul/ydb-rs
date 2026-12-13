@@ -14,7 +14,6 @@ their names. It does not copy the NETCONF layers.
 - A message has two prefixes, for example `invalid: validation error: ...`.
 - A transaction and a commit of `Yangdb` make `Error::Validation` from the text of an issue.
   The tag, the app tag and the path are lost.
-- `docs/ipc-design.md` lists `connection_lost`. No code makes it.
 
 ## Layers
 
@@ -34,20 +33,26 @@ The library (`Error`) and the hub (`reply`) give the same fields.
 | Field | Content | Always present |
 |---|---|---|
 | `layer` | one of the four layers | yes |
+| `code` | the class for a program, the same in the library and the hub | yes |
 | `error_tag` | a tag of RFC 6241 Appendix A | yes |
 | `error_app_tag` | the tag of the module or of the standard | no |
 | `error_path` | the node | no |
 | `message` | the reason for people, without the path and without a prefix | yes |
 | `error_info` | name and value pairs | no |
 
-The `code` of a `reply` stays. It is more exact than the tag for the `protocol` layer.
+The `code` is more exact than the tag. For example, `no_owner`, `owner_lost`, `timeout` and
+`storage_failed` all have the tag `operation-failed`. `Error::code` gives it. The codes are
+`bad_request`, `unknown_op`, `connection_lost`, `bad_address`, `io_error`, `timeout`,
+`no_owner`, `owner_lost`, `storage_failed`, `not_owner`, `denied`, `busy`, `lock_denied`,
+`in_use`, `exists`, `missing`, `bad_path`, `invalid` and `bad_module`. The `hello` exchange
+has its own codes.
 
-The text form is `<layer> <error_tag>: <path>: <message>`:
+The text form is `<layer> <error_tag> (<code>): <path>: <message>`:
 
 ```
-schema invalid-value: /ports/limit: `abc` is not a valid uint8
-protocol lock-denied: `fan` (fan.1) holds the lock of `running`
-data data-exists: .ports.limit: data exists
+schema invalid-value (invalid): /ports/limit: `abc` is not a valid uint8
+protocol lock-denied (lock_denied): `fan` (fan.1) holds the lock of `running`
+data data-exists (exists): .ports.limit: data exists
 ```
 
 The hub shows a path in the `/` form and the library in the `.` form. Each uses its input form.
@@ -100,7 +105,6 @@ let xml = e.to_xml();
 
 ## Remaining work
 
-- `docs/ipc-design.md` lists `connection_lost`. No code makes it.
 - A code of the hub gives the tag. `bad_request` gives `transport malformed-message` for each
   case, also for a value that is out of range.
 - A mounted schema: the path of an error is relative to the mount point.

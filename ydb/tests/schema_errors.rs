@@ -45,7 +45,8 @@ fn syntax_error(test: &str, text: &str) -> (usize, String) {
     let f = write(test, "bad", text);
     let err = SchemaSet::new().load_file(&f).unwrap_err();
     assert!(
-        err.to_string().starts_with("schema operation-failed: "),
+        err.to_string()
+            .starts_with("schema operation-failed (bad_module): "),
         "{err}"
     );
     let (file, line, msg) = schema_err(err);
@@ -171,7 +172,7 @@ fn file_without_module_or_submodule_has_line_zero() {
     assert_eq!(
         err.to_string(),
         format!(
-            "schema operation-failed: {}: no module or submodule statement",
+            "schema operation-failed (bad_module): {}: no module or submodule statement",
             f.display()
         )
     );

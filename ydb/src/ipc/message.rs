@@ -21,6 +21,10 @@ pub(crate) enum Code {
     NotOwner,
     Denied,
     Invalid,
+    /// A `create` found that the data exists.
+    Exists,
+    /// The data that the request needs does not exist.
+    Missing,
     Busy,
     UnknownType,
     UnknownOp,
@@ -43,6 +47,8 @@ impl Code {
             Code::NotOwner => "not_owner",
             Code::Denied => "denied",
             Code::Invalid => "invalid",
+            Code::Exists => "exists",
+            Code::Missing => "missing",
             Code::Busy => "busy",
             Code::UnknownType => "unknown_type",
             Code::UnknownOp => "unknown_op",
@@ -62,6 +68,8 @@ impl Code {
             Code::NotOwner,
             Code::Denied,
             Code::Invalid,
+            Code::Exists,
+            Code::Missing,
             Code::Busy,
             Code::UnknownType,
             Code::UnknownOp,

@@ -44,8 +44,18 @@ fn each_error_has_a_layer_a_tag_and_one_text_form() {
     assert_eq!(e.error_path().as_deref(), Some(".ports.limit"));
     assert_eq!(
         e.to_string(),
-        "schema invalid-value: .ports.limit: `abc` is not a valid uint8"
+        "schema invalid-value (invalid): .ports.limit: `abc` is not a valid uint8"
     );
+    assert_eq!(e.code(), "invalid");
+    for (e, code) in [
+        (Error::Timeout, "timeout"),
+        (Error::DataExists(".a".into()), "exists"),
+        (Error::NotFound(".a".into()), "missing"),
+        (Error::NotConnected("x".into()), "connection_lost"),
+        (Error::InUse("x".into()), "in_use"),
+    ] {
+        assert_eq!(e.code(), code, "{e}");
+    }
     for (e, layer, tag) in [
         (
             db.write("a: [").unwrap_err(),
@@ -59,7 +69,8 @@ fn each_error_has_a_layer_a_tag_and_one_text_form() {
     ] {
         assert_eq!((e.layer(), e.error_tag()), (layer, tag), "{e}");
         assert!(
-            e.to_string().starts_with(&format!("{layer} {tag}: ")),
+            e.to_string()
+                .starts_with(&format!("{layer} {tag} ({}): ", e.code())),
             "{e}"
         );
     }

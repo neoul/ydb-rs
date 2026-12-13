@@ -142,7 +142,7 @@ fn a_peer_that_does_not_own_the_path_is_refused() {
     let o = peer(&d, &["merge", "/svc", "a: 1"]);
     assert!(!o.status.success());
     assert!(
-        err(&o).contains("protocol access-denied: /svc: owned by another peer"),
+        err(&o).contains("protocol access-denied (not_owner): /svc: owned by another peer"),
         "{}",
         err(&o)
     );
@@ -185,7 +185,7 @@ fn a_request_without_an_owner_fails_with_its_code() {
     let o = peer(&d, &["call", "/nobody", "--timeout", "500"]);
     assert!(!o.status.success());
     assert!(
-        err(&o).contains("protocol operation-failed: nobody owns"),
+        err(&o).contains("protocol operation-failed (no_owner): nobody owns"),
         "{}",
         err(&o)
     );
@@ -416,9 +416,13 @@ fn any_datastore_is_written_without_a_claim_and_locked_by_a_command() {
     assert_eq!(line, "locked running\n");
     let o = peer(&d, &["merge", "/a", "v: 2"]);
     assert!(!o.status.success());
-    assert!(err(&o).contains("protocol in-use:"), "{}", err(&o));
+    assert!(err(&o).contains("protocol in-use (in_use):"), "{}", err(&o));
     let o = peer(&d, &["lock"]);
-    assert!(err(&o).contains("protocol lock-denied:"), "{}", err(&o));
+    assert!(
+        err(&o).contains("protocol lock-denied (lock_denied):"),
+        "{}",
+        err(&o)
+    );
     let _ = l.kill();
     let _ = l.wait();
     let end = Instant::now() + Duration::from_secs(10);
@@ -495,5 +499,8 @@ fn ypeer_says_which_constraint_failed() {
     let o = peer(&d, &["merge", "/n", "x"]);
     assert!(!o.status.success());
     let e = err(&o);
-    assert!(e.contains("ypeer: schema invalid-value: /n: `x`"), "{e}");
+    assert!(
+        e.contains("ypeer: schema invalid-value (invalid): /n: `x`"),
+        "{e}"
+    );
 }

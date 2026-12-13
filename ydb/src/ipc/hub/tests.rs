@@ -1257,9 +1257,9 @@ fn an_edit_applies_all_its_entries_and_tells_each_change() {
 fn an_edit_with_one_bad_entry_changes_nothing_and_tells_nobody() {
     let (mut s, p, ui) = watched();
     let before = content_of(&mut s, p, "/a");
-    for (id, last) in [
-        (3, change(EditKind::Create, "/a/y", Some("5"))),
-        (4, change(EditKind::Delete, "/a/none", None)),
+    for (id, last, code) in [
+        (3, change(EditKind::Create, "/a/y", Some("5")), Code::Exists),
+        (4, change(EditKind::Delete, "/a/none", None), Code::Missing),
     ] {
         let edits = vec![
             merge("/a/z", "3"),
@@ -1267,7 +1267,7 @@ fn an_edit_with_one_bad_entry_changes_nothing_and_tells_nobody() {
             last,
         ];
         s.ask(p, Some(id), edit("main", edits, false));
-        assert_eq!(s.ack_err(p, id), Code::Invalid);
+        assert_eq!(s.ack_err(p, id), code);
         assert_eq!(content_of(&mut s, p, "/a"), before);
         s.none(ui);
     }
@@ -1384,7 +1384,7 @@ fn each_peer_writes_an_any_datastore_and_the_others_see_it() {
         change(EditKind::Delete, "/none", None),
     ];
     s.ask(a, Some(4), edit("running", edits, true));
-    assert_eq!(s.ack_err(a, 4), Code::Invalid);
+    assert_eq!(s.ack_err(a, 4), Code::Missing);
     assert_eq!(read(&mut s, a, "/sys/name"), Some(Value::scalar("r2")));
 }
 
@@ -1559,10 +1559,12 @@ impl Sim {
     fn refusal(&mut self, c: u64) -> String {
         match self.take(c) {
             Message::Reply { reply, .. } => match reply.result {
-                Err((Code::Invalid, m)) => match reply.detail.and_then(|d| d.error_path) {
-                    Some(p) => format!("{p}: {m}"),
-                    None => m,
-                },
+                Err((Code::Invalid | Code::Missing, m)) => {
+                    match reply.detail.and_then(|d| d.error_path) {
+                        Some(p) => format!("{p}: {m}"),
+                        None => m,
+                    }
+                }
                 other => panic!("{other:?}"),
             },
             other => panic!("{other:?}"),
