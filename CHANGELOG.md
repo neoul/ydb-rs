@@ -49,6 +49,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- The `max_frame` of a hub and of a peer is at most 32 MiB. The hub applies the `max_frame` of
+  each connection to what it sends.
 - `DatastoreSpec` and `DatastoreInfo` have the new fields `content`, `config_from`, `message_defaults` and `commit_to`. A struct literal needs them.
 - **The text of an error** is `<layer> <error-tag> (<code>): <path>: <message>`. The hub gives the codes `exists` and `missing` where it gave `invalid`. It gives `bad_value` where it gave `bad_request` for a value that does not fit. Prefixes such as `validation error:` are not in the text. `Error::error_tag` returns `&str`. `Error::error_path` of a library error gives the `.` form of the path. A transaction and a commit of `Yangdb` give `Error::Constraint`.
 - **Schema errors of a write** are `Error::Constraint(Issue)`, not `Error::Validation`. `Issue` is `non_exhaustive`, `Error::Remote` has a `detail` field, `Type::check` returns a `TypeError`, and `error_tag` and `error_app_tag` return `Option<&str>`.
