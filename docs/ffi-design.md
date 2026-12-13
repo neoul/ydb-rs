@@ -143,23 +143,47 @@ report. A copy without one `ydbx_content_free` gave a leak report. Build the C p
 
 ## Steps
 
-Each step has tests with success and failure cases.
-
-1. Crate `ydbx`, `ydbx.h` and the functions of `Peer`. C programs run against a real hub.
-   Done.
+1. The C library (`ydbx`, `ydbx.h`, C tests and examples). Done.
 2. Python.
-3. C++, Go and Node.
+3. C++.
+4. Go.
+5. Node (TypeScript).
+
+Python is first: `ctypes` needs no compiler, so it shows fast where the ABI is not easy to
+use. Each step is one branch and one pull request.
+
+### Plan for the other languages
+
+The plan is a proposal. Nothing of it is built.
+
+Rules for each step:
+
+- The wrapper finds the library with the environment variable `YDBX_LIBRARY`, then with the
+  search of the system.
+- The tests do the same things as the C tests: data, events and calls, refused arguments, and
+  a hub that goes away. Each uses a real hub, without a mock.
+- `provider` and `consumer` examples that work with the C examples too.
+- A wrapper that declares the structs again (Python, Node) has a test that compares their
+  sizes with the sizes of C.
+- `make test-bindings` runs these tests. `cargo test` then does not need Python, Go or Node.
+
+| Step | Where | Content | Needs |
+|---|---|---|---|
+| Python | `ydbx/python/` | package `ydbx` on `ctypes`. `Peer` is a context manager with `fileno()`, so `select` and `asyncio` can watch it. A failure is an exception with `code`, `error_tag` and `error_path`. Data is YAML text. Tests with `unittest`. | Python 3.12 is here |
+| C++ | `ydbx/include/ydbx.hpp` | C++17, one header. Classes free their objects, failures are exceptions, and an absent value is `std::optional`. | `g++` 13 is here |
+| Go | `ydbx/go/` | `cgo`. One goroutine owns a peer. Events arrive on a channel. | Go is not installed |
+| Node | `ydbx/node/` | TypeScript on `koffi`. The peer lives in a worker thread, and each function returns a `Promise`. | Node 24 is here. `koffi` comes from the npm registry. |
 
 ## Open questions
 
-- Which language comes next?
-- Node: `get`, `edit` and `call` block until the reply. A worker thread can hold the peer, or
-  the library can get functions that send a request and give the reply in `poll`.
+- Node: is a worker thread good enough, or must the library get functions that send a request
+  and give the reply in `poll`?
 - How does a program get the library: a build from source, or binaries for some targets?
+  A package for PyPI or npm needs binaries.
 
 ## Remaining work
 
-- Steps 2 and 3.
+- Steps 2 to 5.
 - No automatic memory check, and no check of the Rust code of `ydbx` with a sanitizer.
 - `ydbx_error` has no `error-info`.
 - No install step: no `pkg-config` file and no `soname` with a version.
