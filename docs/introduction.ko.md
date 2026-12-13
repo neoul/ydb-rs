@@ -184,7 +184,7 @@ hub 하나가 active, 나머지가 standby입니다.
 |---|---|
 | 만든 것 | YAML data tree library, YANG parser와 검증, XPath(`when`, `must`), JSON·XML·CBOR 입출력, hub(`yhub`)와 peer(`ypeer`): datastore, 구독, lock, `candidate`/`commit`, 저장 |
 | 설계만 한 것 | configuration executor |
-| 만들지 않은 것 | `netconfd`, `gnmid`, `restconfd`, hub 이중화, authentication과 authorization, TypeScript의 peer library (C, C++, Python, Go는 있음) |
+| 만들지 않은 것 | `netconfd`, `gnmid`, `restconfd`, hub 이중화, authentication과 authorization |
 
 ## 더 읽기
 

@@ -1,7 +1,7 @@
 # libydbx design: a C ABI for other languages
 
-Status: the C library (crate `ydbx`), the C++ header, and the Python and Go packages are
-built. The wrapper for Node is not. The owner chose the name `libydbx`, to keep it apart from the original `libydb`.
+Status: the C library (crate `ydbx`), the C++ header, and the Python, Go and Node packages
+are built. The owner chose the name `libydbx`, to keep it apart from the original `libydb`.
 
 ## Goal
 
@@ -100,7 +100,7 @@ thread that returns a status.
 | Language | Event loop |
 |---|---|
 | Python | `loop.add_reader(peer.fd(), ...)` of `asyncio` |
-| Node | a watch of the fd. A blocking call stops the main thread, so see "Open questions". |
+| Node | a thread of the package waits for the fd with `poll(2)`. |
 | Go | a goroutine that owns the peer and sends the events to a channel |
 | C, C++ | `poll` or `epoll` |
 
@@ -147,14 +147,14 @@ report. A copy without one `ydbx_content_free` gave a leak report. Build the C p
 2. Python. Done.
 3. C++. Done.
 4. Go. Done.
-5. Node (TypeScript).
+5. Node (TypeScript). Done.
 
 Python is first: `ctypes` needs no compiler, so it shows fast where the ABI is not easy to
 use. Each step is one branch and one pull request.
 
 ### Plan for the other languages
 
-The plan is a proposal. The Python, C++ and Go steps are built.
+All steps of the plan are built.
 
 Rules for each step:
 
@@ -175,18 +175,23 @@ Rules for each step:
 | Python (built) | `ydbx/python/` | package `ydbx` on `ctypes`. `Peer` is a context manager with `fileno()`, so `select` and `asyncio` can watch it. A failure is an exception with `code`, `error_tag` and `error_path`. Data is YAML text. Tests with `unittest`, run by `ydbx/python/run_tests.py`. | Python 3.12 is tested. Older versions are not. |
 | C++ (built) | `ydbx/include/ydbx.hpp`, tests and examples in `ydbx/cpp/` | C++17, one header. A `Peer` can move and cannot copy. Failures are exceptions with `code`, `error_tag` and `error_path`, and an absent value is `std::optional`. `erase` is `ydbx_delete`, because `delete` is a word of C++. | `g++` 13 is tested. Other compilers are not. |
 | Go (built) | `ydbx/go/` | package `ydbx` on `cgo`. One goroutine owns the peer on one OS thread, because the error detail is of the thread. Goroutines share the `Peer`, and it runs their calls one at a time. What arrives without a call is on the `Events()` channel. A failure is an `*Error` with `Code`, `ErrorTag` and `ErrorPath`, and `errors.Is` tells its kind. `CallContext` takes a `context.Context`: its deadline is the timeout, and a cancel ends the wait for a turn. Tests with `go test -race`. | A program sets `CGO_LDFLAGS` to find `libydbx`. Go 1.27 is tested. |
-| Node | `ydbx/node/` | TypeScript on `koffi`. The peer lives in a worker thread, and each function returns a `Promise`. | Node 24 is here. `koffi` comes from the npm registry. |
+| Node (built) | `ydbx/node/` | TypeScript on `koffi`. Each peer lives in a worker thread, so no function blocks the event loop, and each function returns a `Promise`. The thread waits in `poll(2)` on the fd and on a pipe that the main thread writes to. It does not use `koffi.node.poll`: with `koffi` 3.5.0, a thread that ends with such a watch open stops the process with a segmentation fault. Events come from `events()` or `nextEvent()`. An `AbortSignal` ends a call that waits for its turn. Tests with `node:test`. | `koffi` and TypeScript come from the npm registry. Node 24 on Linux with glibc is tested. |
 
 ## Open questions
 
-- Node: is a worker thread good enough, or must the library get functions that send a request
-  and give the reply in `poll`?
+- Must the library get functions that send a request and give the reply in `poll`? Then
+  Node needs no thread for each peer, and a call can run while others wait
+  ([architecture.md](architecture.md), O16).
 - How does a program get the library: a build from source, or binaries for some targets?
   A package for PyPI or npm needs binaries.
 
 ## Remaining work
 
-- Step 5.
+- Node: for now the package is a sample in this repository (owner). Another project cannot
+  install it, because Node does not run TypeScript under `node_modules`. A build step to
+  JavaScript is a choice for later. It loads `libc.so.6`, so it needs Linux with
+  glibc. The thread of a peer wakes each 200 ms when nothing arrives. A long `call` makes
+  the other calls of the same peer wait, and events that are not read stay in memory.
 - To consider: a function that cancels a call.
   - Now: `ydbx_call` ends only with a reply or its timeout. A wrapper can cancel only a call
     that was not sent (Go `CallContext`).

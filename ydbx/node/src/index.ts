@@ -1,0 +1,282 @@
+// A peer of the ydb hub for Node, with koffi on libydbx (docs/ffi-design.md).
+//
+// Set YDBX_LIBRARY to the file of libydbx, or put it in the search path of the system.
+// Data is YAML text. A failure is a YdbxError.
+//
+// Each peer has a worker thread that owns it, so no function blocks the event loop. The
+// worker runs the calls of a peer one at a time, in order. A long call makes the other
+// calls of the same peer wait. An open peer keeps the process alive: close it.
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
+
+import type {
+  Change, Content, Datastore, EditOptions, ErrorKind, Event, Failure, OnLost, Options, PeerSummary,
+} from "./types.ts";
+import { closePipe, openPipe, wake, type Pipe } from "./wake.ts";
+
+export type * from "./types.ts";
+
+export class YdbxError extends Error {
+  kind: ErrorKind;
+  code: string;
+  errorTag: string;
+  errorAppTag: string;
+  errorPath: string;
+
+  constructor(failure: Failure) {
+    super(failure.code ? `${failure.message} (${failure.code})` : failure.message);
+    this.name = "YdbxError";
+    this.kind = failure.kind;
+    this.code = failure.code;
+    this.errorTag = failure.errorTag;
+    this.errorAppTag = failure.errorAppTag;
+    this.errorPath = failure.errorPath;
+  }
+}
+
+function refuse(kind: ErrorKind, message: string): YdbxError {
+  return new YdbxError({ kind, message, code: "", errorTag: "", errorAppTag: "", errorPath: "" });
+}
+
+interface Job {
+  op: string;
+  args: unknown[];
+  resolve: (value: any) => void;
+  reject: (error: unknown) => void;
+  cancel?: () => void; // removes the listener of the signal
+}
+
+interface Waiter {
+  resolve: (event: Event | null) => void;
+}
+
+export class Peer {
+  id = "";
+  hubId = "";
+  leaseMs = 0;
+  // why the connection is lost, or null
+  error: YdbxError | null = null;
+
+  #worker: Worker;
+  #pipe: Pipe;
+  #queue: Job[] = [];
+  #running: Job | null = null;
+  #inbox: Event[] = [];
+  #waiters: Waiter[] = [];
+  #closing: Promise<void> | null = null;
+  #dead = false;
+
+  private constructor(worker: Worker, pipe: Pipe) {
+    this.#worker = worker;
+    this.#pipe = pipe;
+  }
+
+  static async connect(addr: string, name: string, options: Options = {}): Promise<Peer> {
+    const pipe = openPipe();
+    const worker = new Worker(new URL("./worker.ts", import.meta.url), {
+      workerData: { addr, name, options, pipe },
+      // the flags of the program are not for the worker: `--input-type` stops its start
+      execArgv: [],
+    });
+    // an error of the worker itself, for example no libydbx, rejects here
+    let first: any;
+    try {
+      [first] = await once(worker, "message");
+      if (first.type === "failed") {
+        await once(worker, "exit");
+        throw new YdbxError(first.failure);
+      }
+    } catch (error) {
+      closePipe(pipe);
+      throw error;
+    }
+    const peer = new Peer(worker, pipe);
+    peer.id = first.id;
+    peer.hubId = first.hubId;
+    peer.leaseMs = first.leaseMs;
+    worker.on("message", (message) => peer.#receive(message));
+    worker.on("error", (error) => peer.#die(error));
+    worker.on("exit", () => peer.#die(refuse("failed", "the thread of the peer ended")));
+    return peer;
+  }
+
+  #receive(message: any): void {
+    if (message.type === "events") {
+      for (const event of message.events as Event[]) {
+        const waiter = this.#waiters.shift();
+        if (waiter) waiter.resolve(event);
+        else this.#inbox.push(event);
+      }
+    } else if (message.type === "lost") {
+      this.error = new YdbxError(message.failure);
+      this.#end();
+    } else {
+      const job = this.#running!;
+      this.#running = null;
+      if (message.type === "error") job.reject(new YdbxError(message.failure));
+      else job.resolve(message.value);
+      this.#next();
+    }
+  }
+
+  #die(error: unknown): void {
+    if (this.#dead) return;
+    this.#dead = true;
+    for (const job of [this.#running, ...this.#queue]) job?.reject(error);
+    this.#running = null;
+    this.#queue = [];
+    this.#end();
+    closePipe(this.#pipe);
+  }
+
+  // No more events come.
+  #end(): void {
+    for (const waiter of this.#waiters.splice(0)) waiter.resolve(null);
+  }
+
+  #next(): void {
+    if (this.#running || this.#queue.length === 0) return;
+    this.#running = this.#queue.shift()!;
+    this.#running.cancel?.();
+    this.#worker.postMessage({ op: this.#running.op, args: this.#running.args });
+    wake(this.#pipe);
+  }
+
+  // Put a call in the queue. A signal can remove it until the worker gets it.
+  #enqueue(op: string, args: unknown[], signal?: AbortSignal): Promise<any> {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      const job: Job = { op, args, resolve, reject };
+      if (signal) {
+        const abort = () => {
+          this.#queue.splice(this.#queue.indexOf(job), 1);
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        job.cancel = () => signal.removeEventListener("abort", abort);
+      }
+      this.#queue.push(job);
+      this.#next();
+    });
+  }
+
+  #do(op: string, args: unknown[], signal?: AbortSignal): Promise<any> {
+    if (this.#closing || this.#dead) return Promise.reject(refuse("invalid", "the peer is closed"));
+    return this.#enqueue(op, args, signal);
+  }
+
+  // Run the calls that wait, then close the connection. A second call does nothing.
+  close(): Promise<void> {
+    if (!this.#closing) {
+      const exited = this.#dead ? Promise.resolve([]) : once(this.#worker, "exit");
+      this.#closing = this.#dead ? Promise.resolve() : this.#enqueue("close", []).then(() => exited).then(() => {});
+      this.#inbox = [];
+      this.#end();
+    }
+    return this.#closing;
+  }
+
+  // The next event, or null when the peer is closed or the connection is lost.
+  nextEvent(options: { signal?: AbortSignal } = {}): Promise<Event | null> {
+    const { signal } = options;
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      const event = this.#inbox.shift();
+      if (event) return resolve(event);
+      if (this.#closing || this.#dead || this.error) return resolve(null);
+      const abort = () => {
+        this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
+        reject(signal!.reason);
+      };
+      const waiter: Waiter = {
+        resolve: (found) => {
+          signal?.removeEventListener("abort", abort);
+          resolve(found);
+        },
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      this.#waiters.push(waiter);
+    });
+  }
+
+  // What arrives without a call, in order. Events that are not read stay in memory.
+  async *events(): AsyncGenerator<Event, void, void> {
+    for (let event; (event = await this.nextEvent()); ) yield event;
+  }
+
+  claim(datastore: string, path: string, options: { priority?: number; onLost?: OnLost } = {}): Promise<void> {
+    return this.#do("claim", [datastore, path, options.priority ?? 0, options.onLost ?? "stale"]);
+  }
+  unclaim(datastore: string, path: string): Promise<void> {
+    return this.#do("unclaim", [datastore, path]);
+  }
+  lock(datastore: string): Promise<void> {
+    return this.#do("lock", [datastore]);
+  }
+  unlock(datastore: string): Promise<void> {
+    return this.#do("unlock", [datastore]);
+  }
+  commit(candidate: string): Promise<void> {
+    return this.#do("commit", [candidate]);
+  }
+  discard(candidate: string): Promise<void> {
+    return this.#do("discard", [candidate]);
+  }
+  validate(datastore: string): Promise<void> {
+    return this.#do("validate", [datastore]);
+  }
+
+  merge(datastore: string, path: string, yaml: string, options: EditOptions = {}): Promise<void> {
+    return this.edit(datastore, [{ op: "merge", path, yaml }], options);
+  }
+  delete(datastore: string, path: string): Promise<void> {
+    return this.#do("delete", [datastore, path]);
+  }
+  remove(datastore: string, path: string): Promise<void> {
+    return this.#do("remove", [datastore, path]);
+  }
+  // All changes apply, or none.
+  edit(datastore: string, changes: Change[], options: EditOptions = {}): Promise<void> {
+    return this.#do("edit", [datastore, changes, options]);
+  }
+
+  get(datastore: string, path: string): Promise<Content> {
+    return this.#do("get", [datastore, path]);
+  }
+  datastores(): Promise<Datastore[]> {
+    return this.#do("datastores", []);
+  }
+  peers(name?: string): Promise<PeerSummary[]> {
+    return this.#do("peers", [name]);
+  }
+
+  sendEvent(datastore: string, path: string, yaml: string): Promise<void> {
+    return this.#do("sendEvent", [datastore, path, yaml]);
+  }
+  subscribe(datastore: string, pattern: string, options: { initial?: boolean } = {}): Promise<number> {
+    return this.#do("subscribe", [datastore, pattern, options.initial ?? true]);
+  }
+  unsubscribe(sub: number): Promise<void> {
+    return this.#do("unsubscribe", [sub]);
+  }
+
+  // Ask the owner of `path`. The reply is YAML text, or null. A signal ends the wait for
+  // a turn. A call that was sent cannot be cancelled: it ends with a reply or its timeout.
+  call(
+    datastore: string,
+    path: string,
+    yaml: string | null = null,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<string | null> {
+    return this.#do("call", [datastore, path, yaml, options.timeoutMs ?? 5000], options.signal);
+  }
+  respond(call: Event, yaml: string | null = null): Promise<void> {
+    if (call.kind !== "call") return Promise.reject(refuse("invalid", "the event is not a call"));
+    return this.#do("respond", [call.from, call.id, yaml]);
+  }
+  respondError(call: Event, code: string, message: string): Promise<void> {
+    if (call.kind !== "call") return Promise.reject(refuse("invalid", "the event is not a call"));
+    return this.#do("respondError", [call.from, call.id, code, message]);
+  }
+}
+

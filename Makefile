@@ -4,6 +4,7 @@ BINDIR  ?= $(PREFIX)/bin
 OUT     := target/release
 
 GO ?= go
+NODE ?= node
 
 .PHONY: all build test test-rust test-bindings check-docs hooks install uninstall clean
 
@@ -25,6 +26,8 @@ test-bindings:
 	else echo "test-bindings: SKIPPED C++: $(CXX) is not found"; fi
 	@if command -v $(GO) >/dev/null; then GO=$(GO) ydbx/go/run_tests.sh; \
 	else echo "test-bindings: SKIPPED Go: $(GO) is not found"; fi
+	@if $(NODE) -e 'process.exit(Number(process.versions.node.split(".")[0]) < 24 ? 1 : 0)' 2>/dev/null; then ydbx/node/run_tests.sh; \
+	else echo "test-bindings: SKIPPED Node: $(NODE) 24 or later is not found"; fi
 
 check-docs:
 	cargo test -p repo-checks

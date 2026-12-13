@@ -1,4 +1,5 @@
 target/
 bindings/typescript/node_modules/
+ydbx/node/node_modules/
 bindings/typescript/dist/
 __pycache__/
