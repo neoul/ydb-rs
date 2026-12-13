@@ -11,20 +11,27 @@ A `call` asks the owner of a path to do something.
 
 ## 1. The picture
 
-```mermaid
-flowchart LR
-  nc["NETCONF client"] -->|XML| netconfd["netconfd"]
-  gc["gNMI client"] -->|protobuf| gnmid["gnmid"]
-  netconfd --> hub
-  gnmid --> hub
-  hub["yhub<br/>datastores and YANG schema"]
-  hub <--> daemon["protocol daemons<br/>(peers, C or another language)"]
-  hub <--> exec["configuration executor<br/>(CLI and shell peer)"]
-  user["CLI or shell user"] --> hub
-  exec -->|commands| sys["system interfaces"]
-  sys --> other["other protocol daemons"]
-  daemon --> hal["HAL"]
-  other --> hal
+```text
+NETCONF client ──XML──────▶ netconfd ──┐
+gNMI client ────protobuf──▶ gnmid ─────┤
+CLI or shell user ─────────────────────┤
+                                       │
+                          ┌────────────▼────────────┐
+                          │          yhub           │
+                          │ datastores, YANG schema │
+                          └──┬───────────────────┬──┘
+                             │                   │
+                             ▼                   ▼
+                    protocol daemons     configuration executor
+                    (peers, C or         (CLI and shell peer)
+                    another language)            │ commands
+                             │                   ▼
+                             │            system interfaces
+                             │                   │
+                             │                   ▼
+                             │          other protocol daemons
+                             │                   │
+                             └───────▶ HAL ◀─────┘
 ```
 
 - `netconfd` and `gnmid` are peers of the hub. For redundancy, they can also be the hub
@@ -69,25 +76,27 @@ dead data.
 
 ### 4.2 Apply
 
-```mermaid
-sequenceDiagram
-  participant C as management client
-  participant P as netconfd or gnmid
-  participant H as yhub
-  participant D as protocol daemon
-  participant X as configuration executor
-  participant S as system
-  C->>P: edit-config or Set
-  P->>H: edit candidate, then commit (or edit running)
-  H-->>P: ok, or error
-  P-->>C: ok, or rpc-error
-  H-->>D: change of running (subscription)
-  D->>H: write operational (applied configuration, state)
-  H-->>X: change of running (subscription)
-  X->>S: run commands
-  S-->>X: result of each command
-  X->>H: write operational (result)
+```text
+client        netconfd/gnmid        yhub          daemon / executor       system
+  │  edit-config  │                  │                    │                  │
+  │  or Set       │                  │                    │                  │
+  ├──────────────▶│  edit candidate, │                    │                  │
+  │               │  commit          │                    │                  │
+  │               ├─────────────────▶│                    │                  │
+  │               │  ok or error     │                    │                  │
+  │  ok or        │◀─────────────────┤                    │                  │
+  │  rpc-error    │                  │  change of running │                  │
+  │◀──────────────┤                  ├───────────────────▶│  apply,          │
+  │               │                  │                    │  run commands    │
+  │               │                  │                    ├─────────────────▶│
+  │               │                  │                    │  result          │
+  │               │                  │  write operational │◀─────────────────┤
+  │               │                  │◀───────────────────┤                  │
 ```
+
+A daemon applies its own configuration and writes its state. The executor runs a command for a
+program that cannot connect, and writes the result of each command. A client can also edit
+`running` directly, without `candidate`.
 
 `running` holds the intended configuration. Only `operational` shows what the system applied
 (RFC 8342 §5). A `commit` or an `edit` of `running` succeeds when the hub has the new content.
