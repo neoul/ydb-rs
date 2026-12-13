@@ -16,7 +16,7 @@ use std::os::fd::RawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
-use ydb::{Edit, EditOp, Error, IncomingCall, Peer, PeerOptions};
+use ydb::{Edit, EditOp, Error, IncomingCall, Peer, PeerOptions, Request};
 
 pub use abi::*;
 use owned::{Arena, Owned};
@@ -84,16 +84,23 @@ thread_local! {
     static LAST: RefCell<Option<Owned<ydbx_error, ()>>> = const { RefCell::new(None) };
 }
 
+impl Fail {
+    /// The C struct, with its strings in `a`.
+    fn to_c(&self, a: &mut Arena) -> ydbx_error {
+        ydbx_error {
+            status: self.status,
+            code: a.opt(self.code.as_deref()),
+            message: a.text(&self.message),
+            error_tag: a.opt(self.tag.as_deref()),
+            error_app_tag: a.opt(self.app_tag.as_deref()),
+            error_path: a.opt(self.path.as_deref()),
+        }
+    }
+}
+
 fn record(f: Fail) -> ydbx_status {
     let mut a = Arena::default();
-    let head = ydbx_error {
-        status: f.status,
-        code: a.opt(f.code.as_deref()),
-        message: a.text(&f.message),
-        error_tag: a.opt(f.tag.as_deref()),
-        error_app_tag: a.opt(f.app_tag.as_deref()),
-        error_path: a.opt(f.path.as_deref()),
-    };
+    let head = f.to_c(&mut a);
     let status = head.status;
     LAST.with(|l| *l.borrow_mut() = Some(Owned::new(head, a, ())));
     status
@@ -306,12 +313,7 @@ pub unsafe extern "C" fn ydbx_claim(
     on_lost: c_int,
 ) -> ydbx_status {
     with(peer, |p| {
-        let on_lost = match on_lost {
-            0 => "remove",
-            1 => "stale",
-            2 => "keep",
-            o => return Err(invalid(format!("unknown `on_lost` {o}"))),
-        };
+        let on_lost = on_lost_name(on_lost)?;
         p.claim(
             text(datastore, "datastore")?,
             text(path, "path")?,
@@ -399,6 +401,157 @@ unsafe fn change(c: &ydbx_change) -> Result<Edit, Fail> {
     Ok(e)
 }
 
+/// The changes of an edit.
+unsafe fn edits_of(changes: *const ydbx_change, count: usize) -> Result<Vec<Edit>, Fail> {
+    if changes.is_null() && count != 0 {
+        return Err(invalid("`changes` is NULL"));
+    }
+    let changes = if count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(changes, count)
+    };
+    changes.iter().map(|c| change(c)).collect()
+}
+
+fn on_lost_name(value: c_int) -> Result<&'static str, Fail> {
+    match value {
+        0 => Ok("remove"),
+        1 => Ok("stale"),
+        2 => Ok("keep"),
+        o => Err(invalid(format!("unknown `on_lost` {o}"))),
+    }
+}
+
+unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
+    use ydbx_request_kind::*;
+    const KINDS: [ydbx_request_kind; 14] = [
+        YDBX_REQ_CLAIM,
+        YDBX_REQ_UNCLAIM,
+        YDBX_REQ_LOCK,
+        YDBX_REQ_UNLOCK,
+        YDBX_REQ_COMMIT,
+        YDBX_REQ_DISCARD,
+        YDBX_REQ_VALIDATE,
+        YDBX_REQ_EDIT,
+        YDBX_REQ_EVENT,
+        YDBX_REQ_SUBSCRIBE,
+        YDBX_REQ_UNSUBSCRIBE,
+        YDBX_REQ_GET,
+        YDBX_REQ_CALL,
+        YDBX_REQ_PEERS,
+    ];
+    let kind = *usize::try_from(r.kind)
+        .ok()
+        .and_then(|i| KINDS.get(i))
+        .ok_or_else(|| invalid(format!("unknown request kind {}", r.kind)))?;
+    let datastore = || text(r.datastore, "datastore").map(str::to_owned);
+    let path = || text(r.path, "path").map(str::to_owned);
+    Ok(match kind {
+        YDBX_REQ_CLAIM => Request::Claim {
+            datastore: datastore()?,
+            path: path()?,
+            priority: r.priority,
+            on_lost: on_lost_name(r.on_lost)?.into(),
+        },
+        YDBX_REQ_UNCLAIM => Request::Unclaim {
+            datastore: datastore()?,
+            path: path()?,
+        },
+        YDBX_REQ_LOCK => Request::Lock {
+            datastore: datastore()?,
+        },
+        YDBX_REQ_UNLOCK => Request::Unlock {
+            datastore: datastore()?,
+        },
+        YDBX_REQ_COMMIT => Request::Commit {
+            datastore: datastore()?,
+        },
+        YDBX_REQ_DISCARD => Request::Discard {
+            datastore: datastore()?,
+        },
+        YDBX_REQ_VALIDATE => Request::Validate {
+            datastore: datastore()?,
+        },
+        YDBX_REQ_EDIT => Request::Edit {
+            datastore: datastore()?,
+            edits: edits_of(r.changes, r.change_count)?,
+            ignore: r.flags & YDBX_IGNORE_NOT_OWNER != 0,
+            if_version: optional(r.if_version, "if_version")?.map(str::to_owned),
+        },
+        YDBX_REQ_EVENT => Request::Event {
+            datastore: datastore()?,
+            path: path()?,
+            yaml: text(r.yaml, "yaml")?.to_owned(),
+        },
+        YDBX_REQ_SUBSCRIBE => Request::Subscribe {
+            datastore: datastore()?,
+            pattern: path()?,
+            initial: r.initial != 0,
+        },
+        YDBX_REQ_UNSUBSCRIBE => Request::Unsubscribe { sub: r.sub },
+        YDBX_REQ_GET => Request::Get {
+            datastore: datastore()?,
+            path: path()?,
+        },
+        YDBX_REQ_CALL => Request::Call {
+            datastore: datastore()?,
+            path: path()?,
+            yaml: optional(r.yaml, "yaml")?.map(str::to_owned),
+            timeout: Duration::from_millis(r.timeout_ms),
+        },
+        YDBX_REQ_PEERS => Request::Peers {
+            name: optional(r.name, "name")?.map(str::to_owned),
+        },
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_request_init(r: *mut ydbx_request, kind: c_int) {
+    if let Some(r) = r.as_mut() {
+        *r = ydbx_request {
+            kind,
+            datastore: std::ptr::null(),
+            path: std::ptr::null(),
+            yaml: std::ptr::null(),
+            name: std::ptr::null(),
+            priority: 0,
+            on_lost: 1,
+            changes: std::ptr::null(),
+            change_count: 0,
+            if_version: std::ptr::null(),
+            flags: 0,
+            initial: 1,
+            sub: 0,
+            timeout_ms: 5000,
+        };
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_start(
+    peer: *mut ydbx_peer,
+    request: *const ydbx_request,
+    id: *mut u64,
+) -> ydbx_status {
+    with(peer, |p| {
+        let slot = out(id, 0)?;
+        let r = request
+            .as_ref()
+            .ok_or_else(|| invalid("the request is NULL"))?;
+        *slot = p.start(request_of(r)?)?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_cancel(peer: *mut ydbx_peer, id: u64) -> ydbx_status {
+    with(peer, |p| {
+        p.cancel(id)?;
+        Ok(())
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ydbx_edit(
     peer: *mut ydbx_peer,
@@ -410,18 +563,7 @@ pub unsafe extern "C" fn ydbx_edit(
 ) -> ydbx_status {
     with(peer, |p| {
         let datastore = text(datastore, "datastore")?;
-        if changes.is_null() && count != 0 {
-            return Err(invalid("`changes` is NULL"));
-        }
-        let changes = if count == 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(changes, count)
-        };
-        let edits = changes
-            .iter()
-            .map(|c| change(c))
-            .collect::<Result<Vec<_>, _>>()?;
+        let edits = edits_of(changes, count)?;
         let ignore = flags & YDBX_IGNORE_NOT_OWNER != 0;
         match optional(if_version, "if_version")? {
             Some(v) => p.edit_if(datastore, v, &edits, ignore)?,
@@ -585,7 +727,7 @@ pub unsafe extern "C" fn ydbx_poll(
 
 #[no_mangle]
 pub unsafe extern "C" fn ydbx_events_free(events: *mut ydbx_events) {
-    owned::free::<_, Vec<ydbx_event>>(events)
+    owned::free::<_, owned::EventItems>(events)
 }
 
 #[cfg(test)]

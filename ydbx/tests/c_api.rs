@@ -153,6 +153,11 @@ fn a_c_program_gets_events_and_answers_calls() {
 }
 
 #[test]
+fn a_c_program_sends_requests_that_do_not_block() {
+    run("nonblocking");
+}
+
+#[test]
 fn each_function_of_the_c_library_refuses_what_it_cannot_use() {
     run("failures");
 }
