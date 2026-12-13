@@ -131,6 +131,16 @@ class ExampleTest(HubTest):
         self.run_pair(self.python("provider.py"),
                       [self.compile(ROOT / "examples" / "consumer.c")])
 
+    def test_asyncio_consumer(self):
+        self.run_pair(self.python("provider.py"), self.python("asyncio_consumer.py"))
+
+    def test_asyncio_consumer_without_a_hub_fails(self):
+        self.stop_hub()
+        done = subprocess.run(self.python("asyncio_consumer.py") + [self.addr],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Connection refused", done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

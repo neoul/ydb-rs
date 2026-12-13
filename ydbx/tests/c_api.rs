@@ -223,6 +223,39 @@ fn the_examples_work_together() {
 }
 
 #[test]
+fn the_epoll_example_works_with_the_provider() {
+    let provider = compile("examples", "provider", false);
+    let consumer = compile("examples", "event_loop", false);
+    let hub = Hub::start();
+    let mut serving = Command::new(&provider)
+        .arg(&hub.addr)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(serving.stdout.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let done = Command::new(&consumer).arg(&hub.addr).output().unwrap();
+    drop(hub);
+    serving.wait().unwrap();
+    // without a hub it fails, and does not wait
+    let alone = Command::new(&consumer)
+        .arg("unix-abstract://ydbx-no-hub")
+        .output()
+        .unwrap();
+    for program in [provider, consumer] {
+        std::fs::remove_file(program).unwrap();
+    }
+    assert!(done.status.success(), "{:?}: {done:?}", done.status);
+    assert_eq!(
+        String::from_utf8_lossy(&done.stdout),
+        "level before: 1\nreply: done\nchange: /demo/level = 5\n"
+    );
+    assert_eq!(alone.status.code(), Some(1));
+}
+
+#[test]
 fn an_example_without_a_hub_fails_with_a_message() {
     let consumer = compile("examples", "consumer", false);
     let done = Command::new(&consumer)

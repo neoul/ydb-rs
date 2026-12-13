@@ -154,6 +154,18 @@ int main(int argc, char **argv) {
     r.timeout_ms = 200;
     refused(ui, r, "timeout");
 
+    /* a function that waits keeps the replies, and the fd says that they are there */
+    r = on(YDBX_REQ_GET, "main", "/x");
+    id = start(ui, &r);
+    OK(ydbx_lock(ui, "shared"));
+    OK(ydbx_unlock(ui, "shared"));
+    struct pollfd waiting = {ydbx_fd(ui), POLLIN, 0};
+    CHECK(poll(&waiting, 1, 1000) == 1);
+    ydbx_events *got = NULL;
+    OK(ydbx_poll(ui, 0, &got));
+    CHECK(got->count == 1 && got->items[0].id == id && got->items[0].reply);
+    ydbx_events_free(got);
+
     /* what cannot be sent is refused at once */
     FAILS(ydbx_start(p, NULL, &id), YDBX_INVALID, NULL);
     r = on(YDBX_REQ_GET, "main", "/x");
