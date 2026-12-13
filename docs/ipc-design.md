@@ -909,6 +909,10 @@ specifications (which are not in `docs/standards/`):
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
   provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
   re-claiming after the hub restarts, the call that does not block (R5).
+- **One node, several spellings:** the hub compares claims and subscriptions by the text of
+  each segment. `eth[name=e0]`, `eth[name='e0']` and `eth/e0` name one node. So a second
+  provider can claim another spelling and write over the data of the owner, and a subscriber
+  of one spelling does not get a write of another. The hub must make one form of each path.
 - **Large messages:** a message larger than `max_frame` of the connection is not sent. A large
   call or answer gets `bad_value`. A large notification or snapshot closes the connection,
   because splitting is not built. The memory that a message of many small nodes needs is not
