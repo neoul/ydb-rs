@@ -309,6 +309,32 @@ the active hub fails, the peer connects to the other one. The hub can run as `yh
 
 The open items are in O8.
 
+One arrangement is that `netconfd` and `gnmid` each contain a hub:
+
+```text
+                 NETCONF client                      gNMI client
+                        │                                 │
+                        ▼                                 ▼
+              ┌───────────────────┐             ┌───────────────────┐
+              │     netconfd      │             │       gnmid       │
+              │ ┌───────────────┐ │    copy     │ ┌───────────────┐ │
+              │ │ yhub (active) │─┼─────────────┼▶│ yhub(standby) │ │
+              │ └───────▲───────┘ │  (running)  │ └───────▲───────┘ │
+              └─────────┼─────────┘             └─────────┼─────────┘
+                        │                                 ┆
+                        │ connected                       ┆ after failover
+                        │                                 ┆
+              ┌─────────┴─────────────────────────────────┴─────────┐
+              │     peers: protocol daemons, executor, CLI/shell    │
+              └──────────────────────────┬──────────────────────────┘
+                                         ▼
+                                        HAL
+```
+
+The active hub copies `running` to the standby. A provider writes `operational` again after a
+failover. How the daemon with the standby hub sends the requests of its clients to the active
+hub is not decided.
+
 ## 7. Decisions
 
 **D2 is not decided by one answer:** configuration and state can be two datastores or one

@@ -102,7 +102,60 @@ CLI / shell 사용자 ───────────────────�
 
 hub에 연결하는 프로그램은 모두 **peer**입니다. peer끼리는 직접 통신하지 않습니다.
 
+## software redundancy 구조
+
+hub는 library이므로 `netconfd`와 `gnmid`가 `yhub`를 안에 가질 수 있습니다. 한쪽 hub가
+active, 다른 쪽이 standby입니다.
+
+```text
+                 NETCONF client                      gNMI client
+                        │                                 │
+                        ▼                                 ▼
+              ┌───────────────────┐             ┌───────────────────┐
+              │     netconfd      │             │       gnmid       │
+              │ ┌───────────────┐ │    copy     │ ┌───────────────┐ │
+              │ │ yhub (active) │─┼─────────────┼▶│ yhub(standby) │ │
+              │ └───────▲───────┘ │  (running)  │ └───────▲───────┘ │
+              └─────────┼─────────┘             └─────────┼─────────┘
+                        │                                 ┆
+                        │ connected                       ┆ after failover
+                        │                                 ┆
+              ┌─────────┴─────────────────────────────────┴─────────┐
+              │     peers: protocol daemons, executor, CLI/shell    │
+              └──────────────────────────┬──────────────────────────┘
+                                         ▼
+                                        HAL
+```
+
+- active hub가 `running`을 standby hub에 복사합니다.
+- active hub가 멈추면 peer는 알고 있는 다른 주소의 hub에 다시 연결합니다.
+- `operational`은 복사하지 않습니다. provider가 다시 연결해 claim하고 다시 씁니다.
+- 아직 설계 방향이며 만들지 않았습니다. active를 정하는 방법과, standby 쪽 daemon이 받은
+  client 요청을 active hub로 보내는 방법은 정하지 않았습니다.
+
 ## 정보의 흐름
+
+```text
+                 USER / NMS  (CLI, NETCONF, gNMI)
+                 │          ▲                  │          ▲
+          (1) SET│   (2) ok │           (7) GET│  (8) data│
+                 ▼ or error │                  ▼          │
+       ┌──────────────────────────────────────────────────────┐
+       │                         yhub                         │
+       │   running (intended)          operational (in use)   │
+       └─────────┬────────────────────────────▲──────▲────────┘
+                 │ (3) change                 │      │
+                 │                (6) result  │      │ (6) state,
+                 ├───────────▶ cmd executor ──┘      │     notification
+                 │                  │                │
+                 │                  │ (4) commands   │
+                 │ (3) change       ▼                │
+                 └───────────▶ protocol daemon ──────┘
+                                    │    ▲
+                       (5) configure│    │state
+                                    ▼    │
+                                   HAL / HW
+```
 
 1. 사용자가 설정을 씁니다. 설정은 `running` datastore에 들어갑니다. `candidate`에 먼저 쓰고
    `commit`할 수도 있습니다.
