@@ -405,11 +405,5 @@ Everything below is open.
   (§4.6), and `merge` of the hub creates it. `restconfd` must also give the YANG library
   (§1.3). `restconfd` is a separate daemon here (proposal). Not read: §3.5 to §3.8 except
   §3.5.2 and §3.5.3, §5, §7 to §12, RFC 8072 (YANG Patch).
-- O16: check if `ydb` and `ydbx` can support multithread use and calls that do not block.
-  - Today both have a blocking API. Each request of `Peer` takes `&mut self` and waits for
-    the reply. A `call` waits until the reply or its timeout. `Peer::fd()` and `poll` let a
-    program wait for events only.
-  - Today one thread uses a peer at a time (`ydbx.h`). The Go and Node packages add a thread
-    to hide this. Their calls of one peer still run one at a time.
-  - Check: a `Peer` that many threads share, a send of a request with the reply in `poll`,
-    and the cancel of a call ([ffi-design.md](ffi-design.md)).
+- O16: `ydb` and `ydbx` have a blocking API for requests. A proposal for requests that do
+  not block is in [nonblocking-design.md](nonblocking-design.md). It is not built.
