@@ -5,7 +5,7 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 1
+ABI_VERSION = 2
 IGNORE_NOT_OWNER = 1
 
 
@@ -34,7 +34,15 @@ class ydbx_event(ctypes.Structure):
     _fields_ = [("kind", c_int), ("sub", c_uint64), ("id", c_uint64),
                 ("timeout_ms", c_uint64), ("from", c_char_p), ("datastore", c_char_p),
                 ("path", c_char_p), ("yaml", c_char_p), ("code", c_char_p),
-                ("message", c_char_p)]
+                ("message", c_char_p), ("reply", c_void_p)]
+
+
+class ydbx_request(ctypes.Structure):
+    _fields_ = [("kind", c_int), ("datastore", c_char_p), ("path", c_char_p),
+                ("yaml", c_char_p), ("name", c_char_p), ("priority", ctypes.c_int64),
+                ("on_lost", c_int), ("changes", POINTER(ydbx_change)),
+                ("change_count", c_size_t), ("if_version", c_char_p), ("flags", c_uint),
+                ("initial", c_int), ("sub", c_uint64), ("timeout_ms", c_uint64)]
 
 
 class ydbx_events(ctypes.Structure):
@@ -65,7 +73,13 @@ class ydbx_peers(ctypes.Structure):
     _fields_ = [("items", POINTER(ydbx_peer_summary)), ("count", c_size_t)]
 
 
-STRUCTS = [ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_event, ydbx_events,
+class ydbx_reply(ctypes.Structure):
+    _fields_ = [("status", c_int), ("answer", c_int), ("error", POINTER(ydbx_error)),
+                ("content", POINTER(ydbx_content)), ("yaml", c_char_p),
+                ("peers", POINTER(ydbx_peers))]
+
+
+STRUCTS = [ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_event, ydbx_events,
            ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_peer_summary, ydbx_peers]
 
 
@@ -116,10 +130,13 @@ for _name, _args in {
     "ydbx_respond": (_P, _S, c_uint64, _S),
     "ydbx_respond_error": (_P, _S, c_uint64, _S, _S),
     "ydbx_poll": (_P, c_uint32, _OUT(POINTER(ydbx_events))),
+    "ydbx_start": (_P, POINTER(ydbx_request), _OUT(c_uint64)),
+    "ydbx_cancel": (_P, c_uint64),
 }.items():
     _declare(_name, c_int, *_args)
 
 _declare("ydbx_last_error", POINTER(ydbx_error))
+_declare("ydbx_request_init", None, POINTER(ydbx_request), c_int)
 _declare("ydbx_close", None, _P)
 _declare("ydbx_id", _S, _P)
 _declare("ydbx_hub_id", _S, _P)

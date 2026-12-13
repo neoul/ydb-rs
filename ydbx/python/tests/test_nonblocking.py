@@ -1,0 +1,98 @@
+import select
+import time
+import unittest
+
+import ydbx
+from hub import HubTest
+
+
+class NonblockingTest(HubTest):
+    def setUp(self):
+        super().setUp()
+        self.p, self.ui = self.peer("p"), self.peer("ui")
+        self.kept = {}
+
+    def next(self, peer, kind, id=None):
+        """Wait on the fd until an event of `kind` (and of `id`) arrives."""
+        kept = self.kept.setdefault(peer, [])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            for event in kept:
+                if event.kind == kind and id in (None, event.id):
+                    kept.remove(event)
+                    return event
+            select.select([peer], [], [], 0.1)
+            kept.extend(peer.poll())
+        self.fail(f"no `{kind}` event")
+
+    def reply(self, peer, id):
+        return self.next(peer, "reply", id).reply
+
+    def test_each_request_gets_its_answer(self):
+        p, ui = self.p, self.ui
+
+        def done(kind, *args, **more):
+            reply = self.reply(p, p.start(kind, *args, **more))
+            self.assertIsNone(reply.error, kind)
+            return reply
+
+        done("claim", "main", "/x", on_lost="stale")
+        done("edit", "main", changes=[ydbx.Change("merge", "/x/y", "1")])
+        done("event", "main", "/x", yaml="alarm")
+        done("lock", "shared")
+        done("unlock", "shared")
+        done("validate", "candidate")
+        done("commit", "candidate")
+        done("discard", "candidate")
+        self.assertEqual(done("get", "main", "/x/y").content.yaml.strip(), "1")
+        self.assertEqual([s.id for s in done("peers", name="ui").peers], [ui.id])
+        sub = ui.start("subscribe", "main", "/x/**")
+        self.assertIsNone(self.reply(ui, sub).error)
+        self.assertEqual(self.next(ui, "synced").sub, sub)
+        self.assertIsNone(self.reply(ui, ui.start("unsubscribe", sub=sub)).error)
+        done("unclaim", "main", "/x")
+
+        error = self.reply(p, p.start("unlock", "shared")).error
+        self.assertIsInstance(error, ydbx.Remote)
+        self.assertEqual(error.code, "lock_denied")
+
+    def test_calls_run_at_once_and_can_be_cancelled(self):
+        p, ui = self.p, self.ui
+        p.claim("main", "/x")
+        first = ui.start("call", "main", "/x", yaml="a")
+        second = ui.start("call", "main", "/x", yaml="b")
+        one, two = self.next(p, "call"), self.next(p, "call")
+        p.respond(two, "B")
+        self.assertEqual(self.reply(ui, second).yaml.strip(), "B")
+        p.respond(one)
+        self.assertIsNone(self.reply(ui, first).yaml)
+
+        id = ui.start("call", "main", "/x")
+        self.next(p, "call")
+        ui.cancel(id)
+        self.assertEqual(self.next(p, "cancelled").id, id)
+        ui.cancel(id)
+        error = self.reply(ui, ui.start("call", "main", "/x", timeout=0.2)).error
+        self.assertIsInstance(error, (ydbx.Remote, ydbx.Timeout))
+
+    def test_what_cannot_be_sent_is_refused_at_once(self):
+        ui = self.ui
+        with self.assertRaises(ydbx.Invalid):
+            ui.start("nonsense")
+        with self.assertRaises(ydbx.Invalid):
+            ui.start("get", path="/x")
+        with self.assertRaises(ydbx.Invalid):
+            ui.start("claim", "main", "/x", on_lost="nonsense")
+        id = ui.start("get", "main", "/x")
+        with self.assertRaises(ydbx.Invalid):
+            ui.cancel(id)
+        self.assertIsNone(self.reply(ui, id).error)
+        ui.close()
+        with self.assertRaises(ydbx.Invalid):
+            ui.start("get", "main", "/x")
+        with self.assertRaises(ydbx.Invalid):
+            ui.cancel(id)
+
+
+if __name__ == "__main__":
+    unittest.main()

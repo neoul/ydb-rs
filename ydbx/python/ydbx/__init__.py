@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 from . import _abi
 from ._abi import lib
 
-__all__ = ["Peer", "Change", "Content", "Event", "Datastore", "PeerSummary", "YdbxError",
+__all__ = ["Peer", "Change", "Content", "Event", "Reply", "Datastore", "PeerSummary", "YdbxError",
            "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic"]
 
 
@@ -66,13 +66,16 @@ def _text(pointer):
     return None if pointer is None else pointer.decode("utf-8")
 
 
-def _check(status):
-    if status == 0:
-        return
-    error = lib.ydbx_last_error().contents
-    raise _ERRORS[status - 1](
+def _error(error):
+    """The exception of a `ydbx_error`."""
+    return _ERRORS[error.status - 1](
         _text(error.message), _text(error.code), _text(error.error_tag),
         _text(error.error_app_tag), _text(error.error_path))
+
+
+def _check(status):
+    if status != 0:
+        raise _error(lib.ydbx_last_error().contents)
 
 
 def _bytes(value):
@@ -118,8 +121,44 @@ class Content:
     version: str
 
 
+def _content(found):
+    return Content(_text(found.yaml), [_text(s) for s in found.stale[:found.stale_count]],
+                   _text(found.version))
+
+
+def _peers(found):
+    return [
+        PeerSummary(
+            _text(p.id), _text(p.name), [_text(r) for r in p.roles[:p.role_count]],
+            _text(p.transport),
+            {_text(i.name): _text(i.value) for i in p.info[:p.info_count]})
+        for p in found.items[:found.count]
+    ]
+
+
 # in the order of `ydbx_event_kind`
-_KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error"]
+_KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply"]
+# in the order of `ydbx_request_kind`
+_REQUESTS = ["claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit",
+             "event", "subscribe", "unsubscribe", "get", "call", "peers"]
+
+
+def _changes(changes):
+    return (_abi.ydbx_change * len(changes))(*(
+        _abi.ydbx_change(_index(_OPS, c.op, "edit operation"), _bytes(c.path),
+                         _bytes(c.yaml))
+        for c in changes))
+
+
+@dataclass
+class Reply:
+    """The reply to a request of `Peer.start`. `error` is `None` when it did what it
+    says. `content` is of `get`, `yaml` of `call`, `peers` of `peers`."""
+
+    error: Optional[YdbxError] = None
+    content: Optional["Content"] = None
+    yaml: Optional[str] = None
+    peers: Optional[List["PeerSummary"]] = None
 
 
 @dataclass
@@ -137,6 +176,7 @@ class Event:
     yaml: Optional[str] = None
     code: Optional[str] = None
     message: Optional[str] = None
+    reply: Optional[Reply] = None
 
 
 @dataclass
@@ -228,17 +268,8 @@ class Peer:
                             lib.ydbx_datastores_free, convert)
 
     def peers(self, name=None):
-        def convert(found):
-            return [
-                PeerSummary(
-                    _text(p.id), _text(p.name), [_text(r) for r in p.roles[:p.role_count]],
-                    _text(p.transport),
-                    {_text(i.name): _text(i.value) for i in p.info[:p.info_count]})
-                for p in found.items[:found.count]
-            ]
-
         return self._result(lib.ydbx_list_peers, _abi.ydbx_peers, lib.ydbx_peers_free,
-                            convert, _bytes(name))
+                            _peers, _bytes(name))
 
     def claim(self, datastore, path, priority=0, on_lost="stale"):
         self._call(lib.ydbx_claim, _bytes(datastore), _bytes(path), priority,
@@ -274,22 +305,14 @@ class Peer:
 
     def edit(self, datastore, changes, if_version=None, ignore_not_owner=False):
         """All `changes` apply, or none. With `if_version`, only at that version."""
-        array = (_abi.ydbx_change * len(changes))(*(
-            _abi.ydbx_change(_index(_OPS, c.op, "edit operation"), _bytes(c.path),
-                             _bytes(c.yaml))
-            for c in changes))
+        array = _changes(changes)
         self._call(lib.ydbx_edit, _bytes(datastore), array, len(changes),
                    _bytes(if_version),
                    _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0)
 
     def get(self, datastore, path):
-        def convert(found):
-            return Content(_text(found.yaml),
-                           [_text(s) for s in found.stale[:found.stale_count]],
-                           _text(found.version))
-
         return self._result(lib.ydbx_get, _abi.ydbx_content, lib.ydbx_content_free,
-                            convert, _bytes(datastore), _bytes(path))
+                            _content, _bytes(datastore), _bytes(path))
 
     def event(self, datastore, path, yaml):
         self._call(lib.ydbx_event_send, _bytes(datastore), _bytes(path), _bytes(yaml))
@@ -322,6 +345,37 @@ class Peer:
         self._call(lib.ydbx_respond_error, _bytes(call.sender), call.id, _bytes(code),
                    _bytes(message))
 
+    def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
+              priority=0, on_lost="stale", changes=(), if_version=None,
+              ignore_not_owner=False, initial=True, sub=0, timeout=5.0):
+        """Send a request and return its id at once. `kind` is the name of a method
+        (`"get"`, `"call"`, ...), and `path` is the pattern of `"subscribe"`. The reply
+        is an event of kind `"reply"` from `poll()`."""
+        number = _index(_REQUESTS, kind, "request")
+        array = _changes(changes)
+        request = _abi.ydbx_request()
+        lib.ydbx_request_init(ctypes.byref(request), number)
+        request.datastore = _bytes(datastore)
+        request.path = _bytes(path)
+        request.yaml = _bytes(yaml)
+        request.name = _bytes(name)
+        request.priority = priority
+        request.on_lost = _index(_ON_LOST, on_lost, "on_lost")
+        request.changes = array
+        request.change_count = len(changes)
+        request.if_version = _bytes(if_version)
+        request.flags = _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0
+        request.initial = initial
+        request.sub = sub
+        request.timeout_ms = _milliseconds(timeout)
+        id = ctypes.c_uint64()
+        self._call(lib.ydbx_start, ctypes.byref(request), ctypes.byref(id))
+        return id.value
+
+    def cancel(self, id):
+        """Drop a call that waits for its reply, and tell the hub."""
+        self._call(lib.ydbx_cancel, id)
+
     def poll(self, timeout=0.0):
         """What arrived that no call was waiting for. Wait up to `timeout` seconds."""
         deadline = time.monotonic() + _milliseconds(timeout) / 1000
@@ -338,6 +392,17 @@ class Peer:
         return [
             Event(_KINDS[e.kind], e.sub, e.id, e.timeout_ms, _text(getattr(e, "from")),
                   _text(e.datastore), _text(e.path), _text(e.yaml), _text(e.code),
-                  _text(e.message))
+                  _text(e.message), Peer._reply(e.reply))
             for e in found.items[:found.count]
         ]
+
+    @staticmethod
+    def _reply(pointer):
+        if not pointer:
+            return None
+        r = ctypes.cast(pointer, ctypes.POINTER(_abi.ydbx_reply)).contents
+        return Reply(
+            _error(r.error.contents) if r.status else None,
+            _content(r.content.contents) if r.content else None,
+            _text(r.yaml),
+            _peers(r.peers.contents) if r.peers else None)
