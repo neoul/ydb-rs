@@ -34,6 +34,7 @@ options:
       --no-initial           watch: do not print the current content first
   -c, --count N              watch, serve: stop after N messages
   -T, --timeout MS           call: time out (default 5000)
+      --max-frame BYTES      largest message (default 16777216, at most 33554432)
   -h, --help";
 
 fn main() -> ExitCode {
@@ -74,6 +75,7 @@ struct Opts {
     initial: bool,
     count: Option<usize>,
     timeout: u64,
+    max_frame: Option<usize>,
 }
 
 /// The datastore for a command: the one that the user named, or the first one of the hub.
@@ -107,6 +109,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         initial: true,
         count: None,
         timeout: 5000,
+        max_frame: None,
     };
     let mut rest = Vec::new();
     let mut it = args.into_iter();
@@ -123,6 +126,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--no-initial" => o.initial = false,
             "-c" | "--count" => {
                 o.count = Some(val()?.parse().map_err(|_| "count must be a number")?)
+            }
+            "--max-frame" => {
+                o.max_frame = Some(val()?.parse().map_err(|_| "max-frame must be a number")?)
             }
             "-T" | "--timeout" => {
                 o.timeout = val()?.parse().map_err(|_| "timeout must be a number")?
@@ -150,7 +156,11 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             .ok_or_else(|| format!("{cmd} needs {what}"))
     };
     install_signals();
-    let mut p = Peer::connect(&o.addr, PeerOptions::new(&o.name))?;
+    let mut options = PeerOptions::new(&o.name);
+    if let Some(n) = o.max_frame {
+        options.max_frame = n;
+    }
+    let mut p = Peer::connect(&o.addr, options)?;
     let inst = if matches!(cmd.as_str(), "info" | "find") {
         String::new()
     } else {

@@ -209,7 +209,17 @@ impl Server {
                         let Some((chan, _)) = self.chans.get_mut(&t) else {
                             continue;
                         };
-                        match chan.send(bytes) {
+                        // A peer cannot read more than the `max_frame` of its connection.
+                        let max = self.hub.frame_limit(c);
+                        let sent = if bytes.len() > max {
+                            Err(io::Error::other(format!(
+                                "message of {} bytes is larger than {max}",
+                                bytes.len()
+                            )))
+                        } else {
+                            chan.send(bytes)
+                        };
+                        match sent {
                             Ok(Queued::Ok) => {
                                 if !self.flush(t) {
                                     dead.push(c);
@@ -348,7 +358,8 @@ pub struct HubOptions {
     pub lease_max_ms: u64,
     /// The hub pings a peer it has sent nothing to for this long.
     pub heartbeat_ms: u64,
-    /// Largest message accepted after the handshake.
+    /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
+    /// uses the smaller of this value and the value of the peer.
     pub max_frame: usize,
 }
 
@@ -387,11 +398,12 @@ impl HubServer {
                 "lease_default_ms must be between lease_min_ms and lease_max_ms".into(),
             ));
         }
-        if opts.heartbeat_ms == 0 || opts.max_frame < 1024 {
+        if opts.heartbeat_ms == 0 {
             return Err(crate::Error::InvalidValue(
-                "heartbeat_ms must be above 0 and max_frame at least 1024".into(),
+                "heartbeat_ms must be above 0".into(),
             ));
         }
+        crate::ipc::session::check_max_frame(opts.max_frame)?;
         let mut schemas = Schemas::default();
         for s in &opts.schemas {
             if schemas

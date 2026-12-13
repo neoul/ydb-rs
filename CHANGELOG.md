@@ -9,6 +9,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+
+- `PeerOptions::max_frame` and `ypeer --max-frame`: the largest message of a peer. The default
+  is 16 MiB.
 - **A candidate datastore:** `yhub -D NAME:commit_to=OTHER`, with `commit`, `discard` and `validate` in `Peer` and `ypeer` (RFC 6241 §8.3, §8.6). A `commit` succeeds when `OTHER` has the content. It does not wait for a program to apply it.
 - **Default values of `call` and `event`:** `yhub -D NAME:message_defaults=keep|add`. With `add`, the hub adds the default values to the input, the reply and the event (RFC 7950 §7.6.1, §7.14). The default is `keep`.
 - **One datastore or two:** `yhub -D NAME:content=all|config,config_from=NAME`. A datastore with `content=config` refuses `config false` nodes. `config_from` tells a program where its configuration is (`Peer::config_datastore`), for the `running` and `operational` datastores of RFC 8342 §5.

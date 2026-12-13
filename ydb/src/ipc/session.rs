@@ -12,6 +12,20 @@ use super::wire::{self, Limits, Rejected, Value};
 pub(crate) const HANDSHAKE_MAX_FRAME: usize = 64 * 1024;
 /// Smallest `max_frame` a peer may announce.
 const MIN_MAX_FRAME: usize = 1024;
+/// `max_frame` of a hub and of a peer that do not set one.
+pub(crate) const STANDARD_MAX_FRAME: usize = 16 * 1024 * 1024;
+/// Largest `max_frame` that a hub or a peer can set.
+const LARGEST_MAX_FRAME: usize = 32 * 1024 * 1024;
+
+/// Check a `max_frame` that a program sets.
+pub(crate) fn check_max_frame(max_frame: usize) -> crate::Result<()> {
+    if (MIN_MAX_FRAME..=LARGEST_MAX_FRAME).contains(&max_frame) {
+        return Ok(());
+    }
+    Err(crate::Error::InvalidValue(format!(
+        "max_frame must be {MIN_MAX_FRAME}..{LARGEST_MAX_FRAME}"
+    )))
+}
 /// Longest peer name.
 pub(crate) const MAX_NAME: usize = 128;
 
@@ -529,7 +543,7 @@ impl Default for HubConfig {
             lease_min_ms: 1_000,
             lease_max_ms: 60_000,
             heartbeat_ms: 3_000,
-            max_frame: 16 * 1024 * 1024,
+            max_frame: STANDARD_MAX_FRAME,
             features: Vec::new(),
             datastores: Vec::new(),
         }

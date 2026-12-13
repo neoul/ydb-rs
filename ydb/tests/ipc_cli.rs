@@ -288,6 +288,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--datastore", "a:colour=red"],
         &["--listen", "carrier-pigeon://x"],
         &["--max-frame", "10"],
+        &["--max-frame", "33554433"],
     ] {
         let o = run(args);
         assert!(!o.status.success(), "{args:?} succeeded");
@@ -503,4 +504,17 @@ fn ypeer_says_which_constraint_failed() {
         e.contains("ypeer: schema invalid-value (invalid): /n: `x`"),
         "{e}"
     );
+}
+
+#[test]
+fn ypeer_takes_a_max_frame_up_to_32_mib() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let ok = peer(&d, &["--max-frame", "33554432", "info"]);
+    assert!(ok.status.success(), "{}", err(&ok));
+    for bad in ["33554433", "10", "much"] {
+        let o = peer(&d, &["--max-frame", bad, "info"]);
+        assert!(!o.status.success(), "{bad}");
+        assert!(err(&o).contains("max"), "{bad}: {}", err(&o));
+    }
 }

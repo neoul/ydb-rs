@@ -30,7 +30,7 @@ usage: yhub [options]
       --lease-min MS      shortest lease (default 1000)
       --lease-max MS      longest lease (default 60000)
       --heartbeat MS      ping a peer that heard nothing for this long (default 3000)
-      --max-frame BYTES   largest message (default 16777216)
+      --max-frame BYTES   largest message (default 16777216, at most 33554432)
   -d, --daemon            run in the background
       --pid-file FILE     write the process id here (removed at exit)
       --log-file FILE     write the log here (default: stderr; with --daemon, none)

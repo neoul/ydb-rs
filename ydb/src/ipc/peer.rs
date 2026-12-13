@@ -21,6 +21,7 @@ use super::transport::{self, Channel, Limits, Queued};
 use super::wire::{self, Value};
 use crate::error::ErrorDetail;
 use crate::error::{Error, Result};
+use crate::ipc::session::{check_max_frame, STANDARD_MAX_FRAME};
 use crate::{Edit, EditOp};
 
 /// How a peer introduces itself.
@@ -36,6 +37,9 @@ pub struct PeerOptions {
     pub lease_ms: Option<u64>,
     /// How long to wait for the hub's `welcome`.
     pub connect_timeout: Duration,
+    /// Largest message of this peer: 16 MiB by default, at most 32 MiB. The connection uses
+    /// the smaller of this value and the value of the hub.
+    pub max_frame: usize,
 }
 
 impl PeerOptions {
@@ -47,6 +51,7 @@ impl PeerOptions {
             consumer: true,
             lease_ms: None,
             connect_timeout: Duration::from_secs(5),
+            max_frame: STANDARD_MAX_FRAME,
         }
     }
 }
@@ -191,9 +196,6 @@ fn remote(code: Code, message: String, detail: Option<Box<ErrorDetail>>) -> Erro
     }
 }
 
-/// The `max_frame` that a peer announces.
-const MAX_FRAME: usize = 16 * 1024 * 1024;
-
 fn yaml_of(v: &Option<Value>) -> Option<String> {
     v.as_ref().map(wire::emit)
 }
@@ -214,6 +216,7 @@ impl Peer {
         if opts.consumer {
             roles.push(Role::Consumer);
         }
+        check_max_frame(opts.max_frame)?;
         let mut chan = transport::transport_for(&a).connect(&a, Limits::default())?;
         let poll = Poll::new()?;
         poll.registry()
@@ -231,7 +234,7 @@ impl Peer {
             last_sent: now,
             last_heard: now,
             next_id: 1,
-            max_frame: MAX_FRAME,
+            max_frame: opts.max_frame,
             inbox: VecDeque::new(),
             closed: false,
         };
@@ -241,7 +244,7 @@ impl Peer {
             roles,
             codecs: vec!["yaml".into()],
             lease_ms: opts.lease_ms,
-            max_frame: MAX_FRAME,
+            max_frame: opts.max_frame,
             features: Vec::new(),
         };
         peer.send(&Message::Session(Session::Hello(hello)))?;

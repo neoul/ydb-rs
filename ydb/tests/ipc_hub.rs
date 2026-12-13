@@ -1267,3 +1267,105 @@ fn a_snapshot_over_max_frame_closes_the_connection_of_the_subscriber() {
     }
     assert!(failed, "the connection stayed open");
 }
+
+const MIB: usize = 1024 * 1024;
+
+impl Hub {
+    fn peer_with_max_frame(&self, name: &str, max_frame: usize) -> Peer {
+        let mut o = PeerOptions::new(name);
+        o.max_frame = max_frame;
+        Peer::connect(&self.addr, o).unwrap()
+    }
+}
+
+#[test]
+fn max_frame_is_16_mib_unless_set_and_at_most_32_mib() {
+    assert_eq!(PeerOptions::new("a").max_frame, 16 * MIB);
+    assert_eq!(HubOptions::default().max_frame, 16 * MIB);
+    let hub = |max_frame| {
+        HubServer::new(HubOptions {
+            max_frame,
+            ..HubOptions::default()
+        })
+    };
+    assert!(hub(32 * MIB).is_ok());
+    assert!(hub(32 * MIB + 1).is_err());
+    let h = frame_hub(32 * MIB);
+    h.peer_with_max_frame("a", 32 * MIB);
+    for bad in [1023, 32 * MIB + 1] {
+        let mut o = PeerOptions::new("a");
+        o.max_frame = bad;
+        assert!(Peer::connect(&h.addr, o).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_peer_and_a_hub_set_to_32_mib_move_more_than_16_mib() {
+    let hub = frame_hub(32 * MIB);
+    let mut a = hub.peer_with_max_frame("a", 32 * MIB);
+    let mut default = hub.peer("b");
+    let long = "x".repeat(17 * MIB);
+    a.merge("running", "/long", &long, false).unwrap();
+    assert_eq!(
+        a.get("running", "/long").unwrap().yaml.unwrap().trim(),
+        long
+    );
+    // a peer with the default still takes no more than 16 MiB
+    let refused = default.get("running", "/long").unwrap_err();
+    assert_eq!(code(refused), "bad_value");
+}
+
+#[test]
+fn a_notification_over_the_max_frame_of_a_peer_closes_only_that_peer() {
+    let hub = frame_hub(4 * MIB);
+    let mut a = hub.peer_with_max_frame("a", 4 * MIB);
+    let mut small = hub.peer_with_max_frame("small", 64 * 1024);
+    let sub = small.subscribe("running", "/**", false).unwrap();
+    wait_for(
+        &mut small,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    a.merge("running", "/big", &"x".repeat(100 * 1024), false)
+        .unwrap();
+    let closed = (0..50).any(|_| small.poll(Duration::from_millis(100)).is_err());
+    assert!(closed, "the subscriber stayed connected");
+    assert!(a.get("running", "/big").is_ok());
+}
+
+#[test]
+fn a_call_or_an_answer_over_the_max_frame_of_the_receiver_is_refused() {
+    let hub = Hub::start(HubOptions {
+        max_frame: 4 * MIB,
+        ..HubOptions::default()
+    });
+    let mut owner = hub.peer_with_max_frame("owner", 64 * 1024);
+    owner.claim("main", "/x", 0, "stale").unwrap();
+    let mut ui = hub.peer_with_max_frame("ui", 4 * MIB);
+    let big = "x".repeat(100 * 1024);
+    // the input does not fit the owner: the owner stays
+    let e = ui
+        .call("main", "/x", Some(&big), Duration::from_secs(5))
+        .unwrap_err();
+    assert_eq!(code(e), "bad_value");
+    assert!(owner.get("main", "/x").is_ok());
+
+    // the answer does not fit the requester: the requester stays
+    let mut small = hub.peer_with_max_frame("small", 64 * 1024);
+    let mut big_owner = hub.peer_with_max_frame("big", 4 * MIB);
+    big_owner.claim("main", "/y", 0, "stale").unwrap();
+    let answer = std::thread::spawn(move || {
+        let call = match wait_for(&mut big_owner, |i| matches!(i, Incoming::Call(_))) {
+            Incoming::Call(c) => c,
+            _ => unreachable!(),
+        };
+        big_owner
+            .respond(&call, Some(&"y".repeat(100 * 1024)))
+            .unwrap();
+    });
+    let e = small
+        .call("main", "/y", None, Duration::from_secs(5))
+        .unwrap_err();
+    assert_eq!(code(e), "bad_value");
+    assert!(small.get("main", "/y").is_ok());
+    answer.join().unwrap();
+}
