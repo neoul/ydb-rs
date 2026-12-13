@@ -1,6 +1,6 @@
 # ydb-rs는 무엇을 하는 프로젝트인가
 
-ydb-rs는 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, 관리 client와 장비의 프로그램을
+ydb-rs는 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, management client와 장비의 프로그램을
 이어 주는 중심(hub)** 을 만드는 프로젝트입니다. [libydb](https://github.com/neoul/libydb)의
 개념(YAML로 다루는 계층형 data tree)을 바탕으로 Rust로 새로 작성합니다.
 
@@ -25,7 +25,7 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 | schema | YANG module의 묶음입니다. datastore의 데이터를 검사하는 데 씁니다. |
 | 설정 / 상태 | 설정은 장비가 어떻게 동작해야 하는지 사람이 정한 값이고, 상태는 장비가 지금 실제로 어떤지를 나타내는 값입니다. |
 
-**hub와 참여자**
+**hub와 peer**
 
 | 용어 | 뜻 |
 |---|---|
@@ -41,8 +41,8 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 
 | 용어 | 뜻 |
 |---|---|
-| datastore | hub가 이름을 붙여 보관하는 data tree 하나입니다. 쓰기 권한과 schema(선택)를 가집니다. |
-| 쓰기 권한 | `owner`는 path를 claim한 provider만 씁니다. `any`는 허용된 모든 peer가 씁니다. |
+| datastore | hub가 이름을 붙여 보관하는 data tree 하나입니다. write permission과 schema(선택)를 가집니다. |
+| write permission | `owner`는 path를 claim한 provider만 씁니다. `any`는 허용된 모든 peer가 씁니다. |
 | `running` | 장비에 적용하려는 현재 설정입니다. |
 | `candidate` | `running`에 넣기 전에 설정을 미리 고쳐 보는 곳입니다. |
 | `operational` | 장비가 지금 실제로 사용하는 설정과 상태입니다. |
@@ -62,7 +62,7 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 | `call` | path를 맡은 provider에게 동작을 요청합니다. 예: port 재시작 |
 | `event` (notification) | 일어난 일을 구독자에게 알립니다. 저장하지 않습니다. |
 
-**관리 protocol**
+**management protocol**
 
 | 용어 | 뜻 |
 |---|---|
