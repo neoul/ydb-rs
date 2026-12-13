@@ -130,6 +130,13 @@ a C program calls `libc::signal(libc::SIGPIPE, libc::SIG_DFL)`, as the test of t
 `ydbx/include/ydbx.h`. With the static library it also links `-lpthread -ldl -lm`. The tests
 need a C compiler (`cc`, or the one of `CC`).
 
+## Memory check
+
+`data.c` and `events.c` ran once with AddressSanitizer against a real `yhub` (2026-12-14): no
+report. A copy without one `ydbx_content_free` gave a leak report. Build the C program with
+`cc -fsanitize=address` and link `libydbx.so`. The Rust code of the library is not checked.
+`cargo test` does not do this check.
+
 ## Steps
 
 Each step has tests with success and failure cases.
@@ -149,6 +156,7 @@ Each step has tests with success and failure cases.
 ## Remaining work
 
 - Steps 2 and 3.
+- No automatic memory check, and no check of the Rust code of `ydbx` with a sanitizer.
 - `ydbx_error` has no `error-info`.
 - No install step: no `pkg-config` file and no `soname` with a version.
 - The C tests cover `ydbx_hub_id`, `ydbx_lease_ms` and the options in part. No test makes a
