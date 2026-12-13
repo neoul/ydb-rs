@@ -28,22 +28,47 @@ fn parsed(path: &[String]) -> Option<Path> {
 
 /// Is there state at `path` or in the value written there?
 pub(super) fn has_state(schema: &SchemaSet, path: &[String], value: Option<&Value>) -> bool {
-    fn inside(schema: &SchemaSet, at: &Path, value: &Value) -> bool {
-        is_state(schema, at)
-            || match value {
-                Value::Map(m) => m
-                    .iter()
-                    .any(|(k, v)| inside(schema, &at.join(Seg::Key(k.clone())), v)),
-                Value::List(l) => l
-                    .iter()
-                    .any(|v| inside(schema, &at.join(Seg::Key("0".into())), v)),
-                Value::Scalar(_) => false,
-            }
+    state_in(schema, path, value).is_some()
+}
+
+/// The first `config false` node at `path` or in the value written there.
+pub(super) fn state_in(schema: &SchemaSet, path: &[String], value: Option<&Value>) -> Option<Path> {
+    fn inside(schema: &SchemaSet, at: &Path, value: &Value) -> Option<Path> {
+        if is_state(schema, at) {
+            return Some(at.clone());
+        }
+        match value {
+            Value::Map(m) => m
+                .iter()
+                .find_map(|(k, v)| inside(schema, &at.join(Seg::Key(k.clone())), v)),
+            Value::List(l) => l
+                .iter()
+                .find_map(|v| inside(schema, &at.join(entry(schema, at, v)), v)),
+            Value::Scalar(_) => None,
+        }
     }
-    parsed(path).is_some_and(|at| match value {
+    /// The segment of the list entry `v`: its keys, if it gives them.
+    fn entry(schema: &SchemaSet, list: &Path, v: &Value) -> Seg {
+        let keys = match schema.find(list) {
+            Some(Found::Node(s)) => match &s.kind {
+                SKind::List { keys, .. } => keys
+                    .iter()
+                    .map(|k| Some((k.clone(), v.get(k)?.as_str()?.to_owned())))
+                    .collect::<Option<Vec<_>>>(),
+                _ => None,
+            },
+            _ => None,
+        };
+        match keys {
+            Some(kv) if !kv.is_empty() => Seg::Keys(kv),
+            _ => Seg::Key("0".into()),
+        }
+    }
+    let at = parsed(path)?;
+    match value {
         Some(v) => inside(schema, &at, v),
-        None => is_state(schema, &at),
-    })
+        None => is_state(schema, &at).then_some(at),
+    }
 }
 
 /// Where the configuration that a change at `path` can touch is. For a path into state that

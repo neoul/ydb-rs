@@ -9,6 +9,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+- **One datastore or two:** `yhub -D NAME:content=all|config,config_from=NAME`. A datastore with `content=config` refuses `config false` nodes. `config_from` tells a program where its configuration is (`Peer::config_datastore`), for the `running` and `operational` datastores of RFC 8342 §5.
 - **Error layers:** each error has a layer (`transport`, `protocol`, `data`, `schema`) and an `error-tag` (RFC 6241 Appendix A): `Error::layer`, `Error::code`, `Error::message`, and `layer` on each error reply and `hello` error of the hub. A lock refusal of the hub has the `session-id` in `error_info`.
 - **`Yangdb::rpc_error`** shows an error as the `rpc-error` of RFC 6241 §4.3, with `RpcError::to_xml`.
 - **Error details:** a schema error has an `error-tag`, `error-app-tag`, path and info (RFC 7950 §15, RFC 6241 Appendix A). `Issue`, `Error` and the `reply` of the hub carry them (`error_tag`, `error_app_tag`, `error_path`, `error_info`). `ypeer` prints them.
@@ -43,6 +44,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- `DatastoreSpec` and `DatastoreInfo` have the new fields `content` and `config_from`. A struct literal needs them.
 - **The text of an error** is `<layer> <error-tag> (<code>): <path>: <message>`. The hub gives the codes `exists` and `missing` where it gave `invalid`. It gives `bad_value` where it gave `bad_request` for a value that does not fit. Prefixes such as `validation error:` are not in the text. `Error::error_tag` returns `&str`. `Error::error_path` of a library error gives the `.` form of the path. A transaction and a commit of `Yangdb` give `Error::Constraint`.
 - **Schema errors of a write** are `Error::Constraint(Issue)`, not `Error::Validation`. `Issue` is `non_exhaustive`, `Error::Remote` has a `detail` field, `Type::check` returns a `TypeError`, and `error_tag` and `error_app_tag` return `Option<&str>`.
 - **`call` and `event` with a schema:** the `path` must name an `rpc`, `action` or `notification` of the schema (RFC 7950 §7.14 to §7.16). Before, any path under a claim passed.

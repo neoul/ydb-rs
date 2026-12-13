@@ -186,6 +186,8 @@ The hub reports an error with `status: error`. `netconfd` writes an `<rpc-error>
 the tags and the table of YANG failures are in [errors.md](errors.md).
 
 Example. The command provider refuses a value that is outside the range of its type.
+`Peer` cannot send `error_tag` and `error_path` yet ([errors.md](errors.md), "Remaining
+work").
 
 ```yaml
 type: reply

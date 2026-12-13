@@ -261,6 +261,11 @@ pub struct DatastoreSpec {
     /// With `stale`, all data that the hub loads is marked stale. `None` or `current`
     /// loads it as current.
     pub restore: Option<String>,
+    /// `config`: the datastore refuses `config false` nodes. It needs a schema. `None` or
+    /// `all` takes each node (docs/datastore-pair-design.md).
+    pub content: Option<String>,
+    /// The datastore that holds the configuration which this one shows in use.
+    pub config_from: Option<String>,
 }
 
 /// A schema that datastores of a hub can name: a set of YANG modules.
@@ -306,6 +311,8 @@ impl DatastoreSpec {
             persist: None,
             persist_content: None,
             restore: None,
+            content: None,
+            config_from: None,
         }
     }
 }
@@ -415,6 +422,8 @@ impl HubServer {
                     name: d.name,
                     write_permission: d.write_permission,
                     schema: d.schema,
+                    content: d.content.unwrap_or_else(|| "all".to_owned()),
+                    config_from: d.config_from,
                 })
                 .collect(),
             ..HubConfig::default()

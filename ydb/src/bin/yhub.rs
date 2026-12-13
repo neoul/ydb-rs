@@ -19,7 +19,8 @@ usage: yhub [options]
                           Keys: write_permission=owner|any (default owner),
                           schema=NAME (default none), validate=syntax|full
                           (default syntax for owner, full for any), persist=DIR,
-                          persist_content=all|config (default all), restore=current|stale.
+                          persist_content=all|config (default all), restore=current|stale,
+                          content=all|config (default all), config_from=NAME.
       --schema NAME=FILE[,FILE]
                           a schema of YANG modules, repeatable
       --yang-path DIR     where to find imported modules, repeatable
@@ -137,6 +138,8 @@ fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
             Some(("write_permission", v)) => d.write_permission = v.to_owned(),
             Some(("schema", v)) => d.schema = Some(v.to_owned()),
             Some(("validate", v)) => d.validate = Some(v.to_owned()),
+            Some(("content", v)) => d.content = Some(v.to_owned()),
+            Some(("config_from", v)) => d.config_from = Some(v.to_owned()),
             Some(("persist", v)) => d.persist = Some(v.into()),
             Some(("persist_content", v)) => d.persist_content = Some(v.to_owned()),
             Some(("restore", v)) => d.restore = Some(v.to_owned()),
@@ -279,6 +282,9 @@ mod tests {
         assert_eq!(d.name, "running");
         assert_eq!(d.write_permission, "any");
         assert_eq!(d.schema.as_deref(), Some("device"));
+        let d = parse_datastore("operational:content=all,config_from=running").unwrap();
+        assert_eq!(d.content.as_deref(), Some("all"));
+        assert_eq!(d.config_from.as_deref(), Some("running"));
     }
 
     #[test]
@@ -286,6 +292,7 @@ mod tests {
         assert!(parse_datastore("").is_err());
         assert!(parse_datastore(":schema=x").is_err());
         assert!(parse_datastore("a:colour=red").is_err());
+        assert!(parse_datastore("a:config_from").is_err());
         assert!(parse_datastore("a:schema").is_err());
     }
 
