@@ -1,7 +1,7 @@
 # libydbx design: a C ABI for other languages
 
-Status: the C library (crate `ydbx`), the C++ header and the Python package are built. The
-wrappers for Go and Node are not. The owner chose the name `libydbx`, to keep it apart from the original `libydb`.
+Status: the C library (crate `ydbx`), the C++ header, and the Python and Go packages are
+built. The wrapper for Node is not. The owner chose the name `libydbx`, to keep it apart from the original `libydb`.
 
 ## Goal
 
@@ -146,7 +146,7 @@ report. A copy without one `ydbx_content_free` gave a leak report. Build the C p
 1. The C library (`ydbx`, `ydbx.h`, C tests and examples). Done.
 2. Python. Done.
 3. C++. Done.
-4. Go.
+4. Go. Done.
 5. Node (TypeScript).
 
 Python is first: `ctypes` needs no compiler, so it shows fast where the ABI is not easy to
@@ -154,7 +154,7 @@ use. Each step is one branch and one pull request.
 
 ### Plan for the other languages
 
-The plan is a proposal. The Python and C++ steps are built.
+The plan is a proposal. The Python, C++ and Go steps are built.
 
 Rules for each step:
 
@@ -174,7 +174,7 @@ Rules for each step:
 |---|---|---|---|
 | Python (built) | `ydbx/python/` | package `ydbx` on `ctypes`. `Peer` is a context manager with `fileno()`, so `select` and `asyncio` can watch it. A failure is an exception with `code`, `error_tag` and `error_path`. Data is YAML text. Tests with `unittest`, run by `ydbx/python/run_tests.py`. | Python 3.12 is tested. Older versions are not. |
 | C++ (built) | `ydbx/include/ydbx.hpp`, tests and examples in `ydbx/cpp/` | C++17, one header. A `Peer` can move and cannot copy. Failures are exceptions with `code`, `error_tag` and `error_path`, and an absent value is `std::optional`. `erase` is `ydbx_delete`, because `delete` is a word of C++. | `g++` 13 is tested. Other compilers are not. |
-| Go | `ydbx/go/` | `cgo`. One goroutine owns a peer. Events arrive on a channel. | Go is not installed |
+| Go (built) | `ydbx/go/` | package `ydbx` on `cgo`. One goroutine owns the peer on one OS thread, because the error detail is of the thread. Goroutines share the `Peer`, and it runs their calls one at a time. What arrives without a call is on the `Events()` channel. A failure is an `*Error` with `Code`, `ErrorTag` and `ErrorPath`, and `errors.Is` tells its kind. `CallContext` takes a `context.Context`: its deadline is the timeout, and a cancel ends the wait for a turn. Tests with `go test -race`. | A program sets `CGO_LDFLAGS` to find `libydbx`. Go 1.27 is tested. |
 | Node | `ydbx/node/` | TypeScript on `koffi`. The peer lives in a worker thread, and each function returns a `Promise`. | Node 24 is here. `koffi` comes from the npm registry. |
 
 ## Open questions
@@ -186,7 +186,18 @@ Rules for each step:
 
 ## Remaining work
 
-- Steps 4 and 5.
+- Step 5.
+- To consider: a function that cancels a call.
+  - Now: `ydbx_call` ends only with a reply or its timeout. A wrapper can cancel only a call
+    that was not sent (Go `CallContext`).
+  - Need: another thread ends the wait, although one thread uses a peer. So the function
+    cannot take the `ydbx_peer`. A separate cancel handle is one way.
+  - Need: `Peer` of the Rust crate can end its wait, and tells the hub. The owner of the
+    path then gets `CANCELLED`, as after a timeout.
+  - A cancel does not undo an edit that the hub applied already.
+- Go: a long `Call` makes the other calls of the same `Peer` wait. Events that are not read
+  stay in memory without a limit. Only `CallContext` takes a
+  `context.Context`. Older Go versions are not tested.
 - C++: no test with `clang`.
 - Python: no `pyproject.toml`, so no install with `pip`. A program sets `PYTHONPATH` and
   `YDBX_LIBRARY`. `make install` does not install `libydbx`.

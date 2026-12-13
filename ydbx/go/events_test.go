@@ -1,0 +1,319 @@
+package ydbx_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	ydbx "github.com/neoul/ydb-rs/ydbx/go"
+)
+
+func next(t *testing.T, p *ydbx.Peer, kind ydbx.Kind) ydbx.Event {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case e, open := <-p.Events():
+			if !open {
+				t.Fatalf("closed before an event of kind %v: %v", kind, p.Err())
+			}
+			if e.Kind == kind {
+				return e
+			}
+		case <-timeout:
+			t.Fatalf("no event of kind %v", kind)
+		}
+	}
+}
+
+func quiet(t *testing.T, p *ydbx.Peer) {
+	t.Helper()
+	select {
+	case e := <-p.Events():
+		t.Fatalf("%+v", e)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestSubscribe(t *testing.T) {
+	h := startHub(t)
+	p, ui := h.peer(t, "p"), h.peer(t, "ui")
+	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	_, err := ui.Subscribe("main", "bad", true)
+	refused(t, err, ydbx.ErrRemote, "bad_value")
+	sub, err := ui.Subscribe("main", "/x/**", true)
+	ok(t, err)
+	if next(t, ui, ydbx.Synced).Sub != sub {
+		t.Fatal("another subscription")
+	}
+	quiet(t, ui)
+	ok(t, p.Merge("main", "/x/y", "1"))
+	e := next(t, ui, ydbx.Changed)
+	if e.Sub != sub || e.Path != "/x/y" || !e.HasYAML || !strings.HasPrefix(e.YAML, "1") {
+		t.Fatalf("%+v", e)
+	}
+	ok(t, p.Delete("main", "/x/y"))
+	if next(t, ui, ydbx.Changed).HasYAML {
+		t.Fatal("a delete has data")
+	}
+	ok(t, p.SendEvent("main", "/x", "alarm"))
+	if !strings.Contains(next(t, ui, ydbx.Notified).YAML, "alarm") {
+		t.Fatal("no alarm")
+	}
+	refused(t, ui.SendEvent("main", "/x", "alarm"), ydbx.ErrRemote, "not_owner")
+	ok(t, p.Merge("main", "/x/s", "1"))
+	p.Close()
+	if !strings.Contains(next(t, ui, ydbx.Stale).Path, "/x") {
+		t.Fatal("no stale path")
+	}
+	c, err := ui.Get("main", "/x/s")
+	ok(t, err)
+	if len(c.Stale) == 0 {
+		t.Fatalf("%+v", c)
+	}
+	ok(t, ui.Unsubscribe(sub))
+	refused(t, ui.Unsubscribe(sub), ydbx.ErrRemote, "bad_value")
+}
+
+// A reader of the events can call the peer: events that wait do not stop a call.
+func TestACallWhileEventsWait(t *testing.T) {
+	p := startHub(t).peer(t, "p")
+	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	_, err := p.Subscribe("main", "/x/**", false)
+	ok(t, err)
+	for range 100 {
+		ok(t, p.Merge("main", "/x/y", "1"))
+		ok(t, p.Delete("main", "/x/y"))
+	}
+	next(t, p, ydbx.Changed)
+	ok(t, p.Merge("main", "/x/y", "2"))
+}
+
+func TestCall(t *testing.T) {
+	h := startHub(t)
+	p, ui := h.peer(t, "p"), h.peer(t, "ui")
+	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	served := make(chan ydbx.Event, 2)
+	go func() {
+		for range 2 {
+			call := next(t, p, ydbx.Called)
+			served <- call
+			if strings.Contains(call.YAML, "no") {
+				refused(t, p.RespondError(call, "nonsense", "no"), ydbx.ErrInvalid, "")
+				ok(t, p.RespondError(call, "denied", "not today"))
+			} else {
+				ok(t, p.Respond(call, "done"))
+			}
+		}
+	}()
+	reply, err := ui.Call("main", "/x", "yes", time.Second*5)
+	ok(t, err)
+	if !strings.HasPrefix(reply, "done") {
+		t.Fatal(reply)
+	}
+	_, err = ui.Call("main", "/x", "no", time.Second*5)
+	refused(t, err, ydbx.ErrRemote, "denied")
+	call := <-served
+	if call.Path != "/x" || call.Datastore != "main" || call.From == "" || call.Timeout <= 0 {
+		t.Fatalf("%+v", call)
+	}
+	<-served
+	_, err = ui.Call("main", "/nobody", "", time.Second*5)
+	refused(t, err, ydbx.ErrRemote, "no_owner")
+	_, err = ui.Call("main", "/x", "", 200*time.Millisecond)
+	refused(t, err, ydbx.ErrRemote, "timeout")
+	next(t, p, ydbx.Cancelled)
+	refused(t, p.Respond(ydbx.Event{}, ""), ydbx.ErrInvalid, "")
+}
+
+// owner makes a provider of /x and a caller.
+func owner(t *testing.T) (p, ui *ydbx.Peer) {
+	t.Helper()
+	h := startHub(t)
+	p, ui = h.peer(t, "p"), h.peer(t, "ui")
+	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	return p, ui
+}
+
+type result struct {
+	reply string
+	err   error
+}
+
+func start(ctx context.Context, ui *ydbx.Peer) <-chan result {
+	done := make(chan result, 1)
+	go func() {
+		reply, err := ui.CallContext(ctx, "main", "/x", "q")
+		done <- result{reply, err}
+	}()
+	return done
+}
+
+func TestCallContext(t *testing.T) {
+	p, ui := owner(t)
+	done := start(context.Background(), ui)
+	call := next(t, p, ydbx.Called)
+	if call.Timeout != 5*time.Second {
+		t.Fatal("not the default timeout:", call.Timeout)
+	}
+	ok(t, p.Respond(call, "done"))
+	if r := <-done; r.err != nil || !strings.HasPrefix(r.reply, "done") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestTheDeadlineOfTheContextIsTheTimeoutOfTheCall(t *testing.T) {
+	p, ui := owner(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	done := start(ctx, ui)
+	call := next(t, p, ydbx.Called)
+	if call.Timeout <= 0 || call.Timeout > 300*time.Millisecond {
+		t.Fatal(call.Timeout)
+	}
+	r := <-done
+	refused(t, r.err, ydbx.ErrRemote, "timeout")
+	if !errors.Is(r.err, context.DeadlineExceeded) {
+		t.Fatal(r.err)
+	}
+	next(t, p, ydbx.Cancelled)
+}
+
+func TestACancelledContextSendsNothing(t *testing.T) {
+	p, ui := owner(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := <-start(ctx, ui); !errors.Is(r.err, context.Canceled) {
+		t.Fatal(r.err)
+	}
+	quiet(t, p)
+}
+
+func TestCancelACallThatWaitsForItsTurn(t *testing.T) {
+	p, ui := owner(t)
+	first := start(context.Background(), ui)
+	call := next(t, p, ydbx.Called)
+	ctx, cancel := context.WithCancel(context.Background())
+	second := start(ctx, ui)
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case r := <-second:
+		if !errors.Is(r.err, context.Canceled) {
+			t.Fatal(r.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the cancel did not end the wait")
+	}
+	ok(t, p.Respond(call, "done"))
+	ok(t, (<-first).err)
+	quiet(t, p) // the second call was never sent
+}
+
+// The library cannot stop a call that was sent, so CallContext waits for its end.
+func TestCancelDoesNotEndACallThatWasSent(t *testing.T) {
+	p, ui := owner(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := start(ctx, ui)
+	call := next(t, p, ydbx.Called)
+	cancel()
+	select {
+	case r := <-done:
+		t.Fatalf("returned early: %+v", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+	ok(t, p.Respond(call, "done"))
+	if r := <-done; r.err != nil || !strings.HasPrefix(r.reply, "done") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestAQuietPeerKeepsItsLease(t *testing.T) {
+	h := startHub(t)
+	p, err := ydbx.Connect(h.addr, "quiet", &ydbx.Options{Lease: time.Second})
+	ok(t, err)
+	defer p.Close()
+	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostRemove))
+	ok(t, p.Merge("main", "/x", "1"))
+	time.Sleep(2500 * time.Millisecond)
+	c, err := h.peer(t, "ui").Get("main", "/x")
+	ok(t, err)
+	if !c.Found {
+		t.Fatal("the hub dropped the peer")
+	}
+}
+
+func TestAHubThatGoesAway(t *testing.T) {
+	h := startHub(t)
+	p := h.peer(t, "p")
+	if p.Err() != nil {
+		t.Fatal(p.Err())
+	}
+	h.stop()
+	select {
+	case e, open := <-p.Events():
+		if open {
+			t.Fatalf("%+v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the channel stays open")
+	}
+	refused(t, p.Err(), ydbx.ErrNotConnected, "")
+	refused(t, p.Merge("main", "/x", "1"), ydbx.ErrNotConnected, "")
+}
+
+// The examples of Go and of C work with each other.
+func TestExamples(t *testing.T) {
+	dir := t.TempDir()
+	build := func(name string, cmd *exec.Cmd) string {
+		cmd.Stderr = os.Stderr
+		ok(t, cmd.Run())
+		return filepath.Join(dir, name)
+	}
+	goProgram := func(name string) string {
+		out := filepath.Join(dir, "go-"+name)
+		return build("go-"+name, exec.Command("go", "build", "-o", out, "./examples/"+name))
+	}
+	cProgram := func(name string) string {
+		out := filepath.Join(dir, "c-"+name)
+		args := []string{"-std=c11", "-D_DEFAULT_SOURCE", "-I../include", "-o", out,
+			"../examples/" + name + ".c"}
+		args = append(args, strings.Fields(os.Getenv("CGO_LDFLAGS"))...)
+		return build("c-"+name, exec.Command("cc", append(args, "-lydbx")...))
+	}
+	pairs := [][2]string{
+		{goProgram("provider"), goProgram("consumer")},
+		{goProgram("provider"), cProgram("consumer")},
+		{cProgram("provider"), goProgram("consumer")},
+	}
+	for _, pair := range pairs {
+		h := startHub(t)
+		provider := exec.Command(pair[0], h.addr)
+		stdout, err := provider.StdoutPipe()
+		ok(t, err)
+		ok(t, provider.Start())
+		t.Cleanup(func() { _ = provider.Process.Kill() })
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		ok(t, err)
+		if line != "ready\n" {
+			t.Fatal(line)
+		}
+		out, err := exec.Command(pair[1], h.addr).Output()
+		ok(t, err)
+		want := "level before: 1\nreply: done\nchange: /demo/level = 5\n"
+		if string(out) != want {
+			t.Fatalf("%v: %q", pair, out)
+		}
+		h.stop()
+		// a provider whose hub is gone ends with a failure
+		if err := provider.Wait(); provider.ProcessState.ExitCode() != 1 {
+			t.Fatal(pair[0], err)
+		}
+	}
+}
