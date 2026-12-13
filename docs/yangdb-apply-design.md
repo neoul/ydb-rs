@@ -170,5 +170,3 @@ rollback of §5.2.2 (`INTERNAL`) is the rollback of the transaction.
   §5.3, because ydb has one data tree.
 - O6: the NETCONF side (`netconfd`) and the gNMI side (`gnmid`) do not exist. The mapping above
   is a plan.
-- O7: `error-path` and `error-app-tag` for these errors are not carried on the wire
-  ([protocol-mapping.md](protocol-mapping.md), O2).
