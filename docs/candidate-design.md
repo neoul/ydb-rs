@@ -70,7 +70,8 @@ once, as today ([datastore-pair-design.md](datastore-pair-design.md)).
   without a schema, are `bad_value`.
 
 The library gets `Peer::commit`, `Peer::discard` and `Peer::validate`. `ypeer` gets the
-same three commands. `welcome` and `DatastoreInfo` get `commit_to`.
+same three commands. `welcome` and `DatastoreInfo` get `commit_to`. `DatastoreSpec` has the field
+`commit_to`.
 
 ## Tests
 
@@ -93,4 +94,6 @@ hub.
 - `copy` between configuration datastores (§7.3) is second in order. `startup` is not
   planned, because `persist` keeps `running`.
 - `union_replace` comes with `gnmid` ([yangdb-apply-design.md](yangdb-apply-design.md)).
-- A lock holder is a peer, not a session.
+- The hub accepts `validate=full` for a candidate. If `NAME` then has content that the
+  candidate refuses, the candidate does not follow `NAME`. `discard` answers ok and the hub
+  only writes a log line.

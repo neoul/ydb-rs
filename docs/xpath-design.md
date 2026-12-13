@@ -1,16 +1,14 @@
 # Design: XPath for YANG `when` and `must`
 
-Status: approved approach (A, three steps), 2026-12-09. **Step 1 done** (`ydb/src/xpath/`, 66 unit tests). **Step 2 done** (`schema/xtree.rs`, 38 tests in `ydb/tests/schema_xpath.rs`): `when`/`must` kept as `SNode.whens`/`musts`, data seen as an XPath tree, the 7 functions of RFC 7950 §10, `SchemaSet::xpath`. **Step 3 done** (`schema/xtree.rs` `v_xpath`/`exempt`, `ydb/tests/schema_constraints.rs`, 25 tests): `must` and `when` in `validate()`, the §8.1 exemption. Sources read: XPath 1.0 §2-4
-(`standards/xpath-1.0.html`), RFC 7950 §6.4, §7.5.3, §7.21.5, §8, §10. Not read: XPath 1.0 §5
-(data model), RFC 7950 §7.15-7.16 (action and notification context), §9.9 (leafref), §7.17.
+Status: built (`ydb/src/xpath/`, `ydb/src/schema/xtree.rs`). `validate()` checks `must` and
+`when`. Sources read: XPath 1.0 §2-4 (`standards/xpath-1.0.html`), RFC 7950 §6.4, §7.5.3,
+§7.21.5, §8, §10. Not read: XPath 1.0 §5 (data model), RFC 7950 §7.15-7.16 (action and
+notification context), §9.9 (leafref), §7.17.
 
 ## Why
 
-`when` and `must` are parsed and then dropped: `SNode.when` is a flag and `must` a count.
-So a `when` that is false does not remove data, a `must` is never checked, and
-`mandatory` has an interim exemption (README, 미완료 항목). RFC 7950 §8.1 requires:
-no node with a false `when`; every `must` true; `mandatory` and `min-elements` enforced
-unless the node or an ancestor has a false `when` or `if-feature`.
+RFC 7950 §8.1 requires: no node with a false `when`; every `must` true; `mandatory` and
+`min-elements` enforced unless the node or an ancestor has a false `when` or `if-feature`.
 
 ## Approach
 
@@ -71,9 +69,6 @@ at least one success and one failure case (AGENTS.md).
 
 - a predicate on a key (`port[name=current()]`) costs the length of the list (see "Cost of a
   step on a large list")
-
-Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
-
 - **Read in full:** RFC 7950 §8 (§8.1, §8.2, §8.3). **Not read:** the RFC 7950 errata
   for XPath, and RFC 6020 §6.4 (1.0 differences; not downloaded).
 - **Done (2026-12-10) `when` order and cycles (§7.21.5):** a node that an expression
@@ -104,11 +99,11 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   state data and running" (§6.4.1 says the accessible tree for an operation is the server's
   state and running); `Ydb::attach`ed schemas are not consulted; no JSON, XML or CBOR
   encoding of operation input, output or notifications (RFC 7951 §5.3, RFC 7950 §7.14.4
-  and §7.16.2 are not read); nothing ties an action's invocation to `Yangdb`; no CLI,
-  C/C++, Python or TypeScript binding; `when` on `rpc`/`action`/`notification` themselves
+  and §7.16.2 are not read); nothing ties an action's invocation to `Yangdb`; no CLI. The hub checks `call` and `event` with these rules
+  ([call-event-design.md](call-event-design.md)); `when` on `rpc`/`action`/`notification` themselves
   (§7.21.5 allows none) is not looked at.
 - **Done (2026-12-10) §8.2, §8.3.2 edit semantics:** `Yangdb` (not `Ydb::write`, which
-  stays a plain merge) settles each modification after it is applied (`store.rs`, `settle`),
+  stays a plain merge) settles each modification after it is applied (`yangdb.rs`, `settle`; a `full` hub datastore uses it too),
   using `SchemaSet::nodes_with_false_when` and `SchemaSet::case_conflicts`: data the request
   wrote under a false `when` is refused (`Error::Constraint` with the tag `unknown-element`);
   a node whose `when` the request made false is deleted (reported as a `Delete` change);
@@ -127,13 +122,12 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
   `enum-value`, `deref`; leafref `path` prefixes use the expression module's prefixes,
   then the global prefix table, not those of the module defining the typedef;
   `re-match` converts the XSD regex to Rust regex and fails on what it cannot convert.
-- **Cost:** each `when`/`must` finds its context node and builds children again;
-  validation is quadratic in the number of nodes with conditions on large data.
+- **Cost:** a predicate on a key costs the length of the list. The cost of `when` is not
+  measured.
 - **Related, not started:** evaluate leafref `path` with this engine (`current()`,
   predicates, namespaces) instead of comparing local names; README lists namespace-aware
   `leafref`.
-- **User-visible gaps:** `SchemaSet::xpath` is Rust-only; no CLI option and no
-  C/C++/Python/TypeScript binding.
+- **User-visible gaps:** `SchemaSet::xpath` is Rust only. There is no CLI option.
 
 ## Cost of a step on a large list
 

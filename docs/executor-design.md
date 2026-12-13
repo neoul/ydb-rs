@@ -105,9 +105,12 @@ A later success at the same path replaces the entry.
 
 ## A change in the hub
 
-The hub sends one `notify` for each changed node. Nothing tells where one `commit` ends. The
-executor needs that, to run one batch for one `commit`. So the hub sends a new notice,
-`applied`, after the last change of each `edit` or `commit` to each subscriber that got one.
+The hub sends one `notify` for each entry of an `edit`, with the value that was written. A
+`replace` of data that exists sends a delete and then a write. A `commit` uses `replace` for a
+changed value. Nothing tells where one `commit` ends. The executor needs that, to run one batch
+for one `commit`, and to join a delete and a write into one change. So the hub sends a new
+notice, `applied`, after the last change of each `edit` or `commit` to each subscriber that got
+one.
 
 ## Proposals to confirm
 
@@ -131,6 +134,8 @@ use `--print` or a program that records its input, through a real hub.
 
 ## Remaining work
 
+- A `call` with CLI text from `gnmid` ([architecture.md](architecture.md)). This design does
+  not say what the executor claims or how it answers.
 - All of the design above.
 - Undo of commands, and what the client gets when a command fails (O3 of the architecture).
 - A device that changes its configuration by itself. The executor does not read it back.

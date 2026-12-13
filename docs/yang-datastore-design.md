@@ -1,6 +1,7 @@
-# Plan: ydb-rs as a store for YANG data
+# ydb-rs as a store for YANG data
 
-Status: plan, 2026-12-09. Nothing here is built yet. Decisions marked **open** are not made.
+Status: built. `attach` (`ydb/src/mount.rs`), the JSON, XML and CBOR encodings
+(`ydb/src/schema/`) and `Yangdb` (`ydb/src/yangdb.rs`). "Remaining work" lists the open items.
 
 ## Goal
 
@@ -14,7 +15,6 @@ That is **open** and not a requirement now. What the design must not do is rule 
 ## Non-goals (for now)
 
 - A NETCONF or gNMI server, or any protocol parsing.
-- XPath (`when`, `must`); it stays an open item of the YANG work.
 - RFC 8528 in full (`/schema-mounts` and yang-library data, `parent-reference`). Its
   vocabulary and the "mount jail" rule (paths in the mounted schema are relative to the
   mount point, RFC 8528 §4) are used; the rest is not needed to store data.
@@ -27,9 +27,6 @@ That is **open** and not a requirement now. What the design must not do is rule 
 | 2 | Encodings | Read and write a mounted subtree as YAML (exists), RFC 7951 JSON, XML, and CBOR. Module-qualified names are resolved against the mounted schema. |
 | 3 | Datastore layer | Named stores such as running, candidate, startup: copy, replace, discard, diff, save to and load from a file, per-store lock. gNMI-style get/set/delete on a path. |
 
-Each phase is a feature branch and one pull request (AGENTS.md). Phase 1 comes first
-because 2 and 3 need to know which schema applies to a path.
-
 ## Decisions
 
 Made (2026-12-09, owner):
@@ -37,33 +34,10 @@ Made (2026-12-09, owner):
    mount point in the parent module.
 2. **One schema value shared** by all paths it is attached at. Per-path copies only if a
    store needs different features (then `set_features` on a copy).
-3. **XPath** (`when`, `must`) is implemented first, on branch `yang-xpath`
-   (`xpath-design.md` there).
+3. **XPath** (`when`, `must`) is in [xpath-design.md](xpath-design.md).
 
-Open:
-- What "store" means for persistence: snapshot file, a log of `Change`s, or both.
-- Transaction unit for commit and replace: a whole store, a subtree, or any path. (Asked.)
-- Where encodings live: in the `ydb` crate or a separate crate.
-- Module revisions and namespace-aware `leafref` (README) are decided together with the
-  attach design, because both depend on how a module is identified at a path.
-
-## Standards to download and read before each phase (AGENTS.md)
-
-| Phase | Document | State |
-|---|---|---|
-| 1 | RFC 8528 YANG Schema Mount | in `standards/`; §3.1-3.3, §4, §5 read, §3.4, §9 and the appendices not read |
-| 1 | RFC 8525 YANG Library | in `standards/`; not read in full |
-| 2 | RFC 7951 JSON encoding | in `standards/`; not read in full |
-| 2 | RFC 7950 XML encoding of data (§7 per statement) | in `standards/`; not read |
-| 2 | A CBOR encoding for YANG data, and RFC 8949 (CBOR) | not downloaded; the RFC number of the YANG-CBOR document is to be verified |
-| 3 | RFC 8342 NMDA, RFC 6241 NETCONF (datastore operations), RFC 5717 partial lock | in `standards/`; RFC 6241 §7.5, §8.3.1, RFC 5717 §2.1-2.2, §2.4-2.6, RFC 8342 §5-5.2, §6, §7 read; the rest not read |
-| 3 | gNMI specification | not downloaded; it is not an RFC |
-
-## Not part of this plan
-
-The unfinished YANG 1.0/1.1 items are tracked in the README ("미완료 항목") and in
-`yang-1.0-vs-1.1.md`: XPath, module revisions, namespace-aware leafref, features in the CLI
-and bindings, `if-feature` in `refine`, `value` of restricted enums, leaf-list duplicates.
+The standards that were read are in [standards/README.md](standards/README.md). The open YANG
+items are in [yang-1.0-vs-1.1.md](yang-1.0-vs-1.1.md) and in the README.
 
 ## Considerations
 
@@ -125,7 +99,7 @@ RFC 8342 (NMDA):
 - `candidate` is not persistent and is reset to `running` at boot (§5.1.2); `startup` is
   loaded into `running` at boot (§5.1.1). Ours persists all three and does not reload.
 - `intended` (§5.1.4, read-only, derived from `running` by templates or inactive nodes)
-  and `operational` (§5.3) do not exist here; the RFC says they may equal `running`
+  and `operational` (§5.3) do not exist in `Yangdb`; the RFC says they may equal `running`
   in a simple implementation.
 - XPath contexts and actions refer to operational state (§6.1, §6.2); ours evaluate on
   the store's own tree.
@@ -142,12 +116,11 @@ RFC 8342 (NMDA):
 
 ## Remaining work
 
-Updated 2026-12-09.
+- The hub does not use `Yangdb`. It shares only `settle` with it.
 
 - **Phase 1 (schema at a path): done for the core**, in `ydb/src/mount.rs` and `Ydb::attach`,
   `detach`, `attached` (`ydb/tests/attach.rs`, 14 tests): attach by pattern with `[key=*]`,
-  one shared `Arc<SchemaSet>` at several paths, writes (documents, by path, remote
-  changes), `get` defaults, `validate()` with root-relative issue paths, XPath inside the
+  one shared `Arc<SchemaSet>` at several paths, writes (documents and by path), `get` defaults, `validate()` with root-relative issue paths, XPath inside the
   mount sees the subtree as its root. Not done:
   - the last segment cannot be a list entry (`/devices/device[name=*]` is rejected);
   - overlapping and nested attach points are rejected;
@@ -157,11 +130,11 @@ Updated 2026-12-09.
     instance are not implemented; RFC 8528 was read in the earlier analysis only for
     these concepts, not section by section;
   - attach points are not shared with IPC peers or saved; each process attaches itself;
-  - not exposed in the CLI, C/C++ headers, Python or TypeScript bindings;
+  - not exposed in the CLI;
   - a mounted schema's features are whatever the `SchemaSet` had when attached;
   - a path with a list key given as the internal key (`/list/eth0`) matches a pattern
     only for single-key lists.
-- **Phase 2 (encodings): JSON done, XML and CBOR not started.**
+- **Phase 2 (encodings): JSON, XML and CBOR are done.**
   - JSON (RFC 7951, §3 to §7 read in full): `SchemaSet::to_json`/`from_json` in
     `schema/json.rs`, `Ydb::encode_json`/`decode_json`, mount points included
     (`ydb/tests/json_encoding.rs`, 17 tests). Not done: `anyxml`, `@` metadata (§5.7,
@@ -198,7 +171,7 @@ Updated 2026-12-09.
     (RFC 9595 §4, `ietf-sid-file`) and files supplied by the user.
   - Where encodings live: in the `ydb` crate for now (my call, owner may overrule).
 - **Phase 3 (datastore layer): core done**, in `ydb/src/yangdb.rs` (`Yangdb`, `Store`,
-  `LockInfo`; `ydb/tests/datastores.rs`, 18 tests). Owner decisions (2026-12-09): both
+  `LockInfo`; `ydb/tests/yangdb.rs`). Owner decisions (2026-12-09): both
   snapshot and change log; transactions on the whole store and on subtrees. Done:
   running/candidate/startup; `transaction`/`edit`/`remove`; `copy`, `commit`, `discard`
   and their `_subtree` forms; `diff`; whole-store and subtree locks per session;
@@ -221,7 +194,7 @@ Updated 2026-12-09.
   - one process only: stores are not shared through IPC, and hooks of the inner `Ydb`
     are not reachable;
   - a store's attached schemas (`attach`) are not configured through `Yangdb`;
-  - not exposed in the CLI, C/C++ headers, Python or TypeScript bindings;
+  - not exposed in the CLI;
   - gNMI-style get/set/delete is available only as `get`, `edit`, `remove`
     (no gNMI paths, no encodings argument; use `Ydb::encode_json` etc. on a store's `Ydb`,
     which `Yangdb` does not hand out yet).

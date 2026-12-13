@@ -135,12 +135,7 @@ rollback of §5.2.2 (`INTERNAL`) is the rollback of the transaction.
 
 ## The protocols
 
-- NETCONF `<edit-config>`: `netconfd` walks the `<config>` tree and makes one `Edit` for each
-  element with an `operation` attribute, and one `Merge` for the rest. `default-operation`
-  `replace` makes one `Replace` at `/`. `default-operation` `none` makes only the explicit
-  edits. A container with the operation `none` makes an `Edit` with `EditOp::None`.
-- gNMI `Set`: `gnmid` makes `Remove` for each `delete`, `Replace` for each `replace`, and
-  `Merge` for each `update`, in this order.
+The mapping of the protocols is in [architecture.md](architecture.md), section 5.3.
 
 ## New errors
 
@@ -149,6 +144,8 @@ rollback of §5.2.2 (`INTERNAL`) is the rollback of the transaction.
 
 ## Remaining work
 
+- The hub does not call `Yangdb::apply`. The hub `edit` has no `union_replace`, so `gnmid`
+  cannot use it through the hub yet.
 - O1: the default value rule of gNMI `replace` (§3.4.4) is covered: a leaf that the request does
   not give is deleted, and `Ydb::get` returns its default (a test checks this for a leaf with a
   default). Whether the stored tree must hold the default value is not decided.
@@ -168,5 +165,4 @@ rollback of §5.2.2 (`INTERNAL`) is the rollback of the transaction.
   values as text, so `1` and `01` for a number leaf count as two values. The check does not
   look at the rules about origins (CLI, native, OpenConfig) of the `union_replace` document
   §5.3, because ydb has one data tree.
-- O6: the NETCONF side (`netconfd`) and the gNMI side (`gnmid`) do not exist. The mapping above
-  is a plan.
+- O6: the NETCONF side (`netconfd`) and the gNMI side (`gnmid`) do not exist. 

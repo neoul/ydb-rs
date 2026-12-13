@@ -46,24 +46,24 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | transport | `connection_lost` | there is no connection to the hub | `operation-failed` |
 | transport | `io_error` | an I/O error of the operating system | `operation-failed` |
 | transport | `bad_address` | an address or a connection option is not usable | `operation-failed` |
-| protocol | `bad_value` | a value does not fit (`timeout_ms`, pattern, path, datastore name, an `id` in use) | `invalid-value` |
+| protocol | `bad_value` | a value does not fit (`timeout_ms`, pattern, path, datastore name, an `id` in use), or the datastore does not have the operation | `invalid-value` |
 | protocol | `not_owner` | the peer does not own the node | `access-denied` |
-| protocol | `denied` | the owner or the datastore does not permit it | `access-denied` |
+| protocol | `denied` | the owner or the datastore does not permit it, or a peer that is not a provider sends `claim` | `access-denied` |
 | protocol | `busy` | the peer has 1024 pending requests. Nothing was forwarded. Try again later | `resource-denied` |
 | protocol | `timeout` | no answer in `timeout_ms` | `operation-failed` |
 | protocol | `no_owner` | nobody owns the path | `operation-failed` |
 | protocol | `owner_lost` | the owner was lost while the request was pending | `operation-failed` |
 | protocol | `storage_failed` | the hub could not save the change | `operation-failed` |
-| protocol | `lock_denied` | the lock is not free, or the peer does not hold it | `lock-denied` |
+| protocol | `lock_denied` | the lock is not free, the peer does not hold it, or the candidate has changes | `lock-denied` |
 | protocol | `in_use` | another peer holds the lock | `in-use`, app tag `locked` |
 | data | `exists` | a `create` found the data | `data-exists` |
 | data | `missing` | the data that the request needs is not there | `data-missing` |
 | data | `bad_path` | the path is not usable, or does not fit the data | `invalid-value` |
-| data | `invalid` | another refusal about the content | `invalid-value`, `bad-attribute`, `unknown-attribute` |
+| data | `invalid` | another refusal about the content | `invalid-value`, `bad-attribute`, `unknown-attribute`, `bad-element` |
 | schema | `invalid` | a YANG rule is broken | see "YANG failures" |
 | schema | `bad_module` | a YANG module is not usable | `operation-failed` |
 
-A lock refusal of the hub has the `session-id` of the holder in `error_info`. A `Yangdb` lock
+If a peer holds the lock, a lock refusal of the hub has the `session-id` of the holder in `error_info`. A `Yangdb` lock
 refusal gives it with `Error::lock_owner`.
 
 The `hello` exchange has its own codes: `unsupported_version`, `no_common_codec`, `bad_hello`,
@@ -86,6 +86,7 @@ The `hello` exchange has its own codes: `unsupported_version`, `no_common_codec`
 | mandatory `choice` without a case | `data-missing` | `missing-choice`, info `missing-choice` | §15.6 |
 | mandatory leaf is missing | `data-missing` | | ydb-rs choice |
 | a container, list or leaf of the wrong shape | `bad-element` | | ydb-rs choice |
+| a `config false` node in a datastore with `content=config` | `unknown-element` | | ydb-rs choice |
 
 - An `error-message` of a `must`, `range`, `length` or `pattern` replaces the text of the
   library (§7.5.4.1).

@@ -37,7 +37,7 @@ yhub -D operational:persist=/var/ydb/operational,restore=stale
 `DatastoreSpec` gets the fields `persist`, `persist_content` and `restore`. A path with `,`
 cannot be given to `yhub`.
 
-With `persist_content=config`, a write of state does not touch the disk. The saved
+With `persist_content=config`, a write of state that changes no configuration does not touch the disk. The saved
 configuration stays valid, because a constraint on configuration reads only configuration
 (RFC 7950 §6.4.1).
 
@@ -51,9 +51,9 @@ The hub does not start if
 
 ### Stale marks
 
-A write below a stale mark now takes only the written part out of the mark. The other
+A write below a stale mark takes only the written part out of the mark. The other
 children on the way keep a mark. This applies to every stale mark, also after the loss of an
-owner. Before, the mark stayed until a write at or above it.
+owner.
 
 ## Files
 
@@ -73,19 +73,20 @@ same tree.
 2. Append the record and call `fdatasync`.
 3. Send the reply and the notifications.
 
-If step 2 fails, the hub takes the `edit` back and answers `storage_failed` (a new error
-code). No subscriber hears of it. After that the datastore refuses each `edit` until the hub
+If step 2 fails, the hub takes the `edit` back and answers `storage_failed`
+([errors.md](errors.md)). No subscriber hears of it. After that the datastore refuses each `edit` until the hub
 starts again, because the state of the file is not sure. It is possible that the refused
 `edit` is on the disk and comes back at the next start.
 
 ## Snapshot
 
 The hub writes a new snapshot when the log is larger than the last snapshot and larger than
-1 MiB (my call), and after a start that replayed a log. It writes a temporary file, calls
+1 MiB (a ydb-rs choice), and after a start that replayed a log. It writes a temporary file, calls
 `fsync`, renames it, calls `fsync` on the directory and then empties the log. A record with a
 number that the snapshot holds is skipped, so a crash between these steps does no harm.
 
-The deletes of `on_lost: remove` are written the same way.
+The deletes of `on_lost: remove` are written the same way. If this write fails, the hub writes a
+log line. The delete stays in memory, and the datastore then refuses each `edit`.
 
 ## Start
 
@@ -116,7 +117,8 @@ State writes with `persist_content=config` that create nothing do not touch the 
 |---|---|---|---|
 | 100 | 17 µs | 96 µs | 54 µs |
 | 10,000 | 17 µs | 12 ms | 5.9 ms |
- The hub handles one message at a time, so other requests
+
+The hub handles one message at a time, so other requests
 wait during a change and a snapshot. The delay of the other requests is not measured.
 
 ## State and the log
@@ -135,9 +137,7 @@ must give the same tree. So:
 
 Result: an entry that state created stays after a restart, with its keys and its configuration.
 It stays also if its provider is gone. `config` is a property of the schema node and does not
-say who made an entry. The hub does not record that (see "Remaining work"). The first build logged only the configuration that was written. Then a `leafref` to such
-an entry stopped the next start, but only if no snapshot was written first (found and fixed on
-2026-12-13).
+say who made an entry. The hub does not record that (see "Remaining work").
 
 ## YAML round trip
 
@@ -170,7 +170,5 @@ A dump of values only is not enough: it loses the `!yang!` tags of the lists.
 - `restore=stale`: a large list gets one mark for each entry after a write in it. A `get` of
   the list node itself does not name the marks of its entries. Sequences keep the whole mark.
 - `on_lost: remove` keeps what other owners have below the path as values. In a datastore
-  without a schema, a list there loses its `!yang!` tag (this was so before `persist`).
-- the origin of an entry: to record that a state write made it, and no person (RFC 8342
-  §5.3.4 names origins such as `intended`, `system` and `learned`; only that section was read
-  for this item)
+  without a schema, a list there loses its `!yang!` tag.
+- the origin of an entry ([datastore-pair-design.md](datastore-pair-design.md))

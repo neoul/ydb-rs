@@ -1,13 +1,14 @@
 # ydb-rs — YAML DataBlock (Rust)
 
-[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 동기화는 hub와 peer)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust · C · C++ · Python · TypeScript** interface를 제공합니다.
+[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 동기화는 hub와 peer)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust** interface를 제공합니다. 이 프로젝트가 하려는 일은 [docs/introduction.ko.md](docs/introduction.ko.md)에 있습니다.
 
 ```
 ydb-rs/
-├── ydb/                  Rust core crate (lib + `ydb` CLI)
+├── ydb/                  Rust core crate (lib + `ydb`, `yhub`, `ypeer` CLI)
 │   ├── src/schema/       YANG parser, compiler, 검증 (.yang 파일)
 │   └── src/xpath/        XPath 1.0 interpreter (YANG when/must용)
-├── docs/                 참고 문서: YANG RFC 목록, 1.0/1.1 비교, standards/ (RFC 원문 사본)
+├── checks/               저장소 자체의 검사 (문서 link 등)
+├── docs/                 참고 문서 (색인: docs/README.md), standards/ (RFC 원문 사본)
 ├── AGENTS.md             AI agent용 프로젝트 지침 (CLAUDE.md가 이 파일을 가리킴)
 └── Makefile              build / test / install
 ```
@@ -26,7 +27,7 @@ sudo make install PREFIX=/usr/local   # ydb, yhub, ypeer 설치
 
 ### Test 실행
 
-`make test`는 `cargo test --workspace`를 실행합니다. C ABI(`ydb-ffi`)와 C, C++, Python, TypeScript 바인딩은 제거했습니다. 필요할 때 새로 만듭니다(git 이력에 있습니다).
+`make test`는 `cargo test --workspace`를 실행합니다.
 
 자주 쓰는 Rust test 실행:
 
@@ -75,7 +76,7 @@ wildcard·filter가 있는 path로 `set`/`remove`하면 일치하는 모든 node
 
 ## YANG data node 대응
 
-YANG node type은 `!yang!` tag로 YAML node에 붙습니다. `!!`는 YAML core schema(`tag:yaml.org,2002:`) 전용 namespace라서 별도 handle을 씁니다. `%TAG` 선언 없이도 동작하고, 출력에는 `%TAG !yang! …` 지시자가 붙어 다른 YAML 도구도 읽을 수 있습니다. Tag가 data와 함께 다니므로(YAML 입출력, IPC) 별도 schema 파일 없이 YANG 구조가 유지됩니다.
+YANG node type은 `!yang!` tag로 YAML node에 붙습니다. `!!`는 YAML core schema(`tag:yaml.org,2002:`) 전용 namespace라서 별도 handle을 씁니다. `%TAG` 선언 없이도 동작하고, 출력에는 `%TAG !yang! …` 지시자가 붙어 다른 YAML 도구도 읽을 수 있습니다. Tag가 data와 함께 다니므로 YAML 입출력에서는 별도 schema 파일 없이 YANG 구조가 유지됩니다. IPC payload에는 tag를 쓸 수 없습니다.
 
 | YANG | YAML tag | 저장·동작 |
 |---|---|---|
@@ -103,7 +104,7 @@ routing:
 
 - **list 입력 형식**: RFC 7951처럼 entry의 sequence로 쓰거나, libydb처럼 `interface: {eth0: {mtu: 1500}}` mapping으로 써도 됩니다(key leaf 자동 추가). 이후 tag 없이 쓴 data도 기존 node의 schema를 따라 merge됩니다.
 - **schema 선언 API**: `define_list(".interfaces.interface", ["name"])`, `define_leaf_list(".dns")`, `set_typed(".mtu", "1500", LeafType::Uint16)`.
-- **key 보호**: 기존 entry의 key leaf를 바꾸거나 지우면 `Validation` 오류(C: `YDB_E_INVALID`)를 반환합니다. key가 일부 빠진 path로 새 entry를 만들려 해도 오류입니다.
+- **key 보호**: 기존 entry의 key leaf를 바꾸거나 지우면 `Validation` 오류를 반환합니다. key가 일부 빠진 path로 새 entry를 만들려 해도 오류입니다.
 - **entry 생성**: `set("/interfaces/interface[name=eth1]/mtu", "9000")`은 key leaf `name: eth1`을 포함한 entry를 만듭니다. `.interface[+] = {name: eth2}`는 entry 안의 key leaf로 위치가 정해집니다.
 - **삭제**: YAML `delete`에서 key만 있는 entry는 entry 전체를, 다른 field가 있으면 그 field만 지웁니다. leaf-list는 값으로 지웁니다.
 - **출력**: YAML은 list를 entry sequence(key leaf 먼저)로 씁니다. `to_json`은 RFC 7951 형식으로 list를 배열로, `uint16`을 숫자로, `boolean`을 bool로, `empty`를 `[null]`로, 64-bit 정수와 `decimal64`를 문자열로 출력합니다.
@@ -153,13 +154,13 @@ ydb -y ietf-ip.yang -Y /usr/share/yang -f config.yaml -V        # 로드 후 전
 
   | 종류 (`WarningClass`) | 예 | 기본 동작 |
   |---|---|---|
-  | `Unresolved` | 없는 grouping/type, 대상 없는 `augment`/`refine`/`deviation`, 재귀 grouping, 해석할 수 없는 range/length | **로드 실패** (`Error::Schema`, C `YDB_E_SCHEMA`). schema가 모듈과 조용히 달라지기 때문입니다. type은 `string`으로 바뀌어 range·pattern 검사가 사라지고, 노드는 빠집니다. |
+  | `Unresolved` | 없는 grouping/type, 대상 없는 `augment`/`refine`/`deviation`, 재귀 grouping, 해석할 수 없는 range/length | **로드 실패** (`Error::Schema`). schema가 모듈과 조용히 달라지기 때문입니다. type은 `string`으로 바뀌어 range·pattern 검사가 사라지고, 노드는 빠집니다. |
   | `Conformance` | 모듈이 자기 YANG 버전의 규칙을 어김: `yang-version`이 `1`도 `1.1`도 아님, 1.0 모듈의 1.1 전용 구문(`action`, `anydata`, 데이터 노드 안의 `notification`, `pattern`의 `modifier`, `enum`/`bit`/`identity`/`refine`의 `if-feature`와 `if-feature` 식, 다중 `base`, `input`/`output`/`notification`의 `must`, leafref의 `require-instance`, `choice` 안의 `choice`, leaf-list `default`, `import`/`include`의 `description`/`reference`), 1.0의 `xml` 접두 이름, 1.1 list key의 `when`/`if-feature`, 버전이 다른 submodule include, 1.0 모듈의 1.1 모듈 revision import, 파생 type의 `enum`/`bit`가 base의 부분집합이 아님, 1.0 모듈의 union 안 `empty`/`leafref`와 `empty` key, 1.0 모듈에서 파생 type의 `enum`/`bit` 제한 ; YANG 1.1 모듈의 잘못된 escape(`\q` 등), 따옴표 없는 문자열 안의 따옴표, 제어 문자·noncharacter (RFC 7950 §1.1, §6, §6.1.3, §9.6, §9.7, §12) | **로드 실패** (`Unresolved`와 동일). lenient에서는 경고만 남기고 YANG 1.0으로 읽습니다. |
   | `NotEnforced` | Rust regex로 바꿀 수 없는 `pattern` | 로드됨, 경고. 그 pattern은 검사하지 않습니다. |
   | `Unsupported` | `deviate add/replace/delete` | 로드됨, 경고. |
 
   `set_lenient_schema(true)`(CLI `--lenient-schema`)로 바꾸면 `Unresolved`와 `Conformance`도 경고로만 남기고 로드합니다. 풀리지 않은 부분은 schema에서 빠집니다. 로드가 실패하면 이전에 로드한 모듈은 그대로입니다. 경고는 `SchemaSet::warnings()`에서 `kind`, 모듈, 줄 번호, 메시지로 읽습니다.
-- **IPC**: 원격에서 받은 변경도 같은 schema로 검사하고, 맞지 않는 변경은 경고를 남기고 건너뜁니다.
+- **IPC**: schema가 있는 hub datastore는 맞지 않는 변경을 거절합니다([docs/schema-datastore-design.md](docs/schema-datastore-design.md)).
 - **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`cargo run --example yangcheck -- DIR`).
 
 **아직 하지 않는 것**: `deviate add/replace/delete`, choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
@@ -186,9 +187,9 @@ db.detach("/devices/device[name=*]/config")?;
 
 `encode_cbor(at)`/`decode_cbor(at, bytes)`는 RFC 9254 CBOR(이름 키)입니다. SID 키는 지원하지 않습니다(.sid 파일 필요).
 
-`Yangdb`(`Store::{Running, Candidate, Startup}`)는 NETCONF 방식의 저장소입니다. 저장소 전체 또는 하위 트리 단위의 트랜잭션(`transaction`, `edit`, `remove`), 세션별 `lock`/`lock_subtree`, `copy`, `commit`, `discard`(각 `_subtree` 포함), `diff`, `save`/`load`, 스냅샷 + 변경 로그 영속화(`open`, `checkpoint`)를 제공합니다. CLI와 바인딩에는 아직 없습니다.
-
 마지막 구간은 노드여야 하고(list 항목 불가), 붙인 경로끼리는 겹칠 수 없으며, 루트에는 `load_yang`을 씁니다. 한계는 [docs/yang-datastore-design.md](docs/yang-datastore-design.md)의 "Remaining work"에 있습니다.
+
+`Yangdb`(`Store::{Running, Candidate, Startup}`)는 NETCONF 방식의 저장소입니다. 저장소 전체 또는 하위 트리 단위의 트랜잭션(`transaction`, `edit`, `remove`), 세션별 `lock`/`lock_subtree`, `copy`, `commit`, `discard`(각 `_subtree` 포함), `diff`, `save`/`load`, 스냅샷 + 변경 로그 영속화(`open`, `checkpoint`)를 제공합니다. CLI에는 아직 없습니다. NETCONF/gNMI 편집 연산(`apply`, `union_replace`)은 [docs/yangdb-apply-design.md](docs/yangdb-apply-design.md)에 있습니다.
 
 ## 오류
 
@@ -243,11 +244,11 @@ match e.code() {
 - **YANG 대응**: `!yang!` tag로 list(key 기반 접근·merge), leaf-list, 타입 있는 leaf를 표현하고, `[name=eth0]` key predicate로 접근합니다. `.yang` 모듈을 로드하면 schema 기반 검사와 default, 전체 검증까지 됩니다.
 - **sequence index 접근**: 원본은 sequence를 FIFO로만 다뤘지만, 이제 index로 읽기·쓰기·삭제가 가능합니다. YAML `write`/`delete`의 FIFO 동작(끝에 추가, 앞에서 N개 제거)은 유지됩니다.
 - **typed read/write**: printf/scanf 형식 대신 serde. 문자열로 저장된 scalar를 요청한 타입으로 변환합니다(`0x64`→100, `yes`→true 등).
-- **변경 기록 일원화**: 모든 수정이 `Change` 목록(부모 먼저 생성, 자식 먼저 삭제)을 만들고, 이 목록 하나로 hook 통지와 IPC 전송을 처리합니다.
-- **IPC protocol**: 길이(u32)와 flags(u16) header가 붙은 JSON message(Hello / Patch / SyncRequest / SyncResponse / Whisper). 원본 C 버전과 wire 호환은 없습니다.
+- **변경 기록 일원화**: 모든 수정이 `Change` 목록(부모 먼저 생성, 자식 먼저 삭제)을 만들고, 이 목록 하나로 hook 통지를 처리합니다.
+- **IPC protocol**: 길이(u32)와 flags(u16) header가 붙은 wire YAML message(`request` / `reply` / `notify`). 원본 C 버전과 wire 호환은 없습니다([docs/ipc-design.md](docs/ipc-design.md)).
 - **제거**: 전역 registry(`ydb_get("/name/path")`), FIFO transport(`fifo://`), `!imap`, 가변 인자 API.
 
-## IPC hub와 peer (새 구조)
+## IPC hub와 peer
 
 설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자를 **호출**(`call`)합니다. 메시지는 `request`, `reply`, `notify` 셋이고, 하는 일은 `op`가 정합니다(docs/ipc-design.md의 "Structure").
 
@@ -282,18 +283,17 @@ Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub 
 ## 미완료 항목
 
 - **provider의 오류 상세**: provider가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
-- **IPC hub**: 첫 구현의 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: datastore의 candidate·commit 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, C/C++/Python/TypeScript 바인딩 없음, `Ydb::connect/serve/sync`는 아직 옛 프로토콜.
+- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, Rust 외 언어의 peer library 없음.
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 
 - **`when`/`must` 평가의 근사**: `validate()`가 `must`와 `when`을 XPath로 평가합니다(RFC 7950 §7.5.3, §7.21.5, §8.1). 거짓 `when` 아래의 데이터는 오류이고, `mandatory`/`min-elements`/mandatory `choice`는 노드나 조상의 `when`이 거짓일 때만 면제합니다. 남은 근사는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다(`when` 순환은 데이터에 있는 노드만 검출 등).
-- **연산 검증**: `validate_input`/`validate_output`/`validate_notification`이 `rpc`, `action`, `notification`의 파라미터를 검증합니다(타입, `mandatory`, `when`, `must`). 연산 입출력과 알림의 JSON/XML/CBOR 인코딩, CLI와 C/C++/Python/TypeScript 바인딩, `Yangdb`와의 연결은 아직 없습니다. 자세한 한계는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다.
+- **연산 검증**: `validate_input`/`validate_output`/`validate_notification`이 `rpc`, `action`, `notification`의 파라미터를 검증합니다(타입, `mandatory`, `when`, `must`). 연산 입출력과 알림의 JSON/XML/CBOR 인코딩, CLI, `Yangdb`와의 연결은 아직 없습니다. hub는 schema가 있는 datastore의 `call`/`event`를 검사합니다([docs/call-event-design.md](docs/call-event-design.md)). 자세한 한계는 [docs/xpath-design.md](docs/xpath-design.md)의 "Remaining work"에 있습니다.
 - **루트 수준 mandatory**: 데이터 트리가 비어 있으면 최상위 노드의 `mandatory` 검사를 하지 않습니다(`validate()`는 루트를 "존재하지 않음"으로 취급). 컨테이너 안의 mandatory는 해당 컨테이너에 데이터가 있을 때 검사합니다.
-- **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3). 이전에는 반대여서 `"a\n  b"`의 공백이 들여쓰기로 잘못 지워졌습니다.
+- **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3).
 - **enum 값**: 파생 type의 `enum`에 `value`를 다시 쓸 때 base와 같은지는 검사하지 않습니다(이름만 비교).
 - **XPath 노출**: `SchemaSet::xpath`는 Rust API뿐입니다. CLI는 아직 없습니다.
-- **`if-feature`**: 평가하지만 `refine`의 `if-feature`는 적용하지 않고 경고(`RefineIfFeatureIgnored`)만 냅니다. feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션과 C/C++/Python/TypeScript 바인딩은 아직 없습니다.
+- **`if-feature`**: 평가하지만 `refine`의 `if-feature`는 적용하지 않고 경고(`RefineIfFeatureIgnored`)만 냅니다. feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션은 아직 없습니다.
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import해도 먼저 로드된 것을 씁니다.
 - **leafref namespace**: typedef 안의 leafref 경로에서 접두사를 무시하고 로컬 이름만 비교합니다.
 - **leaf-list 중복**: config false leaf-list에서도 중복 값을 허용하지 않습니다(YANG 1.1은 허용).
-- **enum/bits 부분 집합**: 파생 type의 `enum`/`bit`가 base의 부분 집합인지 검사하지 않습니다.

@@ -4,7 +4,7 @@ Status: target structure from the owner (2026-12-13). The hub and its datastores
 The protocol daemons, the configuration executor and the peer libraries for other languages
 are not built.
 
-The word "instance" is not used. The hub has datastores. A datastore has a name, a write
+The hub has datastores. A datastore has a name, a write
 permission and an optional schema (section 5). Each program connects to the hub as a **peer**.
 The IPC is in [ipc-design.md](ipc-design.md). A change of content is the operation `edit`.
 A `call` asks the owner of a path to do something.
@@ -316,9 +316,9 @@ The open items are in O8.
 
 | # | Question | Answer |
 |---|---|---|
-| D1 | How to name a store | the field `datastore`, a plain YANG path. No "instance" concept (5.2) |
+| D1 | How to name a store | the field `datastore`, a plain YANG path. (5.2) |
 | D2 | Where the state lives | an option: one datastore, or `running` and `operational` (5.4) |
-| D3 | How a client changes the configuration | `netconfd`, `gnmid` and users write the datastore. Daemons and the executor subscribe to it (owner, 2026-12-13). This replaces the command provider of the first version. |
+| D3 | How a client changes the configuration | `netconfd`, `gnmid` and users write the datastore. Daemons and the executor subscribe to it (owner, 2026-12-13). |
 | D4 | Where the hub runs | `yhub`, or inside `netconfd` or `gnmid` (6). Open. |
 
 ## Remaining work
@@ -353,6 +353,5 @@ Everything below is open.
   [protocol-mapping.md](protocol-mapping.md). `netconfd` must still map them.
 - O13: a message that lists the datastores with their settings, like gNMI `Capabilities`.
   The `welcome` message has the list today. The owner chose to decide later.
-- O14: a peer library for C and other languages. The C ABI and the bindings were removed
-  (CHANGELOG.md). Choose between a C ABI on `Peer` and a second implementation of the wire
+- O14: a peer library for C and other languages. Choose between a C ABI on `Peer` and a second implementation of the wire
   protocol.

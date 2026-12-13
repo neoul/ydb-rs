@@ -6,9 +6,7 @@ instructions under "Instructions" as the owner gives them.
 ## Project
 
 ydb-rs: Rust rewrite of libydb (YAML DataBlock). Cargo workspace: `ydb` (core
-crate, CLI `ydb`, hub `yhub`, peer `ypeer`) and `checks` (checks of the repository itself). The C ABI (`ydb-ffi`) and the C, C++, Python
-and TypeScript bindings were removed (see CHANGELOG.md). We build them again when we need
-them. See `README.md` for details.
+crate, CLI `ydb`, hub `yhub`, peer `ypeer`) and `checks` (checks of the repository itself). See `README.md` for details.
 
 ## Build and test
 
@@ -31,6 +29,9 @@ them. See `README.md` for details.
   - In a code comment, name a project document by its path, without a section number. Section
     numbers of a standard stay (see "Standards" below).
   - A document tells how the system is now. Git keeps the history.
+  - `docs/introduction.ko.md` is the Korean introduction of the project (owner, 2026-12-13).
+    It is a summary, so it is the one exception to "one place". When the purpose or the
+    structure in `docs/architecture.md` changes, change the introduction in the same commit.
   - If a program can check a rule, add the check to `checks/`. `checks/tests/doc_links.rs`
     checks the links, the index and the document paths in the source code.
 
@@ -63,7 +64,7 @@ them. See `README.md` for details.
   `AGENTS.md`, commit messages, pull request texts, code comments and error messages. Use the
   Plain mode; use the Strict mode only when the owner asks for it. The skill is not an official
   ASD-STE100 tool and does not certify compliance. It does not apply to the Korean text of
-  `README.md`, to chat replies, to quoted standards, or to code, identifiers and quoted errors.
+  `README.md`, to the `.ko.md` documents, to chat replies, to quoted standards, or to code, identifiers and quoted errors.
   Existing text is converted when it is edited, not all at once (see "Remaining work" of
   `docs/architecture.md`).
 
@@ -87,8 +88,8 @@ them. See `README.md` for details.
   in too. `ydb/tests/standard_modules.rs` must load every file there; add a test when a
   module is added, and write what the parser cannot handle in "Remaining work".
 
-- **CHANGELOG.md is kept up to date.** A change that a user of the crate, CLI, C/C++ headers
-  or bindings can notice (a new function or behavior, a changed result, a new error or
+- **CHANGELOG.md is kept up to date.** A change that a user of the crate or the commands
+  can notice (a new function or behavior, a changed result, a new error or
   warning) adds a line under "Unreleased" in `CHANGELOG.md` in the same commit, in the
   Keep a Changelog groups (Added, Changed, Deprecated, Removed, Fixed, Security), and names
   the RFC section it follows. Gaps and approximations go to "Remaining work", not to the

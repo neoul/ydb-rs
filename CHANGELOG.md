@@ -76,6 +76,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+- IPC: a message larger than 1 MiB or with more than 100,000 nodes failed, although
+  `max_frame` is 16 MiB by default. `max_frame` of the handshake is now the only size limit.
+- IPC: a mapping with many keys took quadratic time to read. A large message stopped the hub
+  long enough to lose peers.
+- IPC: the hub dropped a notification larger than `max_frame` and then sent `synced`. It now
+  closes the connection. `Peer` refuses a request larger than `max_frame` before it sends it.
 - The hub checks the reply of an `action` below a container that has no data. It accepted each reply before (RFC 7950 §7.14.3).
 - An edit of `Yangdb` or of the hub that writes data under a false `when` has the tag `unknown-element` (RFC 7950 §8.3.1). It had `invalid-value`.
 - **Slow `must` and `when` paths through a large list:** a step by name no longer makes all the children of a node. A `must` on each entry that goes above the list cost N times N (4.2 s for one change at 4,000 entries, now 11 ms).

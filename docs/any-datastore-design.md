@@ -17,7 +17,9 @@ part of O1 in [architecture.md](architecture.md).
 | **B** | A and `lock`, `unlock` | safe for several writers. No schema is needed. | no checks of the data |
 | C | `Yangdb` in the hub: schema, `candidate`, `commit`, lock | the full design | large. `Yangdb` holds three stores in one object and copies a store for each transaction. |
 
-The owner chose B on 2026-12-13. C can use the lock of B.
+The owner chose B on 2026-12-13. An `any` datastore can also have a schema ([schema-datastore-design.md](schema-datastore-design.md)),
+saved data ([persist-design.md](persist-design.md)) and a candidate
+([candidate-design.md](candidate-design.md)).
 
 ## Behavior
 
@@ -28,8 +30,8 @@ datastore. The `welcome` message shows the permission.
 |---|---|
 | `get`, `subscribe`, `unsubscribe` | as in an `owner` datastore |
 | `edit` | each peer can send it, but see the lock. All entries apply, or none. `on_not_owner` has no effect. |
-| `claim`, `unclaim`, `event`, `call` | `bad_request`: only for `owner` |
-| `lock`, `unlock` | new. In an `owner` datastore: `bad_request`. |
+| `claim`, `unclaim`, `event`, `call` | `bad_value`: only for `owner` |
+| `lock`, `unlock` | In an `owner` datastore: `bad_value`. |
 
 ```yaml
 type: request
@@ -49,8 +51,7 @@ The lock follows RFC 6241 §7.5 and §7.6:
 | `edit` by a peer that is not the holder | `in_use`. The message names the holder. Nothing changes. |
 | the connection of the holder ends | the lock is free |
 
-`lock_denied` and `in_use` are new error codes, after the `error-tag` values `lock-denied` and
-`in-use` (RFC 6241 Appendix A).
+[errors.md](errors.md) has the codes `lock_denied` and `in_use`.
 
 `ypeer merge`, `delete` and `remove` do not claim the path in an `any` datastore.
 

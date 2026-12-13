@@ -53,13 +53,7 @@ The hub does not start if:
 An `edit` that writes a `config false` node into a datastore with `content=config` fails.
 The whole `edit` fails.
 
-| `layer` | `code` | `error_tag` |
-|---|---|---|
-| `schema` | `invalid` | `unknown-element` |
-
-The tag is a ydb-rs choice: the node is not in the schema of that datastore.
-
-A `full` check does not require state nodes today, so it needs no change.
+[errors.md](errors.md) gives the layer, the code and the tag.
 
 ## What XPath reads
 
@@ -80,14 +74,9 @@ what the standard says: the XPath reads the state in use.
 
 ## How a program uses it
 
-The `welcome` message gives each datastore with its settings. It gets two new fields,
-`content` and `config_from`.
-
-```yaml
-datastores:
-  - {name: running, write_permission: any, schema: sys, content: config}
-  - {name: operational, write_permission: owner, schema: sys, content: all, config_from: running}
-```
+The `welcome` message gives `content` and `config_from` of each datastore
+([ipc-design.md](ipc-design.md)). The library has the same fields in `DatastoreSpec` and
+`DatastoreInfo`.
 
 - A program reads its configuration from `config_from` of its datastore. If the field is
   absent, it reads from its datastore itself.
@@ -107,7 +96,8 @@ it applied.
   configuration datastore has no entry that a state write made.
 - `netconfd` must define which datastore `<get>` and `<get-config>` read.
 - `operational` does not remove remnant configuration (§5.3.1). The program does.
-- The default of `validate` still follows the write permission (`syntax` for `owner`, `full`
-  for `any`). It was not reviewed with this option.
+- The default of `validate` follows the write permission, except for a candidate
+  ([schema-datastore-design.md](schema-datastore-design.md)). This option did not include a
+  review of it.
 - `content=config` checks the values that an `edit` writes and the saved data at the start. It
   has no check for a schema that changes while the hub runs, because a hub cannot change one.

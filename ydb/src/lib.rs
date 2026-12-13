@@ -11,9 +11,7 @@
 //!   [`Ydb::write_value`]),
 //! * react to changes ([`Ydb::on_write`], [`Ydb::on_write_batch`]) and
 //!   produce data on demand ([`Ydb::on_read`]),
-//! * share the tree between processes in publish/subscribe fashion over
-//!   Unix or TCP sockets ([`Ydb::connect`], [`Ydb::serve`], [`Ydb::sync`],
-//!   [`Ydb::whisper_write`]).
+//! * share data between processes through a hub ([`HubServer`], [`Peer`]).
 //!
 //! ```
 //! use ydb::Ydb;

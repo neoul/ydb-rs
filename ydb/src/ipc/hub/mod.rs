@@ -89,7 +89,6 @@ pub(crate) struct Hub {
     /// The write permission of each datastore.
     permissions: HashMap<String, Permission>,
     reqs: Requests,
-    limits: Limits,
     /// The candidates that have changes which are not committed.
     dirty: HashSet<String>,
 }
@@ -221,7 +220,6 @@ impl Hub {
             stores,
             permissions,
             reqs: Requests::default(),
-            limits: Limits::default(),
             dirty: HashSet::new(),
         };
         hub.fill_candidates()?;
@@ -353,7 +351,7 @@ impl Hub {
             );
             return;
         };
-        let msg = match Message::from_text(text, &self.limits) {
+        let msg = match Message::from_text(text, &Limits::frame(self.frame_limit(conn))) {
             Ok(m) => m,
             Err(e) => {
                 self.protocol_error(out, conn, e.code, &e.message, now);
