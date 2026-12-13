@@ -396,8 +396,8 @@ Everything below is open.
   [protocol-mapping.md](protocol-mapping.md). `netconfd` must still map them.
 - O13: a message that lists the datastores with their settings, like gNMI `Capabilities`.
   The `welcome` message has the list today. The owner chose to decide later.
-- O14: a peer library for C and other languages. Choose between a C ABI on `Peer` and a second implementation of the wire
-  protocol.
+- O14: a peer library for C and other languages. The proposal is a C ABI on `Peer`,
+  `libydbx` ([ffi-design.md](ffi-design.md)). The owner did not decide yet.
 - O15: RESTCONF. The entity-tag of the datastore (RFC 8040 §3.4.1.2) can use the version of
   the hub and the `if_version` of an `edit` ([ipc-design.md](ipc-design.md), "Versions").
   `restconfd` must add the encoding to the tag. A plain `PATCH` must not create its target
