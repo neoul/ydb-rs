@@ -6,6 +6,7 @@
 //! the transport.
 
 mod candidate;
+mod canon;
 pub(crate) mod claims;
 mod config;
 mod delivery;

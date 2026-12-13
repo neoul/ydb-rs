@@ -20,6 +20,7 @@ impl Hub {
         if !is_provider {
             return Err((Code::Denied, "the peer did not say it is a provider".into()));
         }
+        self.path_in_schema(datastore, &p)?;
         self.claims.add(peer, datastore, p, priority, on_lost);
         Ok(None)
     }

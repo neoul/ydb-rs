@@ -28,10 +28,11 @@ impl Hub {
             .matching(datastore, path)
             .map(|s| (s.conn, s.id))
             .collect();
+        let shown = self.shown(datastore, path);
         for (conn, sub) in targets {
             let notice = Notice::Stale {
                 datastore: datastore.to_owned(),
-                path: path::to_string(path),
+                path: shown.clone(),
             };
             let m = Message::Notify { sub, notice };
             self.send(out, conn, &m, now);
@@ -53,10 +54,11 @@ impl Hub {
             .matching(datastore, path)
             .map(|s| (s.conn, s.id))
             .collect();
+        let shown = self.shown(datastore, path);
         for (conn, sub) in targets {
             let notice = Notice::Change {
                 datastore: datastore.to_owned(),
-                path: path::to_string(path),
+                path: shown.clone(),
                 delete,
                 payload: payload.clone(),
             };
@@ -78,6 +80,7 @@ impl Hub {
     ) {
         let r = self.known(datastore).and_then(|_| {
             let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
+            self.in_schema(datastore, &pat)?;
             let sub = Sub {
                 conn,
                 id,
@@ -100,7 +103,7 @@ impl Hub {
                     if let Some(v) = s.get(&root) {
                         let notice = Notice::Change {
                             datastore: datastore.to_owned(),
-                            path: path::to_string(&root),
+                            path: self.shown(datastore, &root),
                             delete: false,
                             payload: Some(v),
                         };
@@ -117,7 +120,7 @@ impl Hub {
                         {
                             let notice = Notice::Stale {
                                 datastore: datastore.to_owned(),
-                                path: path::to_string(&mark),
+                                path: self.shown(datastore, &mark),
                             };
                             let m = Message::Notify { sub: id, notice };
                             self.send(out, conn, &m, now);
@@ -146,7 +149,8 @@ impl Hub {
     ) {
         let r = self
             .known(datastore)
-            .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadValue, e)));
+            .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadValue, e)))
+            .and_then(|p| self.path_in_schema(datastore, &p).map(|_| p));
         let p = match r {
             Ok(p) => p,
             Err((c, m)) => {
@@ -156,7 +160,7 @@ impl Hub {
         };
         let stale = s_marks(&self.stores, datastore, &p)
             .iter()
-            .map(|m| path::to_string(m))
+            .map(|m| self.shown(datastore, m))
             .collect();
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let reply = Reply {

@@ -2,7 +2,7 @@
 //! prefix wins; on one path the highest priority wins and, for equal
 //! priorities, the claim made first.
 
-use super::path::starts_with;
+use super::path::{same_path, starts_with};
 use crate::ipc::op::OnLost;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ impl Claims {
         if let Some(c) = self
             .list
             .iter_mut()
-            .find(|c| c.peer == peer && c.datastore == datastore && c.path == path)
+            .find(|c| c.peer == peer && c.datastore == datastore && same_path(&c.path, &path))
         {
             c.priority = priority;
             c.on_lost = on_lost;
@@ -59,7 +59,7 @@ impl Claims {
         let i = self
             .list
             .iter()
-            .position(|c| c.peer == peer && c.datastore == datastore && c.path == path)?;
+            .position(|c| c.peer == peer && c.datastore == datastore && same_path(&c.path, path))?;
         Some(self.list.remove(i))
     }
 
@@ -104,7 +104,7 @@ impl Claims {
     pub(crate) fn others_on(&self, datastore: &str, path: &[String]) -> bool {
         self.list
             .iter()
-            .any(|c| c.datastore == datastore && c.path == path)
+            .any(|c| c.datastore == datastore && same_path(&c.path, path))
     }
 
     /// Claims of other peers strictly below `path`.

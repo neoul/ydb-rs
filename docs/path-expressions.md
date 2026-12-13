@@ -2,7 +2,7 @@
 
 This document tells how each protocol names a node in a data tree. `netconfd`, `gnmid` and a
 RESTCONF server must change these forms into hub paths. The last two sections compare them
-with the paths of ydb-rs.
+with the paths of ydb-rs and give the one form of the hub.
 
 Read for this document: RFC 6241 §4.3, §6 and §8.9. RFC 7950 §6.4.1 and §9.13. RFC 7951 §6.11.
 RFC 8040 §3.5.3, §3.6 and §4.8.4. The gNMI specification 0.10.0, §2.2.2 and §2.4, and the gNMI
@@ -88,38 +88,34 @@ A `Path` is a message, not a string (gNMI specification §2.2.2).
 |---|---|---|
 | form | `/a/b` or `.a.b` | `/a/b` |
 | list entry | `[name=x]`, `[name='x']` | the same |
-| several keys | `[a=1][b=2]` or `[a=1,b=2]` | the same (not tested) |
-| leaf-list value | `[.=v]` | the same (not tested) |
-| `/` in a key value | works in `[...]`, or as `\/` | **does not work** |
+| several keys | `[a=1][b=2]` or `[a=1,b=2]` | the same |
+| leaf-list value | `[.=v]` | the same |
+| `/` in a key value | works in `[...]`, or as `\/` | the same |
 | wildcard | `[k=*]`, `.a[]`, `..` in a query | `*` and `**` in `subscribe` only |
 | XPath | no. `SchemaSet::xpath` is a separate function. | no |
 
-The hub splits a path at each `/` before the ydb path parser sees it, and it compares claims and
-subscriptions by the text. [ipc-design.md](ipc-design.md) ("Remaining work") gives the results.
+The hub compares paths by the node that they name ([ipc-design.md](ipc-design.md), "Paths").
 
-## 6. What the daemons need (proposal)
+## 6. One form of a path
 
-The daemons change the form of their protocol into one canonical hub path:
+A datastore with a schema sends each path in one form:
 
 1. The module name is there at the top level and where the module changes (as RFC 7951 does).
 2. A list entry is `[key=value]` for each key, in the order of the `key` statement.
-3. A value that has `/`, `[`, `]`, `,` or a quote is quoted. `/` in a quoted value does not
-   end a segment.
+3. A value that needs it is quoted. `/` in `[...]` does not end a level.
 
-The hub makes the same form of each path that it receives, so two spellings of one node are
-equal.
+The daemons change the form of their protocol into this form:
 
-| From | To the canonical path |
+| From | To the hub path |
 |---|---|
 | NETCONF XML tree or subtree filter | walk the elements. The key leaves give the predicates. The namespace gives the module. |
-| XPath | `netconfd` evaluates it on the data, and each result has a canonical path |
+| XPath | `netconfd` evaluates it on the data, and each result has a path |
 | RESTCONF URI | decode the percent codes. The schema gives the key names. |
-| gNMI `Path` | join `prefix` and `path`. Sort the keys into the schema order. Change `...` into `**`. |
+| gNMI `Path` | join `prefix` and `path`. Change `...` into `**`. |
 
 ## Open items
 
-- The canonical form is not built. The owner has not approved it.
-- A datastore without a schema has no key order and no module names.
-- The gNMI wildcard in a key value has no hub form.
+- The daemons and their conversions are not built.
+- A datastore without a schema does not change the form of a path.
 - A list without keys: only XPath has a form, a position.
 - RESTCONF is not in [architecture.md](architecture.md). No RESTCONF server is planned.

@@ -393,10 +393,10 @@ impl TreeStore {
                 self.stale.insert(mark);
                 continue;
             };
-            if from.segments().starts_with(to.segments()) {
+            if starts_with(&mark, path) {
                 continue;
             }
-            if !to.segments().starts_with(from.segments()) {
+            if !starts_with(path, &mark) {
                 self.stale.insert(mark);
                 continue;
             }
@@ -825,7 +825,8 @@ mod tests {
     #[test]
     fn a_bad_path_for_the_tree_is_an_error() {
         let mut s = TreeStore::new("t");
-        assert!(s.put(&p("/a[b"), &v("1")).is_err());
+        s.put(&p("/a"), &v("[1]")).unwrap();
+        assert!(s.put(&p("/a/x/y"), &v("1")).is_err());
     }
 
     #[test]
@@ -854,7 +855,8 @@ mod tests {
         let mut s: Box<dyn Backend> = Box::new(TreeStore::new("t"));
         s.put(&p("/a"), &v("x: 1")).unwrap();
         assert_eq!(s.get(&p("/a/x")).unwrap().as_str(), Some("1"));
-        assert!(s.put(&p("/a[b"), &v("1")).is_err());
+        s.put(&p("/l"), &v("[1]")).unwrap();
+        assert!(s.put(&p("/l/x/y"), &v("1")).is_err());
         s.mark_stale(&p("/a"));
         assert!(s.is_stale(&p("/a/x")));
     }

@@ -26,7 +26,7 @@ impl Hub {
         for (conn, sub) in targets {
             let notice = Notice::Event {
                 datastore: datastore.to_owned(),
-                path: path.to_owned(),
+                path: self.shown(datastore, &p),
                 payload: payload.clone(),
             };
             let m = Message::Notify { sub, notice };
@@ -87,7 +87,7 @@ impl Hub {
             from: Some(peer.to_owned()),
             op: Operation::Call {
                 datastore: datastore.to_owned(),
-                path: path_text.to_owned(),
+                path: self.shown(datastore, &p),
                 timeout_ms: Some(timeout),
                 payload,
             },
