@@ -1,7 +1,7 @@
 # libydbx design: a C ABI for other languages
 
-Status: proposal. Nothing in this document is built. The owner chose the name `libydbx`, to
-keep it apart from the original `libydb`.
+Status: the C library (crate `ydbx`) is built. The wrappers for other languages are not. The
+owner chose the name `libydbx`, to keep it apart from the original `libydb`.
 
 ## Goal
 
@@ -29,8 +29,8 @@ Proposal: A. Use B later for one language if its native library is a problem.
 
 | Part | Content |
 |---|---|
-| crate `ydbx` in the workspace | `cdylib` and `staticlib`, on the `ydb` crate. All `unsafe` code of the binding is here. |
-| `ydbx.h` | the header, written by hand. A C test compiles against it. |
+| crate `ydbx` in the workspace (built) | `cdylib` and `staticlib`, on the `ydb` crate. All `unsafe` code of the binding is here. |
+| `ydbx/include/ydbx.h` (built) | the header, written by hand. The C tests in `ydbx/tests/c/` compile against it. |
 | `ydbx.hpp` | C++: a header with classes that free their objects, and exceptions |
 | Python package `ydbx` | `ctypes` of the standard library, so there is nothing to compile |
 | Go package | `cgo` |
@@ -38,7 +38,7 @@ Proposal: A. Use B later for one language if its native library is a problem.
 
 ## The C ABI
 
-All names start with `ydbx_` or `YDBX_`.
+All names start with `ydbx_` or `YDBX_`. The header has the full list. These are the main ones.
 
 ```c
 typedef struct ydbx_peer ydbx_peer;          /* opaque */
@@ -61,9 +61,9 @@ ydbx_status ydbx_poll(ydbx_peer *, int timeout_ms, ydbx_events **out);
 void        ydbx_events_free(ydbx_events *);
 ```
 
-The other methods of `Peer` have a function of the same name: `unclaim`, `delete`, `remove`,
-`event`, `subscribe`, `unsubscribe`, `call`, `respond`, `respond_error`, `lock`, `unlock`,
-`commit`, `discard`, `validate` and `peers`.
+The other methods of `Peer` have a function of the same name. `event` is `ydbx_event_send`,
+`peers` is `ydbx_list_peers` and `datastores` is `ydbx_get_datastores`, because a type has the
+shorter name. `ydbx_respond` takes `from` and `id` of the call.
 
 ### Data and memory
 
@@ -89,8 +89,8 @@ A function returns a status:
 | `YDBX_PANIC` | an error in the library. The peer is not usable after it. |
 
 `ydbx_last_error()` gives the detail of the last failure of the thread: `code`, `message`,
-`error_tag`, `error_app_tag`, `error_path` and `error_info`. It is valid until the next
-`ydbx_` call of the thread.
+`error_tag`, `error_app_tag` and `error_path`. It is valid until the next function of the
+thread that returns a status.
 
 ### Event loop
 
@@ -108,30 +108,49 @@ A function returns a status:
 
 - One thread uses a peer at a time. Different peers can be on different threads.
 - No Rust panic goes across the boundary. Each function catches it and returns `YDBX_PANIC`.
-- A child of `fork` must not use a peer of its parent.
+- A child of `fork` must not use a peer of its parent. This is not tested.
+
+## Signals
+
+A Rust program changes the signals before `main`. A C program that loads a Rust library gets
+none of these changes. Measured with `rustc` 1.100.1 on Linux, from `SigIgn` and `SigCgt` of
+`/proc/self/status`:
+
+| Signal | Rust program | C program | What it means for the library |
+|---|---|---|---|
+| `SIGPIPE` | ignored, the only one | default: it ends the program | the transport writes with `MSG_NOSIGNAL`, so no write raises it |
+| `SIGSEGV`, `SIGBUS` | a handler that reports a stack overflow | default | a stack overflow in the library ends the program without that report |
+
+The library does not change the signals of the program. A Rust program that wants the same as
+a C program calls `libc::signal(libc::SIGPIPE, libc::SIG_DFL)`, as the test of the hub does.
+
+## Build and use
+
+`cargo build --release -p ydbx` makes `libydbx.so` and `libydbx.a`. A C program includes
+`ydbx/include/ydbx.h`. With the static library it also links `-lpthread -ldl -lm`. The tests
+need a C compiler (`cc`, or the one of `CC`).
 
 ## Steps
 
 Each step has tests with success and failure cases.
 
-1. Crate `ydbx`, `ydbx.h`, connect, close, errors, `claim`, `merge`, `get`. A C program runs
-   against a real hub.
-2. The other functions, `fd` and `poll`.
-3. Python.
-4. C++, Go and Node.
+1. Crate `ydbx`, `ydbx.h` and the functions of `Peer`. C programs run against a real hub.
+   Done.
+2. Python.
+3. C++, Go and Node.
 
 ## Open questions
 
-- Which language and which program come first?
+- Which language comes next?
 - Node: `get`, `edit` and `call` block until the reply. A worker thread can hold the peer, or
   the library can get functions that send a request and give the reply in `poll`.
 - How does a program get the library: a build from source, or binaries for some targets?
 
 ## Remaining work
 
-- All of the steps. No code exists.
-- **To check in step 1, `SIGPIPE`:** a Rust program ignores this signal, and a C program does
-  not. The transport writes with `write_vectored`. A write to a closed socket can then stop
-  the C program. This is not tested.
-- **To check in step 1, zero bytes:** whether YAML text from the hub can hold a zero byte.
+- Steps 2 and 3.
+- `ydbx_error` has no `error-info`.
+- No install step: no `pkg-config` file and no `soname` with a version.
+- The C tests cover `ydbx_hub_id`, `ydbx_lease_ms` and the options in part. No test makes a
+  panic through a C function. A unit test covers the guard.
 - Linux only, as `Peer::fd`.

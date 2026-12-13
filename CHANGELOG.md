@@ -10,6 +10,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`libydbx`:** a C library for a peer of the hub (crate `ydbx`, header
+  `ydbx/include/ydbx.h`). It has the functions of the Rust `Peer`.
 - **`Peer::fd`:** a file descriptor for the event loop of a program. When it is readable, call
   `Peer::poll` with `Duration::ZERO`. It also tells when a `ping` is due.
 - **Versions of a hub datastore:** `Peer::get` gives the version of the datastore, and

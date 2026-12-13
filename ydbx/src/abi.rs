@@ -1,0 +1,125 @@
+//! The types of `include/ydbx.h`, in the order of the header.
+
+use std::ffi::{c_char, c_int};
+
+pub const YDBX_ABI_VERSION: u32 = 1;
+pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ydbx_status {
+    YDBX_OK,
+    YDBX_REMOTE,
+    YDBX_TIMEOUT,
+    YDBX_NOT_CONNECTED,
+    YDBX_INVALID,
+    YDBX_FAILED,
+    YDBX_PANIC,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ydbx_event_kind {
+    YDBX_EVENT_CHANGE,
+    YDBX_EVENT_EVENT,
+    YDBX_EVENT_STALE,
+    YDBX_EVENT_SYNCED,
+    YDBX_EVENT_CALL,
+    YDBX_EVENT_CANCELLED,
+    YDBX_EVENT_ERROR,
+}
+
+#[repr(C)]
+pub struct ydbx_change {
+    pub op: c_int,
+    pub path: *const c_char,
+    pub yaml: *const c_char,
+}
+
+#[repr(C)]
+pub struct ydbx_options {
+    pub name: *const c_char,
+    pub provider: c_int,
+    pub consumer: c_int,
+    pub lease_ms: u64,
+    pub connect_timeout_ms: u32,
+    pub max_frame: usize,
+}
+
+#[repr(C)]
+pub struct ydbx_error {
+    pub status: ydbx_status,
+    pub code: *const c_char,
+    pub message: *const c_char,
+    pub error_tag: *const c_char,
+    pub error_app_tag: *const c_char,
+    pub error_path: *const c_char,
+}
+
+#[repr(C)]
+pub struct ydbx_content {
+    pub yaml: *const c_char,
+    pub stale: *const *const c_char,
+    pub stale_count: usize,
+    pub version: *const c_char,
+}
+
+#[repr(C)]
+pub struct ydbx_event {
+    pub kind: ydbx_event_kind,
+    pub sub: u64,
+    pub id: u64,
+    pub timeout_ms: u64,
+    pub from: *const c_char,
+    pub datastore: *const c_char,
+    pub path: *const c_char,
+    pub yaml: *const c_char,
+    pub code: *const c_char,
+    pub message: *const c_char,
+}
+
+#[repr(C)]
+pub struct ydbx_events {
+    pub items: *const ydbx_event,
+    pub count: usize,
+}
+
+#[repr(C)]
+pub struct ydbx_datastore {
+    pub name: *const c_char,
+    pub write_permission: *const c_char,
+    pub schema: *const c_char,
+    pub content: *const c_char,
+    pub config_from: *const c_char,
+    pub message_defaults: *const c_char,
+    pub commit_to: *const c_char,
+}
+
+#[repr(C)]
+pub struct ydbx_datastores {
+    pub items: *const ydbx_datastore,
+    pub count: usize,
+}
+
+#[repr(C)]
+pub struct ydbx_pair {
+    pub name: *const c_char,
+    pub value: *const c_char,
+}
+
+#[repr(C)]
+pub struct ydbx_peer_summary {
+    pub id: *const c_char,
+    pub name: *const c_char,
+    pub roles: *const *const c_char,
+    pub role_count: usize,
+    pub transport: *const c_char,
+    pub info: *const ydbx_pair,
+    pub info_count: usize,
+}
+
+#[repr(C)]
+pub struct ydbx_peers {
+    pub items: *const ydbx_peer_summary,
+    pub count: usize,
+}

@@ -19,7 +19,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [executor-design.md](executor-design.md) | the configuration executor: rules from data changes to CLI commands (proposal) |
 | [ipc-design.md](ipc-design.md) | the hub, providers and consumers, the wire messages, the settings of `yhub` |
 | [ipc-layers-design.md](ipc-layers-design.md) | the split into messages and operations |
-| [ffi-design.md](ffi-design.md) | `libydbx`: a C ABI for C, C++, Python, Go and TypeScript (proposal) |
+| [ffi-design.md](ffi-design.md) | `libydbx`: the C ABI of a peer, and the plan for C++, Python, Go and TypeScript |
 | [any-datastore-design.md](any-datastore-design.md) | the `any` write permission and its lock |
 | [candidate-design.md](candidate-design.md) | `candidate`, `commit`, `discard` and `validate` in the hub |
 | [schema-datastore-design.md](schema-datastore-design.md) | the YANG schema of a hub datastore |

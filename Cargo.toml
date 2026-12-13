@@ -1,5 +1,5 @@
 [workspace]
-members = ["ydb", "checks"]
+members = ["ydb", "ydbx", "checks"]
 resolver = "2"
 
 [workspace.package]

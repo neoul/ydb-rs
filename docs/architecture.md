@@ -66,7 +66,7 @@ is a consumer that holds a subscription.
 | `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | not built |
 | `restconfd` | RESTCONF server (RFC 8040) over HTTPS, maps HTTP methods to hub operations (section 5.3) | not built |
 | protocol daemons | apply their configuration, write state, send and receive notifications | not built |
-| peer library for C and other languages | what a daemon uses to connect | not built. Only the Rust `Peer` exists. |
+| peer library for C and other languages | what a daemon uses to connect | the C library `libydbx` is built ([ffi-design.md](ffi-design.md)). No library for other languages. |
 | configuration executor | changes of configuration become commands (from an XPath or a ydb path), runs them, records each result | not built ([executor-design.md](executor-design.md)) |
 | CLI and shell | a user reads, writes and calls | `ypeer` is built |
 
@@ -396,8 +396,9 @@ Everything below is open.
   [protocol-mapping.md](protocol-mapping.md). `netconfd` must still map them.
 - O13: a message that lists the datastores with their settings, like gNMI `Capabilities`.
   The `welcome` message has the list today. The owner chose to decide later.
-- O14: a peer library for C and other languages. The proposal is a C ABI on `Peer`,
-  `libydbx` ([ffi-design.md](ffi-design.md)). The owner did not decide yet.
+- O14: a peer library for other languages. C has `libydbx`, a C ABI on `Peer`
+  ([ffi-design.md](ffi-design.md)). The wrappers for C++, Python, Go and TypeScript are not
+  built.
 - O15: RESTCONF. The entity-tag of the datastore (RFC 8040 §3.4.1.2) can use the version of
   the hub and the `if_version` of an `edit` ([ipc-design.md](ipc-design.md), "Versions").
   `restconfd` must add the encoding to the tag. A plain `PATCH` must not create its target

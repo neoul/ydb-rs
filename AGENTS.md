@@ -6,7 +6,7 @@ instructions under "Instructions" as the owner gives them.
 ## Project
 
 ydb-rs: Rust rewrite of libydb (YAML DataBlock). Cargo workspace: `ydb` (core
-crate, CLI `ydb`, hub `yhub`, peer `ypeer`) and `checks` (checks of the repository itself). See `README.md` for details.
+crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests need `cc`) and `checks` (checks of the repository itself). See `README.md` for details.
 
 ## Build and test
 
