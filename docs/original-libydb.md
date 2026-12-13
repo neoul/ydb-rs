@@ -58,20 +58,16 @@ connection is reopened (`yconn_reopen_or_close`), the whisper path (`yconn_whisp
 
 | | original | ydb-rs design |
 |---|---|---|
-| publish | not confirmed | optional `ack` (`back2back`, `end2end`, `none`) |
+| publish | not confirmed | `ack` (`back2back`; `end2end` is the same today) |
 | request id | `(fd, seq)` per connection | `(from, id)` |
 | replies to one request | several (children counted), merged into one wait | one terminal reply per `id` |
 | request to many remotes | `sync` does it | not planned yet (scatter-gather is open) |
 | time out | the event disappears, the caller gets `YDB_W_TIMEOUT` | the hub makes a `timeout` response |
 | a remote is lost | connection closed; pending events wait for their timer | the hub makes `owner_lost` |
-| partial response | `resp(continued)`, carries data | optional `accepted`, carries none |
+| partial response | `resp(continued)`, carries data | none |
 | time left for a relayed request | minus 100 ms | `timeout_ms` reduced to the time left |
 
-### Consequences to decide in ydb-rs
-
-- `sync` needs one request to many owners. The design defers scatter-gather; moving `sync` to
-  the new structure (Migration in `docs/ipc-design.md`) needs at least that case.
-- Decide whether `accepted` may carry data, as `resp(continued)` does, or stays a signal.
+`sync` is deleted. Scatter-gather is open ([ipc-design.md](ipc-design.md)).
 
 ## Remaining work
 

@@ -18,7 +18,7 @@ The owner chose A.
 
 ## The rules
 
-These apply to a datastore with a schema. A datastore without a schema does not change. The
+These rules apply to an `owner` datastore with a schema. The
 `validate` setting does not change these checks: it says when the data of a datastore can be
 wrong, and a message is not data of a datastore.
 
@@ -54,8 +54,8 @@ state. §6.1 updates RFC 7950 §6.4.1, which also names the `running` datastore.
 
 The owner decided on 2026-12-13 that this is an option. It is built.
 
-**Setting of a datastore:** `message_defaults=keep|add`. The default is `keep`, which is the
-behavior today. It needs a schema.
+**Setting of a datastore:** `message_defaults=keep|add`. The default is `keep`. The hub then
+does not change a payload. `add` needs a schema.
 
 ```sh
 yhub --schema sys=sys.yang -D main:schema=sys,message_defaults=add
@@ -106,6 +106,7 @@ Each row of the table of messages has a success case and a failure case.
 
 ## Remaining work
 
+- The hub accepts `message_defaults=add` for an `any` datastore. It has no effect there.
 - **Default values:** with `keep`, the program that gets a message adds them itself. The
   crate has no function for this.
 - an `action` or `notification` of a mounted schema is not checked here (the hub has no mounts)

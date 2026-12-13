@@ -90,8 +90,8 @@ them. See `README.md` for details.
   in too. `ydb/tests/standard_modules.rs` must load every file there; add a test when a
   module is added, and write what the parser cannot handle in "Remaining work".
 
-- **CHANGELOG.md is kept up to date.** A change that a user of the crate, CLI, C/C++ headers
-  or bindings can notice (a new function or behavior, a changed result, a new error or
+- **CHANGELOG.md is kept up to date.** A change that a user of the crate or the commands
+  can notice (a new function or behavior, a changed result, a new error or
   warning) adds a line under "Unreleased" in `CHANGELOG.md` in the same commit, in the
   Keep a Changelog groups (Added, Changed, Deprecated, Removed, Fixed, Security), and names
   the RFC section it follows. Gaps and approximations go to "Remaining work", not to the

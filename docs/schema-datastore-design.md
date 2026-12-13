@@ -1,7 +1,6 @@
 # Schema in a hub datastore
 
-Status: built on 2026-12-13. The rule for `config false` nodes is open (see "Remaining work"). The
-owner chose approach A and approved the design.
+Status: built on 2026-12-13. The owner chose approach A and approved the design.
 
 ## Intent
 
@@ -30,7 +29,8 @@ yhub --yang-path /usr/share/yang \
 
 - `--schema NAME=FILE[,FILE]` defines a schema. Datastores with the same name share it.
 - `-D` gets the key `validate=syntax|full`. The default is `syntax` for `owner` and `full` for
-  `any`. A datastore without a schema refuses the key.
+  `any`. A candidate is an exception ([candidate-design.md](candidate-design.md)). A datastore
+  without a schema refuses the key.
 - All features are on.
 - `yhub` does not start if a module does not load, or if a datastore names an unknown schema.
 
@@ -60,10 +60,10 @@ no subscriber hears of it. The subscribers also get the deletes that §8.2 cause
 
 - The store keeps its `Ydb` tree. The hub gives it the shared `SchemaSet`.
 - `syntax` uses the check of `Ydb` for each written value.
-- `full` also runs the deletes of §8.2 (the code of `Yangdb`, moved to a shared place), then
+- `full` also runs the deletes of §8.2 (the function `settle` of `yangdb.rs`), then
   `Ydb::validate`.
-- **Undo.** A schema stores a list as an ordered mapping. The undo log copies such a list as a
-  whole today. It must note one entry and its position.
+- **Undo.** A schema stores a list as an ordered mapping. For a change of one entry, the
+  undo log notes that entry and its position.
 - **Undo of `full`.** The deletes of §8.2 can change places that no entry names. So a `full`
   datastore whose schema has `choice` or `when` copies the tree before the `edit`. Other
   datastores use the undo log.
@@ -94,10 +94,6 @@ configuration error gets a test. The undo tests run also with a schema.
 
 ## Remaining work
 
-**Configuration and state: one datastore or two is an option (owner, 2026-12-13).** See
-[datastore-pair-design.md](datastore-pair-design.md). It is built. A datastore takes state
-nodes unless it has `content=config`. The default of `validate` follows the write permission (`syntax` for
-`owner`, `full` for `any`). Review it when the option is built.
 **To check later (owner, 2026-12-13): a `full` check delays all other requests.** The hub
 handles one message at a time, also across datastores (one loop in `ipc/hub/server.rs`). While
 `running` is checked, a write to `operational`, a `get` and the notifications wait. The check
@@ -107,7 +103,7 @@ gets changes. If it is too long, design a check on another thread.
 
 Not built:
 
-- `candidate`, `commit`, `copy`, saved data
+- `copy` ([candidate-design.md](candidate-design.md))
 - `syntax`: two cases of one `choice` in one datastore
 - `full` in an `owner` datastore: the writes of `on_lost: remove` are not checked
 - defaults in the answer of `get` (RFC 6243 is not read)

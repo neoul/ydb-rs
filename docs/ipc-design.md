@@ -2,8 +2,7 @@
 
 Status: the first hub is built. The "Structure" section is the core of the IPC and describes
 the code. Parts of later sections are design only, and "Remaining work" says which. The design
-started on 2026-12-10. The IPC that existed before is described in `ipc-current.md` (deleted on
-2026-12-12 with the old code; it is in the git history). Items marked **open** are not decided.
+started on 2026-12-10. Items marked **open** are not decided.
 Items marked **my call** were proposed by the writer, not decided by the owner.
 
 ## Goal
@@ -17,7 +16,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | # | Requirement |
 |---|---|
 | R1 | The hub holds the merged state of everything its providers publish. |
-| R2 | A provider declares a path and owns the data there (a **claim**). A claim has an id, a message type and an ownership. |
+| R2 | A provider declares a path and owns the data there (a **claim**). A claim has a datastore, a path, a priority and an `on_lost` option. |
 | R3 | Claims may overlap and nest. |
 | R4 | A consumer subscribes to a path; data below the path is selected by the hub. |
 | R5 | Request/response with an acknowledgement, as a synchronous and an asynchronous API. |
@@ -36,7 +35,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Provider** | A peer role: declares claims and changes the data they cover. It is the **owner** of that data. |
 | **Consumer** | A peer role: subscribes, reads, calls owners. A peer may be provider and consumer at once. |
 | **Datastore** | A named store of data that the hub owns. It has a write permission (`owner` or `any`) and an optional schema. Requests address a datastore and a path. The term replaces "instance". See [architecture.md](architecture.md). |
-| **Claim** | A provider's declaration `(datastore, path, message type, priority)`. Replaces what the old protocol called *origin* for ownership purposes. |
+| **Claim** | A provider's declaration `(datastore, path, priority, on_lost)`. Replaces what the old protocol called *origin* for ownership purposes. |
 | **Provider ID** | The id of the peer that made a claim. The old *origin* (last writer) becomes this for owned data. |
 | **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS; renamed by the owner 2026-12-11. |
 | **Merged state** | What the hub holds per datastore: the union of all providers' data. |
@@ -113,16 +112,28 @@ The **write permission** of a datastore tells who can change its content.
 | `owner` | only the peer that owns the path by a claim | `claim`, `unclaim`, `event`, `call` | yes |
 | `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit`, `discard` and `validate` are built ([candidate-design.md](candidate-design.md)). |
 
-The other settings do not depend on the write permission: `schema`, `validate` (`syntax` or
-`full`) and `persist` (a file). `schema` and `validate` are built
-([schema-datastore-design.md](schema-datastore-design.md)). `persist` is built
-([persist-design.md](persist-design.md)). `content` and `config_from` are built
-([datastore-pair-design.md](datastore-pair-design.md)). `message_defaults` is built
-([call-event-design.md](call-event-design.md)).
+| Setting | Values | Default | Rule |
+|---|---|---|---|
+| `write_permission` | `owner`, `any` | `owner` | |
+| `schema` | a schema name | none | [schema-datastore-design.md](schema-datastore-design.md) |
+| `validate` | `syntax`, `full` | `syntax` for `owner` and for a candidate, `full` for `any` | needs `schema` |
+| `persist` | a directory | none | not for a candidate ([persist-design.md](persist-design.md)) |
+| `persist_content` | `all`, `config` | `all` | needs `persist`. `config` needs `schema`. |
+| `restore` | `current`, `stale` | `current` | needs `persist` |
+| `content` | `all`, `config` | `all` | `config` needs `schema` ([datastore-pair-design.md](datastore-pair-design.md)) |
+| `config_from` | a datastore name | none | that datastore has `content=config` and the same schema |
+| `message_defaults` | `keep`, `add` | `keep` | `add` needs `schema` ([call-event-design.md](call-event-design.md)) |
+| `commit_to` | a datastore name | none | both `any` and `content=config`, same schema, one candidate for each target ([candidate-design.md](candidate-design.md)) |
+
+A setting follows the datastore name of `yhub`, for example `-D NAME:schema=dev`. The other
+options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore` (default
+`main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--daemon`, `--pid-file`,
+`--log-file`, `--verbose` and the lease and heartbeat options. `yhub --help` shows all of them.
 
 ### Operations
 
-Only `edit` changes content.
+A peer changes content with `edit`, `commit` and `discard`. The hub also changes content when
+a lock or a claim ends.
 
 | Group | `op` | What it does |
 |---|---|---|
@@ -146,6 +157,8 @@ Only `edit` changes content.
 | `call` | `datastore`, `path`, `payload`, `timeout_ms` | needed | owner of the path | `owner` |
 | `cancel` | `target` (the `id` of the call) | not used | none | `owner` |
 | `lock`, `unlock` | `datastore` | needed | hub | `any` |
+| `commit`, `discard` | `datastore` | needed | hub | `any` (a candidate) |
+| `validate` | `datastore` | needed | hub | both, with a schema |
 
 An `op` that the hub does not know gets the error code `unknown_op`.
 
@@ -165,8 +178,8 @@ edits:                  # all of them apply, or none
 |---|---|---|---|
 | `merge` | needed | merge the value at the path | |
 | `replace` | needed | delete what is there, then write the value | |
-| `create` | needed | as `merge`, but there must be nothing at the path | `invalid` |
-| `delete` | none | delete the node, which must exist | `invalid` |
+| `create` | needed | as `merge`, but there must be nothing at the path | `exists` |
+| `delete` | none | delete the node, which must exist | `missing` |
 | `remove` | none | delete the node if it exists | |
 
 In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
@@ -175,9 +188,12 @@ The operations are those of `Yangdb::apply` ([yangdb-apply-design.md](yangdb-app
 
 #### All or none
 
-An `edit` of one entry changes the tree once or not at all. For an edit with more entries, and
-for a `replace`, the hub notes what each entry can change before it applies the entry
-(`ipc/hub/undo.rs`). After a failure it puts the notes back, the latest first. A note holds a
+An `edit` of one entry changes the tree once or not at all. The hub notes what each entry can
+change if the edit has more than one entry or a `replace`. It does the same if the datastore
+has `validate=full` or `persist`. If `validate=full` and the schema has `choice` or `when`, the
+hub copies the whole tree. After a failure it puts the notes back, the latest first
+(`ipc/hub/undo.rs`). A note holds a
+place (the keys from the root) and what was there.
 place (the keys from the root) and what was there.
 
 | The path of the entry | Noted |
@@ -229,7 +245,7 @@ nothing else to send.
 
 ```yaml
 type: ping
-mid: 12        # optional, like on every message
+mid: 12        # optional
 ```
 
 - Peer to hub: every `lease_ms / 3` when idle. Hub to peer: every `heartbeat_ms` when idle.
@@ -279,7 +295,7 @@ Lease rules (my call, 2026-12-11):
 
 **One clock.** Only the hub judges liveliness: a peer is alive while its connection is open
 and the hub has received some message from it within the lease (any message counts as a
-heartbeat; a peer with nothing to send sends a `ping`, name open). All consumers therefore see
+heartbeat; a peer with nothing to send sends a `ping`). All consumers therefore see
 the same owner at the same time. (My call, after the comparison with DDS below: in DDS each
 reader decides with the writer's `lease_duration`, the specification was ambiguous about it
 (OMG issue DDS15-332), and readers can disagree for a moment.)
@@ -304,25 +320,26 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
   segment) or `**` (zero or more segments), as in Zenoh key expressions; `/**` is everything.
   No predicates (`[name='eth0']`) and no XPath functions in the first version: a consumer who
   needs a filter subscribes with `**` and filters itself. A pattern that is not an absolute
-  path is answered with `bad_request`. The hub matches by comparing segments only.
+  path is answered with `bad_value`. The hub matches by comparing segments only.
 
 ## Reading once: `get`
 
 (Owner's direction, 2026-12-12.) The operation `get` reads the content at one path without a
 subscription. The hub answers itself. It does not ask the owner, and any peer may read.
 
-- The path has no wildcard (`bad_request`). An unknown datastore is `bad_request`.
+- The path has no wildcard (`bad_value`). An unknown datastore is `bad_value`.
 - The hub runs on one thread, so the answer is the content of one moment.
 - The `reply` has no `payload` if there is nothing at the path (`status` is still `ok`).
 - `stale` in the `reply` lists the stale marks at, below or above the path. A mark means the
   data at and below it belongs to a provider that is gone, or was loaded with
   `restore=stale`.
-- An answer that is larger than `max_frame` is `bad_request`. Read a smaller part.
+- An answer that is larger than `max_frame` is `bad_value`. Read a smaller part.
 
 ## Requests, answers and acknowledgements
 
 Rule: **every `request` that carries an `id` gets exactly one `reply`, and a `request` without
-an `id` gets none.** The hub guarantees it: the reply comes from the real destination or, when
+an `id` gets none.** A `request` that the
+hub cannot decode is the exception: it gets the session message `error`. The hub guarantees it: the reply comes from the real destination or, when
 that cannot answer, from the hub as an error. (Proposed 2026-12-11 after finding that the first
 draft left several cases without a reply or with more than one. The rule is the owner's request,
 the details are my calls unless marked.)
@@ -353,7 +370,7 @@ a `call`, before the `reply`. It would never replace the `reply`. (Open: whether
   2. A `reply` is forwarded only if it comes from the owner connection recorded in the
      entry for `(to, id)`; otherwise it is dropped (a peer cannot answer for another).
   3. A request whose `id` is already pending for that requester is answered with
-     `bad_request`.
+     `bad_value`.
 - The owner must treat the pair as the key: two requests with the same `id` from different
   `from` are different requests.
 
@@ -377,12 +394,11 @@ In a datastore with a schema, the `path` of a `call` names the operation itself,
 ### Error codes
 
 A `status: error` reply has a `code`, a `layer`, an `error_tag` and a `message`. The list of
-codes and the other fields are in [errors.md](errors.md). The hub makes all codes except
-`denied` and `invalid` when the owner or the datastore says so.
+codes and the other fields are in [errors.md](errors.md).
 
 ### Message id
 
-An optional field `mid` on every message, separate from the request `id` (owner's request,
+Only `ping` has `mid` now. The rest of this section is not built. An optional field `mid` on every message, separate from the request `id` (owner's request,
 2026-12-11; the details are my call):
 
 - **`mid`** (message id): chosen by the sender, unique per sender and connection (a counter).
@@ -397,7 +413,7 @@ An optional field `mid` on every message, separate from the request `id` (owner'
 
 - A reply for an entry that no longer exists (the requester gave up, disconnected, or the
   hub already sent a `timeout`) is dropped by the hub.
-- If the **requester disconnects**, the hub removes its entries and may send the owner a
+- If the **requester disconnects**, the hub removes its entries and sends the owner a
   `cancel` for each forwarded request (best effort; the owner may have done the work).
 - A requester that sends `cancel` for its own `id` ends the entry; there is no reply to
   `cancel`, and the requester's call returns `cancelled` locally.
@@ -410,7 +426,7 @@ An optional field `mid` on every message, separate from the request `id` (owner'
 
 (My call, 2026-12-11.) `timeout_ms` is optional; the default is **5000** and the hub's limit
 is **60000**. A value that is zero, negative, not a number or above the limit is answered
-with `bad_request` and the request is not forwarded: the hub does not clip the value, because
+with `bad_value` (a value that is not a number gets `bad_request`) and the request is not forwarded: the hub does not clip the value, because
 the requester would not know it was shortened. There is no "wait forever". Each peer may have
 at most **1024** pending requests; the next one gets `busy` (a new error code, next to
 `timeout`, `no_owner` and the others, see "Error codes"). `timeout` itself is made later by the hub, when a valid
@@ -418,12 +434,9 @@ request got no answer in time.
 
 ### The API
 
-Both forms use the same pending table of the library, keyed by `id`: the blocking call sends
-the request and serves the connection until the reply for its `id` arrives or its
-`timeout_ms` passes (the local time-out is slightly longer, so that the hub's `timeout` normally
-arrives first); the non-blocking call returns the `id` at once and delivers the reply to a
-callback, or to a poll of `serve`. Both fail the same way: the error codes above, and
-`connection_lost` when the connection to the hub closes while the entry is pending.
+`Peer::call` blocks until the reply for its `id` arrives or its `timeout_ms` passes. The local
+time-out is a little longer, so that the `timeout` of the hub arrives first. It fails with the
+error codes above, and with `connection_lost` when the connection to the hub closes.
 
 ### Acknowledgement scope (`edit`)
 
@@ -459,10 +472,7 @@ requests in flight); it is my call and not backed by DDS.
 - The hub owns any number of datastores. A datastore has a name, a write permission and an
   optional schema. A schema is a named set of YANG modules. Several datastores can use one
   schema.
-- Write permission `owner`: providers claim paths and write them. Other peers only read and
-  call. The hub does not save the data. Write permission `any`: permitted peers write with
-  validation, locks and commit. The hub can save the data. See
-  [architecture.md](architecture.md), section 5.
+- The write permission and the other settings are in "Datastore settings".
 - Requests carry the datastore name in the field `datastore`. The path is the plain path of
   the data. Decision D1 of architecture.md.
 
@@ -503,10 +513,9 @@ The layers are in "Structure". This section gives the lower layers.
   locators; the names here are my call.)
 - **Scheme names** (owner approved 2026-12-11; the reason for the old `uss` is not recorded in
   the repository): the canonical names say what they are: `unix` (a Unix socket file),
-  `unix-abstract` (a Linux abstract Unix socket, no file) and `tcp`. The names of the current
-  protocol stay as **aliases** and must keep working, because the C header and the bindings
-  use them: `us`, `uds` for `unix`, and `uss` for `unix-abstract`. New documentation and
-  examples use the canonical names; a transport reports its canonical name in `scheme()`.
+  `unix-abstract` (a Linux abstract Unix socket, no file) and `tcp`. The names `us` and `uds`
+  are aliases of `unix`. `uss` is an alias of `unix-abstract`. A transport reports its canonical
+  name in `scheme()`.
 - **Address:** `scheme://location[#options]`. The part before `#` is what the scheme needs
   (`tcp://host:3677`, `unix:///run/ydb.sock`); the part after `#` carries settings of that
   transport as `key=value` pairs separated by `;` (for example `tcp://host:3677#nodelay=1`),
@@ -519,9 +528,6 @@ The layers are in "Structure". This section gives the lower layers.
   `Hello` and `Welcome` are read before any codec is agreed, so they are always in the wire
   YAML, whatever codec is chosen afterwards (the same approach as NATS `INFO`/`CONNECT` and
   Kafka `ApiVersions`: the first messages have a fixed form).
-- The session layer adds what the current protocol lacks: a protocol version, unknown
-  message types that are answered with an error instead of dropping the connection, and
-  reconnection.
 - **Frame header** (stream transports, decided 2026-12-11 by the owner): 6 bytes, a `u32`
   big-endian length and a `u16` big-endian **flags** field. No flag is defined yet: a sender
   writes 0 and a receiver refuses a frame with any bit set (`InvalidData`), so an unknown
@@ -531,161 +537,28 @@ The layers are in "Structure". This section gives the lower layers.
   its 4 bytes have arrived. (An alternative was to use the unused top bits of the `u32`
   length; the owner chose a separate 2-byte field. This changes the wire format: peers of
   the earlier format with a 4-byte header cannot talk to this one.)
-- **Size and fairness:** the frame limit (64 MiB today, held whole in memory) must be
-  configurable on the hub, so that one peer cannot make it reserve a large buffer. A large
-  snapshot on a connection delays heartbeats and acks behind it, which can expire a
+- **Size and fairness:** the hub sets the frame limit with `--max-frame` (16 MiB by default).
+  A large snapshot on a connection delays heartbeats and acks behind it, which can expire a
   liveliness lease. **Open:** split large messages into fragments, give small messages
   priority on the connection, or leave it to a multiplexing transport (QUIC, HTTP/2).
 
-### Transport trait (draft, 2026-12-11)
+### Transports
 
-A sketch of the contract, event driven on `mio` as the current code is. It was **type-checked
-once** in a scratch crate (`cargo check` with `mio` 1.2.5) and nothing implements it yet; the
-names are my call. No async runtime: the hub (and a peer's `serve`) owns one `mio::Poll`, and
-channels only expose a source to register.
+The traits `Channel`, `Listener` and `Transport` are in `ydb/src/ipc/transport.rs`. The three
+transports are a Unix socket file, a Linux abstract Unix socket and TCP.
 
-```rust
-/// What a transport knows about the other end.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PeerInfo {
-    pub address: String,
-    pub uid: Option<u32>,
-    pub pid: Option<u32>,
-}
-
-/// The result of queueing one message.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Queued {
-    Ok,
-    /// The send queue is over its limit; the message was not queued.
-    Full,
-}
-
-/// One connection that carries whole messages, reliably and in order.
-pub trait Channel: Send {
-    fn is_streamed(&self) -> bool;
-    fn max_message(&self) -> usize;
-    fn peer(&self) -> &PeerInfo;
-    /// Queue one encoded message; never blocks. The bytes are shared: the same `Arc` may be
-    /// queued on many channels, so a message is encoded once for all its receivers.
-    fn send(&mut self, msg: Arc<[u8]>) -> io::Result<Queued>;
-    /// Bytes queued and not yet written.
-    fn queued_bytes(&self) -> usize;
-    /// Write as much of the queue as the OS accepts; true when the queue is empty.
-    fn flush(&mut self) -> io::Result<bool>;
-    /// Read what is available; push each complete message into `out`.
-    /// `Ok(false)` means the other side closed in order.
-    fn receive(&mut self, out: &mut Vec<Vec<u8>>) -> io::Result<bool>;
-    /// The handle to register with a `mio::Poll`.
-    fn source(&mut self) -> &mut dyn Source;
-}
-
-pub trait Listener: Send {
-    fn accept(&mut self) -> io::Result<Option<Box<dyn Channel>>>;
-    fn source(&mut self) -> &mut dyn Source;
-    fn local_address(&self) -> String;
-}
-
-pub trait Transport: Send + Sync {
-    fn scheme(&self) -> &'static str;
-    fn listen(&self, location: &str, options: &[(String, String)]) -> io::Result<Box<dyn Listener>>;
-    fn connect(&self, location: &str, options: &[(String, String)]) -> io::Result<Box<dyn Channel>>;
-}
-```
-
-How the pieces are used:
-
-- The hub registers `Listener::source` and every `Channel::source` in its poll. A readable
-  listener: call `accept` until `None`. A readable channel: `receive`; each message goes to
-  the session layer (first `hello`, then the codec). A writable channel: `flush`; the hub asks
-  for write interest only while `queued_bytes() > 0`.
-- `send` appends to a queue owned by the channel. A stream channel writes the `u32`
-  length prefix and the bytes into its queue; a message-keeping channel stores the message as
-  is. Before queueing, `send` returns `Queued::Full` when `queued_bytes()` plus the message
-  would pass the hub's byte limit (see Backpressure), and the hub disconnects that peer. A
-  message larger than `max_message()` is an error, not a `Full`.
-- `receive` on a stream channel reassembles frames and refuses a prefix above the hub's frame
-  limit with `ErrorKind::InvalidData` before it allocates; the hub then closes the channel.
-- Errors other than `WouldBlock` end the channel; the hub releases the peer's claims. The
-  channel does not reconnect (the session layer opens a new one).
-- `Transport` values are registered in a fixed table keyed by `scheme()`. `options` are the parsed `#key=value` pairs and an unknown key is an error.
-
-Open in this draft: a write deadline next to the byte limit (NATS has both); whether a channel for a non-socket
-transport (a shared-memory queue) can provide a `mio` source or needs a wakeup handle (not
-tried); the exact `mio::Interest` handling (who calls `reregister`).
-
-### First implementation and the Unix socket transport
-
-Proposals of 2026-12-11 (my call, not decided by the owner unless stated, nothing implemented):
-
-- **Scope of the first implementation:** the three transports that exist (Unix socket file,
-  abstract Unix socket, TCP) become implementations of the trait. TLS, WebSocket, QUIC and
-  shared memory are not built; the trait is only checked not to forbid them.
-- **Registration:** a fixed table keyed by scheme in the code; no plug-in loading yet.
-- **Frame header:** a 4-byte length and a 2-byte flags field, all flags zero for now (owner,
-  2026-12-11; see the Layers section).
-- **Reconnection** is not in the transport; the session layer opens a new channel and the
-  handshake issues a new `peer_id`.
-- **Lease ratio:** Zenoh requires a message every `lease / 4`; this design uses `lease / 3`.
-  Neither is justified by a source I read; keep it a hub setting.
-
-Unix socket transport (`unix` and `unix-abstract`):
-
-```
-UnixTransport                 scheme: unix (aliases us, uds), unix-abstract (alias uss)
-  listen  -> UnixListener     mio::net::UnixListener, the socket path to remove on close (file form)
-  connect -> UnixChannel      mio::net::UnixStream, read and send buffers, PeerInfo
-```
-
-- `is_streamed()` is true: the shared helper adds and removes the length prefix.
-- `accept` calls the listener until `WouldBlock` and makes a `UnixChannel` for each.
-- File form: if the path exists, connect to it; a live socket is `AlreadyConnected`, a stale
-  file is removed, then bind (as the code does now); the file is removed when the listener
-  closes. Access is controlled by the file's mode.
-- Abstract form: bind only; the name disappears with the socket; there is no access control
-  (any process in the network namespace may connect), so `PeerInfo` matters more here.
-- `PeerInfo` for Unix sockets carries the peer's uid and pid from `SO_PEERCRED`, which the
-  kernel records at connect time (the peer cannot lie about it). It is a place for a later
-  authorization rule (for example "only these uids may claim"), not used now. TCP has no
-  equivalent (its `getsockopt` call succeeds but returns pid 0 and uid 4294967295, which is
-  not a credential, so the code does not ask) and reports the remote address only. Tried on
-  2026-12-11: `libc::getsockopt(SO_PEERCRED)` on the file descriptor of a `mio` Unix stream
-  works for socket files and abstract sockets, on both ends, and for another process that
-  connects (the pid was that of the connecting process); `ydb` now depends on `libc` directly
-  (already in the lockfile through `mio`). Implemented as `peer_credentials` and
-  `Remote::credentials` in `ydb/src/ipc/transport.rs`.
-- Option candidates, none decided: `mode=0660` (file form), `backlog=128`.
-
-### Buffering
-
-**As built (read from `ydb/src/ipc/mod.rs` and `db.rs`, not measured).** Each connection has
-one read buffer and one write buffer (`Vec<u8>`), and **neither the write buffer nor the
-number of connections is limited**. `send` appends the encoded message to the write buffer
-and tries to write at once; what the socket does not take stays, and write interest is
-registered only while something is left. A reader reads until `WouldBlock`, appends to the
-read buffer and cuts complete frames; a length above `MAX_FRAME` (64 MiB) closes the
-connection, but a peer that announces 64 MiB and sends slowly makes the hub hold up to that
-much for as long as it likes. Consequences: a slow consumer makes its write buffer grow
-without bound; draining the front of the buffer (`drain(..n)`) copies the rest each time;
-`publish` and `relay` build one `Msg` but `Ipc::send` encodes it again for **every**
-receiver and stores a private copy in each write buffer; one large message in front delays
-small ones behind it (acks, `ping`), which can expire a lease.
-
-**Proposed (my call, not implemented or measured).**
-
-| What | Proposal |
-|---|---|
-| Send queue per channel | limited in bytes by a hub setting, proposed default **16 MiB**; over the limit `send` returns `Queued::Full` and the hub disconnects the peer |
-| Slow writer | also a write deadline, proposed **10 s**: a channel with queued bytes and no progress for that long is disconnected (the NATS pair of limits) |
-| Largest message | `max_frame` of the handshake (default **16 MiB**, hub limit 64 MiB, the smaller of the two values wins; 1 MiB was first written as a copy of the `hello` example and was too small for a snapshot; the number is a guess, to be set from measured tree sizes); a larger announced length is refused before any buffer is reserved |
-| Read buffer | at most one frame (`max_frame`) per connection plus the 16 KiB read chunk; the number of connections is limited too (hub setting, value open) |
-| Encoding | once per message: the hub encodes to an `Arc<[u8]>` and every receiver's queue holds the same `Arc`; peers that need a different byte string (different codec, or a filtered view of the change) get their own |
-| Queue structure | a queue of `Arc<[u8]>` items with an offset into the first one, so removing what was written costs nothing; a stream channel puts the 6-byte header in front of each item and may write several items with one `write_vectored` call (not tried on `mio` streams) |
-| Fairness | small messages (acks, `ping`) are not delayed behind a large one: open, see "Size and fairness"; the first version only limits sizes |
-| Message count | not limited separately; the byte limit covers it |
-
-The numbers are guesses to be replaced by measurements; NATS's defaults (64 MiB pending and
-10 s write deadline, from third-party pages) are the only outside reference.
+- The hub registers each listener and channel in one `mio::Poll`. No async runtime.
+- A stream channel puts a 6-byte header before each message (see "Frame header").
+- Each channel has a send queue of shared byte strings. The hub limits the queue to 8 times
+  `max_frame`. If the queue is full, the hub closes the connection. The limit of a peer
+  library is 128 MiB.
+- After an error other than `WouldBlock` the channel ends, and the hub releases the claims of
+  the peer. A channel does not connect again.
+- File form of a Unix socket: a live socket at the path is an error, a stale file is removed,
+  and the file is removed when the listener closes. The mode of the file controls the access.
+- Abstract form: there is no access control.
+- For a Unix socket the channel reads the uid, gid and pid of the other side with
+  `SO_PEERCRED`. The operation `peers` shows these values. TCP gives the remote address only.
 
 ## Wire YAML
 
@@ -702,7 +575,7 @@ split. Rules (my call; checked against `yaml-rust2`, see below):
   keys, JSON does not); a key that is a list or a map (`? [a, b]`) is rejected (my call;
   `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
-- tags only where the data model uses them (`!yang!` and the like, in payloads);
+- no tags;
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
   an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
   and `1e3` mean what the field says; this is how `Node` already holds scalars;
@@ -729,28 +602,9 @@ it as the bytes `EF BB BF` to mark a file as UTF-8. YAML 1.2.2 §5.2 says a proc
 support UTF-8 and UTF-16, that a stream that begins with a BOM takes its encoding from it,
 and that a BOM may appear at the start of any document.
 
-State in this code base (checked 2026-12-11):
+On the wire a BOM is rejected (owner, 2026-12-11). The loader removes one leading U+FEFF
+before it parses.
 
-- `yaml-rust2` 0.13.2 handles a BOM only in its byte decoder (`YamlDecoder`), which builds a
-  tree with its own loader (that expands aliases, so it cannot be used on the wire). The
-  `&str` scanner that `ydb/src/yaml.rs` and the wire check use does not: `scanner.rs` has a
-  `TODO(chenyh) BOM`, and a BOM is read as part of the first scalar.
-- So `Node::from_yaml("\u{feff}a: 1\n")` returns no error and a map with the key
-  `"\u{feff}a"`; `"\u{feff}{\"a\": 1}"` gives the key `"\u{feff}{\"a\""`. A file saved with a
-  BOM loads with a silently wrong first key. This is a bug of the loader, independent of the
-  wire.
-
-Decisions:
-
-- **On the wire a BOM is rejected** (owner, 2026-12-11): the wire is UTF-8 only and a peer
-  that adds one has a configuration problem that should be reported, not hidden.
-- **The loader accepts it (done, PR #9)**: it removes one leading U+FEFF before parsing (in
-  `parse_documents`), as the specification allows. No change to `yaml-rust2` is needed
-  (it would be the scanner's `TODO`; stripping in our own code is one line). A scratch test
-  showed that after removing one leading BOM, block and JSON texts parse like the same
-  texts without it; a second BOM stays in the data; a BOM inside a value is untouched; a
-  UTF-16 text is not valid UTF-8 and fails before parsing. Not implemented (see Remaining
-  work).
 
 ### JSON as wire YAML
 
@@ -809,13 +663,8 @@ Two doubts about the key check were tested on the event stream of `yaml-rust2` 0
 
 Findings that changed the plan:
 
-- **The `!yang!` and `!ydb!` handles are not declared for the parser.** `a: !yang!uint16 5`
-  fails with "the handle wasn't declared", because `yaml-rust2` has no way to declare a
-  handle in advance (its tag table is private). The existing loader works around it with a
-  textual rewrite (`rewrite_ydb_tags` in `ydb/src/yaml.rs`). On the wire a peer sends
-  **verbatim tags** (`!<tag:github.com/neoul/ydb-rs/yang/uint16>`), which is what
-  `Node::to_yaml` already writes and what the parser accepts without a directive. The wire
-  parser must not call `rewrite_ydb_tags` or `parse_documents`.
+- **The wire reader refuses all tags.** `yaml-rust2` has no way to declare the `!yang!` handle
+  in advance.
 - **That textual rewrite corrupted data in the loader (fixed in PR #9: it now rewrites only real tag tokens found by the scanner).** It replaced `!yang!` and
   `!ydb!` wherever they appear, also inside strings. `Node::from_yaml` turned the value
   `see !yang!x here` (plain or quoted), the block text `use !yang!list:name ...` and the key
@@ -847,7 +696,7 @@ Read: §6.8, §6.8.2 with its two sub-sections, §9.1 and §9.2 in full, the sta
 
 One round trip, in wire YAML, before any other message. The peer offers, the hub chooses
 (as WebSocket subprotocols and gRPC `grpc-accept-encoding` do; Kafka `ApiVersions` uses
-version ranges). Everything on this page is a proposal; **open** where marked.
+version ranges). **open** where marked.
 
 ```yaml
 # peer -> hub
@@ -883,16 +732,24 @@ hub:
 datastores:
   - name: main
     write_permission: owner
+    content: all
+    message_defaults: keep
   - name: running
     write_permission: any
     schema: device       # optional; the key is absent for a schemaless datastore
     content: config      # `all` or `config`
     message_defaults: keep # `keep` or `add`
-    commit_to: running     # optional: this datastore is a candidate
+  - name: candidate
+    write_permission: any
+    schema: device
+    content: config
+    message_defaults: keep
+    commit_to: running   # optional: this datastore is a candidate
   - name: operational
     write_permission: owner
     schema: device
     content: all
+    message_defaults: keep
     config_from: running # optional
 ```
 
@@ -918,12 +775,11 @@ resume, and it sends its claims and subscriptions again, so nothing of the old c
 stays in the hub (`duplicate_id` is no longer needed). `auth` is reserved and ignored; security
 is a later step. A version mismatch gets `error` with `unsupported_version` and the hub closes.
 
-Rules (my call): `hello` must be the first message and arrive within a few seconds, else the
+Rules (my call): `hello` must be the first message and arrive within 5 seconds, else the
 hub closes; before `welcome` a small fixed frame limit applies (for example 64 KiB), after it
 `max_frame`; unknown fields are ignored and a version only adds fields; after the handshake
-an unknown message type is answered with an `error` and the connection stays open (the
-current code drops it). The old `writable` flag has no counterpart: a consumer calls
-the owner, and a peer that writes declares the `provider` role.
+an unknown message type is answered with an `error` and the connection stays open. A peer that
+writes declares the `provider` role.
 
 ### Peers: names, ids and peer information (owner's direction, 2026-12-11)
 
@@ -933,8 +789,7 @@ the owner, and a peer that writes declares the `provider` role.
   the peer ("my peer information, given to the hub"). **It differs by transport**: for a Unix
   socket the kernel's `SO_PEERCRED` values (pid, uid, gid), for TCP the remote address, for
   other transports whatever they know. So it is a transport-specific record, not one fixed
-  struct on the wire. (The code has `Remote` with an address and optional credentials; it is
-  not yet passed to the hub.)
+  struct on the wire.
 - **Decided (owner, 2026-12-11):**
   - Names are **not unique**: peers that provide the same function use the same name. The id
     is the unique key; a lookup by name returns every match; addressing a peer by name works
@@ -942,9 +797,8 @@ the owner, and a peer that writes declares the `provider` role.
   - A lookup returns the id, name, roles, transport kind, address and the transport's peer
     information, and **every peer may see all of it** for now (local trust). Who may see
     credentials belongs to authorization, which is open.
-- **Open:** how a peer addresses another by name or id (a `to` field on a request, as
-  `whisper` does today); the current requests address a path, whose owner is found by its
-  claim.
+- **Open:** how a peer addresses another by name or id (a `to` field on a request). The current
+  requests address a path, whose owner is found by its claim.
 
 ## Prior art
 
@@ -1003,21 +857,12 @@ specifications (which are not in `docs/standards/`):
 
 ## Remaining work
 
-### Implemented (branch `ipc-session`): the first hub
-
-`ydb/src/ipc/`: `wire.rs` (wire YAML), `session.rs`, `directory.rs`, `handshake.rs`,
-`message.rs` (the three message types), `op.rs` (the operations), `hub/` (`mod.rs`: the logic
-without I/O, tested with simulated connections in `tests.rs`; `read.rs`, `write.rs`,
-`ownership.rs`, `delivery.rs`, `claims.rs`, `subs.rs`, `requests.rs`, `store.rs`, `path.rs`;
-`server.rs`: the `mio` loop and the public `HubServer`), `peer.rs` (the public `Peer`).
-Commands: `yhub` and `ypeer`. The old `Ipc` (`Ydb::connect`, `serve`, `sync`,
-`whisper_*`) was removed. What the first hub does and where it
-is only an approximation:
+### The limits of the first hub
 
 - **A `full` check delays all requests (to check later):** the hub handles one message at a
   time. The delay is not measured. See
   [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
-- **Datastores:** no `candidate` and no `commit`. What a schema does not check yet
+- **Datastores:** what a schema does not check yet
   is in [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with
   `exists` and `missing` ([errors.md](errors.md)). A `replace` tells the subscribers a
@@ -1067,8 +912,10 @@ is only an approximation:
   the others while it is applied. Not measured.
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
   provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
-  re-claiming after the hub restarts, bindings for `Peer` (the C ABI and the bindings were removed), and
-  moving `Ydb::connect/serve/sync/whisper` onto this protocol.
+  re-claiming after the hub restarts, the call that does not block (R5).
+- **Wire reader limit:** the reader accepts at most 1 MiB and 100,000 nodes in one message.
+  This is less than `max_frame`. A larger snapshot or `get` answer fails in `Peer`.
+- **`max_frame` of a peer:** the hub does not apply it to what it sends.
 
 Everything else below is open.
 
@@ -1090,37 +937,26 @@ Everything else below is open.
   by field, as designed; `emit` writes plain scalars where it can and double quotes otherwise.
 - **Codec comparison:** speed and size of wire YAML compared with JSON and a binary codec
   (not measured); how `Node` tags map to the wire.
-  (The two loader bugs found here, the byte order mark and the `!yang!` rewrite inside
-  strings, are fixed on `main` by PR #9.)
 - **Handshake:** session resume (the first version has none); the form of `auth` (it needs
-  TLS or a local socket, because `hello` is plain text); `features` names; the time allowed
-  for `hello`.
+  TLS or a local socket, because `hello` is plain text); `features` names.
 - **Pattern syntax:** predicates and functions; whether claims (not only subscriptions) can
   use wildcards (the first version: claims name one concrete path).
-- **`on_lost` default and the "stale" mark.**
 - **`end2end` for `edit`:** what exactly is confirmed.
 - **Equal priorities:** the rule above (first claim wins) is my call; compare with DDS after reading its text.
 - **Requests:** `mid` length limit and duplicate detection by `mid`;
   whether `accepted` exists;
   scatter-gather (one request to many owners, answers gathered) as its own message type;
-  whether the hub should send `cancel` to the owner when the requester disconnects, and what
-  an owner does with it; duplicate detection (none now); how `id` values are chosen and
-  reused (unique per connection, wrap-around is not specified); how a `yangdb` command such
-  as `lock` or `commit` maps to a request.
+  what an owner does with `cancel`; duplicate detection (none now); how `id` values are chosen
+  and reused (unique per connection, wrap-around is not specified).
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
-- **Transport trait:** the draft above is not implemented or tested; the points it lists as open.
-- **Snapshot splitting:** the initial content of a subscription is sent as several `change` notifications followed by `synced`; the rule that cuts it (for example at most N paths or about `max_frame / 4` bytes per message) is not written; a single value larger than `max_frame` is refused with `bad_request` and fragmentation of such values is open.
+- **Snapshot splitting:** the initial content of a subscription is one `change` message.
+  Splitting is not built.
 - **Message size:** measure real tree sizes (`ydb` and `yangdb` content, a subscription snapshot) before fixing the `max_frame` default.
-- **Buffering:** the proposed limits and the shared encoding in "Buffering" are not implemented; the default values are guesses; measure the cost of encoding per receiver before and after.
-- **Implemented (branch `ipc-transport`):** the `Channel`/`Listener`/`Transport` traits, `StreamChannel`, the three transports, `unix-abstract://`, `#options` rejected, a send queue limit, one encoding per `Patch`. The frame header has the 2-byte flags field (no flag defined). Not done: a write deadline, `max_message` negotiated in the handshake (the limits are 64 MiB and a 128 MiB queue, fixed in code, until the handshake exists), `SO_PEERCRED` is read into `Remote::credentials` (pid, uid, gid; Unix sockets only, `None` for TCP) but nothing uses it yet, transport options (`mode`, `backlog`), and encoding once for the other message kinds (`send` still encodes per call).
-- **Transport options:** no `#key=value` option is defined yet; the first one (for example `nodelay`) decides the syntax in practice.
-- **Backpressure:** NATS closes a connection whose queue exceeds a byte limit or whose write takes longer than a deadline (defaults 64 MiB and 10 s per third-party documentation, not verified); take both as hub settings. Queue limits per peer and what the hub does with a slow consumer (the
-  current code has no limit).
+- **Transport:** a write deadline, a limit on the number of connections and transport
+  options (`#key=value`) are not built.
 - **Security:** authentication, authorization of claims (who may claim which path), TLS. The
   current TCP transport has none.
-- **Migration:** what happens to the current `Ydb::connect`, `serve`, `sync`, `whisper_*`,
-  the C ABI and the bindings; the old wire format is not kept.
 - **Standards and prior art not read:** the OMG DDS specification and DDS-RPC (the comparison
   above is from vendor documentation; omg.org answered an automated download with HTTP 403,
   so the PDFs have to be supplied by hand or taken from another source; read §7.2.3
@@ -1128,5 +964,5 @@ Everything else below is open.
   Zenoh specification,
   the gNMI specification, RFC 7047, RFC 8641 and RFC 8639. Download and read them
   (`docs/standards/`) before the corresponding part is built.
-- **Locks in the hub:** how the `Yangdb` lock sessions map to peers. A peer that is a
-  protocol daemon has many NETCONF sessions.
+- **Locks:** the holder is a peer, not a NETCONF session (O5 of
+  [architecture.md](architecture.md)).

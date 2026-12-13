@@ -11,10 +11,10 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | `rfc6020.txt` | YANG 1.0, a Data Modeling Language for NETCONF | YANG version 1 |
 | `rfc7950.txt` | The YANG 1.1 Data Modeling Language | §8 constraints (`../schema-datastore-design.md`). YANG version 1.1; see [../yang-1.0-vs-1.1.md](../yang-1.0-vs-1.1.md) |
 | `rfc7951.txt` | JSON Encoding of Data Modeled with YANG | Format of `Ydb::encode_json` / `decode_json` (`schema/json.rs`). Read: §3 to §7 in full |
-| `yaml-1.2.2.html` | YAML Ain’t Markup Language (YAML™) revision 1.2.2 (`https://yaml.org/spec/1.2.2/`, retrieved 2026-12-11) | The wire format of the planned IPC (`../ipc-design.md`) and the language of `ydb/src/yaml.rs`. Read: §1.2, §3.2.1.3, §5.1, §6.6, §7.4.2, §7.5, start of §10.2 (JSON compatibility, key uniqueness); the rest not read |
+| `yaml-1.2.2.html` | YAML Ain’t Markup Language (YAML™) revision 1.2.2 (`https://yaml.org/spec/1.2.2/`, retrieved 2026-12-11) | The wire format of the IPC (`../ipc-design.md`) and the language of `ydb/src/yaml.rs`. Read: §1.2, §3.2.1.3, §5.1, §6.6, §7.4.2, §7.5, start of §10.2 (JSON compatibility, key uniqueness); the rest not read |
 | `rfc9254.txt` | Encoding of Data Modeled with YANG in CBOR | CBOR encoding (`schema/cbor.rs`). Read: §3, §3.3, §4.1-4.3, §6, §9.3 |
 | `rfc9595.txt` | YANG SID | Where SID (`.sid`) files come from, for CBOR (RFC 9254) SIDs. Read: §2.4, §6.4.3, §6.4.4; the rest, including the `.sid` file format (§4), not read |
-| `rfc6241.txt` | NETCONF | Datastore operations for phase 3 (`../yang-datastore-design.md`). Used by `ydb/src/yangdb.rs`. Read: §7.2 `<edit-config>`, §7.5 lock, §7.6 unlock, the `lock-denied` and `in-use` entries of Appendix A (`../any-datastore-design.md`), §8.3.1 candidate; §1.2 layers and §4 to §4.2 messages (`../ipc-design.md`); rest not read |
+| `rfc6241.txt` | NETCONF | Datastore operations for phase 3 (`../yang-datastore-design.md`). Used by `ydb/src/yangdb.rs`. Read: §7.2 `<edit-config>`, §7.5 lock, §7.6 unlock, the `lock-denied` and `in-use` entries of Appendix A (`../any-datastore-design.md`), §8.3.1 and §8.6 candidate and validate; §1.2 layers and §4 to §4.2 messages (`../ipc-design.md`); rest not read |
 | `rfc5717.txt` | NETCONF Partial Lock | Subtree locks of `Yangdb` (`../yang-datastore-design.md`). Read: §2.1, §2.2, §2.4 to §2.6; §3 (security), §4 (IANA) and the XML schema not read |
 | `rfc8342.txt` | NMDA | Datastore model for phase 3. Read: §5 to §5.2, §6; §7 (the `ietf-datastores` and `ietf-origin` modules); §5.3 (operational) only skimmed |
 | `gnmi-specification.md` | gRPC Network Management Interface (gNMI) 0.10.0, 2023-05-25. From `https://github.com/openconfig/reference` (`rpc/gnmi/gnmi-specification.md`, last commit of the file `ba9fb52d1456`, 2026-04-28), retrieved 2026-12-11 | How gNMI names data (`origin`, `target`, paths) and treats Get/Set, for [../architecture.md](../architecture.md). Read: §2.2.2, §2.2.2.1, §2.4.2, §2.6, §2.7, §3.3.1, §3.4 to §3.4.3; §3.4.4 to §3.4.7 (read 2026-12-12); not read: §3.5 Subscribe, §2.1, §2.3, §3.2, the extensions and path-conventions documents it links |
@@ -24,7 +24,7 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | `rfc8344.txt` | A YANG Data Model for IP Management | The `mtu` and `address` leaves under `ipv4` (`../protocol-mapping.md`). Read: §1, §2 (the tree). The module text (§4) and the other sections not read in full |
 | `rfc8340.txt` | YANG Tree Diagrams | Format of `schema().tree()` |
 | `rfc8525.txt` | YANG Library | Describes which modules, revisions and features a schema has (obsoletes RFC 7895); used by schema mount |
-| `rfc8528.txt` | YANG Schema Mount | Planned: attach schemas at positions in the data tree |
+| `rfc8528.txt` | YANG Schema Mount | Schemas at positions in the data tree: `Ydb::attach` uses the jail rule of a mount |
 | `xpath-1.0.html` | XML Path Language (XPath) Version 1.0, W3C Recommendation, 16 November 1999 (`https://www.w3.org/TR/1999/REC-xpath-19991116`) | The language of YANG `when` and `must` (RFC 7950 §6.4). Read: §2 location paths, §3 expressions, §4 core functions. Not read: §5 data model (XML-specific), §6 conformance |
 
 ## YANG modules (`yang/`)
