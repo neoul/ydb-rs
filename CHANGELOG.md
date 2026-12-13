@@ -10,6 +10,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Paths in a hub datastore with a schema:** `get`, `claim` and `subscribe` refuse a path that
+  the modules do not have (`bad_value`). Notifications and calls hold the path in one form, with
+  module names and keys as in RFC 7951 §6.11.
 - `PeerOptions::max_frame` and `ypeer --max-frame`: the largest message of a peer. The default
   is 16 MiB.
 - **A candidate datastore:** `yhub -D NAME:commit_to=OTHER`, with `commit`, `discard` and `validate` in `Peer` and `ypeer` (RFC 6241 §8.3, §8.6). A `commit` succeeds when `OTHER` has the content. It does not wait for a program to apply it.
@@ -81,6 +84,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+
+- **Hub paths:** the hub compares claims, subscriptions and stale marks by the node, not by the
+  text. Before, another spelling of a path (`eth[name=e0]`, `eth/e0`) passed the ownership
+  check. A key value can hold `/`. A list entry is now a level of its own, so `eth/*` matches
+  `eth[name=e0]`. `[name=*]` is permitted only in a subscription.
 - IPC: a message larger than 1 MiB or with more than 100,000 nodes failed, although
   `max_frame` is 16 MiB by default. `max_frame` of the handshake is now the only size limit.
 - IPC: a mapping with many keys took quadratic time to read. A large message stopped the hub

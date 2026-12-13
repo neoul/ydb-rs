@@ -22,6 +22,8 @@ YANG-related standards see [../yang-standards.md](../yang-standards.md).
 | `gnmi.proto` | `gnmi.proto` of `https://github.com/openconfig/gnmi` (`proto/gnmi/gnmi.proto`, last commit of the file `5588964b559c`, 2024-04-16), retrieved 2026-12-11 | The message definitions the gNMI specification refers to. Only grepped (no `datastore` in it); not read |
 | `rfc8343.txt` | A YANG Data Model for Interface Management | The interface samples of `../protocol-mapping.md`. Read: §1 to §3.1 (introduction, objectives, the tree). The module text (§5) and the other sections not read in full; `ydb/tests/standard_modules.rs` loads the module |
 | `rfc8344.txt` | A YANG Data Model for IP Management | The `mtu` and `address` leaves under `ipv4` (`../protocol-mapping.md`). Read: §1, §2 (the tree). The module text (§4) and the other sections not read in full |
+| `rfc8040.txt` | RESTCONF Protocol, retrieved 2026-12-13 | The path form of RESTCONF (`../path-expressions.md`) and `restconfd` (`../architecture.md`). Read: §1.2 to §1.4, §2.1, §3.4, §3.5.3, §3.6, §4, §4.5 to §4.7, §4.8.1, §4.8.4, §6 to §6.3. The rest not read |
+| `gnmi-path-conventions.md` | `Schema path encoding conventions for gNMI` 0.4.0 of `https://github.com/openconfig/reference` (`rpc/gnmi/gnmi-path-conventions.md`, commit `ba9fb52d1456` of the repository), retrieved 2026-12-13 | The path form of gNMI and its wildcards (`../path-expressions.md`). Read in full |
 | `rfc8340.txt` | YANG Tree Diagrams | Format of `schema().tree()` |
 | `rfc8525.txt` | YANG Library | Describes which modules, revisions and features a schema has (obsoletes RFC 7895); used by schema mount |
 | `rfc8528.txt` | YANG Schema Mount | Schemas at positions in the data tree: `Ydb::attach` uses the jail rule of a mount |

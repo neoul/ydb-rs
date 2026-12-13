@@ -1,6 +1,11 @@
-//! Paths and subscription patterns of the hub (docs/ipc-design.md,
-//! "Subscriptions"): an absolute path is `/` and segments joined by `/`; a
-//! pattern may use `*` (one segment) and `**` (zero or more segments).
+//! Paths and subscription patterns of the hub (docs/ipc-design.md, "Paths").
+//!
+//! A path is a list of the levels of the data tree. A predicate is a level of its own:
+//! `/if/eth[name=e0]` is `if`, `eth`, `[name=e0]`. Two paths name the same node when
+//! their levels are equal by [`same`], not by their text.
+
+use crate::names::local_name;
+use crate::path::{Expr, Step};
 
 /// A segment of a pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,40 +15,147 @@ pub(crate) enum Seg {
     Any,
 }
 
-fn segments(s: &str) -> Result<Vec<&str>, String> {
+/// Cut `s` at each `/` that is not in `[...]` and has no `\\` before it.
+fn cut(s: &str) -> Vec<&str> {
+    let (mut parts, mut from) = (Vec::new(), 0);
+    let (mut escaped, mut bracket, mut quote) = (false, false, None::<char>);
+    for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if bracket {
+            match c {
+                '"' | '\'' => quote = Some(c),
+                ']' => bracket = false,
+                _ => {}
+            }
+        } else if c == '[' {
+            bracket = true;
+        } else if c == '/' {
+            parts.push(&s[from..i]);
+            from = i + 1;
+        }
+    }
+    parts.push(&s[from..]);
+    parts
+}
+
+/// The byte where the predicates of a segment start.
+fn predicates_at(part: &str) -> Option<usize> {
+    let mut escaped = false;
+    part.char_indices().find_map(|(i, c)| {
+        let found = !escaped && c == '[';
+        escaped = !escaped && c == '\\';
+        found.then_some(i)
+    })
+}
+
+/// What `[...]` says. `None` if the text is not one predicate step.
+pub(super) fn predicate(pred: &str) -> Option<Step> {
+    let mut steps = Expr::parse(&format!("x{pred}")).ok()?.steps;
+    match (steps.len(), steps.pop()) {
+        (2, step @ Some(Step::Keys(_) | Step::Index(_))) => step,
+        _ => None,
+    }
+}
+
+fn segments(s: &str) -> Result<Vec<String>, String> {
     let rest = s
         .strip_prefix('/')
         .ok_or_else(|| format!("`{s}` is not an absolute path"))?;
     if rest.is_empty() {
         return Ok(Vec::new());
     }
-    let segs: Vec<&str> = rest.split('/').collect();
-    if segs.iter().any(|g| g.is_empty()) {
-        return Err(format!("`{s}` has an empty segment"));
-    }
     if s.chars().any(|c| c.is_control()) {
         return Err(format!("`{s}` has a control character"));
     }
+    let mut segs = Vec::new();
+    for part in cut(rest) {
+        let (name, pred) = part.split_at(predicates_at(part).unwrap_or(part.len()));
+        if name.is_empty() {
+            return Err(format!("`{s}` has an empty segment"));
+        }
+        segs.push(name.to_owned());
+        if !pred.is_empty() {
+            predicate(pred).ok_or_else(|| format!("`{s}`: `{pred}` is not a predicate"))?;
+            segs.push(pred.to_owned());
+        }
+    }
     Ok(segs)
+}
+
+/// A wildcard in a predicate: `[name=*]`.
+fn any_entry(seg: &str) -> bool {
+    seg.starts_with('[')
+        && matches!(predicate(seg), Some(Step::Keys(kv)) if kv.iter().all(|(_, v)| v.is_none()))
+}
+
+/// The entry that a predicate names, as the key of the data tree.
+fn entry_id(seg: &str) -> Option<String> {
+    if !seg.starts_with('[') {
+        return None;
+    }
+    match predicate(seg)? {
+        Step::Index(i) => Some(i.to_string()),
+        // a value of a leaf-list is not the key of an entry
+        Step::Keys(kv) if kv.iter().any(|(k, _)| k == ".") => {
+            let (_, v) = kv.into_iter().next()?;
+            Some(format!("\0{}", v?))
+        }
+        Step::Keys(mut kv) if kv.iter().all(|(_, v)| v.is_some()) => {
+            kv.sort();
+            let values = kv.iter().filter_map(|(_, v)| v.as_deref());
+            Some(crate::yang::entry_key(values))
+        }
+        _ => None,
+    }
+}
+
+/// True if two levels of a path name the same node: `[name=e0]` is `e0`, and a name
+/// without its module is the name with it (RFC 7951 §4).
+pub(crate) fn same(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (entry_id(a), entry_id(b)) {
+        (Some(x), Some(y)) => x == y,
+        (Some(x), None) => x == b,
+        (None, Some(y)) => a == y,
+        (None, None) => local_name(a) == Some(b) || local_name(b) == Some(a),
+    }
+}
+
+/// True if two paths name the same node.
+pub(crate) fn same_path(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && starts_with(a, b)
 }
 
 /// A concrete path: no wildcards. `/` is the root (no segments).
 pub(crate) fn parse_path(s: &str) -> Result<Vec<String>, String> {
     let segs = segments(s)?;
-    if let Some(g) = segs.iter().find(|g| **g == "*" || **g == "**") {
+    if let Some(g) = segs
+        .iter()
+        .find(|g| *g == "*" || *g == "**" || any_entry(g))
+    {
         return Err(format!("`{s}`: `{g}` is only allowed in a subscription"));
     }
-    Ok(segs.into_iter().map(str::to_owned).collect())
+    Ok(segs)
 }
 
 /// A subscription pattern.
 pub(crate) fn parse_pattern(s: &str) -> Result<Vec<Seg>, String> {
     Ok(segments(s)?
         .into_iter()
-        .map(|g| match g {
+        .map(|g| match g.as_str() {
             "*" => Seg::One,
             "**" => Seg::Any,
-            lit => Seg::Lit(lit.to_owned()),
+            p if any_entry(p) => Seg::One,
+            _ => Seg::Lit(g),
         })
         .collect())
 }
@@ -51,10 +163,16 @@ pub(crate) fn parse_pattern(s: &str) -> Result<Vec<Seg>, String> {
 /// The text of a path.
 pub(crate) fn to_string(path: &[String]) -> String {
     if path.is_empty() {
-        "/".into()
-    } else {
-        format!("/{}", path.join("/"))
+        return "/".into();
     }
+    let mut out = String::new();
+    for seg in path {
+        if !seg.starts_with('[') {
+            out.push('/');
+        }
+        out.push_str(seg);
+    }
+    out
 }
 
 /// The segments before the first wildcard: the node whose subtree holds
@@ -70,7 +188,7 @@ pub(crate) fn literal_prefix(pat: &[Seg]) -> Vec<String> {
 
 /// True if `path` is `prefix` or below it.
 pub(crate) fn starts_with(path: &[String], prefix: &[String]) -> bool {
-    path.len() >= prefix.len() && path[..prefix.len()] == *prefix
+    path.len() >= prefix.len() && path.iter().zip(prefix).all(|(a, b)| same(a, b))
 }
 
 /// True if a change at `path` can concern a subscriber of `pat`: the path is
@@ -81,7 +199,7 @@ pub(crate) fn relevant(pat: &[Seg], path: &[String]) -> bool {
             return true;
         }
         match &pat[0] {
-            Seg::Lit(l) => *l == path[0] && go(&pat[1..], &path[1..]),
+            Seg::Lit(l) => same(l, &path[0]) && go(&pat[1..], &path[1..]),
             Seg::One => go(&pat[1..], &path[1..]),
             Seg::Any => go(&pat[1..], path) || go(pat, &path[1..]),
         }
@@ -106,6 +224,37 @@ mod tests {
         }
         assert_eq!(to_string(&p("/a/b")), "/a/b");
         assert_eq!(to_string(&[]), "/");
+    }
+
+    #[test]
+    fn a_predicate_is_a_level_and_a_slash_in_it_does_not_cut() {
+        assert_eq!(p("/a/l[k=x/y]/c"), ["a", "l", "[k=x/y]", "c"]);
+        assert_eq!(p("/a/l[k='p]/q'][j=1]"), ["a", "l", "[k='p]/q'][j=1]"]);
+        assert_eq!(p("/a\\/b"), ["a\\/b"]);
+        for text in ["/a/l[k=x/y]/c", "/a/l[k='p]/q'][j=1]", "/s[0]", "/l[.=v]"] {
+            assert_eq!(to_string(&p(text)), text);
+        }
+        for bad in ["/a/l[k=x", "/a/[k=x]", "/a/l[k=x]y", "/a/l[]", "/a/l[k=*]"] {
+            assert!(parse_path(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(parse_pattern("/l[k=*]").unwrap()[1], Seg::One);
+    }
+
+    #[test]
+    fn levels_are_equal_by_the_node_that_they_name() {
+        let eq = |a: &str, b: &str| same_path(&p(a), &p(b));
+        for other in ["/a/l/x", "/a/l[k='x']", "/a/l[k=\"x\"]", "/m:a/l[k=x]"] {
+            assert!(eq("/a/l[k=x]", other), "{other}");
+        }
+        assert!(eq("/l[a=1][b=2]", "/l[b=2,a=1]"));
+        assert!(eq("/s[0]", "/s/0"));
+        assert!(eq("/l[.=v]", "/l[.='v']"));
+        assert!(!eq("/l[.=v]", "/l/v"));
+        for other in ["/a/l[k=y]", "/a/l/y", "/a/l", "/a/l[.=x]"] {
+            assert!(!eq("/a/l[k=x]", other), "{other}");
+        }
+        assert!(!eq("/m:a", "/n:a"));
+        assert!(!eq("/l[a=1][b=2]", "/l[a=2][b=1]"));
     }
 
     #[test]

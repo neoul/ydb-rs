@@ -1369,3 +1369,175 @@ fn a_call_or_an_answer_over_the_max_frame_of_the_receiver_is_refused() {
     assert!(small.get("main", "/y").is_ok());
     answer.join().unwrap();
 }
+
+#[test]
+fn a_key_value_can_hold_a_slash() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
+    let entry = "/if/eth[name=ge-0/0/1]";
+    let sub = ui.subscribe("main", entry, false).unwrap();
+    a.claim("main", entry, 0, "stale").unwrap();
+    a.merge("main", &format!("{entry}/mtu"), "1500", false)
+        .unwrap();
+    wait_for(&mut ui, |i| matches!(i, Incoming::Change { .. }));
+    let got = ui.get("main", "/if/eth[name='ge-0/0/1']/mtu").unwrap();
+    assert_eq!(got.yaml.unwrap().trim(), "1500");
+    assert!(ui.get("main", "/if/eth[name=ge-0/0/1/mtu").is_err());
+    assert!(sub > 0);
+}
+
+#[test]
+fn every_spelling_of_a_node_meets_the_same_claim() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
+    a.claim("main", "/if/eth[name=e0]", 5, "stale").unwrap();
+    a.merge("main", "/if/eth[name=e0]/m:mtu", "1500", false)
+        .unwrap();
+    for spelling in ["/if/eth/e0", "/if/eth[name='e0']", "/if/eth[name=\"e0\"]"] {
+        b.claim("main", spelling, 0, "stale").unwrap();
+        let e = b
+            .merge("main", &format!("{spelling}/mtu"), "9", false)
+            .unwrap_err();
+        assert_eq!(code(e), "not_owner", "{spelling}");
+        b.unclaim("main", spelling).unwrap();
+    }
+    // the owner writes with any of them
+    a.merge("main", "/if/eth/e0/mtu", "1400", false).unwrap();
+    let got = a.get("main", "/if/eth[name=e0]/mtu").unwrap();
+    assert_eq!(got.yaml.unwrap().trim(), "1400");
+    // and it gives up the claim with another one
+    a.unclaim("main", "/if/eth/e0").unwrap();
+    assert!(a.unclaim("main", "/if/eth/e0").is_err());
+}
+
+#[test]
+fn a_subscriber_gets_a_write_of_another_spelling() {
+    let hub = frame_hub(16 * MIB);
+    let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
+    a.merge("running", "/if/eth[name=e0]/m:mtu", "1", false)
+        .unwrap();
+    let sub = ui
+        .subscribe("running", "/if/eth[name=e0]/mtu", false)
+        .unwrap();
+    wait_for(
+        &mut ui,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    for (i, path) in ["/if/eth/e0/mtu", "/if/eth[name='e0']/m:mtu"]
+        .iter()
+        .enumerate()
+    {
+        a.merge("running", path, &i.to_string(), false).unwrap();
+        wait_for(&mut ui, |i| matches!(i, Incoming::Change { .. }));
+    }
+    // another entry is not of interest
+    a.merge("running", "/if/eth/e1/mtu", "7", false).unwrap();
+    let more = ui.poll(Duration::from_millis(300)).unwrap();
+    assert!(more.is_empty(), "{more:?}");
+}
+
+const LIST_MODULE: &str = "module l { yang-version 1.1; namespace \"urn:l\"; prefix l;
+  container ifs { list eth { key name; leaf name { type string; } leaf mtu { type uint16; } } }
+  rpc reset; }";
+
+fn list_hub() -> Hub {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("ydb-hub-list-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("l.yang");
+    std::fs::write(&file, LIST_MODULE).unwrap();
+    let hub = Hub::start(HubOptions {
+        schemas: vec![SchemaSpec {
+            name: "d".into(),
+            files: vec![file],
+            search: vec![],
+        }],
+        datastores: vec![DatastoreSpec {
+            schema: Some("d".into()),
+            ..DatastoreSpec::owner("main")
+        }],
+        ..HubOptions::default()
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    hub
+}
+
+#[test]
+fn a_schema_gives_one_form_to_the_path_of_a_notification() {
+    let hub = list_hub();
+    let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
+    let sub = ui.subscribe("main", "/l:ifs", false).unwrap();
+    a.claim("main", "/ifs", 0, "stale").unwrap();
+    a.claim("main", "/reset", 0, "stale").unwrap();
+    wait_for(
+        &mut ui,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    for spelling in ["/ifs/eth/ge-1/mtu", "/l:ifs/l:eth[name='ge-1']/mtu"] {
+        a.merge("main", spelling, "1500", false).unwrap();
+        match wait_for(&mut ui, |i| matches!(i, Incoming::Change { .. })) {
+            Incoming::Change { path, .. } => assert_eq!(path, "/l:ifs/eth[name=ge-1]/mtu"),
+            _ => unreachable!(),
+        }
+    }
+    let got = ui.get("main", "/ifs/eth/ge-1/mtu").unwrap();
+    assert_eq!(got.yaml.unwrap().trim(), "1500");
+}
+
+#[test]
+fn a_path_that_the_schema_does_not_have_is_refused() {
+    let hub = list_hub();
+    let mut a = hub.peer("a");
+    for path in [
+        "/none",
+        "/ifs/none",
+        "/ifs/eth[mtu=1500]",
+        "/ifs/eth[name=a][mtu=1]",
+        "/ifs[name=a]",
+    ] {
+        assert_eq!(
+            code(a.claim("main", path, 0, "stale").unwrap_err()),
+            "bad_value",
+            "{path}"
+        );
+        assert_eq!(
+            code(a.get("main", path).unwrap_err()),
+            "bad_value",
+            "{path}"
+        );
+        assert_eq!(
+            code(a.subscribe("main", path, false).unwrap_err()),
+            "bad_value",
+            "{path}"
+        );
+    }
+    a.subscribe("main", "/ifs/eth/*/mtu", false).unwrap();
+    a.subscribe("main", "/**", false).unwrap();
+}
+
+#[test]
+fn a_write_with_another_spelling_makes_stale_data_current() {
+    let hub = Hub::start(HubOptions::default());
+    let mut ui = hub.peer("ui");
+    {
+        let mut a = hub.peer("a");
+        a.claim("main", "/if/eth[name=e0]", 0, "stale").unwrap();
+        a.merge("main", "/if/eth[name=e0]/mtu", "1500", false)
+            .unwrap();
+    }
+    let stale = || {
+        let mut p = hub.peer("reader");
+        p.get("main", "/if/eth[name='e0']/mtu").unwrap().stale
+    };
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while stale().is_empty() {
+        assert!(std::time::Instant::now() < end, "never stale");
+    }
+    // another entry does not help
+    ui.claim("main", "/if", 0, "stale").unwrap();
+    ui.merge("main", "/if/eth/e1/mtu", "1", false).unwrap();
+    assert!(!stale().is_empty());
+    ui.merge("main", "/if/eth/e0/mtu", "1400", false).unwrap();
+    assert!(stale().is_empty());
+}

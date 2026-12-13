@@ -318,9 +318,24 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
   `sync_response` and `updates_only`; gNMI was read from vendor documentation only.)
 - Pattern syntax (my call, 2026-12-11): an absolute path whose segments may be `*` (exactly one
   segment) or `**` (zero or more segments), as in Zenoh key expressions; `/**` is everything.
-  No predicates (`[name='eth0']`) and no XPath functions in the first version: a consumer who
-  needs a filter subscribes with `**` and filters itself. A pattern that is not an absolute
+  A predicate names one entry ("Paths"). No filter on a value and no XPath function: a consumer
+  who needs a filter subscribes with `**` and filters itself. A pattern that is not an absolute
   path is answered with `bad_value`. The hub matches by comparing segments only.
+
+## Paths
+
+A path of the hub is `/` and the levels of the data tree. A list entry is `eth[name=e0]` or
+`eth/e0`. A `/` in `[...]` does not end a level.
+
+- The hub compares claims, subscriptions and stale marks by the node that a path names, not by
+  its text. `[name=e0]`, `[name='e0']` and `e0` are one entry. A name without its module is the
+  name with it (RFC 7951 §4). The order of the keys has no meaning.
+- A predicate is a level of its own. So `*` matches a list entry in each spelling.
+- `[name=*]` is `*`. It is allowed only in a subscription.
+- A schemaless datastore accepts each path, and sends it in the spelling of the writer.
+- A datastore with a schema refuses, with `bad_value`, a `get`, `claim` or `subscribe` of a
+  path that the modules do not have. It sends each path in one form:
+  [path-expressions.md](path-expressions.md), section 6.
 
 ## Reading once: `get`
 
@@ -844,7 +859,7 @@ specifications (which are not in `docs/standards/`):
 | Participants have a name, the hub issues the id, peers can be found by name; the transport's peer information (e.g. `SO_PEERCRED`) goes to the hub and differs by transport | owner, 2026-12-11; names not unique, lookup shows everything to every peer; addressing by name open |
 | Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
 | `timeout_ms` default 5000, limit 60000, out of range is `bad_request`, 1024 pending per peer then `busy` | my call |
-| Subscription pattern: `*` one segment, `**` any number, no predicates | my call |
+| Subscription pattern: `*` one segment, `**` any number, no filter | my call |
 | Equal priorities: first claim keeps ownership, later ones queue | my call |
 | Layers: transport, session, message (`request`, `reply`, `notify`), operation (`op`), content. No message kinds State, Event, Request/Response | owner, 2026-12-12 |
 | Write permission `owner` or `any` | owner, 2026-12-12 |
@@ -909,10 +924,10 @@ specifications (which are not in `docs/standards/`):
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
   provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
   re-claiming after the hub restarts, the call that does not block (R5).
-- **One node, several spellings:** the hub compares claims and subscriptions by the text of
-  each segment. `eth[name=e0]`, `eth[name='e0']` and `eth/e0` name one node. So a second
-  provider can claim another spelling and write over the data of the owner, and a subscriber
-  of one spelling does not get a write of another. The hub must make one form of each path.
+- **Paths that are one node and compare as two:** a leaf-list value `[.=v]` and its position,
+  an entry of a list with several keys and its internal key, and two texts of one typed value
+  (`07` and `7`).
+- **Paths in errors:** `error_path` holds the path as the peer sent it.
 - **Large messages:** a message larger than `max_frame` of the connection is not sent. A large
   call or answer gets `bad_value`. A large notification or snapshot closes the connection,
   because splitting is not built. The memory that a message of many small nodes needs is not

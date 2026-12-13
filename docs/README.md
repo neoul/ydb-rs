@@ -33,6 +33,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [yang-datastore-design.md](yang-datastore-design.md) | the store for YANG data (`Yangdb`) |
 | [yangdb-apply-design.md](yangdb-apply-design.md) | the edit operations for NETCONF and gNMI |
 | [xpath-design.md](xpath-design.md) | XPath for `when` and `must`, and its cost |
+| [path-expressions.md](path-expressions.md) | how NETCONF, RESTCONF, gNMI and ydb-rs name a node |
 | [protocol-mapping.md](protocol-mapping.md) | NETCONF messages and the hub messages for them |
 
 ## Background
