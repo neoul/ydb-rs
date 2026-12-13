@@ -5,9 +5,10 @@ modules (approach A). The other points are a proposal.
 
 ## Intent
 
-A protocol daemon that cannot connect to the hub has a CLI or a shell. The executor is a peer
-that makes commands from the changes of `running`, runs them and records each result
-([architecture.md](architecture.md)).
+Some protocol daemons take their configuration from a CLI or a shell only. The executor is a
+peer that makes commands from the changes of `running`, runs them and records each result
+([architecture.md](architecture.md)). The executor does configuration only. Each daemon sends
+its own state and notifications (owner, 2026-12-13).
 
 ## Approaches for the rules
 
@@ -107,6 +108,21 @@ A later success at the same path replaces the entry.
 The hub sends one `notify` for each changed node. Nothing tells where one `commit` ends. The
 executor needs that, to run one batch for one `commit`. So the hub sends a new notice,
 `applied`, after the last change of each `edit` or `commit` to each subscriber that got one.
+
+## Proposals to confirm
+
+The owner chose approach A only. Each row that follows is a proposal of the writer. Confirm or
+change it before the work starts.
+
+| # | Point | Proposal | Other choices |
+|---|---|---|---|
+| P1 | program | a new peer, `yexec`, with `--print` and `--exec` | a mode of `ypeer`, or a library that a daemon uses |
+| P2 | delete | the executor keeps the data that it applied last | the hub sends the old value with a delete |
+| P3 | order | deletes first, lower nodes first. Then changes, upper nodes first. | an order that each rule gives, from its dependencies |
+| P4 | failure | stop the batch and record it. No undo. | undo commands in the rules, or continue with the next command |
+| P5 | results | `/executor/result` in `operational` | a notification, or the reply of `commit` (O3) |
+| P6 | values | refuse control characters and `?`. No shell reads a line. | an allowed pattern for each value |
+| P7 | end of a batch | the new notice `applied` from the hub | a quiet time after the last change |
 
 ## Tests
 

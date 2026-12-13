@@ -38,11 +38,11 @@ CLI or shell user ────────────────────�
 
 - `netconfd` and `gnmid` are peers of the hub. For redundancy, they can also be the hub
   themselves (section 6).
-- The protocol daemons get their configuration in one of two ways. A daemon that can use a
-  peer library connects to the hub directly. It reads its configuration, writes its state and
-  sends or receives notifications. For a daemon that cannot connect, the configuration
-  executor makes CLI or shell commands from the data of the hub. It runs them through the
-  system interfaces and gets the result of each one.
+- Each protocol daemon defines its state and its notifications, and sends them with a peer
+  (`ypeer`, or a peer library) (owner, 2026-12-13).
+- A protocol daemon gets its configuration in one of two ways. It reads it from the hub as a
+  peer. Or the configuration executor makes CLI or shell commands from the data of the hub,
+  runs them through the system interfaces and gets the result of each one.
 - A user of the CLI or the shell is a peer too, for example `ypeer`.
 - Peers never talk to each other directly.
 
@@ -156,7 +156,7 @@ configure terminal
 |---|---|
 | 1, 2 | A client writes `running`, directly or through `candidate` and `commit`. The answer tells if the hub has the content. |
 | 3 | The hub tells each subscriber about the change. |
-| 4 | For a daemon that cannot connect, the executor runs commands. A daemon that can connect gets step 3 itself. |
+| 4 | For a daemon that does not read its configuration from the hub, the executor runs commands. Else the daemon gets step 3 itself. |
 | 5 | The daemon configures the HAL or the hardware. |
 | 6 | The daemon writes its state into `operational`. The executor writes the result of each command. |
 | 7, 8 | A client reads `operational`. The hub answers from the data that it holds. It does not ask the daemon at that time. |
@@ -333,10 +333,6 @@ Everything below is open.
   change. The owner did not decide what a client gets when a command fails: `ok` with the
   failure visible later, `rpc-error` with `running` restored, or `rpc-error` with `running`
   changed. Confirmed commit (RFC 6241 §8.4) is not read.
-- O15: the state of a daemon that cannot connect. No program writes its state into
-  `operational`. The executor can run `show` commands and read the output, or an adapter can
-  do it. The time of a read (at intervals, or at a `GET`) is not decided. The hub cannot ask
-  a provider at the time of a `GET` today.
 - O4: `operational` write path. It needs a light write path without transactions and without
   semantic checks. We did not measure the cost of frequent state writes.
 - O5: lock owner. A NETCONF session owns a lock, but a peer is a daemon with many sessions.
