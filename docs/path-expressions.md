@@ -1,7 +1,7 @@
 # Path expressions: NETCONF, RESTCONF, gNMI and ydb-rs
 
-This document tells how each protocol names a node in a data tree. `netconfd`, `gnmid` and a
-RESTCONF server must change these forms into hub paths. The last two sections compare them
+This document tells how each protocol names a node in a data tree. `netconfd`, `gnmid` and
+`restconfd` must change these forms into hub paths. The last two sections compare them
 with the paths of ydb-rs and give the one form of the hub.
 
 Read for this document: RFC 6241 §4.3, §6 and §8.9. RFC 7950 §6.4.1 and §9.13. RFC 7951 §6.11.
@@ -118,4 +118,4 @@ The daemons change the form of their protocol into this form:
 - The daemons and their conversions are not built.
 - A datastore without a schema does not change the form of a path.
 - A list without keys: only XPath has a form, a position.
-- RESTCONF is not in [architecture.md](architecture.md). No RESTCONF server is planned.
+- `restconfd` of [architecture.md](architecture.md) is not built.
