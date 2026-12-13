@@ -6,7 +6,7 @@ ydb-rs는 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, 
 
 ## 풀려는 문제
 
-장비를 관리하는 방법은 여러 가지입니다. NETCONF client, gNMI client, CLI를 쓰는 사람이 같은
+장비를 관리하는 방법은 여러 가지입니다. NETCONF client, gNMI client, RESTCONF client, CLI를 쓰는 사람이 같은
 장비를 설정하고 상태를 읽습니다. 장비 안에서는 여러 프로그램(daemon)이 그 설정을 하드웨어에
 적용하고 상태를 만듭니다. 이들이 서로 직접 연결되면 protocol마다, daemon마다 같은 일을 다시
 해야 합니다.
@@ -68,6 +68,7 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 |---|---|
 | NETCONF | XML 메시지로 장비를 설정하고 읽는 IETF 표준 protocol입니다(RFC 6241). |
 | gNMI | protobuf 메시지로 장비를 설정하고 읽고 구독하는 protocol입니다(OpenConfig). |
+| RESTCONF | HTTPS와 JSON/XML로 YANG data를 읽고 쓰는 IETF 표준 protocol입니다(RFC 8040). |
 | CLI | 사람이 명령어를 입력해 장비를 다루는 방식입니다. |
 
 ## 목표 구조
@@ -75,6 +76,7 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 ```text
 NETCONF client ──XML──────▶ netconfd ──┐
 gNMI client ────protobuf──▶ gnmid ─────┤
+RESTCONF client ─HTTPS─────▶ restconfd ┤
 CLI / shell 사용자 ────────────────────┤
                                        ▼
                           ┌─────────────────────────┐
@@ -95,7 +97,7 @@ CLI / shell 사용자 ───────────────────�
 | 구성 요소 | 하는 일 |
 |---|---|
 | `yhub` | 설정과 상태를 datastore에 보관합니다. YANG schema로 검사하고, 바뀐 내용을 알려 줍니다. |
-| `netconfd`, `gnmid` | NETCONF와 gNMI 요청을 hub의 작업으로 바꿉니다. |
+| `netconfd`, `gnmid`, `restconfd` | NETCONF, gNMI, RESTCONF 요청을 hub의 작업으로 바꿉니다. |
 | protocol daemon | 설정을 받아 하드웨어에 적용하고, 상태와 notification을 hub에 씁니다. |
 | configuration executor | hub에 직접 붙지 못하는 대상에는 설정 변경을 CLI나 shell 명령으로 바꿔 실행합니다. |
 | CLI / shell | 사람이 읽고, 쓰고, 동작을 요청합니다. |
@@ -121,12 +123,13 @@ active, 다른 쪽이 standby입니다.
                         │ connected                       ┆ after failover
                         │                                 ┆
               ┌─────────┴─────────────────────────────────┴─────────┐
-              │     peers: protocol daemons, executor, CLI/shell    │
+              │ peers: restconfd, protocol daemons, executor, CLI   │
               └──────────────────────────┬──────────────────────────┘
                                          ▼
                                         HAL
 ```
 
+- RESTCONF client는 peer인 `restconfd`에 연결합니다.
 - active hub가 `running`을 standby hub에 복사합니다.
 - active hub가 멈추면 peer는 알고 있는 다른 주소의 hub에 다시 연결합니다.
 - `operational`은 복사하지 않습니다. provider가 다시 연결해 claim하고 다시 씁니다.
@@ -136,7 +139,7 @@ active, 다른 쪽이 standby입니다.
 ## 정보의 흐름
 
 ```text
-                 USER / NMS  (CLI, NETCONF, gNMI)
+                 USER / NMS  (CLI, NETCONF, gNMI, RESTCONF)
                  │          ▲                  │          ▲
           (1) SET│   (2) ok │           (7) GET│  (8) data│
                  ▼ or error │                  ▼          │
@@ -173,6 +176,7 @@ active, 다른 쪽이 standby입니다.
 - datastore 구분: RFC 8342 (NMDA)
 - NETCONF: RFC 6241
 - gNMI: gNMI specification 0.10.0
+- RESTCONF: RFC 8040
 
 ## 지금 상태
 
@@ -180,7 +184,7 @@ active, 다른 쪽이 standby입니다.
 |---|---|
 | 만든 것 | YAML data tree library, YANG parser와 검증, XPath(`when`, `must`), JSON·XML·CBOR 입출력, hub(`yhub`)와 peer(`ypeer`): datastore, 구독, lock, `candidate`/`commit`, 저장 |
 | 설계만 한 것 | configuration executor |
-| 만들지 않은 것 | `netconfd`, `gnmid`, hub 이중화, authentication과 authorization, Rust 외 언어의 peer library |
+| 만들지 않은 것 | `netconfd`, `gnmid`, `restconfd`, hub 이중화, authentication과 authorization, Rust 외 언어의 peer library |
 
 ## 더 읽기
 

@@ -1,6 +1,6 @@
 # Architecture: the ydb hub between management protocols and the device
 
-Status: target structure from the owner (2026-12-13). The hub and its datastores are built.
+Status: target structure from the owner (2026-12-13), with RESTCONF (owner, 2026-12-13). The hub and its datastores are built.
 The protocol daemons, the configuration executor and the peer libraries for other languages
 are not built.
 
@@ -14,6 +14,7 @@ A `call` asks the owner of a path to do something.
 ```text
 NETCONF client ──XML──────▶ netconfd ──┐
 gNMI client ────protobuf──▶ gnmid ─────┤
+RESTCONF client ─HTTPS─────▶ restconfd ┤
 CLI or shell user ─────────────────────┤
                                        │
                           ┌────────────▼────────────┐
@@ -36,8 +37,8 @@ CLI or shell user ────────────────────�
                                       HAL
 ```
 
-- `netconfd` and `gnmid` are peers of the hub. For redundancy, they can also be the hub
-  themselves (section 6).
+- `netconfd`, `gnmid` and `restconfd` are peers of the hub. For redundancy, `netconfd` and
+  `gnmid` can also be the hub themselves (section 6).
 - Each protocol daemon defines its state and its notifications, and sends them with a peer
   (`ypeer`, or a peer library) (owner, 2026-12-13).
 - A protocol daemon gets its configuration in one of two ways. It reads it from the hub as a
@@ -54,7 +55,7 @@ is a consumer that holds a subscription.
 | Role | What the peer does on the hub | Examples |
 |---|---|---|
 | provider | claims a path, writes it as the only writer, answers calls sent to it | protocol daemons (state, notifications), the executor (results) |
-| consumer | reads, subscribes, writes an `any` datastore, sends calls | `netconfd`, `gnmid`, `ypeer`, daemons and the executor (configuration) |
+| consumer | reads, subscribes, writes an `any` datastore, sends calls | `netconfd`, `gnmid`, `restconfd`, `ypeer`, daemons and the executor (configuration) |
 
 ## 3. Components
 
@@ -63,6 +64,7 @@ is a consumer that holds a subscription.
 | hub (`yhub`, or the library in a daemon) | datastores, schema checks, claims, subscriptions, locks, `candidate` and `commit`, call routing, saved data | built. Redundancy is not built. |
 | `netconfd` | NETCONF server (RFC 6241). Keeps the sessions, maps operations to hub operations (section 5.3) | not built |
 | `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | not built |
+| `restconfd` | RESTCONF server (RFC 8040) over HTTPS, maps HTTP methods to hub operations (section 5.3) | not built |
 | protocol daemons | apply their configuration, write state, send and receive notifications | not built |
 | peer library for C and other languages | what a daemon uses to connect | not built. Only the Rust `Peer` exists. |
 | configuration executor | changes of configuration become commands (from an XPath or a ydb path), runs them, records each result | not built ([executor-design.md](executor-design.md)) |
@@ -80,9 +82,9 @@ dead data.
 ### 4.2 Apply
 
 ```text
-client        netconfd/gnmid        yhub          daemon / executor       system
+client        management daemon     yhub          daemon / executor       system
   │  edit-config  │                  │                    │                  │
-  │  or Set       │                  │                    │                  │
+  │  Set or PATCH │                  │                    │                  │
   ├──────────────▶│  edit candidate, │                    │                  │
   │               │  commit          │                    │                  │
   │               ├─────────────────▶│                    │                  │
@@ -97,7 +99,7 @@ client        netconfd/gnmid        yhub          daemon / executor       system
   │               │                  │◀───────────────────┤                  │
 ```
 
-A daemon applies its own configuration and writes its state. The executor runs a command for a
+The management daemon is `netconfd`, `gnmid` or `restconfd`. A daemon applies its own configuration and writes its state. The executor runs a command for a
 program that cannot connect, and writes the result of each command. A client can also edit
 `running` directly, without `candidate`.
 
@@ -120,7 +122,7 @@ configure terminal
 
 ### 4.3 Write
 
-1. **Configuration.** `netconfd`, `gnmid` and users write `candidate` or `running` with `edit`.
+1. **Configuration.** `netconfd`, `gnmid`, `restconfd` and users write `candidate` or `running` with `edit`.
    The hub checks the schema, keeps the lock and tells the subscribers
    ([candidate-design.md](candidate-design.md)).
 2. **State.** A provider writes the paths that it claimed in `operational`.
@@ -131,7 +133,7 @@ configure terminal
 ### 4.4 Lifecycle of the information
 
 ```text
-                        USER / NMS  (CLI, NETCONF, gNMI)
+                        USER / NMS  (CLI, NETCONF, gNMI, RESTCONF)
                         │          ▲                  │          ▲
                  (1) SET│   (2) ok │           (7) GET│  (8) data│
                         ▼ or error │                  ▼          │
@@ -165,7 +167,7 @@ A client can also subscribe, and then gets each change and notification without 
 
 ## 5. Datastores
 
-### 5.1 What gNMI and NETCONF do
+### 5.1 What gNMI, NETCONF and RESTCONF do
 
 gNMI 0.10.0 ([gnmi-specification.md](standards/gnmi-specification.md)). Read: §2.2.2,
 §2.2.2.1, §2.4.2, §2.6, §2.7, §3.3.1 and §3.4 to §3.4.3. Not read: §3.5 Subscribe, the
@@ -194,8 +196,16 @@ NETCONF with NMDA (RFC 6241 and RFC 8342).
 - `<operational>` is read-only. It contains the `config true` and the `config false` nodes
   (§5.3).
 
-Both standards keep "which tree" next to the schema path. Neither puts the name inside the
-path. RFC 8526 and RFC 8527 are not read.
+RESTCONF (RFC 8040). Read: §1.2 to §1.4, §2.1, §3.4, §4, §4.5 to §4.7, §4.8.1, §6 to §6.3.
+
+- A client sees one conceptual datastore, `{+restconf}/data`, with configuration and state
+  (§3.4). The `content` query parameter selects `config`, `nonconfig` or `all` (§4.8.1).
+- An edit changes the running configuration and is active when it succeeds (§1.3, §1.4). If a
+  NETCONF client holds a lock, the edit fails with `409 Conflict` and `in-use` (§1.4).
+- The transport is HTTP over TLS. It MUST NOT be used without TLS (§2.1).
+
+NETCONF and gNMI keep "which tree" next to the schema path. No standard here puts the name
+inside the path. RFC 8526 and RFC 8527 (NMDA for NETCONF and RESTCONF) are not read.
 
 ### 5.2 The datastore and its settings
 
@@ -272,6 +282,11 @@ The datastore names are examples.
 | gNMI `Get` without a type | both datastores. `gnmid` merges them. |
 | gNMI `Set` (delete, replace, update, one transaction, §3.4.3) | one `edit` of `running` with all the entries. gNMI has no candidate. `union_replace` is not built (O1). |
 | gNMI `Set` with a CLI origin (§2.7.1) | a `call` to the configuration executor with the CLI text |
+| RESTCONF `GET`, `HEAD` of data (RFC 8040 §4) | `get` in `running` and, for state, in `operational`. `content=config` reads only `running`. |
+| RESTCONF `POST` of data, `PUT`, `PATCH`, `DELETE` (§4.4 to §4.7) | one `edit` of `running`: `create`, `replace`, `merge`, `delete` |
+| RESTCONF `PUT` of the datastore (§4.5) | not built, as `<copy-config>` (O1) |
+| RESTCONF `POST` of an operation or an action (§3.6) | a `call` |
+| RESTCONF event stream (§6) | `subscribe`. `restconfd` sends Server-Sent Events. |
 | gNMI `Subscribe` and NETCONF notifications | `subscribe` in the needed datastores |
 | CLI command | `edit`, `get` or `call`, as above |
 
@@ -286,7 +301,7 @@ schema as `running`. One datastore for both is the other arrangement
 
 - RFC 8342 §5.3 defines `<operational>` as one datastore. It holds the `config true` and the
   `config false` nodes. Its schema must contain the schemas of all configuration datastores.
-- With one schema, the hub can check state writes with YANG types. `netconfd` and `gnmid` do
+- With one schema, the hub can check state writes with YANG types. The management daemons do
   not merge two trees that have two schemas.
 - The same path in `running` and in `operational` shows if the system applied the
   configuration.
@@ -325,13 +340,13 @@ One arrangement is that `netconfd` and `gnmid` each contain a hub:
                         │ connected                       ┆ after failover
                         │                                 ┆
               ┌─────────┴─────────────────────────────────┴─────────┐
-              │     peers: protocol daemons, executor, CLI/shell    │
+              │ peers: restconfd, protocol daemons, executor, CLI   │
               └──────────────────────────┬──────────────────────────┘
                                          ▼
                                         HAL
 ```
 
-The active hub copies `running` to the standby. A provider writes `operational` again after a
+A RESTCONF client connects to `restconfd`, a peer. The active hub copies `running` to the standby. A provider writes `operational` again after a
 failover. How the daemon with the standby hub sends the requests of its clients to the active
 hub is not decided.
 
@@ -344,7 +359,7 @@ hub is not decided.
 |---|---|---|
 | D1 | How to name a store | the field `datastore`, a plain YANG path. (5.2) |
 | D2 | Where the state lives | an option: one datastore, or `running` and `operational` (5.4) |
-| D3 | How a client changes the configuration | `netconfd`, `gnmid` and users write the datastore. Daemons and the executor subscribe to it (owner, 2026-12-13). |
+| D3 | How a client changes the configuration | `netconfd`, `gnmid`, `restconfd` and users write the datastore. Daemons and the executor subscribe to it (owner, 2026-12-13). |
 | D4 | Where the hub runs | `yhub`, or inside `netconfd` or `gnmid` (6). Open. |
 
 ## Remaining work
@@ -371,8 +386,8 @@ Everything below is open.
 - O9: standards not read: gNMI §3.5 (Subscribe), the gNMI extensions document, RFC 8526,
   RFC 8527, RFC 6241 except the sections that the design documents name, RFC 8342 §5.3.4 and
   §7 (origin annotation).
-- O10: `netconfd` and `gnmid` do not exist. The language, the protocol libraries and the
-  session handling are not chosen.
+- O10: `netconfd`, `gnmid` and `restconfd` do not exist. The language, the protocol libraries
+  and the session handling are not chosen.
 - O11: the older files in `docs/` are not yet in Simplified Technical English (AGENTS.md
   rule). Convert each file when someone next edits it.
 - O12: sample NETCONF messages and the NETCONF error mapping are in
@@ -381,3 +396,8 @@ Everything below is open.
   The `welcome` message has the list today. The owner chose to decide later.
 - O14: a peer library for C and other languages. Choose between a C ABI on `Peer` and a second implementation of the wire
   protocol.
+- O15: RESTCONF. A server must keep an entity-tag of the datastore, and only configuration
+  changes it (RFC 8040 §3.4.1.2). The hub has no version of a datastore. A plain `PATCH` must
+  not create its target (§4.6), and `merge` of the hub creates it. `restconfd` must also give
+  the YANG library (§1.3). `restconfd` is a separate daemon here (proposal). Not read: §3.5 to
+  §3.8 except §3.5.3, §5, §7 to §12, RFC 8072 (YANG Patch).
