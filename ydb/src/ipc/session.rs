@@ -396,9 +396,12 @@ impl Session {
                 ),
             ]),
             Session::Error(e) => {
+                let (layer, tag) = crate::error::of_code(e.code.as_str());
                 let mut m = vec![
                     t("error"),
                     ("code".into(), Value::scalar(e.code.as_str())),
+                    ("layer".into(), Value::scalar(layer.as_str())),
+                    ("error_tag".into(), Value::scalar(tag)),
                     ("message".into(), Value::scalar(&e.message)),
                 ];
                 if let Some(r) = e.supported {

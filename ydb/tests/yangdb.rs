@@ -95,7 +95,7 @@ fn candidate_may_be_incomplete_until_it_is_committed() {
         .unwrap();
     assert!(!d.validate(Store::Candidate).is_empty());
     let e = d.commit("a").unwrap_err();
-    assert!(e.to_string().contains("candidate is not valid"), "{e}");
+    assert_eq!(e.error_path().as_deref(), Some(".system.hostname"), "{e}");
     assert!(d.root(Store::Running).is_empty(), "running untouched");
 }
 
@@ -348,12 +348,12 @@ fn a_whole_store_lock_stops_other_sessions_from_changing_that_store_only() {
     d.lock("a", Store::Running).unwrap();
     let e = d.edit("b", Store::Running, "/", GOOD).unwrap_err();
     assert!(matches!(e, Error::InUse(_)), "{e}");
-    assert_eq!(e.error_tag(), Some("in-use"));
+    assert_eq!(e.error_tag(), "in-use");
     assert_eq!(e.error_app_tag(), Some("locked"));
     d.edit("a", Store::Running, "/", GOOD).unwrap(); // the holder may
     d.edit("b", Store::Candidate, "/", GOOD).unwrap(); // another store is free
     let e = denied(d.lock("b", Store::Running));
-    assert_eq!(e.error_tag(), Some("lock-denied"));
+    assert_eq!(e.error_tag(), "lock-denied");
     assert_eq!(e.lock_owner(), Some("a"));
     assert!(
         matches!(d.commit("b"), Err(Error::InUse(_))),
@@ -363,7 +363,7 @@ fn a_whole_store_lock_stops_other_sessions_from_changing_that_store_only() {
     d.edit("b", Store::Running, "/system", "mtu: 2\n").unwrap();
     let e = d.unlock("a", Store::Running).unwrap_err();
     assert!(matches!(e, Error::InvalidValue(_)), "not held: {e}");
-    assert_eq!(e.error_tag(), Some("invalid-value"));
+    assert_eq!(e.error_tag(), "invalid-value");
 }
 
 #[test]

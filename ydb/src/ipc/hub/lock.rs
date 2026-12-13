@@ -2,6 +2,8 @@
 //! (docs/any-datastore-design.md, RFC 6241 §7.5 and §7.6).
 
 use super::*;
+use crate::error::ErrorDetail;
+use crate::ipc::message::Fault;
 
 /// The write permission of a datastore.
 pub(super) enum Permission {
@@ -40,27 +42,28 @@ impl Hub {
     }
 
     /// The refusal that names the holder of a lock.
-    fn held(&self, code: Code, holder: &str, datastore: &str) -> (Code, String) {
+    fn held(&self, code: Code, holder: &str, datastore: &str) -> Fault {
         let name = self.dir.get(holder).map_or("?", |r| r.name.as_str());
-        (
+        Fault {
             code,
-            format!("`{name}` ({holder}) holds the lock of `{datastore}`"),
-        )
+            message: format!("`{name}` ({holder}) holds the lock of `{datastore}`"),
+            // RFC 6241 Appendix A: `lock-denied` gives the session that holds the lock
+            detail: Some(Box::new(ErrorDetail {
+                error_info: vec![("session-id".into(), holder.into())],
+                ..ErrorDetail::default()
+            })),
+        }
     }
 
     /// May `peer` change the `any` datastore? Not while another peer holds the lock.
-    pub(super) fn unlocked_for(
-        &mut self,
-        peer: &str,
-        datastore: &str,
-    ) -> Result<(), (Code, String)> {
+    pub(super) fn unlocked_for(&mut self, peer: &str, datastore: &str) -> Result<(), Fault> {
         match self.holder(datastore)?.clone() {
             Some(h) if h != peer => Err(self.held(Code::InUse, &h, datastore)),
             _ => Ok(()),
         }
     }
 
-    pub(super) fn lock(&mut self, peer: &str, datastore: &str) -> Result<(), (Code, String)> {
+    pub(super) fn lock(&mut self, peer: &str, datastore: &str) -> Result<(), Fault> {
         let holder = self.holder(datastore)?;
         match holder.clone() {
             None => {
@@ -71,7 +74,7 @@ impl Hub {
         }
     }
 
-    pub(super) fn unlock(&mut self, peer: &str, datastore: &str) -> Result<(), (Code, String)> {
+    pub(super) fn unlock(&mut self, peer: &str, datastore: &str) -> Result<(), Fault> {
         let holder = self.holder(datastore)?;
         match holder.clone() {
             Some(h) if h == peer => {
@@ -79,7 +82,7 @@ impl Hub {
                 Ok(())
             }
             Some(h) => Err(self.held(Code::LockDenied, &h, datastore)),
-            None => Err((Code::LockDenied, format!("`{datastore}` is not locked"))),
+            None => Err((Code::LockDenied, format!("`{datastore}` is not locked")).into()),
         }
     }
 

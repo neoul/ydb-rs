@@ -39,7 +39,7 @@ pub(crate) enum EditError {
     /// `delete` found no data at the path.
     Missing(String),
     /// The tree does not accept the path or the value.
-    Bad(String),
+    Bad(String, Option<Box<ErrorDetail>>),
     /// The schema of the datastore does not permit the result.
     Invalid(String, Option<Box<ErrorDetail>>),
     /// The change could not be saved.
@@ -50,12 +50,27 @@ pub(crate) enum EditError {
 pub(crate) type Entry = (EditKind, Vec<String>, Option<Value>);
 
 impl EditError {
-    /// What went wrong, for people.
-    pub(super) fn message(self) -> String {
+    /// The reason for people, without the path.
+    pub(super) fn message(&self) -> String {
         match self {
-            EditError::Exists(p) => format!("data exists at `{p}`"),
-            EditError::Missing(p) => format!("data is missing at `{p}`"),
-            EditError::Bad(m) | EditError::Invalid(m, _) | EditError::Storage(m) => m,
+            EditError::Exists(_) => "data exists".into(),
+            EditError::Missing(_) => "data is missing".into(),
+            EditError::Bad(m, _) | EditError::Invalid(m, _) | EditError::Storage(m) => m.clone(),
+        }
+    }
+
+    /// The path and the reason, for the log of the hub.
+    fn text(&self) -> String {
+        let path = match self {
+            EditError::Exists(p) | EditError::Missing(p) => Some(p.clone()),
+            EditError::Bad(_, d) | EditError::Invalid(_, d) => {
+                d.as_ref().and_then(|d| d.error_path.clone())
+            }
+            EditError::Storage(_) => None,
+        };
+        match path {
+            Some(p) => format!("{p}: {}", self.message()),
+            None => self.message(),
         }
     }
 }
@@ -64,9 +79,9 @@ impl EditError {
 fn refusal(e: crate::Error) -> EditError {
     match &e {
         crate::Error::Constraint(i) => {
-            EditError::Invalid(e.to_string(), Some(Box::new(ErrorDetail::from(&**i))))
+            EditError::Invalid(e.message(), Some(Box::new(ErrorDetail::from(&**i))))
         }
-        _ => EditError::Bad(e.to_string()),
+        _ => EditError::Bad(e.message(), Some(Box::new(ErrorDetail::from(&e)))),
     }
 }
 
@@ -325,8 +340,8 @@ impl TreeStore {
             for r in records {
                 let path = parse_path(&r.path).map_err(fail)?;
                 match &r.value {
-                    Some(v) => self.put(&path, v).map_err(|e| fail(e.message()))?,
-                    None => self.delete(&path).map_err(|e| fail(e.message()))?,
+                    Some(v) => self.put(&path, v).map_err(|e| fail(e.text()))?,
+                    None => self.delete(&path).map_err(|e| fail(e.text()))?,
                 }
             }
         }
@@ -478,7 +493,7 @@ impl TreeStore {
         match schema.find(&parent) {
             Some(Found::Entry(list)) => match &list.kind {
                 SKind::List { keys, .. } if keys.contains(leaf) => Err(EditError::Invalid(
-                    format!("`{}` is a key of its list entry", to_string(path)),
+                    "a key of its list entry".into(),
                     Some(Box::new(ErrorDetail::new("bad-element", &to_string(path)))),
                 )),
                 _ => Ok(()),
@@ -492,7 +507,7 @@ impl TreeStore {
         if let Some(before) = before {
             let gone = settle(&mut self.db, before).map_err(refusal)?;
             for p in gone {
-                let path = parse_path(&p.to_slash()).map_err(EditError::Bad)?;
+                let path = parse_path(&p.to_slash()).map_err(|m| EditError::Bad(m, None))?;
                 self.stale.retain(|s| !starts_with(s, &path));
                 done.push(Done {
                     path,
@@ -503,7 +518,7 @@ impl TreeStore {
         }
         match self.db.validate().first() {
             Some(issue) => Err(EditError::Invalid(
-                issue.to_string(),
+                issue.message.clone(),
                 Some(Box::new(ErrorDetail::from(issue))),
             )),
             None => Ok(()),
@@ -571,8 +586,8 @@ impl Backend for TreeStore {
         }
         // what a schema refuses is `invalid`, not a bad request
         match r {
-            Err(EditError::Bad(m)) if self.checks != Checks::None => {
-                Err(EditError::Invalid(m, None))
+            Err(EditError::Bad(m, d)) if self.checks != Checks::None => {
+                Err(EditError::Invalid(m, d))
             }
             r => r,
         }

@@ -3,6 +3,7 @@ use crate::ipc::message::{Message, Notice, Reply};
 use crate::ipc::op::{Ack, Change, EditKind, Operation};
 use crate::ipc::session::{Datastore, Hello, Range};
 use crate::ipc::wire::parse;
+use crate::{ErrorDetail, Layer};
 use std::collections::VecDeque;
 
 struct Sim {
@@ -677,7 +678,6 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
         s.take(p),
         Message::Reply {
             reply: Reply {
-                detail: None,
                 result: Err((Code::BadRequest, _)),
                 ..
             },
@@ -1559,7 +1559,10 @@ impl Sim {
     fn refusal(&mut self, c: u64) -> String {
         match self.take(c) {
             Message::Reply { reply, .. } => match reply.result {
-                Err((Code::Invalid, m)) => m,
+                Err((Code::Invalid, m)) => match reply.detail.and_then(|d| d.error_path) {
+                    Some(p) => format!("{p}: {m}"),
+                    None => m,
+                },
                 other => panic!("{other:?}"),
             },
             other => panic!("{other:?}"),
@@ -1815,12 +1818,53 @@ fn a_refusal_says_which_constraint_failed_and_where() {
     s.answer_with(fan, &from, 2, "{at: x}");
     let d = detail(s.take(ui));
     is(d, "invalid-value", "", "/reboot/at");
-    // a refusal without a schema reason has no detail
+    // an id that is in use: the layer and the tag, but no path
     s.call_with(ui, 3, "/reboot", "{delay: 1}");
     s.take(fan);
     s.call_with(ui, 3, "/reboot", "{delay: 1}");
     assert!(matches!(
         s.take(ui),
-        Message::Reply { reply, .. } if reply.detail.is_none()
+        Message::Reply { reply, .. } if reply.detail.as_ref().is_some_and(|d| {
+            d.layer == Some(Layer::Transport) && d.error_path.is_none()
+        })
     ));
+}
+
+#[test]
+fn every_refusal_has_a_layer_and_a_tag() {
+    let mut s = Sim::with(HubConfig {
+        datastores: vec![Datastore {
+            name: "running".into(),
+            write_permission: "any".into(),
+            schema: None,
+        }],
+        ..HubConfig::default()
+    });
+    let (a, a_id) = s.provider("a");
+    let (b, _) = s.provider("b");
+    let detail = |m: Message| match m {
+        Message::Reply { reply, .. } => *reply.detail.expect("a refusal has a detail"),
+        other => panic!("{other:?}"),
+    };
+    let is = |d: ErrorDetail, layer, tag: &str| {
+        assert_eq!(
+            (d.layer, d.error_tag.as_deref()),
+            (Some(layer), Some(tag)),
+            "{d:?}"
+        );
+        d
+    };
+    lock(&mut s, a, 1, "running");
+    s.take(a);
+    lock(&mut s, b, 2, "running");
+    let d = is(detail(s.take(b)), Layer::Protocol, "lock-denied");
+    assert_eq!(d.error_info, vec![("session-id".to_owned(), a_id)]);
+    s.ask(b, Some(3), edit("running", vec![merge("/x", "1")], false));
+    let d = is(detail(s.take(b)), Layer::Protocol, "in-use");
+    assert_eq!(d.error_app_tag.as_deref(), Some("locked"));
+    lock(&mut s, b, 4, "nowhere");
+    is(detail(s.take(b)), Layer::Transport, "malformed-message");
+    let c = change(EditKind::Delete, "/x", None);
+    s.ask(a, Some(5), edit("running", vec![c], false));
+    is(detail(s.take(a)), Layer::Data, "data-missing");
 }

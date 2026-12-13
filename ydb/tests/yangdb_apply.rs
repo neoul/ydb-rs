@@ -218,7 +218,7 @@ fn create_adds_a_missing_node_and_refuses_an_existing_one() {
         )
         .unwrap_err();
     assert!(matches!(e, Error::DataExists(_)), "{e}");
-    assert_eq!(e.error_tag(), Some("data-exists"));
+    assert_eq!(e.error_tag(), "data-exists");
     assert_eq!(
         get(&mut d, "/system/mtu").as_deref(),
         Some("1500"),
@@ -244,7 +244,7 @@ fn delete_removes_a_node_and_refuses_a_missing_one() {
         )
         .unwrap_err();
     assert!(matches!(e, Error::DataMissing(_)), "{e}");
-    assert_eq!(e.error_tag(), Some("data-missing"));
+    assert_eq!(e.error_tag(), "data-missing");
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn a_value_that_does_not_fit_the_operation_is_an_invalid_value() {
     ] {
         let e = d.apply("a", Store::Running, &[bad]).unwrap_err();
         assert!(matches!(e, Error::InvalidValue(_)), "{e}");
-        assert_eq!(e.error_tag(), Some("invalid-value"));
+        assert_eq!(e.error_tag(), "invalid-value");
     }
 }
 
@@ -515,7 +515,7 @@ fn insert_before_a_missing_entry_is_a_bad_attribute() {
             )
             .unwrap_err();
         assert!(matches!(e, Error::BadAttribute(_)), "{e}");
-        assert_eq!(e.error_tag(), Some("bad-attribute"));
+        assert_eq!(e.error_tag(), "bad-attribute");
         assert_eq!(e.error_app_tag(), Some("missing-instance"));
     }
     assert_eq!(order(&mut d, "/fw/rule"), "abc", "nothing changed");
@@ -531,7 +531,7 @@ fn insert_on_a_node_that_is_not_ordered_by_user_is_an_unknown_attribute() {
     ] {
         let err = d.apply("a", Store::Running, &[e]).unwrap_err();
         assert!(matches!(err, Error::UnknownAttribute(_)), "{err}");
-        assert_eq!(err.error_tag(), Some("unknown-attribute"));
+        assert_eq!(err.error_tag(), "unknown-attribute");
     }
 }
 

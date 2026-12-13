@@ -1,12 +1,12 @@
 # Error model: layers and the NETCONF form
 
-Status: proposal. No part of it is built. The owner gave the four layers and the application
-layer of `Yangdb` on 2026-12-13. The tables and the field names are a proposal.
+Status: built on 2026-12-13. The owner gave the four layers and the application layer of
+`Yangdb`. The owner accepted the tables and the field names.
 
 Sources: RFC 6241 §4.3 and Appendix A (`docs/standards/rfc6241.txt`). This document borrows
 their names. It does not copy the NETCONF layers.
 
-## Problem
+## Problem before this change
 
 - The library has the `Error` enum. A reply of the hub has a `code`. The `hello` exchange has a
   second set of codes. The three have different fields.
@@ -78,12 +78,12 @@ The hub shows a path in the `/` form and the library in the `.` form. Each uses 
 
 ```rust
 let e: RpcError = db.rpc_error(&error);
-e.to_xml();
+let xml = e.to_xml();
 ```
 
 | `rpc-error` element | Source |
 |---|---|
-| `error-type` | `application` for `data` and `schema`, `protocol` for locks, `rpc` for `malformed-message` |
+| `error-type` | `application` for `data` and `schema`, `protocol` for the `protocol` layer and `operation-not-supported`, `rpc` for `malformed-message`, `transport` for the other transport errors |
 | `error-tag`, `error-app-tag`, `error-info`, `error-message` | the fields of the error |
 | `error-severity` | `error` |
 | `error-path` | the path as XPath with the module prefixes and their namespaces |
@@ -98,17 +98,16 @@ e.to_xml();
 </rpc-error>
 ```
 
-## Steps
-
-1. Library: `Layer`, the fields on every `Error`, the text form, and the issues of a
-   transaction and a commit keep their fields.
-2. Hub: `layer` and `error_tag` on every error reply and on the `hello` errors.
-3. `Yangdb`: `RpcError` and `to_xml`.
-
 ## Remaining work
 
-- All steps.
-- `connection_lost`: remove it from `docs/ipc-design.md`, or make the library give it.
+- `docs/ipc-design.md` lists `connection_lost`. No code makes it.
+- A code of the hub gives the tag. `bad_request` gives `transport malformed-message` for each
+  case, also for a value that is out of range.
+- A mounted schema: the path of an error is relative to the mount point.
+- `rpc-error`: `session-id` is the session string, not a NETCONF number. The path in a
+  `non-unique` element of `error-info` is in the `/` form, not an instance identifier with
+  prefixes.
+- `netconfd` does not exist. No reply is checked against a NETCONF client.
 - Only the first problem is reported. RFC 6241 §4.3 permits this.
 - The `error-type` of a lock refusal and the `error-info` elements are from Appendix A. The
   other sections of RFC 6241 were not read again for this document.

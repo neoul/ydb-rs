@@ -2,7 +2,7 @@
 
 use super::path::to_string;
 use super::store::node_of;
-use crate::error::ErrorDetail;
+use crate::error::{ErrorDetail, Layer};
 use crate::ipc::message::{Code, Fault};
 use crate::ipc::wire::Value;
 use crate::node::Node;
@@ -30,10 +30,16 @@ pub(super) fn check(
     payload: Option<&Value>,
 ) -> Result<(), Fault> {
     let at = to_string(path);
-    let invalid = |message: String, detail: ErrorDetail| Fault {
-        code: Code::Invalid,
-        message,
-        detail: Some(Box::new(detail)),
+    let invalid = |message: String, mut detail: ErrorDetail| {
+        // a missing node is about the data, each other refusal about the schema
+        if detail.error_tag.as_deref() != Some("data-missing") {
+            detail.layer = Some(Layer::Schema);
+        }
+        Fault {
+            code: Code::Invalid,
+            message,
+            detail: Some(Box::new(detail)),
+        }
     };
     let op = Path::parse(&at)
         .map_err(|e| invalid(e.to_string(), ErrorDetail::new("bad-element", &at)))?;
@@ -67,10 +73,10 @@ pub(super) fn check(
             crate::Error::NotFound(ref m) if m.contains("data tree") => "data-missing",
             _ => "unknown-element",
         };
-        invalid(e.to_string(), ErrorDetail::new(tag, &at))
+        invalid(e.message(), ErrorDetail::new(tag, &at))
     })?;
     match issues.first() {
         None => Ok(()),
-        Some(issue) => Err(invalid(issue.to_string(), ErrorDetail::from(issue))),
+        Some(issue) => Err(invalid(issue.message.clone(), ErrorDetail::from(issue))),
     }
 }

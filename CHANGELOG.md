@@ -9,6 +9,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+- **Error layers:** each error has a layer (`transport`, `protocol`, `data`, `schema`) and an `error-tag` (RFC 6241 Appendix A): `Error::layer`, `Error::message`, and `layer` on each error reply and `hello` error of the hub. A lock refusal of the hub has the `session-id` in `error_info`.
+- **`Yangdb::rpc_error`** shows an error as the `rpc-error` of RFC 6241 §4.3, with `RpcError::to_xml`.
 - **Error details:** a schema error has an `error-tag`, `error-app-tag`, path and info (RFC 7950 §15, RFC 6241 Appendix A). `Issue`, `Error` and the `reply` of the hub carry them (`error_tag`, `error_app_tag`, `error_path`, `error_info`). `ypeer` prints them.
 - **Schema checks of `call` and `event` in the hub:** in a datastore with a schema, the hub checks the input and the output of a `call` and the content of an `event` (RFC 7950 §8.1). A refused message gets `invalid`. XPath reads only that datastore.
 - **Saved datastores in the hub:** `-D NAME:persist=DIR[,persist_content=all|config][,restore=current|stale]` (`DatastoreSpec::persist`, `persist_content`, `restore`). An `edit` is on the disk before its reply. The files are YAML. `config` saves only `config true` nodes (RFC 7950 §6.4.1) and needs a schema. `stale` marks the loaded data as stale. New error code `storage_failed`. A struct literal of `DatastoreSpec` needs the new fields.
@@ -41,6 +43,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- **The text of an error** is `<layer> <error-tag>: <path>: <message>`. The codes, and prefixes such as `validation error:`, are not in the text. `Error::error_tag` returns `&str`. `Error::error_path` of a library error gives the `.` form of the path. A transaction and a commit of `Yangdb` give `Error::Constraint`.
 - **Schema errors of a write** are `Error::Constraint(Issue)`, not `Error::Validation`. `Issue` is `non_exhaustive`, `Error::Remote` has a `detail` field, `Type::check` returns a `TypeError`, and `error_tag` and `error_app_tag` return `Option<&str>`.
 - **`call` and `event` with a schema:** the `path` must name an `rpc`, `action` or `notification` of the schema (RFC 7950 §7.14 to §7.16). Before, any path under a claim passed.
 - **Stale marks in the hub:** a write below a stale mark now takes the written part out of the mark, and the other children on the way keep a mark. Before, the mark stayed until a write at or above it.

@@ -2,7 +2,7 @@
 
 use super::operation::Part;
 use super::*;
-use crate::ipc::message::Fault;
+use crate::ipc::message::{complete, Fault};
 
 impl Hub {
     pub(super) fn event(
@@ -152,13 +152,14 @@ impl Hub {
                 }),
             error => error,
         };
+        let error = result.as_ref().err().map(|e| e.0);
         let m = Message::Reply {
             to: None,
             reply: Reply {
                 id: reply.id,
                 result,
                 stale: Vec::new(),
-                detail,
+                detail: error.map(|code| complete(code, detail)),
             },
         };
         self.send(out, p.requester_conn, &m, now);

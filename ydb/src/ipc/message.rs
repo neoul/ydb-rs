@@ -8,7 +8,7 @@
 use super::op::{num, opt_num, opt_text, s, Operation};
 use super::session::{Invalid, Session};
 use super::wire::{self, Limits, Value};
-use crate::error::ErrorDetail;
+use crate::error::{of_code, ErrorDetail, Layer};
 
 /// Error codes of `status: error` replies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,8 +92,26 @@ impl From<(Code, String)> for Fault {
     }
 }
 
+/// The detail of a refusal with the layer and the tag that each error reply has
+/// (docs/error-model-design.md).
+pub(crate) fn complete(code: Code, detail: Option<Box<ErrorDetail>>) -> Box<ErrorDetail> {
+    let mut d = detail.unwrap_or_default();
+    let (layer, tag) = of_code(code.as_str());
+    d.layer.get_or_insert(layer);
+    d.error_tag.get_or_insert_with(|| tag.to_owned());
+    if code == Code::InUse {
+        d.error_app_tag.get_or_insert_with(|| "locked".to_owned());
+    }
+    d
+}
+
 fn detail_from(v: &Value) -> Result<Option<Box<ErrorDetail>>, String> {
+    let layer = match opt_text(v, "layer")? {
+        Some(l) => Some(Layer::parse(&l).ok_or_else(|| format!("unknown layer `{l}`"))?),
+        None => None,
+    };
     let mut d = ErrorDetail {
+        layer,
         error_tag: opt_text(v, "error_tag")?,
         error_app_tag: opt_text(v, "error_app_tag")?,
         error_path: opt_text(v, "error_path")?,
@@ -166,6 +184,9 @@ pub(crate) enum Message {
 }
 
 fn write_detail(m: &mut Vec<(String, Value)>, d: &ErrorDetail) {
+    if let Some(l) = d.layer {
+        m.push(("layer".into(), Value::scalar(l.as_str())));
+    }
     for (key, value) in [
         ("error_tag", &d.error_tag),
         ("error_app_tag", &d.error_app_tag),
@@ -653,6 +674,7 @@ mod tests {
     #[test]
     fn the_detail_of_an_error_goes_over_the_wire() {
         let detail = ErrorDetail {
+            layer: Some(Layer::Schema),
             error_tag: Some("operation-failed".into()),
             error_app_tag: Some("data-not-unique".into()),
             error_path: Some("/ports/port[name=b]".into()),

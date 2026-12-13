@@ -544,6 +544,11 @@ impl Yangdb {
         self.stores.get_mut(&s).expect("all stores exist")
     }
 
+    /// `error` as the `rpc-error` of RFC 6241 §4.3.
+    pub fn rpc_error(&self, error: &Error) -> crate::RpcError {
+        crate::RpcError::new(self.db(Store::Running).schema(), error)
+    }
+
     // -- reading -------------------------------------------------------------------
 
     /// The whole data tree of a store.
@@ -722,7 +727,7 @@ impl Yangdb {
         }
         if res.is_ok() && s.always_valid() {
             if let Some(i) = db.validate().first() {
-                res = Err(Error::Validation(format!("{i}")));
+                res = Err(Error::Constraint(Box::new(i.clone())));
             }
         }
         let changes = match res {
@@ -880,7 +885,7 @@ impl Yangdb {
     /// on running overlaps `path`.
     pub fn commit_subtree(&mut self, session: &str, path: &str) -> Result<Vec<Change>> {
         if let Some(i) = self.validate(Store::Candidate).first() {
-            return Err(Error::Validation(format!("candidate is not valid: {i}")));
+            return Err(Error::Constraint(Box::new(i.clone())));
         }
         self.copy_subtree(session, Store::Candidate, Store::Running, path)
     }

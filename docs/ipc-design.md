@@ -373,7 +373,8 @@ In a datastore with a schema, the `path` of a `call` names the operation itself,
 
 ### Error codes
 
-A refusal can also say which constraint failed and where (`error_tag`, `error_app_tag`,
+Each refusal has a `layer` and an `error_tag`
+([error-model-design.md](error-model-design.md)). A refusal can also say which constraint failed and where (`error_tag`, `error_app_tag`,
 `error_path`, `error_info`, [error-detail-design.md](error-detail-design.md)).
 
 Used in `status: error` replies (`code`, and a `message` for people). The hub makes all of
