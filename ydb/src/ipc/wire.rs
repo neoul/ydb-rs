@@ -8,6 +8,7 @@
 //! string; the field that holds it says how to read it. [`emit`] writes a
 //! value back in the same subset.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
@@ -74,6 +75,18 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    /// The limits after the handshake: `max_frame` bounds the message. A node needs at least
+    /// one byte of text, so no smaller limit on the number of nodes applies.
+    pub(crate) fn frame(max_frame: usize) -> Self {
+        Limits {
+            bytes: max_frame,
+            nodes: max_frame,
+            ..Limits::default()
+        }
+    }
+}
+
 /// Why a text is not a wire YAML message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Rejected {
@@ -117,6 +130,8 @@ enum Frame {
     List(Vec<Value>),
     Map {
         entries: Vec<(String, Value)>,
+        /// The keys seen, to find a duplicate without a search of `entries`.
+        seen: HashSet<String>,
         /// The key waiting for its value.
         key: Option<String>,
         /// Next scalar is a key.
@@ -158,6 +173,7 @@ impl Reader {
                 entries,
                 key,
                 expect_key,
+                ..
             }) => {
                 if let Some(k) = key.take() {
                     entries.push((k, v));
@@ -185,6 +201,7 @@ impl Reader {
         } else {
             Frame::Map {
                 entries: Vec::new(),
+                seen: HashSet::new(),
                 key: None,
                 expect_key: true,
             }
@@ -235,9 +252,10 @@ impl MarkedEventReceiver for Reader {
                     return;
                 }
                 if let Some(Frame::Map {
-                    entries,
+                    seen,
                     key,
                     expect_key,
+                    ..
                 }) = self.stack.last_mut()
                 {
                     if *expect_key {
@@ -245,7 +263,7 @@ impl MarkedEventReceiver for Reader {
                             // A merge key would copy another mapping into this one.
                             return self.fail(Rejected::Alias);
                         }
-                        if entries.iter().any(|(k, _)| *k == text) {
+                        if !seen.insert(text.clone()) {
                             return self.fail(Rejected::DuplicateKey(text));
                         }
                         *key = Some(text);
