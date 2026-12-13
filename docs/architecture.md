@@ -21,25 +21,28 @@ CLI or shell user ────────────────────�
                           │ datastores, YANG schema │
                           └──┬───────────────────┬──┘
                              │                   │
+                             │                   ▼
+                             │       configuration executor
+                             │       (CLI and shell peer)
+                             │                   │ commands
+                             │                   ▼
+                             │          system interfaces
+                             │                   │
                              ▼                   ▼
-                    protocol daemons     configuration executor
-                    (peers, C or         (CLI and shell peer)
-                    another language)            │ commands
-                             │                   ▼
-                             │            system interfaces
-                             │                   │
-                             │                   ▼
-                             │          other protocol daemons
-                             │                   │
-                             └───────▶ HAL ◀─────┘
+                          ┌─────────────────────────┐
+                          │     protocol daemons    │
+                          └────────────┬────────────┘
+                                       ▼
+                                      HAL
 ```
 
 - `netconfd` and `gnmid` are peers of the hub. For redundancy, they can also be the hub
   themselves (section 6).
-- A protocol daemon that can use a peer library connects to the hub directly. It reads its
-  configuration, writes its state and sends or receives notifications.
-- The configuration executor serves each program that cannot connect. It makes CLI or shell
-  commands from the data of the hub, runs them and gets the result of each one.
+- Each protocol daemon defines its state and its notifications, and sends them with a peer
+  (`ypeer`, or a peer library) (owner, 2026-12-13).
+- A protocol daemon gets its configuration in one of two ways. It reads it from the hub as a
+  peer. Or the configuration executor makes CLI or shell commands from the data of the hub,
+  runs them through the system interfaces and gets the result of each one.
 - A user of the CLI or the shell is a peer too, for example `ypeer`.
 - Peers never talk to each other directly.
 
@@ -62,7 +65,7 @@ is a consumer that holds a subscription.
 | `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | not built |
 | protocol daemons | apply their configuration, write state, send and receive notifications | not built |
 | peer library for C and other languages | what a daemon uses to connect | not built. Only the Rust `Peer` exists. |
-| configuration executor | changes of configuration become commands (from an XPath or a ydb path), runs them, records each result | not built, not designed |
+| configuration executor | changes of configuration become commands (from an XPath or a ydb path), runs them, records each result | not built ([executor-design.md](executor-design.md)) |
 | CLI and shell | a user reads, writes and calls | `ypeer` is built |
 
 ## 4. Data flows
@@ -102,6 +105,19 @@ program that cannot connect, and writes the result of each command. A client can
 (RFC 8342 §5). A `commit` or an `edit` of `running` succeeds when the hub has the new content.
 It does not wait for a daemon or the executor. O3 is about this.
 
+Example of what the executor does, with a Cisco-style CLI (a proposal, [executor-design.md](executor-design.md)):
+
+```text
+change of running:  /interfaces/interface[name=eth0]/enabled = false
+
+configure terminal
+ interface eth0
+  shutdown
+ end
+```
+
+`enabled = true` gives `no shutdown`.
+
 ### 4.3 Write
 
 1. **Configuration.** `netconfd`, `gnmid` and users write `candidate` or `running` with `edit`.
@@ -111,6 +127,41 @@ It does not wait for a daemon or the executor. O3 is about this.
 3. **Action.** A `call` asks the owner of a path to do something, for example "reset port 3".
    The content of `running` stays.
 4. **Notification.** A provider sends an `event`, and the hub gives it to the subscribers.
+
+### 4.4 Lifecycle of the information
+
+```text
+                        USER / NMS  (CLI, NETCONF, gNMI)
+                        │          ▲                  │          ▲
+                 (1) SET│   (2) ok │           (7) GET│  (8) data│
+                        ▼ or error │                  ▼          │
+              ┌──────────────────────────────────────────────────────┐
+              │                         yhub                         │
+              │   running (intended)          operational (in use)   │
+              └─────────┬────────────────────────────▲──────▲────────┘
+                        │ (3) change                 │      │
+                        │                (6) result  │      │ (6) state,
+                        ├───────────▶ cmd executor ──┘      │     notification
+                        │                  │                │
+                        │                  │ (4) commands   │
+                        │ (3) change       ▼                │
+                        └───────────▶ protocol daemon ──────┘
+                                           │    ▲
+                              (5) configure│    │state
+                                           ▼    │
+                                          HAL / HW
+```
+
+| Step | What happens |
+|---|---|
+| 1, 2 | A client writes `running`, directly or through `candidate` and `commit`. The answer tells if the hub has the content. |
+| 3 | The hub tells each subscriber about the change. |
+| 4 | For a daemon that does not read its configuration from the hub, the executor runs commands. Else the daemon gets step 3 itself. |
+| 5 | The daemon configures the HAL or the hardware. |
+| 6 | The daemon writes its state into `operational`. The executor writes the result of each command. |
+| 7, 8 | A client reads `operational`. The hub answers from the data that it holds. It does not ask the daemon at that time. |
+
+A client can also subscribe, and then gets each change and notification without a new `GET`.
 
 ## 5. Datastores
 
@@ -276,9 +327,8 @@ Everything below is open.
 
 - O1: datastore operations in the hub. `lock`, `unlock`, `commit`, `discard` and `validate`
   are built. `copy` and `union_replace` are not.
-- O2: configuration executor. Not designed: the rules that make a command from an XPath or a
-  ydb path, the order of the commands, the undo of a command, and the place of each result in
-  the tree. The interface to the HAL is not defined.
+- O2: configuration executor. A proposal is in [executor-design.md](executor-design.md). It is
+  not built. The interface to the HAL is not defined.
 - O3: the result of apply. Today `commit` succeeds before a daemon or the executor applies the
   change. The owner did not decide what a client gets when a command fails: `ok` with the
   failure visible later, `rpc-error` with `running` restored, or `rpc-error` with `running`
