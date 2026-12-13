@@ -165,12 +165,17 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             println!("peer: {}", p.id());
             println!("hub: {}", p.hub_id());
             for d in p.datastores() {
-                match &d.schema {
-                    Some(s) => {
-                        println!("datastore: {} ({}, schema {s})", d.name, d.write_permission)
-                    }
-                    None => println!("datastore: {} ({})", d.name, d.write_permission),
+                let mut settings = d.write_permission.clone();
+                if let Some(s) = &d.schema {
+                    settings.push_str(&format!(", schema {s}"));
                 }
+                if d.content != "all" {
+                    settings.push_str(&format!(", content {}", d.content));
+                }
+                if let Some(c) = &d.config_from {
+                    settings.push_str(&format!(", config from {c}"));
+                }
+                println!("datastore: {} ({settings})", d.name);
             }
             println!("lease_ms: {}", p.lease().as_millis());
         }
@@ -307,6 +312,8 @@ mod tests {
             name: name.into(),
             write_permission: "owner".into(),
             schema: None,
+            content: "all".into(),
+            config_from: None,
         }
     }
 

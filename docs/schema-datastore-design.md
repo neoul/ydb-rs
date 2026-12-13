@@ -95,8 +95,8 @@ configuration error gets a test. The undo tests run also with a schema.
 ## Remaining work
 
 **Configuration and state: one datastore or two is an option (owner, 2026-12-13).** See
-[datastore-pair-design.md](datastore-pair-design.md). It is not built. Today each datastore
-takes state nodes. The default of `validate` follows the write permission (`syntax` for
+[datastore-pair-design.md](datastore-pair-design.md). It is built. A datastore takes state
+nodes unless it has `content=config`. The default of `validate` follows the write permission (`syntax` for
 `owner`, `full` for `any`). Review it when the option is built.
 **To check later (owner, 2026-12-13): a `full` check delays all other requests.** The hub
 handles one message at a time, also across datastores (one loop in `ipc/hub/server.rs`). While

@@ -116,7 +116,8 @@ The **write permission** of a datastore tells who can change its content.
 The other settings do not depend on the write permission: `schema`, `validate` (`syntax` or
 `full`) and `persist` (a file). `schema` and `validate` are built
 ([schema-datastore-design.md](schema-datastore-design.md)). `persist` is built
-([persist-design.md](persist-design.md)).
+([persist-design.md](persist-design.md)). `content` and `config_from` are built
+([datastore-pair-design.md](datastore-pair-design.md)).
 
 ### Operations
 
@@ -883,6 +884,12 @@ datastores:
   - name: running
     write_permission: any
     schema: device       # optional; the key is absent for a schemaless datastore
+    content: config      # `all` or `config`
+  - name: operational
+    write_permission: owner
+    schema: device
+    content: all
+    config_from: running # optional
 ```
 
 ```yaml

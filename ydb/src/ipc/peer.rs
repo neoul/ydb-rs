@@ -153,6 +153,10 @@ pub struct DatastoreInfo {
     pub write_permission: String,
     /// The name of the schema of the datastore, if it has one.
     pub schema: Option<String>,
+    /// `all`, or `config`: it holds no `config false` node.
+    pub content: String,
+    /// The datastore that holds the configuration which this one shows in use.
+    pub config_from: Option<String>,
 }
 
 /// A connection to the hub.
@@ -246,6 +250,8 @@ impl Peer {
                                 name: i.name,
                                 write_permission: i.write_permission,
                                 schema: i.schema,
+                                content: i.content,
+                                config_from: i.config_from,
                             })
                             .collect();
                         Ok(peer)
@@ -279,6 +285,14 @@ impl Peer {
     /// The datastores of the hub, in the order that the hub lists them.
     pub fn datastores(&self) -> &[DatastoreInfo] {
         &self.datastores
+    }
+
+    /// Where a program that works with `datastore` reads its configuration: the
+    /// `config_from` of the datastore, or else the datastore itself. `None` if the hub has
+    /// no such datastore.
+    pub fn config_datastore(&self, datastore: &str) -> Option<&str> {
+        let d = self.datastores.iter().find(|d| d.name == datastore)?;
+        Some(d.config_from.as_deref().unwrap_or(&d.name))
     }
 
     /// The lease the hub settled on.

@@ -261,6 +261,8 @@ ypeer serve /svc 'state: reset' &                # /svc를 claim하고 호출에
 ypeer call /svc/reset 'kind: hard'               # 소유자에게 동작 요청
 yhub --schema dev=a.yang,b.yang --yang-path DIR -D running:schema=dev,write_permission=any   # schema 검사
 yhub -D running:write_permission=any,persist=/var/ydb/running               # 저장
+# 설정/상태를 datastore 둘로 (하나로 쓰려면 datastore 하나만 만듭니다. docs/datastore-pair-design.md)
+yhub --schema sys=sys.yang -D running:write_permission=any,schema=sys,content=config -D operational:schema=sys,config_from=running
 ypeer -D running lock                             # any datastore 잠금 (멈출 때까지; yhub -D running:write_permission=any)
 ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
 ```

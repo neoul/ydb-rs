@@ -1,7 +1,7 @@
 # One datastore or two for configuration and state
 
-Status: proposal. No part of it is built. The owner asked for an option and chose approach A
-on 2026-12-13. This document changes one detail of approach A (see "What XPath reads").
+Status: approved and built on 2026-12-13. The owner asked for an option and chose approach A.
+One detail of approach A changed before the approval (see "What XPath reads").
 
 Sources: RFC 8342 §5 and §6, RFC 7950 §6.4.1 (`docs/standards/`). Not read for this
 document: RFC 8342 §7, RFC 8526, RFC 8527.
@@ -101,19 +101,13 @@ arrangements.
 The hub does not copy configuration into `operational`. Each program writes the values that
 it applied.
 
-## Changes
-
-- `DatastoreSpec` gets `content` and `config_from`. `yhub -D` reads them.
-- `welcome` and `DatastoreInfo` get the two fields.
-- The hub checks each written value of a `content=config` datastore.
-- `Peer::config_datastore`.
-
 ## Remaining work
 
-- All of "Changes".
-- Tests: each rule above with one success and one failure, and one test of the same program
-  on both arrangements.
 - The origin of an entry (RFC 8342 §5.3.4) in one datastore. With two datastores the
   configuration datastore has no entry that a state write made.
 - `netconfd` must define which datastore `<get>` and `<get-config>` read.
 - `operational` does not remove remnant configuration (§5.3.1). The program does.
+- The default of `validate` still follows the write permission (`syntax` for `owner`, `full`
+  for `any`). It was not reviewed with this option.
+- `content=config` checks the values that an `edit` writes and the saved data at the start. It
+  has no check for a schema that changes while the hub runs, because a hub cannot change one.

@@ -105,6 +105,10 @@ pub(crate) struct Datastore {
     pub name: String,
     pub write_permission: String,
     pub schema: Option<String>,
+    /// `all`, or `config`: no `config false` node (docs/datastore-pair-design.md).
+    pub content: String,
+    /// The datastore whose configuration this one shows in use.
+    pub config_from: Option<String>,
 }
 
 /// The hub's answer to an acceptable `hello`.
@@ -298,6 +302,14 @@ fn welcome_from(v: &Value) -> Result<Welcome, String> {
                         None => None,
                         Some(_) => Some(text(i, "schema")?.to_owned()),
                     },
+                    content: match i.get("content") {
+                        None => "all".to_owned(),
+                        Some(_) => text(i, "content")?.to_owned(),
+                    },
+                    config_from: match i.get("config_from") {
+                        None => None,
+                        Some(_) => Some(text(i, "config_from")?.to_owned()),
+                    },
                 })
             })
             .collect::<Result<Vec<_>, String>>()?,
@@ -388,6 +400,10 @@ impl Session {
                                 ];
                                 if let Some(s) = &i.schema {
                                     m.push(("schema".into(), Value::scalar(s)));
+                                }
+                                m.push(("content".into(), Value::scalar(&i.content)));
+                                if let Some(c) = &i.config_from {
+                                    m.push(("config_from".into(), Value::scalar(c)));
                                 }
                                 Value::Map(m)
                             })
@@ -583,11 +599,15 @@ mod tests {
                     name: "main".into(),
                     write_permission: "owner".into(),
                     schema: None,
+                    content: "all".into(),
+                    config_from: None,
                 },
                 Datastore {
                     name: "running".into(),
                     write_permission: "any".into(),
                     schema: Some("device".into()),
+                    content: "config".into(),
+                    config_from: Some("main".into()),
                 },
             ],
         }

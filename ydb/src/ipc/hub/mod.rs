@@ -35,7 +35,9 @@ use super::directory::Directory;
 use super::handshake::{accept, Accepted};
 use super::message::{Code, Message, Notice, Reply};
 use super::op::{OnLost, Operation};
-use super::session::{ErrorCode, Failure, HubConfig, Role, Session, HANDSHAKE_MAX_FRAME};
+use super::session::{
+    Datastore, ErrorCode, Failure, HubConfig, Role, Session, HANDSHAKE_MAX_FRAME,
+};
 use super::transport::Remote;
 use super::wire::{Limits, Value};
 use claims::Claims;
@@ -89,6 +91,27 @@ pub(crate) struct Hub {
     limits: Limits,
 }
 
+/// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
+fn check_pair(d: &Datastore, all: &[Datastore]) -> Result<(), String> {
+    let fail = |m: String| Err(format!("datastore `{}`: {m}", d.name));
+    match d.content.as_str() {
+        "all" => {}
+        "config" if d.schema.is_some() => {}
+        "config" => return fail("`content=config` needs a schema".into()),
+        o => return fail(format!("`content` is `all` or `config`, not `{o}`")),
+    }
+    let Some(from) = &d.config_from else {
+        return Ok(());
+    };
+    match all.iter().find(|c| c.name == *from) {
+        _ if *from == d.name => fail("`config_from` names the datastore itself".into()),
+        None => fail(format!("`config_from`: no datastore `{from}`")),
+        Some(c) if c.content != "config" => fail(format!("`{from}` needs `content=config`")),
+        Some(c) if c.schema != d.schema => fail(format!("`{from}` does not have the same schema")),
+        Some(_) => Ok(()),
+    }
+}
+
 fn reply_to(id: u64, result: Result<Option<Value>, Fault>) -> Message {
     let mut detail = None;
     let result = result.map_err(|f| {
@@ -137,6 +160,7 @@ impl Hub {
                     ))
                 }
             };
+            check_pair(i, &cfg.datastores)?;
             let backend: Box<dyn Backend> = Box::new(schemas.store(i, &permission)?);
             permissions.insert(i.name.clone(), permission);
             if stores.insert(i.name.clone(), backend).is_some() {

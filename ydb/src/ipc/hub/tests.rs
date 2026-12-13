@@ -25,6 +25,8 @@ impl Sim {
                 name: "main".into(),
                 write_permission: "owner".into(),
                 schema: None,
+                content: "all".into(),
+                config_from: None,
             }],
             ..HubConfig::default()
         })
@@ -312,11 +314,15 @@ fn a_hub_needs_owner_datastores_with_distinct_names() {
         name: n.into(),
         write_permission: k.into(),
         schema: None,
+        content: "all".into(),
+        config_from: None,
     };
     let with_schema = Datastore {
         name: "a".into(),
         write_permission: "owner".into(),
         schema: Some("device".into()),
+        content: "all".into(),
+        config_from: None,
     };
     let cfg = |i| HubConfig {
         datastores: i,
@@ -663,6 +669,8 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
             name: "main".into(),
             write_permission: "owner".into(),
             schema: None,
+            content: "all".into(),
+            config_from: None,
         }],
         max_frame: 200,
         ..HubConfig::default()
@@ -1325,6 +1333,8 @@ fn shared() -> (Sim, u64, u64) {
         name: name.into(),
         write_permission: permission.into(),
         schema: None,
+        content: "all".into(),
+        config_from: None,
     };
     let mut s = Sim::with(HubConfig {
         datastores: vec![ds("main", "owner"), ds("running", "any")],
@@ -1516,6 +1526,8 @@ fn ops() -> (Sim, u64, String, u64) {
             name: "main".into(),
             write_permission: "owner".into(),
             schema: Some("o".into()),
+            content: "all".into(),
+            config_from: None,
         }],
         ..HubConfig::default()
     };
@@ -1839,6 +1851,8 @@ fn every_refusal_has_a_layer_and_a_tag() {
             name: "running".into(),
             write_permission: "any".into(),
             schema: None,
+            content: "all".into(),
+            config_from: None,
         }],
         ..HubConfig::default()
     });

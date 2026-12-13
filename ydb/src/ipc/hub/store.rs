@@ -8,12 +8,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::config::{config_at, has_state, merge_places, place, prune_state, replace_records};
+use super::config::{
+    config_at, has_state, merge_places, place, prune_state, replace_records, state_in,
+};
 use super::operation::{self, Part};
 use super::path::{parse_path, starts_with, to_string};
 use super::persist::{Record, Saved};
 use super::undo::Undo;
-use crate::error::ErrorDetail;
+use crate::error::{ErrorDetail, Layer};
 use crate::ipc::message::Fault;
 use crate::ipc::op::EditKind;
 use crate::ipc::wire::Value;
@@ -123,6 +125,8 @@ pub(crate) struct TreeStore {
     saved: Option<Saved>,
     /// Save only the `config true` nodes.
     config_only: bool,
+    /// Hold only the `config true` nodes (`content=config`).
+    no_state: bool,
 }
 
 /// What a datastore checks beyond the form of the tree.
@@ -185,6 +189,7 @@ impl TreeStore {
             checks: Checks::None,
             saved: None,
             config_only: false,
+            no_state: false,
         }
     }
 
@@ -350,6 +355,10 @@ impl TreeStore {
                 return Err(fail(issue.to_string()));
             }
         }
+        // a datastore that held state before it became a configuration datastore
+        if let Some(v) = self.get(&[]) {
+            self.refuse_state(&[], &v).map_err(|e| fail(e.text()))?;
+        }
         self.saved = Some(saved);
         self.config_only = config_only;
         if !loaded.lines.is_empty() {
@@ -462,7 +471,36 @@ impl TreeStore {
             checks: Checks::None,
             saved: None,
             config_only: false,
+            no_state: false,
         }
+    }
+
+    /// Refuse each `config false` node (docs/datastore-pair-design.md).
+    pub(crate) fn only_config(&mut self, on: bool) {
+        self.no_state = on;
+    }
+
+    /// The refusal of a `config false` node in the value at `path`, if this datastore holds
+    /// configuration only.
+    fn refuse_state(&self, path: &[String], value: &Value) -> Result<(), EditError> {
+        let found = match self.db.schema() {
+            Some(s) if self.no_state => state_in(s, path, Some(value)),
+            _ => None,
+        };
+        let Some(at) = found else {
+            return Ok(());
+        };
+        let mut detail = ErrorDetail {
+            layer: Some(Layer::Schema),
+            ..ErrorDetail::new("unknown-element", &at.to_slash())
+        };
+        if let Some(Seg::Key(name)) = at.segments().last() {
+            detail.error_info = vec![("bad-element".into(), name.clone())];
+        }
+        Err(EditError::Invalid(
+            "a `config false` node in a configuration datastore".into(),
+            Some(Box::new(detail)),
+        ))
     }
 
     /// A datastore with a schema; `full` checks every constraint after each edit.
@@ -544,6 +582,11 @@ impl Backend for TreeStore {
             || self.saved.is_some()
             || entries.len() > 1
             || entries.iter().any(|e| e.0 == EditKind::Replace);
+        for (kind, path, value) in entries {
+            if let (true, Some(v)) = (kind.has_payload(), value) {
+                self.refuse_state(path, v)?;
+            }
+        }
         let stale = many.then(|| self.stale.clone());
         let mut undo = Vec::new();
         let notes = (many && copy.is_none()).then_some(&mut undo);

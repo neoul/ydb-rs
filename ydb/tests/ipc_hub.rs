@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ydb::{
-    DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Peer,
-    PeerOptions, SchemaSpec,
+    DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Layer,
+    Peer, PeerOptions, SchemaSpec,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -78,7 +78,9 @@ fn a_peer_gets_an_id_and_sees_the_datastores() {
         [DatastoreInfo {
             name: "main".into(),
             write_permission: "owner".into(),
-            schema: None
+            schema: None,
+            content: "all".into(),
+            config_from: None,
         }]
     );
     assert_eq!(p.lease(), Duration::from_millis(10_000));
@@ -521,4 +523,196 @@ fn a_datastore_with_a_schema_refuses_what_the_modules_do_not_permit() {
     assert_eq!(e.error_app_tag(), None);
     assert_eq!(e.error_path().as_deref(), Some("/sys/level"), "{e:?}");
     p.merge("running", "/sys/peer", "3", false).unwrap();
+}
+
+const PAIR_MODULE: &str = r#"
+module pair {
+  namespace "urn:pair";
+  prefix p;
+  container ports {
+    list port {
+      key name;
+      leaf name { type string; }
+      leaf mtu { type uint16; }
+      leaf rx { type uint32; config false; }
+    }
+  }
+}
+"#;
+
+fn pair_options(name: &str, datastores: Vec<DatastoreSpec>) -> HubOptions {
+    let dir = std::env::temp_dir().join(format!("ydb-pair-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("pair.yang");
+    std::fs::write(&file, PAIR_MODULE).unwrap();
+    HubOptions {
+        schemas: vec![SchemaSpec {
+            name: "sys".into(),
+            files: vec![file],
+            search: vec![],
+        }],
+        datastores,
+        ..HubOptions::default()
+    }
+}
+
+fn with_schema(name: &str, spec: DatastoreSpec) -> DatastoreSpec {
+    DatastoreSpec {
+        name: name.into(),
+        schema: Some("sys".into()),
+        ..spec
+    }
+}
+
+fn two_datastores() -> Vec<DatastoreSpec> {
+    let running = DatastoreSpec {
+        content: Some("config".into()),
+        ..with_schema("running", DatastoreSpec::any("running"))
+    };
+    let operational = DatastoreSpec {
+        config_from: Some("running".into()),
+        ..with_schema("operational", DatastoreSpec::owner("operational"))
+    };
+    vec![running, operational]
+}
+
+/// What a feature program does, for either arrangement: read the configuration, write the
+/// value in use and the state.
+fn apply_and_report(program: &mut Peer, datastore: &str) -> String {
+    let config = program.config_datastore(datastore).unwrap().to_owned();
+    let mtu = program.get(&config, "/ports/port[name=e0]/mtu").unwrap();
+    let mtu = mtu.yaml.unwrap().trim().to_owned();
+    program.claim(datastore, "/ports", 0, "stale").unwrap();
+    let applied = format!("{{port: [{{name: e0, mtu: {mtu}, rx: 7}}]}}");
+    program.merge(datastore, "/ports", &applied, false).unwrap();
+    program
+        .get(datastore, "/ports/port[name=e0]/rx")
+        .unwrap()
+        .yaml
+        .unwrap()
+}
+
+#[test]
+fn one_program_works_with_one_datastore_and_with_two() {
+    let one = vec![with_schema("main", DatastoreSpec::owner("main"))];
+    for (n, (datastores, config, work)) in [
+        (one, "main", "main"),
+        (two_datastores(), "running", "operational"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hub = Hub::start(pair_options(&format!("both{n}"), datastores));
+        let mut ui = hub.peer("ui");
+        let mut program = hub.peer("portd");
+        assert_eq!(program.config_datastore(work), Some(config));
+        assert_eq!(program.config_datastore("nowhere"), None);
+        // the configuration is there before the program applies it
+        if config == work {
+            program.claim(work, "/ports", 0, "stale").unwrap();
+            program
+                .merge(work, "/ports", "{port: [{name: e0, mtu: 1500}]}", false)
+                .unwrap();
+        } else {
+            ui.merge(config, "/ports", "{port: [{name: e0, mtu: 1500}]}", false)
+                .unwrap();
+        }
+        assert_eq!(apply_and_report(&mut program, work).trim(), "7");
+    }
+}
+
+#[test]
+fn a_configuration_datastore_refuses_state() {
+    let hub = Hub::start(pair_options("state", two_datastores()));
+    let mut ui = hub.peer("ui");
+    ui.merge(
+        "running",
+        "/ports",
+        "{port: [{name: e0, mtu: 1500}]}",
+        false,
+    )
+    .unwrap();
+    // the whole edit fails
+    let edits = [
+        Edit::merge("/ports/port[name=e0]/mtu", "9000"),
+        Edit::merge("/ports", "{port: [{name: e1, rx: 1}]}"),
+    ];
+    let e = ui.edit("running", &edits, false).unwrap_err();
+    assert_eq!(
+        (e.layer(), e.code(), e.error_tag()),
+        (Layer::Schema, "invalid", "unknown-element"),
+        "{e}"
+    );
+    assert_eq!(e.error_path().as_deref(), Some("/ports/port[name=e1]/rx"));
+    let mtu = ui.get("running", "/ports/port[name=e0]/mtu").unwrap();
+    assert_eq!(mtu.yaml.unwrap().trim(), "1500");
+    let e = ui
+        .merge("running", "/ports/port[name=e0]/rx", "1", false)
+        .unwrap_err();
+    assert_eq!(e.error_tag(), "unknown-element", "{e}");
+    let info: Vec<_> = hub.peer("x").datastores().to_vec();
+    assert_eq!(
+        (info[0].content.as_str(), info[0].config_from.as_deref()),
+        ("config", None)
+    );
+    assert_eq!(
+        (info[1].content.as_str(), info[1].config_from.as_deref()),
+        ("all", Some("running"))
+    );
+}
+
+#[test]
+fn settings_of_a_pair_that_cannot_work_stop_the_hub() {
+    let change = |f: fn(&mut Vec<DatastoreSpec>)| {
+        let mut d = two_datastores();
+        f(&mut d);
+        match HubServer::new(pair_options("bad", d)) {
+            Ok(_) => panic!("the hub started"),
+            Err(e) => e.to_string(),
+        }
+    };
+    for (bad, why) in [
+        (
+            change(|d| d[0].content = Some("state".into())),
+            "`all` or `config`",
+        ),
+        (change(|d| d[0].schema = None), "needs a schema"),
+        (
+            change(|d| d[1].config_from = Some("nowhere".into())),
+            "no datastore",
+        ),
+        (
+            change(|d| d[1].config_from = Some("operational".into())),
+            "itself",
+        ),
+        (change(|d| d[0].content = None), "needs `content=config`"),
+        (change(|d| d[1].schema = None), "same schema"),
+    ] {
+        assert!(bad.contains(why), "{why}: {bad}");
+    }
+    assert!(HubServer::new(pair_options("good", two_datastores())).is_ok());
+}
+
+#[test]
+fn saved_state_stops_a_datastore_that_now_takes_configuration_only() {
+    let dir = std::env::temp_dir().join(format!("ydb-pair-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let saved = |content: Option<&str>| DatastoreSpec {
+        persist: Some(dir.clone()),
+        content: content.map(str::to_owned),
+        ..with_schema("running", DatastoreSpec::any("running"))
+    };
+    {
+        let hub = Hub::start(pair_options("saved", vec![saved(None)]));
+        hub.peer("ui")
+            .merge("running", "/ports", "{port: [{name: e0, rx: 3}]}", false)
+            .unwrap();
+    }
+    let e = match HubServer::new(pair_options("saved", vec![saved(Some("config"))])) {
+        Ok(_) => panic!("the hub started"),
+        Err(e) => e.to_string(),
+    };
+    assert!(e.contains("config false"), "{e}");
+    assert!(HubServer::new(pair_options("saved", vec![saved(None)])).is_ok());
+    std::fs::remove_dir_all(dir).unwrap();
 }
