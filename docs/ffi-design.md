@@ -179,9 +179,8 @@ Rules for each step:
 
 ## Open questions
 
-- Must the library get functions that send a request and give the reply in `poll`? Then
-  Node needs no thread for each peer, and a call can run while others wait
-  ([architecture.md](architecture.md), O16).
+- Must the library get functions that send a request and give the reply in `poll`? A
+  proposal is in [nonblocking-design.md](nonblocking-design.md).
 - How does a program get the library: a build from source, or binaries for some targets?
   A package for PyPI or npm needs binaries.
 
@@ -192,14 +191,8 @@ Rules for each step:
   JavaScript is a choice for later. It loads `libc.so.6`, so it needs Linux with
   glibc. The thread of a peer wakes each 200 ms when nothing arrives. A long `call` makes
   the other calls of the same peer wait, and events that are not read stay in memory.
-- To consider: a function that cancels a call.
-  - Now: `ydbx_call` ends only with a reply or its timeout. A wrapper can cancel only a call
-    that was not sent (Go `CallContext`).
-  - Need: another thread ends the wait, although one thread uses a peer. So the function
-    cannot take the `ydbx_peer`. A separate cancel handle is one way.
-  - Need: `Peer` of the Rust crate can end its wait, and tells the hub. The owner of the
-    path then gets `CANCELLED`, as after a timeout.
-  - A cancel does not undo an edit that the hub applied already.
+- No function cancels a call that waits for its reply
+  ([nonblocking-design.md](nonblocking-design.md)).
 - Go: a long `Call` makes the other calls of the same `Peer` wait. Events that are not read
   stay in memory without a limit. Only `CallContext` takes a
   `context.Context`. Older Go versions are not tested.
