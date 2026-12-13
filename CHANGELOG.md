@@ -91,6 +91,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A write of a peer or the hub to a closed socket no longer raises `SIGPIPE`. The signal
+  ended a program that did not ignore it, such as a C program.
 - **Hub paths:** the hub compares claims, subscriptions and stale marks by the node, not by the
   text. Before, another spelling of a path (`eth[name=e0]`, `eth/e0`) passed the ownership
   check. A key value can hold `/`. A list entry is now a level of its own, so `eth/*` matches
