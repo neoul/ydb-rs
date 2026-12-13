@@ -8,7 +8,7 @@
 //! layer opens a new channel.
 
 use std::collections::VecDeque;
-use std::io::{self, IoSlice, Read, Write};
+use std::io::{self, IoSlice, Read};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -222,6 +222,23 @@ fn header(len: usize) -> [u8; HEADER_LEN] {
     h
 }
 
+/// Write the parts to a socket. A gone reader gives the error `EPIPE` and no `SIGPIPE`: a
+/// C program that uses this library does not ignore the signal, as a Rust program does.
+fn send_no_signal(socket: &impl AsRawFd, parts: [IoSlice<'_>; 2]) -> io::Result<usize> {
+    // SAFETY: all zero is a valid `msghdr`.
+    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+    // an `IoSlice` has the layout of an `iovec`; `sendmsg` only reads it
+    m.msg_iov = parts.as_ptr() as *mut libc::iovec;
+    m.msg_iovlen = parts.len() as _;
+    // SAFETY: `m` and the slices that it names live for the call.
+    let n = unsafe { libc::sendmsg(socket.as_raw_fd(), &m, libc::MSG_NOSIGNAL) };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}
+
 impl<S> StreamChannel<S> {
     pub(crate) fn new(stream: S, remote: Remote, limits: Limits) -> Self {
         StreamChannel {
@@ -274,7 +291,7 @@ impl<S> StreamChannel<S> {
     }
 }
 
-impl<S: Read + Write + Source + Send> Channel for StreamChannel<S> {
+impl<S: Read + AsRawFd + Source + Send> Channel for StreamChannel<S> {
     fn is_streamed(&self) -> bool {
         true
     }
@@ -322,10 +339,7 @@ impl<S: Read + Write + Source + Send> Channel for StreamChannel<S> {
             } else {
                 (&item.body[item.written - HEADER_LEN..], &[])
             };
-            match self
-                .stream
-                .write_vectored(&[IoSlice::new(a), IoSlice::new(b)])
-            {
+            match send_no_signal(&self.stream, [IoSlice::new(a), IoSlice::new(b)]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
                     item.written += n;
@@ -561,6 +575,7 @@ impl Transport for TcpTransport {
 mod tests {
     use super::*;
     use mio::{Events, Interest, Poll, Token};
+    use std::io::Write;
     use std::time::{Duration, Instant};
 
     fn pair(

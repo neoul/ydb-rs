@@ -1743,3 +1743,46 @@ fn the_fd_stays_readable_after_the_hub_is_gone() {
     assert!(readable(fd, Duration::from_millis(100)));
     assert!(p.poll(Duration::ZERO).is_err());
 }
+
+/// The child of `a_write_to_a_gone_hub_does_not_end_a_c_program`: a peer in a program
+/// that has the default action of `SIGPIPE`, as a C program has.
+fn write_after_the_hub_is_gone(addr: &str) {
+    // SAFETY: no handler runs; this only sets the default action.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    let mut p = Peer::connect(addr, PeerOptions::new("c")).unwrap();
+    println!("ready");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let e = p.merge("main", "/x", "1", false).unwrap_err();
+    println!("error: {e}");
+}
+
+#[test]
+fn a_write_to_a_gone_hub_does_not_end_a_c_program() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    const VAR: &str = "YDB_SIGPIPE_HUB";
+    if let Ok(addr) = std::env::var(VAR) {
+        return write_after_the_hub_is_gone(&addr);
+    }
+    let hub = Hub::start(HubOptions::default());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_write_to_a_gone_hub_does_not_end_a_c_program",
+            "--nocapture",
+        ])
+        .env(VAR, &hub.addr)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(lines.any(|l| l.unwrap().ends_with("ready")));
+    drop(hub);
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let rest: Vec<String> = lines.map(Result::unwrap).collect();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status:?}: {rest:?}");
+    assert!(rest.iter().any(|l| l.contains("error: ")), "{rest:?}");
+}

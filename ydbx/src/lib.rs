@@ -1,0 +1,614 @@
+//! `libydbx`: the C ABI of a hub peer (docs/ffi-design.md). The C header
+//! `include/ydbx.h` says how each function is used.
+//!
+//! The contract of each `unsafe` function is the one of the header: a pointer is null or
+//! points to what the header names, and a string ends with a zero byte.
+// `Fail` is large, but only a failure makes one
+#![allow(clippy::result_large_err)]
+#![allow(clippy::missing_safety_doc, non_camel_case_types)]
+
+mod abi;
+mod owned;
+
+use std::cell::RefCell;
+use std::ffi::{c_char, c_int, c_uint, CStr, CString};
+use std::os::fd::RawFd;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::time::Duration;
+
+use ydb::{Edit, EditOp, Error, IncomingCall, Peer, PeerOptions};
+
+pub use abi::*;
+use owned::{Arena, Owned};
+
+/// A failure before it becomes a `ydbx_error`.
+struct Fail {
+    status: ydbx_status,
+    code: Option<String>,
+    message: String,
+    tag: Option<String>,
+    app_tag: Option<String>,
+    path: Option<String>,
+}
+
+fn fail(status: ydbx_status, message: impl Into<String>) -> Fail {
+    Fail {
+        status,
+        code: None,
+        message: message.into(),
+        tag: None,
+        app_tag: None,
+        path: None,
+    }
+}
+
+fn invalid(message: impl Into<String>) -> Fail {
+    fail(ydbx_status::YDBX_INVALID, message)
+}
+
+impl From<Error> for Fail {
+    fn from(e: Error) -> Fail {
+        use ydbx_status::*;
+        let status = match &e {
+            Error::Remote { .. } => YDBX_REMOTE,
+            Error::Timeout => YDBX_TIMEOUT,
+            // a message that is too large for the connection
+            Error::Io(io) if io.kind() == std::io::ErrorKind::InvalidInput => YDBX_INVALID,
+            Error::Io(_) | Error::NotConnected(_) => YDBX_NOT_CONNECTED,
+            Error::Yaml(_)
+            | Error::InvalidValue(_)
+            | Error::InvalidPath(_)
+            | Error::InvalidAddress(_) => YDBX_INVALID,
+            _ => YDBX_FAILED,
+        };
+        let mut f = fail(status, e.to_string());
+        if let Error::Remote {
+            code,
+            message,
+            detail,
+        } = e
+        {
+            f.code = Some(code);
+            f.message = message;
+            if let Some(d) = detail {
+                f.tag = d.error_tag;
+                f.app_tag = d.error_app_tag;
+                f.path = d.error_path;
+            }
+        }
+        f
+    }
+}
+
+thread_local! {
+    static LAST: RefCell<Option<Owned<ydbx_error, ()>>> = const { RefCell::new(None) };
+}
+
+fn record(f: Fail) -> ydbx_status {
+    let mut a = Arena::default();
+    let head = ydbx_error {
+        status: f.status,
+        code: a.opt(f.code.as_deref()),
+        message: a.text(&f.message),
+        error_tag: a.opt(f.tag.as_deref()),
+        error_app_tag: a.opt(f.app_tag.as_deref()),
+        error_path: a.opt(f.path.as_deref()),
+    };
+    let status = head.status;
+    LAST.with(|l| *l.borrow_mut() = Some(Owned::new(head, a, ())));
+    status
+}
+
+/// Run the body of a function: no panic goes to the caller.
+fn guard(body: impl FnOnce() -> Result<(), Fail>) -> ydbx_status {
+    LAST.with(|l| *l.borrow_mut() = None);
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(Ok(())) => ydbx_status::YDBX_OK,
+        Ok(Err(f)) => record(f),
+        Err(panic) => {
+            let text = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a panic".into());
+            record(fail(ydbx_status::YDBX_PANIC, text))
+        }
+    }
+}
+
+/// A connection, as C sees it.
+pub struct ydbx_peer {
+    peer: Peer,
+    /// A panic left the peer in a state that nothing knows.
+    broken: bool,
+    id: CString,
+    hub_id: CString,
+}
+
+/// Run a function on a peer.
+unsafe fn with(
+    peer: *mut ydbx_peer,
+    body: impl FnOnce(&mut Peer) -> Result<(), Fail>,
+) -> ydbx_status {
+    let Some(p) = peer.as_mut() else {
+        return guard(|| Err(invalid("the peer is NULL")));
+    };
+    if p.broken {
+        return record(fail(
+            ydbx_status::YDBX_PANIC,
+            "the peer is not usable after a panic",
+        ));
+    }
+    let status = guard(|| body(&mut p.peer));
+    p.broken = status == ydbx_status::YDBX_PANIC;
+    status
+}
+
+unsafe fn text<'a>(p: *const c_char, name: &str) -> Result<&'a str, Fail> {
+    if p.is_null() {
+        return Err(invalid(format!("`{name}` is NULL")));
+    }
+    CStr::from_ptr(p)
+        .to_str()
+        .map_err(|_| invalid(format!("`{name}` is not UTF-8")))
+}
+
+unsafe fn optional<'a>(p: *const c_char, name: &str) -> Result<Option<&'a str>, Fail> {
+    (!p.is_null()).then(|| text(p, name)).transpose()
+}
+
+/// The out pointer of a function, set to `empty` until there is a result.
+unsafe fn out<'a, T>(p: *mut T, empty: T) -> Result<&'a mut T, Fail> {
+    let slot = p
+        .as_mut()
+        .ok_or_else(|| invalid("the out pointer is NULL"))?;
+    *slot = empty;
+    Ok(slot)
+}
+
+fn c_string(s: &str) -> CString {
+    // text of the hub has no zero byte; a name with one shows the replacement character
+    CString::new(s.replace('\0', "\u{fffd}")).expect("no zero byte")
+}
+
+#[no_mangle]
+pub extern "C" fn ydbx_abi_version() -> u32 {
+    YDBX_ABI_VERSION
+}
+
+#[no_mangle]
+pub extern "C" fn ydbx_last_error() -> *const ydbx_error {
+    LAST.with(|l| {
+        l.borrow()
+            .as_ref()
+            .map_or(std::ptr::null(), |e| e.head() as *const _)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_options_init(opts: *mut ydbx_options, name: *const c_char) {
+    if let Some(o) = opts.as_mut() {
+        *o = ydbx_options {
+            name,
+            provider: 1,
+            consumer: 1,
+            lease_ms: 0,
+            connect_timeout_ms: 0,
+            max_frame: 0,
+        };
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_connect(
+    addr: *const c_char,
+    opts: *const ydbx_options,
+    peer: *mut *mut ydbx_peer,
+) -> ydbx_status {
+    guard(|| {
+        let slot = out(peer, std::ptr::null_mut())?;
+        let addr = text(addr, "addr")?;
+        let mut o = PeerOptions::new("ydbx");
+        if let Some(c) = opts.as_ref() {
+            o.name = text(c.name, "name")?.to_owned();
+            o.provider = c.provider != 0;
+            o.consumer = c.consumer != 0;
+            o.lease_ms = (c.lease_ms != 0).then_some(c.lease_ms);
+            if c.connect_timeout_ms != 0 {
+                o.connect_timeout = Duration::from_millis(c.connect_timeout_ms.into());
+            }
+            if c.max_frame != 0 {
+                o.max_frame = c.max_frame;
+            }
+        }
+        let p = Peer::connect(addr, o)?;
+        *slot = Box::into_raw(Box::new(ydbx_peer {
+            id: c_string(p.id()),
+            hub_id: c_string(p.hub_id()),
+            peer: p,
+            broken: false,
+        }));
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_close(peer: *mut ydbx_peer) {
+    if !peer.is_null() {
+        let p = Box::from_raw(peer);
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(p)));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_id(peer: *const ydbx_peer) -> *const c_char {
+    peer.as_ref().map_or(std::ptr::null(), |p| p.id.as_ptr())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_hub_id(peer: *const ydbx_peer) -> *const c_char {
+    peer.as_ref()
+        .map_or(std::ptr::null(), |p| p.hub_id.as_ptr())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_lease_ms(peer: *const ydbx_peer) -> u64 {
+    peer.as_ref()
+        .map_or(0, |p| p.peer.lease().as_millis() as u64)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_fd(peer: *const ydbx_peer) -> RawFd {
+    peer.as_ref().map_or(-1, |p| p.peer.fd())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_get_datastores(
+    peer: *mut ydbx_peer,
+    list: *mut *mut ydbx_datastores,
+) -> ydbx_status {
+    with(peer, |p| {
+        let slot = out(list, std::ptr::null_mut())?;
+        *slot = owned::datastores(p.datastores());
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_datastores_free(list: *mut ydbx_datastores) {
+    owned::free::<_, Vec<ydbx_datastore>>(list)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_list_peers(
+    peer: *mut ydbx_peer,
+    name: *const c_char,
+    list: *mut *mut ydbx_peers,
+) -> ydbx_status {
+    with(peer, |p| {
+        let slot = out(list, std::ptr::null_mut())?;
+        *slot = owned::peers(&p.peers(optional(name, "name")?)?);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_peers_free(list: *mut ydbx_peers) {
+    owned::free::<_, owned::PeerItems>(list)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_claim(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    path: *const c_char,
+    priority: i64,
+    on_lost: c_int,
+) -> ydbx_status {
+    with(peer, |p| {
+        let on_lost = match on_lost {
+            0 => "remove",
+            1 => "stale",
+            2 => "keep",
+            o => return Err(invalid(format!("unknown `on_lost` {o}"))),
+        };
+        p.claim(
+            text(datastore, "datastore")?,
+            text(path, "path")?,
+            priority,
+            on_lost,
+        )?;
+        Ok(())
+    })
+}
+
+/// A function with a datastore and a path.
+macro_rules! on_path {
+    ($name:ident, $method:ident) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            peer: *mut ydbx_peer,
+            datastore: *const c_char,
+            path: *const c_char,
+        ) -> ydbx_status {
+            with(peer, |p| {
+                p.$method(text(datastore, "datastore")?, text(path, "path")?)?;
+                Ok(())
+            })
+        }
+    };
+}
+
+/// A function with a datastore only.
+macro_rules! on_datastore {
+    ($name:ident, $method:ident) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            peer: *mut ydbx_peer,
+            datastore: *const c_char,
+        ) -> ydbx_status {
+            with(peer, |p| {
+                p.$method(text(datastore, "datastore")?)?;
+                Ok(())
+            })
+        }
+    };
+}
+
+on_path!(ydbx_unclaim, unclaim);
+on_path!(ydbx_delete, delete);
+on_path!(ydbx_remove, remove);
+on_datastore!(ydbx_lock, lock);
+on_datastore!(ydbx_unlock, unlock);
+on_datastore!(ydbx_commit, commit);
+on_datastore!(ydbx_discard, discard);
+on_datastore!(ydbx_validate, validate);
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_merge(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    path: *const c_char,
+    yaml: *const c_char,
+    flags: c_uint,
+) -> ydbx_status {
+    with(peer, |p| {
+        p.merge(
+            text(datastore, "datastore")?,
+            text(path, "path")?,
+            text(yaml, "yaml")?,
+            flags & YDBX_IGNORE_NOT_OWNER != 0,
+        )?;
+        Ok(())
+    })
+}
+
+unsafe fn change(c: &ydbx_change) -> Result<Edit, Fail> {
+    let op = match c.op {
+        0 => EditOp::Merge,
+        1 => EditOp::Replace,
+        2 => EditOp::Create,
+        3 => EditOp::Delete,
+        4 => EditOp::Remove,
+        o => return Err(invalid(format!("unknown edit operation {o}"))),
+    };
+    let path = text(c.path, "path")?;
+    let mut e = Edit::delete(path);
+    e.op = op;
+    e.yaml = optional(c.yaml, "yaml")?.map(str::to_owned);
+    Ok(e)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_edit(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    changes: *const ydbx_change,
+    count: usize,
+    if_version: *const c_char,
+    flags: c_uint,
+) -> ydbx_status {
+    with(peer, |p| {
+        let datastore = text(datastore, "datastore")?;
+        if changes.is_null() && count != 0 {
+            return Err(invalid("`changes` is NULL"));
+        }
+        let changes = if count == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(changes, count)
+        };
+        let edits = changes
+            .iter()
+            .map(|c| change(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ignore = flags & YDBX_IGNORE_NOT_OWNER != 0;
+        match optional(if_version, "if_version")? {
+            Some(v) => p.edit_if(datastore, v, &edits, ignore)?,
+            None => p.edit(datastore, &edits, ignore)?,
+        }
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_get(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    path: *const c_char,
+    content: *mut *mut ydbx_content,
+) -> ydbx_status {
+    with(peer, |p| {
+        let slot = out(content, std::ptr::null_mut())?;
+        let c = p.get(text(datastore, "datastore")?, text(path, "path")?)?;
+        *slot = owned::content(&c);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_content_free(content: *mut ydbx_content) {
+    owned::free::<_, Vec<*const c_char>>(content)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_event_send(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    path: *const c_char,
+    yaml: *const c_char,
+) -> ydbx_status {
+    with(peer, |p| {
+        p.event(
+            text(datastore, "datastore")?,
+            text(path, "path")?,
+            text(yaml, "yaml")?,
+        )?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_subscribe(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    pattern: *const c_char,
+    initial: c_int,
+    sub: *mut u64,
+) -> ydbx_status {
+    with(peer, |p| {
+        let slot = out(sub, 0)?;
+        *slot = p.subscribe(
+            text(datastore, "datastore")?,
+            text(pattern, "pattern")?,
+            initial != 0,
+        )?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_unsubscribe(peer: *mut ydbx_peer, sub: u64) -> ydbx_status {
+    with(peer, |p| {
+        p.unsubscribe(sub)?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_call(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    path: *const c_char,
+    yaml: *const c_char,
+    timeout_ms: u64,
+    reply: *mut *mut c_char,
+) -> ydbx_status {
+    with(peer, |p| {
+        let slot = out(reply, std::ptr::null_mut())?;
+        let r = p.call(
+            text(datastore, "datastore")?,
+            text(path, "path")?,
+            optional(yaml, "yaml")?,
+            Duration::from_millis(timeout_ms),
+        )?;
+        if let Some(r) = r {
+            *slot = c_string(&r).into_raw();
+        }
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(CString::from_raw(s));
+    }
+}
+
+/// The call that `from` and `id` name. An answer uses only these two.
+unsafe fn answered(from: *const c_char, id: u64) -> Result<IncomingCall, Fail> {
+    Ok(IncomingCall {
+        from: text(from, "from")?.to_owned(),
+        id,
+        datastore: String::new(),
+        path: String::new(),
+        timeout_ms: 0,
+        payload: None,
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_respond(
+    peer: *mut ydbx_peer,
+    from: *const c_char,
+    id: u64,
+    yaml: *const c_char,
+) -> ydbx_status {
+    with(peer, |p| {
+        p.respond(&answered(from, id)?, optional(yaml, "yaml")?)?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_respond_error(
+    peer: *mut ydbx_peer,
+    from: *const c_char,
+    id: u64,
+    code: *const c_char,
+    message: *const c_char,
+) -> ydbx_status {
+    with(peer, |p| {
+        p.respond_error(
+            &answered(from, id)?,
+            text(code, "code")?,
+            text(message, "message")?,
+        )?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_poll(
+    peer: *mut ydbx_peer,
+    timeout_ms: u32,
+    events: *mut *mut ydbx_events,
+) -> ydbx_status {
+    with(peer, |p| {
+        let slot = out(events, std::ptr::null_mut())?;
+        let got = p.poll(Duration::from_millis(timeout_ms.into()))?;
+        *slot = owned::events(&got);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_events_free(events: *mut ydbx_events) {
+    owned::free::<_, Vec<ydbx_event>>(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn last() -> (ydbx_status, String) {
+        let e = unsafe { &*ydbx_last_error() };
+        let m = unsafe { CStr::from_ptr(e.message) };
+        (e.status, m.to_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn a_panic_becomes_a_status() {
+        let s = guard(|| panic!("broken {}", 1));
+        assert_eq!(s, ydbx_status::YDBX_PANIC);
+        assert_eq!(last(), (ydbx_status::YDBX_PANIC, "broken 1".into()));
+    }
+
+    #[test]
+    fn a_success_clears_the_last_error() {
+        assert_eq!(guard(|| Err(invalid("x"))), ydbx_status::YDBX_INVALID);
+        assert_eq!(guard(|| Ok(())), ydbx_status::YDBX_OK);
+        assert!(ydbx_last_error().is_null());
+    }
+}
