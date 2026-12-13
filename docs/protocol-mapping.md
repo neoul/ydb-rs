@@ -182,20 +182,8 @@ The result of the application appears in `operational` later (architecture.md, s
 
 ## 5. Errors
 
-The hub reports an error with `status: error`, a `code` and a `message`. `netconfd` writes an
-`<rpc-error>`. The standards define the `error-tag` and the `error-app-tag` for the YANG
-errors.
-
-| Failure | `error-tag` | `error-app-tag` | Source |
-|---|---|---|---|
-| A leaf value breaks a type (`range`, `length`, `pattern`) | `invalid-value` | the tag of the constraint, if it has one | RFC 7950 §8, near the text "MUST reply with an invalid-value" |
-| `unique` is broken | `operation-failed` | `data-not-unique` | RFC 7950 §15.1 |
-| `max-elements` is broken | `operation-failed` | `too-many-elements` | RFC 7950 §15.2 |
-| `min-elements` is broken | `operation-failed` | `too-few-elements` | RFC 7950 §15.3 |
-| `must` is broken | `operation-failed` | `must-violation`, or the tag of the statement | RFC 7950 §15.4 |
-| A `leafref` or `instance-identifier` points to a missing node | `data-missing` | `instance-required` | RFC 7950 §15.5 |
-| Another session holds a lock | `lock-denied` | none | RFC 6241 §7.5 |
-| The hub sends `timeout`, `owner_lost`, `no_owner` or `busy` | `operation-failed` | none | proposal, no standard defines it |
+The hub reports an error with `status: error`. `netconfd` writes an `<rpc-error>`. The codes,
+the tags and the table of YANG failures are in [errors.md](errors.md).
 
 Example. The command provider refuses a value that is outside the range of its type.
 
@@ -205,6 +193,9 @@ to: netconfd.4f2a
 id: 12
 status: error
 code: invalid
+layer: schema
+error_tag: invalid-value
+error_path: /interfaces/interface[name=eth0]/enabled
 message: "value 70000 is not in the range 0..65535"
 ```
 
@@ -225,9 +216,7 @@ Appendix A. The sample `error-path` follows the style of RFC 6241.
 </rpc-reply>
 ```
 
-The code `invalid` alone does not select between `invalid-value`, `operation-failed`
-and `data-missing`. The `reply` now has these fields
-([error-detail-design.md](error-detail-design.md)).
+The `error_path` of the hub has the `/` form. `netconfd` changes it to XPath with namespaces.
 
 ## Remaining work
 
@@ -235,7 +224,7 @@ and `data-missing`. The `reply` now has these fields
   call are not defined. The name of the datastore and the form of `operations` need a
   decision ([architecture.md](architecture.md), O2).
 - O2: closed. The `reply` has `error_tag`, `error_app_tag`, `error_path` and `error_info`
-  ([error-detail-design.md](error-detail-design.md)). `netconfd` must still make the XPath
+  ([errors.md](errors.md)). `netconfd` must still make the XPath
   form of the path.
 - O3: gNMI samples (`Get`, `Set`, `Subscribe`) are not written. The gNMI specification sections
   3.5 (Subscribe) and the extensions are not read.

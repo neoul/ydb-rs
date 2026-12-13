@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// Which part refused (docs/error-model-design.md).
+/// Which part refused (docs/errors.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     /// The connection and the form of a message.
@@ -91,8 +91,8 @@ pub enum Error {
     AlreadyConnected(String),
     /// A synchronous IPC request did not complete in time.
     Timeout,
-    /// The hub or another peer answered with an error (docs/ipc-design.md,
-    /// "Error codes"): `code` is `no_owner`, `timeout`, `not_owner`, `busy`, ...
+    /// The hub or another peer answered with an error (docs/errors.md): `code` is
+    /// `no_owner`, `timeout`, `not_owner`, `busy`, ...
     Remote {
         /// The error code.
         code: String,
@@ -135,7 +135,7 @@ pub enum Error {
     Io(std::io::Error),
 }
 
-/// The fields of a refusal that the hub sends with its code (docs/error-detail-design.md).
+/// The fields of a refusal that the hub sends with its code (docs/errors.md).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ErrorDetail {
     /// Which part refused.
@@ -254,7 +254,7 @@ impl Error {
     }
 
     /// The class of the error, for a program. The hub and the library use the same codes
-    /// (docs/error-model-design.md).
+    /// (docs/errors.md).
     pub fn code(&self) -> &str {
         match self {
             Error::Yaml(_) | Error::Protocol(_) => "bad_request",

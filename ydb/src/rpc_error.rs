@@ -1,5 +1,5 @@
 //! The `rpc-error` of RFC 6241 §4.3: how [`crate::Yangdb`], the application layer, shows an
-//! error (docs/error-model-design.md).
+//! error (docs/errors.md).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

@@ -6,7 +6,7 @@ instructions under "Instructions" as the owner gives them.
 ## Project
 
 ydb-rs: Rust rewrite of libydb (YAML DataBlock). Cargo workspace: `ydb` (core
-crate, CLI `ydb`, hub `yhub`, peer `ypeer`). The C ABI (`ydb-ffi`) and the C, C++, Python
+crate, CLI `ydb`, hub `yhub`, peer `ypeer`) and `checks` (checks of the repository itself). The C ABI (`ydb-ffi`) and the C, C++, Python
 and TypeScript bindings were removed (see CHANGELOG.md). We build them again when we need
 them. See `README.md` for details.
 
@@ -14,9 +14,25 @@ them. See `README.md` for details.
 
 - Rust toolchain lives in `~/.cargo/bin`; add it to `PATH` if `cargo` is not found.
 - `make test` runs all tests (`make test-rust`).
+- The tests in `ydb/` check the product. The tests in `checks/` check the repository itself.
+  `make check-docs` runs the document checks only.
+  Run `make hooks` once for each clone. Then `git push` runs the document checks first.
 - Before finishing a change: `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`.
 
 ## Instructions
+
+- **Documents: one fact, one place.** `docs/README.md` is the index of the documents.
+  - Each topic has one document. Make a new document only for a new topic, and add it to the
+    index.
+  - Write a fact in one document only. In other documents, link to it. Do not copy its
+    tables. Errors are in `docs/errors.md`.
+  - When you move or delete a document, correct each reference to it in the same commit.
+  - Refer only to documents that git tracks.
+  - In a code comment, name a project document by its path, without a section number. Section
+    numbers of a standard stay (see "Standards" below).
+  - A document tells how the system is now. Git keeps the history.
+  - If a program can check a rule, add the check to `checks/`. `checks/tests/doc_links.rs`
+    checks the links, the index and the document paths in the source code.
 
 <!-- Add the owner's instructions below, one per bullet. -->
 

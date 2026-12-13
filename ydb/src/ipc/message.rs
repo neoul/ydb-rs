@@ -105,7 +105,7 @@ impl From<(Code, String)> for Fault {
 }
 
 /// The detail of a refusal with the layer and the tag that each error reply has
-/// (docs/error-model-design.md).
+/// (docs/errors.md).
 pub(crate) fn complete(code: Code, detail: Option<Box<ErrorDetail>>) -> Box<ErrorDetail> {
     let mut d = detail.unwrap_or_default();
     let (layer, tag) = of_code(code.as_str());

@@ -144,10 +144,8 @@ rollback of §5.2.2 (`INTERNAL`) is the rollback of the transaction.
 
 ## New errors
 
-| `Error` | NETCONF `error-tag` | Source |
-|---|---|---|
-| `DataExists` | `data-exists` | RFC 6241 §7.2 `create` |
-| `DataMissing` | `data-missing` | RFC 6241 §7.2 `delete` and `none` |
+`Error::DataExists` (a `create`) and `Error::DataMissing` (a `delete` or a `none`), RFC 6241
+§7.2. Their tags and codes are in [errors.md](errors.md).
 
 ## Remaining work
 

@@ -1,0 +1,41 @@
+# Documents of ydb-rs
+
+This is the index. Each topic has one document. The rules for documents are in
+[AGENTS.md](../AGENTS.md).
+
+## The system
+
+| Document | Content |
+|---|---|
+| [architecture.md](architecture.md) | the whole system, the hub between the management protocols and the device, open decisions |
+| [crates-design.md](crates-design.md) | the layers inside the `ydb` crate and the steps to split it |
+| [errors.md](errors.md) | **the one source for errors:** layers, fields, codes, tags, `rpc-error` |
+
+## IPC and the hub
+
+| Document | Content |
+|---|---|
+| [ipc-design.md](ipc-design.md) | the hub, providers and consumers, the wire messages, the settings of `yhub` |
+| [ipc-layers-design.md](ipc-layers-design.md) | the split into messages and operations |
+| [any-datastore-design.md](any-datastore-design.md) | the `any` write permission and its lock |
+| [schema-datastore-design.md](schema-datastore-design.md) | the YANG schema of a hub datastore |
+| [call-event-design.md](call-event-design.md) | the schema checks of `call` and `event` |
+| [persist-design.md](persist-design.md) | the saved data of a datastore |
+
+## Data and YANG
+
+| Document | Content |
+|---|---|
+| [yang-datastore-design.md](yang-datastore-design.md) | the plan of the store for YANG data (`Yangdb`) |
+| [yangdb-apply-design.md](yangdb-apply-design.md) | the edit operations for NETCONF and gNMI |
+| [xpath-design.md](xpath-design.md) | XPath for `when` and `must`, and its cost |
+| [protocol-mapping.md](protocol-mapping.md) | NETCONF messages and the hub messages for them |
+
+## Background
+
+| Document | Content |
+|---|---|
+| [yang-1.0-vs-1.1.md](yang-1.0-vs-1.1.md) | the changes of YANG 1.1 and what ydb-rs does |
+| [yang-standards.md](yang-standards.md) | the list of YANG standards |
+| [original-libydb.md](original-libydb.md) | what the code of the original libydb does |
+| [standards/README.md](standards/README.md) | the copies of the RFCs and YANG modules |

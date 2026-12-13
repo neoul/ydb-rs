@@ -1,5 +1,5 @@
 //! The error model: layers, the fields of one error, and the `rpc-error` of `Yangdb`
-//! (docs/error-model-design.md, RFC 6241 §4.3).
+//! (docs/errors.md, RFC 6241 §4.3).
 
 use ydb::schema::SchemaSet;
 use ydb::{Error, Layer, Store, Yangdb, Ydb};

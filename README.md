@@ -192,7 +192,32 @@ db.detach("/devices/device[name=*]/config")?;
 
 ## 오류
 
-Rust `Error` variant는 `ydb/src/error.rs`에 있습니다.
+library(`Error`)와 hub의 `reply`는 같은 필드를 씁니다. 전체 표(`code`, `error-tag`, YANG 위반, `rpc-error`)는 [docs/errors.md](docs/errors.md)에 있습니다.
+
+| layer | 거절한 부분 |
+|---|---|
+| `transport` | 연결과 message 형식 |
+| `protocol` | 누가, 언제, 어떤 값으로 요청할 수 있는가 (owner, lock, 시간 초과) |
+| `data` | tree의 내용 (이미 있음, 없음, 잘못된 경로) |
+| `schema` | YANG 규칙 |
+
+문구는 `<layer> <error-tag> (<code>): <path>: <message>` 형식입니다.
+
+```
+schema invalid-value (invalid): /n: `x` is not a valid uint8
+```
+
+프로그램은 문구가 아니라 `code`로 분기합니다. 경로는 library에서는 `.ports.limit`, IPC에서는 `/ports/limit` 형식입니다.
+
+```rust
+match e.code() {
+    "no_owner" => wait_for_provider(),
+    "invalid" => show(e.error_path(), e.message()),
+    _ => return Err(e),
+}
+```
+
+`Yangdb::rpc_error(&e).to_xml()`은 NETCONF의 `rpc-error`(RFC 6241 §4.3)를 만듭니다.
 
 ## libydb 대응표
 
