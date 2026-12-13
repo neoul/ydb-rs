@@ -10,6 +10,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`Peer::fd`:** a file descriptor for the event loop of a program. When it is readable, call
+  `Peer::poll` with `Duration::ZERO`. It also tells when a `ping` is due.
 - **Versions of a hub datastore:** `Peer::get` gives the version of the datastore, and
   `Peer::edit_if` changes it only if it has that version (error `version_mismatch`). The
   version follows the changes of configuration, as the entity-tag of RFC 8040 §3.4.1.

@@ -1657,3 +1657,89 @@ fn a_commit_changes_the_version_of_its_target() {
     ui.commit("candidate").unwrap();
     assert_ne!(version(&mut ui, "running"), running);
 }
+
+/// Is `fd` readable within `timeout`? This is what an event loop asks.
+fn readable(fd: std::os::fd::RawFd, timeout: Duration) -> bool {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = i32::try_from(timeout.as_millis()).unwrap();
+    let n = unsafe { libc::poll(&mut p, 1, ms) };
+    assert!(n >= 0, "{}", std::io::Error::last_os_error());
+    n == 1
+}
+
+#[test]
+fn the_fd_is_readable_only_when_something_arrived() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut ui, mut a) = (hub.peer("ui"), hub.peer("a"));
+    a.claim("main", "/x", 0, "stale").unwrap();
+    let sub = ui.subscribe("main", "/x/**", false).unwrap();
+    wait_for(
+        &mut ui,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    assert!(
+        !readable(ui.fd(), Duration::from_millis(100)),
+        "nothing yet"
+    );
+    a.merge("main", "/x/y", "1", false).unwrap();
+    assert!(readable(ui.fd(), Duration::from_secs(2)), "a change");
+    let got = ui.poll(Duration::ZERO).unwrap();
+    assert!(matches!(got[..], [Incoming::Change { .. }]), "{got:?}");
+    assert!(!readable(ui.fd(), Duration::from_millis(100)), "all taken");
+}
+
+#[test]
+fn what_arrived_during_a_call_makes_the_fd_readable() {
+    let hub = Hub::start(HubOptions::default());
+    let mut a = hub.peer("a");
+    a.claim("main", "/x", 0, "stale").unwrap();
+    let sub = a.subscribe("main", "/x/**", false).unwrap();
+    wait_for(
+        &mut a,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    // the change arrives before the reply of the edit, so the call reads it
+    a.merge("main", "/x/y", "1", false).unwrap();
+    assert!(readable(a.fd(), Duration::from_millis(100)));
+    let got = a.poll(Duration::ZERO).unwrap();
+    assert!(matches!(got[..], [Incoming::Change { .. }]), "{got:?}");
+    assert!(!readable(a.fd(), Duration::from_millis(100)));
+}
+
+#[test]
+fn a_peer_that_only_watches_its_fd_keeps_its_lease() {
+    let hub = Hub::start(HubOptions::default());
+    let mut o = PeerOptions::new("loop");
+    o.lease_ms = Some(600);
+    let mut p = Peer::connect(&hub.addr, o).unwrap();
+    p.claim("main", "/x", 0, "remove").unwrap();
+    p.merge("main", "/x", "1", false).unwrap();
+    // an event loop: wait for the fd, then serve the peer without waiting
+    let end = std::time::Instant::now() + Duration::from_secs(2);
+    let mut wakes = 0;
+    while std::time::Instant::now() < end {
+        if readable(p.fd(), Duration::from_millis(100)) {
+            wakes += 1;
+            assert_eq!(p.poll(Duration::ZERO).unwrap(), []);
+        }
+    }
+    assert!((5..50).contains(&wakes), "woke {wakes} times in 2 s");
+    let mut ui = hub.peer("ui");
+    assert_eq!(ui.get("main", "/x").unwrap().yaml.unwrap().trim(), "1");
+}
+
+#[test]
+fn the_fd_stays_readable_after_the_hub_is_gone() {
+    let hub = Hub::start(HubOptions::default());
+    let mut p = hub.peer("a");
+    let fd = p.fd();
+    drop(hub);
+    assert!(readable(fd, Duration::from_secs(2)));
+    assert!(p.poll(Duration::ZERO).is_err());
+    assert!(readable(fd, Duration::from_millis(100)));
+    assert!(p.poll(Duration::ZERO).is_err());
+}

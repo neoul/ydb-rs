@@ -469,6 +469,17 @@ request got no answer in time.
 time-out is a little longer, so that the `timeout` of the hub arrives first. It fails with the
 error codes above, and with `connection_lost` when the connection to the hub closes.
 
+`Peer::fd` is for a program with its own event loop. When the fd is readable, the program calls
+`poll` with `Duration::ZERO`. The fd is the `epoll` fd of the peer. It holds the socket and a
+`timerfd`, so it is readable in three cases:
+
+- a message arrived,
+- a message waits in the peer, because another function read it,
+- a `ping` is due, at one third of the lease after the last message of the peer.
+
+After the connection is lost it stays readable, and `poll` gives the error. The other
+functions of `Peer` still block. `timerfd` is Linux only.
+
 ### Acknowledgement scope (`edit`)
 
 The parameter `ack` of `edit` says what the `reply` confirms.
@@ -886,6 +897,8 @@ specifications (which are not in `docs/standards/`):
 
 ### The limits of the first hub
 
+- **No fd for a hub in a daemon:** `HubServer` has `run` and `run_once`, and no fd. A daemon
+  with its own event loop and a hub inside it cannot watch the hub.
 - **TODO, one version for each datastore:** a change of any node changes the version. So a
   conditional `edit` can fail because of a change that has no relation to it. A version for
   each node can solve this (RFC 8040 §3.5.2 recommends an entity-tag for each resource).

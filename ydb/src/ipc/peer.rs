@@ -9,8 +9,10 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
+use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
@@ -172,6 +174,35 @@ pub struct DatastoreInfo {
     pub commit_to: Option<String>,
 }
 
+/// A `timerfd` of one shot.
+struct Timer(OwnedFd);
+
+impl Timer {
+    fn new() -> io::Result<Timer> {
+        let flags = libc::TFD_NONBLOCK | libc::TFD_CLOEXEC;
+        // SAFETY: the call takes no pointer.
+        let fd = unsafe { libc::timerfd_create(libc::CLOCK_MONOTONIC, flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the fd is new, and nothing else owns it.
+        Ok(Timer(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    /// Expire after `wait`. This clears an expiry that was not read.
+    fn set(&self, wait: Duration) {
+        // zero would disarm the timer
+        let wait = wait.max(Duration::from_nanos(1));
+        // SAFETY: all zero is a valid `itimerspec`.
+        let mut t: libc::itimerspec = unsafe { std::mem::zeroed() };
+        t.it_value.tv_sec = wait.as_secs() as libc::time_t;
+        t.it_value.tv_nsec = wait.subsec_nanos() as libc::c_long;
+        // SAFETY: the fd is a timerfd, and `t` is valid for the call.
+        let r = unsafe { libc::timerfd_settime(self.0.as_raw_fd(), 0, &t, std::ptr::null_mut()) };
+        debug_assert_eq!(r, 0, "{}", io::Error::last_os_error());
+    }
+}
+
 /// A connection to the hub.
 pub struct Peer {
     /// The `max_frame` of the handshake.
@@ -179,6 +210,8 @@ pub struct Peer {
     chan: Box<dyn Channel>,
     poll: Poll,
     events: Events,
+    /// Makes the fd of `poll` readable when there is work and the socket has nothing.
+    timer: Timer,
     id: String,
     hub_id: String,
     datastores: Vec<DatastoreInfo>,
@@ -224,11 +257,18 @@ impl Peer {
         let poll = Poll::new()?;
         poll.registry()
             .register(chan.source(), Token(0), Interest::READABLE)?;
+        let timer = Timer::new()?;
+        poll.registry().register(
+            &mut SourceFd(&timer.0.as_raw_fd()),
+            Token(1),
+            Interest::READABLE,
+        )?;
         let now = Instant::now();
         let mut peer = Peer {
             chan,
             poll,
             events: Events::with_capacity(64),
+            timer,
             id: String::new(),
             hub_id: String::new(),
             datastores: Vec::new(),
@@ -275,6 +315,8 @@ impl Peer {
                                 commit_to: i.commit_to,
                             })
                             .collect();
+                        // the lease is known now
+                        peer.arm();
                         Ok(peer)
                     }
                     Message::Session(Session::Error(e)) => Err(Error::Remote {
@@ -321,6 +363,24 @@ impl Peer {
         self.lease
     }
 
+    /// A file descriptor for the event loop of the program. When it is readable, call
+    /// [`Peer::poll`] with `Duration::ZERO`. It becomes readable when a message arrives,
+    /// when a message waits in the peer, and when a `ping` is due. It stays readable after
+    /// the connection is lost. Only watch it: do not read, write or close it.
+    pub fn fd(&self) -> RawFd {
+        self.poll.as_raw_fd()
+    }
+
+    /// Set the timer for what [`Peer::fd`] must tell next.
+    fn arm(&self) {
+        let wait = if self.closed || !self.inbox.is_empty() {
+            Duration::ZERO
+        } else {
+            (self.lease / 3).saturating_sub(self.last_sent.elapsed())
+        };
+        self.timer.set(wait);
+    }
+
     fn send(&mut self, m: &Message) -> Result<()> {
         if self.closed {
             return Err(Error::NotConnected("the hub closed the connection".into()));
@@ -348,6 +408,7 @@ impl Peer {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        self.arm();
         Ok(())
     }
 
@@ -491,7 +552,9 @@ impl Peer {
             from: None,
             op,
         })?;
-        Ok((id, self.wait_reply(id, timeout)?))
+        let reply = self.wait_reply(id, timeout);
+        self.arm();
+        Ok((id, reply?))
     }
 
     /// Send a request whose reply carries nothing.
@@ -806,6 +869,12 @@ impl Peer {
     /// Serve the connection for up to `timeout` and return what arrived that
     /// no call was waiting for. Returns early when something arrived.
     pub fn poll(&mut self, timeout: Duration) -> Result<Vec<Incoming>> {
+        let got = self.serve(timeout);
+        self.arm();
+        got
+    }
+
+    fn serve(&mut self, timeout: Duration) -> Result<Vec<Incoming>> {
         let deadline = Instant::now() + timeout;
         loop {
             if !self.inbox.is_empty() {
