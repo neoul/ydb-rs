@@ -117,7 +117,8 @@ The other settings do not depend on the write permission: `schema`, `validate` (
 `full`) and `persist` (a file). `schema` and `validate` are built
 ([schema-datastore-design.md](schema-datastore-design.md)). `persist` is built
 ([persist-design.md](persist-design.md)). `content` and `config_from` are built
-([datastore-pair-design.md](datastore-pair-design.md)).
+([datastore-pair-design.md](datastore-pair-design.md)). `message_defaults` is built
+([call-event-design.md](call-event-design.md)).
 
 ### Operations
 
@@ -885,6 +886,7 @@ datastores:
     write_permission: any
     schema: device       # optional; the key is absent for a schemaless datastore
     content: config      # `all` or `config`
+    message_defaults: keep # `keep` or `add`
   - name: operational
     write_permission: owner
     schema: device

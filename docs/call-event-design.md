@@ -50,6 +50,42 @@ The hub reads the datastore that the message names. For a server with NMDA this 
 state. §6.1 updates RFC 7950 §6.4.1, which also names the `running` datastore. See
 [datastore-pair-design.md](datastore-pair-design.md).
 
+## Default values as an option
+
+The owner decided on 2026-12-13 that this is an option. It is built.
+
+**Setting of a datastore:** `message_defaults=keep|add`. The default is `keep`, which is the
+behavior today. It needs a schema.
+
+```sh
+yhub --schema sys=sys.yang -D main:schema=sys,message_defaults=add
+```
+
+```yaml
+# the caller sends                     # the owner gets, with `add`
+payload: {delay: 5}                    payload: {delay: 5, force: "false", at: {unit: s}}
+```
+
+With `add`, the hub adds the default values to the input of a `call`, to the output in its
+reply and to the content of an `event`. It does this after the check of the message.
+
+| Rule | Source (RFC 7950) |
+|---|---|
+| a `leaf` without a value gets the default of the leaf, or else of its type | §7.6.1, §7.14.2 |
+| a `leaf-list` without a value gets its default values | §7.7.2 |
+| a non-presence container is made if it holds a default | §7.5.1, §7.6.1 |
+| in a `choice`, only the case that has data, or else the default case | §7.6.1 |
+| no default below a `when` that is false, or for a disabled `if-feature` | §7.6.1 |
+| no list entry and no presence container is made | §7.6.1 |
+
+- A value that the sender gave stays as it is.
+- A message without a payload gets a payload if there is a default.
+- RFC 7950 asks the server to behave as if an input default is present (§7.14.2), and the
+  client for an output default (§7.14.3). With `add`, the hub does this for the receiver.
+  With `keep`, the program of the receiver does it.
+- The `welcome` message gives `message_defaults`, so that a program knows if it must add
+  the values itself.
+
 ## Cost
 
 Measured on 2026-12-13 with `cargo test --release -p ydb --lib measure_call_check --
@@ -70,8 +106,6 @@ Each row of the table of messages has a success case and a failure case.
 
 ## Remaining work
 
-- **open (the owner wants to think more, 2026-12-13): default values.** The hub does not add
-  the defaults of an input, an output or a notification to the payload. A leaf that is not
-  there stays away. RFC 7950 §7.14.2, §7.14.3 and §7.16 require that the receiver behaves as
-  if the default is there. Either the program of the receiver does it, or the hub fills it in.
+- **Default values:** with `keep`, the program that gets a message adds them itself. The
+  crate has no function for this.
 - an `action` or `notification` of a mounted schema is not checked here (the hub has no mounts)

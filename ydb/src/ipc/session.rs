@@ -109,6 +109,8 @@ pub(crate) struct Datastore {
     pub content: String,
     /// The datastore whose configuration this one shows in use.
     pub config_from: Option<String>,
+    /// `keep` or `add`: does the hub add default values to `call` and `event` messages?
+    pub message_defaults: String,
 }
 
 /// The hub's answer to an acceptable `hello`.
@@ -306,6 +308,10 @@ fn welcome_from(v: &Value) -> Result<Welcome, String> {
                         None => "all".to_owned(),
                         Some(_) => text(i, "content")?.to_owned(),
                     },
+                    message_defaults: match i.get("message_defaults") {
+                        None => "keep".to_owned(),
+                        Some(_) => text(i, "message_defaults")?.to_owned(),
+                    },
                     config_from: match i.get("config_from") {
                         None => None,
                         Some(_) => Some(text(i, "config_from")?.to_owned()),
@@ -402,6 +408,10 @@ impl Session {
                                     m.push(("schema".into(), Value::scalar(s)));
                                 }
                                 m.push(("content".into(), Value::scalar(&i.content)));
+                                m.push((
+                                    "message_defaults".into(),
+                                    Value::scalar(&i.message_defaults),
+                                ));
                                 if let Some(c) = &i.config_from {
                                     m.push(("config_from".into(), Value::scalar(c)));
                                 }
@@ -601,6 +611,7 @@ mod tests {
                     schema: None,
                     content: "all".into(),
                     config_from: None,
+                    message_defaults: "keep".into(),
                 },
                 Datastore {
                     name: "running".into(),
@@ -608,6 +619,7 @@ mod tests {
                     schema: Some("device".into()),
                     content: "config".into(),
                     config_from: Some("main".into()),
+                    message_defaults: "add".into(),
                 },
             ],
         }

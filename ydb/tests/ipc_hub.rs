@@ -81,6 +81,7 @@ fn a_peer_gets_an_id_and_sees_the_datastores() {
             schema: None,
             content: "all".into(),
             config_from: None,
+            message_defaults: "keep".into(),
         }]
     );
     assert_eq!(p.lease(), Duration::from_millis(10_000));
@@ -715,4 +716,182 @@ fn saved_state_stops_a_datastore_that_now_takes_configuration_only() {
     assert!(e.contains("config false"), "{e}");
     assert!(HubServer::new(pair_options("saved", vec![saved(None)])).is_ok());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+const DEFAULTS_MODULE: &str = r#"
+module def {
+  yang-version 1.1;
+  namespace "urn:def";
+  prefix d;
+  typedef percent { type uint8; default 50; }
+  grouping at { container at { leaf unit { type string; default s; } } }
+  container svc {
+    action reset {
+      input {
+        leaf delay { type uint8; }
+        leaf force { type boolean; default false; }
+        leaf load { type percent; }
+        uses at;
+        leaf-list tag { type string; default a; default b; }
+        list step {
+          key n;
+          leaf n { type uint8; }
+          leaf ms { type uint16; default 10; }
+        }
+        choice how {
+          default soft;
+          case soft { leaf grace { type uint8; default 3; } }
+          case hard { leaf power { type boolean; } leaf wipe { type boolean; default true; } }
+        }
+        leaf why { when "../force = 'true'"; type string; default forced; }
+        container extra { presence "p"; leaf x { type string; default y; } }
+      }
+      output { leaf code { type uint8; default 0; } }
+    }
+    notification done { leaf ok { type boolean; default true; } }
+  }
+}
+"#;
+
+fn defaults_options(name: &str, message_defaults: Option<&str>) -> HubOptions {
+    let dir = std::env::temp_dir().join(format!("ydb-def-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("def.yang");
+    std::fs::write(&file, DEFAULTS_MODULE).unwrap();
+    HubOptions {
+        schemas: vec![SchemaSpec {
+            name: "def".into(),
+            files: vec![file],
+            search: vec![],
+        }],
+        datastores: vec![DatastoreSpec {
+            schema: Some("def".into()),
+            message_defaults: message_defaults.map(str::to_owned),
+            ..DatastoreSpec::owner("main")
+        }],
+        ..HubOptions::default()
+    }
+}
+
+/// The input, the reply and the event that the other side gets.
+fn messages_with(hub: &Hub, input: Option<&str>) -> (Option<String>, Option<String>, String) {
+    let mut owner = hub.peer("svc");
+    let mut ui = hub.peer("ui");
+    owner.claim("main", "/svc", 0, "stale").unwrap();
+    let sub = ui.subscribe("main", "/svc/**", false).unwrap();
+    wait_for(
+        &mut ui,
+        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+    );
+    let t = std::thread::spawn(move || {
+        let Incoming::Call(r) = wait_for(&mut owner, |i| matches!(i, Incoming::Call(_))) else {
+            unreachable!()
+        };
+        owner.respond(&r, None).unwrap();
+        owner.event("main", "/svc/done", "{}").unwrap();
+        r.payload
+    });
+    let reply = ui
+        .call("main", "/svc/reset", input, Duration::from_secs(5))
+        .unwrap();
+    let Incoming::Event { yaml, .. } = wait_for(&mut ui, |i| matches!(i, Incoming::Event { .. }))
+    else {
+        unreachable!()
+    };
+    (t.join().unwrap(), reply, yaml.unwrap_or_default())
+}
+
+fn fields(yaml: &str) -> Vec<String> {
+    yaml.split_whitespace().map(str::to_owned).collect()
+}
+
+fn same_data(got: &str, want: &str) {
+    let tree = |y: &str| {
+        let mut db = ydb::Ydb::new("t");
+        db.write(y).unwrap();
+        let mut lines = fields(&db.root().to_yaml());
+        lines.sort();
+        lines
+    };
+    assert_eq!(tree(got), tree(want), "got:\n{got}");
+}
+
+#[test]
+fn the_hub_adds_the_default_values_if_the_datastore_asks_for_it() {
+    let hub = Hub::start(defaults_options("add", Some("add")));
+    assert_eq!(hub.peer("x").datastores()[0].message_defaults, "add");
+    let (input, reply, event) = messages_with(&hub, Some("{delay: 5, step: [{n: 1}]}"));
+    same_data(
+        &input.unwrap(),
+        "{delay: 5, force: 'false', load: 50, at: {unit: s}, tag: [a, b], \
+         step: [{n: 1, ms: 10}], grace: 3}",
+    );
+    same_data(&reply.unwrap(), "{code: 0}");
+    same_data(&event, "{ok: 'true'}");
+}
+
+#[test]
+fn a_given_value_stays_and_a_false_when_or_another_case_gets_no_default() {
+    let hub = Hub::start(defaults_options("given", Some("add")));
+    let (input, ..) = messages_with(&hub, Some("{force: true, load: 9, tag: [z], power: true}"));
+    same_data(
+        &input.unwrap(),
+        "{force: 'true', load: 9, tag: [z], power: 'true', wipe: 'true', at: {unit: s}, why: forced}",
+    );
+}
+
+#[test]
+fn without_the_setting_the_hub_keeps_each_message() {
+    for (n, setting) in [None, Some("keep")].into_iter().enumerate() {
+        let hub = Hub::start(defaults_options(&format!("keep{n}"), setting));
+        let (input, reply, _) = messages_with(&hub, Some("{delay: 5}"));
+        same_data(&input.unwrap(), "{delay: 5}");
+        assert_eq!(reply.as_deref().map(str::trim).unwrap_or(""), "");
+    }
+}
+
+#[test]
+fn an_invalid_message_or_setting_is_refused() {
+    let hub = Hub::start(defaults_options("bad", Some("add")));
+    let mut owner = hub.peer("svc");
+    owner.claim("main", "/svc", 0, "stale").unwrap();
+    let e = hub
+        .peer("ui")
+        .call(
+            "main",
+            "/svc/reset",
+            Some("{delay: x}"),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), "invalid", "{e}");
+    let why = |o| match HubServer::new(o) {
+        Ok(_) => panic!("the hub started"),
+        Err(e) => e.to_string(),
+    };
+    let e = why(defaults_options("bad2", Some("all")));
+    assert!(e.contains("`keep` or `add`"), "{e}");
+    let mut o = defaults_options("bad3", Some("add"));
+    o.datastores[0].schema = None;
+    assert!(why(o).contains("needs a schema"));
+}
+
+#[test]
+fn a_reply_is_checked_below_a_container_without_data() {
+    let hub = Hub::start(defaults_options("reply", None));
+    let mut owner = hub.peer("svc");
+    owner.claim("main", "/svc", 0, "stale").unwrap();
+    let t = std::thread::spawn(move || {
+        let Incoming::Call(r) = wait_for(&mut owner, |i| matches!(i, Incoming::Call(_))) else {
+            unreachable!()
+        };
+        owner.respond(&r, Some("{code: x}")).unwrap();
+        owner
+    });
+    let e = hub
+        .peer("ui")
+        .call("main", "/svc/reset", None, Duration::from_secs(5))
+        .unwrap_err();
+    assert_eq!(e.code(), "invalid", "{e}");
+    t.join().unwrap();
 }

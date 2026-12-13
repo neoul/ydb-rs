@@ -38,6 +38,7 @@ impl Schemas {
     ) -> Result<TreeStore, String> {
         let mut store = self.checked(d, permission)?;
         store.only_config(d.content == "config");
+        store.add_message_defaults(d.message_defaults == "add");
         self.open(d, &mut store)?;
         Ok(store)
     }

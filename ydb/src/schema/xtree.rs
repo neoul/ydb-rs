@@ -1082,14 +1082,15 @@ impl SchemaSet {
         }
     }
 
-    fn validate_operation(
-        &self,
-        data: &Node,
+    /// The data tree with the operation instance in it, the schema node of the operation
+    /// and the path of the node it belongs to.
+    fn operation_tree<'a>(
+        &'a self,
+        data: &'a Node,
         op: &Path,
         part: OpPart,
-        params: &Node,
-        strict: bool,
-    ) -> crate::Result<Vec<Issue>> {
+        params: &'a Node,
+    ) -> crate::Result<(&'a SNode, Path, Tree<'a>)> {
         let what = if part == OpPart::Notification {
             "a notification"
         } else {
@@ -1124,6 +1125,49 @@ impl SchemaSet {
             part,
         });
         tree.operation.set(true);
+        Ok((s, parent, tree))
+    }
+
+    /// The default values that `params` does not have (RFC 7950 §7.6.1, §7.7.2, §7.14):
+    /// the path below the operation and the value. `params` must be valid.
+    pub(crate) fn operation_defaults(
+        &self,
+        data: &Node,
+        op: &Path,
+        part: OpPart,
+        params: &Node,
+    ) -> crate::Result<Vec<(Vec<Seg>, String)>> {
+        fn walk(node: &DNode<'_>, below: usize, out: &mut Vec<(Vec<Seg>, String)>) {
+            // what a false `when` hides has no default (§7.6.1)
+            for child in node.children().into_iter().filter(XNode::visible) {
+                match (child.0.node, &child.0.default) {
+                    (None, Some(d)) => out.push((child.0.segs[below..].to_vec(), d.clone())),
+                    _ => walk(&child, below, out),
+                }
+            }
+        }
+        let (s, parent, tree) = self.operation_tree(data, op, part, params)?;
+        let root = DNode::root(&tree);
+        let mut out = Vec::new();
+        if let Some(node) = root.find(&parent).and_then(|p| {
+            p.children()
+                .into_iter()
+                .find(|c| c.0.snode.is_some_and(|x| std::ptr::eq(x, s)))
+        }) {
+            walk(&node, node.0.segs.len(), &mut out);
+        }
+        Ok(out)
+    }
+
+    fn validate_operation(
+        &self,
+        data: &Node,
+        op: &Path,
+        part: OpPart,
+        params: &Node,
+        strict: bool,
+    ) -> crate::Result<Vec<Issue>> {
+        let (s, parent, tree) = self.operation_tree(data, op, part, params)?;
         let io = match part {
             OpPart::Input => s.children.iter().find(|c| matches!(c.kind, SKind::Input)),
             OpPart::Output => s.children.iter().find(|c| matches!(c.kind, SKind::Output)),

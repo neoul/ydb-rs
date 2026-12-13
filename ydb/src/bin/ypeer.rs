@@ -172,6 +172,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 if d.content != "all" {
                     settings.push_str(&format!(", content {}", d.content));
                 }
+                if d.message_defaults != "keep" {
+                    settings.push_str(&format!(", message defaults {}", d.message_defaults));
+                }
                 if let Some(c) = &d.config_from {
                     settings.push_str(&format!(", config from {c}"));
                 }
@@ -314,6 +317,7 @@ mod tests {
             schema: None,
             content: "all".into(),
             config_from: None,
+            message_defaults: "keep".into(),
         }
     }
 

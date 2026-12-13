@@ -29,7 +29,7 @@ pub mod types;
 mod version;
 mod xml;
 pub use cbor::Cbor;
-mod xtree;
+pub(crate) mod xtree;
 pub use xtree::XValue;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
