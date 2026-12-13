@@ -76,6 +76,5 @@ Not built:
 
 - partial lock (RFC 5717), a time limit for a lock, permission to write (O6)
 - a session id for the lock holder (O5)
-- schema, validation, `candidate`, `commit`, `copy` (approach C)
-- saved data (`persist`): the data of an `any` datastore is lost when the hub stops
+- `candidate`, `commit`, `copy` (approach C, see [candidate-design.md](candidate-design.md))
 - events in an `any` datastore
