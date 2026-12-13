@@ -99,29 +99,38 @@ test("an aborted signal sends nothing", async (t) => {
   await quiet(p);
 });
 
-test("abort a call that waits for its turn", async (t) => {
-  const { p, ui } = await owner(t);
-  const first = ui.call("main", "/x", "1");
-  const call = await next(p, "call");
-  const abort = new AbortController();
-  const second = ui.call("main", "/x", "2", { signal: abort.signal });
-  abort.abort();
-  await assert.rejects(second, { name: "AbortError" });
-  await p.respond(call, "done");
-  await first;
-  await quiet(p);
-});
-
-// The library cannot stop a call that was sent, so `call` waits for its end.
-test("abort does not end a call that was sent", async (t) => {
+test("abort ends a call that was sent", async (t) => {
   const { p, ui } = await owner(t);
   const abort = new AbortController();
   const reply = ui.call("main", "/x", "q", { signal: abort.signal });
   const call = await next(p, "call");
   abort.abort();
-  assert.equal(await Promise.race([reply.then(() => "ended"), sleep(100, "waits")]), "waits");
-  await p.respond(call, "done");
+  await assert.rejects(reply, { name: "AbortError" });
+  assert.equal((await next(p, "cancelled")).id, call.id);
+});
+
+test("calls of one peer run at once", async (t) => {
+  const { p, ui } = await owner(t);
+  const first = ui.call("main", "/x", "1");
+  const call = await next(p, "call");
+  await ui.get("main", "/x");
+  const second = ui.call("main", "/x", "2");
+  await p.respond(await next(p, "call"), "two");
+  assert.match((await second)!, /^two/);
+  await p.respond(call, "one");
+  assert.match((await first)!, /^one/);
+});
+
+test("close waits for the replies", async (t) => {
+  const { p, ui } = await owner(t);
+  const reply = ui.call("main", "/x", "q");
+  const merge = ui.merge("shared", "/s", "1");
+  const closed = ui.close();
+  await p.respond(await next(p, "call"), "done");
   assert.match((await reply)!, /^done/);
+  await merge.catch((error) => assert.equal(error.kind, "remote"));
+  await closed;
+  await refused(ui.get("main", "/x"), "invalid");
 });
 
 test("a quiet peer keeps its lease", async (t) => {

@@ -5,7 +5,7 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 
 import { array, koffi, load } from "./abi.ts";
 import {
-  ERROR_KINDS, KINDS, ON_LOST, OPS,
+  ERROR_KINDS, KINDS, ON_LOST, OPS, REQUESTS,
   type Change, type EditOptions, type Event, type Failure, type Options,
 } from "./types.ts";
 import { wait, type Pipe } from "./wake.ts";
@@ -50,16 +50,18 @@ const c = load();
 
 // The error detail is of this thread.
 function check(status: number): void {
-  if (status === 0) return;
-  const e = koffi.decode(c.lastError(), "ydbx_error");
-  throw new Refused({
+  if (status !== 0) throw new Refused(failureOf(status, koffi.decode(c.lastError(), "ydbx_error")));
+}
+
+function failureOf(status: number, e: any): Failure {
+  return {
     kind: ERROR_KINDS[status - 1] ?? "failed",
     message: e.message ?? "",
     code: e.code ?? "",
     errorTag: e.error_tag ?? "",
     errorAppTag: e.error_app_tag ?? "",
     errorPath: e.error_path ?? "",
-  });
+  };
 }
 
 // Call `run` with an out pointer, decode the result and free it.
@@ -88,63 +90,151 @@ function connect(): unknown {
   return out[0];
 }
 
-function events(peer: unknown): Event[] {
-  return result(
-    (out) => c.poll(peer, 0, out),
-    "ydbx_events",
-    c.eventsFree,
-    (found) =>
-      array(found.items, "ydbx_event", found.count).map((e) => ({
-        kind: KINDS[e.kind],
-        sub: Number(e.sub),
-        id: Number(e.id),
-        timeoutMs: Number(e.timeout_ms),
-        from: e.from ?? "",
-        datastore: e.datastore ?? "",
-        path: e.path ?? "",
-        yaml: e.yaml,
-        code: e.code ?? "",
-        message: e.message ?? "",
-      })),
-  );
-}
-
-function operations(peer: unknown): Record<string, (...args: any[]) => unknown> {
-  // the functions that take only strings
-  const plain = (run: (...args: any[]) => number) => (...args: string[]) => check(run(peer, ...args.map(text)));
-  return {
-    unclaim: plain(c.unclaim),
-    lock: plain(c.lock),
-    unlock: plain(c.unlock),
-    commit: plain(c.commit),
-    discard: plain(c.discard),
-    validate: plain(c.validate),
-    delete: plain(c.delete),
-    remove: plain(c.remove),
-    sendEvent: plain(c.eventSend),
-    claim: (datastore, path, priority: number, onLost: string) => {
+// The arguments of a request, as the members of ydbx_request that are not 0.
+function fields(op: string, args: any[]): Record<string, unknown> {
+  const [datastore, path] = args;
+  switch (op) {
+    case "claim": {
+      const [, , priority, onLost] = args;
       if (!Number.isSafeInteger(priority)) throw invalid("the priority must be an integer");
-      check(c.claim(peer, text(datastore), text(path), priority, position(ON_LOST, onLost)));
-    },
-    edit: (datastore, changes: Change[], options: EditOptions) => {
+      return { datastore: text(datastore), path: text(path), priority, on_lost: position(ON_LOST, onLost) };
+    }
+    case "lock":
+    case "unlock":
+    case "commit":
+    case "discard":
+    case "validate":
+      return { datastore: text(datastore) };
+    case "unclaim":
+    case "get":
+      return { datastore: text(datastore), path: text(path) };
+    case "edit": {
+      const [, changes, options] = args as [string, Change[], EditOptions];
       const list = changes.map((change) => ({
         op: position(OPS, change.op),
         path: text(change.path),
         yaml: optional(change.yaml),
       }));
-      check(c.edit(peer, text(datastore), list, list.length, optional(options.ifVersion), options.ignoreNotOwner ? 1 : 0));
+      return {
+        datastore: text(datastore),
+        changes: list.length > 0 ? list : null,
+        change_count: list.length,
+        if_version: optional(options.ifVersion),
+        flags: options.ignoreNotOwner ? 1 : 0,
+      };
+    }
+    case "sendEvent":
+      return { datastore: text(datastore), path: text(path), yaml: text(args[2]) };
+    case "subscribe":
+      return { datastore: text(datastore), path: text(path), initial: args[2] ? 1 : 0 };
+    case "unsubscribe":
+      return { sub: count(args[0]) };
+    case "call":
+      return { datastore: text(datastore), path: text(path), yaml: optional(args[2]), timeout_ms: count(args[3]) };
+    default: // peers
+      return { name: optional(args[0]) };
+  }
+}
+
+function request(op: string, args: unknown[]): Record<string, unknown> {
+  // delete and remove are edits of one change
+  if (op === "delete" || op === "remove") {
+    return request("edit", [args[0], [{ op, path: args[1] }], {}]);
+  }
+  return {
+    kind: REQUESTS.indexOf(op),
+    datastore: null,
+    path: null,
+    yaml: null,
+    name: null,
+    priority: 0,
+    on_lost: 0,
+    changes: null,
+    change_count: 0,
+    if_version: null,
+    flags: 0,
+    initial: 0,
+    sub: 0,
+    timeout_ms: 0,
+    ...fields(op, args),
+  };
+}
+
+function content(pointer: unknown) {
+  const found = koffi.decode(pointer, "ydbx_content");
+  return { yaml: found.yaml, stale: array(found.stale, "str", found.stale_count), version: found.version ?? "" };
+}
+
+function peers(pointer: unknown) {
+  const found = koffi.decode(pointer, "ydbx_peers");
+  return array(found.items, "ydbx_peer_summary", found.count).map((p) => ({
+    id: p.id,
+    name: p.name,
+    roles: array(p.roles, "str", p.role_count),
+    transport: p.transport,
+    info: Object.fromEntries(array(p.info, "ydbx_pair", p.info_count).map((i) => [i.name, i.value])),
+  }));
+}
+
+// A request that waits for its reply. `seq` is the number of the main thread.
+interface Sent {
+  seq: number;
+  op: string;
+}
+
+function answer(sent: Sent, id: number, reply: any): void {
+  const { seq, op } = sent;
+  if (reply.status !== 0) {
+    port.postMessage({ type: "error", seq, failure: failureOf(reply.status, koffi.decode(reply.error, "ydbx_error")) });
+    return;
+  }
+  let value: unknown;
+  if (op === "get") value = content(reply.content);
+  else if (op === "call") value = reply.yaml;
+  else if (op === "peers") value = peers(reply.peers);
+  else if (op === "subscribe") value = id;
+  port.postMessage({ type: "result", seq, value });
+}
+
+// What arrived: the replies go to their requests, the rest are events.
+function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
+  return result(
+    (out) => c.poll(peer, 0, out),
+    "ydbx_events",
+    c.eventsFree,
+    (found) => {
+      const list: Event[] = [];
+      for (const e of array(found.items, "ydbx_event", found.count)) {
+        const id = Number(e.id);
+        if (KINDS[e.kind] === undefined) {
+          const waiting = sent.get(id);
+          if (waiting) {
+            sent.delete(id);
+            answer(waiting, id, koffi.decode(e.reply, "ydbx_reply"));
+          }
+          continue;
+        }
+        list.push({
+          kind: KINDS[e.kind],
+          sub: Number(e.sub),
+          id,
+          timeoutMs: Number(e.timeout_ms),
+          from: e.from ?? "",
+          datastore: e.datastore ?? "",
+          path: e.path ?? "",
+          yaml: e.yaml,
+          code: e.code ?? "",
+          message: e.message ?? "",
+        });
+      }
+      return list;
     },
-    get: (datastore, path) =>
-      result(
-        (out) => c.get(peer, text(datastore), text(path), out),
-        "ydbx_content",
-        c.contentFree,
-        (found) => ({
-          yaml: found.yaml,
-          stale: array(found.stale, "str", found.stale_count),
-          version: found.version ?? "",
-        }),
-      ),
+  );
+}
+
+// The functions that answer at once.
+function operations(peer: unknown): Record<string, (...args: any[]) => unknown> {
+  return {
     datastores: () =>
       result(
         (out) => c.getDatastores(peer, out),
@@ -161,36 +251,6 @@ function operations(peer: unknown): Record<string, (...args: any[]) => unknown> 
             commitTo: d.commit_to,
           })),
       ),
-    peers: (name) =>
-      result(
-        (out) => c.listPeers(peer, optional(name), out),
-        "ydbx_peers",
-        c.peersFree,
-        (found) =>
-          array(found.items, "ydbx_peer_summary", found.count).map((p) => ({
-            id: p.id,
-            name: p.name,
-            roles: array(p.roles, "str", p.role_count),
-            transport: p.transport,
-            info: Object.fromEntries(array(p.info, "ydbx_pair", p.info_count).map((i) => [i.name, i.value])),
-          })),
-      ),
-    subscribe: (datastore, pattern, initial: boolean) => {
-      const sub = [0];
-      check(c.subscribe(peer, text(datastore), text(pattern), initial ? 1 : 0, sub));
-      return Number(sub[0]);
-    },
-    unsubscribe: (sub) => check(c.unsubscribe(peer, count(sub))),
-    call: (datastore, path, yaml, timeoutMs) => {
-      const out = [null];
-      check(c.call(peer, text(datastore), text(path), optional(yaml), count(timeoutMs), out));
-      if (!out[0]) return null;
-      try {
-        return koffi.decode.string(out[0]);
-      } finally {
-        c.stringFree(out[0]);
-      }
-    },
     respond: (from, id, yaml) => check(c.respond(peer, text(from), count(id), optional(yaml))),
     respondError: (from, id, code, message) =>
       check(c.respondError(peer, text(from), count(id), text(code), text(message))),
@@ -204,18 +264,39 @@ function failure(error: unknown): Failure {
 
 // This function returns only after `close`. It does not use the event loop of the thread.
 function serve(peer: unknown): void {
-  const run = operations(peer);
+  const direct = operations(peer);
+  const sent = new Map<number, Sent>(); // by the id of the request
   const { pipe } = workerData as { pipe: Pipe };
   let fd: number = c.fd(peer);
+  let closing: number | null = null;
   // send what arrived to the main thread
-  const receive = () => {
+  const pass = () => {
     if (fd < 0) return;
     try {
-      const list = events(peer);
+      const list = receive(peer, sent);
       if (list.length > 0) port.postMessage({ type: "events", events: list });
     } catch (error) {
       fd = -1; // the connection is lost
-      port.postMessage({ type: "lost", failure: failure(error) });
+      const lost = failure(error);
+      for (const { seq } of sent.values()) port.postMessage({ type: "error", seq, failure: lost });
+      sent.clear();
+      port.postMessage({ type: "lost", failure: lost });
+    }
+  };
+  const handle = ({ seq, op, args }: { seq: number; op: string; args: unknown[] }) => {
+    if (op === "close") closing = seq;
+    else if (op === "cancel") {
+      for (const [id, waiting] of sent) {
+        if (waiting.seq !== args[0]) continue;
+        sent.delete(id);
+        c.cancel(peer, id);
+      }
+    } else if (op in direct) {
+      port.postMessage({ type: "result", seq, value: direct[op](...args) });
+    } else {
+      const id = [0];
+      check(c.start(peer, request(op, args), id));
+      sent.set(Number(id[0]), { seq, op });
     }
   };
   port.postMessage({
@@ -226,21 +307,22 @@ function serve(peer: unknown): void {
   });
   for (;;) {
     for (let found; (found = receiveMessageOnPort(port)); ) {
-      const { op, args } = found.message as { op: string; args: unknown[] };
-      if (op === "close") {
-        c.close(peer);
-        port.postMessage({ type: "result" });
-        return;
-      }
+      const message = found.message as { seq: number; op: string; args: unknown[] };
       try {
-        port.postMessage({ type: "result", value: run[op](...args) });
+        handle(message);
       } catch (error) {
-        port.postMessage({ type: "error", failure: failure(error) });
+        port.postMessage({ type: "error", seq: message.seq, failure: failure(error) });
       }
-      receive();
+      pass();
     }
     // this also sends the heartbeat that keeps the lease
-    receive();
+    pass();
+    // close when the requests that were sent have their replies
+    if (closing !== null && sent.size === 0) {
+      c.close(peer);
+      port.postMessage({ type: "result", seq: closing });
+      return;
+    }
     wait(pipe, fd, WAIT_MS);
   }
 }
