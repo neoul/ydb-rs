@@ -157,6 +157,9 @@ pub struct DatastoreInfo {
     pub content: String,
     /// The datastore that holds the configuration which this one shows in use.
     pub config_from: Option<String>,
+    /// `add`: the hub adds default values to `call` and `event` messages. With `keep`, the
+    /// program that gets a message adds them itself.
+    pub message_defaults: String,
 }
 
 /// A connection to the hub.
@@ -252,6 +255,7 @@ impl Peer {
                                 schema: i.schema,
                                 content: i.content,
                                 config_from: i.config_from,
+                                message_defaults: i.message_defaults,
                             })
                             .collect();
                         Ok(peer)

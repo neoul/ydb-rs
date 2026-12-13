@@ -9,6 +9,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ## Unreleased
 
 ### Added
+- **Default values of `call` and `event`:** `yhub -D NAME:message_defaults=keep|add`. With `add`, the hub adds the default values to the input, the reply and the event (RFC 7950 §7.6.1, §7.14). The default is `keep`.
 - **One datastore or two:** `yhub -D NAME:content=all|config,config_from=NAME`. A datastore with `content=config` refuses `config false` nodes. `config_from` tells a program where its configuration is (`Peer::config_datastore`), for the `running` and `operational` datastores of RFC 8342 §5.
 - **Error layers:** each error has a layer (`transport`, `protocol`, `data`, `schema`) and an `error-tag` (RFC 6241 Appendix A): `Error::layer`, `Error::code`, `Error::message`, and `layer` on each error reply and `hello` error of the hub. A lock refusal of the hub has the `session-id` in `error_info`.
 - **`Yangdb::rpc_error`** shows an error as the `rpc-error` of RFC 6241 §4.3, with `RpcError::to_xml`.
@@ -44,7 +45,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
-- `DatastoreSpec` and `DatastoreInfo` have the new fields `content` and `config_from`. A struct literal needs them.
+- `DatastoreSpec` and `DatastoreInfo` have the new fields `content`, `config_from` and `message_defaults`. A struct literal needs them.
 - **The text of an error** is `<layer> <error-tag> (<code>): <path>: <message>`. The hub gives the codes `exists` and `missing` where it gave `invalid`. It gives `bad_value` where it gave `bad_request` for a value that does not fit. Prefixes such as `validation error:` are not in the text. `Error::error_tag` returns `&str`. `Error::error_path` of a library error gives the `.` form of the path. A transaction and a commit of `Yangdb` give `Error::Constraint`.
 - **Schema errors of a write** are `Error::Constraint(Issue)`, not `Error::Validation`. `Issue` is `non_exhaustive`, `Error::Remote` has a `detail` field, `Type::check` returns a `TypeError`, and `error_tag` and `error_app_tag` return `Option<&str>`.
 - **`call` and `event` with a schema:** the `path` must name an `rpc`, `action` or `notification` of the schema (RFC 7950 §7.14 to §7.16). Before, any path under a claim passed.
@@ -74,6 +75,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+- The hub checks the reply of an `action` below a container that has no data. It accepted each reply before (RFC 7950 §7.14.3).
 - An edit of `Yangdb` or of the hub that writes data under a false `when` has the tag `unknown-element` (RFC 7950 §8.3.1). It had `invalid-value`.
 - **Slow `must` and `when` paths through a large list:** a step by name no longer makes all the children of a node. A `must` on each entry that goes above the list cost N times N (4.2 s for one change at 4,000 entries, now 11 ms).
 - **A name matched the wrong key (data loss):** a path found any mapping key with the same text after a `:`. For example, a write to `/peers/2001::1` changed the entry `fd00::1`. Now only `name` and `module:name` match (RFC 7951 §4). Both must be YANG identifiers (RFC 7950 §6.2), and the key of a list entry never matches in this way. `a:x` no longer finds `b:x`.

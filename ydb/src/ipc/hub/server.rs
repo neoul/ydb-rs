@@ -266,6 +266,9 @@ pub struct DatastoreSpec {
     pub content: Option<String>,
     /// The datastore that holds the configuration which this one shows in use.
     pub config_from: Option<String>,
+    /// `add`: the hub adds the default values to the messages of `call` and `event`. It
+    /// needs a schema. `None` or `keep` does not (docs/call-event-design.md).
+    pub message_defaults: Option<String>,
 }
 
 /// A schema that datastores of a hub can name: a set of YANG modules.
@@ -313,6 +316,7 @@ impl DatastoreSpec {
             restore: None,
             content: None,
             config_from: None,
+            message_defaults: None,
         }
     }
 }
@@ -424,6 +428,7 @@ impl HubServer {
                     schema: d.schema,
                     content: d.content.unwrap_or_else(|| "all".to_owned()),
                     config_from: d.config_from,
+                    message_defaults: d.message_defaults.unwrap_or_else(|| "keep".to_owned()),
                 })
                 .collect(),
             ..HubConfig::default()

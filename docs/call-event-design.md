@@ -50,10 +50,9 @@ The hub reads the datastore that the message names. For a server with NMDA this 
 state. §6.1 updates RFC 7950 §6.4.1, which also names the `running` datastore. See
 [datastore-pair-design.md](datastore-pair-design.md).
 
-## Default values as an option (proposal)
+## Default values as an option
 
-The owner decided on 2026-12-13 that this is an option. The form below is a proposal. It is
-not built.
+The owner decided on 2026-12-13 that this is an option. It is built.
 
 **Setting of a datastore:** `message_defaults=keep|add`. The default is `keep`, which is the
 behavior today. It needs a schema.
@@ -107,6 +106,6 @@ Each row of the table of messages has a success case and a failure case.
 
 ## Remaining work
 
-- **Default values:** an option, `message_defaults=keep|add` (see above). It is not built.
-  Today the hub keeps the payload as it is.
+- **Default values:** with `keep`, the program that gets a message adds them itself. The
+  crate has no function for this.
 - an `action` or `notification` of a mounted schema is not checked here (the hub has no mounts)

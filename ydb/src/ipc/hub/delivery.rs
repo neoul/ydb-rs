@@ -17,7 +17,7 @@ impl Hub {
         self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         self.may_write(peer, datastore, &p)?;
-        self.check_message(datastore, &p, Part::Event, payload.as_ref())?;
+        let payload = self.check_message(datastore, &p, Part::Event, payload.as_ref())?;
         let targets: Vec<(u64, u64)> = self
             .subs
             .matching(datastore, &p)
@@ -78,9 +78,10 @@ impl Hub {
         let Some(&owner_conn) = self.by_peer.get(&owner) else {
             return refuse(self, out, Code::OwnerLost, "the owner is gone".into());
         };
-        if let Err(f) = self.check_message(datastore, &p, Part::Input, payload.as_ref()) {
-            return self.send(out, conn, &reply_to(id, Err(f)), now);
-        }
+        let payload = match self.check_message(datastore, &p, Part::Input, payload.as_ref()) {
+            Ok(payload) => payload,
+            Err(f) => return self.send(out, conn, &reply_to(id, Err(f)), now),
+        };
         let entry = Pending {
             datastore: datastore.to_owned(),
             path: p,
@@ -143,7 +144,6 @@ impl Hub {
         let result = match reply.result {
             Ok(payload) => self
                 .check_message(&p.datastore, &p.path, Part::Output, payload.as_ref())
-                .map(|()| payload)
                 .map_err(|f| {
                     let m = format!("the reply of the owner is not valid: {}", f.message);
                     log::warn!("ydb hub: call {} of {to}: {m}", reply.id);
@@ -171,7 +171,7 @@ impl Hub {
         path: &[String],
         part: Part,
         payload: Option<&Value>,
-    ) -> Result<(), Fault> {
+    ) -> Result<Option<Value>, Fault> {
         self.stores[datastore].check_message(path, part, payload)
     }
 

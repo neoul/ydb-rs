@@ -20,7 +20,8 @@ usage: yhub [options]
                           schema=NAME (default none), validate=syntax|full
                           (default syntax for owner, full for any), persist=DIR,
                           persist_content=all|config (default all), restore=current|stale,
-                          content=all|config (default all), config_from=NAME.
+                          content=all|config (default all), config_from=NAME,
+                          message_defaults=keep|add (default keep).
       --schema NAME=FILE[,FILE]
                           a schema of YANG modules, repeatable
       --yang-path DIR     where to find imported modules, repeatable
@@ -140,6 +141,7 @@ fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
             Some(("validate", v)) => d.validate = Some(v.to_owned()),
             Some(("content", v)) => d.content = Some(v.to_owned()),
             Some(("config_from", v)) => d.config_from = Some(v.to_owned()),
+            Some(("message_defaults", v)) => d.message_defaults = Some(v.to_owned()),
             Some(("persist", v)) => d.persist = Some(v.into()),
             Some(("persist_content", v)) => d.persist_content = Some(v.to_owned()),
             Some(("restore", v)) => d.restore = Some(v.to_owned()),
@@ -282,7 +284,9 @@ mod tests {
         assert_eq!(d.name, "running");
         assert_eq!(d.write_permission, "any");
         assert_eq!(d.schema.as_deref(), Some("device"));
-        let d = parse_datastore("operational:content=all,config_from=running").unwrap();
+        let d = parse_datastore("operational:content=all,config_from=running,message_defaults=add")
+            .unwrap();
+        assert_eq!(d.message_defaults.as_deref(), Some("add"));
         assert_eq!(d.content.as_deref(), Some("all"));
         assert_eq!(d.config_from.as_deref(), Some("running"));
     }

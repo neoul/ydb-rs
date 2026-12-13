@@ -109,7 +109,7 @@ pub(crate) trait Backend: Send {
         path: &[String],
         part: Part,
         payload: Option<&Value>,
-    ) -> Result<(), Fault>;
+    ) -> Result<Option<Value>, Fault>;
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
     /// Is `path` at or below a stale mark?
     #[cfg(test)]
@@ -127,6 +127,9 @@ pub(crate) struct TreeStore {
     config_only: bool,
     /// Hold only the `config true` nodes (`content=config`).
     no_state: bool,
+    /// Add the default values to the messages of `call` and `event`
+    /// (`message_defaults=add`).
+    add_defaults: bool,
 }
 
 /// What a datastore checks beyond the form of the tree.
@@ -190,6 +193,7 @@ impl TreeStore {
             saved: None,
             config_only: false,
             no_state: false,
+            add_defaults: false,
         }
     }
 
@@ -472,7 +476,14 @@ impl TreeStore {
             saved: None,
             config_only: false,
             no_state: false,
+            add_defaults: false,
         }
+    }
+
+    /// Add default values to each message that passes the check
+    /// (docs/call-event-design.md).
+    pub(crate) fn add_message_defaults(&mut self, on: bool) {
+        self.add_defaults = on;
     }
 
     /// Refuse each `config false` node (docs/datastore-pair-design.md).
@@ -682,10 +693,10 @@ impl Backend for TreeStore {
         path: &[String],
         part: Part,
         payload: Option<&Value>,
-    ) -> Result<(), Fault> {
+    ) -> Result<Option<Value>, Fault> {
         match self.db.schema() {
-            Some(s) => operation::check(s, self.db.root(), path, part, payload),
-            None => Ok(()),
+            Some(s) => operation::check(s, self.db.root(), path, part, payload, self.add_defaults),
+            None => Ok(payload.cloned()),
         }
     }
 

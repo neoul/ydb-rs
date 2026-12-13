@@ -100,6 +100,12 @@ fn check_pair(d: &Datastore, all: &[Datastore]) -> Result<(), String> {
         "config" => return fail("`content=config` needs a schema".into()),
         o => return fail(format!("`content` is `all` or `config`, not `{o}`")),
     }
+    match d.message_defaults.as_str() {
+        "keep" => {}
+        "add" if d.schema.is_some() => {}
+        "add" => return fail("`message_defaults=add` needs a schema".into()),
+        o => return fail(format!("`message_defaults` is `keep` or `add`, not `{o}`")),
+    }
     let Some(from) = &d.config_from else {
         return Ok(());
     };
