@@ -109,6 +109,8 @@ pub(crate) enum Operation {
         ack: Ack,
         /// An edit by a peer that does not own the path is dropped, not refused.
         ignore: bool,
+        /// Refuse the edit if the datastore does not have this version.
+        if_version: Option<String>,
     },
     /// Take care of a path (and everything below it).
     Claim {
@@ -295,6 +297,7 @@ impl Operation {
             },
             "edit" => Operation::Edit {
                 datastore: datastore()?,
+                if_version: opt_text(v, "if_version")?,
                 edits: v
                     .get("edits")
                     .and_then(Value::as_list)
@@ -405,8 +408,12 @@ impl Operation {
                 edits,
                 ack,
                 ignore,
+                if_version,
             } => {
                 m.push(s("datastore", datastore));
+                if let Some(v) = if_version {
+                    m.push(s("if_version", v));
+                }
                 if *ack == Ack::End2End {
                     m.push(s("ack", "end2end"));
                 }

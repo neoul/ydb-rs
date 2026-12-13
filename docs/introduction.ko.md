@@ -106,31 +106,31 @@ hub에 연결하는 프로그램은 모두 **peer**입니다. peer끼리는 직�
 
 ## software redundancy 구조
 
-hub는 library이므로 `netconfd`와 `gnmid`가 `yhub`를 안에 가질 수 있습니다. 한쪽 hub가
-active, 다른 쪽이 standby입니다.
+hub는 library이므로 `netconfd`, `gnmid`, `restconfd`가 `yhub`를 안에 가질 수 있습니다.
+hub 하나가 active, 나머지가 standby입니다.
 
 ```text
-                 NETCONF client                      gNMI client
-                        │                                 │
-                        ▼                                 ▼
-              ┌───────────────────┐             ┌───────────────────┐
-              │     netconfd      │             │       gnmid       │
-              │ ┌───────────────┐ │    copy     │ ┌───────────────┐ │
-              │ │ yhub (active) │─┼─────────────┼▶│ yhub(standby) │ │
-              │ └───────▲───────┘ │  (running)  │ └───────▲───────┘ │
-              └─────────┼─────────┘             └─────────┼─────────┘
-                        │                                 ┆
-                        │ connected                       ┆ after failover
-                        │                                 ┆
-              ┌─────────┴─────────────────────────────────┴─────────┐
-              │ peers: restconfd, protocol daemons, executor, CLI   │
-              └──────────────────────────┬──────────────────────────┘
-                                         ▼
-                                        HAL
+      NETCONF client             gNMI client            RESTCONF client
+             │                        │                        │
+             ▼                        ▼                        ▼
+   ┌───────────────────┐    ┌───────────────────┐    ┌───────────────────┐
+   │     netconfd      │    │       gnmid       │    │     restconfd     │
+   │ ┌───────────────┐ │    │ ┌───────────────┐ │    │ ┌───────────────┐ │
+   │ │ yhub (active) │ │    │ │ yhub(standby) │ │    │ │ yhub(standby) │ │
+   │ └──┬─────▲──────┘ │    │ └──▲─────▲──────┘ │    │ └──▲─────▲──────┘ │
+   └────┼─────┼────────┘    └────┼─────┼────────┘    └────┼─────┼────────┘
+        │     │                  │     ┆                  │     ┆
+        └─────┼──────────────────┴─────┼──────────────────┘
+              │     copy (running)     ┆                        ┆
+              │ connected              ┆ after failover         ┆
+        ┌─────┴────────────────────────┴────────────────────────┴───┐
+        │ peers: protocol daemons, executor, CLI                    │
+        └─────────────────────────────┬─────────────────────────────┘
+                                      ▼
+                                     HAL
 ```
 
-- RESTCONF client는 peer인 `restconfd`에 연결합니다.
-- active hub가 `running`을 standby hub에 복사합니다.
+- active hub가 `running`을 각 standby hub에 복사합니다.
 - active hub가 멈추면 peer는 알고 있는 다른 주소의 hub에 다시 연결합니다.
 - `operational`은 복사하지 않습니다. provider가 다시 연결해 claim하고 다시 씁니다.
 - 아직 설계 방향이며 만들지 않았습니다. active를 정하는 방법과, standby 쪽 daemon이 받은

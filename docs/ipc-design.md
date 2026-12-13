@@ -150,7 +150,7 @@ a lock or a claim ends.
 | `subscribe` | `datastore`, `path`, `initial` | needed, it becomes `sub` | hub | both |
 | `unsubscribe` | `sub` | optional | hub | both |
 | `peers` | `name` | needed | hub | no datastore |
-| `edit` | `datastore`, `edits`, `ack`, `on_not_owner` | optional | hub | both |
+| `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version` | optional | hub | both |
 | `claim` | `datastore`, `path`, `priority`, `on_lost` | optional | hub | `owner` |
 | `unclaim` | `datastore`, `path` | optional | hub | `owner` |
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
@@ -349,6 +349,22 @@ subscription. The hub answers itself. It does not ask the owner, and any peer ma
   data at and below it belongs to a provider that is gone, or was loaded with
   `restore=stale`.
 - An answer that is larger than `max_frame` is `bad_value`. Read a smaller part.
+
+## Versions
+
+The hub keeps a version of each datastore. It is for an edit that must not overwrite a change
+that the peer did not see, such as `If-Match` of RESTCONF (RFC 8040 §3.4.1).
+
+- The `reply` of `get` has `version`. A peer compares it only for equality.
+- An `edit` can have `if_version`. If the datastore has another version, the hub refuses the
+  edit with `version_mismatch`, and nothing changes. The hub handles one message at a time, so
+  no change comes between the check and the edit.
+- The version changes when the configuration changes: an `edit`, a `commit`, a `discard`, or
+  the removal of the data of a lost owner. A change of state alone does not change it (§3.4.1).
+  A datastore without a schema has configuration only.
+- A `merge` of the value that is there can change the version too.
+- The version is in memory. It starts with a random part for each run of the hub, so no
+  version of an earlier run matches.
 
 ## Requests, answers and acknowledgements
 
@@ -870,6 +886,11 @@ specifications (which are not in `docs/standards/`):
 
 ### The limits of the first hub
 
+- **TODO, one version for each datastore:** a change of any node changes the version. So a
+  conditional `edit` can fail because of a change that has no relation to it. A version for
+  each node can solve this (RFC 8040 §3.5.2 recommends an entity-tag for each resource).
+- **The version of the other operations:** the reply of an `edit` has no version, and `commit`
+  has no `if_version`. The `ypeer` command does not show or use the version.
 - **A `full` check delays all requests (to check later):** the hub handles one message at a
   time. The delay is not measured. See
   [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".

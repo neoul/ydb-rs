@@ -162,11 +162,13 @@ impl Hub {
             .iter()
             .map(|m| self.shown(datastore, m))
             .collect();
+        let version = Some(self.version(datastore));
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let reply = Reply {
             id,
             result: Ok(s.get(&p)),
             stale,
+            version,
             detail: None,
         };
         let m = Message::Reply { to: None, reply };
