@@ -32,7 +32,13 @@ impl Hub {
         }
     }
 
+    /// The version of the known datastore `datastore`, as peers see it.
+    pub(super) fn version(&self, datastore: &str) -> String {
+        format!("{}-{}", self.run, self.stores[datastore].version())
+    }
+
     /// Apply the entries of an `edit`: all of them, or none.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn edit(
         &mut self,
         out: &mut Vec<Out>,
@@ -40,6 +46,7 @@ impl Hub {
         datastore: &str,
         edits: Vec<Change>,
         ignore: bool,
+        if_version: Option<&str>,
         now: Instant,
     ) -> Result<(), Fault> {
         self.known(datastore)?;
@@ -68,6 +75,11 @@ impl Hub {
                     return if ignore { Ok(()) } else { Err(e) };
                 }
             }
+        }
+        // the hub handles one message at a time, so no change comes between this and the edit
+        if if_version.is_some_and(|v| v != self.version(datastore)) {
+            let m = format!("`{datastore}` changed since the version of the edit");
+            return Err((Code::VersionMismatch, m).into());
         }
         if self.apply(out, datastore, &list, now)? {
             self.changed(out, datastore, now);

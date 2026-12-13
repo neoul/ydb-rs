@@ -259,6 +259,7 @@ fn merge(path: &str, yaml: &str) -> Change {
 
 fn edit(datastore: &str, edits: Vec<Change>, ignore: bool) -> Operation {
     Operation::Edit {
+        if_version: None,
         datastore: datastore.into(),
         edits,
         ack: Ack::Back2Back,
@@ -287,6 +288,7 @@ fn answer(to: Option<&str>, id: u64, payload: Option<Value>) -> Message {
     Message::Reply {
         to: to.map(str::to_owned),
         reply: Reply {
+            version: None,
             detail: None,
             id,
             result: Ok(payload),
@@ -1566,6 +1568,7 @@ impl Sim {
 
     fn answer_with(&mut self, c: u64, to: &str, id: u64, payload: &str) {
         let reply = Reply {
+            version: None,
             detail: None,
             id,
             result: Ok((!payload.is_empty()).then(|| v(payload))),
@@ -1661,6 +1664,7 @@ fn the_output_of_a_call_is_checked() {
     // an error of the owner goes through as it is
     let from = ask(&mut s, 5);
     let reply = Reply {
+        version: None,
         detail: None,
         id: 5,
         result: Err((Code::Denied, "no".into())),

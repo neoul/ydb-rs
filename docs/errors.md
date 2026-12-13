@@ -56,6 +56,7 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | protocol | `storage_failed` | the hub could not save the change | `operation-failed` |
 | protocol | `lock_denied` | the lock is not free, the peer does not hold it, or the candidate has changes | `lock-denied` |
 | protocol | `in_use` | another peer holds the lock | `in-use`, app tag `locked` |
+| protocol | `version_mismatch` | the datastore changed since the `if_version` of an `edit` | `operation-failed` |
 | data | `exists` | a `create` found the data | `data-exists` |
 | data | `missing` | the data that the request needs is not there | `data-missing` |
 | data | `bad_path` | the path is not usable, or does not fit the data | `invalid-value` |

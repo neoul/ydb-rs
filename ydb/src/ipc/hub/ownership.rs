@@ -79,6 +79,7 @@ impl Hub {
                             .collect()
                     };
                     let s = self.stores.get_mut(&c.datastore).expect("known datastore");
+                    let before = s.config(&c.path);
                     if s.delete(&c.path).is_ok() {
                         self.notify(out, &c.datastore, &c.path, true, None, now);
                         for (q, v) in &keep {
@@ -88,7 +89,7 @@ impl Hub {
                             }
                         }
                         let s = self.stores.get_mut(&c.datastore).expect("known datastore");
-                        s.save_removal(&c.path, &keep);
+                        s.save_removal(&c.path, &keep, before);
                     }
                 }
             }

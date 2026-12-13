@@ -271,7 +271,7 @@ fn a_removal_is_saved() {
     s.edit(&[merge("/a", "{x: 1, y: 2}")]).unwrap();
     s.delete(&p("/a")).unwrap();
     s.put(&p("/a/y"), &v("2")).unwrap();
-    s.save_removal(&p("/a"), &[(p("/a/y"), v("2"))]);
+    s.save_removal(&p("/a"), &[(p("/a/y"), v("2"))], None);
     let before = yaml(&s);
     drop(s);
     assert_eq!(yaml(&open(&d, false, false, false)), before);
@@ -439,7 +439,7 @@ fn a_removal_of_configuration_and_state_is_saved() {
     .unwrap();
     let port = p("/c/port[name=a]");
     s.delete(&port).unwrap();
-    s.save_removal(&port, &[]);
+    s.save_removal(&port, &[], None);
     drop(s);
     let back = yaml(&config_store(&d, false));
     assert!(

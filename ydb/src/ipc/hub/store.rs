@@ -107,7 +107,17 @@ pub(crate) trait Backend: Send {
     fn validate(&self) -> Result<(), EditError>;
     /// Save a removal that is not an edit: `on_lost: remove` deleted `path` and wrote
     /// `kept` back.
-    fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]);
+    /// `before` is what [`Backend::config`] gave for `path` before the removal.
+    fn save_removal(
+        &mut self,
+        path: &[String],
+        kept: &[(Vec<String>, Value)],
+        before: Option<Value>,
+    );
+    /// The configuration at `path`. A datastore without a schema has configuration only.
+    fn config(&mut self, path: &[String]) -> Option<Value>;
+    /// Counts the changes of the configuration.
+    fn version(&self) -> u64;
     /// Check the payload of a `call` or an `event` against the schema, if there is one.
     fn check_message(
         &self,
@@ -135,6 +145,7 @@ pub(crate) struct TreeStore {
     /// Add the default values to the messages of `call` and `event`
     /// (`message_defaults=add`).
     add_defaults: bool,
+    version: u64,
 }
 
 /// What a datastore checks beyond the form of the tree.
@@ -199,6 +210,7 @@ impl TreeStore {
             config_only: false,
             no_state: false,
             add_defaults: false,
+            version: 0,
         }
     }
 
@@ -228,9 +240,6 @@ impl TreeStore {
     /// (see [`super::config`]); `None` if the changes are logged as they are.
     fn state_places(&self, entries: &[Entry]) -> Option<Vec<Path>> {
         let schema = self.db.schema()?;
-        if !(self.config_only && self.saved.is_some()) {
-            return None;
-        }
         let state = entries
             .iter()
             .any(|(_, path, value)| has_state(schema, path, value.as_ref()));
@@ -282,6 +291,13 @@ impl TreeStore {
             }
         }
         records
+    }
+
+    /// Is this change one of configuration?
+    fn is_config(&self, d: &Done) -> bool {
+        self.db
+            .schema()
+            .is_none_or(|s| !has_state(s, &d.path, d.payload.as_ref()))
     }
 
     /// The changes of configuration, as records.
@@ -482,6 +498,7 @@ impl TreeStore {
             config_only: false,
             no_state: false,
             add_defaults: false,
+            version: 0,
         }
     }
 
@@ -618,10 +635,18 @@ impl Backend for TreeStore {
             });
         }
         // on the disk before anybody hears of it
+        let mut changed = false;
         r = r.and_then(|done| {
+            let config = places
+                .as_deref()
+                .map(|places| self.state_records(places, &before, &done));
+            changed = match &config {
+                Some(records) => !records.is_empty(),
+                None => done.iter().any(|d| self.is_config(d)),
+            };
             if self.saved.is_some() {
-                let records = match &places {
-                    Some(places) => self.state_records(places, &before, &done),
+                let records = match config.filter(|_| self.config_only) {
+                    Some(records) => records,
                     None => self.records(&done),
                 };
                 self.save(records)?;
@@ -641,6 +666,7 @@ impl Backend for TreeStore {
             self.stale = stale;
         }
         if r.is_ok() {
+            self.version += u64::from(changed);
             self.compact();
         }
         // what a schema refuses is `invalid`, not a bad request
@@ -723,7 +749,29 @@ impl Backend for TreeStore {
         }
     }
 
-    fn save_removal(&mut self, path: &[String], kept: &[(Vec<String>, Value)]) {
+    fn config(&mut self, path: &[String]) -> Option<Value> {
+        match self.db.schema() {
+            Some(s) => {
+                let at = Path::parse(&to_string(path)).ok()?;
+                config_at(s, self.db.root(), &at)
+            }
+            None => self.get(path),
+        }
+    }
+
+    fn version(&self) -> u64 {
+        self.version
+    }
+
+    fn save_removal(
+        &mut self,
+        path: &[String],
+        kept: &[(Vec<String>, Value)],
+        before: Option<Value>,
+    ) {
+        if self.config(path) != before {
+            self.version += 1;
+        }
         if self.saved.is_none() {
             return;
         }

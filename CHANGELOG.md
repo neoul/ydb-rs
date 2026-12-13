@@ -10,6 +10,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Versions of a hub datastore:** `Peer::get` gives the version of the datastore, and
+  `Peer::edit_if` changes it only if it has that version (error `version_mismatch`). The
+  version follows the changes of configuration, as the entity-tag of RFC 8040 §3.4.1.
+  `Content` has a new field `version`.
 - **Paths in a hub datastore with a schema:** `get`, `claim` and `subscribe` refuse a path that
   the modules do not have (`bad_value`). Notifications and calls hold the path in one form, with
   module names and keys as in RFC 7951 §6.11.

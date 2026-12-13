@@ -162,6 +162,7 @@ impl Hub {
         let m = Message::Reply {
             to: None,
             reply: Reply {
+                version: None,
                 id: reply.id,
                 result,
                 stale: Vec::new(),

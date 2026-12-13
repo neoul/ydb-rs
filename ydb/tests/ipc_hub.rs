@@ -1541,3 +1541,119 @@ fn a_write_with_another_spelling_makes_stale_data_current() {
     ui.merge("main", "/if/eth/e0/mtu", "1400", false).unwrap();
     assert!(stale().is_empty());
 }
+
+fn version(p: &mut Peer, datastore: &str) -> String {
+    p.get(datastore, "/").unwrap().version
+}
+
+#[test]
+fn the_version_of_a_datastore_changes_with_its_content() {
+    let hub = Hub::start(HubOptions::default());
+    let mut a = hub.peer("a");
+    a.claim("main", "/x", 0, "stale").unwrap();
+    let empty = version(&mut a, "main");
+    assert!(!empty.is_empty());
+    assert_eq!(version(&mut a, "main"), empty, "a read changes nothing");
+    a.merge("main", "/x/y", "1", false).unwrap();
+    let written = version(&mut a, "main");
+    assert_ne!(written, empty);
+    // a refused edit changes nothing
+    assert_eq!(code(a.delete("main", "/x/z").unwrap_err()), "missing");
+    a.remove("main", "/x/z").unwrap();
+    assert_eq!(version(&mut a, "main"), written);
+    a.delete("main", "/x/y").unwrap();
+    let deleted = version(&mut a, "main");
+    assert!(
+        deleted != written && deleted != empty,
+        "a version does not come back"
+    );
+}
+
+#[test]
+fn an_edit_with_an_old_version_is_refused() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
+    a.claim("main", "/x", 0, "stale").unwrap();
+    let read = version(&mut b, "main");
+    a.edit_if("main", &read, &[Edit::merge("/x/y", "1")], false)
+        .unwrap();
+    let e = a
+        .edit_if("main", &read, &[Edit::merge("/x/y", "2")], false)
+        .unwrap_err();
+    assert_eq!(e.error_tag(), "operation-failed", "{e:?}");
+    assert_eq!(code(e), "version_mismatch");
+    assert_eq!(a.get("main", "/x/y").unwrap().yaml.unwrap().trim(), "1");
+    let now = version(&mut a, "main");
+    a.edit_if("main", &now, &[Edit::merge("/x/y", "3")], false)
+        .unwrap();
+    assert_eq!(a.get("main", "/x/y").unwrap().yaml.unwrap().trim(), "3");
+}
+
+#[test]
+fn a_version_of_another_hub_run_does_not_match() {
+    let (one, two) = (
+        Hub::start(HubOptions::default()),
+        Hub::start(HubOptions::default()),
+    );
+    let (mut a, mut b) = (one.peer("a"), two.peer("b"));
+    b.claim("main", "/x", 0, "stale").unwrap();
+    let other = version(&mut a, "main");
+    assert_ne!(other, version(&mut b, "main"));
+    let e = b
+        .edit_if("main", &other, &[Edit::merge("/x", "1")], false)
+        .unwrap_err();
+    assert_eq!(code(e), "version_mismatch");
+}
+
+#[test]
+fn a_change_of_state_alone_keeps_the_version() {
+    let datastores = vec![with_schema("main", DatastoreSpec::owner("main"))];
+    let hub = Hub::start(pair_options("version", datastores));
+    let mut a = hub.peer("a");
+    a.claim("main", "/ports", 0, "stale").unwrap();
+    a.merge(
+        "main",
+        "/ports",
+        "{port: [{name: e0, mtu: 1500, rx: 1}]}",
+        false,
+    )
+    .unwrap();
+    let before = version(&mut a, "main");
+    a.merge("main", "/ports/port[name=e0]/rx", "2", false)
+        .unwrap();
+    assert_eq!(version(&mut a, "main"), before);
+    a.merge("main", "/ports/port[name=e0]/mtu", "9000", false)
+        .unwrap();
+    let after = version(&mut a, "main");
+    assert_ne!(after, before);
+    // state that makes a list entry makes configuration
+    a.merge("main", "/ports/port[name=e1]/rx", "1", false)
+        .unwrap();
+    assert_ne!(version(&mut a, "main"), after);
+}
+
+#[test]
+fn the_removal_of_the_data_of_a_lost_owner_changes_the_version() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
+    a.claim("main", "/x", 0, "remove").unwrap();
+    a.merge("main", "/x/y", "1", false).unwrap();
+    let before = version(&mut ui, "main");
+    a.unclaim("main", "/x").unwrap();
+    assert_eq!(ui.get("main", "/x").unwrap().yaml, None);
+    assert_ne!(version(&mut ui, "main"), before);
+}
+
+#[test]
+fn a_commit_changes_the_version_of_its_target() {
+    let hub = Hub::start(candidate_options("version", candidate_datastores()));
+    let mut ui = hub.peer("ui");
+    started(&mut ui);
+    let running = version(&mut ui, "running");
+    let candidate = version(&mut ui, "candidate");
+    ui.merge("candidate", "/sys/host", "b", false).unwrap();
+    assert_eq!(version(&mut ui, "running"), running);
+    assert_ne!(version(&mut ui, "candidate"), candidate);
+    ui.commit("candidate").unwrap();
+    assert_ne!(version(&mut ui, "running"), running);
+}

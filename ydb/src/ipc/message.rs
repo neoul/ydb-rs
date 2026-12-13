@@ -36,6 +36,8 @@ pub(crate) enum Code {
     InUse,
     /// The hub could not save the change.
     StorageFailed,
+    /// The datastore changed since the version that an `edit` names.
+    VersionMismatch,
 }
 
 impl Code {
@@ -58,6 +60,7 @@ impl Code {
             Code::LockDenied => "lock_denied",
             Code::InUse => "in_use",
             Code::StorageFailed => "storage_failed",
+            Code::VersionMismatch => "version_mismatch",
         }
     }
 
@@ -80,6 +83,7 @@ impl Code {
             Code::LockDenied,
             Code::InUse,
             Code::StorageFailed,
+            Code::VersionMismatch,
         ]
         .into_iter()
         .find(|c| c.as_str() == s)
@@ -148,6 +152,8 @@ pub(crate) struct Reply {
     pub detail: Option<Box<ErrorDetail>>,
     /// In the answer to `get`: the stale paths that touch the content.
     pub stale: Vec<String>,
+    /// In the answer to `get`: the version of the datastore.
+    pub version: Option<String>,
 }
 
 /// What the hub tells a subscriber.
@@ -251,6 +257,7 @@ fn reply_from(v: &Value) -> Result<Reply, String> {
         id,
         result,
         stale,
+        version: opt_text(v, "version")?,
         detail,
     })
 }
@@ -353,6 +360,9 @@ impl Message {
                             write_detail(&mut m, d);
                         }
                     }
+                }
+                if let Some(v) = &reply.version {
+                    m.push(s("version", v));
                 }
                 if !reply.stale.is_empty() {
                     let l = reply.stale.iter().map(|p| Value::Scalar(p.clone()));
@@ -461,6 +471,7 @@ mod tests {
             payload,
         };
         let edit = |edits, ack, ignore| Operation::Edit {
+            if_version: None,
             datastore: "main".into(),
             edits,
             ack,
@@ -469,6 +480,7 @@ mod tests {
         let reply = |to: Option<&str>, id, result, stale| Message::Reply {
             to: to.map(str::to_owned),
             reply: Reply {
+                version: None,
                 id,
                 result,
                 stale,
@@ -677,6 +689,7 @@ mod tests {
             Code::LockDenied,
             Code::InUse,
             Code::StorageFailed,
+            Code::VersionMismatch,
         ] {
             assert_eq!(Code::parse(c.as_str()), Some(c));
         }
@@ -695,6 +708,7 @@ mod tests {
         let m = Message::Reply {
             to: None,
             reply: Reply {
+                version: None,
                 id: 3,
                 result: Err((Code::Invalid, "no".into())),
                 stale: Vec::new(),

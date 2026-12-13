@@ -29,8 +29,11 @@ mod undo;
 mod write;
 
 use crate::ipc::message::{complete, Fault};
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::sync::Arc;
+use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
 use super::directory::Directory;
@@ -92,6 +95,8 @@ pub(crate) struct Hub {
     reqs: Requests,
     /// The candidates that have changes which are not committed.
     dirty: HashSet<String>,
+    /// Makes the versions of this run different from those of each other run.
+    run: String,
 }
 
 /// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
@@ -167,6 +172,7 @@ fn reply_to(id: u64, result: Result<Option<Value>, Fault>) -> Message {
             id,
             result,
             stale: Vec::new(),
+            version: None,
             detail,
         },
     }
@@ -222,6 +228,7 @@ impl Hub {
             permissions,
             reqs: Requests::default(),
             dirty: HashSet::new(),
+            run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
         };
         hub.fill_candidates()?;
         Ok(hub)
@@ -414,9 +421,11 @@ impl Hub {
                 datastore,
                 edits,
                 ignore,
+                if_version,
                 ..
             } => {
-                let r = self.edit(out, peer, &datastore, edits, ignore, now);
+                let want = if_version.as_deref();
+                let r = self.edit(out, peer, &datastore, edits, ignore, want, now);
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
             Operation::Event {

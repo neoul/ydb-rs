@@ -147,6 +147,9 @@ pub struct Content {
     /// The paths whose data belongs to a provider that is gone, at, above or below the
     /// path that was read.
     pub stale: Vec<String>,
+    /// The version of the datastore. It changes when the configuration changes. Give it
+    /// to [`Peer::edit_if`]. Compare it only for equality.
+    pub version: String,
 }
 
 /// A datastore of the hub, as the hub lists it in its welcome message.
@@ -569,12 +572,19 @@ impl Peer {
         })
     }
 
-    fn send_edit(&mut self, datastore: &str, edits: Vec<Change>, ignore: bool) -> Result<()> {
+    fn send_edit(
+        &mut self,
+        datastore: &str,
+        edits: Vec<Change>,
+        ignore: bool,
+        if_version: Option<&str>,
+    ) -> Result<()> {
         self.run(Operation::Edit {
             datastore: datastore.into(),
             edits,
             ack: Ack::Back2Back,
             ignore,
+            if_version: if_version.map(str::to_owned),
         })
     }
 
@@ -586,7 +596,7 @@ impl Peer {
             path: path.into(),
             payload: Some(value_of(yaml)?),
         };
-        self.send_edit(datastore, vec![change], ignore)
+        self.send_edit(datastore, vec![change], ignore, None)
     }
 
     /// Delete the node at `path`. It is an error (`missing`) if there is none.
@@ -605,13 +615,35 @@ impl Peer {
             path: path.into(),
             payload: None,
         };
-        self.send_edit(datastore, vec![change], false)
+        self.send_edit(datastore, vec![change], false, None)
     }
 
     /// Make several changes at once: the hub applies all of them, or none. `ignore` drops
     /// the whole edit silently when this peer does not own one of the paths. A datastore
     /// without a schema has no `insert`.
     pub fn edit(&mut self, datastore: &str, edits: &[Edit], ignore: bool) -> Result<()> {
+        self.edit_as(datastore, None, edits, ignore)
+    }
+
+    /// Like [`Peer::edit`], but only if the datastore has `version`, as [`Peer::get`] gave
+    /// it. If it does not, the error is `version_mismatch` and nothing changes.
+    pub fn edit_if(
+        &mut self,
+        datastore: &str,
+        version: &str,
+        edits: &[Edit],
+        ignore: bool,
+    ) -> Result<()> {
+        self.edit_as(datastore, Some(version), edits, ignore)
+    }
+
+    fn edit_as(
+        &mut self,
+        datastore: &str,
+        version: Option<&str>,
+        edits: &[Edit],
+        ignore: bool,
+    ) -> Result<()> {
         let mut changes = Vec::new();
         for e in edits {
             let kind = match e.op {
@@ -635,7 +667,7 @@ impl Peer {
                 payload: e.yaml.as_deref().map(value_of).transpose()?,
             });
         }
-        self.send_edit(datastore, changes, ignore)
+        self.send_edit(datastore, changes, ignore, version)
     }
 
     /// Send an event (not stored) under `path`.
@@ -675,6 +707,7 @@ impl Peer {
         Ok(Content {
             yaml: yaml_of(&reply.result.ok().flatten()),
             stale: reply.stale,
+            version: reply.version.unwrap_or_default(),
         })
     }
 
@@ -707,6 +740,7 @@ impl Peer {
         self.send(&Message::Reply {
             to: Some(call.from.clone()),
             reply: Reply {
+                version: None,
                 id: call.id,
                 result,
                 stale: Vec::new(),
