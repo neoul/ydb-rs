@@ -31,6 +31,9 @@ them. See `README.md` for details.
   - In a code comment, name a project document by its path, without a section number. Section
     numbers of a standard stay (see "Standards" below).
   - A document tells how the system is now. Git keeps the history.
+  - A Korean version `NAME.ko.md` of a document is the one exception to "one place" (owner,
+    2026-12-13). `NAME.md` is the source. Change both in the same commit. The check makes
+    sure that both have the same headings.
   - If a program can check a rule, add the check to `checks/`. `checks/tests/doc_links.rs`
     checks the links, the index and the document paths in the source code.
 
@@ -63,7 +66,7 @@ them. See `README.md` for details.
   `AGENTS.md`, commit messages, pull request texts, code comments and error messages. Use the
   Plain mode; use the Strict mode only when the owner asks for it. The skill is not an official
   ASD-STE100 tool and does not certify compliance. It does not apply to the Korean text of
-  `README.md`, to chat replies, to quoted standards, or to code, identifiers and quoted errors.
+  `README.md`, to the `.ko.md` documents, to chat replies, to quoted standards, or to code, identifiers and quoted errors.
   Existing text is converted when it is edited, not all at once (see "Remaining work" of
   `docs/architecture.md`).
 

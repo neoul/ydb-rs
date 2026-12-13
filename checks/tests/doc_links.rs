@@ -65,3 +65,24 @@ fn each_broken_reference_is_reported() {
         ]
     );
 }
+
+#[test]
+fn a_korean_version_has_the_headings_of_its_source() {
+    let repo = Repo::new(
+        "korean",
+        &[
+            (
+                "docs/README.md",
+                "[a](a.md) [k](a.ko.md) [b](b.md) [l](b.ko.md)\n",
+            ),
+            ("docs/a.md", "# A\n## One\n```\n# code\n```\n"),
+            ("docs/a.ko.md", "# 가\n## 하나\n"),
+            ("docs/b.md", "# B\n## One\n## Two\n"),
+            ("docs/b.ko.md", "# 나\n## 하나\n"),
+        ],
+    );
+    assert_eq!(
+        document_problems(&repo.0),
+        ["docs/b.ko.md: the headings differ from `docs/b.md`"]
+    );
+}
