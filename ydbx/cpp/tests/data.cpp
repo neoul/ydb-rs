@@ -1,0 +1,84 @@
+#include <algorithm>
+#include <type_traits>
+#include <utility>
+
+#include "check.hpp"
+
+static_assert(!std::is_copy_constructible_v<ydbx::Peer>);
+static_assert(std::is_nothrow_move_constructible_v<ydbx::Peer>);
+
+int main() {
+    Hub hub("data");
+
+    THROWS(ydbx::Peer("nowhere://x", "c"), ydbx::Invalid, "");
+    THROWS(ydbx::Peer("unix-abstract://ydbx-cpp-no-hub", "c"), ydbx::Error, "");
+
+    ydbx::Options options;
+    options.lease = std::chrono::milliseconds(2000);
+    ydbx::Peer p(hub.addr, "cpp", options);
+    CHECK(p.id().rfind("cpp.", 0) == 0 && !p.hub_id().empty());
+    CHECK(p.lease().count() == 2000 && p.fd() >= 0);
+
+    auto stores = p.datastores();
+    CHECK(stores.size() == 4 && stores[0].name == "main" && !stores[0].schema);
+    CHECK(stores[3].commit_to == std::optional<std::string>("running"));
+    auto peers = p.peers("cpp");
+    CHECK(peers.size() == 1 && peers[0].id == p.id() && peers[0].roles.size() == 2);
+    CHECK(peers[0].info.count("pid") == 1);
+    CHECK(p.peers("nobody").empty());
+
+    THROWS(p.merge("main", "/x", "1"), ydbx::Remote, "not_owner");
+    p.merge("main", "/x", "1", true);
+    p.claim("main", "/x");
+    p.merge("main", "/x/y", "text with spaces");
+    auto content = p.get("main", "/x/y");
+    CHECK(content.yaml && content.yaml->find("text with spaces") != std::string::npos);
+    CHECK(content.stale.empty() && !content.version.empty());
+    CHECK(!p.get("main", "/x/none").yaml);
+    THROWS(p.get("nothing", "/x"), ydbx::Remote, "bad_value");
+    THROWS(p.merge("main", "/x", "["), ydbx::Invalid, "");
+    THROWS(p.merge("main", "/x", std::string("a\0b", 3)), ydbx::Invalid, "");
+
+    const std::string version = p.get("main", "/x").version;
+    const std::vector<ydbx::Change> changes = {
+        {ydbx::Op::Merge, "/x/a", "1"}, {ydbx::Op::Remove, "/x/y", std::nullopt}};
+    p.edit("main", changes, version);
+    try {
+        p.edit("main", changes, version);
+        CHECK(false);
+    } catch (const ydbx::Remote &e) {
+        CHECK(e.code == "version_mismatch" && e.error_tag == "operation-failed");
+        CHECK(std::string(e.what()).find("version_mismatch") != std::string::npos);
+    }
+    THROWS(p.edit("main", {{ydbx::Op::Create, "/x/a", "1"}}), ydbx::Remote, "exists");
+    p.erase("main", "/x/a");
+    THROWS(p.erase("main", "/x/a"), ydbx::Remote, "missing");
+    p.remove("main", "/x/a");
+    THROWS(p.remove("main", "/other"), ydbx::Remote, "not_owner");
+    p.unclaim("main", "/x");
+    THROWS(p.unclaim("main", "bad"), ydbx::Remote, "bad_value");
+
+    ydbx::Peer q(hub.addr, "other");
+    p.lock("shared");
+    THROWS(q.lock("shared"), ydbx::Remote, "lock_denied");
+    p.unlock("shared");
+    THROWS(p.unlock("shared"), ydbx::Remote, "lock_denied");
+
+    p.merge("candidate", "/sys/host", "a");
+    p.validate("candidate");
+    p.commit("candidate");
+    CHECK(p.get("running", "/sys/host").yaml->rfind("a", 0) == 0);
+    p.merge("candidate", "/sys/host", "b");
+    p.discard("candidate");
+    CHECK(p.get("candidate", "/sys/host").yaml->rfind("a", 0) == 0);
+    THROWS(p.commit("main"), ydbx::Remote, "bad_value");
+    THROWS(p.discard("main"), ydbx::Remote, "bad_value");
+    THROWS(p.validate("main"), ydbx::Remote, "bad_value");
+
+    // a peer that was moved from refuses
+    ydbx::Peer moved = std::move(q);
+    CHECK(!moved.id().empty());
+    THROWS(q.lock("shared"), ydbx::Invalid, "");
+    THROWS(q.id(), ydbx::Invalid, "");
+    return 0;
+}

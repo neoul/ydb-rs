@@ -19,6 +19,8 @@ test-rust:
 test-bindings:
 	@if command -v python3 >/dev/null; then python3 ydbx/python/run_tests.py; \
 	else echo "test-bindings: SKIPPED Python: python3 is not found"; fi
+	@if command -v $(CXX) >/dev/null; then ydbx/cpp/run_tests.sh; \
+	else echo "test-bindings: SKIPPED C++: $(CXX) is not found"; fi
 
 check-docs:
 	cargo test -p repo-checks

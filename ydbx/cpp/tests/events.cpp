@@ -1,0 +1,70 @@
+#include <thread>
+
+#include "check.hpp"
+
+// Wait on the fd, as an event loop does, until an event of `kind` arrives.
+static ydbx::Event next(ydbx::Peer &peer, ydbx::Kind kind) {
+    for (int i = 0; i < 100; i++) {
+        pollfd fd{peer.fd(), POLLIN, 0};
+        CHECK(poll(&fd, 1, 100) >= 0);
+        for (auto &event : peer.poll()) {
+            if (event.kind == kind)
+                return event;
+        }
+    }
+    std::fprintf(stderr, "no event of kind %d\n", static_cast<int>(kind));
+    std::exit(1);
+}
+
+int main() {
+    Hub hub("events");
+    ydbx::Peer ui(hub.addr, "ui");
+    std::optional<ydbx::Peer> p(std::in_place, hub.addr, "provider");
+    p->claim("main", "/x", 0, ydbx::OnLost::Remove);
+
+    THROWS(ui.subscribe("main", "bad"), ydbx::Remote, "bad_value");
+    const auto sub = ui.subscribe("main", "/x/**", false);
+    p->merge("main", "/x/y", "1");
+    auto e = next(ui, ydbx::Kind::Change);
+    CHECK(e.sub == sub && e.path == "/x/y" && e.yaml && e.yaml->rfind("1", 0) == 0);
+    p->erase("main", "/x/y");
+    CHECK(!next(ui, ydbx::Kind::Change).yaml);
+    p->event("main", "/x", "alarm");
+    CHECK(next(ui, ydbx::Kind::Event).yaml->find("alarm") != std::string::npos);
+    THROWS(ui.event("main", "/x", "alarm"), ydbx::Remote, "not_owner");
+
+    std::thread serve([&p] {
+        for (int n = 0; n < 2; n++) {
+            auto call = next(*p, ydbx::Kind::Call);
+            CHECK(call.path == "/x" && call.datastore == "main" && call.timeout.count() > 0);
+            if (call.yaml && call.yaml->find("no") != std::string::npos) {
+                THROWS(p->respond_error(call, "nonsense", "no"), ydbx::Invalid, "");
+                p->respond_error(call, "denied", "not today");
+            } else {
+                p->respond(call, "done");
+            }
+        }
+    });
+    auto reply = ui.call("main", "/x", "yes");
+    CHECK(reply && reply->find("done") != std::string::npos);
+    THROWS(ui.call("main", "/x", "no"), ydbx::Remote, "denied");
+    serve.join();
+    THROWS(ui.call("main", "/nobody"), ydbx::Remote, "no_owner");
+    THROWS(ui.call("main", "/x", std::nullopt, std::chrono::milliseconds(200)), ydbx::Remote,
+           "timeout");
+    next(*p, ydbx::Kind::Cancelled);
+    THROWS(p->respond(ydbx::Event{}), ydbx::Invalid, "");
+
+    p->claim("main", "/x/s", 0, ydbx::OnLost::Stale);
+    p->merge("main", "/x/s", "1");
+    p.reset();  // closes the peer
+    CHECK(next(ui, ydbx::Kind::Stale).path.find("/x/s") != std::string::npos);
+    CHECK(ui.get("main", "/x/s").stale.size() == 1);
+    ui.unsubscribe(sub);
+    THROWS(ui.unsubscribe(sub), ydbx::Remote, "bad_value");
+
+    hub.stop();
+    THROWS(ui.merge("main", "/x", "1"), ydbx::NotConnected, "");
+    THROWS(ui.poll(), ydbx::NotConnected, "");
+    return 0;
+}

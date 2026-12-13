@@ -23,11 +23,11 @@ make test       # 전체 test (cargo test --workspace 와 make test-bindings)
 sudo make install PREFIX=/usr/local   # ydb, yhub, ypeer 설치
 ```
 
-요구 사항: Rust 1.82+. `ydbx` test에는 C compiler(`cc`)가, `make test-bindings`에는 Python 3이 필요합니다.
+요구 사항: Rust 1.82+. `ydbx` test에는 C compiler(`cc`)가, `make test-bindings`에는 Python 3과 C++17 compiler가 필요합니다.
 
 ### Test 실행
 
-`make test`는 `cargo test --workspace`(Rust, C)와 `make test-bindings`(Python)를 실행합니다. `ydbx`나 `Peer`를 고치면 `make test-bindings`도 실행해야 합니다.
+`make test`는 `cargo test --workspace`(Rust, C)와 `make test-bindings`(Python, C++)를 실행합니다. `ydbx`나 `Peer`를 고치면 `make test-bindings`도 실행해야 합니다.
 
 자주 쓰는 Rust test 실행:
 
@@ -283,7 +283,8 @@ Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub 
 |---|---|---|
 | C | `ydbx/include/ydbx.h` | 있음 |
 | Python | `ydbx/python/ydbx/` (`ctypes`) | 있음. 설치 package는 아직 없음 |
-| C++, Go, Node (TypeScript) | | 계획 |
+| C++17 | `ydbx/include/ydbx.hpp` (header 하나, `ydbx.h` 위의 class) | 있음 |
+| Go, Node (TypeScript) | | 계획 |
 
 data는 YAML 문자열로 주고받습니다. 자체 event loop에서는 `ydbx_fd()`(Python은 `fileno()`)를 감시하다가 readable이면 `poll`을 부릅니다.
 
@@ -298,7 +299,8 @@ cc -Iydbx/include -o consumer ydbx/examples/consumer.c -Ltarget/release -lydbx -
 # Python
 export YDBX_LIBRARY=$PWD/target/release/libydbx.so PYTHONPATH=$PWD/ydbx/python
 python3 ydbx/python/examples/provider.py & # "ready"를 출력하고 대기
-./consumer                                 # C와 Python의 sample은 서로 섞어 쓸 수 있음
+./consumer                                 # C, C++, Python의 sample은 서로 섞어 쓸 수 있음
+# C++ sample: ydbx/cpp/examples/ (build 명령은 각 파일의 첫 주석)
 ```
 
 ```python
@@ -318,7 +320,7 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 ## 미완료 항목
 
 - **provider의 오류 상세**: provider가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
-- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, peer library는 Rust, C(`libydbx`), Python만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO).
+- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, peer library는 Rust, C(`libydbx`), C++, Python만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO).
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 
