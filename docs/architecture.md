@@ -1,95 +1,40 @@
 # Architecture: the ydb hub between management protocols and the device
 
-Status: proposal for discussion (2026-12-11, revised the same day).
+Status: target structure from the owner (2026-12-13). The hub and its datastores are built.
+The protocol daemons, the configuration executor and the peer libraries for other languages
+are not built.
 
-This document shows the whole system before we build the `any` datastores and the
-protocol daemons. The hub, `Peer`, `yhub` and `ypeer` exist already (branch `ipc-session`,
-PR #14, details in [ipc-design.md](ipc-design.md)). Only datastores with the write permission
-`owner` and without a schema exist. `any` datastores, schemas, `netconfd`, `gnmid`
-and the command provider are design only.
-
-The word "instance" is not used. The hub has datastores. A datastore has a name, a write permission
-and an optional schema (section 5).
-
-The IPC has layers: transport, session, message, operation and content
-([ipc-design.md](ipc-design.md), "Structure"). A change of content is the operation `edit`.
+The word "instance" is not used. The hub has datastores. A datastore has a name, a write
+permission and an optional schema (section 5). Each program connects to the hub as a **peer**.
+The IPC is in [ipc-design.md](ipc-design.md). A change of content is the operation `edit`.
 A `call` asks the owner of a path to do something.
 
 ## 1. The picture
 
 ```mermaid
-flowchart TB
-  subgraph clients["Management clients"]
-    nc["NETCONF client"]
-    gc["gNMI client"]
-    cli["CLI user"]
-  end
-
-  subgraph protod["Protocol daemons (peers)"]
-    netconfd["netconfd<br/>reads, subscribes,<br/>sends calls"]
-    gnmid["gnmid<br/>reads, subscribes,<br/>sends calls"]
-    clid["command provider<br/>owns /cmd/**<br/>answers calls"]
-  end
-
-  subgraph hubs["ydb hub (active and standby)"]
-    direction TB
-    hubA["hub ACTIVE<br/>claims, subscriptions,<br/>requests, leases"]
-    hubS["hub STANDBY<br/>follows the active hub"]
-    subgraph inst["datastores"]
-      cfgd["running, candidate, startup<br/>schema device, any<br/>validated, locked, saved"]
-      opd["operational<br/>schema device, owner<br/>written by providers, not saved"]
-      cmdd["cmd<br/>no schema, owner<br/>command paths"]
-    end
-    hubA --- inst
-    hubA -. replicate saved data .-> hubS
-  end
-
-  subgraph apps["Peers on the device"]
-    prov["feature daemons<br/>consumer of running<br/>provider of operational"]
-    mon["monitors<br/>subscribers"]
-    hal["HAL daemon<br/>provider with a direct<br/>hardware interface"]
-  end
-
-  hw[("hardware and kernel")]
-
-  nc -->|NETCONF| netconfd
-  gc -->|gNMI| gnmid
-  cli --> clid
-
-  netconfd <-->|ydb channel| hubA
-  gnmid <-->|ydb channel| hubA
-  clid <-->|ydb channel| hubA
-  prov <-->|ydb channel| hubA
-  mon <-->|ydb channel| hubA
-  hal <-->|ydb channel| hubA
-
-  netconfd -. "get, subscribe" .-> cfgd
-  netconfd -. "get, subscribe" .-> opd
-  gnmid -. "get, subscribe" .-> cfgd
-  gnmid -. "get, subscribe" .-> opd
-  prov -. "subscribe running" .-> cfgd
-  prov -->|"write operational (claimed paths)"| opd
-
-  netconfd == "set: call" ==> clid
-  gnmid == "set: call" ==> clid
-  clid == "write running" ==> cfgd
-  clid == "call" ==> hal
-  hal --> hw
-  prov --> hw
+flowchart LR
+  nc["NETCONF client"] -->|XML| netconfd["netconfd"]
+  gc["gNMI client"] -->|protobuf| gnmid["gnmid"]
+  netconfd --> hub
+  gnmid --> hub
+  hub["yhub<br/>datastores and YANG schema"]
+  hub <--> daemon["protocol daemons<br/>(peers, C or another language)"]
+  hub <--> exec["configuration executor<br/>(CLI and shell peer)"]
+  user["CLI or shell user"] --> hub
+  exec -->|commands| sys["system interfaces"]
+  sys --> other["other protocol daemons"]
+  daemon --> hal["HAL"]
+  other --> hal
 ```
 
-How to read the picture:
-
-- Every peer on the device talks to the hub over the ydb channel. The protocol of the channel
-  is in [ipc-design.md](ipc-design.md). Peers never talk to each other directly.
-- A dotted line is a read. A peer reads with `get` (once) or `subscribe` (the current
-  content, then each change).
-- A bold line is a write. A `set` is a `call` to the command provider. It is not a data
-  write by the protocol daemon (section 4.3).
-- The hub is a pair: one active and one standby. The owner's sentence "netconfd and gnmid act
-  as ydb hub, active and standby" is read in this way: the hub is the redundant pair, and
-  `netconfd` and `gnmid` are its peers. If the daemons must host the hub themselves, section 6
-  changes.
+- `netconfd` and `gnmid` are peers of the hub. For redundancy, they can also be the hub
+  themselves (section 6).
+- A protocol daemon that can use a peer library connects to the hub directly. It reads its
+  configuration, writes its state and sends or receives notifications.
+- The configuration executor serves each program that cannot connect. It makes CLI or shell
+  commands from the data of the hub, runs them and gets the result of each one.
+- A user of the CLI or the shell is a peer too, for example `ypeer`.
+- Peers never talk to each other directly.
 
 ## 2. Roles
 
@@ -98,41 +43,29 @@ is a consumer that holds a subscription.
 
 | Role | What the peer does on the hub | Examples |
 |---|---|---|
-| provider | claims a path, writes it as the only writer, answers calls sent to it | feature daemons, HAL daemon, command provider |
-| consumer | reads, subscribes, sends calls | `netconfd`, `gnmid`, monitors, `ypeer` |
-| subscriber | a consumer with a subscription (`*`, `**`, initial content, `synced`, stale marks) | `gnmid` Subscribe, a feature daemon that applies configuration, a monitor |
-
-Many peers have both roles. A feature daemon consumes `running` (its configuration). It
-also provides its state in `operational`.
+| provider | claims a path, writes it as the only writer, answers calls sent to it | protocol daemons (state, notifications), the executor (results) |
+| consumer | reads, subscribes, writes an `any` datastore, sends calls | `netconfd`, `gnmid`, `ypeer`, daemons and the executor (configuration) |
 
 ## 3. Components
 
 | Component | Task | Status |
 |---|---|---|
-| hub | merged state per datastore, claims and ownership, subscriptions, call routing with deadlines, leases, peer directory | built for `owner` datastores without a schema |
-| `owner` datastore | provider-written tree, for example `operational` and `cmd` | built (no schema yet) |
-| `any` datastore | tree written by permitted peers, with validation, locks and commit, for example `running`, `candidate`, `startup` (section 5.3) | `Yangdb` exists as a library ([yang-datastore-design.md](yang-datastore-design.md)), not in the hub |
-| `netconfd` | NETCONF server (RFC 6241), keeps the NETCONF sessions, maps operations to hub operations (section 5.3) | design only |
-| `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | design only |
-| command provider | provider of the command paths, runs `set` and CLI commands, writes `running` or drives the HAL | design only |
-| feature daemons | apply `running` to the system, write the applied configuration and the state into `operational` | design only |
-| HAL daemon | provider with a direct interface to the hardware, answers calls | design only |
+| hub (`yhub`, or the library in a daemon) | datastores, schema checks, claims, subscriptions, locks, `candidate` and `commit`, call routing, saved data | built. Redundancy is not built. |
+| `netconfd` | NETCONF server (RFC 6241). Keeps the sessions, maps operations to hub operations (section 5.3) | not built |
+| `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | not built |
+| protocol daemons | apply their configuration, write state, send and receive notifications | not built |
+| peer library for C and other languages | what a daemon uses to connect | not built. Only the Rust `Peer` exists. |
+| configuration executor | changes of configuration become commands (from an XPath or a ydb path), runs them, records each result | not built, not designed |
+| CLI and shell | a user reads, writes and calls | `ypeer` is built |
 
 ## 4. Data flows
 
 ### 4.1 Read
 
-A peer reads configuration and state from datastores. The datastore name selects what the peer
-reads: `running`, `candidate`, `startup` or `operational`. They share one schema.
-
-- Once: the operation `get` for a path (`Peer::get`). The answer also lists the stale paths.
-- Stream: `subscribe` with a pattern. The hub sends the content, then `synced`, then each
-  change. A lost provider's data is marked with a `stale` notification, also for
-  a new subscriber.
-- Providers own the data in `operational`. A feature daemon claims
-  `/interfaces/interface[name=eth0]/state` (an example path) and is the only writer below it.
-  If the daemon stops, the hub marks its data stale (default) or removes it. A reader can then
-  tell fresh data from dead data.
+A peer reads configuration and state from datastores with `get` (once) or `subscribe` (the
+content, `synced`, then each change). The datastore name selects what the peer reads. The hub
+marks the data of a lost provider as stale or removes it, so a reader can tell fresh data from
+dead data.
 
 ### 4.2 Apply
 
@@ -140,43 +73,35 @@ reads: `running`, `candidate`, `startup` or `operational`. They share one schema
 sequenceDiagram
   participant C as management client
   participant P as netconfd or gnmid
-  participant K as command provider
-  participant H as hub
-  participant F as feature daemon
-  participant W as hardware
+  participant H as yhub
+  participant D as protocol daemon
+  participant X as configuration executor
+  participant S as system
   C->>P: edit-config or Set
-  P->>H: call "set" (sent to the owner of the command path)
-  H->>K: call (from = P, id)
-  K->>H: write running (validated, one transaction)
-  H-->>K: reply ok, or error invalid
-  H-->>F: change of running (subscription)
-  F->>W: apply (HAL, kernel)
-  F->>H: write operational (applied configuration, state)
-  K-->>H: reply ok
-  H-->>P: reply
+  P->>H: edit candidate, then commit (or edit running)
+  H-->>P: ok, or error
   P-->>C: ok, or rpc-error
+  H-->>D: change of running (subscription)
+  D->>H: write operational (applied configuration, state)
+  H-->>X: change of running (subscription)
+  X->>S: run commands
+  S-->>X: result of each command
+  X->>H: write operational (result)
 ```
 
-`running` holds the intended configuration. Only `operational` shows what the system applied.
-RFC 8342 §5 describes the same split: `<intended>` is what the system tries to apply, and
-`<operational>` holds the applied configuration and the system state. In the first version,
-`commit` does not wait for the feature daemons (open item O3).
+`running` holds the intended configuration. Only `operational` shows what the system applied
+(RFC 8342 §5). A `commit` or an `edit` of `running` succeeds when the hub has the new content.
+It does not wait for a daemon or the executor. O3 is about this.
 
 ### 4.3 Write
 
-A write has three routes.
-
-1. Command route. This is the default for `set`. The protocol daemon sends a `call` to a
-   command path. The command provider validates, writes `running`, and calls other providers.
-   It answers once. The `call` has a deadline and the errors `no_owner`, `owner_lost` and
-   `timeout`. NETCONF, gNMI and the CLI use the same command set, so the result does not
-   depend on the protocol.
-2. Direct data write. A provider writes the paths it owns. This is how state enters
-   `operational`. A direct write to `running` is possible only for a peer that is allowed to
-   claim it (authorization is open, O6).
-3. Direct hardware interface. A HAL daemon answers calls or owns a path, and it talks to
-   the hardware itself. A command can end there and leave `running` unchanged. An example is
-   "reset port 3".
+1. **Configuration.** `netconfd`, `gnmid` and users write `candidate` or `running` with `edit`.
+   The hub checks the schema, keeps the lock and tells the subscribers
+   ([candidate-design.md](candidate-design.md)).
+2. **State.** A provider writes the paths that it claimed in `operational`.
+3. **Action.** A `call` asks the owner of a path to do something, for example "reset port 3".
+   The content of `running` stays.
+4. **Notification.** A provider sends an `event`, and the hub gives it to the subscribers.
 
 ## 5. Datastores
 
@@ -228,32 +153,19 @@ edits:
 
 A datastore has these settings. The hub reads them at start.
 
-| Setting | Values | Meaning |
-|---|---|---|
-| `schema` | a schema name, or none | The datastore checks data with this schema. Without a schema, the tree has no types. |
-| `write_permission` | `owner` or `any` | Who can change the content (below). |
-| `validate` | `syntax` or `full` | Checks of names and types only, or all YANG constraints. Not built. |
-| `persist` | none or a directory | The hub saves the data ([persist-design.md](persist-design.md)). |
+The settings of a datastore are in [ipc-design.md](ipc-design.md) ("Datastore settings"):
+`write_permission`, `schema`, `validate`, `persist`, `content`, `config_from`, `commit_to`
+and `message_defaults`. A schema is a named set of YANG modules. `intended` is not a
+datastore. Use `running`.
 
-A schema is a named set of YANG modules, defined once in the hub configuration. Several
-datastores can use the same schema. A `copy` or a `commit` between two datastores is allowed
-only when both use the same schema (RFC 8342 §5.1). `operational` uses the same schema as the
-configuration datastores (§5.3). The hub fixes the schemas at start.
-
-Example configuration:
+Example:
 
 ```
 yhub --schema device=ietf-interfaces.yang,ietf-ip.yang --yang-path /usr/share/yang \
-     -D running:schema=device,write_permission=any,persist=/var/ydb/running \
-     -D candidate:schema=device,write_permission=any \
-     -D startup:schema=device,write_permission=any,persist=/var/ydb/startup \
-     -D operational:schema=device,write_permission=owner \
-     -D cmd
+     -D running:schema=device,write_permission=any,content=config,persist=/var/ydb/running \
+     -D candidate:schema=device,write_permission=any,content=config,commit_to=running \
+     -D operational:schema=device,config_from=running
 ```
-
-`persist=` saves a datastore ([persist-design.md](persist-design.md)). Today `yhub -D NAME` makes
-an `owner` datastore and `-D NAME:write_permission=any` an `any` datastore. `--schema` and
-`schema=` give a datastore a schema. The hub refuses the other settings at start. `intended` is not a datastore. Use `running`.
 
 ### Write permission
 
@@ -266,14 +178,14 @@ permitted peer writes: the user or the client that manages the device.
 | Who writes | the owner of the path, by a claim | each permitted peer |
 | Conflicts | claim and priority | lock |
 | Change | `edit`: all changes apply or none | `edit`: all changes apply or none |
-| Check | `syntax` | `full` YANG validation |
+| Check | `syntax` (the default) | `full` YANG validation (the default) |
 | Writer lost | the data is marked stale or removed (`on_lost`) | nothing happens, the data stays |
 | Saved to disk | by setting `persist` | by setting `persist` |
 | Standby copy | no. Providers write again after a switch. | yes, when saved |
 
 A `call` goes to a datastore and a path. In an `owner` datastore, the hub sends it to the peer
 that claimed the path, with the deadline and the errors `no_owner`, `owner_lost` and `timeout`.
-So `cmd` is an `owner` datastore. The command provider claims `/cmd/set`. Operations such as
+Operations such as
 `commit` or `lock` of an `any` datastore are answered by the hub itself.
 
 Example. `operational` is `owner`. The interface daemon claims
@@ -291,24 +203,26 @@ The datastore names are examples.
 | NETCONF `<get-config>` with source `running`, `candidate` or `startup` | `get` in that datastore. The subtree filter becomes paths. |
 | NETCONF `<get>` (configuration and state, RFC 6241) | `get` in `running` and in `operational`. `netconfd` merges them. |
 | NETCONF `<get-data>` with `operational` | `get` in `operational` (RFC 8526 is not read) |
-| NETCONF `<edit-config>` with target `running` or `candidate` | `call` of `set` (route 1) that writes the datastore. A validation error becomes an `rpc-error`. |
-| NETCONF `<lock>`, `<unlock>`, partial lock | operation on the datastore. The NETCONF session owns the lock (O5). |
-| NETCONF `<commit>`, `<discard-changes>`, `<copy-config>` | operation on the datastore (`op: commit` and so on) |
+| NETCONF `<edit-config>` with target `running` or `candidate` | `edit` of that datastore. A validation error becomes an `rpc-error`. |
+| NETCONF `<lock>`, `<unlock>` | `lock`, `unlock`. The NETCONF session owns the lock (O5). Partial lock is not built. |
+| NETCONF `<commit>`, `<discard-changes>`, `<validate>` | `commit`, `discard`, `validate` |
+| NETCONF `<copy-config>` | not built (O1) |
 | gNMI `Get` with type `CONFIG` (§3.3.1) | `get` in `running` |
 | gNMI `Get` with type `STATE` or `OPERATIONAL` | `get` in `operational` |
 | gNMI `Get` without a type | both datastores. `gnmid` merges them. |
-| gNMI `Set` (delete, replace, update, one transaction, §3.4.3) | `call` of `set` with the whole `SetRequest`. The command provider applies it as one `Yangdb` transaction on `running`. gNMI has no candidate. |
-| gNMI `Set` with a CLI origin (§2.7.1) | `call` to the command provider with the CLI text |
+| gNMI `Set` (delete, replace, update, one transaction, §3.4.3) | one `edit` of `running` with all the entries. gNMI has no candidate. `union_replace` is not built (O1). |
+| gNMI `Set` with a CLI origin (§2.7.1) | a `call` to the configuration executor with the CLI text |
 | gNMI `Subscribe` and NETCONF notifications | `subscribe` in the needed datastores |
-| CLI command | `call` to the command provider |
+| CLI command | `edit`, `get` or `call`, as above |
 
 The gNMI `origin` and the hub `datastore` are different things. The `origin` selects a schema
 view, and `gnmid` handles it. The hub sees only the datastore and the YANG path.
 
 ### 5.4 One schema for configuration and state
 
-Decision D2 (a recommendation, not decided, see section 7): the state lives in the datastore `operational`. It uses the same schema as
-`running`. A separate store with another schema is not needed.
+In the arrangement with two datastores, the state lives in `operational`, with the same
+schema as `running`. One datastore for both is the other arrangement
+([datastore-pair-design.md](datastore-pair-design.md)).
 
 - RFC 8342 §5.3 defines `<operational>` as one datastore. It holds the `config true` and the
   `config false` nodes. Its schema must contain the schemas of all configuration datastores.
@@ -321,70 +235,65 @@ Decision D2 (a recommendation, not decided, see section 7): the state lives in t
   `max-elements`) can be broken (RFC 8342 §5.3). The hub must refuse a write that breaks a
   syntax rule, or must not return the node.
 
-A datastore without a schema (for example `cmd`) stays for data that has no YANG model.
+A datastore without a schema stays for data that has no YANG model.
 
 ## 6. Redundancy
 
-The hub is a pair. One hub is active and one is standby. A peer knows a list of hub
-addresses. If the active hub fails, the peer connects to the other one.
+The goal is two hubs, one active and one standby. A peer knows a list of hub addresses. If
+the active hub fails, the peer connects to the other one. The hub can run as `yhub`, or inside
+`netconfd` or `gnmid`, because it is a library. Which of these a device uses is open.
 
-- Every `owner` datastore, for example `operational`, is soft state. Providers own the data. After a
-  switch, they connect again, claim again and write again.
-- The `any` datastores `running`, `candidate` and `startup` are hard state. No provider can refill them, so the hub
-  saves them. The standby must have the saved data before it becomes active.
+- An `owner` datastore is soft state. Providers connect again, claim again and write again.
+- `running` is hard state. No provider can write it again, so the standby needs a copy.
 - A request in flight when the hub fails ends with `connection_lost`.
 
-This section is not decided. The open items are in O8.
+The open items are in O8.
 
-## 7. Decisions for the owner
+## 7. Decisions
 
-The table shows recommendations. **D2 is not decided** (owner, 2026-12-13): configuration and
-state can be two datastores or one.
+**D2 is not decided by one answer:** configuration and state can be two datastores or one
+([datastore-pair-design.md](datastore-pair-design.md)).
 
-| # | Question | Recommendation |
+| # | Question | Answer |
 |---|---|---|
-| D1 | How to name a store | the field `datastore`, plain YANG path. No "instance" concept (5.2) |
-| D2 | Where the state lives | in the datastore `operational`, same schema as `running` (5.4) |
-| D3 | The route for `set` | a `call` to the command provider (4.3, route 1), the same for NETCONF, gNMI and the CLI |
-| D4 | The meaning of "netconfd and gnmid act as ydb hub, active and standby" | the hub is the pair, the daemons are peers (section 1) |
+| D1 | How to name a store | the field `datastore`, a plain YANG path. No "instance" concept (5.2) |
+| D2 | Where the state lives | an option: one datastore, or `running` and `operational` (5.4) |
+| D3 | How a client changes the configuration | `netconfd`, `gnmid` and users write the datastore. Daemons and the executor subscribe to it (owner, 2026-12-13). This replaces the command provider of the first version. |
+| D4 | Where the hub runs | `yhub`, or inside `netconfd` or `gnmid` (6). Open. |
 
 ## Remaining work
 
 Everything below is open.
 
-- O1: datastore settings in the hub. `write_permission: any` with `lock` and `unlock` is
-  built ([any-datastore-design.md](any-datastore-design.md)), and `--schema` with validated writes
-  ([schema-datastore-design.md](schema-datastore-design.md)). We need the datastore operations
-  (`commit`, `copy`) as requests, and the check that `copy` and
-  `commit` use datastores with the same schema.
-- O2: command provider. The command names, paths and payloads are not defined. We must define
-  how one request carries a `SetRequest` (the delete, replace and update lists). The HAL
-  request interface is also not defined.
-- O3: apply semantics. NETCONF `<commit>` and gNMI `Set` return when `running` has the new
-  data. They do not wait for the feature daemons. Option 1: leave it, and show the result in
-  `operational`. Option 2: add a prepare and apply phase with the daemons. Option 2 is much
-  more work. We have not read confirmed commit (RFC 6241 §8.4) and must decide about it.
+- O1: datastore operations in the hub. `lock`, `unlock`, `commit`, `discard` and `validate`
+  are built. `copy` and `union_replace` are not.
+- O2: configuration executor. Not designed: the rules that make a command from an XPath or a
+  ydb path, the order of the commands, the undo of a command, and the place of each result in
+  the tree. The interface to the HAL is not defined.
+- O3: the result of apply. Today `commit` succeeds before a daemon or the executor applies the
+  change. The owner did not decide what a client gets when a command fails: `ok` with the
+  failure visible later, `rpc-error` with `running` restored, or `rpc-error` with `running`
+  changed. Confirmed commit (RFC 6241 §8.4) is not read.
 - O4: `operational` write path. It needs a light write path without transactions and without
-  semantic checks. We did not measure the cost of the `Yangdb` transaction for frequent
-  state writes. We must also decide how the hub refuses or hides a node that breaks a
-  syntactic rule.
+  semantic checks. We did not measure the cost of frequent state writes.
 - O5: lock owner. A NETCONF session owns a lock, but a peer is a daemon with many sessions.
-  The request must carry a session id. The hub must treat it as the lock owner and release the
-  lock when the peer is lost.
+  The request must carry a session id.
 - O6: authorization. We must decide who can claim which path, who can write `running`, and
-  who can send which command. The error `unauthorized` exists, but nothing sends it.
-- O7: a text form for a datastore and a path (for example `running:/interfaces`). `ypeer -D`
-  selects the datastore today.
+  who can send which call. The error `unauthorized` exists, but nothing sends it.
+- O7: a text form for a datastore and a path (for example `running:/interfaces`).
 - O8: redundancy. The way to choose the active hub, the copy of saved data to the standby,
   and automatic claim and subscribe after a reconnect (`Peer` does not do this today).
 - O9: standards not read: gNMI §3.5 (Subscribe), the gNMI extensions document, RFC 8526,
-  RFC 8527, RFC 6241 except §7.5 and §8.3.1, RFC 8342 §5.3.4 and §7 (origin annotation).
+  RFC 8527, RFC 6241 except the sections that the design documents name, RFC 8342 §5.3.4 and
+  §7 (origin annotation).
 - O10: `netconfd` and `gnmid` do not exist. The language, the protocol libraries and the
   session handling are not chosen.
 - O11: the older files in `docs/` are not yet in Simplified Technical English (AGENTS.md
   rule). Convert each file when someone next edits it.
 - O12: sample NETCONF messages and the NETCONF error mapping are in
-  [protocol-mapping.md](protocol-mapping.md). The fields of the wire `reply` are built
-  ([errors.md](errors.md)). `netconfd` must still map them.
-- O13: a message that lists the datastores with their settings (schema, write permission), like gNMI
-  `Capabilities`. The `welcome` message has the list today. The owner chose to decide later.
+  [protocol-mapping.md](protocol-mapping.md). `netconfd` must still map them.
+- O13: a message that lists the datastores with their settings, like gNMI `Capabilities`.
+  The `welcome` message has the list today. The owner chose to decide later.
+- O14: a peer library for C and other languages. The C ABI and the bindings were removed
+  (CHANGELOG.md). Choose between a C ABI on `Peer` and a second implementation of the wire
+  protocol.

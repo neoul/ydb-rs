@@ -7,7 +7,7 @@ This is the index. Each topic has one document. The rules for documents are in
 
 | Document | Content |
 |---|---|
-| [architecture.md](architecture.md) | the whole system, the hub between the management protocols and the device, open decisions |
+| [architecture.md](architecture.md) | the target structure: the hub, the protocol daemons, the configuration executor, open decisions |
 | [crates-design.md](crates-design.md) | the layers inside the `ydb` crate and the steps to split it |
 | [errors.md](errors.md) | **the one source for errors:** layers, fields, codes, tags, `rpc-error` |
 
