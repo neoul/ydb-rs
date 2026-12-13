@@ -88,8 +88,8 @@ A `Path` is a message, not a string (gNMI specification §2.2.2).
 |---|---|---|
 | form | `/a/b` or `.a.b` | `/a/b` |
 | list entry | `[name=x]`, `[name='x']` | the same |
-| several keys | `[a=1][b=2]` or `[a=1,b=2]` | each segment goes to the ydb path |
-| leaf-list value | `[.=v]` | the same |
+| several keys | `[a=1][b=2]` or `[a=1,b=2]` | the same (not tested) |
+| leaf-list value | `[.=v]` | the same (not tested) |
 | `/` in a key value | works in `[...]`, or as `\/` | **does not work** |
 | wildcard | `[k=*]`, `.a[]`, `..` in a query | `*` and `**` in `subscribe` only |
 | XPath | no. `SchemaSet::xpath` is a separate function. | no |
