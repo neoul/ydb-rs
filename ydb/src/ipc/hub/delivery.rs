@@ -82,6 +82,22 @@ impl Hub {
             Ok(payload) => payload,
             Err(f) => return self.send(out, conn, &reply_to(id, Err(f)), now),
         };
+        let m = Message::Request {
+            id: Some(id),
+            from: Some(peer.to_owned()),
+            op: Operation::Call {
+                datastore: datastore.to_owned(),
+                path: path_text.to_owned(),
+                timeout_ms: Some(timeout),
+                payload,
+            },
+        };
+        let bytes = m.to_bytes();
+        let max = self.frame_limit(owner_conn);
+        if bytes.len() > max {
+            let msg = format!("the call is larger than {max} bytes, the limit of the owner");
+            return refuse(self, out, Code::BadValue, msg);
+        }
         let entry = Pending {
             datastore: datastore.to_owned(),
             path: p,
@@ -106,17 +122,7 @@ impl Hub {
             }
             Ok(()) => {}
         }
-        let m = Message::Request {
-            id: Some(id),
-            from: Some(peer.to_owned()),
-            op: Operation::Call {
-                datastore: datastore.to_owned(),
-                path: path_text.to_owned(),
-                timeout_ms: Some(timeout),
-                payload,
-            },
-        };
-        self.send(out, owner_conn, &m, now);
+        self.send_bytes(out, owner_conn, bytes, now);
     }
 
     /// The reply of an owner to a call, forwarded to the requester.
@@ -162,7 +168,14 @@ impl Hub {
                 detail: error.map(|code| complete(code, detail)),
             },
         };
-        self.send(out, p.requester_conn, &m, now);
+        let bytes = m.to_bytes();
+        let max = self.frame_limit(p.requester_conn);
+        if bytes.len() > max {
+            let msg = format!("the answer is larger than {max} bytes");
+            let e = reply_to(p.id, Err((Code::BadValue, msg).into()));
+            return self.send(out, p.requester_conn, &e, now);
+        }
+        self.send_bytes(out, p.requester_conn, bytes, now);
     }
 
     fn check_message(

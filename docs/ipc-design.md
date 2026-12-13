@@ -536,7 +536,9 @@ The layers are in "Structure". This section gives the lower layers.
   its 4 bytes have arrived. (An alternative was to use the unused top bits of the `u32`
   length; the owner chose a separate 2-byte field. This changes the wire format: peers of
   the earlier format with a 4-byte header cannot talk to this one.)
-- **Size and fairness:** the hub sets the frame limit with `--max-frame` (16 MiB by default).
+- **Size and fairness:** the hub sets the frame limit with `--max-frame`, and a peer with
+  `PeerOptions::max_frame` (`ypeer --max-frame`). The default of both is 16 MiB, and the most
+  is 32 MiB. A connection uses the smaller value, so both sides must raise it.
   `max_frame` of the handshake is the size limit of a message in both directions. It also
   bounds the number of nodes. The nesting limit is 64.
   A large snapshot on a connection delays heartbeats and acks behind it, which can expire a
@@ -836,7 +838,7 @@ specifications (which are not in `docs/standards/`):
 | Channel reports `is_streamed`, `max_message` and peer information; address form `scheme://location[#key=value;...]` | owner approved 2026-12-11; names and syntax my call |
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
-| `max_frame` default 16 MiB, hub limit 64 MiB; the current code's limit is 64 MiB | my call, proposed 2026-12-11, value unmeasured |
+| `max_frame` default 16 MiB, at most 32 MiB | owner, 2026-12-13. The values are not measured. |
 | Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
 | Hub issues `peer_id`; no session resume; `auth` reserved | my call |
 | Participants have a name, the hub issues the id, peers can be found by name; the transport's peer information (e.g. `SO_PEERCRED`) goes to the hub and differs by transport | owner, 2026-12-11; names not unique, lookup shows everything to every peer; addressing by name open |
@@ -907,10 +909,14 @@ specifications (which are not in `docs/standards/`):
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
   provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
   re-claiming after the hub restarts, the call that does not block (R5).
-- **Large messages:** `Peer` always announces 16 MiB, so a larger `--max-frame` has no effect
-  on it. The hub does not apply the `max_frame` of a peer to notifications and forwarded
-  messages. A snapshot larger than `max_frame` closes the connection, because splitting is not
-  built. The memory that a message of many small nodes needs is not measured.
+- **One node, several spellings:** the hub compares claims and subscriptions by the text of
+  each segment. `eth[name=e0]`, `eth[name='e0']` and `eth/e0` name one node. So a second
+  provider can claim another spelling and write over the data of the owner, and a subscriber
+  of one spelling does not get a write of another. The hub must make one form of each path.
+- **Large messages:** a message larger than `max_frame` of the connection is not sent. A large
+  call or answer gets `bad_value`. A large notification or snapshot closes the connection,
+  because splitting is not built. The memory that a message of many small nodes needs is not
+  measured.
 
 Everything else below is open.
 
