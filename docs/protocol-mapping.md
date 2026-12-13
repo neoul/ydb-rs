@@ -204,6 +204,23 @@ Appendix A. The sample `error-path` follows the style of RFC 6241.
 
 The `error_path` of the hub has the `/` form. `netconfd` changes it to XPath with namespaces.
 
+## 6. XPath filter (RFC 6241 §8.9)
+
+The `:xpath` capability is optional (`urn:ietf:params:netconf:capability:xpath:1.0`). It lets
+`<get>` and `<get-config>` take `<filter type="xpath" select="...">`.
+
+| Rule of §8.9 | State in ydb-rs |
+|---|---|
+| The expression is XPath 1.0, with the core functions and those of the data model | The interpreter is built ([xpath-design.md](xpath-design.md)) |
+| The root node can have several element children. The context node is the root. | `SchemaSet::xpath` takes `Path::root()` as the context |
+| The namespace declarations on `<filter>` give the prefixes | Not built. `SchemaSet::xpath` takes the prefixes of one YANG module. |
+| A result that is not a node set is an `invalid-value` error | The result tells its kind (`XValue`). `netconfd` makes the error. |
+| The reply holds each selected subtree, its ancestors and the list keys, with no data twice | Not built. `SchemaSet::xpath` gives only the paths. |
+
+`netconfd` can do the filter without a change of the hub. It reads the datastore with `get` and
+evaluates the expression with its own schema. The whole datastore must then fit in one message
+of at most 32 MiB. For `<get>`, it merges `running` and `operational` first (section 3).
+
 ## Remaining work
 
 - O1: closed. `<edit-config>` is an `edit` of the datastore (section 4).
@@ -226,3 +243,5 @@ The `error_path` of the hub has the `/` form. `netconfd` changes it to XPath wit
   ([yangdb-apply-design.md](yangdb-apply-design.md)). The conversion of the NETCONF `<config>`
   tree and of the gNMI `SetRequest` into a list of `Edit` is not built, because `netconfd` and
   `gnmid` do not exist. The request `set` of section 4 is still a proposal.
+- XPath filter: the namespace prefixes and the reply tree of section 6. RFC 8526 `get-data`,
+  which has its own XPath filter, is not read.
