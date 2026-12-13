@@ -127,7 +127,7 @@ hub에 연결하는 프로그램은 모두 **peer**입니다. peer끼리는 직�
 |---|---|
 | 만든 것 | YAML data tree library, YANG parser와 검증, XPath(`when`, `must`), JSON·XML·CBOR 입출력, hub(`yhub`)와 peer(`ypeer`): datastore, 구독, lock, `candidate`/`commit`, 저장 |
 | 설계만 한 것 | configuration executor |
-| 만들지 않은 것 | `netconfd`, `gnmid`, hub 이중화, 인증과 권한, Rust 외 언어의 peer library |
+| 만들지 않은 것 | `netconfd`, `gnmid`, hub 이중화, authentication과 authorization, Rust 외 언어의 peer library |
 
 ## 더 읽기
 
