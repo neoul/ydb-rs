@@ -373,7 +373,8 @@ In a datastore with a schema, the `path` of a `call` names the operation itself,
 
 ### Error codes
 
-A refusal can also say which constraint failed and where (`error_tag`, `error_app_tag`,
+Each refusal has a `layer` and an `error_tag`
+([error-model-design.md](error-model-design.md)). A refusal can also say which constraint failed and where (`error_tag`, `error_app_tag`,
 `error_path`, `error_info`, [error-detail-design.md](error-detail-design.md)).
 
 Used in `status: error` replies (`code`, and a `message` for people). The hub makes all of
@@ -381,14 +382,17 @@ them except `denied` and `invalid` when the owner or the datastore says so (my c
 
 | Code | Meaning | Made by |
 |---|---|---|
-| `bad_request` | the message is malformed or a value is out of range (`timeout_ms`, pattern, an `id` already pending) | hub |
+| `bad_request` | the message cannot be read | hub |
+| `bad_value` | the message is readable, but a value does not fit (`timeout_ms`, pattern, path, datastore name, an `id` already pending) | hub |
 | `no_owner` | nobody owns the path | hub |
 | `owner_lost` | the owner was lost while the request was pending | hub |
 | `timeout` | no answer within `timeout_ms` | hub |
 | `connection_lost` | the connection to the hub closed while the call was pending | the local library |
 | `not_owner` | an `edit` by a peer that does not own the node (option `reject`) | hub |
 | `denied` | the owner or the datastore refuses (not allowed) | owner or hub |
-| `invalid` | the value fails validation, or `create` or `delete` of an `edit` cannot be done | hub or owner |
+| `invalid` | the value fails validation, or another rule of the edit does not permit it | hub or owner |
+| `exists` | a `create` of an `edit` found the data | hub |
+| `missing` | the data that a `delete`, `none` or `call` needs is not there | hub |
 | `unknown_op` | the hub does not know the `op` | hub |
 | `lock_denied` | the lock is not free, or the peer does not hold it | hub |
 | `in_use` | another peer holds the lock of the datastore | hub |

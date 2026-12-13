@@ -154,11 +154,11 @@ fn writes_by_a_non_owner_and_to_unknown_datastores_fail_with_codes() {
     other.merge("main", "/fan", "x: 1", true).unwrap();
     assert_eq!(
         code(fan.merge("nope", "/fan", "x: 1", false).unwrap_err()),
-        "bad_request"
+        "bad_value"
     );
     assert_eq!(
         code(fan.claim("main", "fan", 0, "stale").unwrap_err()),
-        "bad_request"
+        "bad_value"
     );
     assert!(matches!(
         fan.claim("main", "/x", 0, "forget"),
@@ -218,7 +218,7 @@ fn requests_without_an_owner_or_with_a_bad_timeout_fail() {
     let e = ui
         .call("main", "/nobody", None, Duration::from_secs(3600))
         .unwrap_err();
-    assert_eq!(code(e), "bad_request");
+    assert_eq!(code(e), "bad_value");
 }
 
 #[test]
@@ -270,8 +270,8 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
         &mut ui,
         |i| matches!(i, Incoming::Stale { sub, path } if *sub == late && path == "/fan"),
     );
-    assert_eq!(code(ui.get("nope", "/fan").unwrap_err()), "bad_request");
-    assert_eq!(code(ui.get("main", "/*").unwrap_err()), "bad_request");
+    assert_eq!(code(ui.get("nope", "/fan").unwrap_err()), "bad_value");
+    assert_eq!(code(ui.get("main", "/*").unwrap_err()), "bad_value");
 }
 
 #[test]
@@ -399,10 +399,10 @@ fn a_peer_makes_several_changes_at_once_or_none() {
 
     // `create` of what is there refuses the whole edit
     let edits = [Edit::merge("/a/z", "3"), Edit::create("/a/y", "4")];
-    assert_eq!(code(p.edit("main", &edits, false).unwrap_err()), "invalid");
+    assert_eq!(code(p.edit("main", &edits, false).unwrap_err()), "exists");
     assert_eq!(p.get("main", "/a").unwrap().yaml.unwrap(), after);
     // so does `delete` of what is not there
-    assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "invalid");
+    assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "missing");
 
     // a datastore without a schema has no `insert` and the hub has no `none`
     let insert = [Edit::merge("/a/z", "3").with_insert(Insert::First)];
@@ -426,7 +426,7 @@ fn delete_needs_a_node_and_remove_does_not() {
     p.remove("main", "/a/x").unwrap();
     assert_eq!(p.get("main", "/a/x").unwrap().yaml, None);
     p.remove("main", "/a/x").unwrap();
-    assert_eq!(code(p.delete("main", "/a/x").unwrap_err()), "invalid");
+    assert_eq!(code(p.delete("main", "/a/x").unwrap_err()), "missing");
     p.delete("main", "/a/y").unwrap();
     // only the owner removes
     let mut other = hub.peer("other");
@@ -517,7 +517,7 @@ fn a_datastore_with_a_schema_refuses_what_the_modules_do_not_permit() {
     }
     // what the hub says as data (docs/error-detail-design.md)
     let e = p.merge("running", "/sys/level", "x", false).unwrap_err();
-    assert_eq!(e.error_tag(), Some("invalid-value"), "{e:?}");
+    assert_eq!(e.error_tag(), "invalid-value", "{e:?}");
     assert_eq!(e.error_app_tag(), None);
     assert_eq!(e.error_path().as_deref(), Some("/sys/level"), "{e:?}");
     p.merge("running", "/sys/peer", "3", false).unwrap();

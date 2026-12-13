@@ -3,6 +3,7 @@ use crate::ipc::message::{Message, Notice, Reply};
 use crate::ipc::op::{Ack, Change, EditKind, Operation};
 use crate::ipc::session::{Datastore, Hello, Range};
 use crate::ipc::wire::parse;
+use crate::{ErrorDetail, Layer};
 use std::collections::VecDeque;
 
 struct Sim {
@@ -421,9 +422,9 @@ fn only_providers_may_claim_and_paths_must_be_valid() {
     assert_eq!(s.ack_err(c, 1), Code::Denied);
     let (p, _) = s.provider("fan");
     s.claim(p, 1, "a/b", 0, OnLost::Stale);
-    assert_eq!(s.ack_err(p, 1), Code::BadRequest);
+    assert_eq!(s.ack_err(p, 1), Code::BadValue);
     s.claim(p, 2, "/a/*", 0, OnLost::Stale);
-    assert_eq!(s.ack_err(p, 2), Code::BadRequest);
+    assert_eq!(s.ack_err(p, 2), Code::BadValue);
     s.ask(
         p,
         Some(3),
@@ -434,7 +435,7 @@ fn only_providers_may_claim_and_paths_must_be_valid() {
             on_lost: OnLost::Stale,
         },
     );
-    assert_eq!(s.ack_err(p, 3), Code::BadRequest);
+    assert_eq!(s.ack_err(p, 3), Code::BadValue);
     s.claim(p, 4, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 4);
     assert_eq!(s.hub.claim_count(), 1);
@@ -509,11 +510,11 @@ fn a_write_needs_a_payload_and_a_valid_path_and_datastore() {
         Some(2),
         edit("main", vec![change(EditKind::Merge, "/a", None)], false),
     );
-    assert_eq!(s.ack_err(p, 2), Code::BadRequest);
+    assert_eq!(s.ack_err(p, 2), Code::BadValue);
     s.write(p, Some(3), "a", "x: 1");
-    assert_eq!(s.ack_err(p, 3), Code::BadRequest);
+    assert_eq!(s.ack_err(p, 3), Code::BadValue);
     s.ask(p, Some(4), edit("zzz", vec![merge("/a", "x: 1")], false));
-    assert_eq!(s.ack_err(p, 4), Code::BadRequest);
+    assert_eq!(s.ack_err(p, 4), Code::BadValue);
     // no id: nothing comes back, even for an error
     s.write(p, None, "/a/*", "x: 1");
     s.none(p);
@@ -563,7 +564,7 @@ fn subscribers_get_the_content_then_synced_then_changes_and_deletes() {
     s.write(p, None, "/sys/fan", "speed: 30");
     s.none(ui);
     s.ask(ui, Some(9), Operation::Unsubscribe { sub: 7 });
-    assert_eq!(s.ack_err(ui, 9), Code::BadRequest);
+    assert_eq!(s.ack_err(ui, 9), Code::BadValue);
 }
 
 #[test]
@@ -585,11 +586,11 @@ fn a_subscription_can_skip_the_initial_content_and_ids_and_patterns_are_checked(
     ));
     s.none(ui);
     s.subscribe(ui, 1, "/b");
-    assert_eq!(s.ack_err(ui, 1), Code::BadRequest, "id in use");
+    assert_eq!(s.ack_err(ui, 1), Code::BadValue, "id in use");
     s.subscribe(ui, 2, "b");
-    assert_eq!(s.ack_err(ui, 2), Code::BadRequest);
+    assert_eq!(s.ack_err(ui, 2), Code::BadValue);
     s.ask(ui, Some(3), subscribe("zzz", "/b", true));
-    assert_eq!(s.ack_err(ui, 3), Code::BadRequest);
+    assert_eq!(s.ack_err(ui, 3), Code::BadValue);
 }
 
 fn get(s: &mut Sim, c: u64, id: u64, datastore: &str, path: &str) {
@@ -645,7 +646,7 @@ fn get_of_an_unknown_datastore_or_a_bad_path_is_refused() {
                 reply:
                     Reply {
                         id: i,
-                        result: Err((Code::BadRequest, _)),
+                        result: Err((Code::BadValue, _)),
                         ..
                     },
                 ..
@@ -677,8 +678,7 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
         s.take(p),
         Message::Reply {
             reply: Reply {
-                detail: None,
-                result: Err((Code::BadRequest, _)),
+                result: Err((Code::BadValue, _)),
                 ..
             },
             ..
@@ -941,7 +941,7 @@ fn unclaiming_releases_like_losing_the_peer() {
             path: "/a".into(),
         },
     );
-    assert_eq!(s.ack_err(p, 3), Code::BadRequest, "not claimed any more");
+    assert_eq!(s.ack_err(p, 3), Code::BadValue, "not claimed any more");
 }
 
 #[test]
@@ -998,10 +998,10 @@ fn requests_that_cannot_be_forwarded_get_an_error_response() {
     s.ack_ok(p, 1);
     for (id, t) in [(2, Some(0)), (3, Some(60_001))] {
         s.call(ui, id, "/fan", t);
-        assert_eq!(response_code(s.take(ui)), (id, Code::BadRequest));
+        assert_eq!(response_code(s.take(ui)), (id, Code::BadValue));
     }
     s.call(ui, 4, "fan", None);
-    assert_eq!(response_code(s.take(ui)), (4, Code::BadRequest));
+    assert_eq!(response_code(s.take(ui)), (4, Code::BadValue));
     let op = Operation::Call {
         datastore: "zzz".into(),
         path: "/fan".into(),
@@ -1009,7 +1009,7 @@ fn requests_that_cannot_be_forwarded_get_an_error_response() {
         payload: None,
     };
     s.ask(ui, Some(5), op);
-    assert_eq!(response_code(s.take(ui)), (5, Code::BadRequest));
+    assert_eq!(response_code(s.take(ui)), (5, Code::BadValue));
     s.call(ui, 6, "/fan", Some(60_000));
     assert!(matches!(
         s.take(p),
@@ -1021,7 +1021,7 @@ fn requests_that_cannot_be_forwarded_get_an_error_response() {
     s.call(ui, 6, "/fan", None);
     assert_eq!(
         response_code(s.take(ui)),
-        (6, Code::BadRequest),
+        (6, Code::BadValue),
         "id already pending"
     );
     s.none(p);
@@ -1257,9 +1257,9 @@ fn an_edit_applies_all_its_entries_and_tells_each_change() {
 fn an_edit_with_one_bad_entry_changes_nothing_and_tells_nobody() {
     let (mut s, p, ui) = watched();
     let before = content_of(&mut s, p, "/a");
-    for (id, last) in [
-        (3, change(EditKind::Create, "/a/y", Some("5"))),
-        (4, change(EditKind::Delete, "/a/none", None)),
+    for (id, last, code) in [
+        (3, change(EditKind::Create, "/a/y", Some("5")), Code::Exists),
+        (4, change(EditKind::Delete, "/a/none", None), Code::Missing),
     ] {
         let edits = vec![
             merge("/a/z", "3"),
@@ -1267,7 +1267,7 @@ fn an_edit_with_one_bad_entry_changes_nothing_and_tells_nobody() {
             last,
         ];
         s.ask(p, Some(id), edit("main", edits, false));
-        assert_eq!(s.ack_err(p, id), Code::Invalid);
+        assert_eq!(s.ack_err(p, id), code);
         assert_eq!(content_of(&mut s, p, "/a"), before);
         s.none(ui);
     }
@@ -1282,7 +1282,7 @@ fn an_edit_needs_entries_with_the_right_fields_and_one_owner_for_all_paths() {
         (5, vec![change(EditKind::Replace, "/a/x", None)]),
     ] {
         s.ask(p, Some(id), edit("main", edits, false));
-        assert_eq!(s.ack_err(p, id), Code::BadRequest);
+        assert_eq!(s.ack_err(p, id), Code::BadValue);
     }
     // one path outside the claim refuses, or with `ignore` drops, the whole edit
     let edits = vec![merge("/a/x", "7"), merge("/other", "1")];
@@ -1384,7 +1384,7 @@ fn each_peer_writes_an_any_datastore_and_the_others_see_it() {
         change(EditKind::Delete, "/none", None),
     ];
     s.ask(a, Some(4), edit("running", edits, true));
-    assert_eq!(s.ack_err(a, 4), Code::Invalid);
+    assert_eq!(s.ack_err(a, 4), Code::Missing);
     assert_eq!(read(&mut s, a, "/sys/name"), Some(Value::scalar("r2")));
 }
 
@@ -1414,7 +1414,7 @@ fn claim_event_and_call_are_only_for_owner_datastores() {
     };
     for (id, op) in [(1, claim), (2, unclaim), (3, event), (4, call)] {
         s.ask(a, Some(id), op);
-        assert_eq!(s.ack_err(a, id), Code::BadRequest);
+        assert_eq!(s.ack_err(a, id), Code::BadValue);
     }
 }
 
@@ -1449,11 +1449,11 @@ fn a_lock_is_given_once_and_freed_only_by_its_holder() {
     assert_eq!(s.ack_err(b, 5), Code::LockDenied);
     // an `owner` datastore has no lock, and the datastore must exist
     lock(&mut s, a, 6, "main");
-    assert_eq!(s.ack_err(a, 6), Code::BadRequest);
+    assert_eq!(s.ack_err(a, 6), Code::BadValue);
     unlock(&mut s, a, 7, "main");
-    assert_eq!(s.ack_err(a, 7), Code::BadRequest);
+    assert_eq!(s.ack_err(a, 7), Code::BadValue);
     lock(&mut s, a, 8, "nowhere");
-    assert_eq!(s.ack_err(a, 8), Code::BadRequest);
+    assert_eq!(s.ack_err(a, 8), Code::BadValue);
 }
 
 #[test]
@@ -1559,7 +1559,12 @@ impl Sim {
     fn refusal(&mut self, c: u64) -> String {
         match self.take(c) {
             Message::Reply { reply, .. } => match reply.result {
-                Err((Code::Invalid, m)) => m,
+                Err((Code::Invalid | Code::Missing, m)) => {
+                    match reply.detail.and_then(|d| d.error_path) {
+                        Some(p) => format!("{p}: {m}"),
+                        None => m,
+                    }
+                }
                 other => panic!("{other:?}"),
             },
             other => panic!("{other:?}"),
@@ -1815,12 +1820,53 @@ fn a_refusal_says_which_constraint_failed_and_where() {
     s.answer_with(fan, &from, 2, "{at: x}");
     let d = detail(s.take(ui));
     is(d, "invalid-value", "", "/reboot/at");
-    // a refusal without a schema reason has no detail
+    // an id that is in use: the layer and the tag, but no path
     s.call_with(ui, 3, "/reboot", "{delay: 1}");
     s.take(fan);
     s.call_with(ui, 3, "/reboot", "{delay: 1}");
     assert!(matches!(
         s.take(ui),
-        Message::Reply { reply, .. } if reply.detail.is_none()
+        Message::Reply { reply, .. } if reply.detail.as_ref().is_some_and(|d| {
+            d.layer == Some(Layer::Protocol) && d.error_path.is_none()
+        })
     ));
+}
+
+#[test]
+fn every_refusal_has_a_layer_and_a_tag() {
+    let mut s = Sim::with(HubConfig {
+        datastores: vec![Datastore {
+            name: "running".into(),
+            write_permission: "any".into(),
+            schema: None,
+        }],
+        ..HubConfig::default()
+    });
+    let (a, a_id) = s.provider("a");
+    let (b, _) = s.provider("b");
+    let detail = |m: Message| match m {
+        Message::Reply { reply, .. } => *reply.detail.expect("a refusal has a detail"),
+        other => panic!("{other:?}"),
+    };
+    let is = |d: ErrorDetail, layer, tag: &str| {
+        assert_eq!(
+            (d.layer, d.error_tag.as_deref()),
+            (Some(layer), Some(tag)),
+            "{d:?}"
+        );
+        d
+    };
+    lock(&mut s, a, 1, "running");
+    s.take(a);
+    lock(&mut s, b, 2, "running");
+    let d = is(detail(s.take(b)), Layer::Protocol, "lock-denied");
+    assert_eq!(d.error_info, vec![("session-id".to_owned(), a_id)]);
+    s.ask(b, Some(3), edit("running", vec![merge("/x", "1")], false));
+    let d = is(detail(s.take(b)), Layer::Protocol, "in-use");
+    assert_eq!(d.error_app_tag.as_deref(), Some("locked"));
+    lock(&mut s, b, 4, "nowhere");
+    is(detail(s.take(b)), Layer::Protocol, "invalid-value");
+    let c = change(EditKind::Delete, "/x", None);
+    s.ask(a, Some(5), edit("running", vec![c], false));
+    is(detail(s.take(a)), Layer::Data, "data-missing");
 }

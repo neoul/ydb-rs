@@ -1,5 +1,8 @@
 # Error details
 
+The layers and the text form of an error are in
+[error-model-design.md](error-model-design.md). It replaces the message texts of this document.
+
 Status: approved by the owner on 2026-12-13 (approach A). Built on 2026-12-13. It closes item O12 of
 [architecture.md](architecture.md).
 

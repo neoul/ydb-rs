@@ -43,7 +43,7 @@ fn problem(yaml: &str) -> (String, String, String, String) {
     if let Err(e) = db.write(yaml) {
         assert!(matches!(e, Error::Constraint(_)), "{yaml}: {e:?}");
         return (
-            e.error_tag().unwrap().into(),
+            e.error_tag().into(),
             e.error_app_tag().unwrap_or("").into(),
             e.error_path().unwrap(),
             e.to_string(),
@@ -56,7 +56,7 @@ fn problem(yaml: &str) -> (String, String, String, String) {
     (
         i.error_tag.into(),
         i.error_app_tag.clone().unwrap_or_default(),
-        i.path.to_slash(),
+        i.path.to_string(),
         i.to_string(),
     )
 }
@@ -72,61 +72,61 @@ fn good_data_has_no_problem() {
 fn each_failure_has_its_tag_app_tag_and_path() {
     let base = |more: &str| format!("c: {{tag: [a], copper: x, {more}}}");
     let cases = [
-        (base("plain: 999"), "invalid-value", "", "/c/plain"),
-        (base("n: 10"), "invalid-value", "too-big-for-small", "/c/n"),
-        (base("s: abcd"), "invalid-value", "bad-length", "/c/s"),
-        (base("s: A"), "invalid-value", "bad-letters", "/c/s"),
-        (base("nope: 1"), "unknown-element", "", "/c/nope"),
-        ("c: 5".into(), "bad-element", "", "/c"),
+        (base("plain: 999"), "invalid-value", "", ".c.plain"),
+        (base("n: 10"), "invalid-value", "too-big-for-small", ".c.n"),
+        (base("s: abcd"), "invalid-value", "bad-length", ".c.s"),
+        (base("s: A"), "invalid-value", "bad-letters", ".c.s"),
+        (base("nope: 1"), "unknown-element", "", ".c.nope"),
+        ("c: 5".into(), "bad-element", "", ".c"),
         (
             base("port: [{name: p}]"),
             "data-missing",
             "",
-            "/c/port[name=p]/speed",
+            ".c.port[name=p].speed",
         ),
         (
             base("low: 5, high: 4"),
             "operation-failed",
             "must-violation",
-            "/c/high",
+            ".c.high",
         ),
-        (base("own: 0"), "operation-failed", "not-zero", "/c/own"),
-        (base("w: z"), "unknown-element", "", "/c/w"),
+        (base("own: 0"), "operation-failed", "not-zero", ".c.own"),
+        (base("w: z"), "unknown-element", "", ".c.w"),
         (
             "c: {copper: x}".into(),
             "operation-failed",
             "too-few-elements",
-            "/c/tag",
+            ".c.tag",
         ),
         (
             "c: {tag: [a, b, c], copper: x}".into(),
             "operation-failed",
             "too-many-elements",
-            "/c/tag",
+            ".c.tag",
         ),
         (
             base("uplink: q"),
             "data-missing",
             "instance-required",
-            "/c/uplink",
+            ".c.uplink",
         ),
         (
             "c: {tag: [a]}".into(),
             "data-missing",
             "missing-choice",
-            "/c",
+            ".c",
         ),
         (
             "c: {tag: [a], copper: x, fiber: y}".into(),
             "bad-element",
             "",
-            "/c",
+            ".c",
         ),
         (
             base("port: [{name: p, addr: a, speed: 1}, {name: q, addr: a, speed: 1}]"),
             "operation-failed",
             "data-not-unique",
-            "/c/port[name=q]",
+            ".c.port[name=q]",
         ),
     ];
     for (yaml, tag, app, path) in cases {

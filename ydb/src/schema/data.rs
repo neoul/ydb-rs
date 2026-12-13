@@ -29,12 +29,21 @@ pub struct Issue {
 
 impl Issue {
     pub(crate) fn new(path: Path, error_tag: &'static str, message: impl Into<String>) -> Issue {
+        // RFC 6241 Appendix A: these two tags name the element in `error-info`
+        let element = matches!(error_tag, "bad-element" | "unknown-element")
+            .then(|| {
+                path.segments().iter().rev().find_map(|s| match s {
+                    Seg::Key(k) => Some(("bad-element".to_owned(), k.clone())),
+                    _ => None,
+                })
+            })
+            .flatten();
         Issue {
             path,
             message: message.into(),
             error_tag,
             error_app_tag: None,
-            error_info: Vec::new(),
+            error_info: element.into_iter().collect(),
         }
     }
 

@@ -1,16 +1,56 @@
-use thiserror::Error;
+use std::fmt;
+
+/// Which part refused (docs/error-model-design.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// The connection and the form of a message.
+    Transport,
+    /// The rules of an operation: who can do it, and when.
+    Protocol,
+    /// The content of the tree.
+    Data,
+    /// A YANG rule.
+    Schema,
+}
+
+impl Layer {
+    /// The name in text and on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Layer::Transport => "transport",
+            Layer::Protocol => "protocol",
+            Layer::Data => "data",
+            Layer::Schema => "schema",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Layer> {
+        [
+            Layer::Transport,
+            Layer::Protocol,
+            Layer::Data,
+            Layer::Schema,
+        ]
+        .into_iter()
+        .find(|l| l.as_str() == s)
+    }
+}
+
+impl fmt::Display for Layer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Errors returned by ydb operations.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
     /// The YAML input could not be parsed or uses an unsupported construct.
-    #[error("YAML error: {0}")]
     Yaml(String),
     /// A YANG module is unusable: bad syntax, no `module` statement, or (unless
     /// the schema is lenient) a reference that cannot be resolved. `line` is 0
     /// when the problem is not at a specific line.
-    #[error("YANG error: {}", schema_where(file, *line, msg))]
     Schema {
         /// The `.yang` file.
         file: String,
@@ -20,7 +60,6 @@ pub enum Error {
         msg: String,
     },
     /// A YANG module (given by `import`, `include` or by name) is not on the search path.
-    #[error("YANG module `{name}` not found (search path: {search})")]
     ModuleNotFound {
         /// The module name.
         name: String,
@@ -28,45 +67,32 @@ pub enum Error {
         search: String,
     },
     /// A path or query expression is malformed, or cannot be used for this operation.
-    #[error("invalid path: {0}")]
     InvalidPath(String),
     /// The path is well formed but does not fit the data it addresses: a
     /// non-index key on a sequence, an index out of range, wrong list keys.
-    #[error("path does not match the data: {0}")]
     PathMismatch(String),
     /// The addressed node does not exist.
-    #[error("not found: {0}")]
     NotFound(String),
     /// Data does not fit its YANG annotation (type, list keys, key change).
-    #[error("validation error: {0}")]
     Validation(String),
     /// Data that a YANG schema does not permit.
-    #[error("validation error: {0}")]
     Constraint(Box<crate::schema::Issue>),
     /// A value could not be converted into the requested Rust type.
-    #[error("deserialize error: {0}")]
     Deserialize(String),
     /// A Rust value could not be converted into a node.
-    #[error("serialize error: {0}")]
     Serialize(String),
     /// The IPC address is malformed or uses an unknown scheme.
-    #[error("invalid address: {0}")]
     InvalidAddress(String),
     /// The connection flags are malformed.
-    #[error("invalid connect flags: {0}")]
     InvalidFlags(String),
     /// No IPC channel matches the request.
-    #[error("not connected: {0}")]
     NotConnected(String),
     /// The address is already in use by this instance.
-    #[error("already connected: {0}")]
     AlreadyConnected(String),
     /// A synchronous IPC request did not complete in time.
-    #[error("timed out")]
     Timeout,
     /// The hub or another peer answered with an error (docs/ipc-design.md,
     /// "Error codes"): `code` is `no_owner`, `timeout`, `not_owner`, `busy`, ...
-    #[error("{code}: {message}")]
     Remote {
         /// The error code.
         code: String,
@@ -76,11 +102,9 @@ pub enum Error {
         detail: Option<Box<ErrorDetail>>,
     },
     /// A peer sent a malformed message.
-    #[error("protocol error: {0}")]
     Protocol(String),
     /// A lock request was refused because another lock covers part of the area
     /// (RFC 5717 §2.4.1.1 `lock-denied`; `owner` is its `session-id`).
-    #[error("lock denied: {message} (held by session `{owner}`)")]
     LockDenied {
         /// The session that holds the conflicting lock.
         owner: String,
@@ -89,39 +113,33 @@ pub enum Error {
     },
     /// A change was refused because another session's lock covers it (RFC 5717 §2.5
     /// `in-use`, app-tag `locked`).
-    #[error("in use: {0}")]
     InUse(String),
     /// A `create` found that the data exists (RFC 6241 §7.2 `data-exists`).
-    #[error("data exists: {0}")]
     DataExists(String),
     /// A `delete` or `none` found that the data does not exist (RFC 6241 §7.2
     /// `data-missing`).
-    #[error("data missing: {0}")]
     DataMissing(String),
     /// Two updates of a `union_replace` set the same leaf to two values (gNMI
     /// `union_replace` §5.3.3.2, §5.3.4: `INVALID_ARGUMENT`).
-    #[error("conflict: {0}")]
     Conflict(String),
     /// An `insert` names an entry that does not exist, or a bad key (RFC 7950 §15.7,
     /// §8.3.1 `bad-attribute`, app-tag `missing-instance`).
-    #[error("bad attribute: {0}")]
     BadAttribute(String),
     /// An `insert` was used on a node that is not an `ordered-by user` list or leaf-list
     /// (RFC 7950 §8.3.1 `unknown-attribute`).
-    #[error("unknown attribute: {0}")]
     UnknownAttribute(String),
     /// An argument has a value that is not allowed: a lock id that is not held by the
     /// session or is already taken (RFC 5717 §2.4.2 `invalid-value`).
-    #[error("invalid value: {0}")]
     InvalidValue(String),
     /// An operating-system I/O error.
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
 }
 
 /// The fields of a refusal that the hub sends with its code (docs/error-detail-design.md).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ErrorDetail {
+    /// Which part refused.
+    pub layer: Option<Layer>,
     /// The `error-tag` (RFC 6241 Appendix A, RFC 7950 §15).
     pub error_tag: Option<String>,
     /// The `error-app-tag`.
@@ -135,6 +153,7 @@ pub struct ErrorDetail {
 impl ErrorDetail {
     pub(crate) fn new(tag: &str, path: &str) -> ErrorDetail {
         ErrorDetail {
+            layer: Some(Layer::Data),
             error_tag: Some(tag.to_owned()),
             error_path: Some(path.to_owned()),
             ..ErrorDetail::default()
@@ -145,6 +164,7 @@ impl ErrorDetail {
 impl From<&crate::schema::Issue> for ErrorDetail {
     fn from(i: &crate::schema::Issue) -> ErrorDetail {
         ErrorDetail {
+            layer: Some(Layer::Schema),
             error_tag: Some(i.error_tag.to_owned()),
             error_app_tag: i.error_app_tag.clone(),
             error_path: Some(i.path.to_slash()),
@@ -153,22 +173,181 @@ impl From<&crate::schema::Issue> for ErrorDetail {
     }
 }
 
-impl Error {
-    /// The NETCONF `error-tag` (RFC 6241 Appendix A) for lock and edit errors, else `None`:
-    /// `lock-denied`, `in-use`, `invalid-value`, `data-exists`, `data-missing`, `bad-attribute`,
-    /// `unknown-attribute`.
-    pub fn error_tag(&self) -> Option<&str> {
+impl From<&Error> for ErrorDetail {
+    fn from(e: &Error) -> ErrorDetail {
+        ErrorDetail {
+            layer: Some(e.layer()),
+            error_tag: Some(e.error_tag().to_owned()),
+            error_app_tag: e.error_app_tag().map(str::to_owned),
+            error_path: e.error_path(),
+            error_info: e.error_info().to_vec(),
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Error {
+        Error::Io(e)
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Constraint(i) => Some(i.error_tag),
-            Error::Remote { detail, .. } => detail.as_ref()?.error_tag.as_deref(),
-            Error::LockDenied { .. } => Some("lock-denied"),
-            Error::InUse(_) => Some("in-use"),
-            Error::InvalidValue(_) => Some("invalid-value"),
-            Error::DataExists(_) => Some("data-exists"),
-            Error::DataMissing(_) => Some("data-missing"),
-            Error::BadAttribute(_) => Some("bad-attribute"),
-            Error::UnknownAttribute(_) => Some("unknown-attribute"),
+            Error::Io(e) => e.source(),
             _ => None,
+        }
+    }
+}
+
+/// The text form `<layer> <error-tag> (<code>): <path>: <message>`.
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {} ({}): ",
+            self.layer(),
+            self.error_tag(),
+            self.code()
+        )?;
+        if let Some(p) = self.error_path() {
+            write!(f, "{p}: ")?;
+        }
+        f.write_str(&self.message())
+    }
+}
+
+impl Error {
+    /// Which part refused.
+    pub fn layer(&self) -> Layer {
+        match self {
+            Error::Yaml(_)
+            | Error::InvalidAddress(_)
+            | Error::InvalidFlags(_)
+            | Error::NotConnected(_)
+            | Error::AlreadyConnected(_)
+            | Error::Protocol(_)
+            | Error::Io(_) => Layer::Transport,
+            Error::Timeout
+            | Error::LockDenied { .. }
+            | Error::InUse(_)
+            | Error::InvalidValue(_) => Layer::Protocol,
+            Error::InvalidPath(_)
+            | Error::PathMismatch(_)
+            | Error::NotFound(_)
+            | Error::Deserialize(_)
+            | Error::Serialize(_)
+            | Error::DataExists(_)
+            | Error::DataMissing(_)
+            | Error::Conflict(_)
+            | Error::BadAttribute(_)
+            | Error::UnknownAttribute(_) => Layer::Data,
+            Error::Schema { .. }
+            | Error::ModuleNotFound { .. }
+            | Error::Validation(_)
+            | Error::Constraint(_) => Layer::Schema,
+            Error::Remote { code, detail, .. } => detail
+                .as_ref()
+                .and_then(|d| d.layer)
+                .unwrap_or_else(|| of_code(code).0),
+        }
+    }
+
+    /// The class of the error, for a program. The hub and the library use the same codes
+    /// (docs/error-model-design.md).
+    pub fn code(&self) -> &str {
+        match self {
+            Error::Yaml(_) | Error::Protocol(_) => "bad_request",
+            Error::NotConnected(_) => "connection_lost",
+            Error::Io(_) => "io_error",
+            Error::InvalidAddress(_) | Error::InvalidFlags(_) | Error::AlreadyConnected(_) => {
+                "bad_address"
+            }
+            Error::Timeout => "timeout",
+            Error::LockDenied { .. } => "lock_denied",
+            Error::InUse(_) => "in_use",
+            Error::DataExists(_) => "exists",
+            Error::NotFound(_) | Error::DataMissing(_) => "missing",
+            Error::InvalidPath(_) | Error::PathMismatch(_) => "bad_path",
+            Error::InvalidValue(_) => "bad_value",
+            Error::Deserialize(_)
+            | Error::Serialize(_)
+            | Error::Conflict(_)
+            | Error::BadAttribute(_)
+            | Error::UnknownAttribute(_)
+            | Error::Validation(_)
+            | Error::Constraint(_) => "invalid",
+            Error::Schema { .. } | Error::ModuleNotFound { .. } => "bad_module",
+            Error::Remote { code, .. } => code,
+        }
+    }
+
+    /// The `error-tag` (RFC 6241 Appendix A).
+    pub fn error_tag(&self) -> &str {
+        match self {
+            Error::Yaml(_) | Error::Protocol(_) => "malformed-message",
+            Error::InvalidAddress(_)
+            | Error::InvalidFlags(_)
+            | Error::NotConnected(_)
+            | Error::AlreadyConnected(_)
+            | Error::Io(_)
+            | Error::Timeout
+            | Error::Schema { .. }
+            | Error::ModuleNotFound { .. } => "operation-failed",
+            Error::InvalidPath(_)
+            | Error::PathMismatch(_)
+            | Error::Deserialize(_)
+            | Error::Serialize(_)
+            | Error::Validation(_)
+            | Error::Conflict(_)
+            | Error::InvalidValue(_) => "invalid-value",
+            Error::NotFound(_) | Error::DataMissing(_) => "data-missing",
+            Error::DataExists(_) => "data-exists",
+            Error::Constraint(i) => i.error_tag,
+            Error::LockDenied { .. } => "lock-denied",
+            Error::InUse(_) => "in-use",
+            Error::BadAttribute(_) => "bad-attribute",
+            Error::UnknownAttribute(_) => "unknown-attribute",
+            Error::Remote { code, detail, .. } => detail
+                .as_ref()
+                .and_then(|d| d.error_tag.as_deref())
+                .unwrap_or_else(|| of_code(code).1),
+        }
+    }
+
+    /// The reason for people, without the path and without the layer and tag.
+    pub fn message(&self) -> String {
+        match self {
+            Error::Yaml(m) => m.clone(),
+            Error::Schema { file, line, msg } => schema_where(file, *line, msg),
+            Error::ModuleNotFound { name, search } => {
+                format!("YANG module `{name}` not found (search path: {search})")
+            }
+            Error::NotFound(m) => format!("not found: {m}"),
+            Error::Constraint(i) => i.message.clone(),
+            Error::InvalidAddress(m) => format!("invalid address: {m}"),
+            Error::InvalidFlags(m) => format!("invalid connect flags: {m}"),
+            Error::NotConnected(m) => format!("not connected: {m}"),
+            Error::AlreadyConnected(m) => format!("already connected: {m}"),
+            Error::Timeout => "timed out".into(),
+            Error::LockDenied { owner, message } => {
+                format!("{message} (held by session `{owner}`)")
+            }
+            Error::DataExists(_) => "data exists".into(),
+            Error::DataMissing(_) => "data is missing".into(),
+            Error::Io(e) => e.to_string(),
+            Error::Remote { message, .. }
+            | Error::InvalidPath(message)
+            | Error::PathMismatch(message)
+            | Error::Validation(message)
+            | Error::Deserialize(message)
+            | Error::Serialize(message)
+            | Error::Protocol(message)
+            | Error::InUse(message)
+            | Error::Conflict(message)
+            | Error::BadAttribute(message)
+            | Error::UnknownAttribute(message)
+            | Error::InvalidValue(message) => message.clone(),
         }
     }
 
@@ -183,10 +362,12 @@ impl Error {
         }
     }
 
-    /// The path of the node that a schema error is about.
+    /// The node that the error is about. The library gives the `.` form, and an error of
+    /// the hub gives the `/` form.
     pub fn error_path(&self) -> Option<String> {
         match self {
-            Error::Constraint(i) => Some(i.path.to_slash()),
+            Error::Constraint(i) => Some(i.path.to_string()),
+            Error::DataExists(p) | Error::DataMissing(p) => Some(p.clone()),
             Error::Remote { detail, .. } => detail.as_ref()?.error_path.clone(),
             _ => None,
         }
@@ -209,6 +390,26 @@ impl Error {
             Error::LockDenied { owner, .. } => Some(owner),
             _ => None,
         }
+    }
+}
+
+/// The layer and tag of a code of the hub, for a reply that does not give them.
+pub(crate) fn of_code(code: &str) -> (Layer, &'static str) {
+    match code {
+        "bad_request" | "unknown_type" | "bad_hello" => (Layer::Transport, "malformed-message"),
+        "unknown_op" | "unsupported_version" | "no_common_codec" => {
+            (Layer::Transport, "operation-not-supported")
+        }
+        "connection_lost" => (Layer::Transport, "operation-failed"),
+        "bad_value" => (Layer::Protocol, "invalid-value"),
+        "exists" => (Layer::Data, "data-exists"),
+        "missing" => (Layer::Data, "data-missing"),
+        "not_owner" | "denied" | "unauthorized" => (Layer::Protocol, "access-denied"),
+        "busy" => (Layer::Protocol, "resource-denied"),
+        "lock_denied" => (Layer::Protocol, "lock-denied"),
+        "in_use" => (Layer::Protocol, "in-use"),
+        "invalid" => (Layer::Data, "invalid-value"),
+        _ => (Layer::Protocol, "operation-failed"),
     }
 }
 

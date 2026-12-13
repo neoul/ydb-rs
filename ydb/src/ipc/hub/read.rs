@@ -77,7 +77,7 @@ impl Hub {
         now: Instant,
     ) {
         let r = self.known(datastore).and_then(|_| {
-            let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadRequest, e))?;
+            let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
             let sub = Sub {
                 conn,
                 id,
@@ -88,7 +88,7 @@ impl Hub {
             if self.subs.add(sub) {
                 Ok(root)
             } else {
-                Err((Code::BadRequest, format!("subscription {id} exists")))
+                Err((Code::BadValue, format!("subscription {id} exists")))
             }
         });
         match r {
@@ -146,7 +146,7 @@ impl Hub {
     ) {
         let r = self
             .known(datastore)
-            .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadRequest, e)));
+            .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadValue, e)));
         let p = match r {
             Ok(p) => p,
             Err((c, m)) => {
@@ -169,7 +169,7 @@ impl Hub {
         let bytes = m.to_bytes();
         if bytes.len() > self.cfg.max_frame {
             let msg = format!("the answer is larger than {} bytes", self.cfg.max_frame);
-            let e = (Code::BadRequest, msg);
+            let e = (Code::BadValue, msg);
             self.send(out, conn, &reply_to(id, Err(e.into())), now);
             return;
         }

@@ -43,6 +43,7 @@ mod names;
 mod node;
 pub mod path;
 mod query;
+mod rpc_error;
 pub mod schema;
 mod tree;
 pub mod xpath;
@@ -53,7 +54,7 @@ mod yangdb;
 pub use change::{Change, Op};
 pub use db::{HookId, Ydb};
 pub use de::{from_node, from_yaml, to_node, to_yaml};
-pub use error::{Error, ErrorDetail, Result};
+pub use error::{Error, ErrorDetail, Layer, Result};
 pub use ipc::addr::Address;
 pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, SchemaSpec};
 pub use ipc::peer::{
@@ -62,6 +63,7 @@ pub use ipc::peer::{
 pub use names::Names;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};
+pub use rpc_error::RpcError;
 pub use schema::{
     Cbor, Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Warning, WarningClass,
     WarningKind, XValue, YangVersion,

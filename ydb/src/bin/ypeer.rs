@@ -41,14 +41,8 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("ypeer: {e}");
             if let Some(e) = e.downcast_ref::<ydb::Error>() {
-                if let Some(tag) = e.error_tag() {
-                    eprintln!("ypeer: error-tag {tag}");
-                }
                 if let Some(tag) = e.error_app_tag() {
                     eprintln!("ypeer: error-app-tag {tag}");
-                }
-                if let Some(path) = e.error_path() {
-                    eprintln!("ypeer: error-path {path}");
                 }
             }
             ExitCode::FAILURE

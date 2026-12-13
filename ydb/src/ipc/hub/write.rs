@@ -12,17 +12,21 @@ impl Hub {
         peer: &str,
         datastore: &str,
         path: &[String],
-    ) -> Result<(), (Code, String)> {
+    ) -> Result<(), Fault> {
+        let refuse = |message: &str| Fault {
+            code: Code::NotOwner,
+            message: message.into(),
+            detail: Some(Box::new(ErrorDetail {
+                error_path: Some(path::to_string(path)),
+                ..ErrorDetail::default()
+            })),
+        };
         match self.claims.owner(datastore, path) {
-            None => Err((Code::NotOwner, "no provider claims this path".into())),
-            Some(o) if o.peer != peer => Err((
-                Code::NotOwner,
-                format!("`{}` is owned by another peer", path::to_string(path)),
-            )),
-            Some(_) if self.claims.foreign_below(peer, datastore, path) => Err((
-                Code::NotOwner,
-                "another peer owns data below this path".into(),
-            )),
+            None => Err(refuse("no provider claims this path")),
+            Some(o) if o.peer != peer => Err(refuse("owned by another peer")),
+            Some(_) if self.claims.foreign_below(peer, datastore, path) => {
+                Err(refuse("another peer owns data below this path"))
+            }
             Some(_) => Ok(()),
         }
     }
@@ -38,7 +42,7 @@ impl Hub {
         now: Instant,
     ) -> Result<(), Fault> {
         self.known(datastore)?;
-        let bad = |m: String| (Code::BadRequest, m);
+        let bad = |m: String| (Code::BadValue, m);
         if edits.is_empty() {
             return Err(bad("`edits` is empty".into()).into());
         }
@@ -60,7 +64,7 @@ impl Hub {
         } else {
             for (_, p, _) in &list {
                 if let Err(e) = self.may_write(peer, datastore, p) {
-                    return if ignore { Ok(()) } else { Err(e.into()) };
+                    return if ignore { Ok(()) } else { Err(e) };
                 }
             }
         }
@@ -68,14 +72,14 @@ impl Hub {
         let done = s.edit(&list).map_err(|e| {
             let (code, detail) = match &e {
                 EditError::Exists(p) => (
-                    Code::Invalid,
+                    Code::Exists,
                     Some(Box::new(ErrorDetail::new("data-exists", p))),
                 ),
                 EditError::Missing(p) => (
-                    Code::Invalid,
+                    Code::Missing,
                     Some(Box::new(ErrorDetail::new("data-missing", p))),
                 ),
-                EditError::Bad(_) => (Code::BadRequest, None),
+                EditError::Bad(_, d) => (Code::BadValue, d.clone()),
                 EditError::Invalid(_, d) => (Code::Invalid, d.clone()),
                 EditError::Storage(_) => (Code::StorageFailed, None),
             };

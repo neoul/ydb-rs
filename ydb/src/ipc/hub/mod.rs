@@ -26,7 +26,7 @@ pub(crate) mod subs;
 mod undo;
 mod write;
 
-use crate::ipc::message::Fault;
+use crate::ipc::message::{complete, Fault};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,7 +92,7 @@ pub(crate) struct Hub {
 fn reply_to(id: u64, result: Result<Option<Value>, Fault>) -> Message {
     let mut detail = None;
     let result = result.map_err(|f| {
-        detail = f.detail;
+        detail = Some(complete(f.code, f.detail));
         (f.code, f.message)
     });
     Message::Reply {
@@ -366,7 +366,7 @@ impl Hub {
                 let r = if self.subs.remove(conn, sub) {
                     Ok(None)
                 } else {
-                    Err((Code::BadRequest, format!("no subscription {sub}")))
+                    Err((Code::BadValue, format!("no subscription {sub}")))
                 };
                 self.reply(out, conn, id, r, now);
             }
@@ -423,7 +423,7 @@ impl Hub {
         if self.stores.contains_key(datastore) {
             Ok(())
         } else {
-            Err((Code::BadRequest, format!("no datastore `{datastore}`")))
+            Err((Code::BadValue, format!("no datastore `{datastore}`")))
         }
     }
 

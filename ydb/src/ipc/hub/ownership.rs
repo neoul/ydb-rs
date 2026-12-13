@@ -12,7 +12,7 @@ impl Hub {
         on_lost: OnLost,
     ) -> Result<Option<Value>, (Code, String)> {
         self.owner_only(datastore)?;
-        let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
+        let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         let is_provider = self
             .dir
             .get(peer)
@@ -33,9 +33,9 @@ impl Hub {
         now: Instant,
     ) -> Result<(), (Code, String)> {
         self.owner_only(datastore)?;
-        let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
+        let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         let c = self.claims.remove(peer, datastore, &p).ok_or((
-            Code::BadRequest,
+            Code::BadValue,
             format!("`{path}` is not claimed by this peer"),
         ))?;
         self.released(out, vec![c], now);
