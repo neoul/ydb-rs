@@ -1,0 +1,71 @@
+package ydbx_test
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	ydbx "github.com/neoul/ydb-rs/ydbx/go"
+)
+
+const module = `module s { namespace "urn:s"; prefix s;
+  container sys { leaf host { type string; } } }
+`
+
+var hubs atomic.Int32
+
+type hub struct {
+	addr string
+	cmd  *exec.Cmd
+}
+
+// startHub starts a real yhub with `main`, `shared`, `running` and `candidate`.
+func startHub(t *testing.T) *hub {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "s.yang")
+	if err := os.WriteFile(file, []byte(module), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &hub{addr: fmt.Sprintf("unix-abstract://ydbx-go-%d-%d", os.Getpid(), hubs.Add(1))}
+	config := "write_permission=any,schema=s,content=config"
+	h.cmd = exec.Command(os.Getenv("YHUB"), "-l", h.addr, "--schema", "s="+file,
+		"-D", "main", "-D", "shared:write_permission=any", "-D", "running:"+config,
+		"-D", "candidate:"+config+",commit_to=running")
+	// the hub does not stay when the test program ends without cleanup
+	h.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	if err := h.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.stop)
+	for end := time.Now().Add(5 * time.Second); ; {
+		p, err := ydbx.Connect(h.addr, "probe", nil)
+		if err == nil {
+			p.Close()
+			return h
+		}
+		if time.Now().After(end) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (h *hub) stop() {
+	_ = h.cmd.Process.Kill()
+	_ = h.cmd.Wait()
+}
+
+func (h *hub) peer(t *testing.T, name string) *ydbx.Peer {
+	t.Helper()
+	p, err := ydbx.Connect(h.addr, name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}

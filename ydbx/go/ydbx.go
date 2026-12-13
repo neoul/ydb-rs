@@ -1,0 +1,724 @@
+// Package ydbx is a peer of the ydb hub, with cgo on libydbx (docs/ffi-design.md).
+//
+// Build with CGO_LDFLAGS="-L<directory of libydbx>". Data is YAML text. A failure is an
+// *Error. errors.Is tells its kind, for example errors.Is(err, ydbx.ErrRemote).
+//
+// Goroutines can share a Peer. One goroutine owns the connection and runs the calls one
+// at a time, so a long Call makes the other calls wait. What arrives without a call is
+// on Events.
+package ydbx
+
+/*
+#cgo CFLAGS: -I${SRCDIR}/../include
+#cgo LDFLAGS: -lydbx
+#include <errno.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include "ydbx.h"
+
+// Wait until the fd of the peer or the wake pipe is readable. An fd of -1 is not watched.
+static void ydbx_go_wait(int fd, int wake) {
+    struct pollfd fds[2] = {{fd, POLLIN, 0}, {wake, POLLIN, 0}};
+    char buffer[64];
+    while (poll(fds, 2, -1) < 0 && errno == EINTR) {
+    }
+    if (fds[1].revents)
+        while (read(wake, buffer, sizeof buffer) > 0) {
+        }
+}
+*/
+import "C"
+
+import (
+	"errors"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+// The kinds of a failure.
+var (
+	ErrRemote       = errors.New("ydbx: the hub or a peer refused")
+	ErrTimeout      = errors.New("ydbx: no answer in time")
+	ErrNotConnected = errors.New("ydbx: not connected")
+	ErrInvalid      = errors.New("ydbx: an argument is not usable")
+	ErrFailed       = errors.New("ydbx: failed")
+	ErrPanic        = errors.New("ydbx: an error in the library")
+)
+
+// Error is a failure. Code and the error fields are set for what the hub refused.
+type Error struct {
+	Kind                                            error
+	Message, Code, ErrorTag, ErrorAppTag, ErrorPath string
+}
+
+func (e *Error) Error() string {
+	if e.Code != "" {
+		return e.Message + " (" + e.Code + ")"
+	}
+	return e.Message
+}
+
+// Unwrap gives the kind, for errors.Is.
+func (e *Error) Unwrap() error { return e.Kind }
+
+func invalid(message string) error { return &Error{Kind: ErrInvalid, Message: message} }
+
+// Options of Connect. The zero value is a provider and consumer.
+type Options struct {
+	NoProvider, NoConsumer bool
+	Lease                  time.Duration // 0: the hub decides
+	ConnectTimeout         time.Duration // 0: 5 s
+	MaxFrame               int           // 0: 16 MiB
+}
+
+// OnLost tells what happens to claimed data when the peer is lost.
+type OnLost int
+
+const (
+	OnLostRemove OnLost = C.YDBX_ON_LOST_REMOVE
+	OnLostStale  OnLost = C.YDBX_ON_LOST_STALE
+	OnLostKeep   OnLost = C.YDBX_ON_LOST_KEEP
+)
+
+// Op is the operation of a Change.
+type Op int
+
+const (
+	OpMerge   Op = C.YDBX_EDIT_MERGE
+	OpReplace Op = C.YDBX_EDIT_REPLACE
+	OpCreate  Op = C.YDBX_EDIT_CREATE
+	OpDelete  Op = C.YDBX_EDIT_DELETE
+	OpRemove  Op = C.YDBX_EDIT_REMOVE
+)
+
+// Change is one change of an Edit. OpDelete and OpRemove need no YAML.
+type Change struct {
+	Op   Op
+	Path string
+	YAML string
+}
+
+// EditOption changes Merge and Edit.
+type EditOption func(*editOptions)
+
+type editOptions struct {
+	version string
+	flags   C.uint
+}
+
+// IfVersion applies the edit only at this version of the datastore.
+func IfVersion(version string) EditOption {
+	return func(o *editOptions) { o.version = version }
+}
+
+// IgnoreNotOwner drops an edit of data of another owner without an error.
+func IgnoreNotOwner() EditOption {
+	return func(o *editOptions) { o.flags |= C.YDBX_IGNORE_NOT_OWNER }
+}
+
+// Content is the result of Get.
+type Content struct {
+	YAML    string
+	Found   bool // false: nothing at the path
+	Stale   []string
+	Version string
+}
+
+// Kind of an Event. It says which fields are set (ydbx_event_kind of ydbx.h).
+type Kind int
+
+const (
+	Changed   Kind = C.YDBX_EVENT_CHANGE
+	Notified  Kind = C.YDBX_EVENT_EVENT
+	Stale     Kind = C.YDBX_EVENT_STALE
+	Synced    Kind = C.YDBX_EVENT_SYNCED
+	Called    Kind = C.YDBX_EVENT_CALL
+	Cancelled Kind = C.YDBX_EVENT_CANCELLED
+	Failure   Kind = C.YDBX_EVENT_ERROR
+)
+
+// Event is what arrived without a call.
+type Event struct {
+	Kind            Kind
+	Sub, ID         uint64
+	Timeout         time.Duration
+	From, Datastore string
+	Path, YAML      string
+	HasYAML         bool
+	Code, Message   string
+}
+
+// Datastore is one datastore of the hub. An empty string is a value that is not set.
+type Datastore struct {
+	Name, WritePermission, Schema, Content, ConfigFrom, MessageDefaults, CommitTo string
+}
+
+// PeerSummary is one peer of the hub.
+type PeerSummary struct {
+	ID, Name  string
+	Roles     []string
+	Transport string
+	Info      map[string]string
+}
+
+// Peer is a connection to the hub. Close it after use.
+type Peer struct {
+	id, hubID string
+	lease     time.Duration
+
+	mu       sync.Mutex
+	requests []request
+	closed   bool
+	err      error
+	inbox    []Event
+	lost     bool
+	wake     [2]int
+
+	arrived chan struct{}
+	events  chan Event
+	quit    chan struct{}
+	stopped chan struct{}
+	once    sync.Once
+}
+
+type request struct {
+	run  func(*C.ydbx_peer)
+	done chan struct{}
+}
+
+// Connect makes a peer of the hub at addr. A nil opts is the default.
+func Connect(addr, name string, opts *Options) (*Peer, error) {
+	if opts == nil {
+		opts = &Options{}
+	}
+	p := &Peer{
+		arrived: make(chan struct{}, 1),
+		events:  make(chan Event),
+		quit:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
+	if err := syscall.Pipe2(p.wake[:], syscall.O_NONBLOCK|syscall.O_CLOEXEC); err != nil {
+		return nil, &Error{Kind: ErrFailed, Message: err.Error()}
+	}
+	connected := make(chan error)
+	go p.own(addr, name, *opts, connected)
+	if err := <-connected; err != nil {
+		syscall.Close(p.wake[0])
+		syscall.Close(p.wake[1])
+		return nil, err
+	}
+	go p.forward()
+	return p, nil
+}
+
+func connect(addr, name string, opts Options) (*C.ydbx_peer, error) {
+	var s cstrings
+	defer s.free()
+	var o C.ydbx_options
+	C.ydbx_options_init(&o, s.add(name))
+	o.provider = cbool(!opts.NoProvider)
+	o.consumer = cbool(!opts.NoConsumer)
+	o.lease_ms = C.uint64_t(opts.Lease.Milliseconds())
+	o.connect_timeout_ms = C.uint32_t(opts.ConnectTimeout.Milliseconds())
+	o.max_frame = C.size_t(opts.MaxFrame)
+	address := s.add(addr)
+	if s.bad {
+		return nil, s.err()
+	}
+	var peer *C.ydbx_peer
+	err := failure(C.ydbx_connect(address, &o, &peer))
+	return peer, err
+}
+
+// own runs every call of libydbx for this peer. It stays on one OS thread, because
+// ydbx_last_error() is of the thread.
+func (p *Peer) own(addr, name string, opts Options, connected chan<- error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	peer, err := connect(addr, name, opts)
+	if err != nil {
+		connected <- err
+		return
+	}
+	p.id = C.GoString(C.ydbx_id(peer))
+	p.hubID = C.GoString(C.ydbx_hub_id(peer))
+	p.lease = time.Duration(C.ydbx_lease_ms(peer)) * time.Millisecond
+	fd := C.ydbx_fd(peer)
+	connected <- nil
+	defer close(p.stopped)
+	for {
+		p.mu.Lock()
+		requests, closed := p.requests, p.closed
+		p.requests = nil
+		p.mu.Unlock()
+		for _, r := range requests {
+			r.run(peer)
+			close(r.done)
+		}
+		if closed {
+			C.ydbx_close(peer)
+			return
+		}
+		// this also sends the heartbeat that keeps the lease
+		if fd >= 0 && !p.receive(peer) {
+			fd = -1
+		}
+		C.ydbx_go_wait(fd, C.int(p.wake[0]))
+	}
+}
+
+// receive moves what arrived to the inbox. False: the connection is lost.
+func (p *Peer) receive(peer *C.ydbx_peer) bool {
+	var out *C.ydbx_events
+	err := failure(C.ydbx_poll(peer, 0, &out))
+	var events []Event
+	if err == nil {
+		for _, e := range unsafe.Slice(out.items, out.count) {
+			events = append(events, Event{
+				Kind: Kind(e.kind), Sub: uint64(e.sub), ID: uint64(e.id),
+				Timeout: time.Duration(e.timeout_ms) * time.Millisecond,
+				From:    C.GoString(e.from), Datastore: C.GoString(e.datastore),
+				Path: C.GoString(e.path), YAML: C.GoString(e.yaml), HasYAML: e.yaml != nil,
+				Code: C.GoString(e.code), Message: C.GoString(e.message),
+			})
+		}
+		C.ydbx_events_free(out)
+	}
+	p.mu.Lock()
+	p.inbox = append(p.inbox, events...)
+	if err != nil {
+		p.err, p.lost = err, true
+	}
+	p.mu.Unlock()
+	if err != nil || len(events) > 0 {
+		select {
+		case p.arrived <- struct{}{}:
+		default:
+		}
+	}
+	return err == nil
+}
+
+// forward sends the inbox to Events. A slow reader does not stop the calls.
+func (p *Peer) forward() {
+	defer close(p.events)
+	for {
+		p.mu.Lock()
+		events, lost := p.inbox, p.lost
+		p.inbox = nil
+		p.mu.Unlock()
+		for _, e := range events {
+			select {
+			case p.events <- e:
+			case <-p.quit:
+				return
+			}
+		}
+		if lost {
+			return
+		}
+		select {
+		case <-p.arrived:
+		case <-p.quit:
+			return
+		}
+	}
+}
+
+// do runs f on the goroutine that owns the peer.
+func (p *Peer) do(f func(*C.ydbx_peer) error) error {
+	var err error
+	r := request{run: func(peer *C.ydbx_peer) { err = f(peer) }, done: make(chan struct{})}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return invalid("the peer is closed")
+	}
+	p.requests = append(p.requests, r)
+	p.signal()
+	p.mu.Unlock()
+	<-r.done
+	return err
+}
+
+// signal wakes the owner. A full pipe has a wake that waits already.
+func (p *Peer) signal() { _, _ = syscall.Write(p.wake[1], []byte{0}) }
+
+// Close ends the connection and closes Events. A second call does nothing.
+func (p *Peer) Close() {
+	p.once.Do(func() {
+		p.mu.Lock()
+		p.closed = true
+		p.signal()
+		p.mu.Unlock()
+		close(p.quit)
+		<-p.stopped
+		syscall.Close(p.wake[0])
+		syscall.Close(p.wake[1])
+	})
+}
+
+// Events has what arrived without a call, in order. It is closed after Close, or when the
+// connection is lost. Events that are not read stay in memory.
+func (p *Peer) Events() <-chan Event { return p.events }
+
+// Err tells why the connection is lost, or nil.
+func (p *Peer) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+
+// ID is the id that the hub gave to this peer.
+func (p *Peer) ID() string { return p.id }
+
+// HubID is the id of the hub.
+func (p *Peer) HubID() string { return p.hubID }
+
+// Lease is the time after which the hub drops a silent peer.
+func (p *Peer) Lease() time.Duration { return p.lease }
+
+// Claim makes this peer the owner of the data under path.
+func (p *Peer) Claim(datastore, path string, priority int64, onLost OnLost) error {
+	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
+		return C.ydbx_claim(peer, d, at, C.int64_t(priority), C.int(onLost))
+	})
+}
+
+// Unclaim ends a claim.
+func (p *Peer) Unclaim(datastore, path string) error {
+	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
+		return C.ydbx_unclaim(peer, d, at)
+	})
+}
+
+// Lock locks a datastore for this peer.
+func (p *Peer) Lock(datastore string) error {
+	return p.on1(datastore, func(peer *C.ydbx_peer, d *C.char) C.ydbx_status {
+		return C.ydbx_lock(peer, d)
+	})
+}
+
+// Unlock ends the lock.
+func (p *Peer) Unlock(datastore string) error {
+	return p.on1(datastore, func(peer *C.ydbx_peer, d *C.char) C.ydbx_status {
+		return C.ydbx_unlock(peer, d)
+	})
+}
+
+// Commit applies a candidate datastore.
+func (p *Peer) Commit(candidate string) error {
+	return p.on1(candidate, func(peer *C.ydbx_peer, d *C.char) C.ydbx_status {
+		return C.ydbx_commit(peer, d)
+	})
+}
+
+// Discard drops the changes of a candidate datastore.
+func (p *Peer) Discard(candidate string) error {
+	return p.on1(candidate, func(peer *C.ydbx_peer, d *C.char) C.ydbx_status {
+		return C.ydbx_discard(peer, d)
+	})
+}
+
+// Validate checks a datastore against its schema.
+func (p *Peer) Validate(datastore string) error {
+	return p.on1(datastore, func(peer *C.ydbx_peer, d *C.char) C.ydbx_status {
+		return C.ydbx_validate(peer, d)
+	})
+}
+
+// Merge merges yaml at path.
+func (p *Peer) Merge(datastore, path, yaml string, opts ...EditOption) error {
+	return p.Edit(datastore, []Change{{Op: OpMerge, Path: path, YAML: yaml}}, opts...)
+}
+
+// Delete deletes the data at path. It fails if there is none.
+func (p *Peer) Delete(datastore, path string) error {
+	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
+		return C.ydbx_delete(peer, d, at)
+	})
+}
+
+// Remove deletes the data at path, if there is some.
+func (p *Peer) Remove(datastore, path string) error {
+	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
+		return C.ydbx_remove(peer, d, at)
+	})
+}
+
+// Edit applies all changes, or none.
+func (p *Peer) Edit(datastore string, changes []Change, opts ...EditOption) error {
+	var o editOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	var s cstrings
+	defer s.free()
+	d := s.add(datastore)
+	list := make([]C.ydbx_change, len(changes))
+	for i, c := range changes {
+		list[i] = C.ydbx_change{op: C.int(c.Op), path: s.add(c.Path)}
+		if c.YAML != "" || (c.Op != OpDelete && c.Op != OpRemove) {
+			list[i].yaml = s.add(c.YAML)
+		}
+	}
+	version := s.optional(o.version)
+	if s.bad {
+		return s.err()
+	}
+	return p.do(func(peer *C.ydbx_peer) error {
+		return failure(C.ydbx_edit(peer, d, unsafe.SliceData(list), C.size_t(len(list)),
+			version, o.flags))
+	})
+}
+
+// Get reads the data at path.
+func (p *Peer) Get(datastore, path string) (Content, error) {
+	var content Content
+	err := p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
+		var out *C.ydbx_content
+		status := C.ydbx_get(peer, d, at, &out)
+		if status == C.YDBX_OK {
+			content = Content{
+				YAML: C.GoString(out.yaml), Found: out.yaml != nil,
+				Stale: texts(out.stale, out.stale_count), Version: C.GoString(out.version),
+			}
+			C.ydbx_content_free(out)
+		}
+		return status
+	})
+	return content, err
+}
+
+// Datastores lists the datastores of the hub.
+func (p *Peer) Datastores() ([]Datastore, error) {
+	var list []Datastore
+	err := p.do(func(peer *C.ydbx_peer) error {
+		var out *C.ydbx_datastores
+		if err := failure(C.ydbx_get_datastores(peer, &out)); err != nil {
+			return err
+		}
+		defer C.ydbx_datastores_free(out)
+		for _, d := range unsafe.Slice(out.items, out.count) {
+			list = append(list, Datastore{
+				Name: C.GoString(d.name), WritePermission: C.GoString(d.write_permission),
+				Schema: C.GoString(d.schema), Content: C.GoString(d.content),
+				ConfigFrom: C.GoString(d.config_from), MessageDefaults: C.GoString(d.message_defaults),
+				CommitTo: C.GoString(d.commit_to),
+			})
+		}
+		return nil
+	})
+	return list, err
+}
+
+// Peers lists the peers of the hub. An empty name is every peer.
+func (p *Peer) Peers(name string) ([]PeerSummary, error) {
+	var s cstrings
+	defer s.free()
+	filter := s.optional(name)
+	if s.bad {
+		return nil, s.err()
+	}
+	var list []PeerSummary
+	err := p.do(func(peer *C.ydbx_peer) error {
+		var out *C.ydbx_peers
+		if err := failure(C.ydbx_list_peers(peer, filter, &out)); err != nil {
+			return err
+		}
+		defer C.ydbx_peers_free(out)
+		for _, q := range unsafe.Slice(out.items, out.count) {
+			summary := PeerSummary{
+				ID: C.GoString(q.id), Name: C.GoString(q.name),
+				Roles: texts(q.roles, q.role_count), Transport: C.GoString(q.transport),
+				Info: map[string]string{},
+			}
+			for _, pair := range unsafe.Slice(q.info, q.info_count) {
+				summary.Info[C.GoString(pair.name)] = C.GoString(pair.value)
+			}
+			list = append(list, summary)
+		}
+		return nil
+	})
+	return list, err
+}
+
+// SendEvent sends an event of the data at path to its subscribers.
+func (p *Peer) SendEvent(datastore, path, yaml string) error {
+	var s cstrings
+	defer s.free()
+	d, at, data := s.add(datastore), s.add(path), s.add(yaml)
+	if s.bad {
+		return s.err()
+	}
+	return p.do(func(peer *C.ydbx_peer) error {
+		return failure(C.ydbx_event_send(peer, d, at, data))
+	})
+}
+
+// Subscribe asks for the changes and events that match pattern. With initial, the data
+// of now comes first, then Synced.
+func (p *Peer) Subscribe(datastore, pattern string, initial bool) (uint64, error) {
+	var sub C.uint64_t
+	err := p.on2(datastore, pattern, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
+		return C.ydbx_subscribe(peer, d, at, cbool(initial), &sub)
+	})
+	return uint64(sub), err
+}
+
+// Unsubscribe ends a subscription.
+func (p *Peer) Unsubscribe(sub uint64) error {
+	return p.do(func(peer *C.ydbx_peer) error {
+		return failure(C.ydbx_unsubscribe(peer, C.uint64_t(sub)))
+	})
+}
+
+// Call asks the owner of path and waits for the reply. An empty yaml or reply is none.
+func (p *Peer) Call(datastore, path, yaml string, timeout time.Duration) (string, error) {
+	var s cstrings
+	defer s.free()
+	d, at, data := s.add(datastore), s.add(path), s.optional(yaml)
+	if s.bad {
+		return "", s.err()
+	}
+	var reply string
+	err := p.do(func(peer *C.ydbx_peer) error {
+		var out *C.char
+		err := failure(C.ydbx_call(peer, d, at, data, C.uint64_t(timeout.Milliseconds()), &out))
+		if err == nil {
+			reply = C.GoString(out)
+			C.ydbx_string_free(out)
+		}
+		return err
+	})
+	return reply, err
+}
+
+// Respond answers a Called event. An empty yaml is a reply without data.
+func (p *Peer) Respond(call Event, yaml string) error {
+	if call.Kind != Called {
+		return invalid("the event is not a call")
+	}
+	var s cstrings
+	defer s.free()
+	from, data := s.add(call.From), s.optional(yaml)
+	if s.bad {
+		return s.err()
+	}
+	return p.do(func(peer *C.ydbx_peer) error {
+		return failure(C.ydbx_respond(peer, from, C.uint64_t(call.ID), data))
+	})
+}
+
+// RespondError answers a Called event with a failure.
+func (p *Peer) RespondError(call Event, code, message string) error {
+	if call.Kind != Called {
+		return invalid("the event is not a call")
+	}
+	var s cstrings
+	defer s.free()
+	from, c, m := s.add(call.From), s.add(code), s.add(message)
+	if s.bad {
+		return s.err()
+	}
+	return p.do(func(peer *C.ydbx_peer) error {
+		return failure(C.ydbx_respond_error(peer, from, C.uint64_t(call.ID), c, m))
+	})
+}
+
+func (p *Peer) on1(a string, f func(*C.ydbx_peer, *C.char) C.ydbx_status) error {
+	var s cstrings
+	defer s.free()
+	x := s.add(a)
+	if s.bad {
+		return s.err()
+	}
+	return p.do(func(peer *C.ydbx_peer) error { return failure(f(peer, x)) })
+}
+
+func (p *Peer) on2(a, b string, f func(*C.ydbx_peer, *C.char, *C.char) C.ydbx_status) error {
+	var s cstrings
+	defer s.free()
+	x, y := s.add(a), s.add(b)
+	if s.bad {
+		return s.err()
+	}
+	return p.do(func(peer *C.ydbx_peer) error { return failure(f(peer, x, y)) })
+}
+
+// failure makes the Error of a status. Call it on the thread of the call.
+func failure(status C.ydbx_status) error {
+	kind := ErrFailed
+	switch status {
+	case C.YDBX_OK:
+		return nil
+	case C.YDBX_REMOTE:
+		kind = ErrRemote
+	case C.YDBX_TIMEOUT:
+		kind = ErrTimeout
+	case C.YDBX_NOT_CONNECTED:
+		kind = ErrNotConnected
+	case C.YDBX_INVALID:
+		kind = ErrInvalid
+	case C.YDBX_PANIC:
+		kind = ErrPanic
+	}
+	e := C.ydbx_last_error()
+	return &Error{
+		Kind: kind, Message: C.GoString(e.message), Code: C.GoString(e.code),
+		ErrorTag: C.GoString(e.error_tag), ErrorAppTag: C.GoString(e.error_app_tag),
+		ErrorPath: C.GoString(e.error_path),
+	}
+}
+
+// cstrings holds the C copies of the arguments of one call.
+type cstrings struct {
+	all []*C.char
+	bad bool
+}
+
+func (s *cstrings) add(text string) *C.char {
+	// a zero byte would cut the string
+	if strings.IndexByte(text, 0) >= 0 {
+		s.bad = true
+	}
+	c := C.CString(text)
+	s.all = append(s.all, c)
+	return c
+}
+
+// optional is nil for an empty string.
+func (s *cstrings) optional(text string) *C.char {
+	if text == "" {
+		return nil
+	}
+	return s.add(text)
+}
+
+func (s *cstrings) err() error { return invalid("a string for the library cannot hold a zero byte") }
+
+func (s *cstrings) free() {
+	for _, c := range s.all {
+		C.free(unsafe.Pointer(c))
+	}
+}
+
+func texts(items **C.char, count C.size_t) []string {
+	var list []string
+	for _, item := range unsafe.Slice(items, count) {
+		list = append(list, C.GoString(item))
+	}
+	return list
+}
+
+func cbool(b bool) C.int {
+	if b {
+		return 1
+	}
+	return 0
+}

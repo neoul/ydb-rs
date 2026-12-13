@@ -3,6 +3,8 @@ PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
 OUT     := target/release
 
+GO ?= go
+
 .PHONY: all build test test-rust test-bindings check-docs hooks install uninstall clean
 
 all: build
@@ -21,6 +23,8 @@ test-bindings:
 	else echo "test-bindings: SKIPPED Python: python3 is not found"; fi
 	@if command -v $(CXX) >/dev/null; then ydbx/cpp/run_tests.sh; \
 	else echo "test-bindings: SKIPPED C++: $(CXX) is not found"; fi
+	@if command -v $(GO) >/dev/null; then GO=$(GO) ydbx/go/run_tests.sh; \
+	else echo "test-bindings: SKIPPED Go: $(GO) is not found"; fi
 
 check-docs:
 	cargo test -p repo-checks

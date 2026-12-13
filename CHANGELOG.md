@@ -10,6 +10,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Go package `ydbx`** (`ydbx/go/`): a peer of the hub with `cgo` on `libydbx`.
 - **C++ header `ydbx.hpp`** (C++17): classes on `libydbx`, with exceptions.
 - **Python package `ydbx`** (`ydbx/python/`): a peer of the hub with `ctypes` on `libydbx`.
 - **`libydbx`:** a C library for a peer of the hub (crate `ydbx`, header
