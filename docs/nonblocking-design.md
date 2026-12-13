@@ -1,8 +1,8 @@
 # Requests that do not block
 
-Status: a proposal. Nothing in this document is built. It answers item O16 of
-[architecture.md](architecture.md): can `ydb` and `ydbx` support calls that do not block,
-and use by many threads?
+Status: the Rust part is built (steps 1 to 3). The C functions and the language packages are
+not. This design answers item O16 of [architecture.md](architecture.md): can `ydb` and
+`ydbx` support calls that do not block, and use by many threads?
 
 ## Goal
 
@@ -17,11 +17,11 @@ One thread with one event loop can do these things with one `Peer`:
 fd of the peer (`Peer::fd`). The fd becomes readable when something arrives. The program then
 takes it with `poll`.
 
-## How it is now
+## Before this design
 
 Read in `ydb/src/ipc/` (`peer.rs`, `transport.rs`, `hub/`) on 2026-12-14.
 
-| Part | Now |
+| Part | Before |
 |---|---|
 | socket | does not block |
 | events | do not block: `fd` and `poll(Duration::ZERO)` |
@@ -41,9 +41,9 @@ The protocol and the hub are ready for more than one request at a time:
   ([ipc-design.md](ipc-design.md), "Late replies, retries and cancel"). `Peer` has no
   function that sends it.
 
-A blocking API stops three things today. A program cannot run two calls at the same time on
-one peer. It cannot cancel a call. A peer that calls its own path gets `timeout`, because it
-cannot read the call while it waits.
+A blocking API stopped three things. A program could not run two calls at the same
+time on one peer. It could not cancel a call. A peer that called its own path got `timeout`,
+because it could not read the call while it waited.
 
 ## Approaches
 
@@ -55,7 +55,7 @@ cannot read the call while it waits.
 
 Proposal: A. Then B and C can be built on A, outside the crate if necessary.
 
-## Proposed design
+## Design
 
 ### `ydb`
 
@@ -78,8 +78,11 @@ Incoming::Reply { id: u64, result: Result<Answer> }
   The timer of `fd` must wake the program at the nearest deadline.
 - **Cancel.** It is for `call` only. The hub applies an edit when it gets it, so a cancel
   cannot undo an edit.
-- **A full socket.** `send` must not wait. The `Peer` keeps the bytes in the queue, watches
-  the socket for write, and `poll` writes the rest.
+- **A full socket.** A send does not wait. The `Peer` keeps the bytes in the queue, watches
+  the socket for write, and `poll` writes the rest. A dropped `Peer` waits at most 10 s to
+  write them.
+- **Reply errors.** `ReplyError` has `Remote`, `Timeout`, `NotConnected` and `Protocol`. A
+  request that cannot be made, for example with bad YAML, is an error of `start`.
 - **Lease.** Nothing changes: the program calls `poll` when the fd is readable.
 
 `Incoming` gets a variant. A program that matches all variants must add an arm.
@@ -107,22 +110,20 @@ it with the compiler.
 ## Steps
 
 1. `start`, `Incoming::Reply` and the timeouts in `Peer`. The blocking functions use them.
-2. `cancel`.
-3. `send` that does not wait.
+   Done.
+2. `cancel`. Done.
+3. A send that does not wait. Done.
 4. The C functions, then the packages.
 
-Each step has tests against a real hub. Step 1 tests many calls at the same time, a call of
-a path that the peer serves, and replies that come in another order.
+The tests are in `ydb/tests/ipc_nonblocking.rs`, against a real hub.
 
 ## Open decisions
 
-- One `start` with a `Request` enum, or one `start_` function for each operation.
 - The reply of `get` in C: ABI version 2, or a function that reads the last reply.
 - A limit for the events that a program did not read.
 - A `connect` that does not block. It is not in the steps.
 
 ## Remaining work
 
-- All steps.
-- We did not test many pending requests of one peer against a real hub. The hub has tests for
-  a duplicate `id` and for `busy`.
+- Step 4. `ydbx` drops `Incoming::Reply`, which C programs cannot get today.
+- A `Peer` that many threads share is not built.

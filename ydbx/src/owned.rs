@@ -122,6 +122,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.id = *id;
                 e.from = a.text(from);
             }
+            // the C functions do not use `Peer::start` yet
+            Incoming::Reply { .. } => continue,
             Incoming::Error { code, message } => {
                 e.kind = YDBX_EVENT_ERROR;
                 e.code = a.text(code);

@@ -1,13 +1,15 @@
 //! A peer of the hub (docs/ipc-design.md): connect, claim paths, write
 //! state, subscribe, send requests and answer them.
 //!
-//! The calls that wait for the hub (`claim`, `write`, `request`, ...) serve
-//! the connection while they wait; what arrives meanwhile (changes, requests
-//! to answer) is kept and returned by [`Peer::poll`]. A peer that has nothing
-//! to send must call [`Peer::poll`] at least every `lease / 3` so that its
-//! `ping` is sent; the hub drops a peer that is silent for its lease.
+//! There are two ways to send a request. [`Peer::start`] sends it and returns at once,
+//! and the reply arrives from [`Peer::poll`] as [`Incoming::Reply`]
+//! (docs/nonblocking-design.md). The other functions (`claim`, `get`, `call`, ...) start
+//! the request and wait for its reply. What arrives meanwhile is kept for
+//! [`Peer::poll`]. A peer that has nothing to send must call [`Peer::poll`] at least every
+//! `lease / 3` so that its `ping` is sent. The hub drops a peer that is silent for its
+//! lease.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
@@ -132,6 +134,13 @@ pub enum Incoming {
         /// The request id.
         id: u64,
     },
+    /// The reply to a request of [`Peer::start`].
+    Reply {
+        /// The number that [`Peer::start`] returned.
+        id: u64,
+        /// The answer, or why there is none.
+        result: std::result::Result<Answer, ReplyError>,
+    },
     /// The hub refused or did not understand a message.
     Error {
         /// The error code.
@@ -140,6 +149,186 @@ pub enum Incoming {
         message: String,
     },
 }
+
+/// A request for [`Peer::start`]. Each variant does what the function of [`Peer`] with
+/// the same name does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// [`Peer::claim`].
+    Claim {
+        /// The datastore of the hub.
+        datastore: String,
+        /// The top of the data.
+        path: String,
+        /// The higher priority owns the data.
+        priority: i64,
+        /// `remove`, `stale` or `keep`.
+        on_lost: String,
+    },
+    /// [`Peer::unclaim`].
+    Unclaim {
+        /// The datastore of the hub.
+        datastore: String,
+        /// The claimed path.
+        path: String,
+    },
+    /// [`Peer::lock`].
+    Lock {
+        /// The datastore of the hub.
+        datastore: String,
+    },
+    /// [`Peer::unlock`].
+    Unlock {
+        /// The datastore of the hub.
+        datastore: String,
+    },
+    /// [`Peer::commit`].
+    Commit {
+        /// The candidate datastore.
+        datastore: String,
+    },
+    /// [`Peer::discard`].
+    Discard {
+        /// The candidate datastore.
+        datastore: String,
+    },
+    /// [`Peer::validate`].
+    Validate {
+        /// The datastore of the hub.
+        datastore: String,
+    },
+    /// [`Peer::edit`], and [`Peer::edit_if`] with `if_version`.
+    Edit {
+        /// The datastore of the hub.
+        datastore: String,
+        /// The changes. The hub applies all of them, or none.
+        edits: Vec<Edit>,
+        /// Drop the edit silently when this peer does not own one of the paths.
+        ignore: bool,
+        /// Apply only if the datastore has this version.
+        if_version: Option<String>,
+    },
+    /// [`Peer::event`].
+    Event {
+        /// The datastore of the hub.
+        datastore: String,
+        /// Where the event happened.
+        path: String,
+        /// The payload as YAML.
+        yaml: String,
+    },
+    /// [`Peer::subscribe`]. The id of the request is the number of the subscription.
+    Subscribe {
+        /// The datastore of the hub.
+        datastore: String,
+        /// The paths to watch.
+        pattern: String,
+        /// Send the current content first, then `Synced`.
+        initial: bool,
+    },
+    /// [`Peer::unsubscribe`].
+    Unsubscribe {
+        /// The number of the subscription.
+        sub: u64,
+    },
+    /// [`Peer::get`].
+    Get {
+        /// The datastore of the hub.
+        datastore: String,
+        /// The path to read.
+        path: String,
+    },
+    /// [`Peer::call`]. Only this request can be cancelled.
+    Call {
+        /// The datastore of the hub.
+        datastore: String,
+        /// The path whose owner answers.
+        path: String,
+        /// The payload as YAML.
+        yaml: Option<String>,
+        /// The time for the owner to answer.
+        timeout: Duration,
+    },
+    /// [`Peer::peers`].
+    Peers {
+        /// Only the peers with this name.
+        name: Option<String>,
+    },
+}
+
+/// The answer to a [`Request`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The hub did the request. This is the answer to every request not named below.
+    Done,
+    /// The answer to [`Request::Get`].
+    Content(Content),
+    /// The answer to [`Request::Call`]: the payload of the owner as YAML.
+    Call(Option<String>),
+    /// The answer to [`Request::Peers`].
+    Peers(Vec<PeerSummary>),
+}
+
+/// Why a request of [`Peer::start`] has no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplyError {
+    /// The hub or the owner refused.
+    Remote {
+        /// The error code (docs/errors.md).
+        code: String,
+        /// The explanation for people.
+        message: String,
+        /// The error fields.
+        detail: Option<Box<ErrorDetail>>,
+    },
+    /// No reply in time.
+    Timeout,
+    /// The connection is lost.
+    NotConnected(String),
+    /// The hub sent a reply that the peer does not understand.
+    Protocol(String),
+}
+
+impl From<ReplyError> for Error {
+    fn from(e: ReplyError) -> Error {
+        match e {
+            ReplyError::Remote {
+                code,
+                message,
+                detail,
+            } => Error::Remote {
+                code,
+                message,
+                detail,
+            },
+            ReplyError::Timeout => Error::Timeout,
+            ReplyError::NotConnected(m) => Error::NotConnected(m),
+            ReplyError::Protocol(m) => Error::Protocol(m),
+        }
+    }
+}
+
+/// What the answer to a request holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Done,
+    Content,
+    Call,
+    Peers,
+}
+
+/// A request without a reply yet.
+struct Pending {
+    kind: Kind,
+    deadline: Instant,
+}
+
+/// How long a request other than `call` waits for its reply.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// The hub answers `timeout` of a call itself. The peer waits this much longer.
+const CALL_MARGIN: Duration = Duration::from_secs(2);
+/// The longest wait of a dropped peer for the bytes that are not yet written.
+const DROP_FLUSH: Duration = Duration::from_secs(10);
 
 /// The answer of [`Peer::get`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,15 +410,10 @@ pub struct Peer {
     last_heard: Instant,
     next_id: u64,
     inbox: VecDeque<Incoming>,
+    pending: HashMap<u64, Pending>,
+    /// Bytes wait in the queue, so the socket is watched for write.
+    want_write: bool,
     closed: bool,
-}
-
-fn remote(code: Code, message: String, detail: Option<Box<ErrorDetail>>) -> Error {
-    Error::Remote {
-        code: code.as_str().to_owned(),
-        message,
-        detail,
-    }
 }
 
 fn yaml_of(v: &Option<Value>) -> Option<String> {
@@ -279,6 +463,8 @@ impl Peer {
             next_id: 1,
             max_frame: opts.max_frame,
             inbox: VecDeque::new(),
+            pending: HashMap::new(),
+            want_write: false,
             closed: false,
         };
         let hello = Hello {
@@ -376,7 +562,10 @@ impl Peer {
         let wait = if self.closed || !self.inbox.is_empty() {
             Duration::ZERO
         } else {
-            (self.lease / 3).saturating_sub(self.last_sent.elapsed())
+            let ping = (self.lease / 3).saturating_sub(self.last_sent.elapsed());
+            self.next_deadline().map_or(ping, |d| {
+                ping.min(d.saturating_duration_since(Instant::now()))
+            })
         };
         self.timer.set(wait);
     }
@@ -401,15 +590,30 @@ impl Peer {
             Queued::Full => return Err(Error::Io(io::Error::other("send queue is full"))),
         }
         self.last_sent = Instant::now();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !self.chan.flush()? {
-            if Instant::now() > deadline {
-                return Err(Error::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        self.push()?;
         self.arm();
         Ok(())
+    }
+
+    /// Write what the socket takes now. If bytes remain, watch the socket for write.
+    fn push(&mut self) -> Result<()> {
+        let want = !self.chan.flush()?;
+        if want != self.want_write {
+            let interest = if want {
+                Interest::READABLE | Interest::WRITABLE
+            } else {
+                Interest::READABLE
+            };
+            self.poll
+                .registry()
+                .reregister(self.chan.source(), Token(0), interest)?;
+            self.want_write = want;
+        }
+        Ok(())
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.pending.values().map(|p| p.deadline).min()
     }
 
     /// Wait up to `deadline` for messages from the hub; send a `ping` when
@@ -417,6 +621,7 @@ impl Peer {
     fn receive(&mut self, deadline: Instant) -> Result<Vec<Message>> {
         let now = Instant::now();
         let ping_in = (self.lease / 3).saturating_sub(now.duration_since(self.last_sent));
+        let deadline = self.next_deadline().map_or(deadline, |d| deadline.min(d));
         let wait = deadline
             .saturating_duration_since(now)
             .min(ping_in)
@@ -425,6 +630,9 @@ impl Peer {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e.into()),
+        }
+        if self.want_write && self.push().is_err() {
+            self.closed = true;
         }
         let mut raw = Vec::new();
         let open = self.chan.receive(&mut raw).unwrap_or(false);
@@ -505,6 +713,17 @@ impl Peer {
                 from: from.unwrap_or_default(),
                 id: target,
             },
+            // a reply to no pending request is late or cancelled
+            Message::Reply { reply, .. } => match self.pending.remove(&reply.id) {
+                Some(p) => Incoming::Reply {
+                    id: reply.id,
+                    result: answer(p.kind, reply),
+                },
+                None => {
+                    log::debug!("ypeer: a late reply to {}", reply.id);
+                    return;
+                }
+            },
             Message::Session(Session::Error(e)) => Incoming::Error {
                 code: e.code.as_str().to_owned(),
                 message: e.message,
@@ -517,34 +736,59 @@ impl Peer {
         self.inbox.push_back(i);
     }
 
-    /// Wait for the reply to `id`, keeping everything else.
-    fn wait_reply(&mut self, id: u64, timeout: Duration) -> Result<Reply> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let mut found = None;
-            // Messages that arrived with the reply are kept, not dropped.
-            for m in self.receive(deadline)? {
-                match m {
-                    Message::Reply { reply, .. } if reply.id == id && found.is_none() => {
-                        found = Some(reply)
-                    }
-                    other => self.keep(other),
+    /// Take what arrives into the inbox, and end the requests that cannot get a reply.
+    fn pump(&mut self, deadline: Instant) -> Result<()> {
+        match self.receive(deadline) {
+            Ok(messages) => {
+                for m in messages {
+                    self.keep(m);
                 }
+                let now = Instant::now();
+                self.fail(|p| p.deadline <= now, ReplyError::Timeout);
+                Ok(())
             }
-            if let Some(r) = found {
-                return match r.result {
-                    Ok(_) => Ok(r),
-                    Err((c, msg)) => Err(remote(c, msg, r.detail)),
-                };
-            }
-            if Instant::now() >= deadline {
-                return Err(Error::Timeout);
+            Err(e) => {
+                if self.closed {
+                    let lost = "the hub closed the connection".to_owned();
+                    self.fail(|_| true, ReplyError::NotConnected(lost));
+                }
+                Err(e)
             }
         }
     }
 
-    /// Send a request and wait for its reply; returns the id that was used.
-    fn ask(&mut self, op: Operation, timeout: Duration) -> Result<(u64, Reply)> {
+    /// Give the pending requests that `which` selects the reply `error`.
+    fn fail(&mut self, which: impl Fn(&Pending) -> bool, error: ReplyError) {
+        let mut ids: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| which(p))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            self.pending.remove(&id);
+            self.inbox.push_back(Incoming::Reply {
+                id,
+                result: Err(error.clone()),
+            });
+        }
+    }
+
+    /// Remove the reply to `id` from the inbox.
+    fn take(&mut self, id: u64) -> Option<std::result::Result<Answer, ReplyError>> {
+        let at = self
+            .inbox
+            .iter()
+            .position(|i| matches!(i, Incoming::Reply { id: got, .. } if *got == id))?;
+        match self.inbox.remove(at) {
+            Some(Incoming::Reply { result, .. }) => Some(result),
+            _ => None,
+        }
+    }
+
+    /// Send a request. The reply comes later with the returned id.
+    fn begin(&mut self, op: Operation, kind: Kind, timeout: Duration) -> Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&Message::Request {
@@ -552,14 +796,67 @@ impl Peer {
             from: None,
             op,
         })?;
-        let reply = self.wait_reply(id, timeout);
+        // a day, so that a huge timeout does not overflow the clock
+        let deadline = Instant::now() + timeout.min(Duration::from_secs(86_400));
+        self.pending.insert(id, Pending { kind, deadline });
         self.arm();
-        Ok((id, reply?))
+        Ok(id)
+    }
+
+    /// Send a request and wait for its reply; returns the id that was used.
+    fn ask(&mut self, request: Request) -> Result<(u64, Answer)> {
+        let id = self.start(request)?;
+        loop {
+            if let Some(result) = self.take(id) {
+                self.arm();
+                return Ok((id, result?));
+            }
+            if let Err(e) = self.pump(Instant::now() + Duration::from_millis(200)) {
+                // the error of this function tells it, so `poll` does not
+                self.pending.remove(&id);
+                self.take(id);
+                self.arm();
+                return Err(e);
+            }
+        }
     }
 
     /// Send a request whose reply carries nothing.
-    fn run(&mut self, op: Operation) -> Result<()> {
-        self.ask(op, Duration::from_secs(10)).map(|_| ())
+    fn run(&mut self, request: Request) -> Result<()> {
+        self.ask(request).map(|_| ())
+    }
+
+    /// Send `request` and return at once. The number is the id of the request: the reply
+    /// arrives from [`Peer::poll`] as [`Incoming::Reply`] with this id. A request that
+    /// cannot be made, for example with YAML that does not parse, is an error at once.
+    ///
+    /// The hub applies the edits of one peer in the order of the calls. The replies of
+    /// [`Request::Call`] can come in another order, because the owners answer them.
+    pub fn start(&mut self, request: Request) -> Result<u64> {
+        let (op, kind, timeout) = operation(request)?;
+        self.begin(op, kind, timeout)
+    }
+
+    /// Drop a [`Request::Call`] that waits for its reply, and tell the hub. No
+    /// [`Incoming::Reply`] arrives for it. An id that does not wait does nothing. An edit
+    /// cannot be cancelled, because the hub applies it when it gets it.
+    pub fn cancel(&mut self, id: u64) -> Result<()> {
+        match self.pending.get(&id).map(|p| p.kind) {
+            Some(Kind::Call) => {
+                self.pending.remove(&id);
+                self.send(&Message::Request {
+                    id: None,
+                    from: None,
+                    op: Operation::Cancel { target: id },
+                })
+            }
+            Some(_) => Err(Error::InvalidValue("only a call can be cancelled".into())),
+            None => {
+                self.take(id);
+                self.arm();
+                Ok(())
+            }
+        }
     }
 
     /// Claim `path` (and everything below it) in `datastore`.
@@ -570,27 +867,17 @@ impl Peer {
         priority: i64,
         on_lost: &str,
     ) -> Result<()> {
-        let on_lost = match on_lost {
-            "remove" => OnLost::Remove,
-            "stale" => OnLost::Stale,
-            "keep" => OnLost::Keep,
-            o => {
-                return Err(Error::InvalidValue(format!(
-                    "on_lost is remove, stale or keep, not `{o}`"
-                )))
-            }
-        };
-        self.run(Operation::Claim {
+        self.run(Request::Claim {
             datastore: datastore.into(),
             path: path.into(),
             priority,
-            on_lost,
+            on_lost: on_lost.into(),
         })
     }
 
     /// Give up a claim; what happens to the data is the claim's `on_lost`.
     pub fn unclaim(&mut self, datastore: &str, path: &str) -> Result<()> {
-        self.run(Operation::Unclaim {
+        self.run(Request::Unclaim {
             datastore: datastore.into(),
             path: path.into(),
         })
@@ -600,14 +887,14 @@ impl Peer {
     /// [`Peer::unlock`] or with the connection. The error is `lock_denied` if the lock is
     /// not free.
     pub fn lock(&mut self, datastore: &str) -> Result<()> {
-        self.run(Operation::Lock {
+        self.run(Request::Lock {
             datastore: datastore.into(),
         })
     }
 
     /// Give up the lock. The error is `lock_denied` if this peer does not hold it.
     pub fn unlock(&mut self, datastore: &str) -> Result<()> {
-        self.run(Operation::Unlock {
+        self.run(Request::Unlock {
             datastore: datastore.into(),
         })
     }
@@ -616,21 +903,21 @@ impl Peer {
     /// (RFC 6241 §8.3.4.1). The hub checks all of the candidate first. Success means that
     /// the datastore has the content, not that a program applied it.
     pub fn commit(&mut self, candidate: &str) -> Result<()> {
-        self.run(Operation::Commit {
+        self.run(Request::Commit {
             datastore: candidate.into(),
         })
     }
 
     /// Give `candidate` the content of its `commit_to` datastore again.
     pub fn discard(&mut self, candidate: &str) -> Result<()> {
-        self.run(Operation::Discard {
+        self.run(Request::Discard {
             datastore: candidate.into(),
         })
     }
 
     /// Check all of `datastore` against its schema. Nothing changes.
     pub fn validate(&mut self, datastore: &str) -> Result<()> {
-        self.run(Operation::Validate {
+        self.run(Request::Validate {
             datastore: datastore.into(),
         })
     }
@@ -638,14 +925,13 @@ impl Peer {
     fn send_edit(
         &mut self,
         datastore: &str,
-        edits: Vec<Change>,
+        edits: Vec<Edit>,
         ignore: bool,
         if_version: Option<&str>,
     ) -> Result<()> {
-        self.run(Operation::Edit {
+        self.run(Request::Edit {
             datastore: datastore.into(),
             edits,
-            ack: Ack::Back2Back,
             ignore,
             if_version: if_version.map(str::to_owned),
         })
@@ -654,38 +940,34 @@ impl Peer {
     /// Merge `yaml` at `path`. `ignore` drops the edit silently when this
     /// peer does not own the path.
     pub fn merge(&mut self, datastore: &str, path: &str, yaml: &str, ignore: bool) -> Result<()> {
-        let change = Change {
-            kind: EditKind::Merge,
-            path: path.into(),
-            payload: Some(value_of(yaml)?),
-        };
-        self.send_edit(datastore, vec![change], ignore, None)
+        self.send_edit(datastore, vec![Edit::merge(path, yaml)], ignore, None)
     }
 
     /// Delete the node at `path`. It is an error (`missing`) if there is none.
     pub fn delete(&mut self, datastore: &str, path: &str) -> Result<()> {
-        self.delete_as(EditKind::Delete, datastore, path)
+        self.delete_as(EditOp::Delete, datastore, path)
     }
 
     /// Delete the node at `path` if it exists.
     pub fn remove(&mut self, datastore: &str, path: &str) -> Result<()> {
-        self.delete_as(EditKind::Remove, datastore, path)
+        self.delete_as(EditOp::Remove, datastore, path)
     }
 
-    fn delete_as(&mut self, kind: EditKind, datastore: &str, path: &str) -> Result<()> {
-        let change = Change {
-            kind,
+    fn delete_as(&mut self, op: EditOp, datastore: &str, path: &str) -> Result<()> {
+        let edit = Edit {
+            insert: None,
+            op,
             path: path.into(),
-            payload: None,
+            yaml: None,
         };
-        self.send_edit(datastore, vec![change], false, None)
+        self.send_edit(datastore, vec![edit], false, None)
     }
 
     /// Make several changes at once: the hub applies all of them, or none. `ignore` drops
     /// the whole edit silently when this peer does not own one of the paths. A datastore
     /// without a schema has no `insert`.
     pub fn edit(&mut self, datastore: &str, edits: &[Edit], ignore: bool) -> Result<()> {
-        self.edit_as(datastore, None, edits, ignore)
+        self.send_edit(datastore, edits.to_vec(), ignore, None)
     }
 
     /// Like [`Peer::edit`], but only if the datastore has `version`, as [`Peer::get`] gave
@@ -697,81 +979,45 @@ impl Peer {
         edits: &[Edit],
         ignore: bool,
     ) -> Result<()> {
-        self.edit_as(datastore, Some(version), edits, ignore)
-    }
-
-    fn edit_as(
-        &mut self,
-        datastore: &str,
-        version: Option<&str>,
-        edits: &[Edit],
-        ignore: bool,
-    ) -> Result<()> {
-        let mut changes = Vec::new();
-        for e in edits {
-            let kind = match e.op {
-                EditOp::Merge => EditKind::Merge,
-                EditOp::Replace => EditKind::Replace,
-                EditOp::Create => EditKind::Create,
-                EditOp::Delete => EditKind::Delete,
-                EditOp::Remove => EditKind::Remove,
-                EditOp::None => {
-                    return Err(Error::InvalidValue("the hub has no `none` edit".into()))
-                }
-            };
-            if e.insert.is_some() {
-                return Err(Error::InvalidValue(
-                    "`insert` needs a datastore with a schema".into(),
-                ));
-            }
-            changes.push(Change {
-                kind,
-                path: e.path.clone(),
-                payload: e.yaml.as_deref().map(value_of).transpose()?,
-            });
-        }
-        self.send_edit(datastore, changes, ignore, version)
+        self.send_edit(datastore, edits.to_vec(), ignore, Some(version))
     }
 
     /// Send an event (not stored) under `path`.
     pub fn event(&mut self, datastore: &str, path: &str, yaml: &str) -> Result<()> {
-        let payload = Some(value_of(yaml)?);
-        self.run(Operation::Event {
+        self.run(Request::Event {
             datastore: datastore.into(),
             path: path.into(),
-            payload,
+            yaml: yaml.into(),
         })
     }
 
     /// Subscribe to `pattern`; the returned number tags what arrives for it.
     /// With `initial`, the current content comes first, then `Synced`.
     pub fn subscribe(&mut self, datastore: &str, pattern: &str, initial: bool) -> Result<u64> {
-        let op = Operation::Subscribe {
+        let request = Request::Subscribe {
             datastore: datastore.into(),
-            path: pattern.into(),
+            pattern: pattern.into(),
             initial,
         };
-        self.ask(op, Duration::from_secs(10)).map(|(id, _)| id)
+        self.ask(request).map(|(id, _)| id)
     }
 
     /// End a subscription.
     pub fn unsubscribe(&mut self, sub: u64) -> Result<()> {
-        self.run(Operation::Unsubscribe { sub })
+        self.run(Request::Unsubscribe { sub })
     }
 
     /// The content at `path` now, read once with the operation `get`. The answer also
     /// names the stale paths that touch it.
     pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
-        let op = Operation::Get {
+        let request = Request::Get {
             datastore: datastore.into(),
             path: path.into(),
         };
-        let (_, reply) = self.ask(op, Duration::from_secs(10))?;
-        Ok(Content {
-            yaml: yaml_of(&reply.result.ok().flatten()),
-            stale: reply.stale,
-            version: reply.version.unwrap_or_default(),
-        })
+        match self.ask(request)?.1 {
+            Answer::Content(content) => Ok(content),
+            _ => Err(Error::Protocol("`get` answered without content".into())),
+        }
     }
 
     /// Ask the owner of `path` to do something and wait for the answer (YAML).
@@ -782,17 +1028,16 @@ impl Peer {
         yaml: Option<&str>,
         timeout: Duration,
     ) -> Result<Option<String>> {
-        let payload = yaml.map(value_of).transpose()?;
-        let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-        let op = Operation::Call {
+        let request = Request::Call {
             datastore: datastore.into(),
             path: path.into(),
-            timeout_ms: Some(ms),
-            payload,
+            yaml: yaml.map(str::to_owned),
+            timeout,
         };
-        // The hub answers `timeout` itself; wait a little longer than it.
-        let (_, r) = self.ask(op, timeout + Duration::from_secs(2))?;
-        Ok(r.result.ok().flatten().map(|v| wire::emit(&v)))
+        match self.ask(request)?.1 {
+            Answer::Call(reply) => Ok(reply),
+            _ => Err(Error::Protocol("`call` answered without a reply".into())),
+        }
     }
 
     fn answer_call(
@@ -827,43 +1072,13 @@ impl Peer {
 
     /// The peers the hub knows, all or those called `name`.
     pub fn peers(&mut self, name: Option<&str>) -> Result<Vec<PeerSummary>> {
-        let op = Operation::Peers {
+        let request = Request::Peers {
             name: name.map(str::to_owned),
         };
-        let (_, r) = self.ask(op, Duration::from_secs(10))?;
-        let Some(Value::Map(m)) = r.result.ok().flatten() else {
-            return Err(Error::Protocol("`peers` answered without a list".into()));
-        };
-        let list = m
-            .iter()
-            .find(|(k, _)| k == "peers")
-            .and_then(|(_, v)| v.as_list())
-            .ok_or_else(|| Error::Protocol("`peers` answered without a list".into()))?;
-        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-        Ok(list
-            .iter()
-            .map(|p| PeerSummary {
-                id: s(p, "id"),
-                name: s(p, "name"),
-                roles: p
-                    .get("roles")
-                    .and_then(Value::as_list)
-                    .map(|l| {
-                        l.iter()
-                            .filter_map(|r| r.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                transport: s(p, "transport"),
-                info: match p.get("info") {
-                    Some(Value::Map(i)) => i
-                        .iter()
-                        .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
-                        .collect(),
-                    _ => Vec::new(),
-                },
-            })
-            .collect())
+        match self.ask(request)?.1 {
+            Answer::Peers(peers) => Ok(peers),
+            _ => Err(Error::Protocol("`peers` answered without a list".into())),
+        }
     }
 
     /// Serve the connection for up to `timeout` and return what arrived that
@@ -880,23 +1095,199 @@ impl Peer {
             if !self.inbox.is_empty() {
                 return Ok(self.inbox.drain(..).collect());
             }
-            match self.receive(deadline) {
-                Ok(msgs) => {
-                    for m in msgs {
-                        self.keep(m);
-                    }
-                }
-                Err(e) => {
-                    return if self.inbox.is_empty() {
-                        Err(e)
-                    } else {
-                        Ok(self.inbox.drain(..).collect())
-                    }
-                }
+            if let Err(e) = self.pump(deadline) {
+                return if self.inbox.is_empty() {
+                    Err(e)
+                } else {
+                    Ok(self.inbox.drain(..).collect())
+                };
             }
             if Instant::now() >= deadline && self.inbox.is_empty() {
                 return Ok(Vec::new());
             }
         }
     }
+}
+
+impl Drop for Peer {
+    /// Write what is still in the queue, for example the reply to a call.
+    fn drop(&mut self) {
+        let end = Instant::now() + DROP_FLUSH;
+        while !self.closed && matches!(self.chan.flush(), Ok(false)) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// The wire operation of `request`, what its answer holds and how long to wait for it.
+fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
+    let done = |op| Ok((op, Kind::Done, REPLY_TIMEOUT));
+    match request {
+        Request::Claim {
+            datastore,
+            path,
+            priority,
+            on_lost,
+        } => {
+            let on_lost = match on_lost.as_str() {
+                "remove" => OnLost::Remove,
+                "stale" => OnLost::Stale,
+                "keep" => OnLost::Keep,
+                o => {
+                    return Err(Error::InvalidValue(format!(
+                        "on_lost is remove, stale or keep, not `{o}`"
+                    )))
+                }
+            };
+            done(Operation::Claim {
+                datastore,
+                path,
+                priority,
+                on_lost,
+            })
+        }
+        Request::Unclaim { datastore, path } => done(Operation::Unclaim { datastore, path }),
+        Request::Lock { datastore } => done(Operation::Lock { datastore }),
+        Request::Unlock { datastore } => done(Operation::Unlock { datastore }),
+        Request::Commit { datastore } => done(Operation::Commit { datastore }),
+        Request::Discard { datastore } => done(Operation::Discard { datastore }),
+        Request::Validate { datastore } => done(Operation::Validate { datastore }),
+        Request::Edit {
+            datastore,
+            edits,
+            ignore,
+            if_version,
+        } => done(Operation::Edit {
+            datastore,
+            edits: changes(&edits)?,
+            ack: Ack::Back2Back,
+            ignore,
+            if_version,
+        }),
+        Request::Event {
+            datastore,
+            path,
+            yaml,
+        } => done(Operation::Event {
+            datastore,
+            path,
+            payload: Some(value_of(&yaml)?),
+        }),
+        Request::Subscribe {
+            datastore,
+            pattern,
+            initial,
+        } => done(Operation::Subscribe {
+            datastore,
+            path: pattern,
+            initial,
+        }),
+        Request::Unsubscribe { sub } => done(Operation::Unsubscribe { sub }),
+        Request::Get { datastore, path } => Ok((
+            Operation::Get { datastore, path },
+            Kind::Content,
+            REPLY_TIMEOUT,
+        )),
+        Request::Call {
+            datastore,
+            path,
+            yaml,
+            timeout,
+        } => {
+            let op = Operation::Call {
+                datastore,
+                path,
+                timeout_ms: Some(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
+                payload: yaml.as_deref().map(value_of).transpose()?,
+            };
+            Ok((op, Kind::Call, timeout.saturating_add(CALL_MARGIN)))
+        }
+        Request::Peers { name } => Ok((Operation::Peers { name }, Kind::Peers, REPLY_TIMEOUT)),
+    }
+}
+
+fn changes(edits: &[Edit]) -> Result<Vec<Change>> {
+    let mut out = Vec::new();
+    for e in edits {
+        let kind = match e.op {
+            EditOp::Merge => EditKind::Merge,
+            EditOp::Replace => EditKind::Replace,
+            EditOp::Create => EditKind::Create,
+            EditOp::Delete => EditKind::Delete,
+            EditOp::Remove => EditKind::Remove,
+            EditOp::None => return Err(Error::InvalidValue("the hub has no `none` edit".into())),
+        };
+        if e.insert.is_some() {
+            return Err(Error::InvalidValue(
+                "`insert` needs a datastore with a schema".into(),
+            ));
+        }
+        out.push(Change {
+            kind,
+            path: e.path.clone(),
+            payload: e.yaml.as_deref().map(value_of).transpose()?,
+        });
+    }
+    Ok(out)
+}
+
+/// What a reply of the hub says about a request of `kind`.
+fn answer(kind: Kind, r: Reply) -> std::result::Result<Answer, ReplyError> {
+    let payload = match r.result {
+        Ok(payload) => payload,
+        Err((code, message)) => {
+            return Err(ReplyError::Remote {
+                code: code.as_str().to_owned(),
+                message,
+                detail: r.detail,
+            })
+        }
+    };
+    Ok(match kind {
+        Kind::Done => Answer::Done,
+        Kind::Content => Answer::Content(Content {
+            yaml: yaml_of(&payload),
+            stale: r.stale,
+            version: r.version.unwrap_or_default(),
+        }),
+        Kind::Call => Answer::Call(payload.map(|v| wire::emit(&v))),
+        Kind::Peers => Answer::Peers(summaries(payload)?),
+    })
+}
+
+fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, ReplyError> {
+    let none = || ReplyError::Protocol("`peers` answered without a list".into());
+    let Some(Value::Map(m)) = payload else {
+        return Err(none());
+    };
+    let list = m
+        .iter()
+        .find(|(k, _)| k == "peers")
+        .and_then(|(_, v)| v.as_list())
+        .ok_or_else(none)?;
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+    Ok(list
+        .iter()
+        .map(|p| PeerSummary {
+            id: s(p, "id"),
+            name: s(p, "name"),
+            roles: p
+                .get("roles")
+                .and_then(Value::as_list)
+                .map(|l| {
+                    l.iter()
+                        .filter_map(|r| r.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            transport: s(p, "transport"),
+            info: match p.get("info") {
+                Some(Value::Map(i)) => i
+                    .iter()
+                    .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
+                    .collect(),
+                _ => Vec::new(),
+            },
+        })
+        .collect())
 }
