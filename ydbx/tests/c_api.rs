@@ -93,8 +93,8 @@ fn lib_dir() -> PathBuf {
         .1
 }
 
-/// Compile `tests/c/NAME.c` and link it with the shared or the static library.
-fn compile(name: &str, static_lib: bool) -> PathBuf {
+/// Compile `DIR/NAME.c` and link it with the shared or the static library.
+fn compile(dir: &str, name: &str, static_lib: bool) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let libs = lib_dir();
     let n = N.fetch_add(1, Ordering::SeqCst);
@@ -111,7 +111,7 @@ fn compile(name: &str, static_lib: bool) -> PathBuf {
     .arg(root.join("include"))
     .arg("-o")
     .arg(&out)
-    .arg(root.join(format!("tests/c/{name}.c")));
+    .arg(root.join(format!("{dir}/{name}.c")));
     if static_lib {
         cc.arg(libs.join("libydbx.a"))
             .args(["-lpthread", "-ldl", "-lm"]);
@@ -130,7 +130,7 @@ fn compile(name: &str, static_lib: bool) -> PathBuf {
 }
 
 fn run(name: &str) {
-    let program = compile(name, false);
+    let program = compile("tests/c", name, false);
     let hub = Hub::start();
     let done = Command::new(&program).arg(&hub.addr).output().unwrap();
     std::fs::remove_file(program).unwrap();
@@ -160,7 +160,7 @@ fn each_function_of_the_c_library_refuses_what_it_cannot_use() {
 #[test]
 fn a_write_to_a_gone_hub_does_not_end_a_c_program() {
     for static_lib in [false, true] {
-        let program = compile("gone", static_lib);
+        let program = compile("tests/c", "gone", static_lib);
         let hub = Hub::start();
         let mut child = Command::new(&program)
             .arg(&hub.addr)
@@ -185,4 +185,46 @@ fn a_write_to_a_gone_hub_does_not_end_a_c_program() {
             String::from_utf8_lossy(&done.stderr)
         );
     }
+}
+
+#[test]
+fn the_examples_work_together() {
+    let provider = compile("examples", "provider", false);
+    let consumer = compile("examples", "consumer", false);
+    let hub = Hub::start();
+    let mut serving = Command::new(&provider)
+        .arg(&hub.addr)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(serving.stdout.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "ready\n");
+    let done = Command::new(&consumer).arg(&hub.addr).output().unwrap();
+    let out = String::from_utf8_lossy(&done.stdout).into_owned();
+    // a provider that has no hub ends with a failure
+    drop(hub);
+    let ended = serving.wait().unwrap();
+    for program in [provider, consumer] {
+        std::fs::remove_file(program).unwrap();
+    }
+    assert!(done.status.success(), "{:?}: {done:?}", done.status);
+    for line in ["level before: 1", "reply: done", "change: /demo/level = 5"] {
+        assert!(out.lines().any(|l| l == line), "no `{line}` in {out}");
+    }
+    assert_eq!(ended.code(), Some(1));
+}
+
+#[test]
+fn an_example_without_a_hub_fails_with_a_message() {
+    let consumer = compile("examples", "consumer", false);
+    let done = Command::new(&consumer)
+        .arg("unix-abstract://ydbx-no-hub")
+        .output()
+        .unwrap();
+    std::fs::remove_file(consumer).unwrap();
+    assert_eq!(done.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&done.stderr).starts_with("connect: "));
 }
