@@ -37,8 +37,8 @@ CLI or shell user ────────────────────�
                                       HAL
 ```
 
-- `netconfd`, `gnmid` and `restconfd` are peers of the hub. For redundancy, `netconfd` and
-  `gnmid` can also be the hub themselves (section 6).
+- `netconfd`, `gnmid` and `restconfd` are peers of the hub. For redundancy, each of them can
+  also be a hub itself (section 6).
 - Each protocol daemon defines its state and its notifications, and sends them with a peer
   (`ypeer`, or a peer library) (owner, 2026-12-13).
 - A protocol daemon gets its configuration in one of two ways. It reads it from the hub as a
@@ -314,9 +314,10 @@ A datastore without a schema stays for data that has no YANG model.
 
 ## 6. Redundancy
 
-The goal is two hubs, one active and one standby. A peer knows a list of hub addresses. If
-the active hub fails, the peer connects to the other one. The hub can run as `yhub`, or inside
-`netconfd` or `gnmid`, because it is a library. Which of these a device uses is open.
+The goal is one active hub and one or more standby hubs. A peer knows a list of hub
+addresses. If the active hub fails, the peer connects to another one. The hub can run as
+`yhub`, or inside `netconfd`, `gnmid` or `restconfd`, because it is a library. Which of these
+a device uses is open.
 
 - An `owner` datastore is soft state. Providers connect again, claim again and write again.
 - `running` is hard state. No provider can write it again, so the standby needs a copy.
@@ -324,31 +325,32 @@ the active hub fails, the peer connects to the other one. The hub can run as `yh
 
 The open items are in O8.
 
-One arrangement is that `netconfd` and `gnmid` each contain a hub:
+One arrangement is that `netconfd`, `gnmid` and `restconfd` each contain a hub:
 
 ```text
-                 NETCONF client                      gNMI client
-                        │                                 │
-                        ▼                                 ▼
-              ┌───────────────────┐             ┌───────────────────┐
-              │     netconfd      │             │       gnmid       │
-              │ ┌───────────────┐ │    copy     │ ┌───────────────┐ │
-              │ │ yhub (active) │─┼─────────────┼▶│ yhub(standby) │ │
-              │ └───────▲───────┘ │  (running)  │ └───────▲───────┘ │
-              └─────────┼─────────┘             └─────────┼─────────┘
-                        │                                 ┆
-                        │ connected                       ┆ after failover
-                        │                                 ┆
-              ┌─────────┴─────────────────────────────────┴─────────┐
-              │ peers: restconfd, protocol daemons, executor, CLI   │
-              └──────────────────────────┬──────────────────────────┘
-                                         ▼
-                                        HAL
+      NETCONF client             gNMI client            RESTCONF client
+             │                        │                        │
+             ▼                        ▼                        ▼
+   ┌───────────────────┐    ┌───────────────────┐    ┌───────────────────┐
+   │     netconfd      │    │       gnmid       │    │     restconfd     │
+   │ ┌───────────────┐ │    │ ┌───────────────┐ │    │ ┌───────────────┐ │
+   │ │ yhub (active) │ │    │ │ yhub(standby) │ │    │ │ yhub(standby) │ │
+   │ └──┬─────▲──────┘ │    │ └──▲─────▲──────┘ │    │ └──▲─────▲──────┘ │
+   └────┼─────┼────────┘    └────┼─────┼────────┘    └────┼─────┼────────┘
+        │     │                  │     ┆                  │     ┆
+        └─────┼──────────────────┴─────┼──────────────────┘
+              │     copy (running)     ┆                        ┆
+              │ connected              ┆ after failover         ┆
+        ┌─────┴────────────────────────┴────────────────────────┴───┐
+        │ peers: protocol daemons, executor, CLI                    │
+        └─────────────────────────────┬─────────────────────────────┘
+                                      ▼
+                                     HAL
 ```
 
-A RESTCONF client connects to `restconfd`, a peer. The active hub copies `running` to the standby. A provider writes `operational` again after a
-failover. How the daemon with the standby hub sends the requests of its clients to the active
-hub is not decided.
+The active hub copies `running` to each standby hub. A provider writes `operational` again
+after a failover. How a daemon with a standby hub sends the requests of its clients to the
+active hub is not decided.
 
 ## 7. Decisions
 
@@ -360,7 +362,7 @@ hub is not decided.
 | D1 | How to name a store | the field `datastore`, a plain YANG path. (5.2) |
 | D2 | Where the state lives | an option: one datastore, or `running` and `operational` (5.4) |
 | D3 | How a client changes the configuration | `netconfd`, `gnmid`, `restconfd` and users write the datastore. Daemons and the executor subscribe to it (owner, 2026-12-13). |
-| D4 | Where the hub runs | `yhub`, or inside `netconfd` or `gnmid` (6). Open. |
+| D4 | Where the hub runs | `yhub`, or inside `netconfd`, `gnmid` or `restconfd` (6). Open. |
 
 ## Remaining work
 
@@ -396,8 +398,9 @@ Everything below is open.
   The `welcome` message has the list today. The owner chose to decide later.
 - O14: a peer library for C and other languages. Choose between a C ABI on `Peer` and a second implementation of the wire
   protocol.
-- O15: RESTCONF. A server must keep an entity-tag of the datastore, and only configuration
-  changes it (RFC 8040 §3.4.1.2). The hub has no version of a datastore. A plain `PATCH` must
-  not create its target (§4.6), and `merge` of the hub creates it. `restconfd` must also give
-  the YANG library (§1.3). `restconfd` is a separate daemon here (proposal). Not read: §3.5 to
-  §3.8 except §3.5.3, §5, §7 to §12, RFC 8072 (YANG Patch).
+- O15: RESTCONF. The entity-tag of the datastore (RFC 8040 §3.4.1.2) can use the version of
+  the hub and the `if_version` of an `edit` ([ipc-design.md](ipc-design.md), "Versions").
+  `restconfd` must add the encoding to the tag. A plain `PATCH` must not create its target
+  (§4.6), and `merge` of the hub creates it. `restconfd` must also give the YANG library
+  (§1.3). `restconfd` is a separate daemon here (proposal). Not read: §3.5 to §3.8 except
+  §3.5.2 and §3.5.3, §5, §7 to §12, RFC 8072 (YANG Patch).
