@@ -10,6 +10,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Requests that do not block** (`ydb`): `Peer::start` sends a `Request` and returns its id.
+  The reply arrives from `Peer::poll` as `Incoming::Reply`. `Peer::cancel` drops a call.
+  `Incoming` has a new variant, so a program that matches all variants must add an arm.
+- `Peer::respond` and `Peer::respond_error` no longer wait when the socket is full. `poll`
+  writes the rest, and a dropped `Peer` writes it too.
 - **Node package `ydbx`** (`ydbx/node/`): a peer of the hub in TypeScript, with `koffi` on
   `libydbx`.
 - **Go package `ydbx`** (`ydbx/go/`): a peer of the hub with `cgo` on `libydbx`.

@@ -56,7 +56,8 @@ pub use error::{Error, ErrorDetail, Layer, Result};
 pub use ipc::addr::Address;
 pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, SchemaSpec};
 pub use ipc::peer::{
-    Content, DatastoreInfo, Incoming, IncomingCall, Peer, PeerOptions, PeerSummary,
+    Answer, Content, DatastoreInfo, Incoming, IncomingCall, Peer, PeerOptions, PeerSummary,
+    ReplyError, Request,
 };
 pub use names::Names;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
