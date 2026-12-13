@@ -154,11 +154,11 @@ fn writes_by_a_non_owner_and_to_unknown_datastores_fail_with_codes() {
     other.merge("main", "/fan", "x: 1", true).unwrap();
     assert_eq!(
         code(fan.merge("nope", "/fan", "x: 1", false).unwrap_err()),
-        "bad_request"
+        "bad_value"
     );
     assert_eq!(
         code(fan.claim("main", "fan", 0, "stale").unwrap_err()),
-        "bad_request"
+        "bad_value"
     );
     assert!(matches!(
         fan.claim("main", "/x", 0, "forget"),
@@ -218,7 +218,7 @@ fn requests_without_an_owner_or_with_a_bad_timeout_fail() {
     let e = ui
         .call("main", "/nobody", None, Duration::from_secs(3600))
         .unwrap_err();
-    assert_eq!(code(e), "bad_request");
+    assert_eq!(code(e), "bad_value");
 }
 
 #[test]
@@ -270,8 +270,8 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
         &mut ui,
         |i| matches!(i, Incoming::Stale { sub, path } if *sub == late && path == "/fan"),
     );
-    assert_eq!(code(ui.get("nope", "/fan").unwrap_err()), "bad_request");
-    assert_eq!(code(ui.get("main", "/*").unwrap_err()), "bad_request");
+    assert_eq!(code(ui.get("nope", "/fan").unwrap_err()), "bad_value");
+    assert_eq!(code(ui.get("main", "/*").unwrap_err()), "bad_value");
 }
 
 #[test]

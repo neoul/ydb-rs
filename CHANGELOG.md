@@ -43,7 +43,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
-- **The text of an error** is `<layer> <error-tag> (<code>): <path>: <message>`. The hub gives the codes `exists` and `missing` where it gave `invalid`. Prefixes such as `validation error:` are not in the text. `Error::error_tag` returns `&str`. `Error::error_path` of a library error gives the `.` form of the path. A transaction and a commit of `Yangdb` give `Error::Constraint`.
+- **The text of an error** is `<layer> <error-tag> (<code>): <path>: <message>`. The hub gives the codes `exists` and `missing` where it gave `invalid`. It gives `bad_value` where it gave `bad_request` for a value that does not fit. Prefixes such as `validation error:` are not in the text. `Error::error_tag` returns `&str`. `Error::error_path` of a library error gives the `.` form of the path. A transaction and a commit of `Yangdb` give `Error::Constraint`.
 - **Schema errors of a write** are `Error::Constraint(Issue)`, not `Error::Validation`. `Issue` is `non_exhaustive`, `Error::Remote` has a `detail` field, `Type::check` returns a `TypeError`, and `error_tag` and `error_app_tag` return `Option<&str>`.
 - **`call` and `event` with a schema:** the `path` must name an `rpc`, `action` or `notification` of the schema (RFC 7950 §7.14 to §7.16). Before, any path under a claim passed.
 - **Stale marks in the hub:** a write below a stale mark now takes the written part out of the mark, and the other children on the way keep a mark. Before, the mark stayed until a write at or above it.

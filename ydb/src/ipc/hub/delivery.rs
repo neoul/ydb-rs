@@ -15,7 +15,7 @@ impl Hub {
         now: Instant,
     ) -> Result<(), Fault> {
         self.owner_only(datastore)?;
-        let p = path::parse_path(path).map_err(|e| (Code::BadRequest, e))?;
+        let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         self.may_write(peer, datastore, &p)?;
         self.check_message(datastore, &p, Part::Event, payload.as_ref())?;
         let targets: Vec<(u64, u64)> = self
@@ -56,14 +56,14 @@ impl Hub {
         }
         let p = match path::parse_path(path_text) {
             Ok(p) => p,
-            Err(e) => return refuse(self, out, Code::BadRequest, e),
+            Err(e) => return refuse(self, out, Code::BadValue, e),
         };
         let timeout = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         if timeout == 0 || timeout > MAX_TIMEOUT_MS {
             return refuse(
                 self,
                 out,
-                Code::BadRequest,
+                Code::BadValue,
                 format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}"),
             );
         }
@@ -96,7 +96,7 @@ impl Hub {
                 return refuse(
                     self,
                     out,
-                    Code::BadRequest,
+                    Code::BadValue,
                     format!("request {id} is already pending"),
                 )
             }

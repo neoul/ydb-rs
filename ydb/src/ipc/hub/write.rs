@@ -42,7 +42,7 @@ impl Hub {
         now: Instant,
     ) -> Result<(), Fault> {
         self.known(datastore)?;
-        let bad = |m: String| (Code::BadRequest, m);
+        let bad = |m: String| (Code::BadValue, m);
         if edits.is_empty() {
             return Err(bad("`edits` is empty".into()).into());
         }
@@ -79,7 +79,7 @@ impl Hub {
                     Code::Missing,
                     Some(Box::new(ErrorDetail::new("data-missing", p))),
                 ),
-                EditError::Bad(_, d) => (Code::BadRequest, d.clone()),
+                EditError::Bad(_, d) => (Code::BadValue, d.clone()),
                 EditError::Invalid(_, d) => (Code::Invalid, d.clone()),
                 EditError::Storage(_) => (Code::StorageFailed, None),
             };

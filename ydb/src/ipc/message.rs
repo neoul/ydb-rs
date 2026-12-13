@@ -14,6 +14,8 @@ use crate::error::{of_code, ErrorDetail, Layer};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Code {
     BadRequest,
+    /// The message is readable, but a value in it does not fit the request.
+    BadValue,
     NoOwner,
     OwnerLost,
     Timeout,
@@ -40,6 +42,7 @@ impl Code {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Code::BadRequest => "bad_request",
+            Code::BadValue => "bad_value",
             Code::NoOwner => "no_owner",
             Code::OwnerLost => "owner_lost",
             Code::Timeout => "timeout",
@@ -61,6 +64,7 @@ impl Code {
     pub(crate) fn parse(s: &str) -> Option<Code> {
         [
             Code::BadRequest,
+            Code::BadValue,
             Code::NoOwner,
             Code::OwnerLost,
             Code::Timeout,

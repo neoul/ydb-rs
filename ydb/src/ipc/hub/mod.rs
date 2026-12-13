@@ -366,7 +366,7 @@ impl Hub {
                 let r = if self.subs.remove(conn, sub) {
                     Ok(None)
                 } else {
-                    Err((Code::BadRequest, format!("no subscription {sub}")))
+                    Err((Code::BadValue, format!("no subscription {sub}")))
                 };
                 self.reply(out, conn, id, r, now);
             }
@@ -423,7 +423,7 @@ impl Hub {
         if self.stores.contains_key(datastore) {
             Ok(())
         } else {
-            Err((Code::BadRequest, format!("no datastore `{datastore}`")))
+            Err((Code::BadValue, format!("no datastore `{datastore}`")))
         }
     }
 

@@ -382,7 +382,8 @@ them except `denied` and `invalid` when the owner or the datastore says so (my c
 
 | Code | Meaning | Made by |
 |---|---|---|
-| `bad_request` | the message is malformed or a value is out of range (`timeout_ms`, pattern, an `id` already pending) | hub |
+| `bad_request` | the message cannot be read | hub |
+| `bad_value` | the message is readable, but a value does not fit (`timeout_ms`, pattern, path, datastore name, an `id` already pending) | hub |
 | `no_owner` | nobody owns the path | hub |
 | `owner_lost` | the owner was lost while the request was pending | hub |
 | `timeout` | no answer within `timeout_ms` | hub |

@@ -42,7 +42,7 @@ The library (`Error`) and the hub (`reply`) give the same fields.
 
 The `code` is more exact than the tag. For example, `no_owner`, `owner_lost`, `timeout` and
 `storage_failed` all have the tag `operation-failed`. `Error::code` gives it. The codes are
-`bad_request`, `unknown_op`, `connection_lost`, `bad_address`, `io_error`, `timeout`,
+`bad_request`, `bad_value`, `unknown_op`, `connection_lost`, `bad_address`, `io_error`, `timeout`,
 `no_owner`, `owner_lost`, `storage_failed`, `not_owner`, `denied`, `busy`, `lock_denied`,
 `in_use`, `exists`, `missing`, `bad_path`, `invalid` and `bad_module`. The `hello` exchange
 has its own codes.
@@ -105,8 +105,8 @@ let xml = e.to_xml();
 
 ## Remaining work
 
-- A code of the hub gives the tag. `bad_request` gives `transport malformed-message` for each
-  case, also for a value that is out of range.
+- `bad_value` also covers a missing datastore and an answer that is larger than the frame
+  limit. RFC 6241 has `too-big` for the second case.
 - A mounted schema: the path of an error is relative to the mount point.
 - `rpc-error`: `session-id` is the session string, not a NETCONF number. The path in a
   `non-unique` element of `error-info` is in the `/` form, not an instance identifier with

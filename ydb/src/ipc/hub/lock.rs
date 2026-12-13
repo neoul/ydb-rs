@@ -22,7 +22,7 @@ impl Hub {
         self.known(datastore)?;
         match self.permissions.get(datastore) {
             Some(Permission::Any { .. }) => Err((
-                Code::BadRequest,
+                Code::BadValue,
                 format!("`{datastore}` has no owners: its write permission is `any`"),
             )),
             _ => Ok(()),
@@ -35,7 +35,7 @@ impl Hub {
         match self.permissions.get_mut(datastore) {
             Some(Permission::Any { holder }) => Ok(holder),
             _ => Err((
-                Code::BadRequest,
+                Code::BadValue,
                 format!("`{datastore}` has no lock: its write permission is `owner`"),
             )),
         }

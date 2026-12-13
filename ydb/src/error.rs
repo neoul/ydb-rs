@@ -269,8 +269,8 @@ impl Error {
             Error::DataExists(_) => "exists",
             Error::NotFound(_) | Error::DataMissing(_) => "missing",
             Error::InvalidPath(_) | Error::PathMismatch(_) => "bad_path",
-            Error::InvalidValue(_)
-            | Error::Deserialize(_)
+            Error::InvalidValue(_) => "bad_value",
+            Error::Deserialize(_)
             | Error::Serialize(_)
             | Error::Conflict(_)
             | Error::BadAttribute(_)
@@ -401,6 +401,7 @@ pub(crate) fn of_code(code: &str) -> (Layer, &'static str) {
             (Layer::Transport, "operation-not-supported")
         }
         "connection_lost" => (Layer::Transport, "operation-failed"),
+        "bad_value" => (Layer::Protocol, "invalid-value"),
         "exists" => (Layer::Data, "data-exists"),
         "missing" => (Layer::Data, "data-missing"),
         "not_owner" | "denied" | "unauthorized" => (Layer::Protocol, "access-denied"),
