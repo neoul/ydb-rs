@@ -16,6 +16,7 @@ them. See `README.md` for details.
 - `make test` runs all tests (`make test-rust`).
 - The tests in `ydb/` check the product. The tests in `checks/` check the repository itself.
   `make check-docs` runs the document checks only.
+  Run `make hooks` once for each clone. Then `git push` runs the document checks first.
 - Before finishing a change: `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`.
 
 ## Instructions

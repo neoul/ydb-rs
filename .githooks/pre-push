@@ -1,0 +1,4 @@
+#!/bin/sh
+# Check the documents before a push (AGENTS.md, "Documents"). Turn it on with `make hooks`.
+PATH="$HOME/.cargo/bin:$PATH"
+exec make -C "$(git rev-parse --show-toplevel)" check-docs
