@@ -45,11 +45,10 @@ wrong, and a message is not data of a datastore.
 
 ## What XPath reads
 
-RFC 7950 §6.4.1: the XPath of an input, an output or a notification reads the operation, all
-state data of the server and the `running` configuration. The hub reads only the datastore that
-the message names. If the configuration is in another datastore, a `must` or a `leafref` to it
-refuses a correct message. The open decision about one datastore or two changes this
-([schema-datastore-design.md](schema-datastore-design.md)).
+The hub reads the datastore that the message names. For a server with NMDA this is what RFC
+8342 §6.1 says: the XPath of an input, an output or a notification reads the operational
+state. §6.1 updates RFC 7950 §6.4.1, which also names the `running` datastore. See
+[datastore-pair-design.md](datastore-pair-design.md).
 
 ## Cost
 
@@ -71,7 +70,6 @@ Each row of the table of messages has a success case and a failure case.
 
 ## Remaining work
 
-- XPath reads one datastore only (see "What XPath reads")
 - **open (the owner wants to think more, 2026-12-13): default values.** The hub does not add
   the defaults of an input, an output or a notification to the payload. A leaf that is not
   there stays away. RFC 7950 §7.14.2, §7.14.3 and §7.16 require that the receiver behaves as

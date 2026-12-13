@@ -94,14 +94,10 @@ configuration error gets a test. The undo tests run also with a schema.
 
 ## Remaining work
 
-**Open decision: are configuration and state one datastore or two?** Decision D2 of
-[architecture.md](architecture.md) (`running` and `operational`) is a recommendation, and the
-owner has not decided it. The rule for `config false` nodes depends on it. An earlier proposal
-(a setting `content=config|all` with a default by write permission) is withdrawn: nothing
-supports a default that follows the write permission. The same applies to the default of
-`validate` (`syntax` for `owner`, `full` for `any`), which is built. Review it with this
-decision. Today each datastore takes state nodes.
-
+**Configuration and state: one datastore or two is an option (owner, 2026-12-13).** See
+[datastore-pair-design.md](datastore-pair-design.md). It is not built. Today each datastore
+takes state nodes. The default of `validate` follows the write permission (`syntax` for
+`owner`, `full` for `any`). Review it when the option is built.
 **To check later (owner, 2026-12-13): a `full` check delays all other requests.** The hub
 handles one message at a time, also across datastores (one loop in `ipc/hub/server.rs`). While
 `running` is checked, a write to `operational`, a `get` and the notifications wait. The check
