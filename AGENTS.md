@@ -11,7 +11,9 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
 ## Build and test
 
 - Rust toolchain lives in `~/.cargo/bin`; add it to `PATH` if `cargo` is not found.
-- `make test` runs all tests (`make test-rust`).
+- `make test` runs all tests (`make test-rust` and `make test-bindings`).
+- A change of `ydbx` or of `Peer` runs `make test-bindings` too. These are the tests of the
+  other languages (`ydbx/python/`).
 - The tests in `ydb/` check the product. The tests in `checks/` check the repository itself.
   `make check-docs` runs the document checks only.
   Run `make hooks` once for each clone. Then `git push` runs the document checks first.

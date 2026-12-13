@@ -3,17 +3,22 @@ PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
 OUT     := target/release
 
-.PHONY: all build test test-rust check-docs hooks install uninstall clean
+.PHONY: all build test test-rust test-bindings check-docs hooks install uninstall clean
 
 all: build
 
 build:
 	cargo build --release --workspace
 
-test: test-rust
+test: test-rust test-bindings
 
 test-rust:
 	cargo test --workspace
+
+# A language without its tool is skipped, and the output says so.
+test-bindings:
+	@if command -v python3 >/dev/null; then python3 ydbx/python/run_tests.py; \
+	else echo "test-bindings: SKIPPED Python: python3 is not found"; fi
 
 check-docs:
 	cargo test -p repo-checks
