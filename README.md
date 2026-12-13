@@ -1,6 +1,6 @@
 # ydb-rs — YAML DataBlock (Rust)
 
-[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 동기화는 hub와 peer)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust** interface를 제공합니다.
+[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 동기화는 hub와 peer)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust** interface를 제공합니다. 이 프로젝트가 하려는 일은 [docs/introduction.ko.md](docs/introduction.ko.md)에 있습니다.
 
 ```
 ydb-rs/
@@ -27,7 +27,7 @@ sudo make install PREFIX=/usr/local   # ydb, yhub, ypeer 설치
 
 ### Test 실행
 
-`make test`는 `cargo test --workspace`를 실행합니다. C ABI(`ydb-ffi`)와 C, C++, Python, TypeScript 바인딩은 제거했습니다. 필요할 때 새로 만듭니다(git 이력에 있습니다).
+`make test`는 `cargo test --workspace`를 실행합니다.
 
 자주 쓰는 Rust test 실행:
 
@@ -248,7 +248,7 @@ match e.code() {
 - **IPC protocol**: 길이(u32)와 flags(u16) header가 붙은 wire YAML message(`request` / `reply` / `notify`). 원본 C 버전과 wire 호환은 없습니다([docs/ipc-design.md](docs/ipc-design.md)).
 - **제거**: 전역 registry(`ydb_get("/name/path")`), FIFO transport(`fifo://`), `!imap`, 가변 인자 API.
 
-## IPC hub와 peer (새 구조)
+## IPC hub와 peer
 
 설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, provider가 path를 **claim**(소유)해서 쓰고, consumer가 **구독**하거나 소유자를 **호출**(`call`)합니다. 메시지는 `request`, `reply`, `notify` 셋이고, 하는 일은 `op`가 정합니다(docs/ipc-design.md의 "Structure").
 

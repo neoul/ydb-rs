@@ -7,8 +7,8 @@ This is the index. Each topic has one document. The rules for documents are in
 
 | Document | Content |
 |---|---|
+| [introduction.ko.md](introduction.ko.md) | what the project is for, in Korean: a summary of `architecture.md` |
 | [architecture.md](architecture.md) | the target structure: the hub, the protocol daemons, the configuration executor, open decisions |
-| [architecture.ko.md](architecture.ko.md) | the Korean version of `architecture.md` |
 | [crates-design.md](crates-design.md) | the layers inside the `ydb` crate and the steps to split it |
 | [errors.md](errors.md) | **the one source for errors:** layers, fields, codes, tags, `rpc-error` |
 
@@ -30,7 +30,7 @@ This is the index. Each topic has one document. The rules for documents are in
 
 | Document | Content |
 |---|---|
-| [yang-datastore-design.md](yang-datastore-design.md) | the plan of the store for YANG data (`Yangdb`) |
+| [yang-datastore-design.md](yang-datastore-design.md) | the store for YANG data (`Yangdb`) |
 | [yangdb-apply-design.md](yangdb-apply-design.md) | the edit operations for NETCONF and gNMI |
 | [xpath-design.md](xpath-design.md) | XPath for `when` and `must`, and its cost |
 | [protocol-mapping.md](protocol-mapping.md) | NETCONF messages and the hub messages for them |

@@ -9,8 +9,7 @@ pub const INDEX: &str = "docs/README.md";
 ///
 /// - a relative link of a Markdown file that names no file,
 /// - a document in `docs/` that the index does not link to,
-/// - a `docs/...md` path in the source code of `ydb/` that names no file,
-/// - a Korean version `NAME.ko.md` whose headings do not match those of `NAME.md`.
+/// - a `docs/...md` path in the source code of `ydb/` that names no file.
 pub fn document_problems(root: &Path) -> Vec<String> {
     let docs = files(&root.join("docs"), "md", false);
     let mut markdown = files(root, "md", false);
@@ -39,17 +38,6 @@ pub fn document_problems(root: &Path) -> Vec<String> {
             }
         }
     }
-    for korean in &docs {
-        let shown_name = shown(root, korean);
-        let Some(base) = shown_name.strip_suffix(".ko.md") else {
-            continue;
-        };
-        if headings(&read(korean)) != headings(&read(&root.join(format!("{base}.md")))) {
-            problems.push(format!(
-                "{shown_name}: the headings differ from `{base}.md`"
-            ));
-        }
-    }
     problems.sort();
     problems
 }
@@ -76,20 +64,6 @@ fn files(dir: &Path, ext: &str, deep: bool) -> Vec<PathBuf> {
             }
         } else if path.extension().is_some_and(|e| e == ext) {
             out.push(path);
-        }
-    }
-    out
-}
-
-/// The level of each heading. Code is not read.
-fn headings(markdown: &str) -> Vec<usize> {
-    let mut fenced = false;
-    let mut out = Vec::new();
-    for line in markdown.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        } else if !fenced && line.starts_with('#') {
-            out.push(line.len() - line.trim_start_matches('#').len());
         }
     }
     out

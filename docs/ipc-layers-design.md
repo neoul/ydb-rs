@@ -4,8 +4,8 @@ Status: approved by the owner (2026-12-12). The message layers are built.
 
 ## Problem
 
-Before this change, the field `type` told how a message travels and what the sender wants. One
-word now has one meaning.
+One word has one meaning: `type` tells how a message travels, and `op` tells what the sender
+wants.
 
 ## Approaches
 

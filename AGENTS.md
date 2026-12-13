@@ -6,9 +6,7 @@ instructions under "Instructions" as the owner gives them.
 ## Project
 
 ydb-rs: Rust rewrite of libydb (YAML DataBlock). Cargo workspace: `ydb` (core
-crate, CLI `ydb`, hub `yhub`, peer `ypeer`) and `checks` (checks of the repository itself). The C ABI (`ydb-ffi`) and the C, C++, Python
-and TypeScript bindings were removed (see CHANGELOG.md). We build them again when we need
-them. See `README.md` for details.
+crate, CLI `ydb`, hub `yhub`, peer `ypeer`) and `checks` (checks of the repository itself). See `README.md` for details.
 
 ## Build and test
 
@@ -31,9 +29,9 @@ them. See `README.md` for details.
   - In a code comment, name a project document by its path, without a section number. Section
     numbers of a standard stay (see "Standards" below).
   - A document tells how the system is now. Git keeps the history.
-  - A Korean version `NAME.ko.md` of a document is the one exception to "one place" (owner,
-    2026-12-13). `NAME.md` is the source. Change both in the same commit. The check makes
-    sure that both have the same headings.
+  - `docs/introduction.ko.md` is the Korean introduction of the project (owner, 2026-12-13).
+    It is a summary, so it is the one exception to "one place". When the purpose or the
+    structure in `docs/architecture.md` changes, change the introduction in the same commit.
   - If a program can check a rule, add the check to `checks/`. `checks/tests/doc_links.rs`
     checks the links, the index and the document paths in the source code.
 

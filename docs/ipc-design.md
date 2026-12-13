@@ -34,10 +34,10 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Peer** | One connection to the hub, whatever its roles. |
 | **Provider** | A peer role: declares claims and changes the data they cover. It is the **owner** of that data. |
 | **Consumer** | A peer role: subscribes, reads, calls owners. A peer may be provider and consumer at once. |
-| **Datastore** | A named store of data that the hub owns. It has a write permission (`owner` or `any`) and an optional schema. Requests address a datastore and a path. The term replaces "instance". See [architecture.md](architecture.md). |
-| **Claim** | A provider's declaration `(datastore, path, priority, on_lost)`. Replaces what the old protocol called *origin* for ownership purposes. |
-| **Provider ID** | The id of the peer that made a claim. The old *origin* (last writer) becomes this for owned data. |
-| **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS; renamed by the owner 2026-12-11. |
+| **Datastore** | A named store of data that the hub owns. It has a write permission (`owner` or `any`) and an optional schema. Requests address a datastore and a path. See [architecture.md](architecture.md). |
+| **Claim** | A provider's declaration `(datastore, path, priority, on_lost)`. |
+| **Provider ID** | The id of the peer that made a claim. |
+| **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS. |
 | **Merged state** | What the hub holds per datastore: the union of all providers' data. |
 | **Subscription** | A consumer's path (with wildcards) and options. |
 | **Liveliness** | How the hub knows a peer is alive; see below. |
@@ -511,8 +511,7 @@ The layers are in "Structure". This section gives the lower layers.
   uid and pid), which the hub may use for authentication later. (Proposed 2026-12-11 after
   comparing with Zenoh's `LinkUnicast`, which carries `is_streamed`, the MTU and both
   locators; the names here are my call.)
-- **Scheme names** (owner approved 2026-12-11; the reason for the old `uss` is not recorded in
-  the repository): the canonical names say what they are: `unix` (a Unix socket file),
+- **Scheme names** (owner approved 2026-12-11): the canonical names say what they are: `unix` (a Unix socket file),
   `unix-abstract` (a Linux abstract Unix socket, no file) and `tcp`. The names `us` and `uds`
   are aliases of `unix`. `uss` is an alias of `unix-abstract`. A transport reports its canonical
   name in `scheme()`.
@@ -566,8 +565,7 @@ transports are a Unix socket file, a Linux abstract Unix socket and TCP.
 
 The default codec writes every message as one YAML document in a fixed subset. The data is
 YAML already (`Node::to_yaml`, `Node::from_yaml`, the `yaml-rust2` dependency), so envelope
-and payload use one syntax and need no conversion such as the old `kind`/`value`/`tag`
-split. Rules (my call; checked against `yaml-rust2`, see below):
+and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see below):
 
 - one message is exactly one document; no `---` stream of several;
 - block and flow style are both allowed. Flow style gives the empty list `[]` and the empty
@@ -667,12 +665,6 @@ Findings that changed the plan:
 
 - **The wire reader refuses all tags.** `yaml-rust2` has no way to declare the `!yang!` handle
   in advance.
-- **That textual rewrite corrupted data in the loader (fixed in PR #9: it now rewrites only real tag tokens found by the scanner).** It replaced `!yang!` and
-  `!ydb!` wherever they appear, also inside strings. `Node::from_yaml` turned the value
-  `see !yang!x here` (plain or quoted), the block text `use !yang!list:name ...` and the key
-  `"!yang!k"` into text with `!<tag:github.com/neoul/ydb-rs/yang/...>` in it, without an
-  error. A value that merely mentions a handle is changed. This was a loader bug independent
-  of the wire.
 
 ### `%TAG` directives (YAML 1.2.2 §6.8.2, §9.1, §9.2; checked 2026-12-11)
 
@@ -774,7 +766,7 @@ also after the handshake, `unknown_type` (a `type` the receiver does not know) a
 Decisions for the first version (my call, 2026-12-11): the **hub issues the `peer_id`**
 (the peer sends only its `name`); a reconnecting peer gets a new `peer_id`, there is no session
 resume, and it sends its claims and subscriptions again, so nothing of the old connection
-stays in the hub (`duplicate_id` is no longer needed). `auth` is reserved and ignored; security
+stays in the hub. `auth` is reserved and ignored; security
 is a later step. A version mismatch gets `error` with `unsupported_version` and the hub closes.
 
 Rules (my call): `hello` must be the first message and arrive within 5 seconds, else the
@@ -852,8 +844,8 @@ specifications (which are not in `docs/standards/`):
 | `timeout_ms` default 5000, limit 60000, out of range is `bad_request`, 1024 pending per peer then `busy` | my call |
 | Subscription pattern: `*` one segment, `**` any number, no predicates | my call |
 | Equal priorities: first claim keeps ownership, later ones queue | my call |
-| Layers: transport, session, message (`request`, `reply`, `notify`), operation (`op`), content. It replaces the message kinds State, Event, Request/Response | owner, 2026-12-12 |
-| Write permission `owner` or `any` replaces the write modes `provider` and `session` | owner, 2026-12-12 |
+| Layers: transport, session, message (`request`, `reply`, `notify`), operation (`op`), content. No message kinds State, Event, Request/Response | owner, 2026-12-12 |
+| Write permission `owner` or `any` | owner, 2026-12-12 |
 | One operation `edit` changes content in all datastores | owner's question, 2026-12-12; the form is my call |
 | Term names (hub, peer, provider, consumer, claim, priority, liveliness) | owner, DDS style |
 

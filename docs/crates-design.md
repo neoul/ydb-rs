@@ -3,9 +3,8 @@
 Status: the workspace has one product crate, `ydb` (library and commands), and the crate
 `checks` for the repository. The split into more crates is not done.
 
-The C ABI (`ydb-ffi`) and the C, C++, Python and TypeScript bindings were removed on 2026-12-12
-(owner decision). We build them again when we need them. The layers below come from the
-`use crate::` lines in the source. We did not read all the code.
+The layers below come from the `use crate::` lines in the source. We did not read all the
+code.
 
 ## 1. The layers today
 
@@ -48,16 +47,15 @@ Each step is one small commit and keeps all tests green.
 
 1. Done: rename `Datastores` to `Yangdb`.
 2. Done: the hub store is the trait `Backend`.
-3. Done: delete the old IPC. `Ydb` has no network functions now (owner decision, 2026-12-12).
-4. Make `ydb-core` a crate. Replace `pub(crate)` items that other layers use by `pub` items.
-5. Make `ydb-schema` a crate.
-6. Make `ydb-ipc` a crate, and `yhub` and `ypeer` its binaries.
+3. Make `ydb-core` a crate. Replace `pub(crate)` items that other layers use by `pub` items.
+4. Make `ydb-schema` a crate.
+5. Make `ydb-ipc` a crate, and `yhub` and `ypeer` its binaries.
 
 ## Remaining work
 
-- O1: steps 4 to 6 are not done.
+- O1: steps 3 to 5 are not done.
 - O2: we did not count the `pub(crate)` items that cross the planned crate borders. The count
-  decides the size of step 4.
+  decides the size of step 3.
 - O4: we did not decide the crate names, and we did not decide if the crates share one
   version number. The workspace has one version today.
 - O5: the hub shares one `Arc<SchemaSet>` between datastores. `Yangdb::new` takes a `build`
