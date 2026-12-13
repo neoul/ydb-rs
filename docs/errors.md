@@ -180,7 +180,12 @@ let xml = e.to_xml();
 - An error about a `when` or a `must` that cannot be evaluated is `operation-failed`.
 - The check of a `leafref` reads all instances of the target for each value. The cost on a
   large list is not measured.
-- A peer cannot give these fields in its own refusal of a `call`.
+- **Later work (owner, 2026-12-13): a provider cannot give the error fields.**
+  `Peer::respond_error` takes a `code` and a `message` only. The hub fills `layer` and
+  `error_tag` from the `code`. `error_app_tag`, `error_path` and `error_info` stay empty. The
+  wire has these keys and the hub passes them on. `Peer` needs a way to set them. Do this
+  before `netconfd`, because the `set` command of [architecture.md](architecture.md) is a
+  `call`.
 - `bad_value` also covers an answer that is larger than the frame limit. RFC 6241 has
   `too-big` for it.
 - `rpc-error`: `session-id` is the session string, not a NETCONF number. The path in a
