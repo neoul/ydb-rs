@@ -2,6 +2,8 @@ package ydbx_test
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,6 +130,108 @@ func TestCall(t *testing.T) {
 	refused(t, err, ydbx.ErrRemote, "timeout")
 	next(t, p, ydbx.Cancelled)
 	refused(t, p.Respond(ydbx.Event{}, ""), ydbx.ErrInvalid, "")
+}
+
+// owner makes a provider of /x and a caller.
+func owner(t *testing.T) (p, ui *ydbx.Peer) {
+	t.Helper()
+	h := startHub(t)
+	p, ui = h.peer(t, "p"), h.peer(t, "ui")
+	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	return p, ui
+}
+
+type result struct {
+	reply string
+	err   error
+}
+
+func start(ctx context.Context, ui *ydbx.Peer) <-chan result {
+	done := make(chan result, 1)
+	go func() {
+		reply, err := ui.CallContext(ctx, "main", "/x", "q")
+		done <- result{reply, err}
+	}()
+	return done
+}
+
+func TestCallContext(t *testing.T) {
+	p, ui := owner(t)
+	done := start(context.Background(), ui)
+	call := next(t, p, ydbx.Called)
+	if call.Timeout != 5*time.Second {
+		t.Fatal("not the default timeout:", call.Timeout)
+	}
+	ok(t, p.Respond(call, "done"))
+	if r := <-done; r.err != nil || !strings.HasPrefix(r.reply, "done") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestTheDeadlineOfTheContextIsTheTimeoutOfTheCall(t *testing.T) {
+	p, ui := owner(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	done := start(ctx, ui)
+	call := next(t, p, ydbx.Called)
+	if call.Timeout <= 0 || call.Timeout > 300*time.Millisecond {
+		t.Fatal(call.Timeout)
+	}
+	r := <-done
+	refused(t, r.err, ydbx.ErrRemote, "timeout")
+	if !errors.Is(r.err, context.DeadlineExceeded) {
+		t.Fatal(r.err)
+	}
+	next(t, p, ydbx.Cancelled)
+}
+
+func TestACancelledContextSendsNothing(t *testing.T) {
+	p, ui := owner(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := <-start(ctx, ui); !errors.Is(r.err, context.Canceled) {
+		t.Fatal(r.err)
+	}
+	quiet(t, p)
+}
+
+func TestCancelACallThatWaitsForItsTurn(t *testing.T) {
+	p, ui := owner(t)
+	first := start(context.Background(), ui)
+	call := next(t, p, ydbx.Called)
+	ctx, cancel := context.WithCancel(context.Background())
+	second := start(ctx, ui)
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case r := <-second:
+		if !errors.Is(r.err, context.Canceled) {
+			t.Fatal(r.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the cancel did not end the wait")
+	}
+	ok(t, p.Respond(call, "done"))
+	ok(t, (<-first).err)
+	quiet(t, p) // the second call was never sent
+}
+
+// The library cannot stop a call that was sent, so CallContext waits for its end.
+func TestCancelDoesNotEndACallThatWasSent(t *testing.T) {
+	p, ui := owner(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := start(ctx, ui)
+	call := next(t, p, ydbx.Called)
+	cancel()
+	select {
+	case r := <-done:
+		t.Fatalf("returned early: %+v", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+	ok(t, p.Respond(call, "done"))
+	if r := <-done; r.err != nil || !strings.HasPrefix(r.reply, "done") {
+		t.Fatalf("%+v", r)
+	}
 }
 
 func TestAQuietPeerKeepsItsLease(t *testing.T) {

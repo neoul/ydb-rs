@@ -31,6 +31,7 @@ static void ydbx_go_wait(int fd, int wake) {
 import "C"
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"strings"
@@ -172,7 +173,7 @@ type Peer struct {
 	lease     time.Duration
 
 	mu       sync.Mutex
-	requests []request
+	requests []*request
 	closed   bool
 	err      error
 	inbox    []Event
@@ -189,6 +190,8 @@ type Peer struct {
 type request struct {
 	run  func(*C.ydbx_peer)
 	done chan struct{}
+	// under Peer.mu: a request is started or cancelled, never both
+	started, cancelled bool
 }
 
 // Connect makes a peer of the hub at addr. A nil opts is the default.
@@ -257,7 +260,12 @@ func (p *Peer) own(addr, name string, opts Options, connected chan<- error) {
 		p.requests = nil
 		p.mu.Unlock()
 		for _, r := range requests {
-			r.run(peer)
+			p.mu.Lock()
+			r.started = !r.cancelled
+			p.mu.Unlock()
+			if r.started {
+				r.run(peer)
+			}
 			close(r.done)
 		}
 		if closed {
@@ -332,8 +340,13 @@ func (p *Peer) forward() {
 
 // do runs f on the goroutine that owns the peer.
 func (p *Peer) do(f func(*C.ydbx_peer) error) error {
+	return p.doContext(context.Background(), f)
+}
+
+// doContext is do, but a cancel of ctx ends the wait for a turn. f then does not run.
+func (p *Peer) doContext(ctx context.Context, f func(*C.ydbx_peer) error) error {
 	var err error
-	r := request{run: func(peer *C.ydbx_peer) { err = f(peer) }, done: make(chan struct{})}
+	r := &request{run: func(peer *C.ydbx_peer) { err = f(peer) }, done: make(chan struct{})}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -342,7 +355,17 @@ func (p *Peer) do(f func(*C.ydbx_peer) error) error {
 	p.requests = append(p.requests, r)
 	p.signal()
 	p.mu.Unlock()
-	<-r.done
+	select {
+	case <-r.done:
+	case <-ctx.Done():
+		p.mu.Lock()
+		r.cancelled = !r.started
+		p.mu.Unlock()
+		if r.cancelled {
+			return ctx.Err()
+		}
+		<-r.done
+	}
 	return err
 }
 
@@ -580,6 +603,41 @@ func (p *Peer) Unsubscribe(sub uint64) error {
 
 // Call asks the owner of path and waits for the reply. An empty yaml or reply is none.
 func (p *Peer) Call(datastore, path, yaml string, timeout time.Duration) (string, error) {
+	return p.call(context.Background(), datastore, path, yaml,
+		func() time.Duration { return timeout })
+}
+
+// The timeout of CallContext when the context has no deadline.
+const callTimeout = 5 * time.Second
+
+// CallContext is Call with a context. The time to the deadline of ctx is the timeout of
+// the call, or 5 s without a deadline. When the deadline ends the call, errors.Is finds
+// context.DeadlineExceeded.
+//
+// A cancel of ctx ends the wait for a turn, and the call is then not sent. A call that was
+// sent cannot be cancelled: CallContext waits for its reply or its deadline.
+func (p *Peer) CallContext(ctx context.Context, datastore, path, yaml string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	deadline, limited := ctx.Deadline()
+	reply, err := p.call(ctx, datastore, path, yaml, func() time.Duration {
+		if !limited {
+			return callTimeout
+		}
+		// whole milliseconds, and never zero
+		return max(time.Until(deadline).Truncate(time.Millisecond), time.Millisecond)
+	})
+	var e *Error
+	if limited && errors.As(err, &e) && (e.Code == "timeout" || e.Kind == ErrTimeout) {
+		err = errors.Join(err, context.DeadlineExceeded)
+	}
+	return reply, err
+}
+
+// call asks for the timeout when its turn comes.
+func (p *Peer) call(ctx context.Context, datastore, path, yaml string,
+	timeout func() time.Duration) (string, error) {
 	var s cstrings
 	defer s.free()
 	d, at, data := s.add(datastore), s.add(path), s.optional(yaml)
@@ -587,9 +645,10 @@ func (p *Peer) Call(datastore, path, yaml string, timeout time.Duration) (string
 		return "", s.err()
 	}
 	var reply string
-	err := p.do(func(peer *C.ydbx_peer) error {
+	err := p.doContext(ctx, func(peer *C.ydbx_peer) error {
 		var out *C.char
-		err := failure(C.ydbx_call(peer, d, at, data, C.uint64_t(timeout.Milliseconds()), &out))
+		ms := C.uint64_t(timeout().Milliseconds())
+		err := failure(C.ydbx_call(peer, d, at, data, ms, &out))
 		if err == nil {
 			reply = C.GoString(out)
 			C.ydbx_string_free(out)
