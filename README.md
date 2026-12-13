@@ -19,15 +19,15 @@ Rust test는 `ydb/tests/`에 있고, YANG test용 모듈은 `ydb/tests/yang/`에
 
 ```sh
 make            # cargo build --release → target/release/{ydb,yhub,ypeer}
-make test       # 전체 test (cargo test --workspace)
+make test       # 전체 test (cargo test --workspace 와 make test-bindings)
 sudo make install PREFIX=/usr/local   # ydb, yhub, ypeer 설치
 ```
 
-요구 사항: Rust 1.82+.
+요구 사항: Rust 1.82+. `ydbx` test에는 C compiler(`cc`)가, `make test-bindings`에는 Python 3이 필요합니다.
 
 ### Test 실행
 
-`make test`는 `cargo test --workspace`를 실행합니다.
+`make test`는 `cargo test --workspace`(Rust, C)와 `make test-bindings`(Python)를 실행합니다. `ydbx`나 `Peer`를 고치면 `make test-bindings`도 실행해야 합니다.
 
 자주 쓰는 Rust test 실행:
 
@@ -275,6 +275,41 @@ ypeer find fan                                   # 이름으로 peer 찾기 (id,
 
 Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub --help`, peer 명령은 `ypeer --help`를 보세요.
 
+## 다른 언어에서: `libydbx`
+
+`ydbx` crate는 `Peer`의 기능을 C ABI로 내보내는 library입니다. 원본 `libydb`와 구분하려고 `x`를 붙였습니다. 설계와 계획은 [docs/ffi-design.md](docs/ffi-design.md)입니다.
+
+| 언어 | 위치 | 상태 |
+|---|---|---|
+| C | `ydbx/include/ydbx.h` | 있음 |
+| Python | `ydbx/python/ydbx/` (`ctypes`) | 있음. 설치 package는 아직 없음 |
+| C++, Go, Node (TypeScript) | | 계획 |
+
+data는 YAML 문자열로 주고받습니다. 자체 event loop에서는 `ydbx_fd()`(Python은 `fileno()`)를 감시하다가 readable이면 `poll`을 부릅니다.
+
+```sh
+cargo build --release                      # target/release/libydbx.so, libydbx.a, yhub
+target/release/yhub &
+
+# C
+cc -Iydbx/include -o provider ydbx/examples/provider.c -Ltarget/release -lydbx -Wl,-rpath,$PWD/target/release
+cc -Iydbx/include -o consumer ydbx/examples/consumer.c -Ltarget/release -lydbx -Wl,-rpath,$PWD/target/release
+
+# Python
+export YDBX_LIBRARY=$PWD/target/release/libydbx.so PYTHONPATH=$PWD/ydbx/python
+python3 ydbx/python/examples/provider.py & # "ready"를 출력하고 대기
+./consumer                                 # C와 Python의 sample은 서로 섞어 쓸 수 있음
+```
+
+```python
+import ydbx
+
+with ydbx.Peer("unix-abstract://yhub", "app") as peer:
+    peer.claim("main", "/x")
+    peer.merge("main", "/x/y", "1")
+    print(peer.get("main", "/x").yaml)
+```
+
 ## 제한 사항
 
 - YAML의 complex key(mapping이나 sequence를 mapping의 key로 쓰는 `? [a, b]` 형태)는 지원하지 않습니다(원본과 동일). YANG list의 `key "a b"`처럼 스칼라 leaf 여러 개로 이루어진 다중 key는 지원합니다(경로 `[a=1,b=2]`, 위 표 참고).
@@ -283,7 +318,7 @@ Rust에서는 `ydb::HubServer`와 `ydb::Peer`를 씁니다. hub 옵션은 `yhub 
 ## 미완료 항목
 
 - **provider의 오류 상세**: provider가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
-- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, peer library는 Rust와 C(`libydbx`, [docs/ffi-design.md](docs/ffi-design.md))만 있음, datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO).
+- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, peer library는 Rust, C(`libydbx`), Python만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO).
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 

@@ -1,7 +1,7 @@
 # libydbx design: a C ABI for other languages
 
-Status: the C library (crate `ydbx`) is built. The wrappers for other languages are not. The
-owner chose the name `libydbx`, to keep it apart from the original `libydb`.
+Status: the C library (crate `ydbx`) and the Python package are built. The wrappers for the
+other languages are not. The owner chose the name `libydbx`, to keep it apart from the original `libydb`.
 
 ## Goal
 
@@ -144,7 +144,7 @@ report. A copy without one `ydbx_content_free` gave a leak report. Build the C p
 ## Steps
 
 1. The C library (`ydbx`, `ydbx.h`, C tests and examples). Done.
-2. Python.
+2. Python. Done.
 3. C++.
 4. Go.
 5. Node (TypeScript).
@@ -154,7 +154,7 @@ use. Each step is one branch and one pull request.
 
 ### Plan for the other languages
 
-The plan is a proposal. Nothing of it is built.
+The plan is a proposal. The Python step is built.
 
 Rules for each step:
 
@@ -168,12 +168,11 @@ Rules for each step:
 - `make test-bindings` runs these tests, and `make test` includes it. `cargo test` then does
   not need Python, Go or Node.
 - A test of a language without its tool is skipped, and the output says so.
-- A change of `ydbx` or of `Peer` runs `make test-bindings` too. Put this rule in `AGENTS.md`
-  with the Python step.
+- A change of `ydbx` or of `Peer` runs `make test-bindings` too (`AGENTS.md`).
 
 | Step | Where | Content | Needs |
 |---|---|---|---|
-| Python | `ydbx/python/` | package `ydbx` on `ctypes`. `Peer` is a context manager with `fileno()`, so `select` and `asyncio` can watch it. A failure is an exception with `code`, `error_tag` and `error_path`. Data is YAML text. Tests with `unittest`. | Python 3.12 is here |
+| Python (built) | `ydbx/python/` | package `ydbx` on `ctypes`. `Peer` is a context manager with `fileno()`, so `select` and `asyncio` can watch it. A failure is an exception with `code`, `error_tag` and `error_path`. Data is YAML text. Tests with `unittest`, run by `ydbx/python/run_tests.py`. | Python 3.12 is tested. Older versions are not. |
 | C++ | `ydbx/include/ydbx.hpp` | C++17, one header. Classes free their objects, failures are exceptions, and an absent value is `std::optional`. | `g++` 13 is here |
 | Go | `ydbx/go/` | `cgo`. One goroutine owns a peer. Events arrive on a channel. | Go is not installed |
 | Node | `ydbx/node/` | TypeScript on `koffi`. The peer lives in a worker thread, and each function returns a `Promise`. | Node 24 is here. `koffi` comes from the npm registry. |
@@ -187,7 +186,9 @@ Rules for each step:
 
 ## Remaining work
 
-- Steps 2 to 5.
+- Steps 3 to 5.
+- Python: no `pyproject.toml`, so no install with `pip`. A program sets `PYTHONPATH` and
+  `YDBX_LIBRARY`. `make install` does not install `libydbx`.
 - No automatic memory check, and no check of the Rust code of `ydbx` with a sanitizer.
 - `ydbx_error` has no `error-info`.
 - No install step: no `pkg-config` file and no `soname` with a version.

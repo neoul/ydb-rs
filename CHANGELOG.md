@@ -10,6 +10,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Python package `ydbx`** (`ydbx/python/`): a peer of the hub with `ctypes` on `libydbx`.
 - **`libydbx`:** a C library for a peer of the hub (crate `ydbx`, header
   `ydbx/include/ydbx.h`). It has the functions of the Rust `Peer`.
 - **`Peer::fd`:** a file descriptor for the event loop of a program. When it is readable, call

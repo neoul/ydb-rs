@@ -1,0 +1,132 @@
+"""The C ABI of `ydbx/include/ydbx.h`, declared for `ctypes`."""
+
+import ctypes
+import ctypes.util
+import os
+from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
+
+ABI_VERSION = 1
+IGNORE_NOT_OWNER = 1
+
+
+class ydbx_change(ctypes.Structure):
+    _fields_ = [("op", c_int), ("path", c_char_p), ("yaml", c_char_p)]
+
+
+class ydbx_options(ctypes.Structure):
+    _fields_ = [("name", c_char_p), ("provider", c_int), ("consumer", c_int),
+                ("lease_ms", c_uint64), ("connect_timeout_ms", c_uint32),
+                ("max_frame", c_size_t)]
+
+
+class ydbx_error(ctypes.Structure):
+    _fields_ = [("status", c_int), ("code", c_char_p), ("message", c_char_p),
+                ("error_tag", c_char_p), ("error_app_tag", c_char_p),
+                ("error_path", c_char_p)]
+
+
+class ydbx_content(ctypes.Structure):
+    _fields_ = [("yaml", c_char_p), ("stale", POINTER(c_char_p)),
+                ("stale_count", c_size_t), ("version", c_char_p)]
+
+
+class ydbx_event(ctypes.Structure):
+    _fields_ = [("kind", c_int), ("sub", c_uint64), ("id", c_uint64),
+                ("timeout_ms", c_uint64), ("from", c_char_p), ("datastore", c_char_p),
+                ("path", c_char_p), ("yaml", c_char_p), ("code", c_char_p),
+                ("message", c_char_p)]
+
+
+class ydbx_events(ctypes.Structure):
+    _fields_ = [("items", POINTER(ydbx_event)), ("count", c_size_t)]
+
+
+class ydbx_datastore(ctypes.Structure):
+    _fields_ = [("name", c_char_p), ("write_permission", c_char_p), ("schema", c_char_p),
+                ("content", c_char_p), ("config_from", c_char_p),
+                ("message_defaults", c_char_p), ("commit_to", c_char_p)]
+
+
+class ydbx_datastores(ctypes.Structure):
+    _fields_ = [("items", POINTER(ydbx_datastore)), ("count", c_size_t)]
+
+
+class ydbx_pair(ctypes.Structure):
+    _fields_ = [("name", c_char_p), ("value", c_char_p)]
+
+
+class ydbx_peer_summary(ctypes.Structure):
+    _fields_ = [("id", c_char_p), ("name", c_char_p), ("roles", POINTER(c_char_p)),
+                ("role_count", c_size_t), ("transport", c_char_p),
+                ("info", POINTER(ydbx_pair)), ("info_count", c_size_t)]
+
+
+class ydbx_peers(ctypes.Structure):
+    _fields_ = [("items", POINTER(ydbx_peer_summary)), ("count", c_size_t)]
+
+
+STRUCTS = [ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_event, ydbx_events,
+           ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_peer_summary, ydbx_peers]
+
+
+def _load():
+    name = (os.environ.get("YDBX_LIBRARY") or ctypes.util.find_library("ydbx")
+            or "libydbx.so")
+    library = ctypes.CDLL(name)
+    version = library.ydbx_abi_version
+    version.restype, version.argtypes = c_uint32, []
+    if version() != ABI_VERSION:
+        raise ImportError(f"{name} has ABI version {version()}, not {ABI_VERSION}")
+    return library
+
+
+lib = _load()
+
+_P = c_void_p  # ydbx_peer *
+_S = c_char_p
+_OUT = POINTER
+
+
+def _declare(name, restype, *argtypes):
+    function = getattr(lib, name)
+    function.restype, function.argtypes = restype, list(argtypes)
+
+
+# the functions that return a status
+for _name, _args in {
+    "ydbx_connect": (_S, POINTER(ydbx_options), _OUT(c_void_p)),
+    "ydbx_get_datastores": (_P, _OUT(POINTER(ydbx_datastores))),
+    "ydbx_list_peers": (_P, _S, _OUT(POINTER(ydbx_peers))),
+    "ydbx_claim": (_P, _S, _S, ctypes.c_int64, c_int),
+    "ydbx_unclaim": (_P, _S, _S),
+    "ydbx_lock": (_P, _S),
+    "ydbx_unlock": (_P, _S),
+    "ydbx_commit": (_P, _S),
+    "ydbx_discard": (_P, _S),
+    "ydbx_validate": (_P, _S),
+    "ydbx_merge": (_P, _S, _S, _S, c_uint),
+    "ydbx_delete": (_P, _S, _S),
+    "ydbx_remove": (_P, _S, _S),
+    "ydbx_edit": (_P, _S, POINTER(ydbx_change), c_size_t, _S, c_uint),
+    "ydbx_get": (_P, _S, _S, _OUT(POINTER(ydbx_content))),
+    "ydbx_event_send": (_P, _S, _S, _S),
+    "ydbx_subscribe": (_P, _S, _S, c_int, _OUT(c_uint64)),
+    "ydbx_unsubscribe": (_P, c_uint64),
+    "ydbx_call": (_P, _S, _S, _S, c_uint64, _OUT(c_void_p)),
+    "ydbx_respond": (_P, _S, c_uint64, _S),
+    "ydbx_respond_error": (_P, _S, c_uint64, _S, _S),
+    "ydbx_poll": (_P, c_uint32, _OUT(POINTER(ydbx_events))),
+}.items():
+    _declare(_name, c_int, *_args)
+
+_declare("ydbx_last_error", POINTER(ydbx_error))
+_declare("ydbx_close", None, _P)
+_declare("ydbx_id", _S, _P)
+_declare("ydbx_hub_id", _S, _P)
+_declare("ydbx_lease_ms", c_uint64, _P)
+_declare("ydbx_fd", c_int, _P)
+_declare("ydbx_content_free", None, POINTER(ydbx_content))
+_declare("ydbx_events_free", None, POINTER(ydbx_events))
+_declare("ydbx_datastores_free", None, POINTER(ydbx_datastores))
+_declare("ydbx_peers_free", None, POINTER(ydbx_peers))
+_declare("ydbx_string_free", None, c_void_p)
