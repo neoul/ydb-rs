@@ -105,6 +105,19 @@ program that cannot connect, and writes the result of each command. A client can
 (RFC 8342 §5). A `commit` or an `edit` of `running` succeeds when the hub has the new content.
 It does not wait for a daemon or the executor. O3 is about this.
 
+Example of what the executor does, with a Cisco-style CLI (the form is not designed, O2):
+
+```text
+change of running:  /interfaces/interface[name=eth0]/enabled = false
+
+configure terminal
+ interface eth0
+  shutdown
+ end
+```
+
+`enabled = true` gives `no shutdown`.
+
 ### 4.3 Write
 
 1. **Configuration.** `netconfd`, `gnmid` and users write `candidate` or `running` with `edit`.
