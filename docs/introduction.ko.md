@@ -13,6 +13,63 @@ ydb-rs는 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, 
 
 ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 
+## 용어
+
+**데이터와 모델**
+
+| 용어 | 뜻 |
+|---|---|
+| data tree | 이름을 따라 내려가며 값을 찾는 계층형 데이터입니다. ydb-rs는 YAML로 읽고 씁니다. |
+| path | data tree에서 한 위치를 가리키는 문자열입니다. 예: `/interfaces/interface[name=eth0]/enabled` |
+| YANG | 데이터의 이름, 타입, 제약을 정의하는 모델 언어입니다(RFC 7950). |
+| schema | YANG module의 묶음입니다. datastore의 데이터를 검사하는 데 씁니다. |
+| 설정 / 상태 | 설정은 장비가 어떻게 동작해야 하는지 사람이 정한 값이고, 상태는 장비가 지금 실제로 어떤지를 나타내는 값입니다. |
+
+**hub와 참여자**
+
+| 용어 | 뜻 |
+|---|---|
+| hub | 데이터를 보관하고 메시지를 전달하는 중심 process입니다(`yhub`). |
+| peer | hub에 연결한 프로그램입니다. |
+| provider | 어떤 path를 맡아 데이터를 쓰고 요청에 답하는 peer의 역할입니다. |
+| consumer | 데이터를 읽거나 구독하고 동작을 요청하는 peer의 역할입니다. 한 peer가 두 역할을 다 가질 수 있습니다. |
+| claim | provider가 "이 path는 내가 맡는다"고 hub에 알리는 선언입니다. |
+| daemon | 장비 안에서 계속 실행되며 한 가지 기능(protocol 등)을 담당하는 프로그램입니다. |
+| HAL | 하드웨어를 다루는 공통 interface(Hardware Abstraction Layer)입니다. |
+
+**datastore**
+
+| 용어 | 뜻 |
+|---|---|
+| datastore | hub가 이름을 붙여 보관하는 data tree 하나입니다. 쓰기 권한과 schema(선택)를 가집니다. |
+| 쓰기 권한 | `owner`는 path를 claim한 provider만 씁니다. `any`는 허용된 모든 peer가 씁니다. |
+| `running` | 장비에 적용하려는 현재 설정입니다. |
+| `candidate` | `running`에 넣기 전에 설정을 미리 고쳐 보는 곳입니다. |
+| `operational` | 장비가 지금 실제로 사용하는 설정과 상태입니다. |
+| stale | 데이터를 쓴 provider와 연결이 끊겨 더는 최신이라고 할 수 없다는 표시입니다. |
+
+`running`, `candidate`, `operational`은 `yhub`를 시작할 때 정하는 datastore 이름의 예입니다.
+
+**작업**
+
+| 용어 | 뜻 |
+|---|---|
+| `get` | 데이터를 한 번 읽습니다. |
+| `subscribe` | 현재 내용을 받고, 그 뒤의 변경을 계속 받습니다. |
+| `edit` | 데이터를 쓰거나 지웁니다. 여러 변경은 모두 반영되거나 하나도 반영되지 않습니다. |
+| `commit` / `discard` | `candidate`의 내용을 `running`에 반영하거나 버립니다. |
+| lock | `any` datastore를 한 peer만 고칠 수 있게 잠급니다. |
+| `call` | path를 맡은 provider에게 동작을 요청합니다. 예: port 재시작 |
+| `event` (notification) | 일어난 일을 구독자에게 알립니다. 저장하지 않습니다. |
+
+**관리 protocol**
+
+| 용어 | 뜻 |
+|---|---|
+| NETCONF | XML 메시지로 장비를 설정하고 읽는 IETF 표준 protocol입니다(RFC 6241). |
+| gNMI | protobuf 메시지로 장비를 설정하고 읽고 구독하는 protocol입니다(OpenConfig). |
+| CLI | 사람이 명령어를 입력해 장비를 다루는 방식입니다. |
+
 ## 목표 구조
 
 ```text
