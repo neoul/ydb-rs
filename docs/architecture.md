@@ -128,6 +128,41 @@ configure terminal
    The content of `running` stays.
 4. **Notification.** A provider sends an `event`, and the hub gives it to the subscribers.
 
+### 4.4 Lifecycle of the information
+
+```text
+                        USER / NMS  (CLI, NETCONF, gNMI)
+                        │          ▲                  │          ▲
+                 (1) SET│   (2) ok │           (7) GET│  (8) data│
+                        ▼ or error │                  ▼          │
+              ┌──────────────────────────────────────────────────────┐
+              │                         yhub                         │
+              │   running (intended)          operational (in use)   │
+              └─────────┬────────────────────────────▲──────▲────────┘
+                        │ (3) change                 │      │
+                        │                (6) result  │      │ (6) state,
+                        ├───────────▶ cmd executor ──┘      │     notification
+                        │                  │                │
+                        │                  │ (4) commands   │
+                        │ (3) change       ▼                │
+                        └───────────▶ protocol daemon ──────┘
+                                           │    ▲
+                              (5) configure│    │state
+                                           ▼    │
+                                          HAL / HW
+```
+
+| Step | What happens |
+|---|---|
+| 1, 2 | A client writes `running`, directly or through `candidate` and `commit`. The answer tells if the hub has the content. |
+| 3 | The hub tells each subscriber about the change. |
+| 4 | For a daemon that cannot connect, the executor runs commands. A daemon that can connect gets step 3 itself. |
+| 5 | The daemon configures the HAL or the hardware. |
+| 6 | The daemon writes its state into `operational`. The executor writes the result of each command. |
+| 7, 8 | A client reads `operational`. The hub answers from the data that it holds. It does not ask the daemon at that time. |
+
+A client can also subscribe, and then gets each change and notification without a new `GET`.
+
 ## 5. Datastores
 
 ### 5.1 What gNMI and NETCONF do
@@ -298,6 +333,10 @@ Everything below is open.
   change. The owner did not decide what a client gets when a command fails: `ok` with the
   failure visible later, `rpc-error` with `running` restored, or `rpc-error` with `running`
   changed. Confirmed commit (RFC 6241 §8.4) is not read.
+- O15: the state of a daemon that cannot connect. No program writes its state into
+  `operational`. The executor can run `show` commands and read the output, or an adapter can
+  do it. The time of a read (at intervals, or at a `GET`) is not decided. The hub cannot ask
+  a provider at the time of a `GET` today.
 - O4: `operational` write path. It needs a light write path without transactions and without
   semantic checks. We did not measure the cost of frequent state writes.
 - O5: lock owner. A NETCONF session owns a lock, but a peer is a daemon with many sessions.
