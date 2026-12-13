@@ -68,6 +68,10 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`) and `checks` (checks of the reposito
   Existing text is converted when it is edited, not all at once (see "Remaining work" of
   `docs/architecture.md`).
 
+- **Keep technical terms in English in Korean documents** (owner, 2026-12-13). The readers are
+  engineers. Write `management client`, not `관리 client`. This applies to `README.md` and to
+  the `.ko.md` documents. Convert existing text when you edit it.
+
 - **Standards: download, read, and keep them in `docs/standards/`.** Before designing or
   implementing anything a standard (RFC, YANG module, ...) governs, download its
   primary text, read the sections that apply in full, and base the design on that

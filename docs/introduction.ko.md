@@ -1,6 +1,6 @@
 # ydb-rs는 무엇을 하는 프로젝트인가
 
-ydb-rs는 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, 관리 client와 장비의 프로그램을
+ydb-rs는 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, management client와 장비의 프로그램을
 이어 주는 중심(hub)** 을 만드는 프로젝트입니다. [libydb](https://github.com/neoul/libydb)의
 개념(YAML로 다루는 계층형 data tree)을 바탕으로 Rust로 새로 작성합니다.
 
@@ -25,7 +25,7 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 | schema | YANG module의 묶음입니다. datastore의 데이터를 검사하는 데 씁니다. |
 | 설정 / 상태 | 설정은 장비가 어떻게 동작해야 하는지 사람이 정한 값이고, 상태는 장비가 지금 실제로 어떤지를 나타내는 값입니다. |
 
-**hub와 참여자**
+**hub와 peer**
 
 | 용어 | 뜻 |
 |---|---|
@@ -41,8 +41,8 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 
 | 용어 | 뜻 |
 |---|---|
-| datastore | hub가 이름을 붙여 보관하는 data tree 하나입니다. 쓰기 권한과 schema(선택)를 가집니다. |
-| 쓰기 권한 | `owner`는 path를 claim한 provider만 씁니다. `any`는 허용된 모든 peer가 씁니다. |
+| datastore | hub가 이름을 붙여 보관하는 data tree 하나입니다. write permission과 schema(선택)를 가집니다. |
+| write permission | `owner`는 path를 claim한 provider만 씁니다. `any`는 허용된 모든 peer가 씁니다. |
 | `running` | 장비에 적용하려는 현재 설정입니다. |
 | `candidate` | `running`에 넣기 전에 설정을 미리 고쳐 보는 곳입니다. |
 | `operational` | 장비가 지금 실제로 사용하는 설정과 상태입니다. |
@@ -62,7 +62,7 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 | `call` | path를 맡은 provider에게 동작을 요청합니다. 예: port 재시작 |
 | `event` (notification) | 일어난 일을 구독자에게 알립니다. 저장하지 않습니다. |
 
-**관리 protocol**
+**management protocol**
 
 | 용어 | 뜻 |
 |---|---|
@@ -102,7 +102,60 @@ CLI / shell 사용자 ───────────────────�
 
 hub에 연결하는 프로그램은 모두 **peer**입니다. peer끼리는 직접 통신하지 않습니다.
 
+## software redundancy 구조
+
+hub는 library이므로 `netconfd`와 `gnmid`가 `yhub`를 안에 가질 수 있습니다. 한쪽 hub가
+active, 다른 쪽이 standby입니다.
+
+```text
+                 NETCONF client                      gNMI client
+                        │                                 │
+                        ▼                                 ▼
+              ┌───────────────────┐             ┌───────────────────┐
+              │     netconfd      │             │       gnmid       │
+              │ ┌───────────────┐ │    copy     │ ┌───────────────┐ │
+              │ │ yhub (active) │─┼─────────────┼▶│ yhub(standby) │ │
+              │ └───────▲───────┘ │  (running)  │ └───────▲───────┘ │
+              └─────────┼─────────┘             └─────────┼─────────┘
+                        │                                 ┆
+                        │ connected                       ┆ after failover
+                        │                                 ┆
+              ┌─────────┴─────────────────────────────────┴─────────┐
+              │     peers: protocol daemons, executor, CLI/shell    │
+              └──────────────────────────┬──────────────────────────┘
+                                         ▼
+                                        HAL
+```
+
+- active hub가 `running`을 standby hub에 복사합니다.
+- active hub가 멈추면 peer는 알고 있는 다른 주소의 hub에 다시 연결합니다.
+- `operational`은 복사하지 않습니다. provider가 다시 연결해 claim하고 다시 씁니다.
+- 아직 설계 방향이며 만들지 않았습니다. active를 정하는 방법과, standby 쪽 daemon이 받은
+  client 요청을 active hub로 보내는 방법은 정하지 않았습니다.
+
 ## 정보의 흐름
+
+```text
+                 USER / NMS  (CLI, NETCONF, gNMI)
+                 │          ▲                  │          ▲
+          (1) SET│   (2) ok │           (7) GET│  (8) data│
+                 ▼ or error │                  ▼          │
+       ┌──────────────────────────────────────────────────────┐
+       │                         yhub                         │
+       │   running (intended)          operational (in use)   │
+       └─────────┬────────────────────────────▲──────▲────────┘
+                 │ (3) change                 │      │
+                 │                (6) result  │      │ (6) state,
+                 ├───────────▶ cmd executor ──┘      │     notification
+                 │                  │                │
+                 │                  │ (4) commands   │
+                 │ (3) change       ▼                │
+                 └───────────▶ protocol daemon ──────┘
+                                    │    ▲
+                       (5) configure│    │state
+                                    ▼    │
+                                   HAL / HW
+```
 
 1. 사용자가 설정을 씁니다. 설정은 `running` datastore에 들어갑니다. `candidate`에 먼저 쓰고
    `commit`할 수도 있습니다.
@@ -127,7 +180,7 @@ hub에 연결하는 프로그램은 모두 **peer**입니다. peer끼리는 직�
 |---|---|
 | 만든 것 | YAML data tree library, YANG parser와 검증, XPath(`when`, `must`), JSON·XML·CBOR 입출력, hub(`yhub`)와 peer(`ypeer`): datastore, 구독, lock, `candidate`/`commit`, 저장 |
 | 설계만 한 것 | configuration executor |
-| 만들지 않은 것 | `netconfd`, `gnmid`, hub 이중화, 인증과 권한, Rust 외 언어의 peer library |
+| 만들지 않은 것 | `netconfd`, `gnmid`, hub 이중화, authentication과 authorization, Rust 외 언어의 peer library |
 
 ## 더 읽기
 
