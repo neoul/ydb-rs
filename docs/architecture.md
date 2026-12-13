@@ -65,7 +65,7 @@ is a consumer that holds a subscription.
 | `gnmid` | gNMI server, maps `Get`, `Set` and `Subscribe` (section 5.3) | not built |
 | protocol daemons | apply their configuration, write state, send and receive notifications | not built |
 | peer library for C and other languages | what a daemon uses to connect | not built. Only the Rust `Peer` exists. |
-| configuration executor | changes of configuration become commands (from an XPath or a ydb path), runs them, records each result | not built, not designed |
+| configuration executor | changes of configuration become commands (from an XPath or a ydb path), runs them, records each result | not built ([executor-design.md](executor-design.md)) |
 | CLI and shell | a user reads, writes and calls | `ypeer` is built |
 
 ## 4. Data flows
@@ -105,7 +105,7 @@ program that cannot connect, and writes the result of each command. A client can
 (RFC 8342 §5). A `commit` or an `edit` of `running` succeeds when the hub has the new content.
 It does not wait for a daemon or the executor. O3 is about this.
 
-Example of what the executor does, with a Cisco-style CLI (the form is not designed, O2):
+Example of what the executor does, with a Cisco-style CLI (a proposal, [executor-design.md](executor-design.md)):
 
 ```text
 change of running:  /interfaces/interface[name=eth0]/enabled = false
@@ -292,9 +292,8 @@ Everything below is open.
 
 - O1: datastore operations in the hub. `lock`, `unlock`, `commit`, `discard` and `validate`
   are built. `copy` and `union_replace` are not.
-- O2: configuration executor. Not designed: the rules that make a command from an XPath or a
-  ydb path, the order of the commands, the undo of a command, and the place of each result in
-  the tree. The interface to the HAL is not defined.
+- O2: configuration executor. A proposal is in [executor-design.md](executor-design.md). It is
+  not built. The interface to the HAL is not defined.
 - O3: the result of apply. Today `commit` succeeds before a daemon or the executor applies the
   change. The owner did not decide what a client gets when a command fails: `ok` with the
   failure visible later, `rpc-error` with `running` restored, or `rpc-error` with `running`
