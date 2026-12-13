@@ -1009,7 +1009,7 @@ is only an approximation:
 - **Datastores:** no `candidate` and no `commit`. What a schema does not check yet
   is in [schema-datastore-design.md](schema-datastore-design.md), "Remaining work".
 - **`edit`:** there is no `insert` (it needs a schema). `create` and `delete` fail with
-  `invalid` and a message. The wire has no `error-tag` yet. A `replace` tells the subscribers a
+  `exists` and `missing` ([errors.md](errors.md)). A `replace` tells the subscribers a
   delete and then a change.
 - **Cost of a new key in a mapping with qualified names:** when a mapping has at least one
   `module:name` key, a missing identifier without a module is still compared with every key.

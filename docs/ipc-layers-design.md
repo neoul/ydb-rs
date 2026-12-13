@@ -75,5 +75,5 @@ The owner approved the design and this order (2026-12-12).
 
 - The open part of step 4 (O1 in [architecture.md](architecture.md)).
 - The other open points are in "Remaining work" of [ipc-design.md](ipc-design.md).
-- Not read: RFC 6241 §4.3 to §4.4 (`rpc-error`) for the error fields of `reply`, RFC 5277,
+- Not read: RFC 6241 §4.4, RFC 5277,
   RFC 8639 and RFC 8641 (notifications and subscriptions), gNMI §3.5.

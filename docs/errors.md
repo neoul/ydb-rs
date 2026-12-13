@@ -175,8 +175,6 @@ let xml = e.to_xml();
 
 ## Remaining work
 
-- A `Yangdb` edit that a false `when` refuses has the tag `invalid-value`. The table gives
-  `unknown-element`. The text of the error names it.
 - The errors of JSON, XML and CBOR input do not always have the tag of the table above.
 - A write inside a mounted schema gives a path relative to the mount point.
 - An error about a `when` or a `must` that cannot be evaluated is `operation-failed`.

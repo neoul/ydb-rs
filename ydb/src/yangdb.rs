@@ -471,10 +471,13 @@ pub(crate) fn settle(db: &mut Ydb, before: &Node) -> Result<Vec<Path>> {
                 continue;
             }
             if touched(&p) {
-                return Err(Error::Validation(format!(
-                    "{p}: `when` is false, the node cannot be created or changed \
-                     (unknown-element, RFC 7950 §8.3.2)"
-                )));
+                let msg = "`when` is false, the node cannot be created or changed \
+                           (RFC 7950 §8.3.2)";
+                return Err(Error::Constraint(Box::new(Issue::new(
+                    p,
+                    "unknown-element",
+                    msg,
+                ))));
             }
             db.remove(&p.to_string())?;
             deleted.push(p);

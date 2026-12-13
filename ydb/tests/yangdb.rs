@@ -1,7 +1,7 @@
 //! Yangdb: running, candidate and startup with locks, transactions, commit,
 //! discard, copy, diff, files, and the snapshot + log persistence.
 
-use ydb::{Error, Op, SchemaSet, Store, Yangdb};
+use ydb::{Error, Layer, Op, SchemaSet, Store, Yangdb};
 
 const YANG: &str = "module sys { yang-version 1.1; namespace \"urn:s\"; prefix s;
   container system {
@@ -280,7 +280,17 @@ fn data_written_under_a_false_when_is_refused_and_the_store_is_unchanged() {
     let e = d
         .edit("a", Store::Running, "/feature", "mode: off\nextra: x\n")
         .unwrap_err();
-    assert!(e.to_string().contains("unknown-element"), "{e}");
+    assert_eq!(
+        (e.layer(), e.code(), e.error_tag()),
+        (Layer::Schema, "invalid", "unknown-element"),
+        "{e}"
+    );
+    assert_eq!(e.error_path().as_deref(), Some(".feature.extra"));
+    assert_eq!(
+        e.error_info(),
+        [("bad-element".to_owned(), "extra".to_owned())]
+    );
+    assert!(e.message().contains("`when` is false"), "{e}");
     assert_eq!(d.get(Store::Running, "/feature/mode"), None);
     // the same data with a true `when` is accepted
     d.edit("a", Store::Running, "/feature", "mode: on\nextra: x\n")

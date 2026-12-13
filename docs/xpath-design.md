@@ -110,12 +110,12 @@ Updated 2026-12-09, after step 3. The three steps are done; what follows is not.
 - **Done (2026-12-10) §8.2, §8.3.2 edit semantics:** `Yangdb` (not `Ydb::write`, which
   stays a plain merge) settles each modification after it is applied (`store.rs`, `settle`),
   using `SchemaSet::nodes_with_false_when` and `SchemaSet::case_conflicts`: data the request
-  wrote under a false `when` is refused (`Error::Validation`, text names `unknown-element`);
+  wrote under a false `when` is refused (`Error::Constraint` with the tag `unknown-element`);
   a node whose `when` the request made false is deleted (reported as a `Delete` change);
   creating data in one case of a choice deletes the data of the other cases. Limits: a node
   that already had a false `when` before the request is left to validation; several cases
-  that the same request wrote stay an error; error tags are text, not
-  `Error::error_tag()` values; `unknown-element` for data under a node with a false
+  that the same request wrote are left to validation;
+  `unknown-element` for data under a node with a false
   `if-feature` (§8.3.1) is not checked here; `Ydb::set`/`write` called directly do not settle.
 - **Done (2026-12-10):** the `when` of an `augment`, `uses`, `choice` or `case` is evaluated
   with the nodes that statement adds removed from the tree (§7.21.5): a `Condition` has an
