@@ -1025,7 +1025,9 @@ impl Peer {
     }
 
     /// Merge `yaml` at `path`. `ignore` drops the edit silently when this
-    /// peer does not own the path.
+    /// peer does not own the path. Below the path, the data of another owner stays: a
+    /// change of it is `not_owner`, or is dropped with `ignore`
+    /// (docs/write-ownership-design.md).
     pub fn merge(&mut self, datastore: &str, path: &str, yaml: &str, ignore: bool) -> Result<()> {
         self.send_edit(datastore, vec![Edit::merge(path, yaml)], ignore, None)
     }

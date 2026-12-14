@@ -83,6 +83,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **A write changes only the data of its owner.** In an `owner` datastore, an `edit` at a
+  path with the claim of another peer below it is not refused. `merge`, `replace`, `create`,
+  `delete` and `remove` change the data of the peer, and the data of the other owner stays.
+  An entry that changes the data of the other owner gets `not_owner`, with the path of that
+  data as its `error-path`. With `on_not_owner: ignore` (`YDBX_IGNORE_NOT_OWNER`) the hub
+  drops only that part of the entry and applies the rest. Before, the hub refused or dropped
+  each such `edit`. See `docs/write-ownership-design.md`.
 - **Options of `subscribe`.** `Peer::subscribe` takes a `SubOptions` in place of the
   `bool` `initial`: `SubOptions::default()` has the content of now first, and
   `SubOptions::no_initial()` does not. In C, `ydbx_subscribe` takes flags in place of

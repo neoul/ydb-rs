@@ -184,6 +184,8 @@ edits:                  # all of them apply, or none
 
 In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
 them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
+An entry changes only the data of its owner. The data that another peer owns below the path
+stays ([write-ownership-design.md](write-ownership-design.md)).
 The operations are those of `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-design.md)).
 
 #### All or none
@@ -924,9 +926,11 @@ specifications (which are not in `docs/standards/`):
 - **Undo of an edit:** a sequence, a root `edit` and a path that the walk cannot follow are
   noted as a whole. Review this when a schema gives lists an order (O1).
 - **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
-  without an `id` gets no answer. An edit at `P` is refused (`not_owner`) if `P` has no owner,
-  another peer owns it, or another peer owns data below `P` (a write cannot overwrite it);
-  with `on_not_owner: ignore` it is dropped and acknowledged.
+  without an `id` gets no answer. An edit at `P` is refused (`not_owner`) if `P` has no owner or
+  another peer owns it. With `on_not_owner: ignore` it is dropped and acknowledged. Data
+  that another peer owns below `P` stays, and an edit that changes it is refused
+  ([write-ownership-design.md](write-ownership-design.md)). An event at `P` is refused
+  also if another peer has a claim below `P`.
 - **Subscriptions are not filtered inside a change:** a subscriber gets a change when it is
   above, on or below a node the pattern matches (`relevant`), and gets the whole change, not
   only the part that matches. The initial content is the whole subtree at the pattern's

@@ -197,8 +197,8 @@ Open decision (owner):
 
 Other items:
 
-- All of "Order of work". [write-ownership-design.md](write-ownership-design.md) comes
-  first.
+- All of "Order of work". The hub has the rule of
+  [write-ownership-design.md](write-ownership-design.md).
 - The program gets no event if the hub drops the restore of its data, because another
   provider is the owner now.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the

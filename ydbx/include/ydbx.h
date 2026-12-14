@@ -22,7 +22,9 @@ extern "C" {
 #define YDBX_ABI_VERSION 3
 
 /* flags of ydbx_merge and ydbx_edit */
-#define YDBX_IGNORE_NOT_OWNER 1u /* drop the edit without an error */
+/* Drop an edit at a path of another owner, and a change of the data of another owner
+ * below the path, without an error. */
+#define YDBX_IGNORE_NOT_OWNER 1u
 /* flags of ydbx_subscribe and of a ydbx_request of YDBX_REQ_SUBSCRIBE */
 #define YDBX_LOCAL 2u      /* keep the data in the peer, for ydbx_read */
 #define YDBX_NO_INITIAL 4u /* no content of now, only what changes (not with YDBX_LOCAL) */

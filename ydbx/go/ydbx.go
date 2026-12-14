@@ -132,7 +132,8 @@ func IfVersion(version string) EditOption {
 	return func(o *editOptions) { o.version = version }
 }
 
-// IgnoreNotOwner drops an edit of data of another owner without an error.
+// IgnoreNotOwner drops an edit at a path of another owner without an error. It drops also
+// a change of the data of another owner below the path.
 func IgnoreNotOwner() EditOption {
 	return func(o *editOptions) { o.flags |= C.YDBX_IGNORE_NOT_OWNER }
 }
