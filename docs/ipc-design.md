@@ -727,6 +727,9 @@ Read: §6.8, §6.8.2 with its two sub-sections, §9.1 and §9.2 in full, the sta
   document, no directives of its own and not starting with `---`; otherwise the second `---`
   opens a new document that has no handles, or the user's `%` line becomes content. This is
   why the loader scans for real tags instead (see the table of costs in the pull request #9).
+- The loader of `Ydb` always reads the handle `!ydb!` as the handle of ydb. It does not read
+  a `%TAG !ydb!` directive of the text, so a text cannot give the handle another prefix.
+  YAML §6.8.2 lets a text do that. A verbatim tag (`!<...>`) is read as it is written.
 - `yaml-rust2` 0.13.2 differs from the specification in two ways (tried): it keeps only the
   **last** of several `%TAG` directives of a document, so two handles cannot both be
   declared (ydb has one handle, `!ydb!`); and it accepts the same handle declared twice. It does not read a directive that

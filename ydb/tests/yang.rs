@@ -383,6 +383,10 @@ fn the_handle_yang_and_the_libydb_prefix_have_no_meaning() {
     .unwrap();
     assert!(db.dump("/").unwrap().contains("a:"));
     assert!(!db.dump("/").unwrap().contains("b:"));
+    // the handle `!ydb!` is always that of ydb, also if the text gives it another prefix
+    db.write("%TAG !ydb! tag:example.com/other/\n---\na: !ydb!delete\n")
+        .unwrap();
+    assert!(!db.dump("/").unwrap().contains("a:"));
     // a type tag with a wrong value is still refused
     assert!(db.write("n: !ydb!uint8 300\n").is_err());
 }

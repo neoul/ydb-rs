@@ -36,6 +36,9 @@ pub(crate) fn parse_documents(input: &str) -> Result<Vec<Node>> {
 /// `!ydb!name` → a verbatim tag, so that inputs work with or without a `%TAG`
 /// directive, in every document.
 ///
+/// The handle `!ydb!` always has the prefix of ydb: a `%TAG !ydb!` directive of the text
+/// with another prefix is not read (docs/ipc-design.md).
+///
 /// Only real tags are rewritten. The text is scanned with the YAML scanner and the
 /// places of the `Tag` tokens whose handle is `!ydb!` are replaced; the same
 /// letters inside a quoted or plain string, a block scalar, a key or a comment are data and
