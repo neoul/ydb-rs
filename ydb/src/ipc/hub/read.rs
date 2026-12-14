@@ -49,18 +49,26 @@ impl Hub {
         payload: Option<Value>,
         now: Instant,
     ) {
-        let targets: Vec<(u64, u64)> = self
+        let targets: Vec<(u64, u64, bool)> = self
             .subs
             .matching(datastore, path)
-            .map(|s| (s.conn, s.id))
+            .map(|s| (s.conn, s.id, s.tags))
             .collect();
         let shown = self.shown(datastore, path);
-        for (conn, sub) in targets {
+        let tagged = match (&payload, targets.iter().any(|t| t.2)) {
+            (Some(p), true) => Some(self.stores[datastore].tagged(path, p)),
+            _ => None,
+        };
+        for (conn, sub, tags) in targets {
             let notice = Notice::Change {
                 datastore: datastore.to_owned(),
                 path: shown.clone(),
                 delete,
-                payload: payload.clone(),
+                payload: if tags {
+                    tagged.clone()
+                } else {
+                    payload.clone()
+                },
             };
             let m = Message::Notify { sub, notice };
             self.send(out, conn, &m, now);
@@ -76,6 +84,7 @@ impl Hub {
         datastore: &str,
         pattern: &str,
         initial: bool,
+        tags: bool,
         now: Instant,
     ) {
         let r = self.known(datastore).and_then(|_| {
@@ -86,6 +95,7 @@ impl Hub {
                 id,
                 datastore: datastore.to_owned(),
                 pattern: pat,
+                tags,
             };
             let root = sub.root();
             if self.subs.add(sub) {
@@ -101,6 +111,7 @@ impl Hub {
                 if initial {
                     let s = self.stores.get_mut(datastore).expect("known datastore");
                     if let Some(v) = s.get(&root) {
+                        let v = if tags { s.tagged(&root, &v) } else { v };
                         let notice = Notice::Change {
                             datastore: datastore.to_owned(),
                             path: self.shown(datastore, &root),

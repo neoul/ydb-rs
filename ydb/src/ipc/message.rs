@@ -524,6 +524,7 @@ mod tests {
                     datastore: ds(),
                     path: p("/a/**"),
                     initial: false,
+                    tags: false,
                 },
             ),
             request(Some(6), Operation::Unsubscribe { sub: 5 }),

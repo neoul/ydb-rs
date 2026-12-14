@@ -94,6 +94,8 @@ pub(crate) enum Operation {
         path: String,
         /// Send the current content first.
         initial: bool,
+        /// Send the tags of the lists in each payload (docs/local-data-design.md).
+        tags: bool,
     },
     Unsubscribe {
         sub: u64,
@@ -288,6 +290,7 @@ impl Operation {
                 datastore: datastore()?,
                 path: path()?,
                 initial: flag(v, "initial")?.unwrap_or(true),
+                tags: flag(v, "tags")?.unwrap_or(true),
             },
             "unsubscribe" => Operation::Unsubscribe {
                 sub: num(v, "sub")?,
@@ -391,10 +394,14 @@ impl Operation {
                 datastore,
                 path,
                 initial,
+                tags,
             } => {
                 at(m, datastore, path);
                 if !initial {
                     m.push(s("initial", "false"));
+                }
+                if !tags {
+                    m.push(s("tags", "false"));
                 }
             }
             Operation::Unsubscribe { sub } => m.push(s("sub", sub)),

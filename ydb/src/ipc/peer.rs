@@ -1181,6 +1181,7 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             datastore,
             path: pattern,
             initial,
+            tags: true,
         }),
         Request::Unsubscribe { sub } => done(Operation::Unsubscribe { sub }),
         Request::Get { datastore, path } => Ok((

@@ -440,7 +440,8 @@ impl Hub {
                 datastore,
                 path,
                 initial,
-            } => self.subscribe(out, conn, asked, &datastore, &path, initial, now),
+                tags,
+            } => self.subscribe(out, conn, asked, &datastore, &path, initial, tags, now),
             Operation::Unsubscribe { sub } => {
                 let r = if self.subs.remove(conn, sub) {
                     Ok(None)
