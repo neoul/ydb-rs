@@ -252,7 +252,7 @@ fn a_subscription_has_the_id_of_its_request() {
             datastore: "main".into(),
             pattern: "/x/**".into(),
             initial: true,
-            keep: false,
+            local: false,
         })
         .unwrap();
     assert_eq!(reply(&mut p, sub), Ok(Answer::Done));

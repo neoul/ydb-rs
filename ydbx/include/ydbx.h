@@ -24,7 +24,7 @@ extern "C" {
 /* flags of ydbx_merge and ydbx_edit */
 #define YDBX_IGNORE_NOT_OWNER 1u /* drop the edit without an error */
 /* flag of a ydbx_request of YDBX_REQ_SUBSCRIBE */
-#define YDBX_KEEP 2u /* keep the data in the peer, for ydbx_local */
+#define YDBX_LOCAL 2u /* keep the data in the peer, for ydbx_get_local */
 
 typedef struct ydbx_peer ydbx_peer;
 
@@ -193,14 +193,14 @@ ydbx_status ydbx_subscribe(ydbx_peer *peer, const char *datastore, const char *p
 ydbx_status ydbx_unsubscribe(ydbx_peer *peer, uint64_t sub);
 
 /* Subscribe, and keep the data in the peer. The content of now comes first. The peer
- * keeps only what the pattern matches. Two kept subscriptions must not be able to have
+ * keeps only what the pattern matches. Two local subscriptions must not be able to have
  * the same data. */
-ydbx_status ydbx_subscribe_kept(ydbx_peer *peer, const char *datastore, const char *pattern,
+ydbx_status ydbx_subscribe_local(ydbx_peer *peer, const char *datastore, const char *pattern,
                                 uint64_t *sub);
 /* Read the data that the peer keeps at `path`. No message goes to the hub. It is
- * YDBX_INVALID if no kept subscription has the path. `version` is empty. Free `*out` with
+ * YDBX_INVALID if no local subscription has the path. `version` is empty. Free `*out` with
  * ydbx_content_free. */
-ydbx_status ydbx_local(ydbx_peer *peer, const char *datastore, const char *path,
+ydbx_status ydbx_get_local(ydbx_peer *peer, const char *datastore, const char *path,
                        ydbx_content **out);
 
 /* `yaml` can be NULL. `*reply` is NULL for a reply without data; free it with

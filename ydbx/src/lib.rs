@@ -488,7 +488,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             datastore: datastore()?,
             pattern: path()?,
             initial: r.initial != 0,
-            keep: r.flags & YDBX_KEEP != 0,
+            local: r.flags & YDBX_LOCAL != 0,
         },
         YDBX_REQ_UNSUBSCRIBE => Request::Unsubscribe { sub: r.sub },
         YDBX_REQ_GET => Request::Get {
@@ -631,7 +631,7 @@ pub unsafe extern "C" fn ydbx_subscribe(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ydbx_subscribe_kept(
+pub unsafe extern "C" fn ydbx_subscribe_local(
     peer: *mut ydbx_peer,
     datastore: *const c_char,
     pattern: *const c_char,
@@ -639,13 +639,13 @@ pub unsafe extern "C" fn ydbx_subscribe_kept(
 ) -> ydbx_status {
     with(peer, |p| {
         let slot = out(sub, 0)?;
-        *slot = p.subscribe_kept(text(datastore, "datastore")?, text(pattern, "pattern")?)?;
+        *slot = p.subscribe_local(text(datastore, "datastore")?, text(pattern, "pattern")?)?;
         Ok(())
     })
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ydbx_local(
+pub unsafe extern "C" fn ydbx_get_local(
     peer: *mut ydbx_peer,
     datastore: *const c_char,
     path: *const c_char,
@@ -653,7 +653,7 @@ pub unsafe extern "C" fn ydbx_local(
 ) -> ydbx_status {
     with(peer, |p| {
         let slot = out(content, std::ptr::null_mut())?;
-        let c = p.local(text(datastore, "datastore")?, text(path, "path")?)?;
+        let c = p.get_local(text(datastore, "datastore")?, text(path, "path")?)?;
         *slot = owned::content(&c);
         Ok(())
     })

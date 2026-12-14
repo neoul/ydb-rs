@@ -226,9 +226,9 @@ pub enum Request {
         pattern: String,
         /// Send the current content first, then `Synced`.
         initial: bool,
-        /// Keep the data in the peer, for [`Peer::local`]. The current content always
+        /// Keep the data in the peer, for [`Peer::get_local`]. The current content always
         /// comes first then.
-        keep: bool,
+        local: bool,
     },
     /// [`Peer::unsubscribe`].
     Unsubscribe {
@@ -418,7 +418,7 @@ pub struct Peer {
     /// Bytes wait in the queue, so the socket is watched for write.
     want_write: bool,
     closed: bool,
-    /// The data of the kept subscriptions.
+    /// The data of the local subscriptions.
     local: Local,
     /// The `unsubscribe` requests that wait: the id of the request and its subscription.
     ending: HashMap<u64, u64>,
@@ -737,7 +737,7 @@ impl Peer {
                     match (&reply.result, self.ending.remove(&reply.id)) {
                         // the hub ended the subscription
                         (Ok(_), Some(sub)) => self.local.remove(sub),
-                        // a kept subscription that the hub refused
+                        // a local subscription that the hub refused
                         (Err(_), None) => self.local.remove(reply.id),
                         _ => {}
                     }
@@ -866,7 +866,7 @@ impl Peer {
             Request::Subscribe {
                 datastore,
                 pattern,
-                keep: true,
+                local: true,
                 ..
             } => Some((datastore.clone(), self.local.pattern(datastore, pattern)?)),
             _ => None,
@@ -1047,30 +1047,30 @@ impl Peer {
             datastore: datastore.into(),
             pattern: pattern.into(),
             initial,
-            keep: false,
+            local: false,
         };
         self.ask(request).map(|(id, _)| id)
     }
 
-    /// Subscribe, and keep the data in the peer for [`Peer::local`]
+    /// Subscribe, and keep the data in the peer for [`Peer::get_local`]
     /// (docs/local-data-design.md). The current content comes first, then `Synced`. The
-    /// peer keeps only what the pattern matches. Two kept subscriptions of one datastore
+    /// peer keeps only what the pattern matches. Two local subscriptions of one datastore
     /// must not be able to have the same data.
-    pub fn subscribe_kept(&mut self, datastore: &str, pattern: &str) -> Result<u64> {
+    pub fn subscribe_local(&mut self, datastore: &str, pattern: &str) -> Result<u64> {
         let request = Request::Subscribe {
             datastore: datastore.into(),
             pattern: pattern.into(),
             initial: true,
-            keep: true,
+            local: true,
         };
         self.ask(request).map(|(id, _)| id)
     }
 
     /// The data that the peer keeps at `path`, a path without a wildcard. No message goes
-    /// to the hub. It is an error if no kept subscription has the path. The data changes
+    /// to the hub. It is an error if no local subscription has the path. The data changes
     /// when a function of the peer reads the messages of the hub. After the connection is
     /// lost, the data stays and all of it is stale. The `version` is empty.
-    pub fn local(&mut self, datastore: &str, path: &str) -> Result<Content> {
+    pub fn get_local(&mut self, datastore: &str, path: &str) -> Result<Content> {
         let found = self.local.read(datastore, path, self.closed)?;
         Ok(Content {
             yaml: found.yaml,
@@ -1254,11 +1254,11 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             datastore,
             pattern,
             initial,
-            keep,
+            local,
         } => done(Operation::Subscribe {
             datastore,
             path: pattern,
-            initial: initial || keep,
+            initial: initial || local,
             tags: true,
         }),
         Request::Unsubscribe { sub } => done(Operation::Unsubscribe { sub }),

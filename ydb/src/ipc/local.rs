@@ -1,5 +1,5 @@
 //! The local data of a peer (docs/local-data-design.md): the current values under the
-//! kept subscriptions, in one tree for each datastore.
+//! local subscriptions, in one tree for each datastore.
 //!
 //! The trees have no schema. The payloads of the hub have the tags of the lists, so a
 //! tree merges them as the tree of the hub does.
@@ -16,7 +16,7 @@ use crate::node::Node;
 use crate::path::{Path, Seg};
 use crate::{yang, Ydb};
 
-/// A kept subscription: its number and its pattern.
+/// A local subscription: its number and its pattern.
 struct Kept {
     sub: u64,
     pattern: Vec<Part>,
@@ -79,12 +79,12 @@ fn clash(a: &[Part], b: &[Part]) -> bool {
 }
 
 impl Tree {
-    /// True if `path` is in the data of a kept subscription.
+    /// True if `path` is in the data of a local subscription.
     fn holds(&self, path: &[String]) -> bool {
         self.kept.iter().any(|k| holds(&k.pattern, path))
     }
 
-    /// True if `path` is in the data of a kept subscription, or is above such data.
+    /// True if `path` is in the data of a local subscription, or is above such data.
     fn touches(&self, path: &[String]) -> bool {
         self.kept.iter().any(|k| relevant(&k.pattern, path))
     }
@@ -102,7 +102,7 @@ impl Tree {
         }
     }
 
-    /// Remove what no kept subscription holds, at and below `at`. The keys of a list
+    /// Remove what no local subscription holds, at and below `at`. The keys of a list
     /// entry stay.
     fn prune(&mut self, at: &Path) {
         let mut gone = Vec::new();
@@ -140,7 +140,7 @@ impl Tree {
 }
 
 impl Local {
-    /// The pattern of a new kept subscription. It must not have data that another one
+    /// The pattern of a new local subscription. It must not have data that another one
     /// can have: the hub sends each change one time for each subscription.
     pub(crate) fn pattern(&self, datastore: &str, pattern: &str) -> Result<Vec<Part>> {
         let parts = parse_pattern(pattern).map_err(invalid)?;
@@ -150,7 +150,7 @@ impl Local {
             .and_then(|t| t.kept.iter().find(|k| clash(&k.pattern, &parts)));
         match other {
             Some(_) => Err(invalid(format!(
-                "`{pattern}` can have the data of another kept subscription"
+                "`{pattern}` can have the data of another local subscription"
             ))),
             None => Ok(parts),
         }
@@ -168,7 +168,7 @@ impl Local {
         tree.kept.push(Kept { sub, pattern });
     }
 
-    /// End the kept subscription `sub`, if there is one, and remove its data.
+    /// End the local subscription `sub`, if there is one, and remove its data.
     pub(crate) fn remove(&mut self, sub: u64) {
         for tree in self.trees.values_mut() {
             if let Some(at) = tree.kept.iter().position(|k| k.sub == sub) {
@@ -187,7 +187,7 @@ impl Local {
             .filter(|t| t.kept.iter().any(|k| k.sub == sub))
     }
 
-    /// A `change` of the kept subscription `sub`.
+    /// A `change` of the local subscription `sub`.
     pub(crate) fn change(
         &mut self,
         datastore: &str,
@@ -222,7 +222,7 @@ impl Local {
         }
     }
 
-    /// A `stale` message of the kept subscription `sub`.
+    /// A `stale` message of the local subscription `sub`.
     pub(crate) fn stale(&mut self, datastore: &str, sub: u64, path: &str) {
         if let (Some(tree), Ok(parts)) = (self.tree_of(datastore, sub), parse_path(path)) {
             tree.stale.insert(parts);
@@ -238,7 +238,7 @@ impl Local {
             .filter(|t| t.touches(&parts))
             .ok_or_else(|| {
                 invalid(format!(
-                    "no kept subscription of `{datastore}` has `{path}`"
+                    "no local subscription of `{datastore}` has `{path}`"
                 ))
             })?;
         let json = match parts.as_slice() {

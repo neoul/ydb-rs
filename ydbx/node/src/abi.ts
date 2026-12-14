@@ -133,7 +133,7 @@ export function load() {
     eventsFree: f("void ydbx_events_free(ydbx_events *events)"),
     start: f("int ydbx_start(ydbx_peer *peer, const ydbx_request *request, _Out_ uint64_t *id)"),
     cancel: f("int ydbx_cancel(ydbx_peer *peer, uint64_t id)"),
-    local: f("int ydbx_local(ydbx_peer *peer, str datastore, str path, _Out_ ydbx_content **out)"),
+    getLocal: f("int ydbx_get_local(ydbx_peer *peer, str datastore, str path, _Out_ ydbx_content **out)"),
     contentFree: f("void ydbx_content_free(ydbx_content *content)"),
   };
 }

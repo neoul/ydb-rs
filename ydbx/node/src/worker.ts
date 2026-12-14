@@ -254,8 +254,8 @@ function operations(peer: unknown): Record<string, (...args: any[]) => unknown> 
             commitTo: d.commit_to,
           })),
       ),
-    local: (datastore, path) =>
-      result((out) => c.local(peer, text(datastore), text(path), out), "ydbx_content", c.contentFree, contentOf),
+    getLocal: (datastore, path) =>
+      result((out) => c.getLocal(peer, text(datastore), text(path), out), "ydbx_content", c.contentFree, contentOf),
     respond: (from, id, yaml) => check(c.respond(peer, text(from), count(id), optional(yaml))),
     respondError: (from, id, code, message) =>
       check(c.respondError(peer, text(from), count(id), text(code), text(message))),

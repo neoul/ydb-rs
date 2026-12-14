@@ -441,46 +441,46 @@ func TestLocalData(t *testing.T) {
 	p := startHub(t).peer(t, "p")
 	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
 	ok(t, p.Merge("main", "/x/if[name=e0]/mtu", "1500"))
-	_, err := p.Local("main", "/x")
+	_, err := p.GetLocal("main", "/x")
 	refused(t, err, ydbx.ErrInvalid, "")
-	sub, err := p.SubscribeKept("main", "/x/**")
+	sub, err := p.SubscribeLocal("main", "/x/**")
 	ok(t, err)
 	// the data is there when the edit returns
 	ok(t, p.Merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]"))
-	c, err := p.Local("main", "/x/if[name=e0]")
+	c, err := p.GetLocal("main", "/x/if[name=e0]")
 	ok(t, err)
 	if !c.Found || !strings.Contains(c.YAML, "mtu: 1500") || !strings.Contains(c.YAML, "up:") || len(c.Stale) != 0 {
 		t.Fatalf("%+v", c)
 	}
 	hub, err := p.Get("main", "/x")
 	ok(t, err)
-	local, err := p.Local("main", "/x")
+	local, err := p.GetLocal("main", "/x")
 	ok(t, err)
 	if local.YAML != hub.YAML {
 		t.Fatalf("%q is not %q", local.YAML, hub.YAML)
 	}
-	none, err := p.Local("main", "/x/none")
+	none, err := p.GetLocal("main", "/x/none")
 	ok(t, err)
 	if none.Found {
 		t.Fatalf("%+v", none)
 	}
 	for _, pattern := range []string{"/x/if", "/x/*/z", "y"} {
-		_, err = p.SubscribeKept("main", pattern)
+		_, err = p.SubscribeLocal("main", pattern)
 		refused(t, err, ydbx.ErrInvalid, "")
 	}
-	_, err = p.SubscribeKept("nothing", "/y")
+	_, err = p.SubscribeLocal("nothing", "/y")
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	for _, path := range []string{"/y", "/x/*", "x"} {
-		_, err = p.Local("main", path)
+		_, err = p.GetLocal("main", path)
 		refused(t, err, ydbx.ErrInvalid, "")
 	}
 	// a request of Start keeps data too
-	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqSubscribe, Datastore: "main", Path: "/z", Keep: true})
+	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqSubscribe, Datastore: "main", Path: "/z", Local: true})
 	ok(t, err)
 	ok(t, wait(t, reply).Err)
-	_, err = p.Local("main", "/z")
+	_, err = p.GetLocal("main", "/z")
 	ok(t, err)
 	ok(t, p.Unsubscribe(sub))
-	_, err = p.Local("main", "/x")
+	_, err = p.GetLocal("main", "/x")
 	refused(t, err, ydbx.ErrInvalid, "")
 }

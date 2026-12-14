@@ -10,13 +10,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
-- **Local data of a peer** (`ydb`): `Peer::subscribe_kept` keeps the data of a
-  subscription in the peer, and `Peer::local` reads it without a message to the hub.
-  `Request::Subscribe` has the new field `keep`, so a struct literal needs it
+- **Local data of a peer** (`ydb`): `Peer::subscribe_local` keeps the data of a
+  subscription in the peer, and `Peer::get_local` reads it without a message to the hub.
+  `Request::Subscribe` has the new field `local`, so a struct literal needs it
   (docs/local-data-design.md).
-- **Local data** in `libydbx` and the packages: `ydbx_subscribe_kept`, `ydbx_local` and the
-  flag `YDBX_KEEP` in C, `subscribe_kept` and `local` in C++ and Python, `SubscribeKept` and
-  `Local` in Go, and the option `keep` of `subscribe` and `local` in Node.
+- **Local data** in `libydbx` and the packages: `ydbx_subscribe_local`, `ydbx_get_local` and the
+  flag `YDBX_LOCAL` in C, `subscribe_local` and `get_local` in C++ and Python, `SubscribeLocal` and
+  `GetLocal` in Go, and the option `local` of `subscribe` and `getLocal` in Node.
 - **Requests that do not block** (`ydb`): `Peer::start` sends a `Request` and returns its id.
   The reply arrives from `Peer::poll` as `Incoming::Reply`. `Peer::cancel` drops a call.
   `Incoming` has a new variant, so a program that matches all variants must add an arm.

@@ -141,7 +141,7 @@ struct Request {
     std::vector<Change> changes{};
     bool ignore_not_owner = false;
     bool initial = true;
-    bool keep = false; // Subscribe: keep the data in the peer, for local()
+    bool local = false; // Subscribe: keep the data in the peer, for get_local()
     std::uint64_t sub = 0;
     std::chrono::milliseconds timeout{5000};
 };
@@ -316,17 +316,17 @@ public:
         return sub;
     }
     // Subscribe, and keep the data in the peer. It keeps only what the pattern matches.
-    std::uint64_t subscribe_kept(const std::string &datastore, const std::string &pattern) {
+    std::uint64_t subscribe_local(const std::string &datastore, const std::string &pattern) {
         std::uint64_t sub = 0;
-        detail::check(ydbx_subscribe_kept(peer_.get(), detail::c(datastore),
+        detail::check(ydbx_subscribe_local(peer_.get(), detail::c(datastore),
                                           detail::c(pattern), &sub));
         return sub;
     }
     // The data that the peer keeps at `path`. No message goes to the hub. It throws
-    // Invalid if no kept subscription has the path.
-    Content local(const std::string &datastore, const std::string &path) {
+    // Invalid if no local subscription has the path.
+    Content get_local(const std::string &datastore, const std::string &path) {
         ydbx_content *out = nullptr;
-        detail::check(ydbx_local(peer_.get(), detail::c(datastore), detail::c(path), &out));
+        detail::check(ydbx_get_local(peer_.get(), detail::c(datastore), detail::c(path), &out));
         detail::Owned<ydbx_content, ydbx_content_free> found(out);
         return detail::content(*found);
     }
@@ -367,7 +367,7 @@ public:
         r.on_lost = static_cast<int>(request.on_lost);
         r.changes = list.data();
         r.change_count = list.size();
-        r.flags = flags(request.ignore_not_owner) | (request.keep ? YDBX_KEEP : 0u);
+        r.flags = flags(request.ignore_not_owner) | (request.local ? YDBX_LOCAL : 0u);
         r.initial = request.initial;
         r.sub = request.sub;
         r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());

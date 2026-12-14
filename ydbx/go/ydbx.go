@@ -201,7 +201,7 @@ type Request struct {
 	Changes               []Change
 	IgnoreNotOwner        bool
 	NoInitial             bool // ReqSubscribe: no data of now
-	Keep                  bool // ReqSubscribe: keep the data in the peer, for Local
+	Local                 bool // ReqSubscribe: keep the data in the peer, for GetLocal
 	Sub                   uint64
 	Timeout               time.Duration // ReqCall, 0: 5 s
 }
@@ -474,8 +474,8 @@ func (p *Peer) start(ctx context.Context, r Request,
 	if r.IgnoreNotOwner {
 		request.flags = C.YDBX_IGNORE_NOT_OWNER
 	}
-	if r.Keep {
-		request.flags |= C.YDBX_KEEP
+	if r.Local {
+		request.flags |= C.YDBX_LOCAL
 	}
 	request.initial = cbool(!r.NoInitial)
 	request.sub = C.uint64_t(r.Sub)
@@ -783,23 +783,23 @@ func (p *Peer) Subscribe(datastore, pattern string, initial bool) (uint64, error
 	return uint64(sub), err
 }
 
-// SubscribeKept subscribes, and keeps the data in the peer for Local. The peer keeps only
-// what the pattern matches. Two kept subscriptions must not be able to have the same data.
-func (p *Peer) SubscribeKept(datastore, pattern string) (uint64, error) {
+// SubscribeLocal subscribes, and keeps the data in the peer for GetLocal. The peer keeps only
+// what the pattern matches. Two local subscriptions must not be able to have the same data.
+func (p *Peer) SubscribeLocal(datastore, pattern string) (uint64, error) {
 	var sub C.uint64_t
 	err := p.on2(datastore, pattern, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
-		return C.ydbx_subscribe_kept(peer, d, at, &sub)
+		return C.ydbx_subscribe_local(peer, d, at, &sub)
 	})
 	return uint64(sub), err
 }
 
-// Local reads the data that the peer keeps at path. No message goes to the hub. The
-// error is ErrInvalid if no kept subscription has the path. The Version is empty.
-func (p *Peer) Local(datastore, path string) (Content, error) {
+// GetLocal reads the data that the peer keeps at path. No message goes to the hub. The
+// error is ErrInvalid if no local subscription has the path. The Version is empty.
+func (p *Peer) GetLocal(datastore, path string) (Content, error) {
 	var content Content
 	err := p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
 		var out *C.ydbx_content
-		status := C.ydbx_local(peer, d, at, &out)
+		status := C.ydbx_get_local(peer, d, at, &out)
 		if status == C.YDBX_OK {
 			content = contentOf(out)
 			C.ydbx_content_free(out)
