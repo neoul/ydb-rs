@@ -218,7 +218,7 @@ type: request
 op: edit
 datastore: operational
 edits:
-  - {op: merge, path: "/interfaces/interface[name=eth0]/oper-status", payload: up}
+  - {edit: merge, path: "/interfaces/interface[name=eth0]/oper-status", payload: up}
 ```
 
 A datastore has these settings. The hub reads them at start.

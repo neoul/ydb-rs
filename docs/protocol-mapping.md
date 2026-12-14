@@ -133,7 +133,7 @@ id: 12
 op: edit
 datastore: running
 edits:
-  - op: merge
+  - edit: merge
     path: /interfaces/interface[name=eth0]
     payload: {enabled: "false"}
 ```
