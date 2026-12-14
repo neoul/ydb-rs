@@ -43,7 +43,7 @@ class LocalTest(HubTest):
         with self.assertRaises(ydbx.Invalid):
             p.local("main", "/x")
         p.subscribe_kept("main", "/x/**")
-        for pattern in ("/x/if", "/y/*/z", "y"):
+        for pattern in ("/x/if", "/x/*/z", "y"):
             with self.assertRaises(ydbx.Invalid):
                 p.subscribe_kept("main", pattern)
         with self.assertRaises(ydbx.Remote) as refused:

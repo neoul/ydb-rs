@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::hub::path::{parse_path, parse_pattern, starts_with, to_string, Seg as Part};
+use super::hub::path::{
+    literal_prefix, parse_path, parse_pattern, relevant, same, starts_with, to_string, Seg as Part,
+};
 use super::hub::store::{node_of, value_of_json};
 use super::wire::{self, Value};
 use crate::error::{Error, Result};
@@ -14,10 +16,10 @@ use crate::node::Node;
 use crate::path::{Path, Seg};
 use crate::{yang, Ydb};
 
-/// A kept subscription: its number and the top of its data.
+/// A kept subscription: its number and its pattern.
 struct Kept {
     sub: u64,
-    root: Vec<String>,
+    pattern: Vec<Part>,
 }
 
 struct Tree {
@@ -46,15 +48,45 @@ fn touch(a: &[String], b: &[String]) -> bool {
     starts_with(a, b) || starts_with(b, a)
 }
 
+/// True if the pattern matches the node at `path`, not a node above or below it.
+fn matches(pattern: &[Part], path: &[String]) -> bool {
+    match (pattern.first(), path.first()) {
+        (None, None) => true,
+        (Some(Part::Any), _) => {
+            matches(&pattern[1..], path) || (!path.is_empty() && matches(pattern, &path[1..]))
+        }
+        (Some(Part::One), Some(_)) => matches(&pattern[1..], &path[1..]),
+        (Some(Part::Lit(l)), Some(p)) => same(l, p) && matches(&pattern[1..], &path[1..]),
+        _ => false,
+    }
+}
+
+/// True if `path` is a node that the pattern matches, or is below one.
+fn holds(pattern: &[Part], path: &[String]) -> bool {
+    (0..=path.len()).any(|n| matches(pattern, &path[..n]))
+}
+
+/// True if a node of one pattern can be a node of the other, or be above or below one.
+/// Then the hub sends a change of that data for each of the two subscriptions.
+fn clash(a: &[Part], b: &[Part]) -> bool {
+    match (a.first(), b.first()) {
+        (None, _) | (_, None) => true,
+        (Some(Part::Any), _) => clash(&a[1..], b) || clash(a, &b[1..]),
+        (_, Some(Part::Any)) => clash(a, &b[1..]) || clash(&a[1..], b),
+        (Some(Part::Lit(x)), Some(Part::Lit(y))) => same(x, y) && clash(&a[1..], &b[1..]),
+        _ => clash(&a[1..], &b[1..]),
+    }
+}
+
 impl Tree {
     /// True if `path` is in the data of a kept subscription.
     fn holds(&self, path: &[String]) -> bool {
-        self.kept.iter().any(|k| starts_with(path, &k.root))
+        self.kept.iter().any(|k| holds(&k.pattern, path))
     }
 
-    /// True if `path` is above the data of a kept subscription.
-    fn leads(&self, path: &[String]) -> bool {
-        self.kept.iter().any(|k| starts_with(&k.root, path))
+    /// True if `path` is in the data of a kept subscription, or is above such data.
+    fn touches(&self, path: &[String]) -> bool {
+        self.kept.iter().any(|k| relevant(&k.pattern, path))
     }
 
     fn delete(&mut self, path: &[String]) {
@@ -98,7 +130,7 @@ impl Tree {
             if self.holds(&parts) {
                 continue;
             }
-            if self.leads(&parts) && child.is_branch() {
+            if self.touches(&parts) && child.is_branch() {
                 self.unheld(child, &path, &entry_keys, gone);
             } else {
                 gone.push(text);
@@ -108,36 +140,23 @@ impl Tree {
 }
 
 impl Local {
-    /// The top of the data of a new kept subscription to `pattern`. The pattern is a
-    /// path, or a path and `/**`. It must not touch the data of another one.
-    pub(crate) fn top(&self, datastore: &str, pattern: &str) -> Result<Vec<String>> {
-        let mut parts = parse_pattern(pattern).map_err(invalid)?;
-        if parts.last() == Some(&Part::Any) {
-            parts.pop();
-        }
-        let root = parts
-            .into_iter()
-            .map(|p| match p {
-                Part::Lit(l) => Ok(l),
-                _ => Err(invalid(format!(
-                    "`{pattern}`: a kept subscription has a wildcard only as `/**` at its end"
-                ))),
-            })
-            .collect::<Result<Vec<String>>>()?;
+    /// The pattern of a new kept subscription. It must not have data that another one
+    /// can have: the hub sends each change one time for each subscription.
+    pub(crate) fn pattern(&self, datastore: &str, pattern: &str) -> Result<Vec<Part>> {
+        let parts = parse_pattern(pattern).map_err(invalid)?;
         let other = self
             .trees
             .get(datastore)
-            .and_then(|t| t.kept.iter().find(|k| touch(&k.root, &root)));
+            .and_then(|t| t.kept.iter().find(|k| clash(&k.pattern, &parts)));
         match other {
-            Some(k) => Err(invalid(format!(
-                "`{pattern}` touches the kept subscription to `{}`",
-                to_string(&k.root)
+            Some(_) => Err(invalid(format!(
+                "`{pattern}` can have the data of another kept subscription"
             ))),
-            None => Ok(root),
+            None => Ok(parts),
         }
     }
 
-    pub(crate) fn add(&mut self, datastore: &str, sub: u64, root: Vec<String>) {
+    pub(crate) fn add(&mut self, datastore: &str, sub: u64, pattern: Vec<Part>) {
         let tree = self
             .trees
             .entry(datastore.to_owned())
@@ -146,16 +165,17 @@ impl Local {
                 kept: Vec::new(),
                 stale: BTreeSet::new(),
             });
-        tree.kept.push(Kept { sub, root });
+        tree.kept.push(Kept { sub, pattern });
     }
 
     /// End the kept subscription `sub`, if there is one, and remove its data.
     pub(crate) fn remove(&mut self, sub: u64) {
         for tree in self.trees.values_mut() {
             if let Some(at) = tree.kept.iter().position(|k| k.sub == sub) {
-                let root = tree.kept.remove(at).root;
-                tree.delete(&root);
-                tree.stale.retain(|s| !starts_with(s, &root));
+                tree.kept.remove(at);
+                tree.prune(&Path::root());
+                let marks = std::mem::take(&mut tree.stale);
+                tree.stale = marks.into_iter().filter(|m| tree.touches(m)).collect();
             }
         }
         self.trees.retain(|_, t| !t.kept.is_empty());
@@ -215,7 +235,7 @@ impl Local {
         let tree = self
             .trees
             .get_mut(datastore)
-            .filter(|t| t.kept.iter().any(|k| touch(&k.root, &parts)))
+            .filter(|t| t.touches(&parts))
             .ok_or_else(|| {
                 invalid(format!(
                     "no kept subscription of `{datastore}` has `{path}`"
@@ -227,15 +247,17 @@ impl Local {
                 .map(Node::to_json),
             _ => tree.db.to_json(&to_string(&parts)),
         };
-        let marks: Vec<&Vec<String>> = if lost {
-            tree.kept.iter().map(|k| &k.root).collect()
+        // after a loss, all the data of each subscription is stale
+        let marks: Vec<Vec<String>> = if lost {
+            let tops = tree.kept.iter().map(|k| literal_prefix(&k.pattern));
+            tops.collect::<BTreeSet<_>>().into_iter().collect()
         } else {
-            tree.stale.iter().collect()
+            tree.stale.iter().cloned().collect()
         };
         Ok(Found {
             yaml: json.map(|j| wire::emit(&value_of_json(&j))),
             stale: marks
-                .into_iter()
+                .iter()
                 .filter(|m| touch(m, &parts))
                 .map(|m| to_string(m))
                 .collect(),

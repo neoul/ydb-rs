@@ -315,7 +315,7 @@ public:
                                      initial, &sub));
         return sub;
     }
-    // Subscribe, and keep the data in the peer. `pattern` is a path, or a path and "/**".
+    // Subscribe, and keep the data in the peer. It keeps only what the pattern matches.
     std::uint64_t subscribe_kept(const std::string &datastore, const std::string &pattern) {
         std::uint64_t sub = 0;
         detail::check(ydbx_subscribe_kept(peer_.get(), detail::c(datastore),

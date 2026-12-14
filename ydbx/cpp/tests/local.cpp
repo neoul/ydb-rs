@@ -22,7 +22,7 @@ int main() {
     CHECK(!p.local("main", "/x/if[name=e1]").yaml);
 
     THROWS(p.subscribe_kept("main", "/x/if"), ydbx::Invalid, "");
-    THROWS(p.subscribe_kept("main", "/y/*/z"), ydbx::Invalid, "");
+    THROWS(p.subscribe_kept("main", "/x/*/z"), ydbx::Invalid, "");
     THROWS(p.subscribe_kept("nothing", "/y"), ydbx::Remote, "bad_value");
     THROWS(p.local("main", "/y"), ydbx::Invalid, "");
     THROWS(p.local("main", "/x/*"), ydbx::Invalid, "");

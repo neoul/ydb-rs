@@ -192,9 +192,9 @@ ydbx_status ydbx_subscribe(ydbx_peer *peer, const char *datastore, const char *p
                            int initial, uint64_t *sub);
 ydbx_status ydbx_unsubscribe(ydbx_peer *peer, uint64_t sub);
 
-/* Subscribe, and keep the data in the peer. `pattern` is a path, or a path that ends
- * with the wildcard of two stars. The content of now comes first. Two kept subscriptions
- * must not touch the same data. */
+/* Subscribe, and keep the data in the peer. The content of now comes first. The peer
+ * keeps only what the pattern matches. Two kept subscriptions must not be able to have
+ * the same data. */
 ydbx_status ydbx_subscribe_kept(ydbx_peer *peer, const char *datastore, const char *pattern,
                                 uint64_t *sub);
 /* Read the data that the peer keeps at `path`. No message goes to the hub. It is

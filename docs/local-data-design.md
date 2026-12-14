@@ -104,19 +104,20 @@ A subscription without `keep` works as today.
 ## Rules of the local tree
 
 - There is one tree for each datastore. It has no schema.
-- A kept pattern is a path, or a path and `/**`. Another wildcard is an error (my call):
-  the peer would have to cut data inside the lists.
-- The tree holds only what a kept pattern covers. The hub can send more than the pattern,
-  so the peer cuts off the rest. The key leaves of a list entry stay.
+- A kept pattern can have each wildcard of a subscription (owner).
+- The tree holds only what a kept pattern matches. The hub can send more than the pattern,
+  so the peer cuts off the rest. The key leaves of a list entry stay. A read of a path
+  above the matched data gives only the kept part.
 - A kept subscription always asks for the content of now and for tags. It is complete
   after `synced`. The program gets the events as it does without `keep`.
 - A `change` merges its payload at its path, or deletes the path.
 - The peer changes the tree when it reads a message from the socket. This also happens
   while a function of `Peer` waits. So `local` can be newer than the last event that the
   program took.
-- Two kept subscriptions of one peer must not overlap in one datastore. The second one is
-  an error, because each change would come two times. A subscription without `keep` can
-  overlap.
+- Two kept subscriptions of one peer must not be able to have the same data in one
+  datastore. The second one is an error, because each change would come two times.
+  `/a/*/x` and `/a/*/y` are good together. `/a/**` and `/a/b` are not. A subscription
+  without `keep` can overlap.
 - If the hub refuses a kept subscription, or its reply does not come, it keeps nothing.
 - A `stale` notification marks the path. A change at or above the path removes the mark.
 - When the connection is lost, the data stays and all of it is stale. `Peer` does not
@@ -153,7 +154,9 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 
 ## Remaining work
 
-- A kept pattern with a wildcard that is not `/**` at the end.
+- A sequence without keys above the matched data of a pattern. The peer cannot know the
+  keys of its entries, so it cuts them off, and the content of now of two subscriptions
+  adds its entries two times. A list that a schema or a path with a predicate made has keys.
 - The hub adds the tags to a payload for each change, also for a program that keeps
   nothing. The cost was not measured.
 - The order of a user-ordered list that a path makes first. The path does not say

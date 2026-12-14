@@ -249,7 +249,7 @@ test("local data", async (t) => {
   assert.deepEqual(e0.stale, []);
   assert.equal((await p.local("main", "/x")).yaml, (await p.get("main", "/x")).yaml);
   assert.equal((await p.local("main", "/x/none")).yaml, null);
-  for (const pattern of ["/x/if", "/y/*/z", "y"]) {
+  for (const pattern of ["/x/if", "/x/*/z", "y"]) {
     await refused(p.subscribe("main", pattern, { keep: true }), "invalid");
   }
   await refused(p.subscribe("nothing", "/y", { keep: true }), "remote", "bad_value");

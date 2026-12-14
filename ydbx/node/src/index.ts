@@ -247,7 +247,7 @@ export class Peer {
   sendEvent(datastore: string, path: string, yaml: string): Promise<void> {
     return this.#do("sendEvent", [datastore, path, yaml]);
   }
-  // With `keep`, the peer keeps the data for local(). The pattern is then a path, or a path and "/**".
+  // With `keep`, the peer keeps what the pattern matches, for local().
   subscribe(
     datastore: string,
     pattern: string,

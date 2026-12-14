@@ -307,8 +307,6 @@ fn a_program_gets_the_events_of_a_kept_subscription_without_tags() {
 fn a_kept_subscription_that_cannot_work_is_refused() {
     let hub = Hub::start(HubOptions::default());
     let mut ui = hub.peer("ui");
-    invalid(ui.subscribe_kept("main", "/a/*/b"));
-    invalid(ui.subscribe_kept("main", "/**/b"));
     invalid(ui.subscribe_kept("main", "a"));
     invalid(ui.local("main", "/a"));
     ui.subscribe_kept("main", "/a/b/**").unwrap();
@@ -317,6 +315,15 @@ fn a_kept_subscription_that_cannot_work_is_refused() {
     invalid(ui.subscribe_kept("main", "/a/b/c"));
     invalid(ui.subscribe_kept("main", "/a/b"));
     ui.subscribe_kept("main", "/a/c").unwrap();
+    // patterns with a wildcard: they are refused only if they can have the same data
+    ui.subscribe_kept("main", "/w/*/x").unwrap();
+    ui.subscribe_kept("main", "/w/*/y").unwrap();
+    invalid(ui.subscribe_kept("main", "/w/k/x/z"));
+    invalid(ui.subscribe_kept("main", "/w/**"));
+    invalid(ui.subscribe_kept("main", "/**/y"));
+    invalid(ui.subscribe_kept("main", "/w"));
+    invalid(ui.local("main", "/w/k/z"));
+    assert_eq!(ui.local("main", "/w/k/x").unwrap().yaml, None);
     ui.subscribe_kept("other", "/a/b").unwrap_err();
     invalid(ui.local("other", "/a/b"));
     // what is not kept is not "no data"
@@ -326,6 +333,107 @@ fn a_kept_subscription_that_cannot_work_is_refused() {
     invalid(ui.local("main", "a"));
     assert_eq!(ui.local("main", "/a").unwrap().yaml, None);
     assert_eq!(ui.local("main", "/a/b/c/d").unwrap().yaml, None);
+}
+
+#[test]
+fn a_pattern_with_a_wildcard_keeps_only_what_it_matches() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
+    p.claim("main", "/", 0, "stale").unwrap();
+    // the path makes a list with the key `name`
+    p.merge(
+        "main",
+        "/a/if[name=e0]",
+        "{mtu: 1500, up: true, st: {rx: 1, tx: 2}}",
+        false,
+    )
+    .unwrap();
+    p.merge("main", "/a/if[name=e0]/addr[ip=1]/len", "8", false)
+        .unwrap();
+    let mtu = ui.subscribe_kept("main", "/a/if/*/mtu").unwrap();
+    ui.subscribe_kept("main", "/a/if/*/st/**").unwrap();
+    ui.subscribe_kept("main", "/a/if/*/addr/*/len").unwrap();
+    let held = [
+        "/a/if[name=e0]/mtu",
+        "/a/if[name=e0]/st",
+        "/a/if[name=e0]/st/rx",
+        "/a/if[name=e0]/addr[ip=1]/len",
+        "/a/if[name=e1]/mtu",
+        "/a/if[name=e1]/st",
+        "/a/if[name=e1]/addr[ip=2]/len",
+    ];
+    let check = |ui: &mut Peer, step: &str| {
+        same(ui, "main", &held);
+        let all = ui.local("main", "/").unwrap().yaml.unwrap_or_default();
+        assert!(
+            !all.contains("up") && !all.contains("other"),
+            "{step}: {all}"
+        );
+    };
+    check(&mut ui, "first");
+    let steps: [&dyn Fn(&mut Peer); 8] = [
+        &|p| {
+            p.merge("main", "/a/if[name=e0]/mtu", "9000", false)
+                .unwrap()
+        },
+        &|p| {
+            p.merge(
+                "main",
+                "/a/if[name=e0]",
+                "{up: false, st: {rx: 5}, other: 1}",
+                false,
+            )
+            .unwrap()
+        },
+        &|p| {
+            let yaml = "if: [{name: e1, mtu: 1, up: true, st: {tx: 1}}]";
+            p.merge("main", "/a", yaml, false).unwrap()
+        },
+        &|p| {
+            p.merge(
+                "main",
+                "/",
+                "{a: {if: [{name: e0, mtu: 2, up: true}]}, other: 1}",
+                false,
+            )
+            .unwrap()
+        },
+        &|p| {
+            p.merge(
+                "main",
+                "/a/if[name=e1]/addr[ip=2]",
+                "{len: 24, other: x}",
+                false,
+            )
+            .unwrap()
+        },
+        &|p| p.delete("main", "/a/if[name=e0]/st/rx").unwrap(),
+        &|p| {
+            p.edit(
+                "main",
+                &[Edit::replace("/a/if[name=e1]", "{mtu: 7, up: true}")],
+                false,
+            )
+            .unwrap()
+        },
+        &|p| p.delete("main", "/a/if[name=e0]").unwrap(),
+    ];
+    for (i, step) in steps.iter().enumerate() {
+        step(&mut p);
+        check(&mut ui, &i.to_string());
+    }
+    // what a pattern does not match is not kept
+    invalid(ui.local("main", "/a/if[name=e1]/up"));
+    // the end of one subscription removes only its data
+    ui.unsubscribe(mtu).unwrap();
+    invalid(ui.local("main", "/a/if[name=e1]/mtu"));
+    same(
+        &mut ui,
+        "main",
+        &["/a/if[name=e1]/st", "/a/if[name=e1]/addr[ip=2]/len"],
+    );
+    let all = ui.local("main", "/").unwrap().yaml.unwrap();
+    assert!(!all.contains("mtu"), "{all}");
 }
 
 #[test]

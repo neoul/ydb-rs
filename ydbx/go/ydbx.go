@@ -783,8 +783,8 @@ func (p *Peer) Subscribe(datastore, pattern string, initial bool) (uint64, error
 	return uint64(sub), err
 }
 
-// SubscribeKept subscribes, and keeps the data in the peer for Local. The pattern is a
-// path, or a path and "/**". Two kept subscriptions must not touch the same data.
+// SubscribeKept subscribes, and keeps the data in the peer for Local. The peer keeps only
+// what the pattern matches. Two kept subscriptions must not be able to have the same data.
 func (p *Peer) SubscribeKept(datastore, pattern string) (uint64, error) {
 	var sub C.uint64_t
 	err := p.on2(datastore, pattern, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {

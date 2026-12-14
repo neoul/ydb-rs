@@ -227,7 +227,7 @@ pub enum Request {
         /// Send the current content first, then `Synced`.
         initial: bool,
         /// Keep the data in the peer, for [`Peer::local`]. The current content always
-        /// comes first then. The pattern is a path, or a path and `/**`.
+        /// comes first then.
         keep: bool,
     },
     /// [`Peer::unsubscribe`].
@@ -868,7 +868,7 @@ impl Peer {
                 pattern,
                 keep: true,
                 ..
-            } => Some((datastore.clone(), self.local.top(datastore, pattern)?)),
+            } => Some((datastore.clone(), self.local.pattern(datastore, pattern)?)),
             _ => None,
         };
         let ends = match &request {
@@ -1053,9 +1053,9 @@ impl Peer {
     }
 
     /// Subscribe, and keep the data in the peer for [`Peer::local`]
-    /// (docs/local-data-design.md). `pattern` is a path, or a path and `/**`. The current
-    /// content comes first, then `Synced`. Two kept subscriptions must not touch the same
-    /// data of one datastore.
+    /// (docs/local-data-design.md). The current content comes first, then `Synced`. The
+    /// peer keeps only what the pattern matches. Two kept subscriptions of one datastore
+    /// must not be able to have the same data.
     pub fn subscribe_kept(&mut self, datastore: &str, pattern: &str) -> Result<u64> {
         let request = Request::Subscribe {
             datastore: datastore.into(),

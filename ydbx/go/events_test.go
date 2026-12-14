@@ -464,7 +464,7 @@ func TestLocalData(t *testing.T) {
 	if none.Found {
 		t.Fatalf("%+v", none)
 	}
-	for _, pattern := range []string{"/x/if", "/y/*/z", "y"} {
+	for _, pattern := range []string{"/x/if", "/x/*/z", "y"} {
 		_, err = p.SubscribeKept("main", pattern)
 		refused(t, err, ydbx.ErrInvalid, "")
 	}

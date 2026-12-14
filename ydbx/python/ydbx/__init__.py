@@ -324,8 +324,8 @@ class Peer:
         return sub.value
 
     def subscribe_kept(self, datastore, pattern):
-        """Subscribe, and keep the data in the peer for `local()`. `pattern` is a path,
-        or a path and `/**`."""
+        """Subscribe, and keep the data in the peer for `local()`. The peer keeps only
+        what the pattern matches."""
         sub = ctypes.c_uint64()
         self._call(lib.ydbx_subscribe_kept, _bytes(datastore), _bytes(pattern),
                    ctypes.byref(sub))

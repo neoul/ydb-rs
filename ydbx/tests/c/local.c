@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
 
     /* what it refuses */
     FAILS(ydbx_subscribe_kept(p, "main", "/x/if", &other), YDBX_INVALID, NULL);
-    FAILS(ydbx_subscribe_kept(p, "main", "/y/*/z", &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_subscribe_kept(p, "main", "/x/*/z", &other), YDBX_INVALID, NULL);
     FAILS(ydbx_subscribe_kept(p, "nothing", "/y", &other), YDBX_REMOTE, "bad_value");
     FAILS(ydbx_subscribe_kept(p, "main", NULL, &other), YDBX_INVALID, NULL);
     FAILS(ydbx_subscribe_kept(p, "main", "/y", NULL), YDBX_INVALID, NULL);
