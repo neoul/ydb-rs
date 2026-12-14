@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::hub::path::{
     literal_prefix, parse_path, parse_pattern, relevant, same, starts_with, to_string, Seg as Part,
 };
-use super::hub::store::{node_of, value_of_json};
+use super::hub::store::{node_of, value_of_json, with_tags};
 use super::wire::{self, Value};
 use crate::error::{Error, Result};
 use crate::node::Node;
@@ -20,6 +20,9 @@ use crate::{yang, Ydb};
 struct Kept {
     sub: u64,
     pattern: Vec<Part>,
+    /// The hub sends the content of now again. The first message of it removes the data
+    /// that the subscription has from before.
+    again: bool,
 }
 
 struct Tree {
@@ -79,6 +82,22 @@ fn clash(a: &[Part], b: &[Part]) -> bool {
 }
 
 impl Tree {
+    /// Remove the data that `sub` has from before the peer subscribed again.
+    fn renew(&mut self, sub: u64) {
+        let Some(at) = self.kept.iter().position(|k| k.sub == sub && k.again) else {
+            return;
+        };
+        let mut kept = self.kept.remove(at);
+        self.prune(&Path::root());
+        let marks = std::mem::take(&mut self.stale);
+        self.stale = marks
+            .into_iter()
+            .filter(|m| !relevant(&kept.pattern, m))
+            .collect();
+        kept.again = false;
+        self.kept.insert(at, kept);
+    }
+
     /// True if `path` is in the data of a local subscription.
     fn holds(&self, path: &[String]) -> bool {
         self.kept.iter().any(|k| holds(&k.pattern, path))
@@ -165,7 +184,11 @@ impl Local {
                 kept: Vec::new(),
                 stale: BTreeSet::new(),
             });
-        tree.kept.push(Kept { sub, pattern });
+        tree.kept.push(Kept {
+            sub,
+            pattern,
+            again: false,
+        });
     }
 
     /// End the local subscription `sub`, if there is one, and remove its data.
@@ -179,6 +202,36 @@ impl Local {
             }
         }
         self.trees.retain(|_, t| !t.kept.is_empty());
+    }
+
+    /// The peer subscribes again for `sub`, and the hub sends the content of now.
+    pub(crate) fn again(&mut self, sub: u64) {
+        let all = self.trees.values_mut().flat_map(|t| t.kept.iter_mut());
+        for k in all.filter(|k| k.sub == sub) {
+            k.again = true;
+        }
+    }
+
+    /// The content of now of `sub` is complete.
+    pub(crate) fn synced(&mut self, sub: u64) {
+        for tree in self.trees.values_mut() {
+            tree.renew(sub);
+        }
+    }
+
+    /// The data at `path` with the tags of its lists, if a local subscription has the
+    /// path and all that is below it. The inner `None` means that no data is there.
+    pub(crate) fn held(&self, datastore: &str, path: &str) -> Option<Option<Value>> {
+        let parts = parse_path(path).ok()?;
+        let tree = self.trees.get(datastore).filter(|t| t.holds(&parts))?;
+        let node = match parts.as_slice() {
+            [] => Some(tree.db.root()).filter(|n| !n.is_empty()),
+            _ => tree
+                .db
+                .root()
+                .at_path(&Path::parse(&to_string(&parts)).ok()?),
+        };
+        Some(node.map(|n| with_tags(n, &value_of_json(&n.to_json()))))
     }
 
     fn tree_of(&mut self, datastore: &str, sub: u64) -> Option<&mut Tree> {
@@ -203,6 +256,7 @@ impl Local {
             log::warn!("ypeer: local data: bad path {path}");
             return;
         };
+        tree.renew(sub);
         tree.stale.retain(|s| !starts_with(s, &parts));
         if delete {
             return tree.delete(&parts);

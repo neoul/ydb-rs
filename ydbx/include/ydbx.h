@@ -91,7 +91,9 @@ typedef enum {
     YDBX_EVENT_CALL,       /* from, id, datastore, path, timeout_ms, yaml */
     YDBX_EVENT_CANCELLED,  /* from, id */
     YDBX_EVENT_ERROR,      /* code, message */
-    YDBX_EVENT_REPLY       /* id, reply: the reply to a request of ydbx_start */
+    YDBX_EVENT_REPLY,      /* id, reply: the reply to a request of ydbx_start */
+    YDBX_EVENT_LOST,       /* the connection is lost, and the peer connects again */
+    YDBX_EVENT_CONNECTED   /* the connection is there again, with the state of the peer */
 } ydbx_event_kind;
 
 struct ydbx_reply;

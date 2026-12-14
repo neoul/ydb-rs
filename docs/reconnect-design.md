@@ -1,6 +1,6 @@
 # A peer that connects again
 
-Status: a proposal. Nothing is built.
+Status: in work. `Peer` has steps 1 to 3 of "Order of work". Steps 4 and 5 are not built.
 
 ## Purpose
 
@@ -191,8 +191,8 @@ Each step starts with a test that fails.
 
 ## Remaining work
 
-- All of "Order of work". The hub has the rule of
-  [write-ownership-design.md](write-ownership-design.md).
+- Steps 4 and 5 of "Order of work". Until step 4, a write while the connection is lost
+  gives `NotConnected`. Until step 5, the C library has the two events and no option.
 - The program gets no event if the hub drops the restore of its data, because another
   provider is the owner now.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the

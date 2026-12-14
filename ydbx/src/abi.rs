@@ -30,6 +30,8 @@ pub enum ydbx_event_kind {
     YDBX_EVENT_CANCELLED,
     YDBX_EVENT_ERROR,
     YDBX_EVENT_REPLY,
+    YDBX_EVENT_LOST,
+    YDBX_EVENT_CONNECTED,
 }
 
 #[repr(C)]

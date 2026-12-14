@@ -198,6 +198,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.id = *id;
                 e.reply = replies.add(&mut a, result);
             }
+            Incoming::Lost => e.kind = YDBX_EVENT_LOST,
+            Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,
             Incoming::Error { code, message } => {
                 e.kind = YDBX_EVENT_ERROR;
                 e.code = a.text(code);
