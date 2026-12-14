@@ -97,14 +97,14 @@ real peers (`ydb/tests/ipc_hub.rs`).
 4. `on_not_owner: ignore` with the new meaning.
 5. Documents: [ipc-design.md](ipc-design.md) (the `edit` operation and the ownership
    rules), `CHANGELOG.md`, and the comments of the flag in `libydbx` and the packages.
+6. Measure the cost of the check for a datastore with many claims, with and without
+   foreign parts below the path, and write the result here.
 
 Each step starts with a test that fails.
 
 ## Remaining work
 
 - All of "Order of work".
-- The cost of the check for a datastore with many claims was not measured. Each entry
-  looks at each claim below its path.
 - With `ignore`, the reply does not say which parts the hub dropped.
 - A subscriber sees a `replace` with the foreign data in its payload, and cannot tell
   that this data did not change.
