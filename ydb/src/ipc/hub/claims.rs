@@ -2,7 +2,9 @@
 //! prefix wins; on one path the highest priority wins and, for equal
 //! priorities, the claim made first.
 
-use super::path::{same_path, starts_with};
+use std::collections::HashMap;
+
+use super::path::{bucket, same, same_path, starts_with};
 use crate::ipc::op::OnLost;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +28,57 @@ pub(crate) enum Zone {
     Foreign,
     /// The peer owns a part of it.
     Mixed,
+}
+
+/// The owners of the claimed paths of one datastore, as one peer sees them. It is made
+/// for one edit, so that a question about a path does not read all the claims.
+pub(crate) struct Zones {
+    nodes: Vec<ZNode>,
+}
+
+/// A level of a claimed path.
+#[derive(Default)]
+struct ZNode {
+    level: String,
+    parent: usize,
+    /// The nodes one level below, by [`bucket`].
+    kids: HashMap<String, Vec<usize>>,
+    /// The claim that owns this path: its priority, its order, and if it is of the peer.
+    best: Option<(i64, u64, bool)>,
+    /// A path below this one has an owner that is the peer, or is not.
+    own_below: bool,
+    other_below: bool,
+}
+
+impl Zones {
+    fn child(&self, at: usize, level: &str) -> Option<usize> {
+        let kids = self.nodes[at].kids.get(&bucket(level))?;
+        kids.iter()
+            .copied()
+            .find(|k| same(&self.nodes[*k].level, level))
+    }
+
+    /// Who owns the data at `path` and below it (docs/write-ownership-design.md).
+    pub(crate) fn zone(&self, path: &[String]) -> Zone {
+        let mut at = 0;
+        let mut mine = self.nodes[0].best.is_some_and(|b| b.2);
+        for level in path {
+            let Some(k) = self.child(at, level) else {
+                // no claim is at this path or below it
+                return if mine { Zone::Own } else { Zone::Foreign };
+            };
+            at = k;
+            if let Some(b) = self.nodes[at].best {
+                mine = b.2;
+            }
+        }
+        let n = &self.nodes[at];
+        match (mine, n.own_below, n.other_below) {
+            (true, _, false) => Zone::Own,
+            (false, false, _) => Zone::Foreign,
+            _ => Zone::Mixed,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -111,25 +164,66 @@ impl Claims {
         })
     }
 
-    /// Who owns the data at `path` and below it, for a write of `peer`
-    /// (docs/write-ownership-design.md).
-    pub(crate) fn zone(&self, peer: &str, datastore: &str, path: &[String]) -> Zone {
-        let mine = |p: &[String]| self.owner(datastore, p).is_some_and(|o| o.peer == peer);
-        let (mut own_below, mut other_below) = (false, false);
-        for c in &self.list {
-            if c.datastore == datastore && c.path.len() > path.len() && starts_with(&c.path, path) {
-                if mine(&c.path) {
-                    own_below = true;
-                } else {
-                    other_below = true;
-                }
+    /// True if a claim of another peer is below one of the paths. If not, a write of
+    /// `peer` at these paths has no data of another owner below it.
+    pub(crate) fn others_below<'a>(
+        &self,
+        peer: &str,
+        datastore: &str,
+        mut paths: impl Iterator<Item = &'a Vec<String>> + Clone,
+    ) -> bool {
+        self.list.iter().any(|c| {
+            c.datastore == datastore
+                && c.peer != peer
+                && paths
+                    .clone()
+                    .any(|p| c.path.len() > p.len() && starts_with(&c.path, p))
+        }) && paths.next().is_some()
+    }
+
+    /// The owners of the claimed paths of `datastore`, as `peer` sees them.
+    pub(crate) fn zones(&self, peer: &str, datastore: &str) -> Zones {
+        let mut zones = Zones {
+            nodes: vec![ZNode::default()],
+        };
+        for c in self.list.iter().filter(|c| c.datastore == datastore) {
+            let mut at = 0;
+            for level in &c.path {
+                at = match zones.child(at, level) {
+                    Some(k) => k,
+                    None => {
+                        let k = zones.nodes.len();
+                        zones.nodes.push(ZNode {
+                            level: level.clone(),
+                            parent: at,
+                            ..ZNode::default()
+                        });
+                        let kids = zones.nodes[at].kids.entry(bucket(level)).or_default();
+                        kids.push(k);
+                        k
+                    }
+                };
+            }
+            // the highest priority wins and, for equal priorities, the claim made first
+            let better = zones.nodes[at]
+                .best
+                .is_none_or(|(priority, seq, _)| (c.priority, seq) > (priority, c.seq));
+            if better {
+                zones.nodes[at].best = Some((c.priority, c.seq, c.peer == peer));
             }
         }
-        match (mine(path), own_below, other_below) {
-            (true, _, false) => Zone::Own,
-            (false, false, _) => Zone::Foreign,
-            _ => Zone::Mixed,
+        // a node comes after its parent, so the last nodes are the deepest
+        for i in (1..zones.nodes.len()).rev() {
+            let n = &zones.nodes[i];
+            let (own, other) = (
+                n.own_below || n.best.is_some_and(|b| b.2),
+                n.other_below || n.best.is_some_and(|b| !b.2),
+            );
+            let parent = n.parent;
+            zones.nodes[parent].own_below |= own;
+            zones.nodes[parent].other_below |= other;
         }
+        zones
     }
 
     /// Another claim on exactly this path.

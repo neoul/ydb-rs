@@ -105,6 +105,9 @@ impl Hub {
     ) -> Result<bool, Fault> {
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let claims = &self.claims;
+        // most edits have no claim of another peer below their paths
+        let owner = owner
+            .filter(|(peer, _)| claims.others_below(peer, datastore, list.iter().map(|e| &e.1)));
         let Some((peer, ignore)) = owner else {
             let done = s.edit(list).map_err(refused)?;
             let changed = !done.is_empty();
@@ -113,7 +116,8 @@ impl Hub {
             }
             return Ok(changed);
         };
-        let zone = |path: &[String]| claims.zone(peer, datastore, path);
+        let zones = claims.zones(peer, datastore);
+        let zone = |path: &[String]| zones.zone(path);
         // the paths with the data of another owner below them
         let above: Vec<&Vec<String>> = list
             .iter()

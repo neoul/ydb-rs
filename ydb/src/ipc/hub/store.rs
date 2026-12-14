@@ -598,8 +598,10 @@ impl TreeStore {
         }
         let after = self.parts_of(path, guard.zone);
         let differs = |a: &[(Vec<String>, Node)], b: &[(Vec<String>, Node)]| {
+            let there: std::collections::HashMap<&Vec<String>, &Node> =
+                b.iter().map(|(q, m)| (q, m)).collect();
             a.iter()
-                .filter(|(p, n)| !b.iter().any(|(q, m)| p == q && n.to_json() == m.to_json()))
+                .filter(|(p, n)| there.get(p).is_none_or(|m| n.to_json() != m.to_json()))
                 .cloned()
                 .collect::<Vec<_>>()
         };
@@ -621,12 +623,12 @@ impl TreeStore {
             });
         }
         for (p, n) in old {
-            let value = value_of_json(&n.to_json());
             self.db.put(&to_string(&p), n).map_err(refusal)?;
+            let payload = self.get(&p);
             done.push(Done {
                 path: p,
                 delete: false,
-                payload: Some(value),
+                payload,
             });
         }
         self.stale.extend(marks);

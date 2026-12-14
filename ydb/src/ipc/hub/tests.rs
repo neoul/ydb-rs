@@ -2222,3 +2222,96 @@ fn a_stale_mark_in_the_part_of_another_owner_stays() {
     get(&mut s, q, 3, "main", "/a/x");
     assert_eq!(content(&mut s, q).1, Vec::<String>::new());
 }
+
+/// The cost of an edit above the data of another owner, for docs/write-ownership-design.md:
+/// `cargo test --release -p ydb --lib measure_owner_check_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_owner_check_cost() {
+    use std::time::Instant;
+    for claims in [10usize, 100, 1_000, 10_000] {
+        let mut s = Sim::new();
+        let (p1, _) = s.provider("p1");
+        let (p2, _) = s.provider("p2");
+        s.claim(p1, 1, "/ports", 0, OnLost::Stale);
+        s.ack_ok(p1, 1);
+        for i in 0..claims {
+            s.claim(p2, 1, &format!("/ports/p{i}"), 0, OnLost::Stale);
+            s.ack_ok(p2, 1);
+            s.write(
+                p2,
+                None,
+                &format!("/ports/p{i}"),
+                "{speed: 1, state: up, rx: 0}",
+            );
+        }
+        s.write(p1, None, "/ports/mine", "{rx: 0}");
+        let cases = [
+            (
+                "merge below, own",
+                p1,
+                EditKind::Merge,
+                "/ports/mine/rx",
+                "1",
+            ),
+            (
+                "merge below, other",
+                p2,
+                EditKind::Merge,
+                "/ports/p0/rx",
+                "1",
+            ),
+            (
+                "merge above",
+                p1,
+                EditKind::Merge,
+                "/ports",
+                "mine: {rx: 1}",
+            ),
+            (
+                "replace above",
+                p1,
+                EditKind::Replace,
+                "/ports",
+                "mine: {rx: 1}",
+            ),
+        ];
+        for (name, peer, kind, path, yaml) in cases {
+            let rounds = if claims > 1_000 { 3 } else { 20 };
+            let t = Instant::now();
+            for _ in 0..rounds {
+                one(&mut s, peer, 9, kind, path, Some(yaml), false);
+                s.ack_ok(peer, 9);
+            }
+            println!("{claims:>6} claims, {name:<18}: {:?}", t.elapsed() / rounds);
+        }
+    }
+}
+
+#[test]
+fn of_two_parts_of_other_owners_only_the_changed_one_is_refused_or_put_back() {
+    let (mut s, p1, _, ui) = nested();
+    let (p3, _) = s.provider("p3");
+    s.claim(p3, 1, "/a/c", 0, OnLost::Stale);
+    s.ack_ok(p3, 1);
+    s.write(p3, None, "/a/c/k", "7");
+    drain(&mut s, ui);
+    let yaml = "{x: 5, b: {z: 9}, c: {k: 0}}";
+    one(&mut s, p1, 5, EditKind::Merge, "/a", Some(yaml), false);
+    match s.take(p1) {
+        Message::Reply { reply, .. } => {
+            assert_eq!(reply.result.unwrap_err().0, Code::NotOwner);
+            assert_eq!(reply.detail.unwrap().error_path.as_deref(), Some("/a/c"));
+        }
+        other => panic!("{other:?}"),
+    }
+    one(&mut s, p1, 6, EditKind::Merge, "/a", Some(yaml), true);
+    s.ack_ok(p1, 6);
+    assert_eq!(
+        content_of(&mut s, p1, "/a"),
+        Some(v("{b: {z: 9}, c: {k: 7}, x: 5, y: 2}"))
+    );
+    let (changes, _) = drain(&mut s, ui);
+    assert!(changes.iter().all(|(p, _)| p != "/a/b"), "{changes:?}");
+    assert_eq!(changes.last(), Some(&("/a/c".to_owned(), false)));
+}

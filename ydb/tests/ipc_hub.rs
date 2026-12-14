@@ -1778,3 +1778,89 @@ fn a_write_to_a_gone_hub_does_not_end_a_c_program() {
     assert!(status.success(), "{status:?}: {rest:?}");
     assert!(rest.iter().any(|l| l.contains("error: ")), "{rest:?}");
 }
+
+// A write changes only the data of its owner (docs/write-ownership-design.md).
+#[test]
+fn a_provider_writes_above_the_data_of_another_provider() {
+    const MODULE: &str = "module own { yang-version 1.1; namespace urn:own; prefix o;
+      container ifs { list if { key name; leaf name { type string; }
+        leaf mtu { type uint16; } leaf up { type boolean; } } } }";
+    for with_schema in [false, true] {
+        let dir =
+            std::env::temp_dir().join(format!("ydb-own-{}-{with_schema}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("own.yang");
+        std::fs::write(&file, MODULE).unwrap();
+        let options = || HubOptions {
+            schemas: vec![SchemaSpec {
+                name: "own".into(),
+                files: vec![file.clone()],
+                search: vec![],
+            }],
+            datastores: vec![DatastoreSpec {
+                schema: with_schema.then(|| "own".into()),
+                persist: Some(dir.join("saved")),
+                ..DatastoreSpec::owner("main")
+            }],
+            ..HubOptions::default()
+        };
+        let mtu = |p: &mut Peer, name: &str| {
+            let path = format!("/ifs/if[name={name}]/mtu");
+            p.get("main", &path).unwrap().yaml
+        };
+        {
+            let hub = Hub::start(options());
+            let (mut p1, mut p2, mut ui) = (hub.peer("p1"), hub.peer("p2"), hub.peer("ui"));
+            p1.claim("main", "/ifs", 0, "stale").unwrap();
+            p2.claim("main", "/ifs/if[name=e1]", 0, "stale").unwrap();
+            p1.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
+                .unwrap();
+            p2.merge("main", "/ifs/if[name=e1]/mtu", "9000", false)
+                .unwrap();
+            ui.subscribe("main", "/ifs/**", SubOptions::local())
+                .unwrap();
+            // a replace above the entry of p2
+            let all = [Edit::replace("/ifs", "if: [{name: e0, up: true}]")];
+            p1.edit("main", &all, false).unwrap();
+            assert_eq!(mtu(&mut p1, "e0"), None);
+            assert_eq!(mtu(&mut p1, "e1").as_deref(), Some("9000\n"));
+            // a change of the entry of p2 is refused, or dropped with `ignore`
+            let other = "if: [{name: e0, mtu: 1400}, {name: e1, mtu: 1}]";
+            let e = p1.merge("main", "/ifs", other, false).unwrap_err();
+            assert_eq!(code(e), "not_owner", "{with_schema}");
+            assert_eq!(mtu(&mut p1, "e0"), None);
+            p1.merge("main", "/ifs", other, true).unwrap();
+            assert_eq!(mtu(&mut p1, "e0").as_deref(), Some("1400\n"));
+            assert_eq!(mtu(&mut p1, "e1").as_deref(), Some("9000\n"));
+            // a subscriber that applies the messages has the content of the hub
+            let hub_now = ui.get("main", "/ifs").unwrap().yaml;
+            assert_eq!(
+                ui.read("main", "/ifs").unwrap().yaml,
+                hub_now,
+                "{with_schema}"
+            );
+            // a delete removes only the data of p1
+            p1.delete("main", "/ifs").unwrap();
+            assert_eq!(mtu(&mut p1, "e0"), None);
+            assert_eq!(mtu(&mut p1, "e1").as_deref(), Some("9000\n"));
+            let hub_now = ui.get("main", "/ifs").unwrap().yaml;
+            assert_eq!(
+                ui.read("main", "/ifs").unwrap().yaml,
+                hub_now,
+                "{with_schema}"
+            );
+        }
+        // the saved data has the same content
+        let hub = Hub::start(options());
+        let mut ui = hub.peer("ui");
+        assert_eq!(mtu(&mut ui, "e0"), None, "{with_schema}");
+        assert_eq!(
+            mtu(&mut ui, "e1").as_deref(),
+            Some("9000\n"),
+            "{with_schema}"
+        );
+        drop(hub);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
