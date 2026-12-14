@@ -1,7 +1,6 @@
 # Local data of a peer
 
-Status: the Rust `Peer`, the hub and the codec are built. The C library and the packages
-are not.
+Status: built, in the Rust `Peer`, the C library and the packages.
 
 ## Purpose
 
@@ -128,11 +127,13 @@ A subscription without `keep` works as today.
 | | Kept subscription | Local read |
 |---|---|---|
 | C | `ydbx_subscribe_kept`, flag `YDBX_KEEP` of `ydbx_request` | `ydbx_local` |
-| C++, Python | argument `keep` | `local` |
-| Go | field `Keep` of `Request`, `SubscribeKept` | `Local` |
-| Node | option `keep` | `local` |
+| C++ | `subscribe_kept`, member `keep` of `Request` | `local` |
+| Python | `subscribe_kept`, argument `keep` of `start` | `local` |
+| Go | `SubscribeKept`, field `Keep` of `Request` | `Local` |
+| Node | option `keep` of `subscribe` | `local` |
 
-No struct changes and no function changes, so `YDBX_ABI_VERSION` stays 2.
+No struct changes and no function changes, so `YDBX_ABI_VERSION` stays 2. In Node the
+worker thread holds the data, so `local` gives a `Promise`.
 
 ## Tests
 
@@ -148,11 +149,10 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 2. Done: the IPC codec reads and writes the tags of a payload.
 3. Done: the hub has the field `tags` of `subscribe`, and sends payloads with tags.
 4. Done: `Peer` has the tree, kept subscriptions and `local` (`ydb/src/ipc/local.rs`).
-5. `libydbx`, then the packages.
+5. Done: `libydbx` and the packages.
 
 ## Remaining work
 
-- Step 5 of "Order of work".
 - A kept pattern with a wildcard that is not `/**` at the end.
 - The hub adds the tags to a payload for each change, also for a program that keeps
   nothing. The cost was not measured.

@@ -1,0 +1,58 @@
+"""The local data of a peer (docs/local-data-design.md)."""
+import unittest
+
+import ydbx
+from hub import HubTest
+
+
+class LocalTest(HubTest):
+    def setUp(self):
+        super().setUp()
+        self.p = self.peer("p")
+        self.p.claim("main", "/x")
+        self.p.merge("main", "/x/if[name=e0]/mtu", "1500")
+
+    def test_a_kept_subscription_holds_the_data_of_the_hub(self):
+        p = self.p
+        sub = p.subscribe_kept("main", "/x/**")
+        self.assertTrue(p.local("main", "/x/if[name=e0]/mtu").yaml.startswith("1500"))
+        # the data is there when the edit returns
+        p.merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]")
+        e0 = p.local("main", "/x/if[name=e0]")
+        self.assertIn("mtu: 1500", e0.yaml)
+        self.assertIn("up:", e0.yaml)
+        self.assertEqual(e0.stale, [])
+        self.assertEqual(p.local("main", "/x").yaml, p.get("main", "/x").yaml)
+        self.assertIsNone(p.local("main", "/x/none").yaml)
+        p.remove("main", "/x/if[name=e1]")
+        self.assertIsNone(p.local("main", "/x/if[name=e1]").yaml)
+        p.unsubscribe(sub)
+        with self.assertRaises(ydbx.Invalid):
+            p.local("main", "/x")
+
+    def test_a_request_that_does_not_block_keeps_data(self):
+        p = self.p
+        id = p.start("subscribe", "main", "/x", keep=True)
+        synced = False
+        while not synced:
+            synced = any(e.kind == "synced" and e.sub == id for e in p.poll(5))
+        self.assertIn("e0", p.local("main", "/x").yaml)
+
+    def test_what_cannot_be_kept_or_read_is_refused(self):
+        p = self.p
+        with self.assertRaises(ydbx.Invalid):
+            p.local("main", "/x")
+        p.subscribe_kept("main", "/x/**")
+        for pattern in ("/x/if", "/y/*/z", "y"):
+            with self.assertRaises(ydbx.Invalid):
+                p.subscribe_kept("main", pattern)
+        with self.assertRaises(ydbx.Remote) as refused:
+            p.subscribe_kept("nothing", "/y")
+        self.assertEqual(refused.exception.code, "bad_value")
+        for path in ("/y", "/x/*", "x"):
+            with self.assertRaises(ydbx.Invalid):
+                p.local("main", path)
+
+
+if __name__ == "__main__":
+    unittest.main()

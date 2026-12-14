@@ -323,6 +323,20 @@ class Peer:
                    ctypes.byref(sub))
         return sub.value
 
+    def subscribe_kept(self, datastore, pattern):
+        """Subscribe, and keep the data in the peer for `local()`. `pattern` is a path,
+        or a path and `/**`."""
+        sub = ctypes.c_uint64()
+        self._call(lib.ydbx_subscribe_kept, _bytes(datastore), _bytes(pattern),
+                   ctypes.byref(sub))
+        return sub.value
+
+    def local(self, datastore, path):
+        """The data that the peer keeps at `path`. No message goes to the hub. It is
+        `Invalid` if no kept subscription has the path."""
+        return self._result(lib.ydbx_local, _abi.ydbx_content, lib.ydbx_content_free,
+                            _content, _bytes(datastore), _bytes(path))
+
     def unsubscribe(self, sub):
         self._call(lib.ydbx_unsubscribe, sub)
 
@@ -347,7 +361,7 @@ class Peer:
 
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               priority=0, on_lost="stale", changes=(), if_version=None,
-              ignore_not_owner=False, initial=True, sub=0, timeout=5.0):
+              ignore_not_owner=False, initial=True, keep=False, sub=0, timeout=5.0):
         """Send a request and return its id at once. `kind` is the name of a method
         (`"get"`, `"call"`, ...), and `path` is the pattern of `"subscribe"`. The reply
         is an event of kind `"reply"` from `poll()`."""
@@ -364,7 +378,8 @@ class Peer:
         request.changes = array
         request.change_count = len(changes)
         request.if_version = _bytes(if_version)
-        request.flags = _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0
+        request.flags = ((_abi.IGNORE_NOT_OWNER if ignore_not_owner else 0)
+                         | (_abi.KEEP if keep else 0))
         request.initial = initial
         request.sub = sub
         request.timeout_ms = _milliseconds(timeout)
