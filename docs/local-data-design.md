@@ -152,6 +152,8 @@ lost, and a datastore with and without a schema.
 - The order of a user-ordered list that a path makes first. The path does not say
   `ordered-by user`.
 - A write below a stale mark leaves the whole mark in the peer. The hub splits it.
+- No option that gives the tags to the program. The parsers of other languages refuse
+  a tag that they do not know: PyYAML 6.0.1 `safe_load` fails on `!yang!list:name`.
 - A kept claim, as a later way to save the message that comes back for each write.
 - No limit on the size of the local tree.
 - No save of the local tree to disk.
