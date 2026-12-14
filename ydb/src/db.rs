@@ -97,7 +97,7 @@ impl Ydb {
     /// appended, and a node tagged `!ydb!delete` is removed. Every document
     /// of a multi-document stream is applied in order.
     ///
-    /// Every document is checked (YANG schema, `!yang!` annotations) before
+    /// Every document is checked (YANG schema, `!ydb!` annotations) before
     /// any of them is applied, so a rejected write changes nothing.
     pub fn write(&mut self, yaml: &str) -> Result<()> {
         self.write_nodes(parse_documents(yaml)?)
@@ -183,7 +183,7 @@ impl Ydb {
     /// Declare a YANG `list` at `path` with its `key` leaves (in `key`
     /// statement order). Entries written later are merged by key, kept in key
     /// order (or insertion order with `user_ordered`), and addressed as
-    /// `.path[key=value]`. Same as writing `!yang!list:k1;k2` in YAML.
+    /// `.path[key=value]`. Same as writing `!ydb!list:k1;k2` in YAML.
     ///
     /// ```
     /// let mut db = ydb::Ydb::new("y");
@@ -215,7 +215,7 @@ impl Ydb {
     }
 
     /// Set a leaf with a YANG built-in type; the value is validated now and
-    /// on every later write (`!yang!<type>` in YAML).
+    /// on every later write (`!ydb!<type>` in YAML).
     pub fn set_typed(
         &mut self,
         path: &str,

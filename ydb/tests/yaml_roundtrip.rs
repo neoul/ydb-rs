@@ -59,7 +59,7 @@ const TEXTS: &[&str] = &[
     "?",
     ": ",
     "-",
-    "!yang!list:name",
+    "!ydb!list:name",
     "tag:github.com,2000:x",
 ];
 

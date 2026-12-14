@@ -620,7 +620,7 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
   `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
 - no tags. The one exception is the payload of a `change` that the hub sends: it has the
-  `!yang!` tag of each list and leaf-list, if the subscription did not send `tags: false`.
+  `!ydb!` tag of each list and leaf-list, if the subscription did not send `tags: false`.
   Such a message starts with one `%TAG` directive. Only a peer reads these tags
   ([local-data-design.md](local-data-design.md));
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
@@ -699,7 +699,7 @@ Two doubts about the key check were tested on the event stream of `yaml-rust2` 0
   event, not an event of its own. Tested: a tag on a flow list, a flow map, a block map and a
   scalar; a tagged key (`!t a: 1` twice is found as a duplicate: keys are compared as text,
   tags ignored, which is stricter than YAML §3.2.1.3 where the tag is part of node equality
-  and fine for string keys); `!!str`; a verbatim tag `!<tag:github.com/neoul/ydb-rs/yang/uint16>`;
+  and fine for string keys); `!!str`; a verbatim tag `!<tag:github.com/neoul/ydb-rs/uint16>`;
   and the same tag declared with a `%TAG` directive.
 - **Missing keys and values keep the pairs aligned.** The parser puts an empty scalar event
   where a key or value is missing, so keys and values always alternate: `a:` (empty value),
@@ -711,7 +711,7 @@ Two doubts about the key check were tested on the event stream of `yaml-rust2` 0
 Findings that changed the plan:
 
 - **The wire reader of the hub refuses all tags.** `yaml-rust2` has no way to declare the
-  `!yang!` handle in advance. A message of the hub with list tags declares it with `%TAG`.
+  `!ydb!` handle in advance. A message of the hub with list tags declares it with `%TAG`.
 
 ### `%TAG` directives (YAML 1.2.2 §6.8.2, §9.1, §9.2; checked 2026-12-11)
 
@@ -722,14 +722,17 @@ Read: §6.8, §6.8.2 with its two sub-sections, §9.1 and §9.2 in full, the sta
   A second document may have directives only after the first was ended with `...` (§9.2).
 - It applies to **that document only**; documents are independent (§9.1, example 6.21).
 - Several `%TAG` directives are allowed; only the same handle twice in one document is an
-  error (§6.8.2). A named handle such as `!yang!` must be declared before it is used (§6.8.2.1).
+  error (§6.8.2). A named handle such as `!ydb!` must be declared before it is used (§6.8.2.1).
 - Prepending `%TAG` lines and `---` to a text is therefore valid only for a text with one
   document, no directives of its own and not starting with `---`; otherwise the second `---`
   opens a new document that has no handles, or the user's `%` line becomes content. This is
   why the loader scans for real tags instead (see the table of costs in the pull request #9).
+- The loader of `Ydb` always reads the handle `!ydb!` as the handle of ydb. It does not read
+  a `%TAG !ydb!` directive of the text, so a text cannot give the handle another prefix.
+  YAML §6.8.2 lets a text do that. A verbatim tag (`!<...>`) is read as it is written.
 - `yaml-rust2` 0.13.2 differs from the specification in two ways (tried): it keeps only the
-  **last** of several `%TAG` directives of a document, so `!yang!` and `!ydb!` cannot both be
-  declared; and it accepts the same handle declared twice. It does not read a directive that
+  **last** of several `%TAG` directives of a document, so two handles cannot both be
+  declared (ydb has one handle, `!ydb!`); and it accepts the same handle declared twice. It does not read a directive that
   follows a byte order mark. One directive with bare text, a directive after `...`, and a
   directive per document all work.
 
@@ -944,7 +947,7 @@ specifications (which are not in `docs/standards/`):
   `heartbeat_ms`; a peer pings every `lease / 3` **only while it is inside a `Peer` call or
   `Peer::poll`**: an application that does not call them is dropped after its lease. The peer
   side closes after `3 * heartbeat_ms` of silence.
-- **Payloads** of a request are wire YAML values without tags (so no `!yang!` list
+- **Payloads** of a request are wire YAML values without tags (so no `!ydb!` list
   definitions). Only a `change` of the hub has list tags. Scalars are text; a stored `null` reads back as an empty string.
 - **Frame limit:** the transport reads up to `max_frame` of the hub's settings (16 MiB by
   default) before the handshake too; the 64 KiB limit before the handshake is checked after the
@@ -985,7 +988,7 @@ Everything else below is open.
   compared with other systems.
 - **Wire YAML payloads:** the subset is implemented in `ydb/src/ipc/wire.rs` (`parse`, `emit`)
   with tests, and the session messages use it. The hub refuses **every tag** that it
-  reads. A payload of a request with `!yang!` types is not done. The scalar reading is
+  reads. A payload of a request with `!ydb!` types is not done. The scalar reading is
   by field, as designed; `emit` writes plain scalars where it can and double quotes otherwise.
 - **Codec comparison:** speed and size of wire YAML compared with JSON and a binary codec
   (not measured); how `Node` tags map to the wire.

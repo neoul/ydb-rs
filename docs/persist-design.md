@@ -59,7 +59,7 @@ owner.
 
 | File | Content |
 |---|---|
-| `snapshot.yaml` | the YAML dump of the tree, with its `!yang!` tags. The first line is a comment with the number of the last change that it holds. |
+| `snapshot.yaml` | the YAML dump of the tree, with its `!ydb!` tags. The first line is a comment with the number of the last change that it holds. |
 | `log` | one YAML document for each `edit` after that: its number and its changes. The line `...` ends it. |
 | `lock` | empty. The hub holds a lock on it while it runs. |
 
@@ -144,7 +144,7 @@ say who made an entry. The hub does not record that (see "Remaining work").
 The snapshot depends on this: the YAML dump of a tree, read into an empty tree, gives the same
 tree. `ydb/tests/yaml_roundtrip.rs` checks it with 57 texts as values, keys and entries, with
 empty nodes, tags, `!!omap` and an `ordered-by user` list. It is a set of cases, not a proof.
-A dump of values only is not enough: it loses the `!yang!` tags of the lists.
+A dump of values only is not enough: it loses the `!ydb!` tags of the lists.
 
 ## Tests
 
@@ -170,5 +170,5 @@ A dump of values only is not enough: it loses the `!yang!` tags of the lists.
 - `restore=stale`: a large list gets one mark for each entry after a write in it. A `get` of
   the list node itself does not name the marks of its entries. Sequences keep the whole mark.
 - `on_lost: remove` keeps what other owners have below the path as values. In a datastore
-  without a schema, a list there loses its `!yang!` tag.
+  without a schema, a list there loses its `!ydb!` tag.
 - the origin of an entry ([datastore-pair-design.md](datastore-pair-design.md))

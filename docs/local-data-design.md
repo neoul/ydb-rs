@@ -35,7 +35,7 @@ it has.
 
 | | Approach | Result |
 |---|---|---|
-| **Chosen (owner)** | The hub sends the `!yang!` tags of its tree in the payload | No new format. Right for a list in a list and for a datastore without a schema. The IPC codec must carry tags. |
+| **Chosen (owner)** | The hub sends the `!ydb!` tags of its tree in the payload | No new format. Right for a list in a list and for a datastore without a schema. The IPC codec must carry tags. |
 | Reduced schema | The hub sends the structure of the registered nodes with the reply | A new format and code to read it. Not for a datastore without a schema. |
 | Files | The program loads the YANG modules of the hub | Each program needs the right files and revisions. |
 
@@ -67,11 +67,11 @@ edit: merge
 datastore: main
 path: /dev:ifs
 payload:
-  if: !yang!list:name
+  if: !ydb!list:name
     - name: e0
-      addr: !yang!list:ip
+      addr: !ydb!list:ip
         - {ip: 10.0.0.1}
-      tag: !yang!leaf-list [a]
+      tag: !ydb!leaf-list [a]
 ```
 
 - Only the tags of a list and of a leaf-list go into a message. They are the tags that
@@ -163,7 +163,7 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
   `ordered-by user`.
 - A write below a stale mark leaves the whole mark in the peer. The hub splits it.
 - No option that gives the tags to the program. The parsers of other languages refuse
-  a tag that they do not know: PyYAML 6.0.1 `safe_load` fails on `!yang!list:name`.
+  a tag that they do not know: PyYAML 6.0.1 `safe_load` fails on `!ydb!list:name`.
 - A kept claim, as a later way to save the message that comes back for each write.
 - No limit on the size of the local tree.
 - No save of the local tree to disk.

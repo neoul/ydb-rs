@@ -44,7 +44,7 @@ cargo fmt --all --check                    # 형식 검사
 |---|---|
 | `ydb/tests/schema_errors.rs` | YANG 모듈의 오류 하나하나: 문법 오류 9종과 줄 번호, 모듈 못 찾음, 로드 실패 시 상태 복원, 경고 종류별(strict에서 실패 / lenient에서 경고) |
 | `ydb/tests/schema.rs` | 실제 IETF 모듈(ietf-interfaces, ietf-ip, iana-if-type)에 대한 data 검증 |
-| `ydb/tests/yang.rs` | `!yang!` tag 기반 list, leaf-list, 타입 |
+| `ydb/tests/yang.rs` | `!ydb!` tag 기반 list, leaf-list, 타입 |
 
 YANG test용 모듈은 `ydb/tests/yang/`에 있고, 오류 test는 모듈을 임시 directory에 직접 써서 만듭니다. 모듈 수백 개를 한꺼번에 컴파일해 보는 점검은 `cargo run --release -p ydb --example yangcheck -- DIR`입니다.
 
@@ -76,29 +76,29 @@ wildcard·filter가 있는 path로 `set`/`remove`하면 일치하는 모든 node
 
 ## YANG data node 대응
 
-YANG node type은 `!yang!` tag로 YAML node에 붙습니다. `!!`는 YAML core schema(`tag:yaml.org,2002:`) 전용 namespace라서 별도 handle을 씁니다. `%TAG` 선언 없이도 동작하고, 출력에는 `%TAG !yang! …` 지시자가 붙어 다른 YAML 도구도 읽을 수 있습니다. Tag가 data와 함께 다니므로 YAML 입출력에서는 별도 schema 파일 없이 YANG 구조가 유지됩니다. IPC payload에는 tag를 쓸 수 없습니다.
+YANG node type은 `!ydb!` tag로 YAML node에 붙습니다. `!!`는 YAML core schema(`tag:yaml.org,2002:`) 전용 namespace라서 ydb의 handle `!ydb!`를 씁니다. 삭제 표시 `!ydb!delete`도 같은 handle입니다. `%TAG` 선언 없이도 동작하고, 출력에는 `%TAG !ydb! …` 지시자가 붙어 다른 YAML 도구도 읽을 수 있습니다. Tag가 data와 함께 다니므로 YAML 입출력에서는 별도 schema 파일 없이 YANG 구조가 유지됩니다. IPC payload에는 tag를 쓸 수 없습니다.
 
 | YANG | YAML tag | 저장·동작 |
 |---|---|---|
-| container | 없음 또는 `!yang!container` | mapping |
-| presence container | `!yang!presence` | mapping |
-| list `key "name"` | `!yang!list:name` | key 값으로 색인된 entry. 같은 key로 쓰면 merge, key 자연 정렬(`eth2` < `eth10`) |
-| list `key "a b"` | `!yang!list:a;b` | 다중 key |
-| list `ordered-by user` | `!yang!user-list:name` | 삽입 순서 유지 |
-| leaf-list | `!yang!leaf-list`, `!yang!user-leaf-list` | 중복 값 없음, 값으로 삭제 |
-| anydata / anyxml | `!yang!anydata` | 임의 subtree |
-| leaf 타입 | `!yang!uint16`, `!yang!boolean`, `!yang!decimal64`, `!yang!empty`, … | write 시 검증, 이후 tag 없는 write에도 타입 유지 |
+| container | 없음 또는 `!ydb!container` | mapping |
+| presence container | `!ydb!presence` | mapping |
+| list `key "name"` | `!ydb!list:name` | key 값으로 색인된 entry. 같은 key로 쓰면 merge, key 자연 정렬(`eth2` < `eth10`) |
+| list `key "a b"` | `!ydb!list:a;b` | 다중 key |
+| list `ordered-by user` | `!ydb!user-list:name` | 삽입 순서 유지 |
+| leaf-list | `!ydb!leaf-list`, `!ydb!user-leaf-list` | 중복 값 없음, 값으로 삭제 |
+| anydata / anyxml | `!ydb!anydata` | 임의 subtree |
+| leaf 타입 | `!ydb!uint16`, `!ydb!boolean`, `!ydb!decimal64`, `!ydb!empty`, … | write 시 검증, 이후 tag 없는 write에도 타입 유지 |
 | choice / case | (tag 없음) | schema 전용 개념이라 data tree에는 나타나지 않음 |
 
 ```yaml
 interfaces:
-  interface: !yang!list:name
+  interface: !ydb!list:name
     - name: eth0
-      mtu: !yang!uint16 1500
-      enabled: !yang!boolean true
-  dns: !yang!leaf-list [1.1.1.1, 8.8.8.8]
+      mtu: !ydb!uint16 1500
+      enabled: !ydb!boolean true
+  dns: !ydb!leaf-list [1.1.1.1, 8.8.8.8]
 routing:
-  route: !yang!list:prefix;next-hop
+  route: !ydb!list:prefix;next-hop
     - {prefix: 10.0.0.0/8, next-hop: 192.0.2.1, metric: 10}
 ```
 
@@ -229,7 +229,7 @@ match e.code() {
 | `ydb_read(db, fmt, &a, &b)` (scanf 방식) | `get(path)`, `read::<T>(path)` (serde) |
 | `ydb_delete` | `delete(yaml)` |
 | `ydb_path_write` / `ydb_path_delete` / `ydb_path_read` | `write_path` / `remove` / `get` |
-| `!ydb!delete` tag | 동일 (`%TAG` 선언 없이도 동작) |
+| `!ydb!delete` tag | 표기는 같고 `%TAG` 선언 없이도 동작. prefix는 `tag:github.com/neoul/ydb-rs/`로 libydb와 다름 |
 | `ydb_read_hook_add` (U1~U4 user data) | `on_read(path, closure)` |
 | `ydb_write_hook_add` (suppressed 0/1) | `on_write` (node별) / `on_write_batch` (작업당 1회) |
 | `ydb_onchange_hook_add` | `on_write_batch("/", …)` |
@@ -241,7 +241,7 @@ match e.code() {
 ## 원본 대비 바뀐 점
 
 - **yq 스타일 path expression**: wildcard, recursive descent, `select` filter, 음수 index, `[+]` append. 원래의 slash path도 그대로 사용합니다.
-- **YANG 대응**: `!yang!` tag로 list(key 기반 접근·merge), leaf-list, 타입 있는 leaf를 표현하고, `[name=eth0]` key predicate로 접근합니다. `.yang` 모듈을 로드하면 schema 기반 검사와 default, 전체 검증까지 됩니다.
+- **YANG 대응**: `!ydb!` tag로 list(key 기반 접근·merge), leaf-list, 타입 있는 leaf를 표현하고, `[name=eth0]` key predicate로 접근합니다. `.yang` 모듈을 로드하면 schema 기반 검사와 default, 전체 검증까지 됩니다.
 - **sequence index 접근**: 원본은 sequence를 FIFO로만 다뤘지만, 이제 index로 읽기·쓰기·삭제가 가능합니다. YAML `write`/`delete`의 FIFO 동작(끝에 추가, 앞에서 N개 제거)은 유지됩니다.
 - **typed read/write**: printf/scanf 형식 대신 serde. 문자열로 저장된 scalar를 요청한 타입으로 변환합니다(`0x64`→100, `yes`→true 등).
 - **변경 기록 일원화**: 모든 수정이 `Change` 목록(부모 먼저 생성, 자식 먼저 삭제)을 만들고, 이 목록 하나로 hook 통지를 처리합니다.
@@ -321,7 +321,7 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 ## 미완료 항목
 
 - **provider의 오류 상세**: provider가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
-- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), 요청 payload에 `!yang!` tag 불가(hub가 보내는 `change`에는 list tag가 있음), peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)). peer의 local data([docs/local-data-design.md](docs/local-data-design.md))는 재접속이 없어 연결이 끊기면 stale로 남음.
+- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), 요청 payload에 `!ydb!` tag 불가(hub가 보내는 `change`에는 list tag가 있음), peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)). peer의 local data([docs/local-data-design.md](docs/local-data-design.md))는 재접속이 없어 연결이 끊기면 stale로 남음.
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 

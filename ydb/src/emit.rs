@@ -8,9 +8,9 @@ use crate::yang;
 /// Render `node` as a block-style YAML document.
 pub(crate) fn to_yaml(node: &Node) -> String {
     let mut out = String::new();
-    if has_yang_tag(node) {
+    if has_ydb_tag(node) {
         // Declare the handle so that any YAML tool accepts the output.
-        let _ = write!(out, "%TAG !yang! {}\n---\n", yang::YANG_PREFIX);
+        let _ = write!(out, "%TAG !ydb! {}\n---\n", crate::yaml::YDB_PREFIX);
     }
     match &node.value {
         Value::Scalar(_) => {
@@ -34,9 +34,9 @@ pub(crate) fn to_yaml(node: &Node) -> String {
     out
 }
 
-fn has_yang_tag(n: &Node) -> bool {
-    n.tag.as_deref().is_some_and(|t| t.starts_with("!yang!"))
-        || n.children().any(|(_, c)| has_yang_tag(c))
+fn has_ydb_tag(n: &Node) -> bool {
+    n.tag.as_deref().is_some_and(|t| t.starts_with("!ydb!"))
+        || n.children().any(|(_, c)| has_ydb_tag(c))
 }
 
 /// Children of a non-empty container, one per line at `indent`.
@@ -263,11 +263,14 @@ mod tests {
 
     #[test]
     fn yang_list() {
-        let mut n = Node::from_yaml("if: !yang!list:name\n  - {mtu: 1, name: eth10}\n  - {name: eth2}\ne: !yang!list:k []\n").unwrap();
+        let mut n = Node::from_yaml(
+            "if: !ydb!list:name\n  - {mtu: 1, name: eth10}\n  - {name: eth2}\ne: !ydb!list:k []\n",
+        )
+        .unwrap();
         crate::yang::normalize(&mut n).unwrap();
         let out = n.to_yaml();
-        assert!(out.starts_with("%TAG !yang! "));
-        assert!(out.ends_with("e: !yang!list:k []\nif: !yang!list:name\n  - name: eth2\n  - name: eth10\n    mtu: 1\n"), "{out}");
+        assert!(out.starts_with("%TAG !ydb! "));
+        assert!(out.ends_with("e: !ydb!list:k []\nif: !ydb!list:name\n  - name: eth2\n  - name: eth10\n    mtu: 1\n"), "{out}");
         let mut back = Node::from_yaml(&out).unwrap();
         crate::yang::normalize(&mut back).unwrap();
         assert_eq!(back, n);
