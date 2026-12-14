@@ -78,14 +78,28 @@ type Options struct {
 	MaxFrame               int           // 0: 16 MiB
 }
 
-// OnLost tells what happens to claimed data when the peer is lost.
+// OnLost tells what happens to claimed data when the peer is lost. The zero value is
+// OnLostStale, as in the other languages. The numbers are not the numbers of the C library.
 type OnLost int
 
 const (
-	OnLostRemove OnLost = C.YDBX_ON_LOST_REMOVE
-	OnLostStale  OnLost = C.YDBX_ON_LOST_STALE
-	OnLostKeep   OnLost = C.YDBX_ON_LOST_KEEP
+	OnLostStale OnLost = iota
+	OnLostRemove
+	OnLostKeep
 )
+
+// c gives the value of the C library. An unknown value stays unknown there.
+func (o OnLost) c() C.int {
+	switch o {
+	case OnLostStale:
+		return C.YDBX_ON_LOST_STALE
+	case OnLostRemove:
+		return C.YDBX_ON_LOST_REMOVE
+	case OnLostKeep:
+		return C.YDBX_ON_LOST_KEEP
+	}
+	return -1
+}
 
 // Op is the operation of a Change.
 type Op int
@@ -183,7 +197,7 @@ type Request struct {
 	Path                  string // the pattern of ReqSubscribe
 	YAML, Name, IfVersion string
 	Priority              int64
-	OnLost                OnLost // the zero value is OnLostRemove
+	OnLost                OnLost // the zero value is OnLostStale
 	Changes               []Change
 	IgnoreNotOwner        bool
 	NoInitial             bool // ReqSubscribe: no data of now
@@ -453,7 +467,7 @@ func (p *Peer) start(ctx context.Context, r Request,
 	request.name = s.optional(r.Name)
 	request.if_version = s.optional(r.IfVersion)
 	request.priority = C.int64_t(r.Priority)
-	request.on_lost = C.int(r.OnLost)
+	request.on_lost = r.OnLost.c()
 	request.changes = changes
 	request.change_count = C.size_t(len(r.Changes))
 	if r.IgnoreNotOwner {
@@ -593,7 +607,7 @@ func (p *Peer) Lease() time.Duration { return p.lease }
 // Claim makes this peer the owner of the data under path.
 func (p *Peer) Claim(datastore, path string, priority int64, onLost OnLost) error {
 	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
-		return C.ydbx_claim(peer, d, at, C.int64_t(priority), C.int(onLost))
+		return C.ydbx_claim(peer, d, at, C.int64_t(priority), onLost.c())
 	})
 }
 

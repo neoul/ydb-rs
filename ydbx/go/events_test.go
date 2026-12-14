@@ -404,3 +404,34 @@ func TestExamples(t *testing.T) {
 		}
 	}
 }
+
+// A claim request that does not set OnLost keeps the data as stale, as in the other
+// languages. OnLostRemove removes it.
+func TestOnLostOfAClaimRequest(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		onLost ydbx.OnLost
+		kept   bool
+	}{{"not set", ydbx.OnLost(0), true}, {"remove", ydbx.OnLostRemove, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			p, ui := owner(t)
+			_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqClaim, Datastore: "main", Path: "/x", OnLost: c.onLost})
+			ok(t, err)
+			ok(t, wait(t, reply).Err)
+			ok(t, p.Merge("main", "/x/y", "1"))
+			_, err = ui.Subscribe("main", "/x/**", false)
+			ok(t, err)
+			p.Close()
+			if c.kept {
+				next(t, ui, ydbx.Stale)
+			} else {
+				next(t, ui, ydbx.Changed)
+			}
+			got, err := ui.Get("main", "/x/y")
+			ok(t, err)
+			if got.Found != c.kept {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
