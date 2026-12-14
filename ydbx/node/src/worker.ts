@@ -126,7 +126,7 @@ function fields(op: string, args: any[]): Record<string, unknown> {
     case "sendEvent":
       return { datastore: text(datastore), path: text(path), yaml: text(args[2]) };
     case "subscribe":
-      return { datastore: text(datastore), path: text(path), initial: args[2] ? 1 : 0 };
+      return { datastore: text(datastore), path: text(path), initial: args[2] ? 1 : 0, flags: args[3] ? 2 : 0 };
     case "unsubscribe":
       return { sub: count(args[0]) };
     case "call":
@@ -160,9 +160,12 @@ function request(op: string, args: unknown[]): Record<string, unknown> {
   };
 }
 
-function content(pointer: unknown) {
-  const found = koffi.decode(pointer, "ydbx_content");
+function contentOf(found: any) {
   return { yaml: found.yaml, stale: array(found.stale, "str", found.stale_count), version: found.version ?? "" };
+}
+
+function content(pointer: unknown) {
+  return contentOf(koffi.decode(pointer, "ydbx_content"));
 }
 
 function peers(pointer: unknown) {
@@ -251,6 +254,8 @@ function operations(peer: unknown): Record<string, (...args: any[]) => unknown> 
             commitTo: d.commit_to,
           })),
       ),
+    local: (datastore, path) =>
+      result((out) => c.local(peer, text(datastore), text(path), out), "ydbx_content", c.contentFree, contentOf),
     respond: (from, id, yaml) => check(c.respond(peer, text(from), count(id), optional(yaml))),
     respondError: (from, id, code, message) =>
       check(c.respondError(peer, text(from), count(id), text(code), text(message))),

@@ -49,7 +49,7 @@ impl Sim {
             match o {
                 Out::Send(c, b) => {
                     let text = std::str::from_utf8(&b).unwrap();
-                    let m = Message::from_text(text, &Limits::default())
+                    let m = Message::from_text(text, &Limits::default().with_tags())
                         .unwrap_or_else(|e| panic!("hub sent {text:?}: {}", e.message));
                     self.inbox.entry(c).or_default().push_back(m);
                 }
@@ -272,7 +272,63 @@ fn subscribe(datastore: &str, pattern: &str, initial: bool) -> Operation {
         datastore: datastore.into(),
         path: pattern.into(),
         initial,
+        tags: false,
     }
+}
+
+/// A subscription that gets the tags of the lists, as a peer asks for it.
+fn subscribe_tagged(pattern: &str) -> Operation {
+    Operation::Subscribe {
+        datastore: "main".into(),
+        path: pattern.into(),
+        initial: true,
+        tags: true,
+    }
+}
+
+#[test]
+fn a_subscription_gets_the_tags_of_the_lists_if_it_does_not_refuse_them() {
+    let list = |v: &str| Value::Tagged("!yang!list:name".into(), Box::new(self::v(v)));
+    let mut s = Sim::new();
+    let (p, _) = s.provider("p");
+    let (ui, _) = s.consumer("ui");
+    let (plain, _) = s.consumer("plain");
+    s.claim(p, 1, "/a", 0, OnLost::Stale);
+    s.ack_ok(p, 1);
+    s.write(p, None, "/a/if[name=e0]/mtu", "1500");
+    s.ask(ui, Some(1), subscribe_tagged("/a/**"));
+    s.ack_ok(ui, 1);
+    let (_, path, _, payload) = s.change(ui);
+    assert_eq!(path, "/a");
+    let first = Value::Map(vec![("if".into(), list("[{mtu: 1500, name: e0}]"))]);
+    assert_eq!(payload, Some(first));
+    s.synced(ui, 1);
+    s.ask(plain, Some(1), subscribe("main", "/a/**", true));
+    s.ack_ok(plain, 1);
+    assert_eq!(s.change(plain).3, Some(v("if: [{mtu: 1500, name: e0}]")));
+    s.synced(plain, 1);
+    // a change: the list of the payload has its tag, and a list in it too
+    s.write(p, None, "/a/if[name=e0]/addr[ip=1]/len", "8");
+    s.change(ui);
+    s.change(plain);
+    s.write(p, None, "/a", "if: [{name: e0, addr: [{ip: 2}]}]");
+    let inner = Value::Tagged("!yang!list:ip".into(), Box::new(v("[{ip: 2}]")));
+    let entry = Value::Map(vec![
+        ("name".into(), Value::scalar("e0")),
+        ("addr".into(), inner),
+    ]);
+    let tagged = Value::Map(vec![(
+        "if".into(),
+        Value::Tagged("!yang!list:name".into(), Box::new(Value::List(vec![entry]))),
+    )]);
+    assert_eq!(s.change(ui).3, Some(tagged));
+    assert_eq!(
+        s.change(plain).3,
+        Some(v("if: [{name: e0, addr: [{ip: 2}]}]"))
+    );
+    // a payload without a list has no tag
+    s.write(p, None, "/a/if[name=e0]/mtu", "9000");
+    assert_eq!(s.change(ui).3, Some(v("9000")));
 }
 
 fn event(path: &str, yaml: Option<&str>) -> Operation {

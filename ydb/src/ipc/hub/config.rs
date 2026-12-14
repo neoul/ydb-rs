@@ -44,6 +44,7 @@ pub(super) fn state_in(schema: &SchemaSet, path: &[String], value: Option<&Value
             Value::List(l) => l
                 .iter()
                 .find_map(|v| inside(schema, &at.join(entry(schema, at, v)), v)),
+            Value::Tagged(_, v) => inside(schema, at, v),
             Value::Scalar(_) => None,
         }
     }

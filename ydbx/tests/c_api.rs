@@ -158,6 +158,11 @@ fn a_c_program_sends_requests_that_do_not_block() {
 }
 
 #[test]
+fn a_c_program_keeps_and_reads_local_data() {
+    run("local");
+}
+
+#[test]
 fn each_function_of_the_c_library_refuses_what_it_cannot_use() {
     run("failures");
 }

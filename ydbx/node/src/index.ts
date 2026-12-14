@@ -247,8 +247,18 @@ export class Peer {
   sendEvent(datastore: string, path: string, yaml: string): Promise<void> {
     return this.#do("sendEvent", [datastore, path, yaml]);
   }
-  subscribe(datastore: string, pattern: string, options: { initial?: boolean } = {}): Promise<number> {
-    return this.#do("subscribe", [datastore, pattern, options.initial ?? true]);
+  // With `keep`, the peer keeps what the pattern matches, for local().
+  subscribe(
+    datastore: string,
+    pattern: string,
+    options: { initial?: boolean; keep?: boolean } = {},
+  ): Promise<number> {
+    return this.#do("subscribe", [datastore, pattern, options.initial ?? true, options.keep ?? false]);
+  }
+  // The data that the peer keeps at `path`. No message goes to the hub.
+  // It is refused as `invalid` if no kept subscription has the path.
+  local(datastore: string, path: string): Promise<Content> {
+    return this.#do("local", [datastore, path]);
   }
   unsubscribe(sub: number): Promise<void> {
     return this.#do("unsubscribe", [sub]);

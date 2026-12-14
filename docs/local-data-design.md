@@ -1,0 +1,170 @@
+# Local data of a peer
+
+Status: built, in the Rust `Peer`, the C library and the packages.
+
+## Purpose
+
+A program keeps the current values of a part of a datastore, and reads them without a
+message to the hub. It registers a **kept subscription** on a path. The hub sends the
+content of now and then each change. The peer puts them into its local tree.
+
+A provider that wants the data that it wrote claims the path as today, and keeps a
+subscription on the same path. The hub sends the `change` of an edit before the reply of
+that edit. So the tree has the edit when the edit function returns.
+
+```text
+subscribe (kept) -> reply -> change ... -> synced -> change ...
+                               |
+                        local data tree <- local read
+
+provider:  claim + subscribe (kept);  edit -> change (own data) -> reply ok
+```
+
+The tree holds the current values. It is not a history, and it does not hold events
+(`Peer::event`). It is not the [configuration executor](executor-design.md): it applies
+nothing to a system.
+
+## Approaches
+
+The tree is inside `Peer` (owner). Each message goes through `Peer`, so a program cannot
+miss one, and all languages get the same behavior.
+
+How the peer learns the lists. A message holds a list as a sequence, and does not say
+which leaf is the key. Without the keys the peer cannot merge an entry into the entry that
+it has.
+
+| | Approach | Result |
+|---|---|---|
+| **Chosen (owner)** | The hub sends the `!yang!` tags of its tree in the payload | No new format. Right for a list in a list and for a datastore without a schema. The IPC codec must carry tags. |
+| Reduced schema | The hub sends the structure of the registered nodes with the reply | A new format and code to read it. Not for a datastore without a schema. |
+| Files | The program loads the YANG modules of the hub | Each program needs the right files and revisions. |
+
+How the data of a provider gets into the tree:
+
+| | Approach | Result |
+|---|---|---|
+| **Chosen** | Only from a kept subscription | The tree has what the hub stored. One message comes back for each write. |
+| Kept claim | The peer applies its own edit when the hub replies `ok` | No message comes back. But the tree misses what the hub removes for `when` or `choice` (RFC 7950 §8.2), a new owner of the path, and an edit whose reply timed out. |
+
+A `local` notification for each change was also considered. The owner did not accept it,
+because it does not fit the kinds of notification.
+
+## Tags in the payload
+
+The tree of the hub has a tag on each list and leaf-list (`ydb/src/yang.rs`). A datastore
+with a schema gets them from the schema. A datastore without one gets them from the paths
+of the writes. The merge code reads the tags, not the schema. Today the hub removes the
+tags when it sends data, and the IPC codec refuses a message with a tag.
+
+The `subscribe` request gets the field `tags`, with the default `true` (owner). Then the
+payload of each `change` of the subscription has the tags:
+
+```yaml
+type: notify
+sub: 1
+kind: change
+edit: merge
+datastore: main
+path: /dev:ifs
+payload:
+  if: !yang!list:name
+    - name: e0
+      addr: !yang!list:ip
+        - {ip: 10.0.0.1}
+      tag: !yang!leaf-list [a]
+```
+
+- Only the tags of a list and of a leaf-list go into a message. They are the tags that
+  change how data merges.
+- A tag is allowed only below `payload`. All other parts of a message refuse it, as today.
+- A change with a path and no list in its payload has no tag. The peer makes a missing
+  list from the predicate of the path, for example `[name=e0]`, as the hub does.
+- With `tags: false` the payload is as it is today.
+- The YAML that `Peer` gives to a program has no tags (my call). The parsers of other
+  languages can fail on a tag that they do not know.
+
+## Interface
+
+In Rust:
+
+| Item | Meaning |
+|---|---|
+| `Peer::subscribe_kept(datastore, pattern)` | A subscription with the content of now, kept in the local tree |
+| `keep: bool` in `Request::Subscribe` | The same for `Peer::start` |
+| `Peer::local(datastore, path)` | Read the local tree. No message goes to the hub. |
+
+`local` takes a path without a wildcard. It returns the content as YAML, or nothing if
+there is no data, and the stale paths that touch the path. It has no version. If no kept subscription touches
+the path, it is an error. So a program can tell "no data" from "not kept".
+
+When the hub accepts an `unsubscribe`, the peer removes the data of that subscription.
+
+A subscription without `keep` works as today.
+
+## Rules of the local tree
+
+- There is one tree for each datastore. It has no schema.
+- A kept pattern can have each wildcard of a subscription (owner).
+- The tree holds only what a kept pattern matches. The hub can send more than the pattern,
+  so the peer cuts off the rest. The key leaves of a list entry stay. A read of a path
+  above the matched data gives only the kept part.
+- A kept subscription always asks for the content of now and for tags. It is complete
+  after `synced`. The program gets the events as it does without `keep`.
+- A `change` merges its payload at its path, or deletes the path.
+- The peer changes the tree when it reads a message from the socket. This also happens
+  while a function of `Peer` waits. So `local` can be newer than the last event that the
+  program took.
+- Two kept subscriptions of one peer must not be able to have the same data in one
+  datastore. The second one is an error, because each change would come two times.
+  `/a/*/x` and `/a/*/y` are good together. `/a/**` and `/a/b` are not. A subscription
+  without `keep` can overlap.
+- If the hub refuses a kept subscription, or its reply does not come, it keeps nothing.
+- A `stale` notification marks the path. A change at or above the path removes the mark.
+- When the connection is lost, the data stays and all of it is stale. `Peer` does not
+  connect again.
+
+## C library and packages
+
+| | Kept subscription | Local read |
+|---|---|---|
+| C | `ydbx_subscribe_kept`, flag `YDBX_KEEP` of `ydbx_request` | `ydbx_local` |
+| C++ | `subscribe_kept`, member `keep` of `Request` | `local` |
+| Python | `subscribe_kept`, argument `keep` of `start` | `local` |
+| Go | `SubscribeKept`, field `Keep` of `Request` | `Local` |
+| Node | option `keep` of `subscribe` | `local` |
+
+No struct changes and no function changes, so `YDBX_ABI_VERSION` stays 2. In Node the
+worker thread holds the data, so `local` gives a `Promise`.
+
+## Tests
+
+Each rule above gets a success case and a failure case against a real hub. The main test
+compares `local` with `get` of the hub after a series of edits: merge at, above and below
+the pattern, replace, delete, lists, a list in a list, leaf-lists, a provider that is
+lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
+
+## Order of work
+
+1. Done: a tree without a schema merges tagged data as the hub tree does
+   (`ydb/tests/tagged_merge.rs`).
+2. Done: the IPC codec reads and writes the tags of a payload.
+3. Done: the hub has the field `tags` of `subscribe`, and sends payloads with tags.
+4. Done: `Peer` has the tree, kept subscriptions and `local` (`ydb/src/ipc/local.rs`).
+5. Done: `libydbx` and the packages.
+
+## Remaining work
+
+- A sequence without keys above the matched data of a pattern. The peer cannot know the
+  keys of its entries, so it cuts them off, and the content of now of two subscriptions
+  adds its entries two times. A list that a schema or a path with a predicate made has keys.
+- The hub adds the tags to a payload for each change, also for a program that keeps
+  nothing. The cost was not measured.
+- The order of a user-ordered list that a path makes first. The path does not say
+  `ordered-by user`.
+- A write below a stale mark leaves the whole mark in the peer. The hub splits it.
+- No option that gives the tags to the program. The parsers of other languages refuse
+  a tag that they do not know: PyYAML 6.0.1 `safe_load` fails on `!yang!list:name`.
+- A kept claim, as a later way to save the message that comes back for each write.
+- No limit on the size of the local tree.
+- No save of the local tree to disk.
+- No new connection after a loss, so the data then stays stale.

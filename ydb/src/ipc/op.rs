@@ -94,6 +94,8 @@ pub(crate) enum Operation {
         path: String,
         /// Send the current content first.
         initial: bool,
+        /// Send the tags of the lists in each payload (docs/local-data-design.md).
+        tags: bool,
     },
     Unsubscribe {
         sub: u64,
@@ -216,12 +218,12 @@ fn flag(v: &Value, k: &str) -> Result<Option<bool>, String> {
 }
 
 fn change_from(v: &Value) -> Result<Change, String> {
-    let op = text(v, "op")?;
+    let edit = text(v, "edit")?;
     let kind = EditKind::ALL
         .into_iter()
-        .find(|k| k.as_str() == op)
+        .find(|k| k.as_str() == edit)
         .ok_or_else(|| {
-            format!("`op` of an edit is merge, replace, create, delete or remove, not `{op}`")
+            format!("`edit` is merge, replace, create, delete or remove, not `{edit}`")
         })?;
     Ok(Change {
         kind,
@@ -288,6 +290,7 @@ impl Operation {
                 datastore: datastore()?,
                 path: path()?,
                 initial: flag(v, "initial")?.unwrap_or(true),
+                tags: flag(v, "tags")?.unwrap_or(true),
             },
             "unsubscribe" => Operation::Unsubscribe {
                 sub: num(v, "sub")?,
@@ -391,10 +394,14 @@ impl Operation {
                 datastore,
                 path,
                 initial,
+                tags,
             } => {
                 at(m, datastore, path);
                 if !initial {
                     m.push(s("initial", "false"));
+                }
+                if !tags {
+                    m.push(s("tags", "false"));
                 }
             }
             Operation::Unsubscribe { sub } => m.push(s("sub", sub)),
@@ -423,7 +430,7 @@ impl Operation {
                 let list = edits
                     .iter()
                     .map(|c| {
-                        let mut e = vec![s("op", c.kind.as_str()), s("path", &c.path)];
+                        let mut e = vec![s("edit", c.kind.as_str()), s("path", &c.path)];
                         body(&mut e, &c.payload);
                         Value::Map(e)
                     })

@@ -9,6 +9,8 @@ pub(crate) struct Sub {
     pub id: u64,
     pub datastore: String,
     pub pattern: Vec<Seg>,
+    /// The payloads have the tags of the lists.
+    pub tags: bool,
 }
 
 impl Sub {
@@ -75,6 +77,7 @@ mod tests {
             id,
             datastore: inst.into(),
             pattern: parse_pattern(pat).unwrap(),
+            tags: false,
         }
     }
 

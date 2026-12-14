@@ -126,6 +126,8 @@ pub(crate) trait Backend: Send {
         payload: Option<&Value>,
     ) -> Result<Option<Value>, Fault>;
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
+    /// `value`, which is at `path`, with the tags of the lists of the tree.
+    fn tagged(&self, path: &[String], value: &Value) -> Value;
     /// Is `path` at or below a stale mark?
     #[cfg(test)]
     fn is_stale(&self, path: &[String]) -> bool;
@@ -162,6 +164,44 @@ enum Checks {
     },
 }
 
+/// `v` with the tag of each list and leaf-list of `node`, the node that holds it. A
+/// peer needs the tags to merge the value as this tree does (docs/local-data-design.md).
+pub(crate) fn with_tags(node: &Node, v: &Value) -> Value {
+    let inner = match v {
+        Value::Scalar(_) => return v.clone(),
+        Value::Tagged(_, v) => return with_tags(node, v),
+        Value::Map(m) => Value::Map(
+            m.iter()
+                .map(|(k, c)| {
+                    let c = node.get(k).map_or_else(|| c.clone(), |n| with_tags(n, c));
+                    (k.clone(), c)
+                })
+                .collect(),
+        ),
+        Value::List(l) => match crate::yang::list_keys(node) {
+            Some((_, keys, _)) => Value::List(
+                l.iter()
+                    .map(|e| {
+                        let kv = keys
+                            .iter()
+                            .map(|k| Some((k.clone(), e.get(k)?.as_str()?.to_owned())))
+                            .collect::<Option<Vec<_>>>();
+                        kv.and_then(|kv| node.child(&Seg::Keys(kv)))
+                            .map_or_else(|| e.clone(), |n| with_tags(n, e))
+                    })
+                    .collect(),
+            ),
+            None => v.clone(),
+        },
+    };
+    match node.schema() {
+        Some(crate::yang::Schema::List { .. } | crate::yang::Schema::LeafList { .. }) => {
+            Value::Tagged(node.tag().unwrap_or_default().to_owned(), Box::new(inner))
+        }
+        _ => inner,
+    }
+}
+
 /// A wire value as a node (scalars are text).
 pub(crate) fn node_of(v: &Value) -> Node {
     match v {
@@ -180,10 +220,11 @@ pub(crate) fn node_of(v: &Value) -> Node {
             }
             n
         }
+        Value::Tagged(tag, v) => node_of(v).with_tag(tag.clone()),
     }
 }
 
-fn value_of_json(j: &serde_json::Value) -> Value {
+pub(crate) fn value_of_json(j: &serde_json::Value) -> Value {
     use serde_json::Value as J;
     match j {
         J::Null => Value::Scalar(String::new()),
@@ -800,6 +841,16 @@ impl Backend for TreeStore {
             Ok(()) => self.compact(),
             Err(e) => log::error!("ydb hub: {e:?}"),
         }
+    }
+
+    fn tagged(&self, path: &[String], value: &Value) -> Value {
+        let node = match path {
+            [] => Some(self.db.root()),
+            _ => Path::parse(&to_string(path))
+                .ok()
+                .and_then(|p| self.db.root().at_path(&p)),
+        };
+        node.map_or_else(|| value.clone(), |n| with_tags(n, value))
     }
 
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>> {
