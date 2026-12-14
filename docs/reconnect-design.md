@@ -1,6 +1,6 @@
 # A peer that connects again
 
-Status: in work. `Peer` has steps 1 to 3 of "Order of work". Steps 4 and 5 are not built.
+Status: in work. `Peer` has steps 1 to 4 of "Order of work". Step 5 is not built.
 
 ## Purpose
 
@@ -131,12 +131,12 @@ Rules of such a write:
 - All changes of one edit apply, or none.
 - `create` of data that exists and `delete` of data that does not exist are errors, with
   the codes of the hub (`exists`, `missing`).
-- A delete of a key leaf of a list entry is an error, as in a hub with a schema.
+- A delete of a key leaf of a list entry is an error (`invalid`), as in a hub with a schema.
 - The peer does not check a type, a range or a `must`. The hub does at the restore.
 - The peer knows a list from its tag in the local tree or from a key in the path
   (`if[name=e0]`). A sequence in the YAML for a node that has no tag of a list or a
-  leaf-list is an error: the peer cannot know the keys. The program then writes with the
-  key in the path.
+  leaf-list is an error (`bad_value`): the peer cannot know the keys. The program then
+  writes with the key in the path, or gives the tag in the YAML (`!ydb!list:name`).
 - `read` gives the guess of the peer until the restore. The hub can remove data for a
   `when` or a `choice` (RFC 7950 §8.2). The local tree shows that after the restore.
 - The program gets no `change` event for the write. `read` gives the new data at once.
@@ -191,8 +191,9 @@ Each step starts with a test that fails.
 
 ## Remaining work
 
-- Steps 4 and 5 of "Order of work". Until step 4, a write while the connection is lost
-  gives `NotConnected`. Until step 5, the C library has the two events and no option.
+- Step 5 of "Order of work". Until then, the C library has the two events and no option.
+- Not tested: a TCP connection, where the peer sees the loss only by the silence of the
+  hub, and a loss during the restore.
 - The program gets no event if the hub drops the restore of its data, because another
   provider is the owner now.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the

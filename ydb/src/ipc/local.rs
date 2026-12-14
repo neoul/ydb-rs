@@ -10,6 +10,8 @@ use super::hub::path::{
     literal_prefix, parse_path, parse_pattern, relevant, same, starts_with, to_string, Seg as Part,
 };
 use super::hub::store::{node_of, value_of_json, with_tags};
+use super::message::Code;
+use super::op::{Change, EditKind};
 use super::wire::{self, Value};
 use crate::error::{Error, Result};
 use crate::node::Node;
@@ -81,7 +83,73 @@ fn clash(a: &[Part], b: &[Part]) -> bool {
     }
 }
 
+/// True if the value has a sequence without the tag of a list or of a leaf-list.
+fn plain_sequence(v: &Value) -> bool {
+    match v {
+        Value::Scalar(_) => false,
+        Value::List(_) => true,
+        Value::Map(m) => m.iter().any(|(_, c)| plain_sequence(c)),
+        Value::Tagged(_, inner) => match &**inner {
+            Value::List(l) => l.iter().any(plain_sequence),
+            other => plain_sequence(other),
+        },
+    }
+}
+
 impl Tree {
+    /// One change of an edit that the peer applies without the hub.
+    fn write(&mut self, change: &Change) -> std::result::Result<(), (Code, String)> {
+        let bad = |message: String| (Code::BadValue, message);
+        let parts = parse_path(&change.path).map_err(bad)?;
+        let text = to_string(&parts);
+        let at = Path::parse(&text).map_err(|e| bad(e.to_string()))?;
+        let node = match parts.as_slice() {
+            [] => Some(self.db.root()).filter(|n| !n.is_empty()),
+            _ => self.db.root().at_path(&at),
+        };
+        match change.kind {
+            EditKind::Create if node.is_some() => {
+                return Err((Code::Exists, format!("data exists at `{text}`")))
+            }
+            EditKind::Delete if node.is_none() => {
+                return Err((Code::Missing, format!("data is missing at `{text}`")))
+            }
+            EditKind::Remove if node.is_none() => return Ok(()),
+            _ => {}
+        }
+        // the lists that the tree knows get their tags
+        let value = match (&change.payload, node) {
+            (Some(v), Some(n)) => Some(with_tags(n, v)),
+            (v, _) => v.clone(),
+        };
+        if value.as_ref().is_some_and(plain_sequence) {
+            return Err(bad(format!(
+                "the peer does not know the keys of a sequence at `{text}`: \
+                 give it the tag of a list, or write with the key in the path"
+            )));
+        }
+        let delete = matches!(change.kind, EditKind::Delete | EditKind::Remove);
+        if delete {
+            if let [.., Seg::Keys(keys), Seg::Key(leaf)] = at.segments() {
+                if keys.iter().any(|(k, _)| k == leaf) {
+                    return Err((
+                        Code::Invalid,
+                        format!("`{text}` is a key of its list entry"),
+                    ));
+                }
+            }
+        }
+        if delete || (change.kind == EditKind::Replace && node.is_some()) {
+            self.delete(&parts);
+        }
+        if let (true, Some(v)) = (change.kind.has_payload(), value) {
+            self.db
+                .put(if parts.is_empty() { "/" } else { &text }, node_of(&v))
+                .map_err(|e| bad(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// Remove the data that `sub` has from before the peer subscribed again.
     fn renew(&mut self, sub: u64) {
         let Some(at) = self.kept.iter().position(|k| k.sub == sub && k.again) else {
@@ -232,6 +300,30 @@ impl Local {
                 .at_path(&Path::parse(&to_string(&parts)).ok()?),
         };
         Some(node.map(|n| with_tags(n, &value_of_json(&n.to_json()))))
+    }
+
+    /// Apply the changes of an edit to the local data: all of them, or none. The peer has
+    /// no connection, and it holds the data of each path (docs/reconnect-design.md). The
+    /// error has the code that the hub gives.
+    pub(crate) fn write(
+        &mut self,
+        datastore: &str,
+        changes: &[Change],
+    ) -> std::result::Result<(), (Code, String)> {
+        let bad = |message: String| (Code::BadValue, message);
+        let tree = self
+            .trees
+            .get_mut(datastore)
+            .ok_or_else(|| bad(format!("no local data of `{datastore}`")))?;
+        let before = tree.db.root().clone();
+        let done = changes.iter().try_for_each(|c| tree.write(c));
+        if done.is_err() {
+            tree.db.clear();
+            if let Err(e) = tree.db.put("/", before) {
+                log::warn!("ypeer: local data: undo of an edit: {e}");
+            }
+        }
+        done
     }
 
     fn tree_of(&mut self, datastore: &str, sub: u64) -> Option<&mut Tree> {

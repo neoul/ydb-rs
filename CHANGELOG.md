@@ -15,7 +15,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   100 ms, then with a wait that doubles to 5 s), claims and subscribes again, and writes
   the data of its claims again from its local data. Then it tells `Incoming::Connected`.
   `Peer::connected()` gives the state. A request that waited for its reply gets
-  `NotConnected`. See `docs/reconnect-design.md`.
+  `NotConnected`. While the connection is lost, an edit of data that the peer holds (a
+  claim with a local subscription) goes into the local data, and the hub gets and checks it
+  when the peer connects again. See `docs/reconnect-design.md`.
 - **List tags in an edit.** The YAML of `Peer::edit`, `merge` and of an `edit` request can
   have the tag of a list or of a leaf-list (`if: !ydb!list:name [{name: e0}]`,
   `tag: !ydb!leaf-list [a]`). In a datastore without a schema, the sequence then is a list

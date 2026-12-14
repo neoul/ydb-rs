@@ -18,6 +18,7 @@ use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
+use super::hub::path;
 use super::local::Local;
 use super::message::{Code, Message, Notice, Reply};
 use super::op::{Ack, Change, EditKind, OnLost, Operation};
@@ -1272,6 +1273,9 @@ impl Peer {
     /// The hub applies the edits of one peer in the order of the calls. The replies of
     /// [`Request::Call`] can come in another order, because the owners answer them.
     pub fn start(&mut self, request: Request) -> Result<u64> {
+        if let (true, Request::Edit { .. }) = (self.offline(), &request) {
+            return self.write_local(request);
+        }
         let kept = match &request {
             Request::Subscribe {
                 datastore,
@@ -1324,6 +1328,52 @@ impl Peer {
         if let Some(sub) = ends {
             self.ending.insert(id, sub);
         }
+        Ok(id)
+    }
+
+    /// An edit while the connection is lost: it goes into the local data, and the hub gets
+    /// it when the peer connects again (docs/reconnect-design.md). The peer must hold the
+    /// data of each path.
+    fn write_local(&mut self, request: Request) -> Result<u64> {
+        let lost = |why: String| Error::NotConnected(format!("the connection is lost, and {why}"));
+        let Request::Edit {
+            datastore,
+            edits,
+            if_version,
+            ..
+        } = request
+        else {
+            return Err(lost("only an edit can wait".into()));
+        };
+        if if_version.is_some() {
+            return Err(lost("the peer does not know the version of the hub".into()));
+        }
+        let changes = changes(&edits)?;
+        for c in &changes {
+            let held = self.claims.iter().any(|k| {
+                k.datastore == datastore
+                    && path::below(&c.path, &k.path)
+                    && self.local.held(&datastore, &k.path).is_some()
+            });
+            if !held {
+                return Err(lost(format!(
+                    "the peer does not hold the data of `{}` in `{datastore}`",
+                    c.path
+                )));
+            }
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let result = match self.local.write(&datastore, &changes) {
+            Ok(()) => Ok(Answer::Done),
+            Err((code, message)) => Err(ReplyError::Remote {
+                code: code.as_str().to_owned(),
+                message,
+                detail: None,
+            }),
+        };
+        self.inbox.push_back(Incoming::Reply { id, result });
+        self.arm();
         Ok(id)
     }
 

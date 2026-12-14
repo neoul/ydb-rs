@@ -193,6 +193,15 @@ pub(crate) fn literal_prefix(pat: &[Seg]) -> Vec<String> {
         .collect()
 }
 
+/// True if the path `path` is the path `prefix` or is below it. A path that does not parse
+/// is below nothing.
+pub(crate) fn below(path: &str, prefix: &str) -> bool {
+    match (parse_path(path), parse_path(prefix)) {
+        (Ok(path), Ok(prefix)) => starts_with(&path, &prefix),
+        _ => false,
+    }
+}
+
 /// True if `path` is `prefix` or below it.
 pub(crate) fn starts_with(path: &[String], prefix: &[String]) -> bool {
     path.len() >= prefix.len() && path.iter().zip(prefix).all(|(a, b)| same(a, b))

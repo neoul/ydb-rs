@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreSpec, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions, ReplyError, Request,
-    SubOptions,
+    DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions, ReplyError,
+    Request, SchemaSpec, SubOptions,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -407,6 +407,15 @@ fn a_try_that_fails_comes_again_later() {
     let mut p = again(&addr, "p");
     drop(hub);
     until(&mut p, lost);
+    // the fd tells the program when a try is due
+    assert_eq!(p.poll(Duration::ZERO).unwrap(), []);
+    let mut watch = libc::pollfd {
+        fd: p.fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `watch` is one valid pollfd for the call.
+    assert_eq!(unsafe { libc::poll(&mut watch, 1, 3000) }, 1);
     // no hub for a time longer than the first waits
     let end = Instant::now() + Duration::from_millis(900);
     while Instant::now() < end {
@@ -421,4 +430,230 @@ fn a_try_that_fails_comes_again_later() {
         "{:?}",
         start.elapsed()
     );
+}
+
+const MODULE: &str = "module dev { yang-version 1.1; namespace urn:dev; prefix d;
+  container far { leaf x { type string; } }
+  container ifs { leaf host { type string; }
+    list if { key name; leaf name { type string; } leaf mtu { type uint16; } } } }";
+
+/// The options of a hub with the schema `dev` for `main`. The directory is that of the
+/// module file.
+fn with_schema(dir: &std::path::Path) -> HubOptions {
+    std::fs::create_dir_all(dir).unwrap();
+    let file = dir.join("dev.yang");
+    std::fs::write(&file, MODULE).unwrap();
+    HubOptions {
+        schemas: vec![SchemaSpec {
+            name: "dev".into(),
+            files: vec![file],
+            search: vec![],
+        }],
+        datastores: vec![DatastoreSpec {
+            schema: Some("dev".into()),
+            ..DatastoreSpec::owner("main")
+        }],
+        ..HubOptions::default()
+    }
+}
+
+/// A provider with the claim `/ifs`, its data in the local tree, and no connection.
+fn provider_without_connection(addr: &str, options: HubOptions) -> (Peer, u64) {
+    let hub = run(addr, options);
+    let mut p = again(addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    p.claim("main", "/far", 0, "stale").unwrap();
+    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
+        .unwrap();
+    p.merge("main", "/ifs/host", "r1", false).unwrap();
+    same(&mut p, "/ifs");
+    drop(hub);
+    until(&mut p, lost);
+    (p, local)
+}
+
+fn read(p: &mut Peer, path: &str) -> Option<String> {
+    p.read("main", path).unwrap().yaml
+}
+
+#[test]
+fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
+    for kept in [false, true] {
+        let addr = address();
+        let dir =
+            std::env::temp_dir().join(format!("ydb-reconnect-write-{}-{kept}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let options = || HubOptions {
+            datastores: vec![DatastoreSpec {
+                persist: kept.then(|| dir.clone()),
+                ..DatastoreSpec::owner("main")
+            }],
+            ..HubOptions::default()
+        };
+        let (mut p, local) = provider_without_connection(&addr, options());
+        p.merge("main", "/ifs/if[name=e0]/mtu", "9000", false)
+            .unwrap();
+        assert_eq!(
+            read(&mut p, "/ifs/if[name=e0]/mtu").as_deref(),
+            Some("9000\n")
+        );
+        p.merge("main", "/ifs/if[name=e1]/mtu", "1", false).unwrap();
+        p.merge(
+            "main",
+            "/ifs",
+            "{host: r2, if: [{name: e0, up: true}]}",
+            false,
+        )
+        .unwrap();
+        p.remove("main", "/ifs/nothing").unwrap();
+        p.delete("main", "/ifs/host").unwrap();
+        let edits = [
+            Edit::create("/ifs/host", "r3"),
+            Edit::replace("/ifs/if[name=e1]", "{name: e1, mtu: 2}"),
+        ];
+        p.edit("main", &edits, false).unwrap();
+        // a request without a wait gets its reply from `poll`
+        let id = p
+            .start(Request::Edit {
+                datastore: "main".into(),
+                edits: vec![Edit::merge("/ifs/new", "tag: !ydb!leaf-list [a]")],
+                ignore: false,
+                if_version: None,
+            })
+            .unwrap();
+        // the program gets no `change` for its writes
+        let events = p.poll(Duration::ZERO).unwrap();
+        assert!(
+            matches!(&events[..], [Incoming::Reply { id: got, result: Ok(_) }] if *got == id),
+            "{events:?}"
+        );
+        let all = read(&mut p, "/ifs").unwrap();
+        assert_eq!(all.matches("name: e0").count(), 1, "{all}");
+        for part in ["host: r3", "mtu: 9000", "up: \"true\"", "mtu: 2", "- a"] {
+            assert!(all.contains(part), "{part} in {all}");
+        }
+        assert!(!p.connected());
+
+        let _hub = run(&addr, options());
+        let events = until(
+            &mut p,
+            |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        );
+        assert!(
+            !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
+            "{events:?}"
+        );
+        assert_eq!(same(&mut p, "/ifs"), Some(all), "{kept}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_write_without_a_connection_that_the_peer_cannot_do_is_an_error() {
+    let addr = address();
+    let (mut p, _) = provider_without_connection(&addr, owner());
+    let before = read(&mut p, "/ifs");
+    // the peer does not hold the data of the path
+    not_connected(p.merge("main", "/far/x", "1", false));
+    not_connected(p.merge("main", "/other/x", "1", false));
+    not_connected(p.merge("more", "/ifs/x", "1", false));
+    let edits = [Edit::merge("/ifs/x", "1"), Edit::merge("/far/x", "1")];
+    not_connected(p.edit("main", &edits, false));
+    // the peer does not know the version of the hub
+    not_connected(p.edit_if("main", "v1", &[Edit::merge("/ifs/x", "1")], false));
+    // the checks that need no schema
+    assert_eq!(
+        code(p.edit("main", &[Edit::create("/ifs/host", "r9")], false)),
+        "exists"
+    );
+    assert_eq!(code(p.delete("main", "/ifs/nothing")), "missing");
+    assert_eq!(code(p.delete("main", "/ifs/if[name=e0]/name")), "invalid");
+    // all the changes of an edit, or none
+    let edits = [Edit::merge("/ifs/x", "1"), Edit::create("/ifs/host", "r9")];
+    assert_eq!(code(p.edit("main", &edits, false)), "exists");
+    // a sequence that the peer does not know as a list
+    assert_eq!(
+        code(p.merge("main", "/ifs", "routes: [{dst: a}]", false)),
+        "bad_value"
+    );
+    assert_eq!(
+        code(p.merge("main", "/ifs/if[name=e0]", "addr: [{ip: a}]", false)),
+        "bad_value"
+    );
+    assert!(matches!(
+        p.merge("main", "/ifs", "{", false),
+        Err(Error::Yaml(_))
+    ));
+    assert_eq!(read(&mut p, "/ifs"), before);
+    // each other request needs the hub
+    not_connected(p.get("main", "/ifs"));
+    not_connected(p.event("main", "/ifs", "x: 1"));
+    not_connected(p.unclaim("main", "/ifs"));
+
+    // a peer without the option does not write into its local data
+    let hub = run(&addr, owner());
+    let mut q = peer(&addr, "q");
+    q.claim("main", "/q", 0, "stale").unwrap();
+    q.subscribe("main", "/q/**", SubOptions::local()).unwrap();
+    drop(hub);
+    while q.poll(Duration::from_millis(20)).is_ok() {}
+    not_connected(q.merge("main", "/q/x", "1", false));
+    assert_eq!(q.read("main", "/q").unwrap().yaml, None);
+}
+
+#[test]
+fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-schema-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut p, local) = provider_without_connection(&addr, with_schema(&dir));
+    // the peer has no schema, so it takes a value that the hub refuses
+    p.merge("main", "/ifs/if[name=e0]/mtu", "much", false)
+        .unwrap();
+    p.merge("main", "/ifs/host", "r2", false).unwrap();
+    let hub = run(&addr, with_schema(&dir));
+    let events = until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+    );
+    let refused: Vec<&Incoming> = events
+        .iter()
+        .filter(|i| matches!(i, Incoming::Error { .. }))
+        .collect();
+    assert!(
+        matches!(&refused[..], [Incoming::Error { code, message }] if code == "invalid" && message.contains("the data of `/ifs`")),
+        "{events:?}"
+    );
+    // all the writes of that claim are lost, and the local data is that of the hub
+    assert_eq!(same(&mut p, "/ifs"), None);
+    // the claim stays
+    p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
+        .unwrap();
+    drop(hub);
+    until(&mut p, lost);
+    // writes that the schema accepts
+    p.merge(
+        "main",
+        "/ifs",
+        "{host: r3, if: [{name: e0, mtu: 9000}, {name: e1}]}",
+        false,
+    )
+    .unwrap();
+    let all = read(&mut p, "/ifs");
+    let _hub = run(&addr, with_schema(&dir));
+    let events = until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+    );
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
+        "{events:?}"
+    );
+    assert_eq!(same(&mut p, "/ifs"), all);
+    assert_eq!(
+        same(&mut p, "/ifs/if[name=e0]/mtu").as_deref(),
+        Some("9000\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
