@@ -2,6 +2,10 @@
 
 Status: proposed. Nothing of this document is built.
 
+The `local` message is on hold (owner). Its name does not fit the notifications: their
+`kind` says what happened, and `local` says where the peer puts the data. The sections
+that name it are open.
+
 ## Purpose
 
 A program keeps the current values of a part of a datastore, and reads them without a
@@ -165,6 +169,7 @@ that is lost, and a datastore without a schema.
 
 ## Remaining work
 
+- A new design of the `local` message, its name and its fields.
 - All of "Order of work".
 - No limit on the size of the local tree.
 - No notice to a program that only wants "the local data of a claim changed".
