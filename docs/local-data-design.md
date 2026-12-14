@@ -5,7 +5,7 @@ Status: built, in the Rust `Peer`, the C library and the packages.
 ## Purpose
 
 A program keeps the current values of a part of a datastore, and reads them without a
-message to the hub. It registers a **kept subscription** on a path. The hub sends the
+message to the hub. It registers a **local subscription** on a path. The hub sends the
 content of now and then each change. The peer puts them into its local tree.
 
 A provider that wants the data that it wrote claims the path as today, and keeps a
@@ -13,11 +13,11 @@ subscription on the same path. The hub sends the `change` of an edit before the 
 that edit. So the tree has the edit when the edit function returns.
 
 ```text
-subscribe (kept) -> reply -> change ... -> synced -> change ...
+subscribe (local) -> reply -> change ... -> synced -> change ...
                                |
                         local data tree <- local read
 
-provider:  claim + subscribe (kept);  edit -> change (own data) -> reply ok
+provider:  claim + subscribe (local);  edit -> change (own data) -> reply ok
 ```
 
 The tree holds the current values. It is not a history, and it does not hold events
@@ -43,7 +43,7 @@ How the data of a provider gets into the tree:
 
 | | Approach | Result |
 |---|---|---|
-| **Chosen** | Only from a kept subscription | The tree has what the hub stored. One message comes back for each write. |
+| **Chosen** | Only from a local subscription | The tree has what the hub stored. One message comes back for each write. |
 | Kept claim | The peer applies its own edit when the hub replies `ok` | No message comes back. But the tree misses what the hub removes for `when` or `choice` (RFC 7950 §8.2), a new owner of the path, and an edit whose reply timed out. |
 
 A `local` notification for each change was also considered. The owner did not accept it,
@@ -89,57 +89,61 @@ In Rust:
 
 | Item | Meaning |
 |---|---|
-| `Peer::subscribe_kept(datastore, pattern)` | A subscription with the content of now, kept in the local tree |
-| `keep: bool` in `Request::Subscribe` | The same for `Peer::start` |
-| `Peer::local(datastore, path)` | Read the local tree. No message goes to the hub. |
+| `Peer::subscribe(datastore, pattern, SubOptions::local())` | A subscription with the content of now, kept in the local tree |
+| `local: bool` in `Request::Subscribe` | The same for `Peer::start` |
+| `Peer::read(datastore, path)` | Read the local tree. No message goes to the hub. |
 
-`local` takes a path without a wildcard. It returns the content as YAML, or nothing if
-there is no data, and the stale paths that touch the path. It has no version. If no kept subscription touches
+`read` takes a path without a wildcard. It returns the content as YAML, or nothing if
+there is no data, and the stale paths that touch the path. It has no version. If no local subscription touches
 the path, it is an error. So a program can tell "no data" from "not kept".
 
 When the hub accepts an `unsubscribe`, the peer removes the data of that subscription.
 
-A subscription without `keep` works as today.
+A subscription without `local` works as today.
 
 ## Rules of the local tree
 
 - There is one tree for each datastore. It has no schema.
-- A kept pattern can have each wildcard of a subscription (owner).
-- The tree holds only what a kept pattern matches. The hub can send more than the pattern,
+- A local pattern can have each wildcard of a subscription (owner).
+- The tree holds only what a local pattern matches. The hub can send more than the pattern,
   so the peer cuts off the rest. The key leaves of a list entry stay. A read of a path
   above the matched data gives only the kept part.
-- A kept subscription always asks for the content of now and for tags. It is complete
-  after `synced`. The program gets the events as it does without `keep`.
+- A local subscription always asks for the content of now and for tags. It is complete
+  after `synced`. The program gets the events as it does without `local`.
 - A `change` merges its payload at its path, or deletes the path.
 - The peer changes the tree when it reads a message from the socket. This also happens
-  while a function of `Peer` waits. So `local` can be newer than the last event that the
+  while a function of `Peer` waits. So `read` can be newer than the last event that the
   program took.
-- Two kept subscriptions of one peer must not be able to have the same data in one
+- Two local subscriptions of one peer must not be able to have the same data in one
   datastore. The second one is an error, because each change would come two times.
   `/a/*/x` and `/a/*/y` are good together. `/a/**` and `/a/b` are not. A subscription
-  without `keep` can overlap.
-- If the hub refuses a kept subscription, or its reply does not come, it keeps nothing.
+  without `local` can overlap.
+- If the hub refuses a local subscription, or its reply does not come, it keeps nothing.
 - A `stale` notification marks the path. A change at or above the path removes the mark.
 - When the connection is lost, the data stays and all of it is stale. `Peer` does not
   connect again.
 
 ## C library and packages
 
-| | Kept subscription | Local read |
+| | Local subscription | Local read |
 |---|---|---|
-| C | `ydbx_subscribe_kept`, flag `YDBX_KEEP` of `ydbx_request` | `ydbx_local` |
-| C++ | `subscribe_kept`, member `keep` of `Request` | `local` |
-| Python | `subscribe_kept`, argument `keep` of `start` | `local` |
-| Go | `SubscribeKept`, field `Keep` of `Request` | `Local` |
-| Node | option `keep` of `subscribe` | `local` |
+| C | flag `YDBX_LOCAL` of `ydbx_subscribe` and of `ydbx_request` | `ydbx_read` |
+| C++ | member `local` of `SubOptions` and of `Request` | `read` |
+| Python | argument `local` of `subscribe` and of `start` | `read` |
+| Go | field `Local` of `SubOptions` and of `Request` | `Read` |
+| Node | option `local` of `subscribe` | `read` |
 
-No struct changes and no function changes, so `YDBX_ABI_VERSION` stays 2. In Node the
-worker thread holds the data, so `local` gives a `Promise`.
+`ydbx_subscribe` takes flags in place of `initial`: 0 gives the content of now, and
+`YDBX_NO_INITIAL` does not. A `ydbx_request` has the same flags and no member `initial`.
+So `YDBX_ABI_VERSION` is 3. In Node the worker thread holds the data, so `read` gives a `Promise`.
+
+`get` reads the hub and waits for a reply. `read` reads the local tree and does not wait.
+They stay two functions, because they fail in different ways and only `get` has a version.
 
 ## Tests
 
 Each rule above gets a success case and a failure case against a real hub. The main test
-compares `local` with `get` of the hub after a series of edits: merge at, above and below
+compares `read` with `get` of the hub after a series of edits: merge at, above and below
 the pattern, replace, delete, lists, a list in a list, leaf-lists, a provider that is
 lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 
@@ -149,7 +153,7 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
    (`ydb/tests/tagged_merge.rs`).
 2. Done: the IPC codec reads and writes the tags of a payload.
 3. Done: the hub has the field `tags` of `subscribe`, and sends payloads with tags.
-4. Done: `Peer` has the tree, kept subscriptions and `local` (`ydb/src/ipc/local.rs`).
+4. Done: `Peer` has the tree, local subscriptions and `read` (`ydb/src/ipc/local.rs`).
 5. Done: `libydbx` and the packages.
 
 ## Remaining work

@@ -16,7 +16,7 @@ use std::os::fd::RawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
-use ydb::{Edit, EditOp, Error, IncomingCall, Peer, PeerOptions, Request};
+use ydb::{Edit, EditOp, Error, IncomingCall, Peer, PeerOptions, Request, SubOptions};
 
 pub use abi::*;
 use owned::{Arena, Owned};
@@ -487,8 +487,8 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         YDBX_REQ_SUBSCRIBE => Request::Subscribe {
             datastore: datastore()?,
             pattern: path()?,
-            initial: r.initial != 0,
-            keep: r.flags & YDBX_KEEP != 0,
+            initial: r.flags & YDBX_NO_INITIAL == 0,
+            local: r.flags & YDBX_LOCAL != 0,
         },
         YDBX_REQ_UNSUBSCRIBE => Request::Unsubscribe { sub: r.sub },
         YDBX_REQ_GET => Request::Get {
@@ -522,7 +522,6 @@ pub unsafe extern "C" fn ydbx_request_init(r: *mut ydbx_request, kind: c_int) {
             change_count: 0,
             if_version: std::ptr::null(),
             flags: 0,
-            initial: 1,
             sub: 0,
             timeout_ms: 5000,
         };
@@ -616,36 +615,26 @@ pub unsafe extern "C" fn ydbx_subscribe(
     peer: *mut ydbx_peer,
     datastore: *const c_char,
     pattern: *const c_char,
-    initial: c_int,
+    flags: c_uint,
     sub: *mut u64,
 ) -> ydbx_status {
     with(peer, |p| {
         let slot = out(sub, 0)?;
+        let options = SubOptions {
+            initial: flags & YDBX_NO_INITIAL == 0,
+            local: flags & YDBX_LOCAL != 0,
+        };
         *slot = p.subscribe(
             text(datastore, "datastore")?,
             text(pattern, "pattern")?,
-            initial != 0,
+            options,
         )?;
         Ok(())
     })
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ydbx_subscribe_kept(
-    peer: *mut ydbx_peer,
-    datastore: *const c_char,
-    pattern: *const c_char,
-    sub: *mut u64,
-) -> ydbx_status {
-    with(peer, |p| {
-        let slot = out(sub, 0)?;
-        *slot = p.subscribe_kept(text(datastore, "datastore")?, text(pattern, "pattern")?)?;
-        Ok(())
-    })
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn ydbx_local(
+pub unsafe extern "C" fn ydbx_read(
     peer: *mut ydbx_peer,
     datastore: *const c_char,
     path: *const c_char,
@@ -653,7 +642,7 @@ pub unsafe extern "C" fn ydbx_local(
 ) -> ydbx_status {
     with(peer, |p| {
         let slot = out(content, std::ptr::null_mut())?;
-        let c = p.local(text(datastore, "datastore")?, text(path, "path")?)?;
+        let c = p.read(text(datastore, "datastore")?, text(path, "path")?)?;
         *slot = owned::content(&c);
         Ok(())
     })

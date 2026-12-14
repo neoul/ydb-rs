@@ -71,14 +71,14 @@ static void refused(ydbx_peer *p, ydbx_request r, const char *code) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 2);
+    CHECK(ydbx_abi_version() == 3);
     ydbx_peer *p = join(argv[1], "p");
     ydbx_peer *ui = join(argv[1], "ui");
     uint64_t id = 0;
 
     ydbx_request r;
     ydbx_request_init(&r, YDBX_REQ_CALL);
-    CHECK(r.kind == YDBX_REQ_CALL && r.on_lost == YDBX_ON_LOST_STALE && r.initial == 1);
+    CHECK(r.kind == YDBX_REQ_CALL && r.on_lost == YDBX_ON_LOST_STALE && r.flags == 0);
     CHECK(r.timeout_ms == 5000);
 
     done(p, on(YDBX_REQ_CLAIM, "main", "/x"));

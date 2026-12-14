@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ydb::{
     DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Layer,
-    Peer, PeerOptions, SchemaSpec,
+    Peer, PeerOptions, SchemaSpec, SubOptions,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -119,7 +119,9 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
     assert_eq!(ui.get("main", "/system/led").unwrap().yaml, None);
 
     // a subscription gets the content, Synced, then changes
-    let sub = ui.subscribe("main", "/system/**", true).unwrap();
+    let sub = ui
+        .subscribe("main", "/system/**", SubOptions::default())
+        .unwrap();
     wait_for(
         &mut ui,
         |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
@@ -257,7 +259,7 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
     let mut ui = hub.peer("ui");
     fan.claim("main", "/fan", 0, "stale").unwrap();
     fan.merge("main", "/fan", "speed: 1", false).unwrap();
-    let sub = ui.subscribe("main", "/**", true).unwrap();
+    let sub = ui.subscribe("main", "/**", SubOptions::default()).unwrap();
     wait_for(
         &mut ui,
         |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
@@ -269,7 +271,7 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
     assert!(c.yaml.unwrap().contains("speed: 1"));
     assert_eq!(c.stale, ["/fan"]);
     // a peer that subscribes now learns it too
-    let late = ui.subscribe("main", "/fan", true).unwrap();
+    let late = ui.subscribe("main", "/fan", SubOptions::default()).unwrap();
     wait_for(
         &mut ui,
         |i| matches!(i, Incoming::Stale { sub, path } if *sub == late && path == "/fan"),
@@ -779,11 +781,8 @@ fn messages_with(hub: &Hub, input: Option<&str>) -> (Option<String>, Option<Stri
     let mut owner = hub.peer("svc");
     let mut ui = hub.peer("ui");
     owner.claim("main", "/svc", 0, "stale").unwrap();
-    let sub = ui.subscribe("main", "/svc/**", false).unwrap();
-    wait_for(
-        &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
+    ui.subscribe("main", "/svc/**", SubOptions::no_initial())
+        .unwrap();
     let t = std::thread::spawn(move || {
         let Incoming::Call(r) = wait_for(&mut owner, |i| matches!(i, Incoming::Call(_))) else {
             unreachable!()
@@ -989,11 +988,9 @@ fn a_commit_gives_running_the_content_of_the_candidate() {
     ui.merge("candidate", "/sys/dns", "[y, x]", false).unwrap();
     // nothing changes before the commit
     assert!(content(&mut program, "running").contains("e1"));
-    let sub = program.subscribe("running", "/sys/**", false).unwrap();
-    wait_for(
-        &mut program,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
+    program
+        .subscribe("running", "/sys/**", SubOptions::no_initial())
+        .unwrap();
     ui.commit("candidate").unwrap();
     same_data(
         &content(&mut ui, "running"),
@@ -1215,7 +1212,9 @@ fn a_message_below_max_frame_passes_whatever_its_size_and_number_of_nodes() {
     );
     let many = b.get("running", "/many").unwrap().yaml.unwrap();
     assert_eq!(many.lines().count(), 60_000);
-    let sub = b.subscribe("running", "/**", true).unwrap();
+    let sub = b
+        .subscribe("running", "/**", SubOptions::default())
+        .unwrap();
     wait_for(
         &mut b,
         |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
@@ -1255,7 +1254,9 @@ fn a_snapshot_over_max_frame_closes_the_connection_of_the_subscriber() {
             .unwrap();
     }
     // the subscriber must not get `synced` as if it had the content
-    let mut failed = b.subscribe("running", "/**", true).is_err();
+    let mut failed = b
+        .subscribe("running", "/**", SubOptions::default())
+        .is_err();
     for _ in 0..50 {
         if failed {
             break;
@@ -1320,11 +1321,9 @@ fn a_notification_over_the_max_frame_of_a_peer_closes_only_that_peer() {
     let hub = frame_hub(4 * MIB);
     let mut a = hub.peer_with_max_frame("a", 4 * MIB);
     let mut small = hub.peer_with_max_frame("small", 64 * 1024);
-    let sub = small.subscribe("running", "/**", false).unwrap();
-    wait_for(
-        &mut small,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
+    small
+        .subscribe("running", "/**", SubOptions::no_initial())
+        .unwrap();
     a.merge("running", "/big", &"x".repeat(100 * 1024), false)
         .unwrap();
     let closed = (0..50).any(|_| small.poll(Duration::from_millis(100)).is_err());
@@ -1375,7 +1374,9 @@ fn a_key_value_can_hold_a_slash() {
     let hub = Hub::start(HubOptions::default());
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
     let entry = "/if/eth[name=ge-0/0/1]";
-    let sub = ui.subscribe("main", entry, false).unwrap();
+    let sub = ui
+        .subscribe("main", entry, SubOptions::no_initial())
+        .unwrap();
     a.claim("main", entry, 0, "stale").unwrap();
     a.merge("main", &format!("{entry}/mtu"), "1500", false)
         .unwrap();
@@ -1416,13 +1417,8 @@ fn a_subscriber_gets_a_write_of_another_spelling() {
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
     a.merge("running", "/if/eth[name=e0]/m:mtu", "1", false)
         .unwrap();
-    let sub = ui
-        .subscribe("running", "/if/eth[name=e0]/mtu", false)
+    ui.subscribe("running", "/if/eth[name=e0]/mtu", SubOptions::no_initial())
         .unwrap();
-    wait_for(
-        &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     for (i, path) in ["/if/eth/e0/mtu", "/if/eth[name='e0']/m:mtu"]
         .iter()
         .enumerate()
@@ -1467,13 +1463,10 @@ fn list_hub() -> Hub {
 fn a_schema_gives_one_form_to_the_path_of_a_notification() {
     let hub = list_hub();
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
-    let sub = ui.subscribe("main", "/l:ifs", false).unwrap();
+    ui.subscribe("main", "/l:ifs", SubOptions::no_initial())
+        .unwrap();
     a.claim("main", "/ifs", 0, "stale").unwrap();
     a.claim("main", "/reset", 0, "stale").unwrap();
-    wait_for(
-        &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     for spelling in ["/ifs/eth/ge-1/mtu", "/l:ifs/l:eth[name='ge-1']/mtu"] {
         a.merge("main", spelling, "1500", false).unwrap();
         match wait_for(&mut ui, |i| matches!(i, Incoming::Change { .. })) {
@@ -1507,13 +1500,18 @@ fn a_path_that_the_schema_does_not_have_is_refused() {
             "{path}"
         );
         assert_eq!(
-            code(a.subscribe("main", path, false).unwrap_err()),
+            code(
+                a.subscribe("main", path, SubOptions::no_initial())
+                    .unwrap_err()
+            ),
             "bad_value",
             "{path}"
         );
     }
-    a.subscribe("main", "/ifs/eth/*/mtu", false).unwrap();
-    a.subscribe("main", "/**", false).unwrap();
+    a.subscribe("main", "/ifs/eth/*/mtu", SubOptions::no_initial())
+        .unwrap();
+    a.subscribe("main", "/**", SubOptions::no_initial())
+        .unwrap();
 }
 
 #[test]
@@ -1676,11 +1674,8 @@ fn the_fd_is_readable_only_when_something_arrived() {
     let hub = Hub::start(HubOptions::default());
     let (mut ui, mut a) = (hub.peer("ui"), hub.peer("a"));
     a.claim("main", "/x", 0, "stale").unwrap();
-    let sub = ui.subscribe("main", "/x/**", false).unwrap();
-    wait_for(
-        &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
+    ui.subscribe("main", "/x/**", SubOptions::no_initial())
+        .unwrap();
     assert!(
         !readable(ui.fd(), Duration::from_millis(100)),
         "nothing yet"
@@ -1697,11 +1692,8 @@ fn what_arrived_during_a_call_makes_the_fd_readable() {
     let hub = Hub::start(HubOptions::default());
     let mut a = hub.peer("a");
     a.claim("main", "/x", 0, "stale").unwrap();
-    let sub = a.subscribe("main", "/x/**", false).unwrap();
-    wait_for(
-        &mut a,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
+    a.subscribe("main", "/x/**", SubOptions::no_initial())
+        .unwrap();
     // the change arrives before the reply of the edit, so the call reads it
     a.merge("main", "/x/y", "1", false).unwrap();
     assert!(readable(a.fd(), Duration::from_millis(100)));

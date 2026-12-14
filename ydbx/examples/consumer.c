@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
     ydbx_content_free(content);
 
     uint64_t sub = 0;
-    check(ydbx_subscribe(peer, "main", "/demo/**", 0, &sub), "subscribe");
+    check(ydbx_subscribe(peer, "main", "/demo/**", YDBX_NO_INITIAL, &sub), "subscribe");
 
     char *reply = NULL;
     check(ydbx_call(peer, "main", "/demo", "5", 5000, &reply), "call");

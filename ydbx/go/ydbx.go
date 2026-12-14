@@ -201,7 +201,7 @@ type Request struct {
 	Changes               []Change
 	IgnoreNotOwner        bool
 	NoInitial             bool // ReqSubscribe: no data of now
-	Keep                  bool // ReqSubscribe: keep the data in the peer, for Local
+	Local                 bool // ReqSubscribe: keep the data in the peer, for Read
 	Sub                   uint64
 	Timeout               time.Duration // ReqCall, 0: 5 s
 }
@@ -474,10 +474,12 @@ func (p *Peer) start(ctx context.Context, r Request,
 	if r.IgnoreNotOwner {
 		request.flags = C.YDBX_IGNORE_NOT_OWNER
 	}
-	if r.Keep {
-		request.flags |= C.YDBX_KEEP
+	if r.Local {
+		request.flags |= C.YDBX_LOCAL
 	}
-	request.initial = cbool(!r.NoInitial)
+	if r.NoInitial {
+		request.flags |= C.YDBX_NO_INITIAL
+	}
 	request.sub = C.uint64_t(r.Sub)
 	request.timeout_ms = C.uint64_t(r.Timeout.Milliseconds())
 	if s.bad {
@@ -773,33 +775,39 @@ func (p *Peer) SendEvent(datastore, path, yaml string) error {
 	})
 }
 
-// Subscribe asks for the changes and events that match pattern. With initial, the data
-// of now comes first, then Synced.
-func (p *Peer) Subscribe(datastore, pattern string, initial bool) (uint64, error) {
+// SubOptions are the options of Subscribe. The zero value has the data of now first, and
+// keeps no data in the peer.
+type SubOptions struct {
+	NoInitial bool // no data of now, only what changes
+	Local     bool // keep what the pattern matches in the peer, for Read
+}
+
+// Subscribe asks for the changes and events that match pattern. The data of now comes
+// first, then Synced, unless NoInitial is set. With Local, the peer also keeps the data:
+// the data of now always comes first then, and two local subscriptions must not be able
+// to have the same data.
+func (p *Peer) Subscribe(datastore, pattern string, o SubOptions) (uint64, error) {
+	var flags C.uint
+	if o.NoInitial {
+		flags |= C.YDBX_NO_INITIAL
+	}
+	if o.Local {
+		flags |= C.YDBX_LOCAL
+	}
 	var sub C.uint64_t
 	err := p.on2(datastore, pattern, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
-		return C.ydbx_subscribe(peer, d, at, cbool(initial), &sub)
+		return C.ydbx_subscribe(peer, d, at, flags, &sub)
 	})
 	return uint64(sub), err
 }
 
-// SubscribeKept subscribes, and keeps the data in the peer for Local. The peer keeps only
-// what the pattern matches. Two kept subscriptions must not be able to have the same data.
-func (p *Peer) SubscribeKept(datastore, pattern string) (uint64, error) {
-	var sub C.uint64_t
-	err := p.on2(datastore, pattern, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
-		return C.ydbx_subscribe_kept(peer, d, at, &sub)
-	})
-	return uint64(sub), err
-}
-
-// Local reads the data that the peer keeps at path. No message goes to the hub. The
-// error is ErrInvalid if no kept subscription has the path. The Version is empty.
-func (p *Peer) Local(datastore, path string) (Content, error) {
+// Read reads the data that the peer keeps at path. No message goes to the hub. The
+// error is ErrInvalid if no local subscription has the path. The Version is empty.
+func (p *Peer) Read(datastore, path string) (Content, error) {
 	var content Content
 	err := p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
 		var out *C.ydbx_content
-		status := C.ydbx_local(peer, d, at, &out)
+		status := C.ydbx_read(peer, d, at, &out)
 		if status == C.YDBX_OK {
 			content = contentOf(out)
 			C.ydbx_content_free(out)

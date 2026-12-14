@@ -45,9 +45,9 @@ func TestSubscribe(t *testing.T) {
 	h := startHub(t)
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
 	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
-	_, err := ui.Subscribe("main", "bad", true)
+	_, err := ui.Subscribe("main", "bad", ydbx.SubOptions{})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
-	sub, err := ui.Subscribe("main", "/x/**", true)
+	sub, err := ui.Subscribe("main", "/x/**", ydbx.SubOptions{})
 	ok(t, err)
 	if next(t, ui, ydbx.Synced).Sub != sub {
 		t.Fatal("another subscription")
@@ -85,7 +85,7 @@ func TestSubscribe(t *testing.T) {
 func TestACallWhileEventsWait(t *testing.T) {
 	p := startHub(t).peer(t, "p")
 	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
-	_, err := p.Subscribe("main", "/x/**", false)
+	_, err := p.Subscribe("main", "/x/**", ydbx.SubOptions{NoInitial: true})
 	ok(t, err)
 	for range 100 {
 		ok(t, p.Merge("main", "/x/y", "1"))
@@ -419,7 +419,7 @@ func TestOnLostOfAClaimRequest(t *testing.T) {
 			ok(t, err)
 			ok(t, wait(t, reply).Err)
 			ok(t, p.Merge("main", "/x/y", "1"))
-			_, err = ui.Subscribe("main", "/x/**", false)
+			_, err = ui.Subscribe("main", "/x/**", ydbx.SubOptions{NoInitial: true})
 			ok(t, err)
 			p.Close()
 			if c.kept {
@@ -441,46 +441,46 @@ func TestLocalData(t *testing.T) {
 	p := startHub(t).peer(t, "p")
 	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
 	ok(t, p.Merge("main", "/x/if[name=e0]/mtu", "1500"))
-	_, err := p.Local("main", "/x")
+	_, err := p.Read("main", "/x")
 	refused(t, err, ydbx.ErrInvalid, "")
-	sub, err := p.SubscribeKept("main", "/x/**")
+	sub, err := p.Subscribe("main", "/x/**", ydbx.SubOptions{Local: true})
 	ok(t, err)
 	// the data is there when the edit returns
 	ok(t, p.Merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]"))
-	c, err := p.Local("main", "/x/if[name=e0]")
+	c, err := p.Read("main", "/x/if[name=e0]")
 	ok(t, err)
 	if !c.Found || !strings.Contains(c.YAML, "mtu: 1500") || !strings.Contains(c.YAML, "up:") || len(c.Stale) != 0 {
 		t.Fatalf("%+v", c)
 	}
 	hub, err := p.Get("main", "/x")
 	ok(t, err)
-	local, err := p.Local("main", "/x")
+	local, err := p.Read("main", "/x")
 	ok(t, err)
 	if local.YAML != hub.YAML {
 		t.Fatalf("%q is not %q", local.YAML, hub.YAML)
 	}
-	none, err := p.Local("main", "/x/none")
+	none, err := p.Read("main", "/x/none")
 	ok(t, err)
 	if none.Found {
 		t.Fatalf("%+v", none)
 	}
 	for _, pattern := range []string{"/x/if", "/x/*/z", "y"} {
-		_, err = p.SubscribeKept("main", pattern)
+		_, err = p.Subscribe("main", pattern, ydbx.SubOptions{Local: true})
 		refused(t, err, ydbx.ErrInvalid, "")
 	}
-	_, err = p.SubscribeKept("nothing", "/y")
+	_, err = p.Subscribe("nothing", "/y", ydbx.SubOptions{Local: true})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	for _, path := range []string{"/y", "/x/*", "x"} {
-		_, err = p.Local("main", path)
+		_, err = p.Read("main", path)
 		refused(t, err, ydbx.ErrInvalid, "")
 	}
 	// a request of Start keeps data too
-	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqSubscribe, Datastore: "main", Path: "/z", Keep: true})
+	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqSubscribe, Datastore: "main", Path: "/z", Local: true})
 	ok(t, err)
 	ok(t, wait(t, reply).Err)
-	_, err = p.Local("main", "/z")
+	_, err = p.Read("main", "/z")
 	ok(t, err)
 	ok(t, p.Unsubscribe(sub))
-	_, err = p.Local("main", "/x")
+	_, err = p.Read("main", "/x")
 	refused(t, err, ydbx.ErrInvalid, "")
 }

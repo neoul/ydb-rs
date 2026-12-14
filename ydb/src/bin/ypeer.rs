@@ -260,7 +260,14 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         "discard" => p.discard(&inst)?,
         "validate" => p.validate(&inst)?,
         "watch" => {
-            let sub = p.subscribe(&inst, arg(0, "PATTERN")?, o.initial)?;
+            let sub = p.subscribe(
+                &inst,
+                arg(0, "PATTERN")?,
+                ydb::SubOptions {
+                    initial: o.initial,
+                    local: false,
+                },
+            )?;
             let mut n = 0usize;
             while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
                 for i in p.poll(Duration::from_millis(200))? {

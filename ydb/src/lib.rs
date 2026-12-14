@@ -57,7 +57,7 @@ pub use ipc::addr::Address;
 pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, SchemaSpec};
 pub use ipc::peer::{
     Answer, Content, DatastoreInfo, Incoming, IncomingCall, Peer, PeerOptions, PeerSummary,
-    ReplyError, Request,
+    ReplyError, Request, SubOptions,
 };
 pub use names::Names;
 pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};

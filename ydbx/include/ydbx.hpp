@@ -131,6 +131,20 @@ struct PeerSummary {
     std::map<std::string, std::string> info;
 };
 
+// The options of subscribe(). The default has the content of now first, and keeps no data
+// in the peer.
+struct SubOptions {
+    bool initial = true; // the content of now comes first, then Synced
+    bool local = false;  // the peer keeps what the pattern matches, for read()
+    // Only what changes from now on.
+    static SubOptions without_initial() { return {false, false}; }
+    // The peer keeps the data. The content of now always comes first then.
+    static SubOptions with_local() { return {true, true}; }
+    unsigned flags() const {
+        return (initial ? 0u : YDBX_NO_INITIAL) | (local ? YDBX_LOCAL : 0u);
+    }
+};
+
 // A request that does not block. ydbx.h says which members each kind uses.
 struct Request {
     RequestKind kind;
@@ -141,7 +155,7 @@ struct Request {
     std::vector<Change> changes{};
     bool ignore_not_owner = false;
     bool initial = true;
-    bool keep = false; // Subscribe: keep the data in the peer, for local()
+    bool local = false; // Subscribe: keep the data in the peer, for read()
     std::uint64_t sub = 0;
     std::chrono::milliseconds timeout{5000};
 };
@@ -309,24 +323,18 @@ public:
                                       detail::c(yaml)));
     }
     std::uint64_t subscribe(const std::string &datastore, const std::string &pattern,
-                            bool initial = true) {
+                            SubOptions options = {}) {
         std::uint64_t sub = 0;
+        const unsigned flags = options.flags();
         detail::check(ydbx_subscribe(peer_.get(), detail::c(datastore), detail::c(pattern),
-                                     initial, &sub));
-        return sub;
-    }
-    // Subscribe, and keep the data in the peer. It keeps only what the pattern matches.
-    std::uint64_t subscribe_kept(const std::string &datastore, const std::string &pattern) {
-        std::uint64_t sub = 0;
-        detail::check(ydbx_subscribe_kept(peer_.get(), detail::c(datastore),
-                                          detail::c(pattern), &sub));
+                                     flags, &sub));
         return sub;
     }
     // The data that the peer keeps at `path`. No message goes to the hub. It throws
-    // Invalid if no kept subscription has the path.
-    Content local(const std::string &datastore, const std::string &path) {
+    // Invalid if no local subscription has the path.
+    Content read(const std::string &datastore, const std::string &path) {
         ydbx_content *out = nullptr;
-        detail::check(ydbx_local(peer_.get(), detail::c(datastore), detail::c(path), &out));
+        detail::check(ydbx_read(peer_.get(), detail::c(datastore), detail::c(path), &out));
         detail::Owned<ydbx_content, ydbx_content_free> found(out);
         return detail::content(*found);
     }
@@ -367,8 +375,7 @@ public:
         r.on_lost = static_cast<int>(request.on_lost);
         r.changes = list.data();
         r.change_count = list.size();
-        r.flags = flags(request.ignore_not_owner) | (request.keep ? YDBX_KEEP : 0u);
-        r.initial = request.initial;
+        r.flags = flags(request.ignore_not_owner) | SubOptions{request.initial, request.local}.flags();
         r.sub = request.sub;
         r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());
         std::uint64_t id = 0;

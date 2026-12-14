@@ -19,12 +19,13 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 2
+#define YDBX_ABI_VERSION 3
 
 /* flags of ydbx_merge and ydbx_edit */
 #define YDBX_IGNORE_NOT_OWNER 1u /* drop the edit without an error */
-/* flag of a ydbx_request of YDBX_REQ_SUBSCRIBE */
-#define YDBX_KEEP 2u /* keep the data in the peer, for ydbx_local */
+/* flags of ydbx_subscribe and of a ydbx_request of YDBX_REQ_SUBSCRIBE */
+#define YDBX_LOCAL 2u      /* keep the data in the peer, for ydbx_read */
+#define YDBX_NO_INITIAL 4u /* no content of now, only what changes (not with YDBX_LOCAL) */
 
 typedef struct ydbx_peer ydbx_peer;
 
@@ -188,20 +189,18 @@ void ydbx_content_free(ydbx_content *content);
 
 ydbx_status ydbx_event_send(ydbx_peer *peer, const char *datastore, const char *path,
                             const char *yaml);
+/* Subscribe. With the flags 0, the content of now comes first, then the event of kind
+ * synced. With YDBX_LOCAL, the peer also keeps the data: it keeps only what the pattern
+ * matches, and two local subscriptions must not be able to have the same data. */
 ydbx_status ydbx_subscribe(ydbx_peer *peer, const char *datastore, const char *pattern,
-                           int initial, uint64_t *sub);
+                           unsigned flags, uint64_t *sub);
 ydbx_status ydbx_unsubscribe(ydbx_peer *peer, uint64_t sub);
 
-/* Subscribe, and keep the data in the peer. The content of now comes first. The peer
- * keeps only what the pattern matches. Two kept subscriptions must not be able to have
- * the same data. */
-ydbx_status ydbx_subscribe_kept(ydbx_peer *peer, const char *datastore, const char *pattern,
-                                uint64_t *sub);
-/* Read the data that the peer keeps at `path`. No message goes to the hub. It is
- * YDBX_INVALID if no kept subscription has the path. `version` is empty. Free `*out` with
- * ydbx_content_free. */
-ydbx_status ydbx_local(ydbx_peer *peer, const char *datastore, const char *path,
-                       ydbx_content **out);
+/* Read the data that the peer keeps at `path` (see YDBX_LOCAL). No message goes to the
+ * hub. It is YDBX_INVALID if no local subscription has the path. `version` is empty. Free
+ * `*out` with ydbx_content_free. */
+ydbx_status ydbx_read(ydbx_peer *peer, const char *datastore, const char *path,
+                      ydbx_content **out);
 
 /* `yaml` can be NULL. `*reply` is NULL for a reply without data; free it with
  * ydbx_string_free. */
@@ -230,7 +229,7 @@ typedef enum {
     YDBX_REQ_VALIDATE,    /* datastore */
     YDBX_REQ_EDIT,        /* datastore, changes, change_count, if_version, flags */
     YDBX_REQ_EVENT,       /* datastore, path, yaml */
-    YDBX_REQ_SUBSCRIBE,   /* datastore, path (the pattern), initial */
+    YDBX_REQ_SUBSCRIBE,   /* datastore, path (the pattern), flags */
     YDBX_REQ_UNSUBSCRIBE, /* sub */
     YDBX_REQ_GET,         /* datastore, path */
     YDBX_REQ_CALL,        /* datastore, path, yaml or NULL, timeout_ms */
@@ -249,7 +248,6 @@ typedef struct {
     size_t change_count;
     const char *if_version;
     unsigned flags;
-    int initial;
     uint64_t sub;
     uint64_t timeout_ms;
 } ydbx_request;
@@ -272,7 +270,7 @@ typedef struct ydbx_reply {
     const ydbx_peers *peers;
 } ydbx_reply;
 
-/* Set the defaults of a request of `kind`: on_lost stale, initial 1, timeout_ms 5000. */
+/* Set the defaults of a request of `kind`: on_lost stale, flags 0, timeout_ms 5000. */
 void ydbx_request_init(ydbx_request *request, int kind);
 /* Send a request and return at once. `*id` names it. The reply arrives from ydbx_poll as
  * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription. */
