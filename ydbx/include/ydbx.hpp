@@ -89,7 +89,11 @@ template <class T, void (*Free)(T *)> using Owned = std::unique_ptr<T, Deleter<T
 
 enum class OnLost { Remove, Stale, Keep };
 enum class Op { Merge, Replace, Create, Delete, Remove };
-enum class Kind { Change, Event, Stale, Synced, Call, Cancelled, Error };
+enum class Kind { Change, Event, Stale, Synced, Call, Cancelled, Error, Reply };
+enum class RequestKind {
+    Claim, Unclaim, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Subscribe,
+    Unsubscribe, Get, Call, Peers
+};
 
 struct Options {
     bool provider = true;
@@ -111,17 +115,6 @@ struct Content {
     std::string version;
 };
 
-// What arrived. `kind` says which members are set (ydbx_event_kind of ydbx.h).
-struct Event {
-    Kind kind = Kind::Synced;
-    std::uint64_t sub = 0;
-    std::uint64_t id = 0;
-    std::chrono::milliseconds timeout{0};
-    std::string from, datastore, path;
-    std::optional<std::string> yaml;
-    std::string code, message;
-};
-
 struct Datastore {
     std::string name, write_permission;
     std::optional<std::string> schema;
@@ -137,6 +130,81 @@ struct PeerSummary {
     std::string transport;
     std::map<std::string, std::string> info;
 };
+
+// A request that does not block. ydbx.h says which members each kind uses.
+struct Request {
+    RequestKind kind;
+    std::string datastore{}, path{}; // path: the pattern of Subscribe
+    std::optional<std::string> yaml{}, name{}, if_version{};
+    std::int64_t priority = 0;
+    OnLost on_lost = OnLost::Stale;
+    std::vector<Change> changes{};
+    bool ignore_not_owner = false;
+    bool initial = true;
+    std::uint64_t sub = 0;
+    std::chrono::milliseconds timeout{5000};
+};
+
+// The reply to a Request.
+struct Reply {
+    std::optional<Error> error;     // none: the request did what it says
+    std::optional<Content> content; // of Get
+    std::optional<std::string> yaml; // of Call
+    std::vector<PeerSummary> peers; // of Peers
+    bool ok() const { return !error; }
+};
+
+// What arrived. `kind` says which members are set (ydbx_event_kind of ydbx.h).
+struct Event {
+    Kind kind = Kind::Synced;
+    std::uint64_t sub = 0;
+    std::uint64_t id = 0;
+    std::chrono::milliseconds timeout{0};
+    std::string from, datastore, path;
+    std::optional<std::string> yaml;
+    std::string code, message;
+    std::optional<ydbx::Reply> reply; // of Kind::Reply
+};
+
+namespace detail {
+
+inline Content content(const ydbx_content &c) {
+    return {optional(c.yaml), {c.stale, c.stale + c.stale_count}, text(c.version)};
+}
+
+inline std::vector<PeerSummary> peers(const ydbx_peers &found) {
+    std::vector<PeerSummary> list;
+    for (std::size_t i = 0; i < found.count; i++) {
+        const ydbx_peer_summary &p = found.items[i];
+        PeerSummary s{p.id, p.name, {p.roles, p.roles + p.role_count}, p.transport, {}};
+        for (std::size_t k = 0; k < p.info_count; k++)
+            s.info.emplace(p.info[k].name, p.info[k].value);
+        list.push_back(std::move(s));
+    }
+    return list;
+}
+
+inline Reply reply(const ydbx_reply &r) {
+    Reply out;
+    if (r.status != YDBX_OK)
+        out.error = Error(*r.error);
+    if (r.content)
+        out.content = content(*r.content);
+    out.yaml = optional(r.yaml);
+    if (r.peers)
+        out.peers = peers(*r.peers);
+    return out;
+}
+
+inline std::vector<ydbx_change> changes(const std::vector<Change> &from) {
+    std::vector<ydbx_change> list;
+    list.reserve(from.size());
+    for (const Change &change : from)
+        list.push_back({static_cast<int>(change.op), c(change.path), c(change.yaml)});
+    return list;
+}
+
+} // namespace detail
 
 // A connection to the hub.
 class Peer {
@@ -202,11 +270,7 @@ public:
     void edit(const std::string &datastore, const std::vector<Change> &changes,
               const std::optional<std::string> &if_version = std::nullopt,
               bool ignore_not_owner = false) {
-        std::vector<ydbx_change> list;
-        list.reserve(changes.size());
-        for (const Change &change : changes)
-            list.push_back({static_cast<int>(change.op), detail::c(change.path),
-                            detail::c(change.yaml)});
+        const std::vector<ydbx_change> list = detail::changes(changes);
         detail::check(ydbx_edit(peer_.get(), detail::c(datastore), list.data(), list.size(),
                                 detail::c(if_version), flags(ignore_not_owner)));
     }
@@ -215,9 +279,7 @@ public:
         ydbx_content *out = nullptr;
         detail::check(ydbx_get(peer_.get(), detail::c(datastore), detail::c(path), &out));
         detail::Owned<ydbx_content, ydbx_content_free> found(out);
-        return {detail::optional(found->yaml),
-                {found->stale, found->stale + found->stale_count},
-                detail::text(found->version)};
+        return detail::content(*found);
     }
 
     std::vector<Datastore> datastores() {
@@ -238,15 +300,7 @@ public:
         ydbx_peers *out = nullptr;
         detail::check(ydbx_list_peers(peer_.get(), detail::c(name), &out));
         detail::Owned<ydbx_peers, ydbx_peers_free> found(out);
-        std::vector<PeerSummary> list;
-        for (std::size_t i = 0; i < found->count; i++) {
-            const ydbx_peer_summary &p = found->items[i];
-            PeerSummary s{p.id, p.name, {p.roles, p.roles + p.role_count}, p.transport, {}};
-            for (std::size_t k = 0; k < p.info_count; k++)
-                s.info.emplace(p.info[k].name, p.info[k].value);
-            list.push_back(std::move(s));
-        }
-        return list;
+        return detail::peers(*found);
     }
 
     void event(const std::string &datastore, const std::string &path, const std::string &yaml) {
@@ -282,6 +336,32 @@ public:
                                          detail::c(code), detail::c(message)));
     }
 
+    // Send a request and return its id at once. The reply is an event of Kind::Reply
+    // from poll(). The id of a Subscribe request is the number of the subscription.
+    std::uint64_t start(const Request &request) {
+        const std::vector<ydbx_change> list = detail::changes(request.changes);
+        ydbx_request r;
+        ydbx_request_init(&r, static_cast<int>(request.kind));
+        r.datastore = detail::c(request.datastore);
+        r.path = detail::c(request.path);
+        r.yaml = detail::c(request.yaml);
+        r.name = detail::c(request.name);
+        r.if_version = detail::c(request.if_version);
+        r.priority = request.priority;
+        r.on_lost = static_cast<int>(request.on_lost);
+        r.changes = list.data();
+        r.change_count = list.size();
+        r.flags = flags(request.ignore_not_owner);
+        r.initial = request.initial;
+        r.sub = request.sub;
+        r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());
+        std::uint64_t id = 0;
+        detail::check(ydbx_start(peer_.get(), &r, &id));
+        return id;
+    }
+    // Drop a call that waits for its reply, and tell the hub.
+    void cancel(std::uint64_t id) { detail::check(ydbx_cancel(peer_.get(), id)); }
+
     // What arrived that no call was waiting for. Waits up to `timeout`.
     std::vector<Event> poll(std::chrono::milliseconds timeout = std::chrono::milliseconds(0)) {
         ydbx_events *out = nullptr;
@@ -295,7 +375,9 @@ public:
                             std::chrono::milliseconds(e.timeout_ms), detail::text(e.from),
                             detail::text(e.datastore), detail::text(e.path),
                             detail::optional(e.yaml), detail::text(e.code),
-                            detail::text(e.message)});
+                            detail::text(e.message), std::nullopt});
+            if (e.reply)
+                list.back().reply = detail::reply(*e.reply);
         }
         return list;
     }

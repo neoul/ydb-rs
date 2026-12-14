@@ -7,6 +7,11 @@ export type ErrorKind = "remote" | "timeout" | "not_connected" | "invalid" | "fa
 export const ON_LOST: readonly OnLost[] = ["remove", "stale", "keep"];
 export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remove"];
 export const KINDS: readonly Kind[] = ["change", "event", "stale", "synced", "call", "cancelled", "error"];
+// ydbx_request_kind
+export const REQUESTS: readonly string[] = [
+  "claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit", "sendEvent",
+  "subscribe", "unsubscribe", "get", "call", "peers",
+];
 export const ERROR_KINDS: readonly ErrorKind[] = ["remote", "timeout", "not_connected", "invalid", "failed", "panic"];
 
 export interface Options {

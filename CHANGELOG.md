@@ -13,6 +13,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **Requests that do not block** (`ydb`): `Peer::start` sends a `Request` and returns its id.
   The reply arrives from `Peer::poll` as `Incoming::Reply`. `Peer::cancel` drops a call.
   `Incoming` has a new variant, so a program that matches all variants must add an arm.
+- **Requests that do not block** in `libydbx` and the packages. C has `ydbx_start`,
+  `ydbx_cancel` and `YDBX_EVENT_REPLY`, and the ABI version is 2. C++ and Python have
+  `start` and `cancel`. Go has `Start` and `Cancel`. In Go and Node a call does not make the
+  other calls of the peer wait, and a cancel ends a call that was sent
+  (docs/event-loop.md).
 - `Peer::respond` and `Peer::respond_error` no longer wait when the socket is full. `poll`
   writes the rest, and a dropped `Peer` writes it too.
 - **Node package `ydbx`** (`ydbx/node/`): a peer of the hub in TypeScript, with `koffi` on

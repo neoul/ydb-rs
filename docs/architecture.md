@@ -405,6 +405,6 @@ Everything below is open.
   (§4.6), and `merge` of the hub creates it. `restconfd` must also give the YANG library
   (§1.3). `restconfd` is a separate daemon here (proposal). Not read: §3.5 to §3.8 except
   §3.5.2 and §3.5.3, §5, §7 to §12, RFC 8072 (YANG Patch).
-- O16: requests that do not block. `Peer` of `ydb` has them
-  ([nonblocking-design.md](nonblocking-design.md)). `ydbx` and the language packages do not,
-  and no `Peer` is shared between threads.
+- O16: requests that do not block. `ydb`, `libydbx` and the language packages have them
+  ([nonblocking-design.md](nonblocking-design.md), [event-loop.md](event-loop.md)). No
+  `Peer` is shared between threads.

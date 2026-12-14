@@ -1,8 +1,8 @@
 //! The types of `include/ydbx.h`, in the order of the header.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, c_uint};
 
-pub const YDBX_ABI_VERSION: u32 = 1;
+pub const YDBX_ABI_VERSION: u32 = 2;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 
 #[repr(C)]
@@ -27,6 +27,63 @@ pub enum ydbx_event_kind {
     YDBX_EVENT_CALL,
     YDBX_EVENT_CANCELLED,
     YDBX_EVENT_ERROR,
+    YDBX_EVENT_REPLY,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ydbx_request_kind {
+    YDBX_REQ_CLAIM,
+    YDBX_REQ_UNCLAIM,
+    YDBX_REQ_LOCK,
+    YDBX_REQ_UNLOCK,
+    YDBX_REQ_COMMIT,
+    YDBX_REQ_DISCARD,
+    YDBX_REQ_VALIDATE,
+    YDBX_REQ_EDIT,
+    YDBX_REQ_EVENT,
+    YDBX_REQ_SUBSCRIBE,
+    YDBX_REQ_UNSUBSCRIBE,
+    YDBX_REQ_GET,
+    YDBX_REQ_CALL,
+    YDBX_REQ_PEERS,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ydbx_answer {
+    YDBX_ANSWER_DONE,
+    YDBX_ANSWER_CONTENT,
+    YDBX_ANSWER_CALL,
+    YDBX_ANSWER_PEERS,
+}
+
+#[repr(C)]
+pub struct ydbx_request {
+    pub kind: c_int,
+    pub datastore: *const c_char,
+    pub path: *const c_char,
+    pub yaml: *const c_char,
+    pub name: *const c_char,
+    pub priority: i64,
+    pub on_lost: c_int,
+    pub changes: *const ydbx_change,
+    pub change_count: usize,
+    pub if_version: *const c_char,
+    pub flags: c_uint,
+    pub initial: c_int,
+    pub sub: u64,
+    pub timeout_ms: u64,
+}
+
+#[repr(C)]
+pub struct ydbx_reply {
+    pub status: ydbx_status,
+    pub answer: ydbx_answer,
+    pub error: *const ydbx_error,
+    pub content: *const ydbx_content,
+    pub yaml: *const c_char,
+    pub peers: *const ydbx_peers,
 }
 
 #[repr(C)]
@@ -76,6 +133,7 @@ pub struct ydbx_event {
     pub yaml: *const c_char,
     pub code: *const c_char,
     pub message: *const c_char,
+    pub reply: *const ydbx_reply,
 }
 
 #[repr(C)]

@@ -153,6 +153,11 @@ fn a_c_program_gets_events_and_answers_calls() {
 }
 
 #[test]
+fn a_c_program_sends_requests_that_do_not_block() {
+    run("nonblocking");
+}
+
+#[test]
 fn each_function_of_the_c_library_refuses_what_it_cannot_use() {
     run("failures");
 }
@@ -215,6 +220,39 @@ fn the_examples_work_together() {
         assert!(out.lines().any(|l| l == line), "no `{line}` in {out}");
     }
     assert_eq!(ended.code(), Some(1));
+}
+
+#[test]
+fn the_epoll_example_works_with_the_provider() {
+    let provider = compile("examples", "provider", false);
+    let consumer = compile("examples", "event_loop", false);
+    let hub = Hub::start();
+    let mut serving = Command::new(&provider)
+        .arg(&hub.addr)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(serving.stdout.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let done = Command::new(&consumer).arg(&hub.addr).output().unwrap();
+    drop(hub);
+    serving.wait().unwrap();
+    // without a hub it fails, and does not wait
+    let alone = Command::new(&consumer)
+        .arg("unix-abstract://ydbx-no-hub")
+        .output()
+        .unwrap();
+    for program in [provider, consumer] {
+        std::fs::remove_file(program).unwrap();
+    }
+    assert!(done.status.success(), "{:?}: {done:?}", done.status);
+    assert_eq!(
+        String::from_utf8_lossy(&done.stdout),
+        "level before: 1\nreply: done\nchange: /demo/level = 5\n"
+    );
+    assert_eq!(alone.status.code(), Some(1));
 }
 
 #[test]

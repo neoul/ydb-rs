@@ -1,7 +1,7 @@
 # Requests that do not block
 
-Status: the Rust part is built (steps 1 to 3). The C functions and the language packages are
-not. This design answers item O16 of [architecture.md](architecture.md): can `ydb` and
+Status: built in `ydb`, `libydbx` and the language packages (steps 1 to 4). How an
+application uses it is in [event-loop.md](event-loop.md). This design answers item O16 of [architecture.md](architecture.md): can `ydb` and
 `ydbx` support calls that do not block, and use by many threads?
 
 ## Goal
@@ -89,14 +89,22 @@ Incoming::Reply { id: u64, result: Result<Answer> }
 
 ### `ydbx` and the language packages
 
-- The C functions `ydbx_start_*` and `ydbx_cancel`, and an event kind for a reply.
-- A reply of `get` has `stale` and `version`, and `ydbx_event` has no field for them. A change
-  of the struct needs ABI version 2. An open decision, below.
-- Python: `asyncio` can await a reply without a thread.
-- Go: the goroutine that owns the peer does not stop in a call. So `CallContext` can cancel a
-  call that was sent.
-- Node: no C call waits for the hub. The package still needs a way to watch the fd
-  ([ffi-design.md](ffi-design.md) says why it uses a thread now).
+C has no enum with data, so there were two choices for the C functions:
+
+| Choice | For | Against |
+|---|---|---|
+| One `ydbx_start` with a `ydbx_request` struct (chosen) | the same shape as `Peer::start` | each kind uses some of the members |
+| One `ydbx_start_*` for each operation | the compiler checks the arguments | 14 more functions |
+
+- `ydbx_start`, `ydbx_cancel` and the event kind `YDBX_EVENT_REPLY`.
+- A reply has its own struct, `ydbx_reply`, and `ydbx_event` points at it. So the ABI
+  version is 2. The other choice was a function that reads the last reply. It gives a second
+  way to get results, and it cannot hold two replies of one `poll`.
+- C++ and Python have `start`, `cancel` and a reply event.
+- Go: `Start` gives a channel for the reply. `Call` and `CallContext` use it, so a cancel
+  ends a call that was sent.
+- Node: the thread of a peer sends each request with `ydbx_start`. The methods stay, because
+  a `Promise` does not block.
 
 ## Many threads
 
@@ -113,17 +121,20 @@ it with the compiler.
    Done.
 2. `cancel`. Done.
 3. A send that does not wait. Done.
-4. The C functions, then the packages.
+4. The C functions, then the packages. Done.
 
-The tests are in `ydb/tests/ipc_nonblocking.rs`, against a real hub.
+The tests are in `ydb/tests/ipc_nonblocking.rs`, `ydbx/tests/c/nonblocking.c` and the tests
+of each package, against a real hub.
 
 ## Open decisions
 
-- The reply of `get` in C: ABI version 2, or a function that reads the last reply.
 - A limit for the events that a program did not read.
 - A `connect` that does not block. It is not in the steps.
 
 ## Remaining work
 
-- Step 4. `ydbx` drops `Incoming::Reply`, which C programs cannot get today.
 - A `Peer` that many threads share is not built.
+- `connect` blocks.
+- The Python package has no `await` of its own. `asyncio_consumer.py` shows how to make one.
+- A runtime of Rust (mio, tokio) and the loops of other libraries (libuv, libevent, GLib,
+  Qt) are not tested with the fd of a peer.

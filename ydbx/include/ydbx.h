@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 1
+#define YDBX_ABI_VERSION 2
 
 /* flags of ydbx_merge and ydbx_edit */
 #define YDBX_IGNORE_NOT_OWNER 1u /* drop the edit without an error */
@@ -85,8 +85,11 @@ typedef enum {
     YDBX_EVENT_SYNCED,     /* sub */
     YDBX_EVENT_CALL,       /* from, id, datastore, path, timeout_ms, yaml */
     YDBX_EVENT_CANCELLED,  /* from, id */
-    YDBX_EVENT_ERROR       /* code, message */
+    YDBX_EVENT_ERROR,      /* code, message */
+    YDBX_EVENT_REPLY       /* id, reply: the reply to a request of ydbx_start */
 } ydbx_event_kind;
+
+struct ydbx_reply;
 
 typedef struct {
     ydbx_event_kind kind;
@@ -99,6 +102,7 @@ typedef struct {
     const char *yaml;
     const char *code;
     const char *message;
+    const struct ydbx_reply *reply; /* NULL if the kind is not YDBX_EVENT_REPLY */
 } ydbx_event;
 
 typedef struct {
@@ -201,6 +205,68 @@ int ydbx_fd(const ydbx_peer *peer);
 /* Wait up to `timeout_ms` for what arrived that no call was waiting for. */
 ydbx_status ydbx_poll(ydbx_peer *peer, uint32_t timeout_ms, ydbx_events **out);
 void ydbx_events_free(ydbx_events *events);
+
+/* Requests that do not block (docs/event-loop.md). */
+typedef enum {
+    YDBX_REQ_CLAIM = 0,   /* datastore, path, priority, on_lost */
+    YDBX_REQ_UNCLAIM,     /* datastore, path */
+    YDBX_REQ_LOCK,        /* datastore */
+    YDBX_REQ_UNLOCK,      /* datastore */
+    YDBX_REQ_COMMIT,      /* datastore */
+    YDBX_REQ_DISCARD,     /* datastore */
+    YDBX_REQ_VALIDATE,    /* datastore */
+    YDBX_REQ_EDIT,        /* datastore, changes, change_count, if_version, flags */
+    YDBX_REQ_EVENT,       /* datastore, path, yaml */
+    YDBX_REQ_SUBSCRIBE,   /* datastore, path (the pattern), initial */
+    YDBX_REQ_UNSUBSCRIBE, /* sub */
+    YDBX_REQ_GET,         /* datastore, path */
+    YDBX_REQ_CALL,        /* datastore, path, yaml or NULL, timeout_ms */
+    YDBX_REQ_PEERS        /* name or NULL */
+} ydbx_request_kind;
+
+typedef struct {
+    int kind; /* ydbx_request_kind */
+    const char *datastore;
+    const char *path;
+    const char *yaml;
+    const char *name;
+    int64_t priority;
+    int on_lost; /* ydbx_on_lost */
+    const ydbx_change *changes;
+    size_t change_count;
+    const char *if_version;
+    unsigned flags;
+    int initial;
+    uint64_t sub;
+    uint64_t timeout_ms;
+} ydbx_request;
+
+typedef enum {
+    YDBX_ANSWER_DONE = 0,
+    YDBX_ANSWER_CONTENT, /* content */
+    YDBX_ANSWER_CALL,    /* yaml, or NULL */
+    YDBX_ANSWER_PEERS    /* peers */
+} ydbx_answer;
+
+/* The reply to a request. It is valid until ydbx_events_free of its events. Do not free
+ * its parts. */
+typedef struct ydbx_reply {
+    ydbx_status status;      /* YDBX_OK, or why there is no answer */
+    int answer;              /* ydbx_answer, when status is YDBX_OK */
+    const ydbx_error *error; /* NULL when status is YDBX_OK */
+    const ydbx_content *content;
+    const char *yaml;
+    const ydbx_peers *peers;
+} ydbx_reply;
+
+/* Set the defaults of a request of `kind`: on_lost stale, initial 1, timeout_ms 5000. */
+void ydbx_request_init(ydbx_request *request, int kind);
+/* Send a request and return at once. `*id` names it. The reply arrives from ydbx_poll as
+ * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription. */
+ydbx_status ydbx_start(ydbx_peer *peer, const ydbx_request *request, uint64_t *id);
+/* Drop a call that waits for its reply, and tell the hub. Only a call can be cancelled.
+ * An id that does not wait does nothing. */
+ydbx_status ydbx_cancel(ydbx_peer *peer, uint64_t id);
 
 #ifdef __cplusplus
 }

@@ -3,10 +3,10 @@
 
 use std::ffi::{c_char, CString};
 
-use ydb::{Content, DatastoreInfo, Incoming, PeerSummary};
+use ydb::{Answer, Content, DatastoreInfo, Incoming, PeerSummary, ReplyError};
 
 use super::abi::*;
-use super::c_string;
+use super::{c_string, Fail};
 
 /// The strings of one result. A `CString` keeps its bytes in place when it moves.
 #[derive(Default)]
@@ -71,9 +71,79 @@ pub(crate) fn content(c: &Content) -> *mut ydbx_content {
     Owned::new(head, a, stale).give()
 }
 
+/// What the replies of one list of events point into.
+// boxed, because the structs point at them and a `Vec` moves its items
+#[allow(clippy::vec_box)]
+#[derive(Default)]
+pub(crate) struct Replies {
+    heads: Vec<Box<ydbx_reply>>,
+    errors: Vec<Box<ydbx_error>>,
+    contents: Vec<*mut ydbx_content>,
+    peers: Vec<*mut ydbx_peers>,
+}
+
+impl Drop for Replies {
+    fn drop(&mut self) {
+        for c in self.contents.drain(..) {
+            // SAFETY: `content` made it, and only this list has it.
+            unsafe { free::<_, Vec<*const c_char>>(c) }
+        }
+        for p in self.peers.drain(..) {
+            // SAFETY: `peers` made it, and only this list has it.
+            unsafe { free::<_, PeerItems>(p) }
+        }
+    }
+}
+
+impl Replies {
+    fn add(&mut self, a: &mut Arena, result: &Result<Answer, ReplyError>) -> *const ydbx_reply {
+        let mut r = Box::new(ydbx_reply {
+            status: ydbx_status::YDBX_OK,
+            answer: ydbx_answer::YDBX_ANSWER_DONE,
+            error: std::ptr::null(),
+            content: std::ptr::null(),
+            yaml: std::ptr::null(),
+            peers: std::ptr::null(),
+        });
+        match result {
+            Ok(Answer::Done) => {}
+            Ok(Answer::Content(c)) => {
+                let made = content(c);
+                self.contents.push(made);
+                r.answer = ydbx_answer::YDBX_ANSWER_CONTENT;
+                r.content = made;
+            }
+            Ok(Answer::Call(yaml)) => {
+                r.answer = ydbx_answer::YDBX_ANSWER_CALL;
+                r.yaml = a.opt(yaml.as_deref());
+            }
+            Ok(Answer::Peers(list)) => {
+                let made = peers(list);
+                self.peers.push(made);
+                r.answer = ydbx_answer::YDBX_ANSWER_PEERS;
+                r.peers = made;
+            }
+            Err(e) => {
+                let f = Fail::from(ydb::Error::from(e.clone()));
+                let error = Box::new(f.to_c(a));
+                r.status = error.status;
+                r.error = &*error;
+                self.errors.push(error);
+            }
+        }
+        let at = &*r as *const ydbx_reply;
+        self.heads.push(r);
+        at
+    }
+}
+
+/// The arrays of a list of events.
+pub(crate) type EventItems = (Vec<ydbx_event>, Replies);
+
 pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     use ydbx_event_kind::*;
     let mut a = Arena::default();
+    let mut replies = Replies::default();
     let mut items = Vec::with_capacity(list.len());
     for i in list {
         let null = std::ptr::null();
@@ -88,6 +158,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             yaml: null,
             code: null,
             message: null,
+            reply: std::ptr::null(),
         };
         match i {
             Incoming::Change { sub, path, yaml } => {
@@ -122,8 +193,11 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.id = *id;
                 e.from = a.text(from);
             }
-            // the C functions do not use `Peer::start` yet
-            Incoming::Reply { .. } => continue,
+            Incoming::Reply { id, result } => {
+                e.kind = YDBX_EVENT_REPLY;
+                e.id = *id;
+                e.reply = replies.add(&mut a, result);
+            }
             Incoming::Error { code, message } => {
                 e.kind = YDBX_EVENT_ERROR;
                 e.code = a.text(code);
@@ -136,7 +210,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         items: items.as_ptr(),
         count: items.len(),
     };
-    Owned::new(head, a, items).give()
+    Owned::new(head, a, (items, replies)).give()
 }
 
 pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {

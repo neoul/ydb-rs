@@ -57,13 +57,16 @@ ydbx_status ydbx_get(ydbx_peer *, const char *datastore, const char *path,
 void        ydbx_content_free(ydbx_content *);
 
 int         ydbx_fd(const ydbx_peer *);
-ydbx_status ydbx_poll(ydbx_peer *, int timeout_ms, ydbx_events **out);
+ydbx_status ydbx_start(ydbx_peer *, const ydbx_request *request, uint64_t *id);
+ydbx_status ydbx_cancel(ydbx_peer *, uint64_t id);
+ydbx_status ydbx_poll(ydbx_peer *, uint32_t timeout_ms, ydbx_events **out);
 void        ydbx_events_free(ydbx_events *);
 ```
 
 The other methods of `Peer` have a function of the same name. `event` is `ydbx_event_send`,
 `peers` is `ydbx_list_peers` and `datastores` is `ydbx_get_datastores`, because a type has the
-shorter name. `ydbx_respond` takes `from` and `id` of the call.
+shorter name. `ydbx_respond` takes `from` and `id` of the call. `ydbx_start` takes one struct
+for all requests, and the reply is an event ([nonblocking-design.md](nonblocking-design.md)).
 
 ### Data and memory
 
@@ -94,15 +97,9 @@ thread that returns a status.
 
 ### Event loop
 
-`ydbx_fd` and `ydbx_poll(peer, 0, &events)` are `Peer::fd` and `Peer::poll`
-([ipc-design.md](ipc-design.md), "The API"). There are no callbacks. A wrapper can add them:
-
-| Language | Event loop |
-|---|---|
-| Python | `loop.add_reader(peer.fd(), ...)` of `asyncio` |
-| Node | a thread of the package waits for the fd with `poll(2)`. |
-| Go | a goroutine that owns the peer and sends the events to a channel |
-| C, C++ | `poll` or `epoll` |
+`ydbx_fd`, `ydbx_start` and `ydbx_poll(peer, 0, &events)` are `Peer::fd`, `Peer::start` and
+`Peer::poll`. There are no callbacks. [event-loop.md](event-loop.md) tells how a program in
+each language uses them.
 
 ### Rules of the library
 
@@ -174,13 +171,11 @@ Rules for each step:
 |---|---|---|---|
 | Python (built) | `ydbx/python/` | package `ydbx` on `ctypes`. `Peer` is a context manager with `fileno()`, so `select` and `asyncio` can watch it. A failure is an exception with `code`, `error_tag` and `error_path`. Data is YAML text. Tests with `unittest`, run by `ydbx/python/run_tests.py`. | Python 3.12 is tested. Older versions are not. |
 | C++ (built) | `ydbx/include/ydbx.hpp`, tests and examples in `ydbx/cpp/` | C++17, one header. A `Peer` can move and cannot copy. Failures are exceptions with `code`, `error_tag` and `error_path`, and an absent value is `std::optional`. `erase` is `ydbx_delete`, because `delete` is a word of C++. | `g++` 13 is tested. Other compilers are not. |
-| Go (built) | `ydbx/go/` | package `ydbx` on `cgo`. One goroutine owns the peer on one OS thread, because the error detail is of the thread. Goroutines share the `Peer`, and it runs their calls one at a time. What arrives without a call is on the `Events()` channel. A failure is an `*Error` with `Code`, `ErrorTag` and `ErrorPath`, and `errors.Is` tells its kind. `CallContext` takes a `context.Context`: its deadline is the timeout, and a cancel ends the wait for a turn. Tests with `go test -race`. | A program sets `CGO_LDFLAGS` to find `libydbx`. Go 1.27 is tested. |
-| Node (built) | `ydbx/node/` | TypeScript on `koffi`. Each peer lives in a worker thread, so no function blocks the event loop, and each function returns a `Promise`. The thread waits in `poll(2)` on the fd and on a pipe that the main thread writes to. It does not use `koffi.node.poll`: with `koffi` 3.5.0, a thread that ends with such a watch open stops the process with a segmentation fault. Events come from `events()` or `nextEvent()`. An `AbortSignal` ends a call that waits for its turn. Tests with `node:test`. | `koffi` and TypeScript come from the npm registry. Node 24 on Linux with glibc is tested. |
+| Go (built) | `ydbx/go/` | package `ydbx` on `cgo`. One goroutine owns the peer on one OS thread, because the error detail is of the thread. Goroutines share the `Peer`, and it sends their requests one at a time. `Call` and `CallContext` do not make the others wait for a reply, and `Start` gives a channel for the reply. What arrives without a request is on the `Events()` channel. A failure is an `*Error` with `Code`, `ErrorTag` and `ErrorPath`, and `errors.Is` tells its kind. `CallContext` takes a `context.Context`: its deadline is the timeout, and a cancel also cancels a call that was sent. Tests with `go test -race`. | A program sets `CGO_LDFLAGS` to find `libydbx`. Go 1.27 is tested. |
+| Node (built) | `ydbx/node/` | TypeScript on `koffi`. Each peer lives in a worker thread, so no function blocks the event loop, and each function returns a `Promise`. The thread sends each request with `ydbx_start`, so the calls of one peer run at the same time. The thread waits in `poll(2)` on the fd and on a pipe that the main thread writes to. It does not use `koffi.node.poll`: with `koffi` 3.5.0, a thread that ends with such a watch open stops the process with a segmentation fault. Events come from `events()` or `nextEvent()`. An `AbortSignal` cancels a call. Tests with `node:test`. | `koffi` and TypeScript come from the npm registry. Node 24 on Linux with glibc is tested. |
 
 ## Open questions
 
-- Must the library get functions that send a request and give the reply in `poll`? A
-  proposal is in [nonblocking-design.md](nonblocking-design.md).
 - How does a program get the library: a build from source, or binaries for some targets?
   A package for PyPI or npm needs binaries.
 
@@ -189,19 +184,7 @@ Rules for each step:
 - Node: for now the package is a sample in this repository (owner). Another project cannot
   install it, because Node does not run TypeScript under `node_modules`. A build step to
   JavaScript is a choice for later. It loads `libc.so.6`, so it needs Linux with
-  glibc. The thread of a peer wakes each 200 ms when nothing arrives. A long `call` makes
-  the other calls of the same peer wait, and events that are not read stay in memory.
-- No function cancels a call that waits for its reply
-  ([nonblocking-design.md](nonblocking-design.md)).
-- Go: a long `Call` makes the other calls of the same `Peer` wait. Events that are not read
-  stay in memory without a limit. Only `CallContext` takes a
-  `context.Context`. Older Go versions are not tested.
-- C++: no test with `clang`.
-- Python: no `pyproject.toml`, so no install with `pip`. A program sets `PYTHONPATH` and
-  `YDBX_LIBRARY`. `make install` does not install `libydbx`.
-- No automatic memory check, and no check of the Rust code of `ydbx` with a sanitizer.
-- `ydbx_error` has no `error-info`.
-- No install step: no `pkg-config` file and no `soname` with a version.
-- The C tests cover `ydbx_hub_id`, `ydbx_lease_ms` and the options in part. No test makes a
-  panic through a C function. A unit test covers the guard.
-- Linux only, as `Peer::fd`.
+  glibc. The thread of a peer wakes each 200 ms when nothing arrives. Events that are not
+  read stay in memory.
+- The blocking functions of the Python package and the C++ header stop the event loop of a
+  program until the reply arrives ([event-loop.md](event-loop.md)).

@@ -4,7 +4,7 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 1;
+export const ABI_VERSION = 2;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
@@ -40,6 +40,31 @@ const ydbx_event = koffi.struct("ydbx_event", {
   yaml: "str",
   code: "str",
   message: "str",
+  reply: "void *",
+});
+const ydbx_request = koffi.struct("ydbx_request", {
+  kind: "int",
+  datastore: "str",
+  path: "str",
+  yaml: "str",
+  name: "str",
+  priority: "int64_t",
+  on_lost: "int",
+  changes: "ydbx_change *",
+  change_count: "size_t",
+  if_version: "str",
+  flags: "uint",
+  initial: "int",
+  sub: "uint64_t",
+  timeout_ms: "uint64_t",
+});
+const ydbx_reply = koffi.struct("ydbx_reply", {
+  status: "int",
+  answer: "int",
+  error: "void *",
+  content: "void *",
+  yaml: "str",
+  peers: "void *",
 });
 // ydbx_events, ydbx_datastores and ydbx_peers
 const list = (name: string) => koffi.struct(name, { items: "void *", count: "size_t" });
@@ -64,6 +89,8 @@ const ydbx_peer_summary = koffi.struct("ydbx_peer_summary", {
 });
 
 export const STRUCTS = {
+  ydbx_request,
+  ydbx_reply,
   ydbx_options,
   ydbx_error,
   ydbx_change,
@@ -99,35 +126,12 @@ export function load() {
     leaseMs: f("uint64_t ydbx_lease_ms(const ydbx_peer *peer)"),
     getDatastores: f("int ydbx_get_datastores(ydbx_peer *peer, _Out_ ydbx_datastores **out)"),
     datastoresFree: f("void ydbx_datastores_free(ydbx_datastores *list)"),
-    listPeers: f("int ydbx_list_peers(ydbx_peer *peer, str name, _Out_ ydbx_peers **out)"),
-    peersFree: f("void ydbx_peers_free(ydbx_peers *list)"),
-    claim: f("int ydbx_claim(ydbx_peer *peer, str datastore, str path, int64_t priority, int on_lost)"),
-    unclaim: f("int ydbx_unclaim(ydbx_peer *peer, str datastore, str path)"),
-    lock: f("int ydbx_lock(ydbx_peer *peer, str datastore)"),
-    unlock: f("int ydbx_unlock(ydbx_peer *peer, str datastore)"),
-    commit: f("int ydbx_commit(ydbx_peer *peer, str candidate)"),
-    discard: f("int ydbx_discard(ydbx_peer *peer, str candidate)"),
-    validate: f("int ydbx_validate(ydbx_peer *peer, str datastore)"),
-    delete: f("int ydbx_delete(ydbx_peer *peer, str datastore, str path)"),
-    remove: f("int ydbx_remove(ydbx_peer *peer, str datastore, str path)"),
-    edit: f(
-      "int ydbx_edit(ydbx_peer *peer, str datastore, const ydbx_change *changes, size_t count, str if_version, unsigned int flags)",
-    ),
-    get: f("int ydbx_get(ydbx_peer *peer, str datastore, str path, _Out_ ydbx_content **out)"),
-    contentFree: f("void ydbx_content_free(ydbx_content *content)"),
-    eventSend: f("int ydbx_event_send(ydbx_peer *peer, str datastore, str path, str yaml)"),
-    subscribe: f(
-      "int ydbx_subscribe(ydbx_peer *peer, str datastore, str pattern, int initial, _Out_ uint64_t *sub)",
-    ),
-    unsubscribe: f("int ydbx_unsubscribe(ydbx_peer *peer, uint64_t sub)"),
-    call: f(
-      "int ydbx_call(ydbx_peer *peer, str datastore, str path, str yaml, uint64_t timeout_ms, _Out_ void **reply)",
-    ),
-    stringFree: f("void ydbx_string_free(void *text)"),
     respond: f("int ydbx_respond(ydbx_peer *peer, str from, uint64_t id, str yaml)"),
     respondError: f("int ydbx_respond_error(ydbx_peer *peer, str from, uint64_t id, str code, str message)"),
     fd: f("int ydbx_fd(const ydbx_peer *peer)"),
     poll: f("int ydbx_poll(ydbx_peer *peer, uint32_t timeout_ms, _Out_ ydbx_events **out)"),
     eventsFree: f("void ydbx_events_free(ydbx_events *events)"),
+    start: f("int ydbx_start(ydbx_peer *peer, const ydbx_request *request, _Out_ uint64_t *id)"),
+    cancel: f("int ydbx_cancel(ydbx_peer *peer, uint64_t id)"),
   };
 }

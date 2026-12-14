@@ -4,8 +4,8 @@
 // Data is YAML text. A failure is a YdbxError.
 //
 // Each peer has a worker thread that owns it, so no function blocks the event loop. The
-// worker runs the calls of a peer one at a time, in order. A long call makes the other
-// calls of the same peer wait. An open peer keeps the process alive: close it.
+// worker sends the requests of a peer in order and does not wait for one reply before the
+// next request. An open peer keeps the process alive: close it.
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 
@@ -39,11 +39,8 @@ function refuse(kind: ErrorKind, message: string): YdbxError {
 }
 
 interface Job {
-  op: string;
-  args: unknown[];
   resolve: (value: any) => void;
   reject: (error: unknown) => void;
-  cancel?: () => void; // removes the listener of the signal
 }
 
 interface Waiter {
@@ -59,8 +56,8 @@ export class Peer {
 
   #worker: Worker;
   #pipe: Pipe;
-  #queue: Job[] = [];
-  #running: Job | null = null;
+  #jobs = new Map<number, Job>(); // the requests that have no reply yet
+  #seq = 0;
   #inbox: Event[] = [];
   #waiters: Waiter[] = [];
   #closing: Promise<void> | null = null;
@@ -111,20 +108,18 @@ export class Peer {
       this.error = new YdbxError(message.failure);
       this.#end();
     } else {
-      const job = this.#running!;
-      this.#running = null;
-      if (message.type === "error") job.reject(new YdbxError(message.failure));
-      else job.resolve(message.value);
-      this.#next();
+      const job = this.#jobs.get(message.seq);
+      this.#jobs.delete(message.seq);
+      if (message.type === "error") job?.reject(new YdbxError(message.failure));
+      else job?.resolve(message.value);
     }
   }
 
   #die(error: unknown): void {
     if (this.#dead) return;
     this.#dead = true;
-    for (const job of [this.#running, ...this.#queue]) job?.reject(error);
-    this.#running = null;
-    this.#queue = [];
+    for (const job of this.#jobs.values()) job.reject(error);
+    this.#jobs.clear();
     this.#end();
     closePipe(this.#pipe);
   }
@@ -134,42 +129,41 @@ export class Peer {
     for (const waiter of this.#waiters.splice(0)) waiter.resolve(null);
   }
 
-  #next(): void {
-    if (this.#running || this.#queue.length === 0) return;
-    this.#running = this.#queue.shift()!;
-    this.#running.cancel?.();
-    this.#worker.postMessage({ op: this.#running.op, args: this.#running.args });
+  #post(seq: number, op: string, args: unknown[]): void {
+    this.#worker.postMessage({ seq, op, args });
     wake(this.#pipe);
   }
 
-  // Put a call in the queue. A signal can remove it until the worker gets it.
-  #enqueue(op: string, args: unknown[], signal?: AbortSignal): Promise<any> {
+  // Send a request to the worker. A signal ends it.
+  #send(op: string, args: unknown[], signal?: AbortSignal): Promise<any> {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
-      const job: Job = { op, args, resolve, reject };
-      if (signal) {
-        const abort = () => {
-          this.#queue.splice(this.#queue.indexOf(job), 1);
-          reject(signal.reason);
-        };
-        signal.addEventListener("abort", abort, { once: true });
-        job.cancel = () => signal.removeEventListener("abort", abort);
-      }
-      this.#queue.push(job);
-      this.#next();
+      const seq = ++this.#seq;
+      const abort = () => {
+        this.#jobs.delete(seq);
+        this.#post(++this.#seq, "cancel", [seq]);
+        reject(signal!.reason);
+      };
+      const done = () => signal?.removeEventListener("abort", abort);
+      signal?.addEventListener("abort", abort, { once: true });
+      this.#jobs.set(seq, {
+        resolve: (value) => (done(), resolve(value)),
+        reject: (error) => (done(), reject(error)),
+      });
+      this.#post(seq, op, args);
     });
   }
 
   #do(op: string, args: unknown[], signal?: AbortSignal): Promise<any> {
     if (this.#closing || this.#dead) return Promise.reject(refuse("invalid", "the peer is closed"));
-    return this.#enqueue(op, args, signal);
+    return this.#send(op, args, signal);
   }
 
-  // Run the calls that wait, then close the connection. A second call does nothing.
+  // Wait for the replies of the requests that were sent, then close the connection. A second call does nothing.
   close(): Promise<void> {
     if (!this.#closing) {
       const exited = this.#dead ? Promise.resolve([]) : once(this.#worker, "exit");
-      this.#closing = this.#dead ? Promise.resolve() : this.#enqueue("close", []).then(() => exited).then(() => {});
+      this.#closing = this.#dead ? Promise.resolve() : this.#send("close", []).then(() => exited).then(() => {});
       this.#inbox = [];
       this.#end();
     }
@@ -260,8 +254,8 @@ export class Peer {
     return this.#do("unsubscribe", [sub]);
   }
 
-  // Ask the owner of `path`. The reply is YAML text, or null. A signal ends the wait for
-  // a turn. A call that was sent cannot be cancelled: it ends with a reply or its timeout.
+  // Ask the owner of `path`. The reply is YAML text, or null. A signal ends the call:
+  // the peer cancels it, and the hub tells the owner.
   call(
     datastore: string,
     path: string,
