@@ -488,6 +488,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             datastore: datastore()?,
             pattern: path()?,
             initial: r.initial != 0,
+            keep: false,
         },
         YDBX_REQ_UNSUBSCRIBE => Request::Unsubscribe { sub: r.sub },
         YDBX_REQ_GET => Request::Get {

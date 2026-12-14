@@ -321,7 +321,7 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 ## 미완료 항목
 
 - **provider의 오류 상세**: provider가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
-- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), payload에 `!yang!` tag 불가, peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)).
+- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, `Peer` 재접속 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), 요청 payload에 `!yang!` tag 불가(hub가 보내는 `change`에는 list tag가 있음), peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)). peer의 local data(`subscribe_kept`, `local`)는 Rust `Peer`에만 있고 C library와 각 언어 package에는 아직 없음([docs/local-data-design.md](docs/local-data-design.md)).
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
 

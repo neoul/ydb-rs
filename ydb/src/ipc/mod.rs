@@ -10,6 +10,7 @@ pub(crate) mod handshake;
 /// The hub.
 pub mod hub;
 #[allow(dead_code)] // used by the hub, built in the next step
+pub(crate) mod local;
 pub(crate) mod message;
 pub(crate) mod op;
 /// A peer of the hub.

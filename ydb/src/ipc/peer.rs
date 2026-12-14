@@ -18,6 +18,7 @@ use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
+use super::local::Local;
 use super::message::{Code, Message, Notice, Reply};
 use super::op::{Ack, Change, EditKind, OnLost, Operation};
 use super::session::{Hello, Range, Role, Session};
@@ -225,6 +226,9 @@ pub enum Request {
         pattern: String,
         /// Send the current content first, then `Synced`.
         initial: bool,
+        /// Keep the data in the peer, for [`Peer::local`]. The current content always
+        /// comes first then. The pattern is a path, or a path and `/**`.
+        keep: bool,
     },
     /// [`Peer::unsubscribe`].
     Unsubscribe {
@@ -414,10 +418,15 @@ pub struct Peer {
     /// Bytes wait in the queue, so the socket is watched for write.
     want_write: bool,
     closed: bool,
+    /// The data of the kept subscriptions.
+    local: Local,
+    /// The `unsubscribe` requests that wait: the id of the request and its subscription.
+    ending: HashMap<u64, u64>,
 }
 
+/// The YAML for a program. It has no tags: the parsers of other languages refuse them.
 fn yaml_of(v: &Option<Value>) -> Option<String> {
-    v.as_ref().map(wire::emit)
+    v.as_ref().map(|v| wire::emit(&v.untagged()))
 }
 
 /// Read the YAML that a program gives. `send` checks the size of the message.
@@ -466,6 +475,8 @@ impl Peer {
             pending: HashMap::new(),
             want_write: false,
             closed: false,
+            local: Local::default(),
+            ending: HashMap::new(),
         };
         let hello = Hello {
             proto: Range { min: 1, max: 1 },
@@ -641,7 +652,7 @@ impl Peer {
             self.last_heard = Instant::now();
             let text = std::str::from_utf8(&r)
                 .map_err(|_| Error::Protocol("the hub sent text that is not UTF-8".into()))?;
-            match Message::from_text(text, &wire::Limits::frame(self.max_frame)) {
+            match Message::from_text(text, &wire::Limits::frame(self.max_frame).with_tags()) {
                 Ok(Message::Session(Session::Ping { .. })) => {}
                 Ok(m) => out.push(m),
                 Err(e) => return Err(Error::Protocol(e.message)),
@@ -670,21 +681,28 @@ impl Peer {
         let i = match m {
             Message::Notify { sub, notice } => match notice {
                 Notice::Change {
+                    datastore,
                     path,
                     delete,
                     payload,
-                    ..
-                } => Incoming::Change {
-                    sub,
-                    path,
-                    yaml: if delete { None } else { yaml_of(&payload) },
-                },
+                } => {
+                    self.local
+                        .change(&datastore, sub, &path, delete, payload.as_ref());
+                    Incoming::Change {
+                        sub,
+                        path,
+                        yaml: if delete { None } else { yaml_of(&payload) },
+                    }
+                }
                 Notice::Event { path, payload, .. } => Incoming::Event {
                     sub,
                     path,
                     yaml: yaml_of(&payload),
                 },
-                Notice::Stale { path, .. } => Incoming::Stale { sub, path },
+                Notice::Stale { datastore, path } => {
+                    self.local.stale(&datastore, sub, &path);
+                    Incoming::Stale { sub, path }
+                }
                 Notice::Synced => Incoming::Synced { sub },
             },
             Message::Request {
@@ -715,10 +733,19 @@ impl Peer {
             },
             // a reply to no pending request is late or cancelled
             Message::Reply { reply, .. } => match self.pending.remove(&reply.id) {
-                Some(p) => Incoming::Reply {
-                    id: reply.id,
-                    result: answer(p.kind, reply),
-                },
+                Some(p) => {
+                    match (&reply.result, self.ending.remove(&reply.id)) {
+                        // the hub ended the subscription
+                        (Ok(_), Some(sub)) => self.local.remove(sub),
+                        // a kept subscription that the hub refused
+                        (Err(_), None) => self.local.remove(reply.id),
+                        _ => {}
+                    }
+                    Incoming::Reply {
+                        id: reply.id,
+                        result: answer(p.kind, reply),
+                    }
+                }
                 None => {
                     log::debug!("ypeer: a late reply to {}", reply.id);
                     return;
@@ -768,6 +795,8 @@ impl Peer {
         ids.sort_unstable();
         for id in ids {
             self.pending.remove(&id);
+            self.ending.remove(&id);
+            self.local.remove(id);
             self.inbox.push_back(Incoming::Reply {
                 id,
                 result: Err(error.clone()),
@@ -833,8 +862,28 @@ impl Peer {
     /// The hub applies the edits of one peer in the order of the calls. The replies of
     /// [`Request::Call`] can come in another order, because the owners answer them.
     pub fn start(&mut self, request: Request) -> Result<u64> {
+        let kept = match &request {
+            Request::Subscribe {
+                datastore,
+                pattern,
+                keep: true,
+                ..
+            } => Some((datastore.clone(), self.local.top(datastore, pattern)?)),
+            _ => None,
+        };
+        let ends = match &request {
+            Request::Unsubscribe { sub } => Some(*sub),
+            _ => None,
+        };
         let (op, kind, timeout) = operation(request)?;
-        self.begin(op, kind, timeout)
+        let id = self.begin(op, kind, timeout)?;
+        if let Some((datastore, root)) = kept {
+            self.local.add(&datastore, id, root);
+        }
+        if let Some(sub) = ends {
+            self.ending.insert(id, sub);
+        }
+        Ok(id)
     }
 
     /// Drop a [`Request::Call`] that waits for its reply, and tell the hub. No
@@ -998,8 +1047,36 @@ impl Peer {
             datastore: datastore.into(),
             pattern: pattern.into(),
             initial,
+            keep: false,
         };
         self.ask(request).map(|(id, _)| id)
+    }
+
+    /// Subscribe, and keep the data in the peer for [`Peer::local`]
+    /// (docs/local-data-design.md). `pattern` is a path, or a path and `/**`. The current
+    /// content comes first, then `Synced`. Two kept subscriptions must not touch the same
+    /// data of one datastore.
+    pub fn subscribe_kept(&mut self, datastore: &str, pattern: &str) -> Result<u64> {
+        let request = Request::Subscribe {
+            datastore: datastore.into(),
+            pattern: pattern.into(),
+            initial: true,
+            keep: true,
+        };
+        self.ask(request).map(|(id, _)| id)
+    }
+
+    /// The data that the peer keeps at `path`, a path without a wildcard. No message goes
+    /// to the hub. It is an error if no kept subscription has the path. The data changes
+    /// when a function of the peer reads the messages of the hub. After the connection is
+    /// lost, the data stays and all of it is stale. The `version` is empty.
+    pub fn local(&mut self, datastore: &str, path: &str) -> Result<Content> {
+        let found = self.local.read(datastore, path, self.closed)?;
+        Ok(Content {
+            yaml: found.yaml,
+            stale: found.stale,
+            version: String::new(),
+        })
     }
 
     /// End a subscription.
@@ -1177,10 +1254,11 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             datastore,
             pattern,
             initial,
+            keep,
         } => done(Operation::Subscribe {
             datastore,
             path: pattern,
-            initial,
+            initial: initial || keep,
             tags: true,
         }),
         Request::Unsubscribe { sub } => done(Operation::Unsubscribe { sub }),

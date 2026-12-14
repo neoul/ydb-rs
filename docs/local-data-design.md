@@ -1,6 +1,7 @@
 # Local data of a peer
 
-Status: proposed. Nothing of this document is built.
+Status: the Rust `Peer`, the hub and the codec are built. The C library and the packages
+are not.
 
 ## Purpose
 
@@ -94,7 +95,7 @@ In Rust:
 | `Peer::local(datastore, path)` | Read the local tree. No message goes to the hub. |
 
 `local` takes a path without a wildcard. It returns the content as YAML, or nothing if
-there is no data, and the stale paths that touch the path. If no kept subscription touches
+there is no data, and the stale paths that touch the path. It has no version. If no kept subscription touches
 the path, it is an error. So a program can tell "no data" from "not kept".
 
 When the hub accepts an `unsubscribe`, the peer removes the data of that subscription.
@@ -104,6 +105,8 @@ A subscription without `keep` works as today.
 ## Rules of the local tree
 
 - There is one tree for each datastore. It has no schema.
+- A kept pattern is a path, or a path and `/**`. Another wildcard is an error (my call):
+  the peer would have to cut data inside the lists.
 - The tree holds only what a kept pattern covers. The hub can send more than the pattern,
   so the peer cuts off the rest. The key leaves of a list entry stay.
 - A kept subscription always asks for the content of now and for tags. It is complete
@@ -113,7 +116,9 @@ A subscription without `keep` works as today.
   while a function of `Peer` waits. So `local` can be newer than the last event that the
   program took.
 - Two kept subscriptions of one peer must not overlap in one datastore. The second one is
-  an error, because each change would come two times.
+  an error, because each change would come two times. A subscription without `keep` can
+  overlap.
+- If the hub refuses a kept subscription, or its reply does not come, it keeps nothing.
 - A `stale` notification marks the path. A change at or above the path removes the mark.
 - When the connection is lost, the data stays and all of it is stale. `Peer` does not
   connect again.
@@ -134,21 +139,23 @@ No struct changes and no function changes, so `YDBX_ABI_VERSION` stays 2.
 Each rule above gets a success case and a failure case against a real hub. The main test
 compares `local` with `get` of the hub after a series of edits: merge at, above and below
 the pattern, replace, delete, lists, a list in a list, leaf-lists, a provider that is
-lost, and a datastore with and without a schema.
+lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 
 ## Order of work
 
-1. The `ydb` tree: confirm that a tree without a schema merges tagged data as the hub tree
-   does. This includes a path with a module name (`/dev:ifs`) on data without one (`ifs`),
-   and a list that a path makes first.
-2. The IPC codec: tags below `payload` ([ipc-design.md](ipc-design.md)).
-3. The hub: the field `tags` of `subscribe`, and payloads with tags.
-4. `Peer`: the tree, kept subscriptions, then `local`.
+1. Done: a tree without a schema merges tagged data as the hub tree does
+   (`ydb/tests/tagged_merge.rs`).
+2. Done: the IPC codec reads and writes the tags of a payload.
+3. Done: the hub has the field `tags` of `subscribe`, and sends payloads with tags.
+4. Done: `Peer` has the tree, kept subscriptions and `local` (`ydb/src/ipc/local.rs`).
 5. `libydbx`, then the packages.
 
 ## Remaining work
 
-- All of "Order of work".
+- Step 5 of "Order of work".
+- A kept pattern with a wildcard that is not `/**` at the end.
+- The hub adds the tags to a payload for each change, also for a program that keeps
+  nothing. The cost was not measured.
 - The order of a user-ordered list that a path makes first. The path does not say
   `ordered-by user`.
 - A write below a stale mark leaves the whole mark in the peer. The hub splits it.

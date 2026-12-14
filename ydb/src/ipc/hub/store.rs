@@ -224,7 +224,7 @@ pub(crate) fn node_of(v: &Value) -> Node {
     }
 }
 
-fn value_of_json(j: &serde_json::Value) -> Value {
+pub(crate) fn value_of_json(j: &serde_json::Value) -> Value {
     use serde_json::Value as J;
     match j {
         J::Null => Value::Scalar(String::new()),

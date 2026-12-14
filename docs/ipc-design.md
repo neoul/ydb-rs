@@ -147,7 +147,7 @@ a lock or a claim ends.
 | `op` | Parameters | `id` | Answer from | `write_permission` |
 |---|---|---|---|---|
 | `get` | `datastore`, `path` | needed | hub | both |
-| `subscribe` | `datastore`, `path`, `initial` | needed, it becomes `sub` | hub | both |
+| `subscribe` | `datastore`, `path`, `initial`, `tags` | needed, it becomes `sub` | hub | both |
 | `unsubscribe` | `sub` | optional | hub | both |
 | `peers` | `name` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version` | optional | hub | both |
@@ -619,7 +619,10 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
   keys, JSON does not); a key that is a list or a map (`? [a, b]`) is rejected (my call;
   `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
-- no tags;
+- no tags. The one exception is the payload of a `change` that the hub sends: it has the
+  `!yang!` tag of each list and leaf-list, if the subscription did not send `tags: false`.
+  Such a message starts with one `%TAG` directive. Only a peer reads these tags
+  ([local-data-design.md](local-data-design.md));
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
   an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
   and `1e3` mean what the field says; this is how `Node` already holds scalars;
@@ -707,8 +710,8 @@ Two doubts about the key check were tested on the event stream of `yaml-rust2` 0
 
 Findings that changed the plan:
 
-- **The wire reader refuses all tags.** `yaml-rust2` has no way to declare the `!yang!` handle
-  in advance.
+- **The wire reader of the hub refuses all tags.** `yaml-rust2` has no way to declare the
+  `!yang!` handle in advance. A message of the hub with list tags declares it with `%TAG`.
 
 ### `%TAG` directives (YAML 1.2.2 §6.8.2, §9.1, §9.2; checked 2026-12-11)
 
@@ -941,8 +944,8 @@ specifications (which are not in `docs/standards/`):
   `heartbeat_ms`; a peer pings every `lease / 3` **only while it is inside a `Peer` call or
   `Peer::poll`**: an application that does not call them is dropped after its lease. The peer
   side closes after `3 * heartbeat_ms` of silence.
-- **Payloads** are wire YAML values without tags (so no `!yang!` list definitions); scalars
-  are text; a stored `null` reads back as an empty string.
+- **Payloads** of a request are wire YAML values without tags (so no `!yang!` list
+  definitions). Only a `change` of the hub has list tags. Scalars are text; a stored `null` reads back as an empty string.
 - **Frame limit:** the transport reads up to `max_frame` of the hub's settings (16 MiB by
   default) before the handshake too; the 64 KiB limit before the handshake is checked after the
   frame is read, so it does not yet bound memory.
@@ -981,9 +984,8 @@ Everything else below is open.
   not delay heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
 - **Wire YAML payloads:** the subset is implemented in `ydb/src/ipc/wire.rs` (`parse`, `emit`)
-  with tests, and the session messages use it. It refuses **every tag**, which is right for
-  the session messages but not for payloads that carry `!yang!` types as verbatim tags: how a
-  payload with tags is read (and the limit on its size) is not done. The scalar reading is
+  with tests, and the session messages use it. The hub refuses **every tag** that it
+  reads. A payload of a request with `!yang!` types is not done. The scalar reading is
   by field, as designed; `emit` writes plain scalars where it can and double quotes otherwise.
 - **Codec comparison:** speed and size of wire YAML compared with JSON and a binary codec
   (not measured); how `Node` tags map to the wire.

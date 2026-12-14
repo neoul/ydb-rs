@@ -10,6 +10,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Local data of a peer** (`ydb`): `Peer::subscribe_kept` keeps the data of a
+  subscription in the peer, and `Peer::local` reads it without a message to the hub.
+  `Request::Subscribe` has the new field `keep`, so a struct literal needs it
+  (docs/local-data-design.md).
 - **Requests that do not block** (`ydb`): `Peer::start` sends a `Request` and returns its id.
   The reply arrives from `Peer::poll` as `Incoming::Reply`. `Peer::cancel` drops a call.
   `Incoming` has a new variant, so a program that matches all variants must add an arm.
@@ -76,6 +80,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **IPC messages:** the payload of a `change` has the `!yang!` tag of each list and
+  leaf-list. A `subscribe` with `tags: false` gets payloads without tags. The YAML that
+  `Peer` gives to a program has no tags, as before.
 - **IPC messages:** the field `edit` says how data changes. An entry of `edits` has `edit`
   in place of `op`. A `change` notification always has `edit`, also for a `merge`. A hub and
   a peer of different sorts do not work together (docs/ipc-design.md).
