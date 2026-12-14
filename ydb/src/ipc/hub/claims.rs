@@ -17,6 +17,17 @@ pub(crate) struct Claim {
     seq: u64,
 }
 
+/// The owner of a place of the tree and of all below it, for the peer of a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Zone {
+    /// The peer owns all of it.
+    Own,
+    /// Other peers own all of it.
+    Foreign,
+    /// The peer owns a part of it.
+    Mixed,
+}
+
 #[derive(Default)]
 pub(crate) struct Claims {
     list: Vec<Claim>,
@@ -98,6 +109,27 @@ impl Claims {
                     .owner(datastore, &c.path)
                     .is_some_and(|o| o.peer != peer)
         })
+    }
+
+    /// Who owns the data at `path` and below it, for a write of `peer`
+    /// (docs/write-ownership-design.md).
+    pub(crate) fn zone(&self, peer: &str, datastore: &str, path: &[String]) -> Zone {
+        let mine = |p: &[String]| self.owner(datastore, p).is_some_and(|o| o.peer == peer);
+        let (mut own_below, mut other_below) = (false, false);
+        for c in &self.list {
+            if c.datastore == datastore && c.path.len() > path.len() && starts_with(&c.path, path) {
+                if mine(&c.path) {
+                    own_below = true;
+                } else {
+                    other_below = true;
+                }
+            }
+        }
+        match (mine(path), own_below, other_below) {
+            (true, _, false) => Zone::Own,
+            (false, false, _) => Zone::Foreign,
+            _ => Zone::Mixed,
+        }
     }
 
     /// Another claim on exactly this path.

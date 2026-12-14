@@ -1944,3 +1944,281 @@ fn every_refusal_has_a_layer_and_a_tag() {
     s.ask(a, Some(5), edit("running", vec![c], false));
     is(detail(s.take(a)), Layer::Data, "data-missing");
 }
+
+// A write changes only the data of its owner (docs/write-ownership-design.md).
+
+/// `p1` owns `/a` with `x` and `y`. `p2` owns `/a/b` with `z`. `ui` watches all.
+fn nested() -> (Sim, u64, u64, u64) {
+    let mut s = Sim::new();
+    let (p1, _) = s.provider("p1");
+    let (p2, _) = s.provider("p2");
+    let (ui, _) = s.consumer("ui");
+    s.claim(p1, 1, "/a", 0, OnLost::Stale);
+    s.ack_ok(p1, 1);
+    s.claim(p2, 1, "/a/b", 0, OnLost::Stale);
+    s.ack_ok(p2, 1);
+    s.write(p1, None, "/a/x", "1");
+    s.write(p1, None, "/a/y", "2");
+    s.write(p2, None, "/a/b/z", "9");
+    s.subscribe(ui, 1, "/**");
+    s.ack_ok(ui, 1);
+    s.change(ui);
+    s.synced(ui, 1);
+    (s, p1, p2, ui)
+}
+
+/// The messages that wait for `c`: each change as (path, delete), and each stale path.
+fn drain(s: &mut Sim, c: u64) -> (Vec<(String, bool)>, Vec<String>) {
+    let (mut changes, mut stale) = (Vec::new(), Vec::new());
+    while let Some(m) = s.inbox.get_mut(&c).and_then(|q| q.pop_front()) {
+        match m {
+            Message::Notify {
+                notice: Notice::Change { path, delete, .. },
+                ..
+            } => changes.push((path, delete)),
+            Message::Notify {
+                notice: Notice::Stale { path, .. },
+                ..
+            } => stale.push(path),
+            other => panic!("not a change: {other:?}"),
+        }
+    }
+    (changes, stale)
+}
+
+fn one(s: &mut Sim, c: u64, id: u64, kind: EditKind, path: &str, yaml: Option<&str>, ignore: bool) {
+    s.ask(
+        c,
+        Some(id),
+        edit("main", vec![change(kind, path, yaml)], ignore),
+    );
+}
+
+#[test]
+fn a_merge_above_the_data_of_another_owner_changes_only_its_own_data() {
+    let (mut s, p1, _, ui) = nested();
+    one(&mut s, p1, 5, EditKind::Merge, "/a", Some("x: 5"), false);
+    s.ack_ok(p1, 5);
+    assert_eq!(
+        content_of(&mut s, p1, "/a"),
+        Some(v("{b: {z: 9}, x: 5, y: 2}"))
+    );
+    assert_eq!(drain(&mut s, ui).0, [("/a".to_owned(), false)]);
+    // the same value of the other owner is no change, so it is no error
+    one(
+        &mut s,
+        p1,
+        6,
+        EditKind::Merge,
+        "/a",
+        Some("{x: 6, b: {z: 9}}"),
+        false,
+    );
+    s.ack_ok(p1, 6);
+    assert_eq!(content_of(&mut s, p1, "/a/x"), Some(v("6")));
+}
+
+#[test]
+fn a_replace_and_a_delete_keep_the_data_of_another_owner() {
+    let (mut s, p1, _, ui) = nested();
+    one(&mut s, p1, 5, EditKind::Replace, "/a", Some("x: 5"), false);
+    s.ack_ok(p1, 5);
+    assert_eq!(content_of(&mut s, p1, "/a"), Some(v("{b: {z: 9}, x: 5}")));
+    let (changes, _) = drain(&mut s, ui);
+    assert!(
+        changes.iter().all(|(p, _)| !p.starts_with("/a/b")),
+        "{changes:?}"
+    );
+    assert!(changes.contains(&("/a/y".to_owned(), true)), "{changes:?}");
+    for (id, kind) in [(6, EditKind::Delete), (7, EditKind::Remove)] {
+        one(&mut s, p1, id, kind, "/a", None, false);
+        s.ack_ok(p1, id);
+        assert_eq!(content_of(&mut s, p1, "/a"), Some(v("b: {z: 9}")));
+    }
+    let (changes, _) = drain(&mut s, ui);
+    assert_eq!(changes, [("/a/x".to_owned(), true)]);
+    // a create still finds data at the path
+    one(&mut s, p1, 8, EditKind::Create, "/a", Some("x: 1"), false);
+    assert_eq!(s.ack_err(p1, 8), Code::Exists);
+}
+
+#[test]
+fn a_write_that_changes_the_data_of_another_owner_is_refused_and_changes_nothing() {
+    let (mut s, p1, _, ui) = nested();
+    let bad = [
+        (EditKind::Merge, "{x: 5, b: {z: 0}}"),
+        (EditKind::Merge, "{b: {new: 1}}"),
+        (EditKind::Replace, "{x: 5, b: {z: 0}}"),
+        (EditKind::Replace, "{x: 5, b: {w: 1}}"),
+    ];
+    for (i, (kind, yaml)) in bad.into_iter().enumerate() {
+        one(&mut s, p1, 10 + i as u64, kind, "/a", Some(yaml), false);
+        match s.take(p1) {
+            Message::Reply { reply, .. } => {
+                let (code, _) = reply.result.expect_err(yaml);
+                assert_eq!(code, Code::NotOwner, "{yaml}");
+                let detail = reply.detail.expect("detail");
+                assert_eq!(detail.error_path.as_deref(), Some("/a/b"), "{yaml}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            content_of(&mut s, p1, "/a"),
+            Some(v("{b: {z: 9}, x: 1, y: 2}")),
+            "{yaml}"
+        );
+    }
+    // an empty mapping changes nothing of the other owner
+    one(
+        &mut s,
+        p1,
+        19,
+        EditKind::Replace,
+        "/a",
+        Some("{x: 1, y: 2, b: {}}"),
+        false,
+    );
+    s.ack_ok(p1, 19);
+    assert_eq!(
+        content_of(&mut s, p1, "/a"),
+        Some(v("{b: {z: 9}, x: 1, y: 2}"))
+    );
+    drain(&mut s, ui);
+    // one bad entry refuses the edit
+    let edits = vec![merge("/a/x", "7"), merge("/a", "b: {z: 0}")];
+    s.ask(p1, Some(20), edit("main", edits, false));
+    assert_eq!(s.ack_err(p1, 20), Code::NotOwner);
+    assert_eq!(content_of(&mut s, p1, "/a/x"), Some(v("1")));
+    // a path of another owner is refused, as before
+    one(&mut s, p1, 21, EditKind::Merge, "/a/b/z", Some("0"), false);
+    assert_eq!(s.ack_err(p1, 21), Code::NotOwner);
+    assert_eq!(drain(&mut s, ui).0, []);
+}
+
+#[test]
+fn with_ignore_the_hub_drops_only_the_part_of_another_owner() {
+    let (mut s, p1, _, ui) = nested();
+    one(
+        &mut s,
+        p1,
+        5,
+        EditKind::Merge,
+        "/a",
+        Some("{x: 5, b: {z: 0, w: 1}}"),
+        true,
+    );
+    s.ack_ok(p1, 5);
+    assert_eq!(
+        content_of(&mut s, p1, "/a"),
+        Some(v("{b: {z: 9}, x: 5, y: 2}"))
+    );
+    // a subscriber that applies the messages has the content of the hub
+    let (changes, _) = drain(&mut s, ui);
+    assert_eq!(changes.first(), Some(&("/a".to_owned(), false)));
+    assert_eq!(
+        changes.last(),
+        Some(&("/a/b".to_owned(), false)),
+        "{changes:?}"
+    );
+    // the restore of a peer: all that it has, with the data of the other owner
+    one(
+        &mut s,
+        p1,
+        6,
+        EditKind::Replace,
+        "/a",
+        Some("{x: 7, b: {z: 9}}"),
+        true,
+    );
+    s.ack_ok(p1, 6);
+    assert_eq!(content_of(&mut s, p1, "/a"), Some(v("{b: {z: 9}, x: 7}")));
+    let (changes, _) = drain(&mut s, ui);
+    assert!(
+        changes.iter().all(|(p, _)| !p.starts_with("/a/b")),
+        "{changes:?}"
+    );
+    // the path of another owner: the hub drops the edit, as before
+    one(&mut s, p1, 7, EditKind::Merge, "/a/b/z", Some("0"), true);
+    s.ack_ok(p1, 7);
+    assert_eq!(content_of(&mut s, p1, "/a/b/z"), Some(v("9")));
+    assert_eq!(drain(&mut s, ui).0, []);
+}
+
+#[test]
+fn an_entry_of_a_list_and_a_claim_in_the_part_of_another_owner_are_kept_apart() {
+    let mut s = Sim::new();
+    let (p1, _) = s.provider("p1");
+    let (p2, _) = s.provider("p2");
+    for (id, path) in [(1, "/ifs"), (2, "/a"), (3, "/a/b/mine")] {
+        s.claim(p1, id, path, 0, OnLost::Stale);
+        s.ack_ok(p1, id);
+    }
+    for (id, path) in [(1, "/ifs/if[name=e1]"), (2, "/a/b")] {
+        s.claim(p2, id, path, 0, OnLost::Stale);
+        s.ack_ok(p2, id);
+    }
+    s.write(p1, None, "/ifs/if[name=e0]/mtu", "1");
+    s.write(p2, None, "/ifs/if[name=e1]/mtu", "2");
+    one(
+        &mut s,
+        p1,
+        5,
+        EditKind::Replace,
+        "/ifs",
+        Some("if: [{name: e0, up: true}]"),
+        false,
+    );
+    s.ack_ok(p1, 5);
+    assert_eq!(
+        content_of(&mut s, p1, "/ifs/if[name=e0]"),
+        Some(v("{name: e0, up: true}"))
+    );
+    assert_eq!(content_of(&mut s, p1, "/ifs/if[name=e1]/mtu"), Some(v("2")));
+    one(
+        &mut s,
+        p1,
+        6,
+        EditKind::Merge,
+        "/ifs",
+        Some("if: [{name: e1, mtu: 3}]"),
+        false,
+    );
+    assert_eq!(s.ack_err(p1, 6), Code::NotOwner);
+    // the claim of p1 in the part of p2 is the data of p1
+    s.write(p1, None, "/a/x", "1");
+    s.write(p1, None, "/a/b/mine", "m");
+    s.write(p2, None, "/a/b/z", "9");
+    one(&mut s, p1, 7, EditKind::Delete, "/a", None, false);
+    s.ack_ok(p1, 7);
+    assert_eq!(content_of(&mut s, p1, "/a"), Some(v("b: {z: 9}")));
+}
+
+#[test]
+fn a_stale_mark_in_the_part_of_another_owner_stays() {
+    let (mut s, p1, p2, ui) = nested();
+    s.closed_conn(p2);
+    assert_eq!(drain(&mut s, ui).1, ["/a/b"]);
+    // a new provider has the path, and did not write yet
+    let (p3, _) = s.provider("p3");
+    s.claim(p3, 1, "/a/b", 0, OnLost::Stale);
+    s.ack_ok(p3, 1);
+    one(&mut s, p1, 5, EditKind::Replace, "/a", Some("x: 5"), false);
+    s.ack_ok(p1, 5);
+    get(&mut s, p1, 6, "main", "/a");
+    assert_eq!(
+        content(&mut s, p1),
+        (Some(v("{b: {z: 9}, x: 5}")), vec!["/a/b".to_owned()])
+    );
+    // a subscriber clears its marks below a change, so the hub tells it again
+    assert_eq!(drain(&mut s, ui).1, ["/a/b"]);
+    // the data of p1 is not stale after its write
+    s.closed_conn(p1);
+    drain(&mut s, ui);
+    let (q, _) = s.provider("q");
+    s.claim(q, 1, "/a", 0, OnLost::Stale);
+    s.ack_ok(q, 1);
+    one(&mut s, q, 2, EditKind::Merge, "/a", Some("x: 6"), false);
+    s.ack_ok(q, 2);
+    get(&mut s, q, 3, "main", "/a/x");
+    assert_eq!(content(&mut s, q).1, Vec::<String>::new());
+}

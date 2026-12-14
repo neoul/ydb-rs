@@ -16,7 +16,7 @@ impl Hub {
     ) -> Result<(), Fault> {
         self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
-        self.may_write(peer, datastore, &p)?;
+        self.may_write(peer, datastore, &p, true)?;
         let payload = self.check_message(datastore, &p, Part::Event, payload.as_ref())?;
         let targets: Vec<(u64, u64)> = self
             .subs

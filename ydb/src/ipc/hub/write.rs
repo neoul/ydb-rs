@@ -4,15 +4,20 @@ use super::*;
 use crate::error::ErrorDetail;
 use crate::ipc::message::Fault;
 use crate::ipc::op::Change;
-use store::Entry;
+use claims::Zone;
+use path::starts_with;
+use store::{Entry, Guard};
 
 impl Hub {
-    /// The owner check of an edit or an event.
+    /// The owner check of an edit or an event. With `below`, a claim of another peer below
+    /// the path refuses too. An edit does not use it: the store keeps the data of other
+    /// owners (docs/write-ownership-design.md).
     pub(super) fn may_write(
         &self,
         peer: &str,
         datastore: &str,
         path: &[String],
+        below: bool,
     ) -> Result<(), Fault> {
         let refuse = |message: &str| Fault {
             code: Code::NotOwner,
@@ -25,7 +30,7 @@ impl Hub {
         match self.claims.owner(datastore, path) {
             None => Err(refuse("no provider claims this path")),
             Some(o) if o.peer != peer => Err(refuse("owned by another peer")),
-            Some(_) if self.claims.foreign_below(peer, datastore, path) => {
+            Some(_) if below && self.claims.foreign_below(peer, datastore, path) => {
                 Err(refuse("another peer owns data below this path"))
             }
             Some(_) => Ok(()),
@@ -67,21 +72,23 @@ impl Hub {
             }
             list.push((e.kind, p, e.payload));
         }
+        let mut owner = None;
         if let Some(Permission::Any { .. }) = self.permissions.get(datastore) {
             self.unlocked_for(peer, datastore)?;
         } else {
             for (_, p, _) in &list {
-                if let Err(e) = self.may_write(peer, datastore, p) {
+                if let Err(e) = self.may_write(peer, datastore, p, false) {
                     return if ignore { Ok(()) } else { Err(e) };
                 }
             }
+            owner = Some((peer, ignore));
         }
         // the hub handles one message at a time, so no change comes between this and the edit
         if if_version.is_some_and(|v| v != self.version(datastore)) {
             let m = format!("`{datastore}` changed since the version of the edit");
             return Err((Code::VersionMismatch, m).into());
         }
-        if self.apply(out, datastore, &list, now)? {
+        if self.apply(out, datastore, &list, owner, now)? {
             self.changed(out, datastore, now);
         }
         Ok(())
@@ -93,13 +100,49 @@ impl Hub {
         out: &mut Vec<Out>,
         datastore: &str,
         list: &[Entry],
+        owner: Option<(&str, bool)>,
         now: Instant,
     ) -> Result<bool, Fault> {
         let s = self.stores.get_mut(datastore).expect("known datastore");
-        let done = s.edit(list).map_err(refused)?;
+        let claims = &self.claims;
+        let Some((peer, ignore)) = owner else {
+            let done = s.edit(list).map_err(refused)?;
+            let changed = !done.is_empty();
+            for d in done {
+                self.notify(out, datastore, &d.path, d.delete, d.payload, now);
+            }
+            return Ok(changed);
+        };
+        let zone = |path: &[String]| claims.zone(peer, datastore, path);
+        // the paths with the data of another owner below them
+        let above: Vec<&Vec<String>> = list
+            .iter()
+            .map(|e| &e.1)
+            .filter(|p| zone(p) == Zone::Mixed)
+            .collect();
+        let marked = |s: &mut Box<dyn Backend>| -> Vec<Vec<String>> {
+            let marks = above.iter().flat_map(|p| s.stale_marks(p));
+            marks
+                .filter(|m| above.iter().any(|p| m.len() > p.len() && starts_with(m, p)))
+                .collect()
+        };
+        let before = marked(s);
+        let guard = Guard {
+            zone: &zone,
+            ignore,
+        };
+        let done = s.edit_owned(list, Some(&guard)).map_err(refused)?;
+        // a subscriber clears its marks below a change, so it hears of the marks that stay
+        let stay: Vec<Vec<String>> = marked(s)
+            .into_iter()
+            .filter(|m| before.contains(m))
+            .collect();
         let changed = !done.is_empty();
         for d in done {
             self.notify(out, datastore, &d.path, d.delete, d.payload, now);
+        }
+        for m in stay {
+            self.notify_stale(out, datastore, &m, now);
         }
         Ok(changed)
     }
@@ -119,6 +162,13 @@ pub(super) fn refused(e: EditError) -> Fault {
         EditError::Bad(_, d) => (Code::BadValue, d.clone()),
         EditError::Invalid(_, d) => (Code::Invalid, d.clone()),
         EditError::Storage(_) => (Code::StorageFailed, None),
+        EditError::NotOwner(p) => (
+            Code::NotOwner,
+            Some(Box::new(ErrorDetail {
+                error_path: Some(p.clone()),
+                ..ErrorDetail::default()
+            })),
+        ),
     };
     Fault {
         code,
