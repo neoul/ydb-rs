@@ -24,8 +24,9 @@ restoring:  claim again -> write own data again -> subscribe again
 connected:  event Connected
 ```
 
-The hub does not change. It gives a new `peer_id` to the new connection and keeps nothing
-of the old one ([ipc-design.md](ipc-design.md)).
+The hub gives a new `peer_id` to the new connection and keeps nothing of the old one
+([ipc-design.md](ipc-design.md)). The restore needs one change of the hub:
+[a write changes only the data of its owner](write-ownership-design.md).
 
 ## Approaches
 
@@ -79,7 +80,9 @@ replies. The hub handles the requests of one connection in order.
 1. Each claim of the record, with the same priority and `on_lost`.
 2. For each claim whose data the peer holds: one `edit` with `replace` at the path of the
    claim and the data of the local tree. If the local tree has no data there, the edit is a
-   `remove`.
+   `remove`. The edit has `on_not_owner: ignore`. The local tree can hold the data of
+   another provider below the path, and the peer does not know which data that is. The hub
+   drops those parts and applies the rest ([write-ownership-design.md](write-ownership-design.md)).
 3. Each subscription of the record, with the same number and options.
 
 The peer holds the data of a claim if one local subscription has the path of the claim, or
@@ -96,12 +99,11 @@ When each restore request has a reply, the program gets the event `Connected`.
   error of the hub. All changes of that claim from the time without a connection are
   lost. The peer keeps the claim and does not try the edit again. The causes:
   - a value that the schema refuses,
-  - `not_owner`: another provider is the owner of the path now. The hub does not tell a
-    peer if it is the owner, so a provider that waits behind another one gets this event
-    after each new connection,
-  - `not_owner`: the hub did not yet see that the old connection ended. This is possible
-    with TCP. A unix socket tells the hub at once,
   - data that is larger than `max_frame`.
+- If another provider is the owner of the path now, the hub drops the edit without an
+  error. The same occurs if the hub did not yet see that the old connection ended. This is
+  possible with TCP. A unix socket tells the hub at once. The program gets no event for
+  it. The local tree then shows the data of the hub.
 - A local subscription gets the content of now again. Before the peer merges the first
   `change`, it removes the data that this subscription holds. A `synced` without a
   `change` removes it too. The data of other subscriptions stays. So the local tree is
@@ -187,19 +189,18 @@ Each step starts with a test that fails.
 
 ## Remaining work
 
-Open decisions (owner):
+Open decision (owner):
 
-- **Another provider has a claim below the path of the claim.** The hub refuses each write
-  at the path then (`not_owner`), so the edit of step 2 always fails. The local tree of
-  the peer also holds the data of the other provider. The peer does not know the claims
-  of other peers.
 - **Lists in a datastore without a schema.** The hub learns such a list from a key in a
   path. It refuses a tag in a request. So the `replace` of step 2 makes each list a plain
   sequence.
 
 Other items:
 
-- All of "Order of work".
+- All of "Order of work". [write-ownership-design.md](write-ownership-design.md) comes
+  first.
+- The program gets no event if the hub drops the restore of its data, because another
+  provider is the owner now.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the
   connection. The peer then tries again each 5 s without an end.
 - A TCP try to connect can block the function for as long as the operating system waits.

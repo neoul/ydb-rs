@@ -21,6 +21,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [ipc-layers-design.md](ipc-layers-design.md) | the split into messages and operations |
 | [nonblocking-design.md](nonblocking-design.md) | requests of a peer that do not block, and use by many threads |
 | [local-data-design.md](local-data-design.md) | the current values that a peer keeps and reads itself |
+| [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with the claim of another provider below its path (proposal) |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its claims, subscriptions and data (proposal) |
 | [event-loop.md](event-loop.md) | how an application connects a peer to its event loop, with requests that do not block |
 | [ffi-design.md](ffi-design.md) | `libydbx`: the C ABI of a peer, and the plan for C++, Python, Go and TypeScript |
