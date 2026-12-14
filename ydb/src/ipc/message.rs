@@ -269,10 +269,10 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
         "change" => Notice::Change {
             datastore: need("datastore")?,
             path: need("path")?,
-            delete: match opt_text(v, "edit")?.as_deref() {
-                None | Some("merge") => false,
-                Some("delete") => true,
-                Some(o) => return Err(format!("`edit` is merge or delete, not `{o}`")),
+            delete: match need("edit")?.as_str() {
+                "merge" => false,
+                "delete" => true,
+                o => return Err(format!("`edit` is merge or delete, not `{o}`")),
             },
             payload: payload(),
         },
@@ -380,9 +380,7 @@ impl Message {
                         payload,
                     } => {
                         m.push(s("kind", "change"));
-                        if *delete {
-                            m.push(s("edit", "delete"));
-                        }
+                        m.push(s("edit", if *delete { "delete" } else { "merge" }));
                         at(&mut m, datastore, path);
                         body(&mut m, payload);
                     }
@@ -611,6 +609,42 @@ mod tests {
         Message::from_text(t, &Limits::default())
     }
 
+    /// The field `edit` says how data changes, in a request and in a notification. It is
+    /// always there.
+    #[test]
+    fn the_field_edit_says_how_data_changes() {
+        let change = |delete| Message::Notify {
+            sub: 1,
+            notice: Notice::Change {
+                datastore: "main".into(),
+                path: "/a".into(),
+                delete,
+                payload: (!delete).then(|| Value::scalar("1")),
+            },
+        };
+        for (delete, field) in [(false, "\nedit: merge\n"), (true, "\nedit: delete\n")] {
+            let text = String::from_utf8(change(delete).to_bytes().to_vec()).unwrap();
+            assert!(text.contains(field), "{text}");
+        }
+        let request = request(
+            Some(1),
+            Operation::Edit {
+                if_version: None,
+                datastore: "main".into(),
+                edits: vec![Change {
+                    kind: EditKind::Remove,
+                    path: "/a".into(),
+                    payload: None,
+                }],
+                ack: Ack::Back2Back,
+                ignore: false,
+            },
+        );
+        let text = String::from_utf8(request.to_bytes().to_vec()).unwrap();
+        assert!(text.contains("edit: remove"), "{text}");
+        assert!(!text.contains("op: remove"), "{text}");
+    }
+
     #[test]
     fn bad_fields_are_refused_with_bad_request() {
         for t in [
@@ -620,8 +654,10 @@ mod tests {
             "type: request\nop: claim\ndatastore: main\npath: /a\non_lost: forget\n",
             "type: request\nop: edit\ndatastore: main\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{path: /a}]\n",
-            "type: request\nop: edit\ndatastore: main\nedits: [{op: erase, path: /a}]\n",
-            "type: request\nop: edit\ndatastore: main\nedits: [{op: merge}]\n",
+            "type: request\nop: edit\ndatastore: main\nedits: [{edit: erase, path: /a}]\n",
+            "type: request\nop: edit\ndatastore: main\nedits: [{edit: merge}]\n",
+            "type: request\nop: edit\ndatastore: main\nedits: [{op: delete, path: /a}]\n",
+            "type: notify\nsub: 1\nkind: change\ndatastore: main\npath: /a\npayload: 1\n",
             "type: request\nop: edit\ndatastore: main\nedits: []\nack: none\n",
             "type: request\nop: edit\ndatastore: main\nedits: []\non_not_owner: shout\n",
             "type: request\nid: x\nop: edit\ndatastore: main\nedits: []\n",

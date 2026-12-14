@@ -98,7 +98,7 @@ stale: [/sys/fan]      # only if a stale mark touches the path
 type: notify           # hub -> peer
 sub: 3
 kind: change
-edit: delete           # no `edit` means merge
+edit: delete           # merge or delete
 datastore: operational
 path: /sys/fan
 ```
@@ -170,11 +170,11 @@ id: 12                  # optional
 op: edit
 datastore: operational
 edits:                  # all of them apply, or none
-  - {op: merge,  path: /system, payload: {hostname: r1}}
-  - {op: delete, path: /system/motd}
+  - {edit: merge,  path: /system, payload: {hostname: r1}}
+  - {edit: delete, path: /system/motd}
 ```
 
-| `op` of an entry | `payload` | Meaning | Error |
+| `edit` of an entry | `payload` | Meaning | Error |
 |---|---|---|---|
 | `merge` | needed | merge the value at the path | |
 | `replace` | needed | delete what is there, then write the value | |

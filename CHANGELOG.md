@@ -75,6 +75,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+- **IPC messages:** the field `edit` says how data changes. An entry of `edits` has `edit`
+  in place of `op`. A `change` notification always has `edit`, also for a `merge`. A hub and
+  a peer of different sorts do not work together (docs/ipc-design.md).
 - The `max_frame` of a hub and of a peer is at most 32 MiB. The hub applies the `max_frame` of
   each connection to what it sends.
 - `DatastoreSpec` and `DatastoreInfo` have the new fields `content`, `config_from`, `message_defaults` and `commit_to`. A struct literal needs them.

@@ -216,12 +216,12 @@ fn flag(v: &Value, k: &str) -> Result<Option<bool>, String> {
 }
 
 fn change_from(v: &Value) -> Result<Change, String> {
-    let op = text(v, "op")?;
+    let edit = text(v, "edit")?;
     let kind = EditKind::ALL
         .into_iter()
-        .find(|k| k.as_str() == op)
+        .find(|k| k.as_str() == edit)
         .ok_or_else(|| {
-            format!("`op` of an edit is merge, replace, create, delete or remove, not `{op}`")
+            format!("`edit` is merge, replace, create, delete or remove, not `{edit}`")
         })?;
     Ok(Change {
         kind,
@@ -423,7 +423,7 @@ impl Operation {
                 let list = edits
                     .iter()
                     .map(|c| {
-                        let mut e = vec![s("op", c.kind.as_str()), s("path", &c.path)];
+                        let mut e = vec![s("edit", c.kind.as_str()), s("path", &c.path)];
                         body(&mut e, &c.payload);
                         Value::Map(e)
                     })
