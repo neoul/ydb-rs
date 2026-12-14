@@ -239,23 +239,23 @@ test("local data", async (t) => {
   const p = await hub.peer(t, "p");
   await p.claim("main", "/x");
   await p.merge("main", "/x/if[name=e0]/mtu", "1500");
-  await refused(p.getLocal("main", "/x"), "invalid");
+  await refused(p.read("main", "/x"), "invalid");
   const sub = await p.subscribe("main", "/x/**", { local: true });
   // the data is there when the edit returns
   await p.merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]");
-  const e0 = await p.getLocal("main", "/x/if[name=e0]");
+  const e0 = await p.read("main", "/x/if[name=e0]");
   assert.match(e0.yaml!, /mtu: 1500/);
   assert.match(e0.yaml!, /up:/);
   assert.deepEqual(e0.stale, []);
-  assert.equal((await p.getLocal("main", "/x")).yaml, (await p.get("main", "/x")).yaml);
-  assert.equal((await p.getLocal("main", "/x/none")).yaml, null);
+  assert.equal((await p.read("main", "/x")).yaml, (await p.get("main", "/x")).yaml);
+  assert.equal((await p.read("main", "/x/none")).yaml, null);
   for (const pattern of ["/x/if", "/x/*/z", "y"]) {
     await refused(p.subscribe("main", pattern, { local: true }), "invalid");
   }
   await refused(p.subscribe("nothing", "/y", { local: true }), "remote", "bad_value");
   for (const path of ["/y", "/x/*", "x"]) {
-    await refused(p.getLocal("main", path), "invalid");
+    await refused(p.read("main", path), "invalid");
   }
   await p.unsubscribe(sub);
-  await refused(p.getLocal("main", "/x"), "invalid");
+  await refused(p.read("main", "/x"), "invalid");
 });

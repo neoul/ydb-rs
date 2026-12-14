@@ -89,11 +89,11 @@ In Rust:
 
 | Item | Meaning |
 |---|---|
-| `Peer::subscribe_local(datastore, pattern)` | A subscription with the content of now, kept in the local tree |
+| `Peer::subscribe(datastore, pattern, SubOptions::local())` | A subscription with the content of now, kept in the local tree |
 | `local: bool` in `Request::Subscribe` | The same for `Peer::start` |
-| `Peer::get_local(datastore, path)` | Read the local tree. No message goes to the hub. |
+| `Peer::read(datastore, path)` | Read the local tree. No message goes to the hub. |
 
-`get_local` takes a path without a wildcard. It returns the content as YAML, or nothing if
+`read` takes a path without a wildcard. It returns the content as YAML, or nothing if
 there is no data, and the stale paths that touch the path. It has no version. If no local subscription touches
 the path, it is an error. So a program can tell "no data" from "not kept".
 
@@ -112,7 +112,7 @@ A subscription without `local` works as today.
   after `synced`. The program gets the events as it does without `local`.
 - A `change` merges its payload at its path, or deletes the path.
 - The peer changes the tree when it reads a message from the socket. This also happens
-  while a function of `Peer` waits. So `get_local` can be newer than the last event that the
+  while a function of `Peer` waits. So `read` can be newer than the last event that the
   program took.
 - Two local subscriptions of one peer must not be able to have the same data in one
   datastore. The second one is an error, because each change would come two times.
@@ -127,19 +127,23 @@ A subscription without `local` works as today.
 
 | | Local subscription | Local read |
 |---|---|---|
-| C | `ydbx_subscribe_local`, flag `YDBX_LOCAL` of `ydbx_request` | `ydbx_get_local` |
-| C++ | `subscribe_local`, member `local` of `Request` | `get_local` |
-| Python | `subscribe_local`, argument `local` of `start` | `get_local` |
-| Go | `SubscribeLocal`, field `Local` of `Request` | `GetLocal` |
-| Node | option `local` of `subscribe` | `getLocal` |
+| C | flag `YDBX_LOCAL` of `ydbx_subscribe` and of `ydbx_request` | `ydbx_read` |
+| C++ | argument `local` of `subscribe`, member `local` of `Request` | `read` |
+| Python | argument `local` of `subscribe` and of `start` | `read` |
+| Go | field `Local` of `SubOptions` and of `Request` | `Read` |
+| Node | option `local` of `subscribe` | `read` |
 
-No struct changes and no function changes, so `YDBX_ABI_VERSION` stays 2. In Node the
-worker thread holds the data, so `getLocal` gives a `Promise`.
+`ydbx_subscribe` takes flags in place of `initial`: 0 gives the content of now, and
+`YDBX_NO_INITIAL` does not. So `YDBX_ABI_VERSION` is 3. A `ydbx_request` keeps its member
+`initial`. In Node the worker thread holds the data, so `read` gives a `Promise`.
+
+`get` reads the hub and waits for a reply. `read` reads the local tree and does not wait.
+They stay two functions, because they fail in different ways and only `get` has a version.
 
 ## Tests
 
 Each rule above gets a success case and a failure case against a real hub. The main test
-compares `get_local` with `get` of the hub after a series of edits: merge at, above and below
+compares `read` with `get` of the hub after a series of edits: merge at, above and below
 the pattern, replace, delete, lists, a list in a list, leaf-lists, a provider that is
 lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 
@@ -149,7 +153,7 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
    (`ydb/tests/tagged_merge.rs`).
 2. Done: the IPC codec reads and writes the tags of a payload.
 3. Done: the hub has the field `tags` of `subscribe`, and sends payloads with tags.
-4. Done: `Peer` has the tree, local subscriptions and `get_local` (`ydb/src/ipc/local.rs`).
+4. Done: `Peer` has the tree, local subscriptions and `read` (`ydb/src/ipc/local.rs`).
 5. Done: `libydbx` and the packages.
 
 ## Remaining work

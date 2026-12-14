@@ -247,7 +247,7 @@ export class Peer {
   sendEvent(datastore: string, path: string, yaml: string): Promise<void> {
     return this.#do("sendEvent", [datastore, path, yaml]);
   }
-  // With `local`, the peer keeps what the pattern matches, for getLocal().
+  // With `local`, the peer keeps what the pattern matches, for read().
   subscribe(
     datastore: string,
     pattern: string,
@@ -257,8 +257,8 @@ export class Peer {
   }
   // The data that the peer keeps at `path`. No message goes to the hub.
   // It is refused as `invalid` if no local subscription has the path.
-  getLocal(datastore: string, path: string): Promise<Content> {
-    return this.#do("getLocal", [datastore, path]);
+  read(datastore: string, path: string): Promise<Content> {
+    return this.#do("read", [datastore, path]);
   }
   unsubscribe(sub: number): Promise<void> {
     return this.#do("unsubscribe", [sub]);

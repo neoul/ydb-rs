@@ -317,24 +317,20 @@ class Peer:
     def event(self, datastore, path, yaml):
         self._call(lib.ydbx_event_send, _bytes(datastore), _bytes(path), _bytes(yaml))
 
-    def subscribe(self, datastore, pattern, initial=True):
+    def subscribe(self, datastore, pattern, initial=True, local=False):
+        """With `initial`, the content of now comes first. With `local`, the peer also
+        keeps what the pattern matches, for `read()`. The content of now always comes
+        first then."""
+        flags = (0 if initial else _abi.NO_INITIAL) | (_abi.LOCAL if local else 0)
         sub = ctypes.c_uint64()
-        self._call(lib.ydbx_subscribe, _bytes(datastore), _bytes(pattern), initial,
+        self._call(lib.ydbx_subscribe, _bytes(datastore), _bytes(pattern), flags,
                    ctypes.byref(sub))
         return sub.value
 
-    def subscribe_local(self, datastore, pattern):
-        """Subscribe, and keep the data in the peer for `get_local()`. The peer keeps only
-        what the pattern matches."""
-        sub = ctypes.c_uint64()
-        self._call(lib.ydbx_subscribe_local, _bytes(datastore), _bytes(pattern),
-                   ctypes.byref(sub))
-        return sub.value
-
-    def get_local(self, datastore, path):
+    def read(self, datastore, path):
         """The data that the peer keeps at `path`. No message goes to the hub. It is
         `Invalid` if no local subscription has the path."""
-        return self._result(lib.ydbx_get_local, _abi.ydbx_content, lib.ydbx_content_free,
+        return self._result(lib.ydbx_read, _abi.ydbx_content, lib.ydbx_content_free,
                             _content, _bytes(datastore), _bytes(path))
 
     def unsubscribe(self, sub):

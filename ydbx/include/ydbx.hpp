@@ -141,7 +141,7 @@ struct Request {
     std::vector<Change> changes{};
     bool ignore_not_owner = false;
     bool initial = true;
-    bool local = false; // Subscribe: keep the data in the peer, for get_local()
+    bool local = false; // Subscribe: keep the data in the peer, for read()
     std::uint64_t sub = 0;
     std::chrono::milliseconds timeout{5000};
 };
@@ -308,25 +308,21 @@ public:
         detail::check(ydbx_event_send(peer_.get(), detail::c(datastore), detail::c(path),
                                       detail::c(yaml)));
     }
+    // With `initial`, the content of now comes first. With `local`, the peer also keeps
+    // what the pattern matches, for read(). The content of now always comes first then.
     std::uint64_t subscribe(const std::string &datastore, const std::string &pattern,
-                            bool initial = true) {
+                            bool initial = true, bool local = false) {
         std::uint64_t sub = 0;
+        const unsigned flags = (initial ? 0u : YDBX_NO_INITIAL) | (local ? YDBX_LOCAL : 0u);
         detail::check(ydbx_subscribe(peer_.get(), detail::c(datastore), detail::c(pattern),
-                                     initial, &sub));
-        return sub;
-    }
-    // Subscribe, and keep the data in the peer. It keeps only what the pattern matches.
-    std::uint64_t subscribe_local(const std::string &datastore, const std::string &pattern) {
-        std::uint64_t sub = 0;
-        detail::check(ydbx_subscribe_local(peer_.get(), detail::c(datastore),
-                                          detail::c(pattern), &sub));
+                                     flags, &sub));
         return sub;
     }
     // The data that the peer keeps at `path`. No message goes to the hub. It throws
     // Invalid if no local subscription has the path.
-    Content get_local(const std::string &datastore, const std::string &path) {
+    Content read(const std::string &datastore, const std::string &path) {
         ydbx_content *out = nullptr;
-        detail::check(ydbx_get_local(peer_.get(), detail::c(datastore), detail::c(path), &out));
+        detail::check(ydbx_read(peer_.get(), detail::c(datastore), detail::c(path), &out));
         detail::Owned<ydbx_content, ydbx_content_free> found(out);
         return detail::content(*found);
     }

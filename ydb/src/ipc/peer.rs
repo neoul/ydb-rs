@@ -151,6 +151,44 @@ pub enum Incoming {
     },
 }
 
+/// The options of [`Peer::subscribe`]. The default has the current content first, and
+/// keeps no data in the peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubOptions {
+    /// The current content comes first, then `Synced`.
+    pub initial: bool,
+    /// The peer keeps the data, for [`Peer::read`]. The current content always comes
+    /// first then.
+    pub local: bool,
+}
+
+impl Default for SubOptions {
+    fn default() -> Self {
+        SubOptions {
+            initial: true,
+            local: false,
+        }
+    }
+}
+
+impl SubOptions {
+    /// Only what changes from now on: no current content.
+    pub fn no_initial() -> Self {
+        SubOptions {
+            initial: false,
+            local: false,
+        }
+    }
+
+    /// The peer keeps the data, for [`Peer::read`].
+    pub fn local() -> Self {
+        SubOptions {
+            initial: true,
+            local: true,
+        }
+    }
+}
+
 /// A request for [`Peer::start`]. Each variant does what the function of [`Peer`] with
 /// the same name does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,7 +264,7 @@ pub enum Request {
         pattern: String,
         /// Send the current content first, then `Synced`.
         initial: bool,
-        /// Keep the data in the peer, for [`Peer::get_local`]. The current content always
+        /// Keep the data in the peer, for [`Peer::read`]. The current content always
         /// comes first then.
         local: bool,
     },
@@ -1041,27 +1079,22 @@ impl Peer {
     }
 
     /// Subscribe to `pattern`; the returned number tags what arrives for it.
-    /// With `initial`, the current content comes first, then `Synced`.
-    pub fn subscribe(&mut self, datastore: &str, pattern: &str, initial: bool) -> Result<u64> {
+    /// With `initial`, the current content comes first, then `Synced`. With `local`, the
+    /// peer also keeps the data for [`Peer::read`] (docs/local-data-design.md): the
+    /// current content always comes first then, the peer keeps only what the pattern
+    /// matches, and two local subscriptions of one datastore must not be able to have the
+    /// same data.
+    pub fn subscribe(
+        &mut self,
+        datastore: &str,
+        pattern: &str,
+        options: SubOptions,
+    ) -> Result<u64> {
         let request = Request::Subscribe {
             datastore: datastore.into(),
             pattern: pattern.into(),
-            initial,
-            local: false,
-        };
-        self.ask(request).map(|(id, _)| id)
-    }
-
-    /// Subscribe, and keep the data in the peer for [`Peer::get_local`]
-    /// (docs/local-data-design.md). The current content comes first, then `Synced`. The
-    /// peer keeps only what the pattern matches. Two local subscriptions of one datastore
-    /// must not be able to have the same data.
-    pub fn subscribe_local(&mut self, datastore: &str, pattern: &str) -> Result<u64> {
-        let request = Request::Subscribe {
-            datastore: datastore.into(),
-            pattern: pattern.into(),
-            initial: true,
-            local: true,
+            initial: options.initial,
+            local: options.local,
         };
         self.ask(request).map(|(id, _)| id)
     }
@@ -1070,7 +1103,7 @@ impl Peer {
     /// to the hub. It is an error if no local subscription has the path. The data changes
     /// when a function of the peer reads the messages of the hub. After the connection is
     /// lost, the data stays and all of it is stale. The `version` is empty.
-    pub fn get_local(&mut self, datastore: &str, path: &str) -> Result<Content> {
+    pub fn read(&mut self, datastore: &str, path: &str) -> Result<Content> {
         let found = self.local.read(datastore, path, self.closed)?;
         Ok(Content {
             yaml: found.yaml,

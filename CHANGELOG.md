@@ -10,13 +10,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
-- **Local data of a peer** (`ydb`): `Peer::subscribe_local` keeps the data of a
-  subscription in the peer, and `Peer::get_local` reads it without a message to the hub.
+- **Local data of a peer** (`ydb`): `Peer::subscribe` with the option `local` keeps the
+  data of a subscription in the peer, and `Peer::read` reads it without a message to the hub.
   `Request::Subscribe` has the new field `local`, so a struct literal needs it
   (docs/local-data-design.md).
-- **Local data** in `libydbx` and the packages: `ydbx_subscribe_local`, `ydbx_get_local` and the
-  flag `YDBX_LOCAL` in C, `subscribe_local` and `get_local` in C++ and Python, `SubscribeLocal` and
-  `GetLocal` in Go, and the option `local` of `subscribe` and `getLocal` in Node.
+- **Local data** in `libydbx` and the packages: `subscribe` has the option `local`, and
+  `read` reads the data. In C they are the flag `YDBX_LOCAL` of `ydbx_subscribe`, and
+  `ydbx_read`.
 - **Requests that do not block** (`ydb`): `Peer::start` sends a `Request` and returns its id.
   The reply arrives from `Peer::poll` as `Incoming::Reply`. `Peer::cancel` drops a call.
   `Incoming` has a new variant, so a program that matches all variants must add an arm.
@@ -83,6 +83,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **Options of `subscribe`.** `Peer::subscribe` takes a `SubOptions` in place of the
+  `bool` `initial`: `SubOptions::default()` has the content of now first, and
+  `SubOptions::no_initial()` does not. In C, `ydbx_subscribe` takes flags in place of
+  `initial`: 0 has the content of now first, and `YDBX_NO_INITIAL` does not. A C call with
+  `0` meant "no content" before, so the ABI version is 3. In Go, `Subscribe` takes a
+  `SubOptions`. C++ and Python have the new argument `local` after `initial`.
 - **One tag handle.** The tags of the node types have the handle `!ydb!`, as the delete
   marker has: `!ydb!list:name`, `!ydb!leaf-list`, `!ydb!uint16`. The prefix of the handle is
   `tag:github.com/neoul/ydb-rs/`. The handle `!yang!` and the prefix of libydb have no

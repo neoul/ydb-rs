@@ -5,9 +5,10 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 2
+ABI_VERSION = 3
 IGNORE_NOT_OWNER = 1
 LOCAL = 2
+NO_INITIAL = 4
 
 
 class ydbx_change(ctypes.Structure):
@@ -125,9 +126,8 @@ for _name, _args in {
     "ydbx_edit": (_P, _S, POINTER(ydbx_change), c_size_t, _S, c_uint),
     "ydbx_get": (_P, _S, _S, _OUT(POINTER(ydbx_content))),
     "ydbx_event_send": (_P, _S, _S, _S),
-    "ydbx_subscribe": (_P, _S, _S, c_int, _OUT(c_uint64)),
-    "ydbx_subscribe_local": (_P, _S, _S, _OUT(c_uint64)),
-    "ydbx_get_local": (_P, _S, _S, _OUT(POINTER(ydbx_content))),
+    "ydbx_subscribe": (_P, _S, _S, c_uint, _OUT(c_uint64)),
+    "ydbx_read": (_P, _S, _S, _OUT(POINTER(ydbx_content))),
     "ydbx_unsubscribe": (_P, c_uint64),
     "ydbx_call": (_P, _S, _S, _S, c_uint64, _OUT(c_void_p)),
     "ydbx_respond": (_P, _S, c_uint64, _S),

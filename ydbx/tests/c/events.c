@@ -65,9 +65,9 @@ int main(int argc, char **argv) {
     CHECK(ydbx_fd(p) >= 0 && ydbx_fd(NULL) == -1);
 
     uint64_t sub = 0;
-    FAILS(ydbx_subscribe(ui, "main", "bad", 1, &sub), YDBX_REMOTE, "bad_value");
-    FAILS(ydbx_subscribe(ui, "main", "/x/**", 1, NULL), YDBX_INVALID, NULL);
-    OK(ydbx_subscribe(ui, "main", "/x/**", 0, &sub));
+    FAILS(ydbx_subscribe(ui, "main", "bad", 0, &sub), YDBX_REMOTE, "bad_value");
+    FAILS(ydbx_subscribe(ui, "main", "/x/**", 0, NULL), YDBX_INVALID, NULL);
+    OK(ydbx_subscribe(ui, "main", "/x/**", YDBX_NO_INITIAL, &sub));
 
     ydbx_events *keep = NULL;
     OK(ydbx_merge(p, "main", "/x/y", "1", 0));

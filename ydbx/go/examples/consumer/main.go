@@ -43,7 +43,7 @@ func main() {
 	if level.Found {
 		fmt.Println("level before:", line(level.YAML))
 	}
-	_, err = peer.Subscribe("main", "/demo/**", false)
+	_, err = peer.Subscribe("main", "/demo/**", ydbx.SubOptions{NoInitial: true})
 	check(err)
 	reply, err := peer.Call("main", "/demo", "5", 5*time.Second)
 	check(err)

@@ -2,9 +2,10 @@
 
 use std::ffi::{c_char, c_int, c_uint};
 
-pub const YDBX_ABI_VERSION: u32 = 2;
+pub const YDBX_ABI_VERSION: u32 = 3;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_LOCAL: u32 = 2;
+pub const YDBX_NO_INITIAL: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

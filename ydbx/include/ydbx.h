@@ -19,12 +19,14 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 2
+#define YDBX_ABI_VERSION 3
 
 /* flags of ydbx_merge and ydbx_edit */
 #define YDBX_IGNORE_NOT_OWNER 1u /* drop the edit without an error */
-/* flag of a ydbx_request of YDBX_REQ_SUBSCRIBE */
-#define YDBX_LOCAL 2u /* keep the data in the peer, for ydbx_get_local */
+/* flags of ydbx_subscribe. YDBX_LOCAL is also a flag of a ydbx_request of
+ * YDBX_REQ_SUBSCRIBE. */
+#define YDBX_LOCAL 2u      /* keep the data in the peer, for ydbx_read */
+#define YDBX_NO_INITIAL 4u /* no content of now, only what changes (not with YDBX_LOCAL) */
 
 typedef struct ydbx_peer ydbx_peer;
 
@@ -188,20 +190,18 @@ void ydbx_content_free(ydbx_content *content);
 
 ydbx_status ydbx_event_send(ydbx_peer *peer, const char *datastore, const char *path,
                             const char *yaml);
+/* Subscribe. With the flags 0, the content of now comes first, then the event of kind
+ * synced. With YDBX_LOCAL, the peer also keeps the data: it keeps only what the pattern
+ * matches, and two local subscriptions must not be able to have the same data. */
 ydbx_status ydbx_subscribe(ydbx_peer *peer, const char *datastore, const char *pattern,
-                           int initial, uint64_t *sub);
+                           unsigned flags, uint64_t *sub);
 ydbx_status ydbx_unsubscribe(ydbx_peer *peer, uint64_t sub);
 
-/* Subscribe, and keep the data in the peer. The content of now comes first. The peer
- * keeps only what the pattern matches. Two local subscriptions must not be able to have
- * the same data. */
-ydbx_status ydbx_subscribe_local(ydbx_peer *peer, const char *datastore, const char *pattern,
-                                uint64_t *sub);
-/* Read the data that the peer keeps at `path`. No message goes to the hub. It is
- * YDBX_INVALID if no local subscription has the path. `version` is empty. Free `*out` with
- * ydbx_content_free. */
-ydbx_status ydbx_get_local(ydbx_peer *peer, const char *datastore, const char *path,
-                       ydbx_content **out);
+/* Read the data that the peer keeps at `path` (see YDBX_LOCAL). No message goes to the
+ * hub. It is YDBX_INVALID if no local subscription has the path. `version` is empty. Free
+ * `*out` with ydbx_content_free. */
+ydbx_status ydbx_read(ydbx_peer *peer, const char *datastore, const char *path,
+                      ydbx_content **out);
 
 /* `yaml` can be NULL. `*reply` is NULL for a reply without data; free it with
  * ydbx_string_free. */
