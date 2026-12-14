@@ -5,7 +5,7 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 IGNORE_NOT_OWNER = 1
 LOCAL = 2
 NO_INITIAL = 4
@@ -18,7 +18,7 @@ class ydbx_change(ctypes.Structure):
 class ydbx_options(ctypes.Structure):
     _fields_ = [("name", c_char_p), ("provider", c_int), ("consumer", c_int),
                 ("lease_ms", c_uint64), ("connect_timeout_ms", c_uint32),
-                ("max_frame", c_size_t)]
+                ("max_frame", c_size_t), ("reconnect", c_int)]
 
 
 class ydbx_error(ctypes.Structure):
@@ -139,6 +139,7 @@ for _name, _args in {
     _declare(_name, c_int, *_args)
 
 _declare("ydbx_last_error", POINTER(ydbx_error))
+_declare("ydbx_connected", c_int, _P)
 _declare("ydbx_request_init", None, POINTER(ydbx_request), c_int)
 _declare("ydbx_close", None, _P)
 _declare("ydbx_id", _S, _P)

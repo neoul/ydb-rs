@@ -15,7 +15,7 @@ cxx() { "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -Iydbx/include "$@" \
 cc_() { "${CC:-cc}" -std=c11 -D_DEFAULT_SOURCE -Iydbx/include "$@" \
     -L"$target" -lydbx -Wl,-rpath,"$target"; }
 
-for t in data events nonblocking local; do
+for t in data events nonblocking local reconnect; do
     cxx -o "$out/$t" "ydbx/cpp/tests/$t.cpp"
     "$out/$t"
     echo "test-bindings: C++ $t ok"

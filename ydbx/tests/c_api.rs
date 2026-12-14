@@ -23,8 +23,12 @@ struct Hub {
 impl Hub {
     fn start() -> Hub {
         let n = N.fetch_add(1, Ordering::SeqCst);
-        let id = format!("ydbx-test-{}-{n}", std::process::id());
-        let dir = std::env::temp_dir().join(&id);
+        Hub::at(&format!("ydbx-test-{}-{n}", std::process::id()))
+    }
+
+    /// A hub at the abstract unix socket `id`.
+    fn at(id: &str) -> Hub {
+        let dir = std::env::temp_dir().join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("s.yang");
         std::fs::write(&file, MODULE).unwrap();
@@ -195,6 +199,48 @@ fn a_write_to_a_gone_hub_does_not_end_a_c_program() {
             String::from_utf8_lossy(&done.stderr)
         );
     }
+}
+
+#[test]
+fn a_c_program_connects_again_and_keeps_its_data() {
+    let program = compile("tests/c", "reconnect", false);
+    let id = format!("ydbx-test-again-{}", std::process::id());
+    let hub = Hub::at(&id);
+    let mut child = Command::new(&program)
+        .arg(&hub.addr)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(child.stdout.take().unwrap());
+    let mut go = child.stdin.take().unwrap();
+    let mut step = |name: &str| {
+        let mut line = String::new();
+        said.read_line(&mut line).unwrap();
+        (line == name).then_some(()).ok_or(line)
+    };
+    let mut hubs = vec![hub];
+    let done = step("ready\n").and_then(|()| {
+        hubs.clear();
+        go.write_all(b"g").unwrap();
+        go.flush().unwrap();
+        step("lost\n")
+    });
+    if done.is_ok() {
+        hubs.push(Hub::at(&id));
+        go.write_all(b"g").unwrap();
+        go.flush().unwrap();
+    }
+    drop(go);
+    let ended = child.wait_with_output().unwrap();
+    std::fs::remove_file(program).unwrap();
+    assert!(
+        done.is_ok() && ended.status.success(),
+        "{done:?} {:?}: {}",
+        ended.status,
+        String::from_utf8_lossy(&ended.stderr)
+    );
 }
 
 #[test]

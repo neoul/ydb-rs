@@ -17,7 +17,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Peer::connected()` gives the state. A request that waited for its reply gets
   `NotConnected`. While the connection is lost, an edit of data that the peer holds (a
   claim with a local subscription) goes into the local data, and the hub gets and checks it
-  when the peer connects again. See `docs/reconnect-design.md`.
+  when the peer connects again. `libydbx` has the member `reconnect` of `ydbx_options`,
+  the events `YDBX_EVENT_LOST` and `YDBX_EVENT_CONNECTED`, and `ydbx_connected`. The
+  packages have the option `reconnect`, the two events and `connected` (C++, Python, Go,
+  Node). See `docs/reconnect-design.md`.
 - **List tags in an edit.** The YAML of `Peer::edit`, `merge` and of an `edit` request can
   have the tag of a list or of a leaf-list (`if: !ydb!list:name [{name: e0}]`,
   `tag: !ydb!leaf-list [a]`). In a datastore without a schema, the sequence then is a list
@@ -96,6 +99,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **`YDBX_ABI_VERSION` is 4.** `ydbx_options` has the new member `reconnect` at its end.
+  Build a C program again with the new header. `ydbx_options_init` sets the member to 0.
 - **A write changes only the data of its owner.** In an `owner` datastore, an `edit` at a
   path with the claim of another peer below it is not refused. `merge`, `replace`, `create`,
   `delete` and `remove` change the data of the peer, and the data of the other owner stays.

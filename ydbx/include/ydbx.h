@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 3
+#define YDBX_ABI_VERSION 4
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -64,6 +64,11 @@ typedef struct {
     uint64_t lease_ms;           /* 0: the hub decides */
     uint32_t connect_timeout_ms; /* 0: 5000 */
     size_t max_frame;            /* 0: 16 MiB */
+    /* Not 0: the peer connects again after the connection is lost. It claims and
+     * subscribes again, and writes the data of its claims again from its local data
+     * (docs/reconnect-design.md). ydbx_poll gives YDBX_EVENT_LOST and
+     * YDBX_EVENT_CONNECTED, and does not fail for the lost connection. */
+    int reconnect;
 } ydbx_options;
 
 /* The detail of a failure. A field that is not known is NULL. */
@@ -162,7 +167,11 @@ void ydbx_options_init(ydbx_options *opts, const char *name);
 ydbx_status ydbx_connect(const char *addr, const ydbx_options *opts, ydbx_peer **out);
 void ydbx_close(ydbx_peer *peer);
 
-/* Valid until ydbx_close. */
+/* 1 if the peer has a connection and its state is there, else 0. With `reconnect` it is 0
+ * between YDBX_EVENT_LOST and YDBX_EVENT_CONNECTED. */
+int ydbx_connected(const ydbx_peer *peer);
+
+/* Valid until ydbx_close. After the peer connects again, these give the new values. */
 const char *ydbx_id(const ydbx_peer *peer);
 const char *ydbx_hub_id(const ydbx_peer *peer);
 uint64_t ydbx_lease_ms(const ydbx_peer *peer);

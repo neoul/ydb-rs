@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_int, c_uint};
 
-pub const YDBX_ABI_VERSION: u32 = 3;
+pub const YDBX_ABI_VERSION: u32 = 4;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_LOCAL: u32 = 2;
 pub const YDBX_NO_INITIAL: u32 = 4;
@@ -104,6 +104,7 @@ pub struct ydbx_options {
     pub lease_ms: u64,
     pub connect_timeout_ms: u32,
     pub max_frame: usize,
+    pub reconnect: c_int,
 }
 
 #[repr(C)]

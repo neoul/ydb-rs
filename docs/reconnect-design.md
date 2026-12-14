@@ -1,11 +1,12 @@
 # A peer that connects again
 
-Status: in work. `Peer` has steps 1 to 4 of "Order of work". Step 5 is not built.
+Status: built, in `Peer`, in `libydbx` and in the four packages.
 
 ## Purpose
 
-Today a `Peer` ends when its connection ends. Each function then gives `NotConnected`, and
-the program must make a new `Peer`, claim again, subscribe again and write its data again.
+Without the option `reconnect`, a `Peer` ends when its connection ends. Each function then
+gives `NotConnected`, and the program must make a new `Peer`, claim again, subscribe again
+and write its data again.
 
 With the option `reconnect`, the `Peer` connects again by itself. It claims and subscribes
 again. It writes the data of the provider again from the
@@ -25,8 +26,9 @@ connected:  event Connected
 ```
 
 The hub gives a new `peer_id` to the new connection and keeps nothing of the old one
-([ipc-design.md](ipc-design.md)). The restore needs one change of the hub:
-[a write changes only the data of its owner](write-ownership-design.md).
+([ipc-design.md](ipc-design.md)). The restore uses two rules of the hub:
+[a write changes only the data of its owner](write-ownership-design.md), and an `edit` can
+have the tag of a list.
 
 ## Approaches
 
@@ -92,11 +94,13 @@ a path above it, with all that is below. `/a/**` and `/a` hold the claim `/a/b`.
 does not. For a claim that the peer does not hold, step 2 does nothing, and the program
 writes its data again after `Connected`.
 
-When each restore request has a reply, the program gets the event `Connected`.
+When each restore request has a reply, the program gets the event `Connected`. The content
+of now of a subscription can come before `Connected` or after it.
 
 - A request of the program after `welcome` goes to the hub, after the restore requests.
 - If the hub refuses a claim or a subscription, the peer removes its record, and the
-  program gets the event `Error` with the datastore and the path in the message.
+  program gets the event `Error` with the datastore and the path in the message. A restore
+  request with no reply in 10 s is handled as a refusal.
 - If the hub refuses the edit of step 2, the program gets the event `Error` with the
   error of the hub. All changes of that claim from the time without a connection are
   lost. The peer keeps the claim and does not try the edit again. The causes:
@@ -166,34 +170,34 @@ Without `reconnect`, nothing changes: no `Lost` event, and each function gives
 | Go | field `Reconnect` of `Options` | `Lost`, `Connected` | `Connected()` |
 | Node | option `reconnect` | `"lost"`, `"connected"` | `connected` |
 
-`ydbx_options` gets a member, so `YDBX_ABI_VERSION` changes. Go and Node end a peer today
-when the connection ends. With `reconnect` they keep it.
+`ydbx_options` has the member, so `YDBX_ABI_VERSION` is 4. Without `reconnect`, Go closes
+`Events` and Node ends `nextEvent` when the connection ends. With `reconnect` they stay
+open. After `Connected`, the id of the peer is the new one in each language. In C, a
+pointer from `ydbx_id` before the loss stays valid until `ydbx_close`.
 
 ## Tests
 
-Each rule above gets a test with a real hub that stops and starts again
-(`ydb/tests/ipc_reconnect.rs`). The main test compares `read` of the provider with `get`
-of the hub after: a loss, writes during the loss, and the restore. It runs with a hub that
-kept its data and with a hub that lost it. Failure cases: a write outside a held claim, a
-write with `if_version`, a new list as a sequence, a value that the schema refuses at the
-restore, another owner at the restore, a datastore that is gone, and a peer without the
-option.
-
-## Order of work
-
-1. The record of claims and subscriptions in `Peer`.
-2. The states, the tries with the timer, `Lost`, `Connected` and `connected()`.
-3. The restore: claims, data, subscriptions, and the new content of the local tree.
-4. Writes while the connection is lost.
-5. `libydbx`, then the packages.
-
-Each step starts with a test that fails.
+`ydb/tests/ipc_reconnect.rs` has the tests, with a real hub that stops and starts again.
+The main tests compare `read` of the provider with `get` of the hub after a loss, writes
+during the loss, and the restore. They run with a hub that kept its data and with a hub
+that lost it. Failure cases: a write outside a held claim, a write with `if_version`, a new
+list as a sequence, a value that the schema refuses at the restore, another owner at the
+restore, a datastore that is gone, and a peer without the option. `libydbx` and each
+package have one test of a peer that connects again and one of a peer without the option
+(`ydbx/tests/c/reconnect.c`, `ydbx/cpp/tests/reconnect.cpp`,
+`ydbx/python/tests/test_reconnect.py`, `ydbx/go/reconnect_test.go`,
+`ydbx/node/test/reconnect.test.ts`).
 
 ## Remaining work
 
-- Step 5 of "Order of work". Until then, the C library has the two events and no option.
 - Not tested: a TCP connection, where the peer sees the loss only by the silence of the
-  hub, and a loss during the restore.
+  hub. A loss during the restore. A restore request without a reply. Data that is larger
+  than `max_frame` at the restore. The call that is cancelled at the loss, in the packages.
+- The CLI `ypeer` has no option for it.
+- One address only. A second hub to connect to is not planned here
+  ([architecture.md](architecture.md), O8).
+- The peer does not check a write while the connection is lost against a schema, and it
+  does not add `ordered-by user` positions (`insert`).
 - The program gets no event if the hub drops the restore of its data, because another
   provider is the owner now.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the

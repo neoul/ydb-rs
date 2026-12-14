@@ -973,8 +973,7 @@ specifications (which are not in `docs/standards/`):
 - **Single thread:** the hub serves all peers in one thread; a large `Patch`-like write blocks
   the others while it is applied. Not measured.
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
-  provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
-  re-claiming after the hub restarts, the call that does not block (R5).
+  provider may claim any path), a write deadline for slow readers, the call that does not block (R5).
 - **Paths that are one node and compare as two:** a leaf-list value `[.=v]` and its position,
   an entry of a list with several keys and its internal key, and two texts of one typed value
   (`07` and `7`).

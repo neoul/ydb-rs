@@ -1,0 +1,45 @@
+// A peer that connects again (docs/reconnect-design.md).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { refused } from "./data.test.ts";
+import { Hub, next } from "./hub.ts";
+
+test("a peer connects again and keeps its data", async (t) => {
+  const hub = await Hub.start(t);
+  const p = await hub.peer(t, "p", { reconnect: true });
+  assert.equal(p.connected, true);
+  await p.claim("main", "/x");
+  await p.subscribe("main", "/x/**", { local: true });
+  await p.merge("main", "/x/if[name=e0]/mtu", "1500");
+
+  hub.kill();
+  await next(p, "lost");
+  assert.equal(p.connected, false);
+  // a write of data that the peer holds goes into the local data
+  await p.merge("main", "/x/if[name=e0]/mtu", "9000");
+  assert.match((await p.read("main", "/x/if[name=e0]/mtu")).yaml!, /9000/);
+  await refused(p.get("main", "/x"), "not_connected");
+  await refused(p.merge("main", "/y", "1"), "not_connected");
+
+  await hub.again();
+  await next(p, "connected");
+  assert.equal(p.connected, true);
+  assert.notEqual(p.id, "");
+  assert.match((await p.get("main", "/x/if[name=e0]/mtu")).yaml!, /9000/);
+});
+
+test("a peer without the option ends with its connection", async (t) => {
+  const hub = await Hub.start(t);
+  const p = await hub.peer(t, "p");
+  assert.equal(p.connected, true);
+  hub.kill();
+  for (;;) {
+    const event = await p.nextEvent({ signal: AbortSignal.timeout(10_000) });
+    if (event === null) break;
+    assert.notEqual(event.kind, "lost");
+  }
+  assert.equal(p.connected, false);
+  await hub.again();
+  await refused(p.get("main", "/x"), "not_connected");
+});

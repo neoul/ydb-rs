@@ -1,0 +1,76 @@
+/* A peer that connects again (docs/reconnect-design.md). */
+#include "check.h"
+
+/* Poll until an event of `kind` comes. */
+static void wait_for(ydbx_peer *p, ydbx_event_kind kind) {
+    for (int tries = 0; tries < 400; tries++) {
+        ydbx_events *events = NULL;
+        OK(ydbx_poll(p, 50, &events));
+        int found = 0;
+        for (size_t i = 0; i < events->count; i++)
+            found |= events->items[i].kind == kind;
+        ydbx_events_free(events);
+        if (found)
+            return;
+    }
+    CHECK(!"the event came");
+}
+
+static void step(const char *name) {
+    puts(name);
+    fflush(stdout);
+    CHECK(getchar() == 'g');
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    /* a peer without the option */
+    ydbx_peer *plain = join(argv[1], "c-plain");
+    ydbx_options o;
+    ydbx_options_init(&o, "c-reconnect");
+    CHECK(o.reconnect == 0);
+    o.reconnect = 1;
+    ydbx_peer *p = NULL;
+    OK(ydbx_connect(argv[1], &o, &p));
+    CHECK(ydbx_connected(p) == 1 && ydbx_connected(NULL) == 0);
+    const char *first_id = ydbx_id(p);
+    uint64_t sub = 0;
+    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE));
+    OK(ydbx_subscribe(p, "main", "/x/**", YDBX_LOCAL, &sub));
+    OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
+
+    step("ready"); /* the hub is gone now */
+    ydbx_events *none = NULL;
+    ydbx_status ended = YDBX_OK;
+    for (int tries = 0; tries < 400 && ended == YDBX_OK; tries++) {
+        ended = ydbx_poll(plain, 50, &none);
+        ydbx_events_free(none);
+        none = NULL;
+    }
+    CHECK(ended == YDBX_NOT_CONNECTED && ydbx_connected(plain) == 0);
+    ydbx_close(plain);
+    wait_for(p, YDBX_EVENT_LOST);
+    CHECK(ydbx_connected(p) == 0);
+    /* a write of data that the peer holds goes into the local data */
+    OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "9000", 0));
+    ydbx_content *c = NULL;
+    OK(ydbx_read(p, "main", "/x/if[name=e0]/mtu", &c));
+    CHECK(c->yaml && strstr(c->yaml, "9000") && c->stale_count == 1);
+    ydbx_content_free(c);
+    c = NULL;
+    /* each other request needs the hub */
+    FAILS(ydbx_merge(p, "main", "/y", "1", 0), YDBX_NOT_CONNECTED, NULL);
+    FAILS(ydbx_get(p, "main", "/x", &c), YDBX_NOT_CONNECTED, NULL);
+    FAILS(ydbx_delete(p, "main", "/x/none"), YDBX_REMOTE, "missing");
+
+    step("lost"); /* a new hub is there now */
+    wait_for(p, YDBX_EVENT_CONNECTED);
+    CHECK(ydbx_connected(p) == 1);
+    /* the first id is valid until ydbx_close */
+    CHECK(strlen(first_id) > 0 && strlen(ydbx_id(p)) > 0);
+    OK(ydbx_get(p, "main", "/x/if[name=e0]/mtu", &c));
+    CHECK(c->yaml && strstr(c->yaml, "9000"));
+    ydbx_content_free(c);
+    ydbx_close(p);
+    return 0;
+}

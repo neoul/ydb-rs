@@ -384,7 +384,8 @@ Everything below is open.
   who can send which call. The error `unauthorized` exists, but nothing sends it.
 - O7: a text form for a datastore and a path (for example `running:/interfaces`).
 - O8: redundancy. The way to choose the active hub, the copy of saved data to the standby,
-  and automatic claim and subscribe after a reconnect (`Peer` does not do this today).
+  and the next hub for a peer that connects again. `Peer` claims and subscribes again
+  at one address ([reconnect-design.md](reconnect-design.md)).
 - O9: standards not read: gNMI §3.5 (Subscribe), the gNMI extensions document, RFC 8526,
   RFC 8527, RFC 6241 except the sections that the design documents name, RFC 8342 §5.3.4 and
   §7 (origin annotation).

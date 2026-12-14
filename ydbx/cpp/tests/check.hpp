@@ -41,6 +41,11 @@ public:
 
     explicit Hub(const char *name) {
         addr = "unix-abstract://ydbx-cpp-" + std::string(name) + "-" + std::to_string(getpid());
+        start();
+    }
+
+    // Start the hub at `addr`. It has no data.
+    void start() {
         const std::string module = "/tmp/ydbx-cpp-" + std::to_string(getpid()) + ".yang";
         std::ofstream(module) << "module s { namespace \"urn:s\"; prefix s;"
                                  " container sys { leaf host { type string; } } }\n";

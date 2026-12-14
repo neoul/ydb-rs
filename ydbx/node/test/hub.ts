@@ -16,10 +16,14 @@ let hubs = 0;
 
 export class Hub {
   addr = `unix-abstract://ydbx-node-${process.pid}-${++hubs}`;
-  #child: ChildProcess;
+  #child!: ChildProcess;
   #dir = mkdtempSync(join(tmpdir(), "ydbx-node-"));
 
   private constructor() {
+    this.#spawn();
+  }
+
+  #spawn(): void {
     const module = join(this.#dir, "s.yang");
     writeFileSync(module, MODULE);
     const config = "write_permission=any,schema=s,content=config";
@@ -35,15 +39,31 @@ export class Hub {
   static async start(t: TestContext): Promise<Hub> {
     const hub = new Hub();
     t.after(() => hub.stop());
+    await hub.#ready();
+    return hub;
+  }
+
+  async #ready(): Promise<void> {
     for (let i = 0; ; i++) {
       try {
-        await (await Peer.connect(hub.addr, "probe")).close();
-        return hub;
+        await (await Peer.connect(this.addr, "probe")).close();
+        return;
       } catch (error) {
         if (i > 500) throw error;
         await sleep(10);
       }
     }
+  }
+
+  // End the hub. `again` starts a new one at the same address.
+  kill(): void {
+    this.#child.kill("SIGKILL");
+  }
+
+  // Start the hub again at its address. It has no data.
+  async again(): Promise<void> {
+    this.#spawn();
+    await this.#ready();
   }
 
   async peer(t: TestContext, name: string, options?: Options): Promise<Peer> {
