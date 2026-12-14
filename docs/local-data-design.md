@@ -5,18 +5,19 @@ Status: proposed. Nothing of this document is built.
 ## Purpose
 
 A program keeps the current values of a part of a datastore, and reads them without a
-message to the hub. It can register a path in two ways:
+message to the hub. It registers a **kept subscription** on a path. The hub sends the
+content of now and then each change. The peer puts them into its local tree.
 
-1. **Kept subscription.** The hub sends the content of now and then each change. The peer
-   puts them into its local tree.
-2. **Kept claim.** The peer owns the path and provides its data. When the hub accepts an
-   edit of the peer, the peer puts that edit into its local tree.
+A provider that wants the data that it wrote claims the path as today, and keeps a
+subscription on the same path. The hub sends the `change` of an edit before the reply of
+that edit. So the tree has the edit when the edit function returns.
 
 ```text
-kept subscription:  subscribe -> reply (schema) -> change ... -> synced -> change ...
-kept claim:         claim     -> reply (schema) ;  edit -> reply ok -> apply own edit
-                                          |
-                                   local data tree <- local read
+subscribe (kept) -> reply -> change ... -> synced -> change ...
+                               |
+                        local data tree <- local read
+
+provider:  claim + subscribe (kept);  edit -> change (own data) -> reply ok
 ```
 
 The tree holds the current values. It is not a history, and it does not hold events
@@ -34,60 +35,53 @@ it has.
 
 | | Approach | Result |
 |---|---|---|
-| **Chosen (owner)** | The hub sends a reduced schema of the registered nodes with the reply | The peer builds the same schema nodes as the hub and uses the same merge code. No new message. |
-| Tags | The hub writes `!yang!list:...` tags into the data | Also right for a datastore without a schema. But the IPC refuses tags today, the hub turns its data into plain values, and each `change` needs the tags added. |
+| **Chosen (owner)** | The hub sends the `!yang!` tags of its tree in the payload | No new format. Right for a list in a list and for a datastore without a schema. The IPC codec must carry tags. |
+| Reduced schema | The hub sends the structure of the registered nodes with the reply | A new format and code to read it. Not for a datastore without a schema. |
 | Files | The program loads the YANG modules of the hub | Each program needs the right files and revisions. |
+
+How the data of a provider gets into the tree:
+
+| | Approach | Result |
+|---|---|---|
+| **Chosen** | Only from a kept subscription | The tree has what the hub stored. One message comes back for each write. |
+| Kept claim | The peer applies its own edit when the hub replies `ok` | No message comes back. But the tree misses what the hub removes for `when` or `choice` (RFC 7950 §8.2), a new owner of the path, and an edit whose reply timed out. |
 
 A `local` notification for each change was also considered. The owner did not accept it,
 because it does not fit the kinds of notification.
 
-## The reduced schema
+## Tags in the payload
 
-The `subscribe` and `claim` requests get an optional field `schema: true`. The reply of
-such a request carries the field `schema`:
+The tree of the hub has a tag on each list and leaf-list (`ydb/src/yang.rs`). A datastore
+with a schema gets them from the schema. A datastore without one gets them from the paths
+of the writes. The merge code reads the tags, not the schema. Today the hub removes the
+tags when it sends data, and the IPC codec refuses a message with a tag.
+
+The `subscribe` request gets the field `tags`, with the default `true` (owner). Then the
+payload of each `change` of the subscription has the tags:
 
 ```yaml
-type: reply
-id: 1
-status: ok
+type: notify
+sub: 1
+kind: change
+edit: merge
+datastore: main
+path: /dev:ifs
 payload:
-  schema:
-    dev:ifs:
-      kind: container
-      children:
-        dev:if:
-          kind: list
-          keys: [name]
-          children:
-            dev:name: {kind: leaf}
-            dev:addr:
-              kind: list
-              keys: [ip]
-              children:
-                dev:ip: {kind: leaf}
-            dev:tag: {kind: leaf-list}
+  if: !yang!list:name
+    - name: e0
+      addr: !yang!list:ip
+        - {ip: 10.0.0.1}
+      tag: !yang!leaf-list [a]
 ```
 
-| Field of a node | Content |
-|---|---|
-| the name | `module:name` |
-| `kind` | `container`, `list`, `leaf-list`, `leaf` or `anydata` |
-| `keys` | the key names of a list |
-| `ordered-by` | `user`, only for a list or leaf-list that the user orders |
-| `children` | the child data nodes |
-
-- It holds no type, no default and no constraint. The hub does all checks.
-- `choice` and `case` are not nodes. Their data nodes are children of the parent.
-- It holds the nodes at and below the registered path, and the nodes above it. For a
-  pattern with a wildcard, the part before the first wildcard is the path.
-- A list in a list needs nothing more. A definition is at its place in the schema, so it
-  is right for each entry of the outer list.
-- The hub sends the reply before the content of now, so the schema is there in time.
-
-The peer turns the field back into the schema nodes of the `ydb` crate (`SNode`), with a
-type that accepts each value for a leaf. Its local tree uses them as the hub tree does.
-
-A datastore without a schema sends no `schema` field.
+- Only the tags of a list and of a leaf-list go into a message. They are the tags that
+  change how data merges.
+- A tag is allowed only below `payload`. All other parts of a message refuse it, as today.
+- A change with a path and no list in its payload has no tag. The peer makes a missing
+  list from the predicate of the path, for example `[name=e0]`, as the hub does.
+- With `tags: false` the payload is as it is today.
+- The YAML that `Peer` gives to a program has no tags (my call). The parsers of other
+  languages can fail on a tag that they do not know.
 
 ## Interface
 
@@ -96,51 +90,41 @@ In Rust:
 | Item | Meaning |
 |---|---|
 | `Peer::subscribe_kept(datastore, pattern)` | A subscription with the content of now, kept in the local tree |
-| `Peer::claim_kept(datastore, path, priority, on_lost)` | A claim whose data is kept |
-| `keep: bool` in `Request::Subscribe` and `Request::Claim` | The same for `Peer::start` |
+| `keep: bool` in `Request::Subscribe` | The same for `Peer::start` |
 | `Peer::local(datastore, path)` | Read the local tree. No message goes to the hub. |
 
 `local` takes a path without a wildcard. It returns the content as YAML, or nothing if
-there is no data, and the stale paths that touch the path. If no kept registration touches
+there is no data, and the stale paths that touch the path. If no kept subscription touches
 the path, it is an error. So a program can tell "no data" from "not kept".
 
-`unsubscribe` and `unclaim` end the registration. When the hub accepts them, the peer
-removes the data that no other kept registration covers.
+When the hub accepts an `unsubscribe`, the peer removes the data of that subscription.
 
-A registration without `keep` works as today.
+A subscription without `keep` works as today.
 
 ## Rules of the local tree
 
-- There is one tree for each datastore.
-- The tree holds only what a kept pattern or a kept claim covers. The hub can send more
-  than the pattern, so the peer cuts off the rest. The key leaves of a list entry stay.
-- A kept subscription always asks for the content of now. It is complete after `synced`.
-  The program gets the events as it does without `keep`.
+- There is one tree for each datastore. It has no schema.
+- The tree holds only what a kept pattern covers. The hub can send more than the pattern,
+  so the peer cuts off the rest. The key leaves of a list entry stay.
+- A kept subscription always asks for the content of now and for tags. It is complete
+  after `synced`. The program gets the events as it does without `keep`.
 - A `change` merges its payload at its path, or deletes the path.
 - The peer changes the tree when it reads a message from the socket. This also happens
   while a function of `Peer` waits. So `local` can be newer than the last event that the
   program took.
-- The peer remembers each edit that waits for its reply. On `ok` it applies the edit. So
-  the tree has the edit when the edit function returns.
-- The peer applies its own edit only to data that no kept subscription covers. For the
-  covered data, the `change` of the hub comes before the reply.
-- An edit with `ignore` does not go into the tree. The hub replies `ok` also when it
-  dropped the edit.
-- A kept claim does not ask for the content of now. A program that needs the data that the
-  hub already has also keeps a subscription on the path.
-- Two kept subscriptions of one peer must not overlap. The second one is an error, because
-  each change would come two times.
+- Two kept subscriptions of one peer must not overlap in one datastore. The second one is
+  an error, because each change would come two times.
 - A `stale` notification marks the path. A change at or above the path removes the mark.
 - When the connection is lost, the data stays and all of it is stale. `Peer` does not
   connect again.
 
 ## C library and packages
 
-| | Kept registration | Local read |
+| | Kept subscription | Local read |
 |---|---|---|
-| C | `ydbx_subscribe_kept`, `ydbx_claim_kept`, flag `YDBX_KEEP` of `ydbx_request` | `ydbx_local` |
+| C | `ydbx_subscribe_kept`, flag `YDBX_KEEP` of `ydbx_request` | `ydbx_local` |
 | C++, Python | argument `keep` | `local` |
-| Go | field `Keep` of `Request`, `SubscribeKept`, `ClaimKept` | `Local` |
+| Go | field `Keep` of `Request`, `SubscribeKept` | `Local` |
 | Node | option `keep` | `local` |
 
 No struct changes and no function changes, so `YDBX_ABI_VERSION` stays 2.
@@ -149,27 +133,26 @@ No struct changes and no function changes, so `YDBX_ABI_VERSION` stays 2.
 
 Each rule above gets a success case and a failure case against a real hub. The main test
 compares `local` with `get` of the hub after a series of edits: merge at, above and below
-the pattern, replace, delete, lists, a list in a list, leaf-lists and a provider that is
-lost.
+the pattern, replace, delete, lists, a list in a list, leaf-lists, a provider that is
+lost, and a datastore with and without a schema.
 
 ## Order of work
 
-1. The `ydb` crate: encode and decode the reduced schema. Confirm that a tree with the
-   decoded schema takes each value and merges as the hub tree does.
-2. The hub: the `schema` field of the reply ([ipc-design.md](ipc-design.md)).
-3. `Peer`: the tree, kept subscriptions, then kept claims, then `local`.
-4. `libydbx`, then the packages.
+1. The `ydb` tree: confirm that a tree without a schema merges tagged data as the hub tree
+   does. This includes a path with a module name (`/dev:ifs`) on data without one (`ifs`),
+   and a list that a path makes first.
+2. The IPC codec: tags below `payload` ([ipc-design.md](ipc-design.md)).
+3. The hub: the field `tags` of `subscribe`, and payloads with tags.
+4. `Peer`: the tree, kept subscriptions, then `local`.
+5. `libydbx`, then the packages.
 
 ## Remaining work
 
 - All of "Order of work".
-- Lists in a datastore without a schema. The reply has no schema, so the peer cannot know
-  their keys.
-- The reply of an edit does not name the data that the hub removed for `when` or `choice`
-  (RFC 7950 §8.2). A kept claim without a kept subscription keeps that data.
-- A claim of a higher priority takes the path away without a message to the old owner.
-  The tree of the old owner keeps its values.
+- The order of a user-ordered list that a path makes first. The path does not say
+  `ordered-by user`.
 - A write below a stale mark leaves the whole mark in the peer. The hub splits it.
-- No limit on the size of the local tree. The size of the reduced schema was not measured.
+- A kept claim, as a later way to save the message that comes back for each write.
+- No limit on the size of the local tree.
 - No save of the local tree to disk.
 - No new connection after a loss, so the data then stays stale.
