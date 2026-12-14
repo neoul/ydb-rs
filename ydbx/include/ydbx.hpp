@@ -131,6 +131,20 @@ struct PeerSummary {
     std::map<std::string, std::string> info;
 };
 
+// The options of subscribe(). The default has the content of now first, and keeps no data
+// in the peer.
+struct SubOptions {
+    bool initial = true; // the content of now comes first, then Synced
+    bool local = false;  // the peer keeps what the pattern matches, for read()
+    // Only what changes from now on.
+    static SubOptions without_initial() { return {false, false}; }
+    // The peer keeps the data. The content of now always comes first then.
+    static SubOptions with_local() { return {true, true}; }
+    unsigned flags() const {
+        return (initial ? 0u : YDBX_NO_INITIAL) | (local ? YDBX_LOCAL : 0u);
+    }
+};
+
 // A request that does not block. ydbx.h says which members each kind uses.
 struct Request {
     RequestKind kind;
@@ -308,12 +322,10 @@ public:
         detail::check(ydbx_event_send(peer_.get(), detail::c(datastore), detail::c(path),
                                       detail::c(yaml)));
     }
-    // With `initial`, the content of now comes first. With `local`, the peer also keeps
-    // what the pattern matches, for read(). The content of now always comes first then.
     std::uint64_t subscribe(const std::string &datastore, const std::string &pattern,
-                            bool initial = true, bool local = false) {
+                            SubOptions options = {}) {
         std::uint64_t sub = 0;
-        const unsigned flags = (initial ? 0u : YDBX_NO_INITIAL) | (local ? YDBX_LOCAL : 0u);
+        const unsigned flags = options.flags();
         detail::check(ydbx_subscribe(peer_.get(), detail::c(datastore), detail::c(pattern),
                                      flags, &sub));
         return sub;
@@ -363,8 +375,7 @@ public:
         r.on_lost = static_cast<int>(request.on_lost);
         r.changes = list.data();
         r.change_count = list.size();
-        r.flags = flags(request.ignore_not_owner) | (request.local ? YDBX_LOCAL : 0u);
-        r.initial = request.initial;
+        r.flags = flags(request.ignore_not_owner) | SubOptions{request.initial, request.local}.flags();
         r.sub = request.sub;
         r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());
         std::uint64_t id = 0;

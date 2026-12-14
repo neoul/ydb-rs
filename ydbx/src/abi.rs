@@ -73,7 +73,6 @@ pub struct ydbx_request {
     pub change_count: usize,
     pub if_version: *const c_char,
     pub flags: c_uint,
-    pub initial: c_int,
     pub sub: u64,
     pub timeout_ms: u64,
 }

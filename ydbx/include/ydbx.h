@@ -23,8 +23,7 @@ extern "C" {
 
 /* flags of ydbx_merge and ydbx_edit */
 #define YDBX_IGNORE_NOT_OWNER 1u /* drop the edit without an error */
-/* flags of ydbx_subscribe. YDBX_LOCAL is also a flag of a ydbx_request of
- * YDBX_REQ_SUBSCRIBE. */
+/* flags of ydbx_subscribe and of a ydbx_request of YDBX_REQ_SUBSCRIBE */
 #define YDBX_LOCAL 2u      /* keep the data in the peer, for ydbx_read */
 #define YDBX_NO_INITIAL 4u /* no content of now, only what changes (not with YDBX_LOCAL) */
 
@@ -230,7 +229,7 @@ typedef enum {
     YDBX_REQ_VALIDATE,    /* datastore */
     YDBX_REQ_EDIT,        /* datastore, changes, change_count, if_version, flags */
     YDBX_REQ_EVENT,       /* datastore, path, yaml */
-    YDBX_REQ_SUBSCRIBE,   /* datastore, path (the pattern), initial */
+    YDBX_REQ_SUBSCRIBE,   /* datastore, path (the pattern), flags */
     YDBX_REQ_UNSUBSCRIBE, /* sub */
     YDBX_REQ_GET,         /* datastore, path */
     YDBX_REQ_CALL,        /* datastore, path, yaml or NULL, timeout_ms */
@@ -249,7 +248,6 @@ typedef struct {
     size_t change_count;
     const char *if_version;
     unsigned flags;
-    int initial;
     uint64_t sub;
     uint64_t timeout_ms;
 } ydbx_request;
@@ -272,7 +270,7 @@ typedef struct ydbx_reply {
     const ydbx_peers *peers;
 } ydbx_reply;
 
-/* Set the defaults of a request of `kind`: on_lost stale, initial 1, timeout_ms 5000. */
+/* Set the defaults of a request of `kind`: on_lost stale, flags 0, timeout_ms 5000. */
 void ydbx_request_init(ydbx_request *request, int kind);
 /* Send a request and return at once. `*id` names it. The reply arrives from ydbx_poll as
  * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription. */

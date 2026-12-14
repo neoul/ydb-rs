@@ -781,13 +781,8 @@ fn messages_with(hub: &Hub, input: Option<&str>) -> (Option<String>, Option<Stri
     let mut owner = hub.peer("svc");
     let mut ui = hub.peer("ui");
     owner.claim("main", "/svc", 0, "stale").unwrap();
-    let sub = ui
-        .subscribe("main", "/svc/**", SubOptions::no_initial())
+    ui.subscribe("main", "/svc/**", SubOptions::no_initial())
         .unwrap();
-    wait_for(
-        &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     let t = std::thread::spawn(move || {
         let Incoming::Call(r) = wait_for(&mut owner, |i| matches!(i, Incoming::Call(_))) else {
             unreachable!()
@@ -993,13 +988,9 @@ fn a_commit_gives_running_the_content_of_the_candidate() {
     ui.merge("candidate", "/sys/dns", "[y, x]", false).unwrap();
     // nothing changes before the commit
     assert!(content(&mut program, "running").contains("e1"));
-    let sub = program
+    program
         .subscribe("running", "/sys/**", SubOptions::no_initial())
         .unwrap();
-    wait_for(
-        &mut program,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     ui.commit("candidate").unwrap();
     same_data(
         &content(&mut ui, "running"),
@@ -1330,13 +1321,9 @@ fn a_notification_over_the_max_frame_of_a_peer_closes_only_that_peer() {
     let hub = frame_hub(4 * MIB);
     let mut a = hub.peer_with_max_frame("a", 4 * MIB);
     let mut small = hub.peer_with_max_frame("small", 64 * 1024);
-    let sub = small
+    small
         .subscribe("running", "/**", SubOptions::no_initial())
         .unwrap();
-    wait_for(
-        &mut small,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     a.merge("running", "/big", &"x".repeat(100 * 1024), false)
         .unwrap();
     let closed = (0..50).any(|_| small.poll(Duration::from_millis(100)).is_err());
@@ -1430,13 +1417,8 @@ fn a_subscriber_gets_a_write_of_another_spelling() {
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
     a.merge("running", "/if/eth[name=e0]/m:mtu", "1", false)
         .unwrap();
-    let sub = ui
-        .subscribe("running", "/if/eth[name=e0]/mtu", SubOptions::no_initial())
+    ui.subscribe("running", "/if/eth[name=e0]/mtu", SubOptions::no_initial())
         .unwrap();
-    wait_for(
-        &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     for (i, path) in ["/if/eth/e0/mtu", "/if/eth[name='e0']/m:mtu"]
         .iter()
         .enumerate()
@@ -1481,15 +1463,10 @@ fn list_hub() -> Hub {
 fn a_schema_gives_one_form_to_the_path_of_a_notification() {
     let hub = list_hub();
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
-    let sub = ui
-        .subscribe("main", "/l:ifs", SubOptions::no_initial())
+    ui.subscribe("main", "/l:ifs", SubOptions::no_initial())
         .unwrap();
     a.claim("main", "/ifs", 0, "stale").unwrap();
     a.claim("main", "/reset", 0, "stale").unwrap();
-    wait_for(
-        &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     for spelling in ["/ifs/eth/ge-1/mtu", "/l:ifs/l:eth[name='ge-1']/mtu"] {
         a.merge("main", spelling, "1500", false).unwrap();
         match wait_for(&mut ui, |i| matches!(i, Incoming::Change { .. })) {
@@ -1697,13 +1674,8 @@ fn the_fd_is_readable_only_when_something_arrived() {
     let hub = Hub::start(HubOptions::default());
     let (mut ui, mut a) = (hub.peer("ui"), hub.peer("a"));
     a.claim("main", "/x", 0, "stale").unwrap();
-    let sub = ui
-        .subscribe("main", "/x/**", SubOptions::no_initial())
+    ui.subscribe("main", "/x/**", SubOptions::no_initial())
         .unwrap();
-    wait_for(
-        &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     assert!(
         !readable(ui.fd(), Duration::from_millis(100)),
         "nothing yet"
@@ -1720,13 +1692,8 @@ fn what_arrived_during_a_call_makes_the_fd_readable() {
     let hub = Hub::start(HubOptions::default());
     let mut a = hub.peer("a");
     a.claim("main", "/x", 0, "stale").unwrap();
-    let sub = a
-        .subscribe("main", "/x/**", SubOptions::no_initial())
+    a.subscribe("main", "/x/**", SubOptions::no_initial())
         .unwrap();
-    wait_for(
-        &mut a,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
-    );
     // the change arrives before the reply of the edit, so the call reads it
     a.merge("main", "/x/y", "1", false).unwrap();
     assert!(readable(a.fd(), Duration::from_millis(100)));

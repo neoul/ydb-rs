@@ -44,7 +44,7 @@ class ydbx_request(ctypes.Structure):
                 ("yaml", c_char_p), ("name", c_char_p), ("priority", ctypes.c_int64),
                 ("on_lost", c_int), ("changes", POINTER(ydbx_change)),
                 ("change_count", c_size_t), ("if_version", c_char_p), ("flags", c_uint),
-                ("initial", c_int), ("sub", c_uint64), ("timeout_ms", c_uint64)]
+                ("sub", c_uint64), ("timeout_ms", c_uint64)]
 
 
 class ydbx_events(ctypes.Structure):

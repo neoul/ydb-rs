@@ -38,7 +38,7 @@ static uint64_t start(struct app *app, ydbx_request_kind kind, const char *path,
     r.datastore = "main";
     r.path = path;
     r.yaml = yaml;
-    r.initial = 0;
+    r.flags = YDBX_NO_INITIAL;
     uint64_t id = 0;
     check(ydbx_start(app->peer, &r, &id), "start");
     return id;

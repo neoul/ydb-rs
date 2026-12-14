@@ -23,7 +23,7 @@ int main() {
     p->claim("main", "/x", 0, ydbx::OnLost::Remove);
 
     THROWS(ui.subscribe("main", "bad"), ydbx::Remote, "bad_value");
-    const auto sub = ui.subscribe("main", "/x/**", false);
+    const auto sub = ui.subscribe("main", "/x/**", ydbx::SubOptions::without_initial());
     p->merge("main", "/x/y", "1");
     auto e = next(ui, ydbx::Kind::Change);
     CHECK(e.sub == sub && e.path == "/x/y" && e.yaml && e.yaml->rfind("1", 0) == 0);

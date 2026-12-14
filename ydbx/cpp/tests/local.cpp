@@ -8,7 +8,7 @@ int main() {
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
 
     THROWS(p.read("main", "/x"), ydbx::Invalid, "");
-    auto sub = p.subscribe("main", "/x/**", true, true);
+    auto sub = p.subscribe("main", "/x/**", ydbx::SubOptions::with_local());
     CHECK(sub != 0);
     CHECK(p.read("main", "/x/if[name=e0]/mtu").yaml->rfind("1500", 0) == 0);
     // the data is there when the edit returns
@@ -21,9 +21,9 @@ int main() {
     p.remove("main", "/x/if[name=e1]");
     CHECK(!p.read("main", "/x/if[name=e1]").yaml);
 
-    THROWS(p.subscribe("main", "/x/if", true, true), ydbx::Invalid, "");
-    THROWS(p.subscribe("main", "/x/*/z", true, true), ydbx::Invalid, "");
-    THROWS(p.subscribe("nothing", "/y", true, true), ydbx::Remote, "bad_value");
+    THROWS(p.subscribe("main", "/x/if", ydbx::SubOptions::with_local()), ydbx::Invalid, "");
+    THROWS(p.subscribe("main", "/x/*/z", ydbx::SubOptions::with_local()), ydbx::Invalid, "");
+    THROWS(p.subscribe("nothing", "/y", ydbx::SubOptions::with_local()), ydbx::Remote, "bad_value");
     THROWS(p.read("main", "/y"), ydbx::Invalid, "");
     THROWS(p.read("main", "/x/*"), ydbx::Invalid, "");
 

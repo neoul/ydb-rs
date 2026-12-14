@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
 
     ydbx_request r;
     ydbx_request_init(&r, YDBX_REQ_CALL);
-    CHECK(r.kind == YDBX_REQ_CALL && r.on_lost == YDBX_ON_LOST_STALE && r.initial == 1);
+    CHECK(r.kind == YDBX_REQ_CALL && r.on_lost == YDBX_ON_LOST_STALE && r.flags == 0);
     CHECK(r.timeout_ms == 5000);
 
     done(p, on(YDBX_REQ_CLAIM, "main", "/x"));

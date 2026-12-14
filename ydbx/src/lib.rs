@@ -487,7 +487,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         YDBX_REQ_SUBSCRIBE => Request::Subscribe {
             datastore: datastore()?,
             pattern: path()?,
-            initial: r.initial != 0,
+            initial: r.flags & YDBX_NO_INITIAL == 0,
             local: r.flags & YDBX_LOCAL != 0,
         },
         YDBX_REQ_UNSUBSCRIBE => Request::Unsubscribe { sub: r.sub },
@@ -522,7 +522,6 @@ pub unsafe extern "C" fn ydbx_request_init(r: *mut ydbx_request, kind: c_int) {
             change_count: 0,
             if_version: std::ptr::null(),
             flags: 0,
-            initial: 1,
             sub: 0,
             timeout_ms: 5000,
         };

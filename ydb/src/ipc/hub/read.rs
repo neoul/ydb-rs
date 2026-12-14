@@ -137,12 +137,13 @@ impl Hub {
                             self.send(out, conn, &m, now);
                         }
                     }
+                    // the end of the content of now
+                    let synced = Message::Notify {
+                        sub: id,
+                        notice: Notice::Synced,
+                    };
+                    self.send(out, conn, &synced, now);
                 }
-                let synced = Message::Notify {
-                    sub: id,
-                    notice: Notice::Synced,
-                };
-                self.send(out, conn, &synced, now);
             }
         }
     }

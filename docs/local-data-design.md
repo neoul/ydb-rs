@@ -128,14 +128,14 @@ A subscription without `local` works as today.
 | | Local subscription | Local read |
 |---|---|---|
 | C | flag `YDBX_LOCAL` of `ydbx_subscribe` and of `ydbx_request` | `ydbx_read` |
-| C++ | argument `local` of `subscribe`, member `local` of `Request` | `read` |
+| C++ | member `local` of `SubOptions` and of `Request` | `read` |
 | Python | argument `local` of `subscribe` and of `start` | `read` |
 | Go | field `Local` of `SubOptions` and of `Request` | `Read` |
 | Node | option `local` of `subscribe` | `read` |
 
 `ydbx_subscribe` takes flags in place of `initial`: 0 gives the content of now, and
-`YDBX_NO_INITIAL` does not. So `YDBX_ABI_VERSION` is 3. A `ydbx_request` keeps its member
-`initial`. In Node the worker thread holds the data, so `read` gives a `Promise`.
+`YDBX_NO_INITIAL` does not. A `ydbx_request` has the same flags and no member `initial`.
+So `YDBX_ABI_VERSION` is 3. In Node the worker thread holds the data, so `read` gives a `Promise`.
 
 `get` reads the hub and waits for a reply. `read` reads the local tree and does not wait.
 They stay two functions, because they fail in different ways and only `get` has a version.

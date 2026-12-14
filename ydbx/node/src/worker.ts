@@ -126,7 +126,7 @@ function fields(op: string, args: any[]): Record<string, unknown> {
     case "sendEvent":
       return { datastore: text(datastore), path: text(path), yaml: text(args[2]) };
     case "subscribe":
-      return { datastore: text(datastore), path: text(path), initial: args[2] ? 1 : 0, flags: args[3] ? 2 : 0 };
+      return { datastore: text(datastore), path: text(path), flags: (args[2] ? 0 : 4) | (args[3] ? 2 : 0) };
     case "unsubscribe":
       return { sub: count(args[0]) };
     case "call":
@@ -153,7 +153,6 @@ function request(op: string, args: unknown[]): Record<string, unknown> {
     change_count: 0,
     if_version: null,
     flags: 0,
-    initial: 0,
     sub: 0,
     timeout_ms: 0,
     ...fields(op, args),

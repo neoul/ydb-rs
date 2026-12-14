@@ -477,7 +477,9 @@ func (p *Peer) start(ctx context.Context, r Request,
 	if r.Local {
 		request.flags |= C.YDBX_LOCAL
 	}
-	request.initial = cbool(!r.NoInitial)
+	if r.NoInitial {
+		request.flags |= C.YDBX_NO_INITIAL
+	}
 	request.sub = C.uint64_t(r.Sub)
 	request.timeout_ms = C.uint64_t(r.Timeout.Milliseconds())
 	if s.bad {

@@ -87,8 +87,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `bool` `initial`: `SubOptions::default()` has the content of now first, and
   `SubOptions::no_initial()` does not. In C, `ydbx_subscribe` takes flags in place of
   `initial`: 0 has the content of now first, and `YDBX_NO_INITIAL` does not. A C call with
-  `0` meant "no content" before, so the ABI version is 3. In Go, `Subscribe` takes a
-  `SubOptions`. C++ and Python have the new argument `local` after `initial`.
+  `0` meant "no content" before. A `ydbx_request` has the same flags and no member
+  `initial`. So the ABI version is 3. In Go and C++, `Subscribe` and `subscribe` take a
+  `SubOptions`. Python has the new argument `local` after `initial`.
+- **No `synced` without the initial content.** A subscription with `initial: false` gets
+  no `synced` notification. Before, the hub sent one with no content before it.
 - **One tag handle.** The tags of the node types have the handle `!ydb!`, as the delete
   marker has: `!ydb!list:name`, `!ydb!leaf-list`, `!ydb!uint16`. The prefix of the handle is
   `tag:github.com/neoul/ydb-rs/`. The handle `!yang!` and the prefix of libydb have no

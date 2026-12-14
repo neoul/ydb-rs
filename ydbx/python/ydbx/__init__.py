@@ -375,8 +375,8 @@ class Peer:
         request.change_count = len(changes)
         request.if_version = _bytes(if_version)
         request.flags = ((_abi.IGNORE_NOT_OWNER if ignore_not_owner else 0)
-                         | (_abi.LOCAL if local else 0))
-        request.initial = initial
+                         | (_abi.LOCAL if local else 0)
+                         | (0 if initial else _abi.NO_INITIAL))
         request.sub = sub
         request.timeout_ms = _milliseconds(timeout)
         id = ctypes.c_uint64()

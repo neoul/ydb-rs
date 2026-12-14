@@ -54,7 +54,6 @@ const ydbx_request = koffi.struct("ydbx_request", {
   change_count: "size_t",
   if_version: "str",
   flags: "uint",
-  initial: "int",
   sub: "uint64_t",
   timeout_ms: "uint64_t",
 });
