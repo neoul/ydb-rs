@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::claims::Zone;
 use super::config::{
     config_at, has_state, merge_places, place, prune_state, replace_records, state_in, value_of,
 };
@@ -46,6 +47,24 @@ pub(crate) enum EditError {
     Invalid(String, Option<Box<ErrorDetail>>),
     /// The change could not be saved.
     Storage(String),
+    /// The entry changes the data of another owner at this path.
+    NotOwner(String),
+}
+
+/// How an edit handles the data of other owners below its paths
+/// (docs/write-ownership-design.md).
+pub(crate) struct Guard<'a> {
+    /// The owner of a path and of all below it, for the peer of the edit.
+    pub zone: &'a dyn Fn(&[String]) -> Zone,
+    /// Drop a change of the data of another owner. Without it, such a change is an error.
+    pub ignore: bool,
+}
+
+/// The parts of the tree below a path, by their owner.
+#[derive(Default)]
+struct Parts {
+    own: Vec<Vec<String>>,
+    foreign: Vec<(Vec<String>, Node)>,
 }
 
 /// One entry of an edit: what to do, where, and the value.
@@ -57,6 +76,7 @@ impl EditError {
         match self {
             EditError::Exists(_) => "data exists".into(),
             EditError::Missing(_) => "data is missing".into(),
+            EditError::NotOwner(_) => "the edit changes the data of another owner".into(),
             EditError::Bad(m, _) | EditError::Invalid(m, _) | EditError::Storage(m) => m.clone(),
         }
     }
@@ -64,7 +84,9 @@ impl EditError {
     /// The path and the reason, for the log of the hub.
     pub(super) fn text(&self) -> String {
         let path = match self {
-            EditError::Exists(p) | EditError::Missing(p) => Some(p.clone()),
+            EditError::Exists(p) | EditError::Missing(p) | EditError::NotOwner(p) => {
+                Some(p.clone())
+            }
             EditError::Bad(_, d) | EditError::Invalid(_, d) => {
                 d.as_ref().and_then(|d| d.error_path.clone())
             }
@@ -97,7 +119,15 @@ pub(crate) trait Backend: Send {
     /// The content at `path`, if there is any.
     fn get(&mut self, path: &[String]) -> Option<Value>;
     /// Apply all the entries in their order, or none of them.
-    fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError>;
+    fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
+        self.edit_owned(entries, None)
+    }
+    /// As `edit`. With a guard, an entry changes only the data of its owner.
+    fn edit_owned(
+        &mut self,
+        entries: &[Entry],
+        guard: Option<&Guard>,
+    ) -> Result<Vec<Done>, EditError>;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
     /// All the content, each text as it is.
@@ -488,10 +518,128 @@ impl TreeStore {
             .extend(marks.iter().filter_map(|p| parse_path(&p.to_slash()).ok()));
     }
 
+    /// The parts of the tree at `at` and below it: the highest nodes that the peer owns
+    /// as a whole, and the highest nodes that it does not own, with their content.
+    fn parts(&self, at: &Path, zone: &dyn Fn(&[String]) -> Zone, found: &mut Parts) {
+        let Some(node) = self.db.root().at_path(at) else {
+            return;
+        };
+        let Ok(levels) = parse_path(&at.to_slash()) else {
+            return;
+        };
+        match zone(&levels) {
+            Zone::Own => found.own.push(levels),
+            Zone::Foreign => found.foreign.push((levels, node.clone())),
+            // the entries of a sequence have no lasting name, and a scalar has no parts
+            Zone::Mixed if node.is_seq() || node.is_scalar() => {
+                found.foreign.push((levels, node.clone()))
+            }
+            Zone::Mixed => {
+                for (name, _) in node.entries() {
+                    let mut below = at.segments().to_vec();
+                    below.push(name);
+                    self.parts(&Path::from_segments(below), zone, found);
+                }
+            }
+        }
+    }
+
+    /// The parts below the path of an entry.
+    fn parts_of(&self, path: &[String], zone: &dyn Fn(&[String]) -> Zone) -> Parts {
+        let mut found = Parts::default();
+        if let Ok(at) = Path::parse(&to_string(path)) {
+            self.parts(&at, zone, &mut found);
+        }
+        found
+    }
+
+    /// One entry at a path with the data of other owners below it. It changes only the
+    /// data of its owner. A change of other data is an error, or is taken back with
+    /// `ignore`.
+    fn apply_owned(
+        &mut self,
+        entry: &Entry,
+        there: bool,
+        guard: &Guard,
+        done: &mut Vec<Done>,
+    ) -> Result<(), EditError> {
+        let (kind, path, value) = entry;
+        let before = self.parts_of(path, guard.zone);
+        let marks: Vec<Vec<String>> = self
+            .stale
+            .iter()
+            .filter(|m| {
+                m.len() > path.len() && starts_with(m, path) && (guard.zone)(m) == Zone::Foreign
+            })
+            .cloned()
+            .collect();
+        if matches!(kind, EditKind::Delete | EditKind::Remove)
+            || (*kind == EditKind::Replace && there)
+        {
+            if *kind != EditKind::Replace {
+                self.keeps_keys(path)?;
+            }
+            for top in &before.own {
+                self.delete(top)?;
+                done.push(Done {
+                    path: top.clone(),
+                    delete: true,
+                    payload: None,
+                });
+            }
+        }
+        if let (true, Some(v)) = (kind.has_payload(), value) {
+            self.put(path, v)?;
+            done.push(Done {
+                path: path.clone(),
+                delete: false,
+                payload: Some(v.clone()),
+            });
+        }
+        let after = self.parts_of(path, guard.zone);
+        let differs = |a: &[(Vec<String>, Node)], b: &[(Vec<String>, Node)]| {
+            let there: std::collections::HashMap<&Vec<String>, &Node> =
+                b.iter().map(|(q, m)| (q, m)).collect();
+            a.iter()
+                .filter(|(p, n)| there.get(p).is_none_or(|m| n.to_json() != m.to_json()))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let (new, old) = (
+            differs(&after.foreign, &before.foreign),
+            differs(&before.foreign, &after.foreign),
+        );
+        if let Some((p, _)) = new.first().or(old.first()) {
+            if !guard.ignore {
+                return Err(EditError::NotOwner(to_string(p)));
+            }
+        }
+        for (p, _) in &new {
+            self.db.remove(&to_string(p)).map_err(refusal)?;
+            done.push(Done {
+                path: p.clone(),
+                delete: true,
+                payload: None,
+            });
+        }
+        for (p, n) in old {
+            self.db.put(&to_string(&p), n).map_err(refusal)?;
+            let payload = self.get(&p);
+            done.push(Done {
+                path: p,
+                delete: false,
+                payload,
+            });
+        }
+        self.stale.extend(marks);
+        Ok(())
+    }
+
     fn apply(
         &mut self,
         entries: &[Entry],
         mut undo: Option<&mut Vec<Undo>>,
+        guard: Option<&Guard>,
     ) -> Result<Vec<Done>, EditError> {
         let mut done = Vec::new();
         for (kind, path, value) in entries {
@@ -504,6 +652,10 @@ impl TreeStore {
             }
             if let Some(u) = undo.as_deref_mut() {
                 u.push(Undo::note(self.db.root(), path));
+            }
+            if let Some(g) = guard.filter(|g| (g.zone)(path) == Zone::Mixed) {
+                self.apply_owned(&(*kind, path.clone(), value.clone()), there, g, &mut done)?;
+                continue;
             }
             if matches!(kind, EditKind::Delete | EditKind::Remove)
                 || (*kind == EditKind::Replace && there)
@@ -639,7 +791,11 @@ impl TreeStore {
 }
 
 impl Backend for TreeStore {
-    fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
+    fn edit_owned(
+        &mut self,
+        entries: &[Entry],
+        guard: Option<&Guard>,
+    ) -> Result<Vec<Done>, EditError> {
         // One merge, create, delete or remove changes the tree once or not at all.
         // More than that can fail half way, so note what each entry can change.
         // With `full`, the check after the entries can fail too. The deletes of §8.2 can
@@ -655,7 +811,9 @@ impl Backend for TreeStore {
         let many = full
             || self.saved.is_some()
             || entries.len() > 1
-            || entries.iter().any(|e| e.0 == EditKind::Replace);
+            || entries.iter().any(|e| e.0 == EditKind::Replace)
+            // an entry above the data of another owner changes the tree in parts
+            || guard.is_some_and(|g| entries.iter().any(|e| (g.zone)(&e.1) == Zone::Mixed));
         for (kind, path, value) in entries {
             if let (true, Some(v)) = (kind.has_payload(), value) {
                 self.refuse_state(path, v)?;
@@ -668,7 +826,7 @@ impl Backend for TreeStore {
         let before = places
             .as_deref()
             .map_or_else(Vec::new, |p| self.config_at_places(p));
-        let mut r = self.apply(entries, notes);
+        let mut r = self.apply(entries, notes, guard);
         if full {
             r = r.and_then(|mut done| {
                 self.check_all(copy.as_ref(), &mut done)?;
