@@ -180,6 +180,7 @@ pub(crate) fn node_of(v: &Value) -> Node {
             }
             n
         }
+        Value::Tagged(tag, v) => node_of(v).with_tag(tag.clone()),
     }
 }
 

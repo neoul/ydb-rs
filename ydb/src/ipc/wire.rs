@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
+use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
 use yaml_rust2::scanner::Marker;
 
 /// A value of the wire subset: a string, a list or a mapping that keeps the
@@ -21,6 +21,9 @@ pub(crate) enum Value {
     Scalar(String),
     List(Vec<Value>),
     Map(Vec<(String, Value)>),
+    /// A list or a mapping with a `!yang!` tag, for example `!yang!list:name`. Only a
+    /// payload has it (docs/local-data-design.md).
+    Tagged(String, Box<Value>),
 }
 
 impl Value {
@@ -45,6 +48,26 @@ impl Value {
         }
     }
 
+    /// The value without its tags, at each level.
+    pub(crate) fn untagged(&self) -> Value {
+        match self {
+            Value::Scalar(_) => self.clone(),
+            Value::List(l) => Value::List(l.iter().map(Value::untagged).collect()),
+            Value::Map(m) => Value::Map(m.iter().map(|(k, v)| (k.clone(), v.untagged())).collect()),
+            Value::Tagged(_, v) => v.untagged(),
+        }
+    }
+
+    /// True if the value has a tag at some level.
+    pub(crate) fn has_tag(&self) -> bool {
+        match self {
+            Value::Scalar(_) => false,
+            Value::List(l) => l.iter().any(Value::has_tag),
+            Value::Map(m) => m.iter().any(|(_, v)| v.has_tag()),
+            Value::Tagged(..) => true,
+        }
+    }
+
     /// The items of a list.
     pub(crate) fn as_list(&self) -> Option<&[Value]> {
         match self {
@@ -63,6 +86,9 @@ pub(crate) struct Limits {
     pub depth: usize,
     /// Most nodes (scalars, lists and mappings together).
     pub nodes: usize,
+    /// Accept the `!yang!` tag of a list or a mapping. Only a peer does, for the payloads
+    /// of the hub.
+    pub tags: bool,
 }
 
 impl Default for Limits {
@@ -71,6 +97,7 @@ impl Default for Limits {
             bytes: 1 << 20,
             depth: 64,
             nodes: 100_000,
+            tags: false,
         }
     }
 }
@@ -84,6 +111,11 @@ impl Limits {
             nodes: max_frame,
             ..Limits::default()
         }
+    }
+
+    /// The same limits, and tags are accepted.
+    pub(crate) fn with_tags(self) -> Self {
+        Limits { tags: true, ..self }
     }
 }
 
@@ -102,7 +134,7 @@ pub(crate) enum Rejected {
     DuplicateKey(String),
     Depth,
     Nodes,
-    /// A scalar that carries a tag.
+    /// A tag where none is allowed, or a tag that is not a `!yang!` tag of a list.
     Tag,
 }
 
@@ -119,12 +151,29 @@ impl fmt::Display for Rejected {
             Rejected::DuplicateKey(k) => write!(f, "duplicate key `{k}`"),
             Rejected::Depth => write!(f, "nesting is too deep"),
             Rejected::Nodes => write!(f, "too many nodes"),
-            Rejected::Tag => write!(f, "tags are not allowed in session messages"),
+            Rejected::Tag => write!(f, "this tag is not allowed"),
         }
     }
 }
 
 impl std::error::Error for Rejected {}
+
+/// The `!yang!` tags that a message can have: those of a list and of a leaf-list.
+const LIST_TAGS: [&str; 4] = ["list:", "user-list:", "leaf-list", "user-leaf-list"];
+
+/// The tag as the tree writes it (`!yang!list:name`), if a message can have it.
+fn list_tag(t: &Tag) -> Option<String> {
+    let name = format!("{}{}", t.handle, t.suffix);
+    let name = name.strip_prefix(crate::yang::YANG_PREFIX)?;
+    let known = LIST_TAGS.iter().any(|k| {
+        if k.ends_with(':') {
+            name.starts_with(k)
+        } else {
+            name == *k
+        }
+    });
+    known.then(|| format!("!yang!{name}"))
+}
 
 enum Frame {
     List(Vec<Value>),
@@ -142,6 +191,8 @@ enum Frame {
 struct Reader {
     limits: Limits,
     stack: Vec<Frame>,
+    /// The tag of each frame of `stack`.
+    tags: Vec<Option<String>>,
     root: Option<Value>,
     documents: usize,
     nodes: usize,
@@ -186,16 +237,21 @@ impl Reader {
         }
     }
 
-    fn start(&mut self, anchor: usize, tagged: bool, is_seq: bool) {
+    fn start(&mut self, anchor: usize, tag: Option<Tag>, is_seq: bool) {
         if anchor != 0 {
             return self.fail(Rejected::Anchor);
         }
-        if tagged {
-            return self.fail(Rejected::Tag);
-        }
+        let tag = match tag {
+            None => None,
+            Some(t) => match list_tag(&t).filter(|_| self.limits.tags) {
+                Some(t) => Some(t),
+                None => return self.fail(Rejected::Tag),
+            },
+        };
         if !self.open() {
             return;
         }
+        self.tags.push(tag);
         self.stack.push(if is_seq {
             Frame::List(Vec::new())
         } else {
@@ -273,13 +329,17 @@ impl MarkedEventReceiver for Reader {
                 }
                 self.put(Value::Scalar(text));
             }
-            Event::SequenceStart(anchor, tag) => self.start(anchor, tag.is_some(), true),
-            Event::MappingStart(anchor, tag) => self.start(anchor, tag.is_some(), false),
+            Event::SequenceStart(anchor, tag) => self.start(anchor, tag, true),
+            Event::MappingStart(anchor, tag) => self.start(anchor, tag, false),
             Event::SequenceEnd | Event::MappingEnd => {
                 let v = match self.stack.pop() {
                     Some(Frame::List(l)) => Value::List(l),
                     Some(Frame::Map { entries, .. }) => Value::Map(entries),
                     None => return,
+                };
+                let v = match self.tags.pop().flatten() {
+                    Some(tag) => Value::Tagged(tag, Box::new(v)),
+                    None => v,
                 };
                 self.put(v);
             }
@@ -300,6 +360,7 @@ pub(crate) fn parse(text: &str, limits: &Limits) -> Result<Value, Rejected> {
     let mut r = Reader {
         limits: *limits,
         stack: Vec::new(),
+        tags: Vec::new(),
         root: None,
         documents: 0,
         nodes: 0,
@@ -366,6 +427,17 @@ fn scalar(s: &str, out: &mut String) {
 fn emit_into(v: &Value, indent: usize, out: &mut String) {
     let pad = "  ".repeat(indent);
     match v {
+        Value::Tagged(tag, inner) => {
+            out.push_str(tag);
+            match &**inner {
+                Value::List(l) if !l.is_empty() => emit_into(inner, indent, out),
+                Value::Map(m) if !m.is_empty() => emit_into(inner, indent, out),
+                _ => {
+                    out.push(' ');
+                    emit_into(inner, indent, out);
+                }
+            }
+        }
         Value::Scalar(s) => {
             scalar(s, out);
             out.push('\n');
@@ -406,6 +478,10 @@ fn emit_value_after_key(v: &Value, indent: usize, out: &mut String) {
             out.push(' ');
             emit_into(v, indent, out);
         }
+        Value::Tagged(..) => {
+            out.push(' ');
+            emit_into(v, indent, out);
+        }
         _ => emit_into(v, indent, out),
     }
 }
@@ -443,6 +519,9 @@ fn emit_item(v: &Value, indent: usize, out: &mut String) {
 /// Write `v` as one wire YAML document.
 pub(crate) fn emit(v: &Value) -> String {
     let mut out = String::new();
+    if v.has_tag() {
+        out.push_str(&format!("%TAG !yang! {}\n---\n", crate::yang::YANG_PREFIX));
+    }
     match v {
         Value::Map(m) if !m.is_empty() => {
             for (k, val) in m {
@@ -546,6 +625,65 @@ mod tests {
         assert_eq!(rejected("a: !<tag:x,2000:y> 5\n"), Rejected::Tag);
     }
 
+    fn tagged(text: &str) -> Result<Value, Rejected> {
+        parse(text, &Limits::default().with_tags())
+    }
+
+    #[test]
+    fn a_list_tag_is_read_and_written_when_tags_are_accepted() {
+        let list = |keys: &str, v| Value::Tagged(format!("!yang!list:{keys}"), Box::new(v));
+        let entry =
+            |k: &str, v: Value| Value::Map(vec![(k.into(), Value::scalar("a")), ("in".into(), v)]);
+        let inner = list(
+            "ip",
+            Value::List(vec![Value::Map(vec![("ip".into(), Value::scalar("1"))])]),
+        );
+        let leaves = Value::Tagged("!yang!leaf-list".into(), Box::new(Value::List(vec![])));
+        let v = Value::Map(vec![
+            ("kind".into(), Value::scalar("change")),
+            (
+                "payload".into(),
+                Value::Map(vec![
+                    (
+                        "if".into(),
+                        list("name", Value::List(vec![entry("name", inner)])),
+                    ),
+                    ("tag".into(), leaves),
+                    ("top".into(), list("a;b", Value::Map(vec![]))),
+                ]),
+            ),
+        ]);
+        let text = emit(&v);
+        assert!(text.starts_with("%TAG !yang! "), "{text}");
+        assert!(text.contains("if: !yang!list:name\n"), "{text}");
+        assert_eq!(tagged(&text).unwrap(), v, "{text}");
+        assert!(!emit(&v.untagged()).contains('!'));
+        assert!(!v.untagged().has_tag());
+    }
+
+    #[test]
+    fn a_tag_is_refused_where_it_is_not_accepted_or_not_of_a_list() {
+        let head = format!("%TAG !yang! {}\n---\n", crate::yang::YANG_PREFIX);
+        let list = format!("{head}a: !yang!list:name []\n");
+        assert!(tagged(&list).is_ok());
+        assert_eq!(rejected(&list), Rejected::Tag);
+        for bad in [
+            "a: !yang!uint16 5\n",
+            "a: !yang!anydata {}\n",
+            "a: !yang!listx []\n",
+        ] {
+            assert_eq!(
+                tagged(&format!("{head}{bad}")).unwrap_err(),
+                Rejected::Tag,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            tagged("a: !<tag:x,2000:list:name> []\n").unwrap_err(),
+            Rejected::Tag
+        );
+    }
+
     #[test]
     fn exactly_one_document_is_accepted() {
         assert_eq!(rejected("a: 1\n---\nb: 2\n"), Rejected::Documents(2));
@@ -569,6 +707,7 @@ mod tests {
             bytes: 20,
             depth: 3,
             nodes: 6,
+            tags: false,
         };
         assert_eq!(
             parse("a: 1234567890123456789012345\n", &small),

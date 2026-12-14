@@ -52,6 +52,7 @@ fn limits() -> Limits {
         bytes: usize::MAX,
         depth: 1000,
         nodes: usize::MAX,
+        tags: false,
     }
 }
 
