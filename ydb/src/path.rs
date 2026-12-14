@@ -15,7 +15,7 @@
 //!   `/interfaces/interface[name=eth0]/mtu`, several keys as
 //!   `[name=a][type=b]` or `[name=a,type=b]`, quoted values
 //!   (`[name="eth 0/1"]`), wildcards (`[name=*]`) and leaf-list values
-//!   (`.dns[.=8.8.8.8]`). On a keyed `!yang!list` the lookup is direct; on a
+//!   (`.dns[.=8.8.8.8]`). On a keyed `!ydb!list` the lookup is direct; on a
 //!   plain sequence the predicate filters entries by their fields.
 //!
 //! A concrete [`Path`] (a list of [`Seg`]s) is what the data tree reports

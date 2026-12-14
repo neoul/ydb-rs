@@ -288,7 +288,7 @@ fn subscribe_tagged(pattern: &str) -> Operation {
 
 #[test]
 fn a_subscription_gets_the_tags_of_the_lists_if_it_does_not_refuse_them() {
-    let list = |v: &str| Value::Tagged("!yang!list:name".into(), Box::new(self::v(v)));
+    let list = |v: &str| Value::Tagged("!ydb!list:name".into(), Box::new(self::v(v)));
     let mut s = Sim::new();
     let (p, _) = s.provider("p");
     let (ui, _) = s.consumer("ui");
@@ -312,14 +312,14 @@ fn a_subscription_gets_the_tags_of_the_lists_if_it_does_not_refuse_them() {
     s.change(ui);
     s.change(plain);
     s.write(p, None, "/a", "if: [{name: e0, addr: [{ip: 2}]}]");
-    let inner = Value::Tagged("!yang!list:ip".into(), Box::new(v("[{ip: 2}]")));
+    let inner = Value::Tagged("!ydb!list:ip".into(), Box::new(v("[{ip: 2}]")));
     let entry = Value::Map(vec![
         ("name".into(), Value::scalar("e0")),
         ("addr".into(), inner),
     ]);
     let tagged = Value::Map(vec![(
         "if".into(),
-        Value::Tagged("!yang!list:name".into(), Box::new(Value::List(vec![entry]))),
+        Value::Tagged("!ydb!list:name".into(), Box::new(Value::List(vec![entry]))),
     )]);
     assert_eq!(s.change(ui).3, Some(tagged));
     assert_eq!(

@@ -19,7 +19,7 @@ code.
 
 ## 2. What we found
 
-1. `yang.rs` is not a schema module. It holds the `!yang!` tags that a node carries (list
+1. `yang.rs` is not a schema module. It holds the `!ydb!` tags that a node carries (list
    keys, leaf types). The data model uses it on purpose. So the YANG tags are part of the data
    model. We must not move `yang.rs` under `schema/`.
 2. `schema/` does not use `Ydb`. `SchemaSet` works on a `Node` tree alone.

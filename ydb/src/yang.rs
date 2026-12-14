@@ -1,4 +1,5 @@
-//! YANG data-node semantics carried by `!yang!` tags.
+//! YANG data-node semantics carried by `!ydb!` tags. The delete marker `!ydb!delete` has
+//! the same handle. It is not a node type (see `node.rs`).
 //!
 //! YAML has no notion of YANG node types, so ydb records them as tags on the
 //! nodes. The tags travel with the data (YAML in and out, IPC), so a tree
@@ -6,18 +7,18 @@
 //!
 //! | YANG                         | tag                               | stored as |
 //! |------------------------------|-----------------------------------|-----------|
-//! | container                    | (none) or `!yang!container`       | mapping |
-//! | presence container           | `!yang!presence`                  | mapping |
-//! | list, `key "a b"`            | `!yang!list:a;b`                  | entries keyed by key values, ordered by key |
-//! | list, `ordered-by user`      | `!yang!user-list:a;b`             | entries keyed by key values, insertion order |
-//! | leaf-list                    | `!yang!leaf-list`                 | sequence of unique values |
-//! | leaf-list, `ordered-by user` | `!yang!user-leaf-list`            | sequence of unique values |
-//! | anydata                      | `!yang!anydata`                   | any subtree |
-//! | leaf of a built-in type      | `!yang!uint16`, `!yang!boolean`… | scalar, validated on write |
+//! | container                    | (none) or `!ydb!container`       | mapping |
+//! | presence container           | `!ydb!presence`                  | mapping |
+//! | list, `key "a b"`            | `!ydb!list:a;b`                  | entries keyed by key values, ordered by key |
+//! | list, `ordered-by user`      | `!ydb!user-list:a;b`             | entries keyed by key values, insertion order |
+//! | leaf-list                    | `!ydb!leaf-list`                 | sequence of unique values |
+//! | leaf-list, `ordered-by user` | `!ydb!user-leaf-list`            | sequence of unique values |
+//! | anydata                      | `!ydb!anydata`                   | any subtree |
+//! | leaf of a built-in type      | `!ydb!uint16`, `!ydb!boolean`… | scalar, validated on write |
 //!
 //! `!!` (the YAML core namespace, `tag:yaml.org,2002:`) is reserved for YAML's
-//! own types, so the YANG types use their own `!yang!` handle. It works with
-//! or without a `%TAG !yang! ...` directive; output carries the directive so
+//! own types, so the YANG types use `!ydb!`, the one handle of ydb. It works with
+//! or without a `%TAG !ydb! ...` directive; output carries the directive so
 //! other YAML tools accept it.
 //!
 //! Lists are written in YAML as a sequence of entries (the RFC 7951 shape),
@@ -25,9 +26,9 @@
 //!
 //! ```yaml
 //! interfaces:
-//!   interface: !yang!list:name
+//!   interface: !ydb!list:name
 //!     - name: eth0
-//!       mtu: !yang!uint16 1500
+//!       mtu: !ydb!uint16 1500
 //!     - name: eth1
 //! ```
 //!
@@ -42,9 +43,6 @@ use indexmap::IndexMap;
 use crate::error::{Error, Result};
 use crate::node::{Node, Value};
 use crate::path::Seg;
-
-/// Tag prefix for YANG node types (shown as `!yang!`).
-pub(crate) const YANG_PREFIX: &str = "tag:github.com/neoul/ydb-rs/yang/";
 
 /// Separator between key values in a list entry's internal key.
 const KEY_SEP: char = '\u{1f}';
@@ -225,9 +223,9 @@ pub enum Schema {
 }
 
 impl Schema {
-    /// Interpret a tag in short form (`!yang!list:name`).
+    /// Interpret a tag in short form (`!ydb!list:name`).
     pub fn from_tag(tag: &str) -> Option<Schema> {
-        let body = tag.strip_prefix("!yang!")?;
+        let body = tag.strip_prefix("!ydb!")?;
         let (head, args) = body.split_once(':').unwrap_or((body, ""));
         let keys = || -> Vec<String> {
             args.split(';')
@@ -258,21 +256,21 @@ impl Schema {
     /// The short tag for this schema.
     pub fn tag(&self) -> String {
         match self {
-            Schema::Container => "!yang!container".into(),
-            Schema::Presence => "!yang!presence".into(),
-            Schema::Anydata => "!yang!anydata".into(),
+            Schema::Container => "!ydb!container".into(),
+            Schema::Presence => "!ydb!presence".into(),
+            Schema::Anydata => "!ydb!anydata".into(),
             Schema::List { keys, user_ordered } => {
                 format!(
-                    "!yang!{}:{}",
+                    "!ydb!{}:{}",
                     if *user_ordered { "user-list" } else { "list" },
                     keys.join(";")
                 )
             }
             Schema::LeafList {
                 user_ordered: false,
-            } => "!yang!leaf-list".into(),
-            Schema::LeafList { user_ordered: true } => "!yang!user-leaf-list".into(),
-            Schema::Leaf(t) => format!("!yang!{}", t.name()),
+            } => "!ydb!leaf-list".into(),
+            Schema::LeafList { user_ordered: true } => "!ydb!user-leaf-list".into(),
+            Schema::Leaf(t) => format!("!ydb!{}", t.name()),
         }
     }
 
@@ -463,7 +461,7 @@ pub(crate) fn insert_entry(
     entries.shift_insert(pos, k, v);
 }
 
-/// Bring a node (and its subtree) into the storage form its `!yang!` tags
+/// Bring a node (and its subtree) into the storage form its `!ydb!` tags
 /// call for: lists become entries keyed by key values, leaf-lists drop
 /// duplicates, typed leaves are validated.
 pub(crate) fn normalize(node: &mut Node) -> Result<()> {
@@ -613,21 +611,21 @@ mod tests {
     #[test]
     fn tags() {
         assert_eq!(
-            Schema::from_tag("!yang!list:name;type"),
+            Schema::from_tag("!ydb!list:name;type"),
             Some(Schema::List {
                 keys: vec!["name".into(), "type".into()],
                 user_ordered: false
             })
         );
         assert_eq!(
-            Schema::from_tag("!yang!user-leaf-list"),
+            Schema::from_tag("!ydb!user-leaf-list"),
             Some(Schema::LeafList { user_ordered: true })
         );
         assert_eq!(
-            Schema::from_tag("!yang!uint16"),
+            Schema::from_tag("!ydb!uint16"),
             Some(Schema::Leaf(LeafType::Uint16))
         );
-        assert_eq!(Schema::from_tag("!yang!nope"), None);
+        assert_eq!(Schema::from_tag("!ydb!nope"), None);
         assert_eq!(Schema::from_tag("!!str"), None);
         let s = Schema::List {
             keys: vec!["a".into()],
@@ -668,25 +666,25 @@ mod tests {
     #[test]
     fn normalize_list_forms() {
         let mut n = Node::from_yaml(
-            "!yang!list:name\n- {name: eth10, mtu: 1}\n- {name: eth2}\n- {name: eth10, up: true}\n",
+            "!ydb!list:name\n- {name: eth10, mtu: 1}\n- {name: eth2}\n- {name: eth10, up: true}\n",
         )
         .unwrap();
         normalize(&mut n).unwrap();
         let keys: Vec<String> = n.children().map(|(k, _)| k.to_string()).collect();
         assert_eq!(keys, ["eth2", "eth10"]);
         assert_eq!(n.get("eth10").unwrap().len(), 3); // duplicates merged
-        let mut m = Node::from_yaml("!yang!list:name\neth0: {mtu: 9}\n").unwrap();
+        let mut m = Node::from_yaml("!ydb!list:name\neth0: {mtu: 9}\n").unwrap();
         normalize(&mut m).unwrap();
         assert_eq!(
             m.get("eth0").unwrap().get("name").unwrap().as_str(),
             Some("eth0")
         );
-        let mut bad = Node::from_yaml("!yang!list:name\n- {mtu: 1}\n").unwrap();
+        let mut bad = Node::from_yaml("!ydb!list:name\n- {mtu: 1}\n").unwrap();
         assert!(normalize(&mut bad).is_err());
-        let mut ll = Node::from_yaml("!yang!leaf-list [a, b, a]\n").unwrap();
+        let mut ll = Node::from_yaml("!ydb!leaf-list [a, b, a]\n").unwrap();
         normalize(&mut ll).unwrap();
         assert_eq!(ll.len(), 2);
-        let mut t = Node::from_yaml("x: !yang!uint8 300\n").unwrap();
+        let mut t = Node::from_yaml("x: !ydb!uint8 300\n").unwrap();
         assert!(normalize(&mut t).is_err());
     }
 }

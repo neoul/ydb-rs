@@ -440,7 +440,7 @@ impl Node {
         yang::seg_entry_key(&keys, seg).ok().map(|(k, _)| k)
     }
 
-    /// The YANG meaning of this node, from its `!yang!` tag.
+    /// The YANG meaning of this node, from its `!ydb!` tag.
     pub fn schema(&self) -> Option<Schema> {
         self.tag.as_deref().and_then(Schema::from_tag)
     }

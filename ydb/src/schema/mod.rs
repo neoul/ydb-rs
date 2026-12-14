@@ -8,7 +8,7 @@
 //! * rejects writes that do not fit the schema (unknown nodes in strict mode,
 //!   wrong node kinds, leaf values outside their type: range, length,
 //!   pattern, enumeration, bits, union, identityref, leafref target type),
-//! * turns lists and leaf-lists into keyed `!yang!list` / `!yang!leaf-list`
+//! * turns lists and leaf-lists into keyed `!ydb!list` / `!ydb!leaf-list`
 //!   storage automatically, so `[key=value]` paths work without tags,
 //! * answers reads of missing leaves with their `default`,
 //! * checks the whole tree on demand ([`Ydb::validate`](crate::Ydb::validate)):

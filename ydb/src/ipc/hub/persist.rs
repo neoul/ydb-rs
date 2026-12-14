@@ -209,7 +209,7 @@ impl Saved {
         !self.broken && self.log_len > self.log_limit.max(self.snapshot_len)
     }
 
-    /// Write the whole tree (its YAML dump, with the `!yang!` tags) and empty the log.
+    /// Write the whole tree (its YAML dump, with the `!ydb!` tags) and empty the log.
     pub(super) fn snapshot(&mut self, tree: &str) -> io::Result<()> {
         // a comment, so that the file is the YAML of the tree
         let text = format!("{NUMBER}{}\n{tree}", self.number);

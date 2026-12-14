@@ -7,16 +7,16 @@ use ydb::{Error, LeafType, Ydb};
 
 const IETF_INTERFACES: &str = r#"
 interfaces:
-  interface: !yang!list:name
+  interface: !ydb!list:name
     - name: eth10
       type: ethernetCsmacd
-      enabled: !yang!boolean true
-      mtu: !yang!uint16 1500
+      enabled: !ydb!boolean true
+      mtu: !ydb!uint16 1500
     - name: eth2
-      enabled: !yang!boolean false
-  dns: !yang!leaf-list [1.1.1.1, 8.8.8.8, 1.1.1.1]
+      enabled: !ydb!boolean false
+  dns: !ydb!leaf-list [1.1.1.1, 8.8.8.8, 1.1.1.1]
 routing:
-  route: !yang!list:prefix;next-hop
+  route: !ydb!list:prefix;next-hop
     - {prefix: 10.0.0.0/8, next-hop: 192.0.2.1, metric: 10}
     - {prefix: 10.0.0.0/8, next-hop: 192.0.2.2, metric: 20}
 "#;
@@ -141,7 +141,7 @@ fn merge_by_key() {
         .unwrap();
     assert_eq!(
         db.root().at(".system.user").unwrap().tag(),
-        Some("!yang!list:name")
+        Some("!ydb!list:name")
     );
 }
 
@@ -182,7 +182,7 @@ fn keys_and_types_are_enforced() {
         "boolean"
     );
     assert!(
-        db.write("x: !yang!list:id\n  - {other: 1}\n").is_err(),
+        db.write("x: !ydb!list:id\n  - {other: 1}\n").is_err(),
         "entry without key"
     );
     // An untagged write keeps the leaf's type.
@@ -193,7 +193,7 @@ fn keys_and_types_are_enforced() {
             .at(".interfaces.interface[name=eth10].mtu")
             .unwrap()
             .tag(),
-        Some("!yang!uint16")
+        Some("!ydb!uint16")
     );
     db.set_typed(".system.hostname-len", "12", LeafType::Uint8)
         .unwrap();
@@ -245,13 +245,13 @@ fn deletes() {
 fn output_formats() {
     let mut db = db();
     let yaml = db.dump("/").unwrap();
-    assert!(yaml.starts_with("%TAG !yang! "));
+    assert!(yaml.starts_with("%TAG !ydb! "));
     assert!(
-        yaml.contains("interface: !yang!list:name\n    - name: eth2\n"),
+        yaml.contains("interface: !ydb!list:name\n    - name: eth2\n"),
         "{yaml}"
     );
     assert!(
-        yaml.contains("    - name: eth10\n      enabled: !yang!boolean true\n"),
+        yaml.contains("    - name: eth10\n      enabled: !ydb!boolean true\n"),
         "keys first: {yaml}"
     );
     // Round trip through YAML keeps everything, including order and types.
@@ -338,4 +338,51 @@ fn user_ordered_list() {
         db.define_list(".acl.rule", &["other"], false).is_err(),
         "keys of a non-empty list cannot change"
     );
+}
+
+// One handle, `!ydb!`, has the delete marker and the tags of the node types.
+#[test]
+fn one_handle_has_the_delete_marker_and_the_node_types() {
+    // without a %TAG directive
+    let mut db = Ydb::new("one");
+    db.write("if: !ydb!list:name\n  - {name: e0, mtu: !ydb!uint16 1500}\n  - {name: e1}\n")
+        .unwrap();
+    assert_eq!(db.get("/if[name=e0]/mtu").as_deref(), Some("1500"));
+    db.write("if:\n  e1: !ydb!delete\n").unwrap();
+    assert_eq!(db.get("/if[name=e1]/name"), None);
+    // the output declares the handle one time, and a tool can read it back
+    let out = db.dump("/").unwrap();
+    assert!(
+        out.starts_with("%TAG !ydb! tag:github.com/neoul/ydb-rs/\n---\n"),
+        "{out}"
+    );
+    assert!(out.contains("if: !ydb!list:name"), "{out}");
+    // one %TAG directive is enough for the two sorts of tag
+    let mut again = Ydb::new("again");
+    again.write(&out).unwrap();
+    again
+        .write("%TAG !ydb! tag:github.com/neoul/ydb-rs/\n---\nif: !ydb!list:name\n  e0: !ydb!delete\n  e2: {}\n")
+        .unwrap();
+    assert_eq!(again.get("/if[name=e0]/mtu"), None);
+    assert_eq!(again.get("/if[name=e2]/name").as_deref(), Some("e2"));
+}
+
+#[test]
+fn the_handle_yang_and_the_libydb_prefix_have_no_meaning() {
+    // a handle that the text does not declare is an error of YAML
+    let mut db = Ydb::new("old");
+    assert!(matches!(
+        db.write("if: !yang!list:name\n  - {name: e0}\n"),
+        Err(Error::Yaml(_))
+    ));
+    // the tag of libydb is a tag without meaning: it deletes nothing
+    db.write("a: 1\nb: 1\n").unwrap();
+    db.write(
+        "a: !<tag:github.com/neoul/libydb/delete>\nb: !<tag:github.com/neoul/ydb-rs/delete>\n",
+    )
+    .unwrap();
+    assert!(db.dump("/").unwrap().contains("a:"));
+    assert!(!db.dump("/").unwrap().contains("b:"));
+    // a type tag with a wrong value is still refused
+    assert!(db.write("n: !ydb!uint8 300\n").is_err());
 }

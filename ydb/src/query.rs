@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn key_predicates() {
         let t = Node::from_yaml(
-            "if: !yang!list:name\n  - {name: eth10, mtu: 1}\n  - {name: eth2, mtu: 2}\nr: !yang!list:a;b\n  - {a: 1, b: x, v: p}\n  - {a: 1, b: y, v: q}\ndns: !yang!leaf-list [1.1.1.1, 8.8.8.8]\nplain:\n  - {id: k, v: 1}\n",
+            "if: !ydb!list:name\n  - {name: eth10, mtu: 1}\n  - {name: eth2, mtu: 2}\nr: !ydb!list:a;b\n  - {a: 1, b: x, v: p}\n  - {a: 1, b: y, v: q}\ndns: !ydb!leaf-list [1.1.1.1, 8.8.8.8]\nplain:\n  - {id: k, v: 1}\n",
         )
         .map(|mut n| {
             crate::yang::normalize(&mut n).unwrap();

@@ -13,7 +13,8 @@ use crate::error::{Error, Result};
 use crate::node::{Node, Value};
 
 const YAML_PREFIX: &str = "tag:yaml.org,2002:";
-pub(crate) const YDB_PREFIX: &str = "tag:github.com/neoul/libydb/";
+/// The prefix of the tags of ydb (shown as `!ydb!`): the delete marker and the node types.
+pub(crate) const YDB_PREFIX: &str = "tag:github.com/neoul/ydb-rs/";
 
 /// Parse every document in `input`. Empty documents are skipped.
 pub(crate) fn parse_documents(input: &str) -> Result<Vec<Node>> {
@@ -32,28 +33,27 @@ pub(crate) fn parse_documents(input: &str) -> Result<Vec<Node>> {
     Ok(b.docs)
 }
 
-/// `!ydb!name` / `!yang!name` → verbatim tags, so that inputs work with or
-/// without `%TAG` directives, in every document.
+/// `!ydb!name` → a verbatim tag, so that inputs work with or without a `%TAG`
+/// directive, in every document.
 ///
 /// Only real tags are rewritten. The text is scanned with the YAML scanner and the
-/// places of the `Tag` tokens whose handle is `!ydb!` or `!yang!` are replaced; the same
+/// places of the `Tag` tokens whose handle is `!ydb!` are replaced; the same
 /// letters inside a quoted or plain string, a block scalar, a key or a comment are data and
 /// stay as they are. If the scanner fails, the input is returned unchanged and the parser
 /// reports the error.
 fn rewrite_ydb_tags(input: &str) -> std::borrow::Cow<'_, str> {
-    if !input.contains("!ydb!") && !input.contains("!yang!") {
+    if !input.contains("!ydb!") {
         return input.into();
     }
-    // (character index of the tag, handle, verbatim prefix)
-    let mut spots: Vec<(usize, &'static str, &'static str)> = Vec::new();
+    const HANDLE: &str = "!ydb!";
+    // the character index of each tag
+    let mut spots: Vec<usize> = Vec::new();
     let mut scanner = Scanner::new(input.chars());
     loop {
         match scanner.next_token() {
-            Ok(Some(Token(mark, TokenType::Tag(handle, _)))) => match handle.as_str() {
-                "!ydb!" => spots.push((mark.index(), "!ydb!", YDB_PREFIX)),
-                "!yang!" => spots.push((mark.index(), "!yang!", crate::yang::YANG_PREFIX)),
-                _ => {}
-            },
+            Ok(Some(Token(mark, TokenType::Tag(handle, _)))) if handle == HANDLE => {
+                spots.push(mark.index())
+            }
             Ok(Some(Token(_, TokenType::StreamEnd))) | Ok(None) => break,
             Ok(Some(_)) => {}
             Err(_) => return input.into(),
@@ -68,7 +68,7 @@ fn rewrite_ydb_tags(input: &str) -> std::borrow::Cow<'_, str> {
     let mut seen = 0; // characters taken from `chars`
     let mut out = String::with_capacity(input.len() + 32 * spots.len());
     let mut done = 0;
-    for (index, handle, prefix) in spots {
+    for index in spots {
         if index < seen {
             continue;
         }
@@ -76,19 +76,19 @@ fn rewrite_ydb_tags(input: &str) -> std::borrow::Cow<'_, str> {
             break;
         };
         seen = index + 1;
-        if at < done || !input[at..].starts_with(handle) {
+        if at < done || !input[at..].starts_with(HANDLE) {
             continue;
         }
-        let after = &input[at + handle.len()..];
+        let after = &input[at + HANDLE.len()..];
         let end = after
             .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | ';')))
             .unwrap_or(after.len());
         out.push_str(&input[done..at]);
         out.push_str("!<");
-        out.push_str(prefix);
+        out.push_str(YDB_PREFIX);
         out.push_str(&after[..end]);
         out.push('>');
-        done = at + handle.len() + end;
+        done = at + HANDLE.len() + end;
     }
     out.push_str(&input[done..]);
     out.into()
@@ -101,8 +101,6 @@ pub(crate) fn tag_display(t: &Tag) -> String {
         format!("!!{s}")
     } else if let Some(s) = full.strip_prefix(YDB_PREFIX) {
         format!("!ydb!{s}")
-    } else if let Some(s) = full.strip_prefix(crate::yang::YANG_PREFIX) {
-        format!("!yang!{s}")
     } else if t.handle == "!" || full.starts_with('!') {
         if full.starts_with('!') {
             full
@@ -380,7 +378,7 @@ mod tests {
         assert_eq!(n.at("/b").unwrap().tag(), Some("!!binary"));
         assert_eq!(n.at("/c").unwrap().tag(), Some("!custom"));
         assert_eq!(n.at("/d").unwrap().tag(), Some(DELETE_TAG));
-        let n = one("%TAG !ydb! tag:github.com/neoul/libydb/\n---\nx: !ydb!delete\n");
+        let n = one("%TAG !ydb! tag:github.com/neoul/ydb-rs/\n---\nx: !ydb!delete\n");
         assert!(n.at("/x").unwrap().is_delete_marker());
     }
 
@@ -432,52 +430,52 @@ mod tests {
     }
 
     #[test]
-    fn ydb_and_yang_tags_work_without_a_directive() {
-        let n = one("a: !yang!uint16 5\nb: !ydb!delete\n");
-        assert_eq!(n.get("a").unwrap().tag(), Some("!yang!uint16"));
+    fn ydb_tags_work_without_a_directive() {
+        let n = one("a: !ydb!uint16 5\nb: !ydb!delete\n");
+        assert_eq!(n.get("a").unwrap().tag(), Some("!ydb!uint16"));
         assert_eq!(n.get("a").and_then(Node::as_str), Some("5"));
         assert!(n.get("b").unwrap().is_delete_marker());
         // In every document, with a name that has `:`.
-        let d = parse_documents("a: !yang!list:name\n  - name: x\n---\nb: !yang!boolean true\n")
-            .unwrap();
+        let d =
+            parse_documents("a: !ydb!list:name\n  - name: x\n---\nb: !ydb!boolean true\n").unwrap();
         assert_eq!(d.len(), 2);
-        assert_eq!(d[0].get("a").unwrap().tag(), Some("!yang!list:name"));
-        assert_eq!(d[1].get("b").unwrap().tag(), Some("!yang!boolean"));
+        assert_eq!(d[0].get("a").unwrap().tag(), Some("!ydb!list:name"));
+        assert_eq!(d[1].get("b").unwrap().tag(), Some("!ydb!boolean"));
         // A tag and a string that mentions a handle in the same text.
-        let n = one("a: !yang!x \"keep !yang!y\"\n");
-        assert_eq!(n.get("a").unwrap().tag(), Some("!yang!x"));
-        assert_eq!(n.get("a").and_then(Node::as_str), Some("keep !yang!y"));
+        let n = one("a: !ydb!x \"keep !ydb!y\"\n");
+        assert_eq!(n.get("a").unwrap().tag(), Some("!ydb!x"));
+        assert_eq!(n.get("a").and_then(Node::as_str), Some("keep !ydb!y"));
         // Text before a tag with multi-byte characters.
-        let n = one("k: 한글 !yang!no\nb: !yang!x 1\n");
-        assert_eq!(n.get("k").and_then(Node::as_str), Some("한글 !yang!no"));
-        assert_eq!(n.get("b").unwrap().tag(), Some("!yang!x"));
+        let n = one("k: 한글 !ydb!no\nb: !ydb!x 1\n");
+        assert_eq!(n.get("k").and_then(Node::as_str), Some("한글 !ydb!no"));
+        assert_eq!(n.get("b").unwrap().tag(), Some("!ydb!x"));
     }
 
     #[test]
     fn a_handle_inside_text_is_data() {
-        let plain = one("a: see !yang!x here\n");
+        let plain = one("a: see !ydb!x here\n");
         assert_eq!(
             plain.get("a").and_then(Node::as_str),
-            Some("see !yang!x here")
+            Some("see !ydb!x here")
         );
         assert_eq!(plain.get("a").unwrap().tag(), None);
-        let quoted = one("a: \"see !ydb!delete here\"\nb: 'x !yang!y'\n");
+        let quoted = one("a: \"see !ydb!delete here\"\nb: 'x !ydb!y'\n");
         assert_eq!(
             quoted.get("a").and_then(Node::as_str),
             Some("see !ydb!delete here")
         );
-        assert_eq!(quoted.get("b").and_then(Node::as_str), Some("x !yang!y"));
-        let block = one("a: |\n  use !yang!list:name\n  to declare\n");
+        assert_eq!(quoted.get("b").and_then(Node::as_str), Some("x !ydb!y"));
+        let block = one("a: |\n  use !ydb!list:name\n  to declare\n");
         assert_eq!(
             block.get("a").and_then(Node::as_str),
-            Some("use !yang!list:name\nto declare\n")
+            Some("use !ydb!list:name\nto declare\n")
         );
-        let key = one("\"!yang!k\": v\n");
-        assert_eq!(key.get("!yang!k").and_then(Node::as_str), Some("v"));
-        let comment = one("a: 1 # !yang!x\n");
+        let key = one("\"!ydb!k\": v\n");
+        assert_eq!(key.get("!ydb!k").and_then(Node::as_str), Some("v"));
+        let comment = one("a: 1 # !ydb!x\n");
         assert_eq!(comment.get("a").and_then(Node::as_str), Some("1"));
-        let flow = one("a: [!yang!x 1, 'q !ydb!y']\n");
-        assert_eq!(flow.at("/a/0").unwrap().tag(), Some("!yang!x"));
+        let flow = one("a: [!ydb!x 1, 'q !ydb!y']\n");
+        assert_eq!(flow.at("/a/0").unwrap().tag(), Some("!ydb!x"));
         assert_eq!(flow.at("/a/1").and_then(Node::as_str), Some("q !ydb!y"));
     }
 
@@ -486,8 +484,8 @@ mod tests {
         // An unknown handle is not rewritten and the parser refuses it.
         assert!(parse_documents("a: !foo!x 1\n").is_err());
         // A syntax error after a tag is reported, not hidden by the rewrite.
-        assert!(parse_documents("a: !yang!x [1\n").is_err());
-        assert!(parse_documents("a: !yang!x 1\nb: [\n").is_err());
+        assert!(parse_documents("a: !ydb!x [1\n").is_err());
+        assert!(parse_documents("a: !ydb!x 1\nb: [\n").is_err());
     }
 
     #[test]

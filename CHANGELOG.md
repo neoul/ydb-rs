@@ -83,7 +83,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
-- **IPC messages:** the payload of a `change` has the `!yang!` tag of each list and
+- **One tag handle.** The tags of the node types have the handle `!ydb!`, as the delete
+  marker has: `!ydb!list:name`, `!ydb!leaf-list`, `!ydb!uint16`. The prefix of the handle is
+  `tag:github.com/neoul/ydb-rs/`. The handle `!yang!` and the prefix of libydb have no
+  meaning now. This is not compatible: YAML text, the saved files of a hub and the IPC
+  messages with `!yang!` are not read.
+- **IPC messages:** the payload of a `change` has the `!ydb!` tag of each list and
   leaf-list. A `subscribe` with `tags: false` gets payloads without tags. The YAML that
   `Peer` gives to a program has no tags, as before.
 - **IPC messages:** the field `edit` says how data changes. An entry of `edits` has `edit`
@@ -141,6 +146,6 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - A peer that subscribed after a provider was lost did not learn that the data was stale. The hub now sends `stale` after the initial content, before `synced` (docs/ipc-design.md, "Liveliness").
 - YAML text that starts with a UTF-8 byte order mark is read without it; before, the mark became
   part of the first key (`"\u{feff}a"`) without an error (YAML 1.2.2 §5.2).
-- The letters `!yang!` and `!ydb!` inside a string value, a block text, a key or a comment are no
-  longer replaced by a tag: only real tags are rewritten, so `a: see !yang!x here` keeps its
+- The letters `!ydb!` inside a string value, a block text, a key or a comment are no
+  longer replaced by a tag: only real tags are rewritten, so `a: see !ydb!x here` keeps its
   text.

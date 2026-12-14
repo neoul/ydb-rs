@@ -21,7 +21,7 @@ pub(crate) enum Value {
     Scalar(String),
     List(Vec<Value>),
     Map(Vec<(String, Value)>),
-    /// A list or a mapping with a `!yang!` tag, for example `!yang!list:name`. Only a
+    /// A list or a mapping with a `!ydb!` tag, for example `!ydb!list:name`. Only a
     /// payload has it (docs/local-data-design.md).
     Tagged(String, Box<Value>),
 }
@@ -86,7 +86,7 @@ pub(crate) struct Limits {
     pub depth: usize,
     /// Most nodes (scalars, lists and mappings together).
     pub nodes: usize,
-    /// Accept the `!yang!` tag of a list or a mapping. Only a peer does, for the payloads
+    /// Accept the `!ydb!` tag of a list or a mapping. Only a peer does, for the payloads
     /// of the hub.
     pub tags: bool,
 }
@@ -134,7 +134,7 @@ pub(crate) enum Rejected {
     DuplicateKey(String),
     Depth,
     Nodes,
-    /// A tag where none is allowed, or a tag that is not a `!yang!` tag of a list.
+    /// A tag where none is allowed, or a tag that is not a `!ydb!` tag of a list.
     Tag,
 }
 
@@ -158,13 +158,13 @@ impl fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
-/// The `!yang!` tags that a message can have: those of a list and of a leaf-list.
+/// The `!ydb!` tags that a message can have: those of a list and of a leaf-list.
 const LIST_TAGS: [&str; 4] = ["list:", "user-list:", "leaf-list", "user-leaf-list"];
 
-/// The tag as the tree writes it (`!yang!list:name`), if a message can have it.
+/// The tag as the tree writes it (`!ydb!list:name`), if a message can have it.
 fn list_tag(t: &Tag) -> Option<String> {
     let name = format!("{}{}", t.handle, t.suffix);
-    let name = name.strip_prefix(crate::yang::YANG_PREFIX)?;
+    let name = name.strip_prefix(crate::yaml::YDB_PREFIX)?;
     let known = LIST_TAGS.iter().any(|k| {
         if k.ends_with(':') {
             name.starts_with(k)
@@ -172,7 +172,7 @@ fn list_tag(t: &Tag) -> Option<String> {
             name == *k
         }
     });
-    known.then(|| format!("!yang!{name}"))
+    known.then(|| format!("!ydb!{name}"))
 }
 
 enum Frame {
@@ -520,7 +520,7 @@ fn emit_item(v: &Value, indent: usize, out: &mut String) {
 pub(crate) fn emit(v: &Value) -> String {
     let mut out = String::new();
     if v.has_tag() {
-        out.push_str(&format!("%TAG !yang! {}\n---\n", crate::yang::YANG_PREFIX));
+        out.push_str(&format!("%TAG !ydb! {}\n---\n", crate::yaml::YDB_PREFIX));
     }
     match v {
         Value::Map(m) if !m.is_empty() => {
@@ -619,7 +619,7 @@ mod tests {
     fn a_tagged_value_is_refused() {
         // A shorthand handle is not declared in a wire message: the parser refuses it.
         assert!(matches!(
-            rejected("a: !yang!uint16 5\n"),
+            rejected("a: !ydb!uint16 5\n"),
             Rejected::Syntax(_)
         ));
         assert_eq!(rejected("a: !<tag:x,2000:y> 5\n"), Rejected::Tag);
@@ -631,14 +631,14 @@ mod tests {
 
     #[test]
     fn a_list_tag_is_read_and_written_when_tags_are_accepted() {
-        let list = |keys: &str, v| Value::Tagged(format!("!yang!list:{keys}"), Box::new(v));
+        let list = |keys: &str, v| Value::Tagged(format!("!ydb!list:{keys}"), Box::new(v));
         let entry =
             |k: &str, v: Value| Value::Map(vec![(k.into(), Value::scalar("a")), ("in".into(), v)]);
         let inner = list(
             "ip",
             Value::List(vec![Value::Map(vec![("ip".into(), Value::scalar("1"))])]),
         );
-        let leaves = Value::Tagged("!yang!leaf-list".into(), Box::new(Value::List(vec![])));
+        let leaves = Value::Tagged("!ydb!leaf-list".into(), Box::new(Value::List(vec![])));
         let v = Value::Map(vec![
             ("kind".into(), Value::scalar("change")),
             (
@@ -654,8 +654,8 @@ mod tests {
             ),
         ]);
         let text = emit(&v);
-        assert!(text.starts_with("%TAG !yang! "), "{text}");
-        assert!(text.contains("if: !yang!list:name\n"), "{text}");
+        assert!(text.starts_with("%TAG !ydb! "), "{text}");
+        assert!(text.contains("if: !ydb!list:name\n"), "{text}");
         assert_eq!(tagged(&text).unwrap(), v, "{text}");
         assert!(!emit(&v.untagged()).contains('!'));
         assert!(!v.untagged().has_tag());
@@ -663,14 +663,14 @@ mod tests {
 
     #[test]
     fn a_tag_is_refused_where_it_is_not_accepted_or_not_of_a_list() {
-        let head = format!("%TAG !yang! {}\n---\n", crate::yang::YANG_PREFIX);
-        let list = format!("{head}a: !yang!list:name []\n");
+        let head = format!("%TAG !ydb! {}\n---\n", crate::yaml::YDB_PREFIX);
+        let list = format!("{head}a: !ydb!list:name []\n");
         assert!(tagged(&list).is_ok());
         assert_eq!(rejected(&list), Rejected::Tag);
         for bad in [
-            "a: !yang!uint16 5\n",
-            "a: !yang!anydata {}\n",
-            "a: !yang!listx []\n",
+            "a: !ydb!uint16 5\n",
+            "a: !ydb!anydata {}\n",
+            "a: !ydb!listx []\n",
         ] {
             assert_eq!(
                 tagged(&format!("{head}{bad}")).unwrap_err(),
