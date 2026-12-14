@@ -67,7 +67,7 @@ impl Hub {
                 payload: if tags {
                     tagged.clone()
                 } else {
-                    payload.clone()
+                    payload.as_ref().map(Value::untagged)
                 },
             };
             let m = Message::Notify { sub, notice };

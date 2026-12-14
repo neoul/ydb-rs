@@ -621,10 +621,16 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
   keys, JSON does not); a key that is a list or a map (`? [a, b]`) is rejected (my call;
   `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
-- no tags. The one exception is the payload of a `change` that the hub sends: it has the
-  `!ydb!` tag of each list and leaf-list, if the subscription did not send `tags: false`.
-  Such a message starts with one `%TAG` directive. Only a peer reads these tags
-  ([local-data-design.md](local-data-design.md));
+- no tags, with two exceptions. The tags are those of a list and of a leaf-list
+  (`!ydb!list:name`, `!ydb!leaf-list`), and such a message starts with one `%TAG` directive:
+  - the payload of a `change` that the hub sends has the tag of each list and leaf-list, if
+    the subscription did not send `tags: false`. Only a peer reads these tags
+    ([local-data-design.md](local-data-design.md));
+  - the payload of an `edit` can have them (owner, 2026-12-15). In a datastore without a
+    schema, a sequence with the tag of a list becomes a list: its entries merge by their
+    keys. Without the tag it is a plain sequence, and a merge adds entries to it. A peer
+    writes its data again with these tags ([reconnect-design.md](reconnect-design.md)). A
+    subscription with `tags: false` gets the payload without them;
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
   an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
   and `1e3` mean what the field says; this is how `Node` already holds scalars;
@@ -712,8 +718,9 @@ Two doubts about the key check were tested on the event stream of `yaml-rust2` 0
 
 Findings that changed the plan:
 
-- **The wire reader of the hub refuses all tags.** `yaml-rust2` has no way to declare the
-  `!ydb!` handle in advance. A message of the hub with list tags declares it with `%TAG`.
+- **The wire reader of the hub refuses all tags but the list tags of an `edit`.**
+  `yaml-rust2` has no way to declare the `!ydb!` handle in advance. A message with list tags
+  declares it with `%TAG`. `Peer` adds the directive to the YAML of an edit.
 
 ### `%TAG` directives (YAML 1.2.2 §6.8.2, §9.1, §9.2; checked 2026-12-11)
 

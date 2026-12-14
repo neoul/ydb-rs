@@ -10,6 +10,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **List tags in an edit.** The YAML of `Peer::edit`, `merge` and of an `edit` request can
+  have the tag of a list or of a leaf-list (`if: !ydb!list:name [{name: e0}]`,
+  `tag: !ydb!leaf-list [a]`). In a datastore without a schema, the sequence then is a list
+  and its entries merge by their keys. Each other tag, and a tag in a `call` or an `event`,
+  is an error as before. See `docs/ipc-design.md`.
 - **Local data of a peer** (`ydb`): `Peer::subscribe` with the option `local` keeps the
   data of a subscription in the peer, and `Peer::read` reads it without a message to the hub.
   `Request::Subscribe` has the new field `local`, so a struct literal needs it

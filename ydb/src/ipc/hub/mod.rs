@@ -359,7 +359,14 @@ impl Hub {
             );
             return;
         };
-        let msg = match Message::from_text(text, &Limits::frame(self.frame_limit(conn))) {
+        // only an edit can have the tag of a list
+        let limits = Limits::frame(self.frame_limit(conn)).with_tags();
+        let msg = match Message::from_text(text, &limits) {
+            Ok(m) if m.has_tag_outside_edit() => {
+                let refused = crate::ipc::wire::Rejected::Tag.to_string();
+                self.protocol_error(out, conn, ErrorCode::BadRequest, &refused, now);
+                return;
+            }
             Ok(m) => m,
             Err(e) => {
                 self.protocol_error(out, conn, e.code, &e.message, now);

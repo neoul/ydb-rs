@@ -83,6 +83,8 @@ replies. The hub handles the requests of one connection in order.
    `remove`. The edit has `on_not_owner: ignore`. The local tree can hold the data of
    another provider below the path, and the peer does not know which data that is. The hub
    drops those parts and applies the rest ([write-ownership-design.md](write-ownership-design.md)).
+   The payload has the tags of the lists of the local tree, so a datastore without a
+   schema gets its lists again ([ipc-design.md](ipc-design.md)).
 3. Each subscription of the record, with the same number and options.
 
 The peer holds the data of a claim if one local subscription has the path of the claim, or
@@ -188,14 +190,6 @@ option.
 Each step starts with a test that fails.
 
 ## Remaining work
-
-Open decision (owner):
-
-- **Lists in a datastore without a schema.** The hub learns such a list from a key in a
-  path. It refuses a tag in a request. So the `replace` of step 2 makes each list a plain
-  sequence.
-
-Other items:
 
 - All of "Order of work". The hub has the rule of
   [write-ownership-design.md](write-ownership-design.md).

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ydb::{
     DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Layer,
@@ -1863,4 +1863,78 @@ fn a_provider_writes_above_the_data_of_another_provider() {
         drop(hub);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+// The hub takes the tag of a list in the payload of an edit (docs/ipc-design.md).
+#[test]
+fn an_edit_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
+    let dir = std::env::temp_dir().join(format!("ydb-list-tag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let options = || HubOptions {
+        datastores: vec![DatastoreSpec {
+            persist: Some(dir.clone()),
+            ..DatastoreSpec::owner("main")
+        }],
+        ..HubOptions::default()
+    };
+    let mtu = |p: &mut Peer| p.get("main", "/ifs/if[name=e0]/mtu").unwrap().yaml;
+    {
+        let hub = Hub::start(options());
+        let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
+        p.claim("main", "/ifs", 0, "stale").unwrap();
+        let sub = ui
+            .subscribe("main", "/ifs/**", SubOptions::no_initial())
+            .unwrap();
+        let entries = |p: &mut Peer| {
+            let all = p.get("main", "/ifs").unwrap().yaml.unwrap();
+            all.matches("name: e0").count()
+        };
+        // without the tag, the sequence is no list: a merge adds an entry
+        let plain = [Edit::replace("/ifs", "if: [{name: e0, mtu: 1}]")];
+        p.edit("main", &plain, false).unwrap();
+        p.merge("main", "/ifs", "if: [{name: e0, mtu: 5}]", false)
+            .unwrap();
+        assert_eq!(entries(&mut p), 2);
+        // with the tag, the entries merge by their key
+        let tagged = "{if: !ydb!list:name [{name: e0, mtu: 1}], tag: !ydb!leaf-list [a, b]}";
+        p.edit("main", &[Edit::replace("/ifs", tagged)], false)
+            .unwrap();
+        p.merge("main", "/ifs", "if: [{name: e0, mtu: 5}]", false)
+            .unwrap();
+        assert_eq!(entries(&mut p), 1);
+        assert_eq!(mtu(&mut p).as_deref(), Some("5\n"));
+        p.merge("main", "/ifs/if[name=e0]/mtu", "2", false).unwrap();
+        // a program gets YAML without tags
+        let all = p.get("main", "/ifs").unwrap().yaml.unwrap();
+        assert!(!all.contains('!'), "{all}");
+        let mut seen = 0;
+        let end = Instant::now() + Duration::from_secs(5);
+        while seen < 6 && Instant::now() < end {
+            for i in ui.poll(Duration::from_millis(50)).unwrap() {
+                if let Incoming::Change { sub: s, yaml, .. } = i {
+                    assert_eq!(s, sub);
+                    assert!(!yaml.unwrap_or_default().contains('!'));
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 6, "the second replace gives a delete and a write");
+        // only the tags of a list, and only in an edit
+        let typed = [Edit::merge("/ifs", "n: !ydb!uint16 5")];
+        assert!(p.edit("main", &typed, false).is_err());
+        assert!(p.event("main", "/ifs", "tag: !ydb!leaf-list [a]").is_err());
+        let call = p.call(
+            "main",
+            "/ifs",
+            Some("tag: !ydb!leaf-list [a]"),
+            Duration::from_secs(1),
+        );
+        assert!(matches!(call, Err(Error::Yaml(_))), "{call:?}");
+    }
+    // the saved data keeps the list
+    let hub = Hub::start(options());
+    let mut ui = hub.peer("ui");
+    assert_eq!(mtu(&mut ui).as_deref(), Some("2\n"));
+    drop(hub);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

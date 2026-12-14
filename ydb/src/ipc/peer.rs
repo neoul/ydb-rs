@@ -472,6 +472,20 @@ fn value_of(yaml: &str) -> Result<Value> {
     wire::parse(yaml, &wire::Limits::frame(usize::MAX)).map_err(|e| Error::Yaml(e.to_string()))
 }
 
+/// Read the YAML of an edit. It can have the tag of a list or of a leaf-list
+/// (`!ydb!list:name`, `!ydb!leaf-list`), without a `%TAG` line.
+fn edit_value_of(yaml: &str) -> Result<Value> {
+    let limits = wire::Limits::frame(usize::MAX).with_tags();
+    let declared;
+    let text = if yaml.contains("!ydb!") && !yaml.starts_with('%') {
+        declared = format!("%TAG !ydb! {}\n---\n{yaml}", crate::yaml::YDB_PREFIX);
+        &declared
+    } else {
+        yaml
+    };
+    wire::parse(text, &limits).map_err(|e| Error::Yaml(e.to_string()))
+}
+
 impl Peer {
     /// Connect to the hub at `addr` and say hello.
     pub fn connect(addr: &str, opts: PeerOptions) -> Result<Peer> {
@@ -1339,7 +1353,7 @@ fn changes(edits: &[Edit]) -> Result<Vec<Change>> {
         out.push(Change {
             kind,
             path: e.path.clone(),
-            payload: e.yaml.as_deref().map(value_of).transpose()?,
+            payload: e.yaml.as_deref().map(edit_value_of).transpose()?,
         });
     }
     Ok(out)
