@@ -5,14 +5,16 @@
 //! ```
 //!
 //! The environment sets the options of the hub: `YDB_HUB_IO_THREADS` (a number) and
-//! `YDB_HUB_PERSIST_THREAD` (`1`).
+//! `YDB_HUB_PERSIST_THREAD` (`1` or `nowait`).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ydb::{DatastoreSpec, HubOptions, HubServer, Incoming, Peer, PeerOptions, SubOptions};
+use ydb::{
+    DatastoreSpec, HubOptions, HubServer, Incoming, Peer, PeerOptions, PersistThread, SubOptions,
+};
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -48,6 +50,11 @@ impl Hub {
                 persist: dir.clone(),
                 ..DatastoreSpec::owner("main")
             }],
+            persist_thread: match std::env::var("YDB_HUB_PERSIST_THREAD").as_deref() {
+                Ok("1") => PersistThread::Wait,
+                Ok("nowait") => PersistThread::NoWait,
+                _ => PersistThread::Off,
+            },
             ..HubOptions::default()
         };
         let mut server = HubServer::new(options).unwrap();

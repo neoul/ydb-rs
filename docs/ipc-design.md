@@ -127,7 +127,8 @@ The **write permission** of a datastore tells who can change its content.
 
 A setting follows the datastore name of `yhub`, for example `-D NAME:schema=dev`. The other
 options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore` (default
-`main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--daemon`, `--pid-file`,
+`main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--persist-thread`
+([hub-threads-design.md](hub-threads-design.md)), `--daemon`, `--pid-file`,
 `--log-file`, `--verbose`, `--preempt-grace` and the lease and heartbeat options. `yhub --help` shows all of them.
 
 ### Operations

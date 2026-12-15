@@ -10,6 +10,15 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **A thread that saves.** `yhub --persist-thread` (`HubOptions::persist_thread`,
+  `PersistThread::Wait`) makes another thread write the files of the saved datastores, with
+  one `fdatasync` for the records that wait. The hub sends no message before its data is
+  on the disk. If a write fails, each `edit` that is not on the disk gets `storage_failed`
+  and is taken back, and the hub closes a connection that waited for other data.
+  `--persist-thread=nowait` (`PersistThread::NoWait`) sends each message at once: an `edit`
+  with the reply "ok" can be lost when the hub or the machine stops. The option is off by
+  default. `HubOptions` has the new field `persist_thread`. See
+  `docs/hub-threads-design.md`.
 - **The subset of a schema.** `SchemaSet::subset(pattern)` gives the part of a schema that a
   subscription pattern can match, as a tree of plain values. `SchemaSet::from_subset` builds a
   schema from it that checks a value as the first one does (type, `range`, `length`,

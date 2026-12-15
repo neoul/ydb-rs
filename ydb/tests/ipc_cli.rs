@@ -527,6 +527,56 @@ fn yhub_keeps_the_data_of_a_saved_datastore() {
 }
 
 #[test]
+fn yhub_saves_on_another_thread_with_persist_thread() {
+    let d = Dir::new();
+    let setting = format!("main:persist={}", d.path("saved").display());
+    let first = hub(&d, &["-D", &setting, "--persist-thread"]);
+    let o = peer(&d, &["merge", "/a", "v: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    drop(first);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    let second = hub(&d, &["-D", &setting]);
+    let o = peer(&d, &["get", "/a"]);
+    assert!(out(&o).contains("v: 1"), "{} {}", out(&o), err(&o));
+    drop(second);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    let third = hub(&d, &["-D", &setting, "--persist-thread=nowait"]);
+    let o = peer(&d, &["merge", "/b", "v: 2"]);
+    assert!(o.status.success(), "{}", err(&o));
+    // the test kills the hub, and the hub did not wait for the file
+    let log = d.path("saved").join("log");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("/b")
+    {
+        assert!(
+            std::time::Instant::now() < end,
+            "the record is not in the log"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(third);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    let _fourth = hub(&d, &["-D", &setting]);
+    let o = peer(&d, &["get", "/b"]);
+    assert!(out(&o).contains("v: 2"), "{} {}", out(&o), err(&o));
+    // the option takes no other value
+    let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
+        .args(["--listen", &Dir::new().sock(), "--persist-thread=later"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    // the option takes no value
+    let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
+        .args(["--listen", &Dir::new().sock(), "--persist-thread", "2"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(err(&o).contains("unknown option 2"), "{}", err(&o));
+}
+
+#[test]
 fn ypeer_says_which_constraint_failed() {
     let d = Dir::new();
     let file = d.path("m.yang");

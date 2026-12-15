@@ -6,7 +6,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ydb::{DatastoreSpec, HubOptions, HubServer, SchemaSpec};
+use ydb::{DatastoreSpec, HubOptions, HubServer, PersistThread, SchemaSpec};
 
 const USAGE: &str = "\
 usage: yhub [options]
@@ -33,6 +33,9 @@ usage: yhub [options]
       --preempt-grace MS  after the start, follow the priority of each claim for this
                           long: a claim with preempt false does not wait (default 10000)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
+      --persist-thread[=nowait]
+                          another thread writes the files of the saved datastores.
+                          With `nowait`, the hub answers an edit before it is on the disk
   -d, --daemon            run in the background
       --pid-file FILE     write the process id here (removed at exit)
       --log-file FILE     write the log here (default: stderr; with --daemon, none)
@@ -198,6 +201,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--heartbeat" => o.heartbeat_ms = num(val()?)?,
             "--preempt-grace" => o.preempt_grace_ms = num(val()?)?,
             "--max-frame" => o.max_frame = num(val()?)? as usize,
+            "--persist-thread" => o.persist_thread = PersistThread::Wait,
+            "--persist-thread=nowait" => o.persist_thread = PersistThread::NoWait,
             "-d" | "--daemon" => daemon = true,
             "--pid-file" => pid_file = Some(absolute(&val()?)?),
             "--log-file" => log_file = Some(absolute(&val()?)?),

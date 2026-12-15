@@ -2,14 +2,18 @@
 //! feeding [`Hub`] and carrying out what it returns.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mio::{Events, Interest, Poll, Token};
+use mio::{Events, Interest, Poll, Token, Waker};
 
+use super::persist::{write_batch, Job, Written};
 use super::schemas::{SaveSpec, Schemas};
 use super::{Hub, Out};
 use crate::error::Result;
@@ -26,23 +30,81 @@ pub(crate) struct Server {
     chans: HashMap<Token, (Box<dyn Channel>, bool)>,
     next: usize,
     limits: Limits,
+    /// The thread that saves. It is after `hub`, which has the sender of its jobs: the
+    /// thread ends when the sender is gone.
+    saver: Option<Saver>,
+}
+
+/// The token of the waker of the thread that saves. The connections start at 1.
+const SAVED: Token = Token(0);
+
+/// The thread that writes the files of the saved datastores (docs/hub-threads-design.md).
+struct Saver {
+    written: Receiver<Vec<Written>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Saver {
+    /// Start the thread. It does the jobs that wait as one batch, and wakes `waker` after
+    /// each batch.
+    fn start(jobs: Receiver<Job>, waker: Waker) -> io::Result<Saver> {
+        let (results, written) = channel();
+        let work = move || {
+            let mut broken = HashSet::new();
+            while let Ok(first) = jobs.recv() {
+                let batch: Vec<Job> = std::iter::once(first).chain(jobs.try_iter()).collect();
+                let done = write_batch(&mut broken, batch);
+                if results.send(done).is_err() {
+                    return;
+                }
+                let _ = waker.wake();
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name("ydb-hub-save".into())
+            .spawn(work)?;
+        Ok(Saver {
+            written,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Saver {
+    /// Wait until the records that wait are on the disk.
+    fn drop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 impl Server {
-    pub(crate) fn new(cfg: HubConfig, schemas: &Schemas) -> Result<Server> {
+    /// With `persist`, another thread writes the files of the saved datastores.
+    pub(crate) fn new(cfg: HubConfig, schemas: &Schemas, persist: PersistThread) -> Result<Server> {
         let limits = Limits {
             max_frame: cfg.max_frame,
             send_queue: cfg.max_frame.saturating_mul(8),
         };
-        let hub = Hub::with_schemas(cfg, schemas).map_err(crate::Error::InvalidValue)?;
+        let mut hub = Hub::with_schemas(cfg, schemas).map_err(crate::Error::InvalidValue)?;
+        let poll = Poll::new()?;
+        let saver = match persist {
+            PersistThread::Off => None,
+            PersistThread::Wait | PersistThread::NoWait => {
+                let (jobs, waiting) = channel();
+                hub.save_later(jobs, persist == PersistThread::Wait);
+                Some(Saver::start(waiting, Waker::new(poll.registry(), SAVED)?)?)
+            }
+        };
         Ok(Server {
-            poll: Poll::new()?,
+            poll,
             events: Events::with_capacity(256),
             hub,
             listeners: HashMap::new(),
             chans: HashMap::new(),
             next: 1,
             limits,
+            saver,
         })
     }
 
@@ -95,6 +157,12 @@ impl Server {
         let mut outs: Vec<Out> = Vec::new();
         let mut dead: Vec<u64> = Vec::new();
         let now = Instant::now();
+        // first the messages that waited for the disk: they are older than the new ones
+        if let Some(saver) = &self.saver {
+            for written in saver.written.try_iter() {
+                outs.extend(self.hub.saved(&written, now));
+            }
+        }
         for (t, readable, writable) in ready {
             if self.listeners.contains_key(&t) {
                 self.accept(t, now);
@@ -364,6 +432,22 @@ pub struct HubOptions {
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
     /// uses the smaller of this value and the value of the peer.
     pub max_frame: usize,
+    /// If another thread writes the files of the saved datastores.
+    pub persist_thread: PersistThread,
+}
+
+/// How a hub writes the files of its saved datastores (`HubOptions::persist_thread`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PersistThread {
+    /// The hub writes each record itself, before it does the next message.
+    #[default]
+    Off,
+    /// Another thread writes the records. The hub does other work in this time, and it
+    /// sends no message before the records before it are on the disk.
+    Wait,
+    /// Another thread writes the records, and the hub sends each message at once. A peer
+    /// can get "ok" for an edit that is lost when the hub or the machine stops.
+    NoWait,
 }
 
 impl Default for HubOptions {
@@ -379,6 +463,7 @@ impl Default for HubOptions {
             heartbeat_ms: d.heartbeat_ms,
             preempt_grace_ms: d.preempt_grace_ms,
             max_frame: d.max_frame,
+            persist_thread: PersistThread::Off,
         }
     }
 }
@@ -462,7 +547,7 @@ impl HubServer {
             ..HubConfig::default()
         };
         Ok(HubServer {
-            inner: Server::new(cfg, &schemas)?,
+            inner: Server::new(cfg, &schemas, opts.persist_thread)?,
         })
     }
 

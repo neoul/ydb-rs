@@ -10,6 +10,7 @@ mod canon;
 pub(crate) mod claims;
 mod config;
 mod delivery;
+mod hold;
 mod lock;
 mod operation;
 mod ownership;
@@ -48,9 +49,13 @@ use super::session::{
 use super::transport::Remote;
 use super::wire::{Limits, Value};
 use claims::Claims;
+use hold::Hold;
 use lock::Permission;
+use persist::{Job, Later, Written};
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
 use schemas::Schemas;
+use std::sync::atomic::AtomicU64;
+use std::sync::mpsc::Sender;
 use store::{Backend, EditError};
 use subs::{Sub, Subs};
 
@@ -101,6 +106,10 @@ pub(crate) struct Hub {
     run: String,
     /// When the hub started.
     started: Instant,
+    /// The messages that wait for the disk, with a thread that saves.
+    hold: Option<Hold>,
+    /// The connection and the id of the request of this step.
+    asked: Option<(u64, u64)>,
 }
 
 /// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
@@ -237,6 +246,8 @@ impl Hub {
             dirty: HashSet::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
             started: Instant::now(),
+            hold: None,
+            asked: None,
         };
         hub.fill_candidates()?;
         Ok(hub)
@@ -297,8 +308,86 @@ impl Hub {
         }
     }
 
+    /// From now on, the thread that reads `jobs` writes the files of the saved datastores
+    /// (docs/hub-threads-design.md). The hub holds its messages until [`Hub::saved`] tells
+    /// that the records before them are on the disk.
+    ///
+    /// Without `wait`, the hub holds nothing: a peer can get a message before its data is
+    /// on the disk, and the hub does not take an edit back if its write fails.
+    pub(crate) fn save_later(&mut self, jobs: Sender<Job>, wait: bool) {
+        let tickets = Arc::new(AtomicU64::new(0));
+        for (name, store) in &mut self.stores {
+            store.save_later(Later {
+                jobs: jobs.clone(),
+                tickets: tickets.clone(),
+                name: name.as_str().into(),
+                wait,
+            });
+        }
+        self.hold = wait.then(|| Hold::new(tickets));
+    }
+
+    /// The output of one step: the part that can go now.
+    fn pass(&mut self, out: Vec<Out>) -> Vec<Out> {
+        let from = self.asked.take();
+        match &mut self.hold {
+            Some(hold) => hold.pass(out, from),
+            None => out,
+        }
+    }
+
+    /// The thread that saves did these writes. The result has the messages that waited for
+    /// them. If a write failed, the edits of its datastore that are not on the disk are
+    /// taken back, and each gets the error `storage_failed`.
+    pub(crate) fn saved(&mut self, written: &[Written], now: Instant) -> Vec<Out> {
+        let mut out = Vec::new();
+        for w in written {
+            let Some(store) = self.stores.get_mut(&*w.name) else {
+                continue;
+            };
+            let Some(error) = &w.error else {
+                store.saved_upto(w.ticket);
+                if let Some(hold) = &mut self.hold {
+                    out.extend(hold.release(w.ticket));
+                }
+                continue;
+            };
+            let tickets = store.save_failed();
+            if !tickets.is_empty() {
+                log::error!("ydb hub: cannot save the datastore `{}`: {error}", w.name);
+            }
+            let failed = match &mut self.hold {
+                Some(hold) => hold.fail(&tickets),
+                None => continue,
+            };
+            for (conn, id) in failed.requests {
+                let fault = Fault::from((
+                    Code::StorageFailed,
+                    format!("cannot save the change: {error}"),
+                ));
+                self.send(&mut out, conn, &reply_to(id, Err(fault)), now);
+            }
+            // a connection that lost a message cannot go on
+            for conn in failed.lost {
+                let told = self.closed_now(conn, now);
+                out.extend(self.pass(told));
+                out.push(Out::Close(conn));
+            }
+            if let Some(hold) = &mut self.hold {
+                out.extend(hold.release(w.ticket));
+            }
+        }
+        out
+    }
+
     /// One message arrived on `conn`.
     pub(crate) fn message(&mut self, conn: u64, bytes: &[u8], now: Instant) -> Vec<Out> {
+        self.asked = None;
+        let out = self.message_now(conn, bytes, now);
+        self.pass(out)
+    }
+
+    fn message_now(&mut self, conn: u64, bytes: &[u8], now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         let Some(c) = self.conns.get_mut(&conn) else {
             return out;
@@ -391,7 +480,10 @@ impl Hub {
                 now,
             ),
             // `from` is written by the hub only, so the one of a peer is ignored
-            Message::Request { id, op, .. } => self.operation(out, conn, peer, id, op, now),
+            Message::Request { id, op, .. } => {
+                self.asked = id.map(|id| (conn, id));
+                self.operation(out, conn, peer, id, op, now)
+            }
             Message::Reply {
                 to: Some(to),
                 reply,
@@ -571,6 +663,12 @@ impl Hub {
 
     /// A connection closed (or the transport failed).
     pub(crate) fn closed(&mut self, conn: u64, now: Instant) -> Vec<Out> {
+        self.asked = None;
+        let out = self.closed_now(conn, now);
+        self.pass(out)
+    }
+
+    fn closed_now(&mut self, conn: u64, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         let Some(c) = self.conns.remove(&conn) else {
             return out;
@@ -607,6 +705,12 @@ impl Hub {
     /// Time passed: expire requests, silent peers and slow handshakes, and
     /// ping peers that have heard nothing for `heartbeat_ms`.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Out> {
+        self.asked = None;
+        let out = self.tick_now(now);
+        self.pass(out)
+    }
+
+    fn tick_now(&mut self, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         for p in self.reqs.expired(now) {
             let m = reply_to(

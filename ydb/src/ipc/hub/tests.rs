@@ -6,6 +6,9 @@ use crate::ipc::wire::parse;
 use crate::{ErrorDetail, Layer};
 use std::collections::VecDeque;
 
+#[path = "later_tests.rs"]
+mod later;
+
 struct Sim {
     hub: Hub,
     now: Instant,
