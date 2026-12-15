@@ -416,13 +416,31 @@ impl Hub {
                 path,
                 priority,
                 on_lost,
+                preempt,
+                restore,
             } => {
-                let r = self.claim(peer, &datastore, &path, priority, on_lost);
-                self.reply(out, conn, id, r, now);
+                let yields = restore && !preempt;
+                let r = self.claim(peer, &datastore, &path, priority, on_lost, yields);
+                // The state of the claim comes before the reply. So a peer that makes its
+                // claims again knows the state when all the replies are there.
+                let reply = r.as_ref().map(|_| None).map_err(Clone::clone);
+                if let Ok(told) = r {
+                    self.tell_owners(out, told, now);
+                }
+                self.reply(out, conn, id, reply, now);
             }
             Operation::Unclaim { datastore, path } => {
                 let r = self.unclaim(out, peer, &datastore, &path, now);
-                self.reply(out, conn, id, r.map(|_| None), now);
+                self.reply(
+                    out,
+                    conn,
+                    id,
+                    r.as_ref().map(|_| None).map_err(Clone::clone),
+                    now,
+                );
+                if let Ok(told) = r {
+                    self.tell_owners(out, told, now);
+                }
             }
             Operation::Edit {
                 datastore,
@@ -558,8 +576,10 @@ impl Hub {
             );
             self.send(&mut out, p.requester_conn, &m, now);
         }
+        let before = self.holders_of(&peer);
         let claims = self.claims.remove_peer(&peer);
         self.released(&mut out, claims, now);
+        self.tell_owners(&mut out, before, now);
         out
     }
 

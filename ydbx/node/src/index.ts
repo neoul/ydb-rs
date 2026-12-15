@@ -212,8 +212,15 @@ export class Peer {
     for (let event; (event = await this.nextEvent()); ) yield event;
   }
 
-  claim(datastore: string, path: string, options: { priority?: number; onLost?: OnLost } = {}): Promise<void> {
-    return this.#do("claim", [datastore, path, options.priority ?? 0, options.onLost ?? "stale"]);
+  // With `preempt: false`, the claim that the peer makes again after a loss does not take
+  // the path from an owner that is alive. An event of the kind "owner" tells the state.
+  claim(
+    datastore: string,
+    path: string,
+    options: { priority?: number; onLost?: OnLost; preempt?: boolean } = {},
+  ): Promise<void> {
+    const { priority = 0, onLost = "stale", preempt = true } = options;
+    return this.#do("claim", [datastore, path, priority, onLost, preempt]);
   }
   unclaim(datastore: string, path: string): Promise<void> {
     return this.#do("unclaim", [datastore, path]);

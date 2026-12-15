@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 4
+#define YDBX_ABI_VERSION 5
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -28,6 +28,9 @@ extern "C" {
 /* flags of ydbx_subscribe and of a ydbx_request of YDBX_REQ_SUBSCRIBE */
 #define YDBX_LOCAL 2u      /* keep the data in the peer, for ydbx_read */
 #define YDBX_NO_INITIAL 4u /* no content of now, only what changes (not with YDBX_LOCAL) */
+/* Flag of ydbx_claim and of a ydbx_request of kind YDBX_REQ_CLAIM: the claim that the peer
+ * makes again after a loss does not take the path from an owner that is alive. */
+#define YDBX_NO_PREEMPT 8u
 
 typedef struct ydbx_peer ydbx_peer;
 
@@ -98,7 +101,8 @@ typedef enum {
     YDBX_EVENT_ERROR,      /* code, message */
     YDBX_EVENT_REPLY,      /* id, reply: the reply to a request of ydbx_start */
     YDBX_EVENT_LOST,       /* the connection is lost, and the peer connects again */
-    YDBX_EVENT_CONNECTED   /* the connection is there again, with the state of the peer */
+    YDBX_EVENT_CONNECTED,  /* the connection is there again, with the state of the peer */
+    YDBX_EVENT_OWNER       /* datastore, path, owner: the state of a claim of the peer */
 } ydbx_event_kind;
 
 struct ydbx_reply;
@@ -115,6 +119,7 @@ typedef struct {
     const char *code;
     const char *message;
     const struct ydbx_reply *reply; /* NULL if the kind is not YDBX_EVENT_REPLY */
+    int owner;                      /* YDBX_EVENT_OWNER: 1 if the peer owns the path, or 0 */
 } ydbx_event;
 
 typedef struct {
@@ -181,7 +186,7 @@ ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydb
 void ydbx_peers_free(ydbx_peers *list);
 
 ydbx_status ydbx_claim(ydbx_peer *peer, const char *datastore, const char *path,
-                       int64_t priority, int on_lost /* ydbx_on_lost */);
+                       int64_t priority, int on_lost /* ydbx_on_lost */, uint32_t flags);
 ydbx_status ydbx_unclaim(ydbx_peer *peer, const char *datastore, const char *path);
 ydbx_status ydbx_lock(ydbx_peer *peer, const char *datastore);
 ydbx_status ydbx_unlock(ydbx_peer *peer, const char *datastore);

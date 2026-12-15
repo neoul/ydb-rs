@@ -159,6 +159,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             code: null,
             message: null,
             reply: std::ptr::null(),
+            owner: 0,
         };
         match i {
             Incoming::Change { sub, path, yaml } => {
@@ -197,6 +198,16 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.kind = YDBX_EVENT_REPLY;
                 e.id = *id;
                 e.reply = replies.add(&mut a, result);
+            }
+            Incoming::Owner {
+                datastore,
+                path,
+                owner,
+            } => {
+                e.kind = YDBX_EVENT_OWNER;
+                e.datastore = a.text(datastore);
+                e.path = a.text(path);
+                e.owner = i32::from(*owner);
             }
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,

@@ -96,9 +96,15 @@ function fields(op: string, args: any[]): Record<string, unknown> {
   const [datastore, path] = args;
   switch (op) {
     case "claim": {
-      const [, , priority, onLost] = args;
+      const [, , priority, onLost, preempt] = args;
       if (!Number.isSafeInteger(priority)) throw invalid("the priority must be an integer");
-      return { datastore: text(datastore), path: text(path), priority, on_lost: position(ON_LOST, onLost) };
+      return {
+        datastore: text(datastore),
+        path: text(path),
+        priority,
+        on_lost: position(ON_LOST, onLost),
+        flags: preempt === false ? 8 : 0,
+      };
     }
     case "lock":
     case "unlock":
@@ -229,6 +235,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           yaml: e.yaml,
           code: e.code ?? "",
           message: e.message ?? "",
+          owner: e.owner !== 0,
         });
       }
       return list;

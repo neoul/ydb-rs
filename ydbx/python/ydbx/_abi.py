@@ -5,10 +5,11 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 4
+ABI_VERSION = 5
 IGNORE_NOT_OWNER = 1
 LOCAL = 2
 NO_INITIAL = 4
+NO_PREEMPT = 8
 
 
 class ydbx_change(ctypes.Structure):
@@ -36,7 +37,7 @@ class ydbx_event(ctypes.Structure):
     _fields_ = [("kind", c_int), ("sub", c_uint64), ("id", c_uint64),
                 ("timeout_ms", c_uint64), ("from", c_char_p), ("datastore", c_char_p),
                 ("path", c_char_p), ("yaml", c_char_p), ("code", c_char_p),
-                ("message", c_char_p), ("reply", c_void_p)]
+                ("message", c_char_p), ("reply", c_void_p), ("owner", c_int)]
 
 
 class ydbx_request(ctypes.Structure):
@@ -113,7 +114,7 @@ for _name, _args in {
     "ydbx_connect": (_S, POINTER(ydbx_options), _OUT(c_void_p)),
     "ydbx_get_datastores": (_P, _OUT(POINTER(ydbx_datastores))),
     "ydbx_list_peers": (_P, _S, _OUT(POINTER(ydbx_peers))),
-    "ydbx_claim": (_P, _S, _S, ctypes.c_int64, c_int),
+    "ydbx_claim": (_P, _S, _S, ctypes.c_int64, c_int, c_uint),
     "ydbx_unclaim": (_P, _S, _S),
     "ydbx_lock": (_P, _S),
     "ydbx_unlock": (_P, _S),

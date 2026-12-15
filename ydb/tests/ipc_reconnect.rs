@@ -699,3 +699,66 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn owner_of(i: &Incoming, state: bool) -> bool {
+    matches!(i, Incoming::Owner { datastore, path, owner }
+        if datastore == "main" && path == "/svc" && *owner == state)
+}
+
+#[test]
+fn a_claim_without_preempt_does_not_take_the_path_back_after_a_loss() {
+    for preempt in [false, true] {
+        let addr = address();
+        let hub = run(&addr, owner());
+        let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
+        primary
+            .claim_with("main", "/svc", 10, "stale", preempt)
+            .unwrap();
+        backup.claim("main", "/svc", 5, "stale").unwrap();
+        // the claim with the lower priority learns that it is not the owner
+        let told = until(&mut backup, |i| owner_of(i, false));
+        assert_eq!(told.len(), 1, "{told:?}");
+        primary.merge("main", "/svc/by", "primary", false).unwrap();
+        assert_eq!(
+            code(backup.merge("main", "/svc/by", "backup", false)),
+            "not_owner"
+        );
+        drop(hub);
+        until(&mut primary, lost);
+        until(&mut backup, lost);
+
+        // the backup connects first, so it is the owner at the new hub
+        let _hub = run(&addr, owner());
+        let events = until(&mut backup, connected);
+        assert!(
+            !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
+            "{events:?}"
+        );
+        backup.merge("main", "/svc/by", "backup", false).unwrap();
+        let events = until(&mut primary, connected);
+        if preempt {
+            // the higher priority takes the path back
+            assert!(
+                !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
+                "{events:?}"
+            );
+            until(&mut backup, |i| owner_of(i, false));
+            primary.merge("main", "/svc/by", "primary", false).unwrap();
+            continue;
+        }
+        // the primary waits
+        assert!(events.iter().any(|i| owner_of(i, false)), "{events:?}");
+        assert_eq!(
+            code(primary.merge("main", "/svc/by", "primary", false)),
+            "not_owner"
+        );
+        assert_eq!(backup.poll(Duration::from_millis(100)).unwrap(), []);
+        // it takes over when the owner is lost
+        drop(backup);
+        let told = until(&mut primary, |i| owner_of(i, true));
+        assert_eq!(told.len(), 1, "{told:?}");
+        primary.merge("main", "/svc/by", "primary", false).unwrap();
+        let now = primary.get("main", "/svc/by").unwrap().yaml;
+        assert_eq!(now.as_deref(), Some("primary\n"));
+    }
+}

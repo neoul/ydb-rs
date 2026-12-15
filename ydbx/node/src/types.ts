@@ -1,8 +1,10 @@
 export type OnLost = "remove" | "stale" | "keep";
 export type Op = "merge" | "replace" | "create" | "delete" | "remove";
-// "lost" and "connected" come only with the option `reconnect`.
+// "lost" and "connected" come only with the option `reconnect`. "owner" tells the state of
+// a claim of the peer.
 export type Kind =
-  | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected";
+  | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
+  | "owner";
 export type ErrorKind = "remote" | "timeout" | "not_connected" | "invalid" | "failed" | "panic";
 
 // The values of ydbx.h are the positions in these lists.
@@ -11,6 +13,7 @@ export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remo
 // null: the reply to a request, which is no event
 export const KINDS: readonly (Kind | null)[] = [
   "change", "event", "stale", "synced", "call", "cancelled", "error", null, "lost", "connected",
+  "owner",
 ];
 // ydbx_request_kind
 export const REQUESTS: readonly string[] = [
@@ -61,6 +64,7 @@ export interface Event {
   yaml: string | null;
   code: string;
   message: string;
+  owner: boolean; // of the kind "owner": the peer owns `path` in `datastore`
 }
 
 export interface Datastore {

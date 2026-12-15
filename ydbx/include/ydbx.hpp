@@ -89,7 +89,9 @@ template <class T, void (*Free)(T *)> using Owned = std::unique_ptr<T, Deleter<T
 
 enum class OnLost { Remove, Stale, Keep };
 enum class Op { Merge, Replace, Create, Delete, Remove };
-enum class Kind { Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected };
+enum class Kind {
+    Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected, Owner
+};
 enum class RequestKind {
     Claim, Unclaim, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Subscribe,
     Unsubscribe, Get, Call, Peers
@@ -183,6 +185,7 @@ struct Event {
     std::optional<std::string> yaml;
     std::string code, message;
     std::optional<ydbx::Reply> reply; // of Kind::Reply
+    bool owner = false;               // of Kind::Owner: the peer owns `path` in `datastore`
 };
 
 namespace detail {
@@ -253,10 +256,12 @@ public:
         return std::chrono::milliseconds(ydbx_lease_ms(open()));
     }
 
+    // With `preempt` false, the claim that the peer makes again after a loss does not take
+    // the path from an owner that is alive. An event of Kind::Owner tells the state.
     void claim(const std::string &datastore, const std::string &path, std::int64_t priority = 0,
-               OnLost on_lost = OnLost::Stale) {
+               OnLost on_lost = OnLost::Stale, bool preempt = true) {
         detail::check(ydbx_claim(peer_.get(), detail::c(datastore), detail::c(path), priority,
-                                 static_cast<int>(on_lost)));
+                                 static_cast<int>(on_lost), preempt ? 0u : YDBX_NO_PREEMPT));
     }
     void unclaim(const std::string &datastore, const std::string &path) {
         detail::check(ydbx_unclaim(peer_.get(), detail::c(datastore), detail::c(path)));
@@ -406,7 +411,7 @@ public:
                             std::chrono::milliseconds(e.timeout_ms), detail::text(e.from),
                             detail::text(e.datastore), detail::text(e.path),
                             detail::optional(e.yaml), detail::text(e.code),
-                            detail::text(e.message), std::nullopt});
+                            detail::text(e.message), std::nullopt, e.owner != 0});
             if (e.reply)
                 list.back().reply = detail::reply(*e.reply);
         }

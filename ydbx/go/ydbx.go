@@ -164,6 +164,8 @@ const (
 	// Lost and Connected come only with Options.Reconnect.
 	Lost      Kind = C.YDBX_EVENT_LOST
 	Connected Kind = C.YDBX_EVENT_CONNECTED
+	// Owner tells the state of a claim of the peer: Event.Owner, Datastore and Path.
+	Owner Kind = C.YDBX_EVENT_OWNER
 )
 
 // Event is what arrived without a call.
@@ -175,6 +177,7 @@ type Event struct {
 	Path, YAML      string
 	HasYAML         bool
 	Code, Message   string
+	Owner           bool // of the kind Owner: the peer owns Path in Datastore
 }
 
 // RequestKind is what a Request of Start does.
@@ -208,6 +211,7 @@ type Request struct {
 	OnLost                OnLost // the zero value is OnLostStale
 	Changes               []Change
 	IgnoreNotOwner        bool
+	NoPreempt             bool // ReqClaim: see ClaimOptions
 	NoInitial             bool // ReqSubscribe: no data of now
 	Local                 bool // ReqSubscribe: keep the data in the peer, for Read
 	Sub                   uint64
@@ -372,6 +376,7 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				From:    C.GoString(e.from), Datastore: C.GoString(e.datastore),
 				Path: C.GoString(e.path), YAML: C.GoString(e.yaml), HasYAML: e.yaml != nil,
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
+				Owner: e.owner != 0,
 			})
 		}
 		C.ydbx_events_free(out)
@@ -499,6 +504,9 @@ func (p *Peer) start(ctx context.Context, r Request,
 	}
 	if r.NoInitial {
 		request.flags |= C.YDBX_NO_INITIAL
+	}
+	if r.NoPreempt {
+		request.flags |= C.YDBX_NO_PREEMPT
 	}
 	request.sub = C.uint64_t(r.Sub)
 	request.timeout_ms = C.uint64_t(r.Timeout.Milliseconds())
@@ -650,10 +658,28 @@ func (p *Peer) Lease() time.Duration {
 	return p.lease
 }
 
-// Claim makes this peer the owner of the data under path.
+// Claim makes this peer the owner of the data under path. If another provider is the
+// owner, an event of the kind Owner tells it.
 func (p *Peer) Claim(datastore, path string, priority int64, onLost OnLost) error {
+	return p.ClaimWith(datastore, path, ClaimOptions{Priority: priority, OnLost: onLost})
+}
+
+// ClaimOptions are the options of ClaimWith. With NoPreempt, the claim that the peer makes
+// again after a loss does not take the path from an owner that is alive.
+type ClaimOptions struct {
+	Priority  int64
+	OnLost    OnLost // the zero value is OnLostStale
+	NoPreempt bool
+}
+
+// ClaimWith is Claim with options.
+func (p *Peer) ClaimWith(datastore, path string, o ClaimOptions) error {
+	var flags C.uint32_t
+	if o.NoPreempt {
+		flags = C.YDBX_NO_PREEMPT
+	}
 	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
-		return C.ydbx_claim(peer, d, at, C.int64_t(priority), onLost.c())
+		return C.ydbx_claim(peer, d, at, C.int64_t(o.Priority), o.OnLost.c(), flags)
 	})
 }
 

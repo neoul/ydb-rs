@@ -33,6 +33,29 @@ static uint64_t wait_for(ydbx_peer *p, ydbx_event_kind kind) {
     return wait_before(p, kind, -1);
 }
 
+/* Poll until the hub tells the state of the claim on /y. True if the event of kind
+ * connected came with it. */
+static int owner_is(ydbx_peer *p, int owner) {
+    for (int tries = 0; tries < 400; tries++) {
+        ydbx_events *events = NULL;
+        OK(ydbx_poll(p, 50, &events));
+        int found = 0, connected = 0;
+        for (size_t i = 0; i < events->count; i++) {
+            const ydbx_event *e = &events->items[i];
+            connected |= e->kind == YDBX_EVENT_CONNECTED;
+            if (e->kind != YDBX_EVENT_OWNER)
+                continue;
+            CHECK(!strcmp(e->datastore, "main") && !strcmp(e->path, "/y") && e->owner == owner);
+            found = 1;
+        }
+        ydbx_events_free(events);
+        if (found)
+            return connected;
+    }
+    CHECK(!"the event came");
+    return 0;
+}
+
 static void step(const char *name) {
     puts(name);
     fflush(stdout);
@@ -52,9 +75,17 @@ int main(int argc, char **argv) {
     CHECK(ydbx_connected(p) == 1 && ydbx_connected(NULL) == 0);
     const char *first_id = ydbx_id(p);
     uint64_t sub = 0;
-    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE));
+    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE, 0));
     OK(ydbx_subscribe(p, "main", "/x/**", YDBX_LOCAL, &sub));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
+    /* two claims on one path: the second one learns that it is not the owner */
+    OK(ydbx_claim(p, "main", "/y", 10, YDBX_ON_LOST_STALE, YDBX_NO_PREEMPT));
+    ydbx_options_init(&o, "c-backup");
+    o.reconnect = 1;
+    ydbx_peer *backup = NULL;
+    OK(ydbx_connect(argv[1], &o, &backup));
+    OK(ydbx_claim(backup, "main", "/y", 5, YDBX_ON_LOST_STALE, 0));
+    owner_is(backup, 0);
     /* a call that the peer does not answer */
     ydbx_request r;
     ydbx_request_init(&r, YDBX_REQ_CALL);
@@ -93,7 +124,15 @@ int main(int argc, char **argv) {
     FAILS(ydbx_delete(p, "main", "/x/none"), YDBX_REMOTE, "missing");
 
     step("lost"); /* a new hub is there now */
-    wait_for(p, YDBX_EVENT_CONNECTED);
+    /* the backup connects first, and the claim without preempt does not take /y back */
+    wait_for(backup, YDBX_EVENT_CONNECTED);
+    if (!owner_is(p, 0))
+        wait_for(p, YDBX_EVENT_CONNECTED);
+    FAILS(ydbx_merge(p, "main", "/y/v", "1", 0), YDBX_REMOTE, "not_owner");
+    OK(ydbx_merge(backup, "main", "/y/v", "2", 0));
+    ydbx_close(backup);
+    owner_is(p, 1);
+    OK(ydbx_merge(p, "main", "/y/v", "1", 0));
     CHECK(ydbx_connected(p) == 1);
     /* the first id is valid until ydbx_close */
     CHECK(strlen(first_id) > 0 && strlen(ydbx_id(p)) > 0);

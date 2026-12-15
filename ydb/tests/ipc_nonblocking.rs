@@ -160,6 +160,7 @@ fn claim(path: &str) -> Request {
         path: path.into(),
         priority: 0,
         on_lost: "stale".into(),
+        preempt: true,
     }
 }
 
@@ -238,6 +239,7 @@ fn a_request_that_cannot_be_made_is_refused_at_once() {
         path: "/x".into(),
         priority: 0,
         on_lost: "other".into(),
+        preempt: true,
     };
     assert!(matches!(p.start(bad), Err(Error::InvalidValue(_))));
     assert!(p.poll(Duration::from_millis(100)).unwrap().is_empty());

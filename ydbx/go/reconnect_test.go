@@ -95,3 +95,20 @@ func TestACallWithoutAnAnswerIsCancelledBeforeTheLossIsTold(t *testing.T) {
 		t.Fatal("the call has a reply")
 	}
 }
+
+func TestAClaimBehindAnotherOneLearnsItsState(t *testing.T) {
+	h := startHub(t)
+	first, second := h.peer(t, "first"), h.peer(t, "second")
+	ok(t, first.Claim("main", "/x", 10, ydbx.OnLostStale))
+	ok(t, second.ClaimWith("main", "/x", ydbx.ClaimOptions{Priority: 5, NoPreempt: true}))
+	told := next(t, second, ydbx.Owner)
+	if told.Owner || told.Datastore != "main" || told.Path != "/x" {
+		t.Fatalf("%+v", told)
+	}
+	refused(t, second.Merge("main", "/x/v", "1"), ydbx.ErrRemote, "not_owner")
+	first.Close()
+	if !next(t, second, ydbx.Owner).Owner {
+		t.Fatal("not the owner after the first one is gone")
+	}
+	ok(t, second.Merge("main", "/x/v", "1"))
+}

@@ -176,6 +176,13 @@ pub(crate) enum Notice {
     Stale { datastore: String, path: String },
     /// The initial content of the subscription is complete.
     Synced,
+    /// The peer is, or is not, the owner of the path of one of its claims
+    /// (docs/preempt-design.md). It belongs to no subscription: `sub` is 0.
+    Owner {
+        datastore: String,
+        path: String,
+        owner: bool,
+    },
 }
 
 /// A message after the handshake.
@@ -286,9 +293,18 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
             path: need("path")?,
         },
         "synced" => Notice::Synced,
+        "owner" => Notice::Owner {
+            datastore: need("datastore")?,
+            path: need("path")?,
+            owner: match need("owner")?.as_str() {
+                "true" => true,
+                "false" => false,
+                o => return Err(format!("`owner` is true or false, not `{o}`")),
+            },
+        },
         o => {
             return Err(format!(
-                "`kind` is change, event, stale or synced, not `{o}`"
+                "`kind` is change, event, stale, synced or owner, not `{o}`"
             ))
         }
     })
@@ -398,6 +414,15 @@ impl Message {
                         at(&mut m, datastore, path);
                     }
                     Notice::Synced => m.push(s("kind", "synced")),
+                    Notice::Owner {
+                        datastore,
+                        path,
+                        owner,
+                    } => {
+                        m.push(s("kind", "owner"));
+                        at(&mut m, datastore, path);
+                        m.push(s("owner", owner));
+                    }
                 }
             }
         }
@@ -507,6 +532,8 @@ mod tests {
                     path: p("/system/fan"),
                     priority: -3,
                     on_lost: OnLost::Remove,
+                    preempt: false,
+                    restore: true,
                 },
             ),
             request(
@@ -603,6 +630,11 @@ mod tests {
                 path: p("/a"),
             }),
             notify(Notice::Synced),
+            notify(Notice::Owner {
+                datastore: ds(),
+                path: p("/a"),
+                owner: false,
+            }),
             Message::Session(Session::Ping { mid: Some(3) }),
         ]
     }
@@ -666,6 +698,9 @@ mod tests {
             "type: request\nop: claim\ndatastore: main\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\npriority: high\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\non_lost: forget\n",
+            "type: request\nop: claim\ndatastore: main\npath: /a\npreempt: maybe\n",
+            "type: request\nop: claim\ndatastore: main\npath: /a\nrestore: 1\n",
+            "type: notify\nsub: 0\nkind: owner\ndatastore: main\npath: /a\n",
             "type: request\nop: edit\ndatastore: main\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{path: /a}]\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{edit: erase, path: /a}]\n",

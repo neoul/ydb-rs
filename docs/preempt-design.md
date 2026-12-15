@@ -1,7 +1,7 @@
 # A claim that does not take the ownership back
 
-Status: proposal. Not built. The owner decided the field `preempt` and the mark `restore`
-(2026-12-15).
+Status: built, in the hub, in `Peer`, in `libydbx` and in the four packages. The owner
+decided the field `preempt` and the mark `restore` (2026-12-15).
 
 ## Purpose
 
@@ -80,14 +80,21 @@ higher priority that does not wait comes.
 
 ## The provider learns its state
 
-Today a provider does not learn if it is the owner. A claim that waits needs this, because
-the program must write its data when it becomes the owner.
+A claim that waits needs to know its state, because the program must write its data when
+it becomes the owner.
 
-- The reply to `claim` gets the field `owner` (`true` or `false`).
-- The hub sends the new message `owner` (`datastore`, `path`, `owner`) to a provider when
-  the ownership of one of its claims changes.
-- The program gets the event `Owner` with the datastore, the path and the state. This also
-  closes a gap of today: a claim with a lower priority never learns that it took over.
+- A provider is the owner of the path of its claim, if the hub does not tell it another
+  thing. So one provider on a path gets no message.
+- The hub sends a `notify` of the kind `owner` (`datastore`, `path`, `owner`) to a
+  provider in these cases: its new claim is not the owner, its claim lost the path to
+  another claim, and its claim that was behind another one is the owner now. The message
+  belongs to no subscription, so its `sub` is 0.
+- For a new claim that is not the owner, the message comes before the reply to `claim`.
+  So a peer that connects again knows the state of each claim before `Connected`.
+- The program gets the event `Owner` with the datastore, the path and the state. A claim
+  with a lower priority also learns in this way that it took over.
+- The state is for the same path only. A provider does not learn of a claim on a longer
+  path that takes a part of its data.
 
 ## Data
 
@@ -101,39 +108,35 @@ the program must write its data when it becomes the owner.
 ## The peer
 
 - `Peer` keeps `preempt` in the record of a claim and sends it again with `restore: true`.
-- A new function takes the option, for example `claim_with(datastore, path, ClaimOptions)`.
-  `claim` stays and means `preempt: true`.
+- `claim_with(datastore, path, priority, on_lost, preempt)` takes the option. `claim` stays
+  and means `preempt: true`. `Request::Claim` has the member `preempt`.
 
 ## C library and packages
 
 | | Claim | Event |
 |---|---|---|
-| C | `ydbx_claim` gets `uint32_t flags` with `YDBX_NO_PREEMPT` | `YDBX_EVENT_OWNER` |
-| C++ | `claim(..., ClaimOptions)` | `Kind::Owner` |
-| Python | `claim(..., preempt=True)` | `"owner"` |
-| Go | `ClaimOptions.NoPreempt` | `Owner` |
-| Node | `claim(..., { preempt })` | `"owner"` |
+| C | `ydbx_claim` has `uint32_t flags` with `YDBX_NO_PREEMPT` | `YDBX_EVENT_OWNER`, member `owner` of `ydbx_event` |
+| C++ | `claim(..., bool preempt = true)` | `Kind::Owner`, `Event::owner` |
+| Python | `claim(..., preempt=True)` | `"owner"`, `Event.owner` |
+| Go | `ClaimWith(..., ClaimOptions{NoPreempt})` | `Owner`, `Event.Owner` |
+| Node | `claim(..., { preempt })` | `"owner"`, `event.owner` |
 
-`ydbx_claim` changes, so `YDBX_ABI_VERSION` changes.
+`ydbx_claim` and `ydbx_event` changed, so `YDBX_ABI_VERSION` is 5. A `ydbx_request` of the
+kind `YDBX_REQ_CLAIM` takes the flag too.
 
 ## Tests
 
-Each row of the table of cases gets a test in the hub. Failure cases: a claim that waits
-writes data (`not_owner`), and a field with a wrong type. A test with a real hub that stops
-and starts again shows the events `Owner` of two peers. Each package gets one test.
-
-## Order of work
-
-1. The hub: the two fields, the claims that wait, and the owner rule.
-2. The hub: `owner` in the reply to `claim` and the message `owner`.
-3. `Peer`: the option, the record, the mark at the restore and the event.
-4. `libydbx`, then the packages.
-
-Each step starts with a test that fails.
+Each row of the table of cases has a test in the hub (`ydb/src/ipc/hub/tests.rs`). Failure
+cases: a claim that waits writes data (`not_owner`), and a field with a wrong type. A test
+with a real hub that stops and starts again shows the events `Owner` of two peers, with
+`preempt` true and false (`ydb/tests/ipc_reconnect.rs`). C, C++ and Python have the same
+test with two peers. Go and Node have a test of the event.
 
 ## Remaining work
 
-- All of "Order of work".
-- Not decided: if `ydbx_claim` gets flags, or if a second function takes them.
+- Go and Node have no test of `preempt: false` with a hub that starts again. Their peers
+  connect again by themselves, so the test cannot choose which one comes first.
+- A provider does not learn of a claim on a longer path that takes a part of its data.
 - Not decided: if a provider can give the ownership away by itself, without `unclaim`.
+- The CLI `ypeer` has no option for `preempt`.
 - RFC 9568 was read only for `Preempt_Mode` (§3, §6.1, §6.4.2, §6.4.3, §8.3.2).

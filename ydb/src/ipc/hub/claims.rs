@@ -15,8 +15,21 @@ pub(crate) struct Claim {
     pub path: Vec<String>,
     pub priority: i64,
     pub on_lost: OnLost,
+    /// The claim is behind each claim on its path that does not wait
+    /// (docs/preempt-design.md).
+    waits: bool,
     /// Order of claiming, for equal priorities.
     seq: u64,
+}
+
+/// The rank of a claim on its path: it does not wait, its priority, and it came first.
+type Rank = (bool, i64, std::cmp::Reverse<u64>);
+
+impl Claim {
+    /// The rank of the claim on its path: the highest one is the owner.
+    fn rank(&self) -> Rank {
+        (!self.waits, self.priority, std::cmp::Reverse(self.seq))
+    }
 }
 
 /// The owner of a place of the tree and of all below it, for the peer of a write.
@@ -43,8 +56,8 @@ struct ZNode {
     parent: usize,
     /// The nodes one level below, by [`bucket`].
     kids: HashMap<String, Vec<usize>>,
-    /// The claim that owns this path: its priority, its order, and if it is of the peer.
-    best: Option<(i64, u64, bool)>,
+    /// The claim that owns this path: its rank, and if it is of the peer.
+    best: Option<(Rank, bool)>,
     /// A path below this one has an owner that is the peer, or is not.
     own_below: bool,
     other_below: bool,
@@ -61,7 +74,7 @@ impl Zones {
     /// Who owns the data at `path` and below it (docs/write-ownership-design.md).
     pub(crate) fn zone(&self, path: &[String]) -> Zone {
         let mut at = 0;
-        let mut mine = self.nodes[0].best.is_some_and(|b| b.2);
+        let mut mine = self.nodes[0].best.is_some_and(|b| b.1);
         for level in path {
             let Some(k) = self.child(at, level) else {
                 // no claim is at this path or below it
@@ -69,7 +82,7 @@ impl Zones {
             };
             at = k;
             if let Some(b) = self.nodes[at].best {
-                mine = b.2;
+                mine = b.1;
             }
         }
         let n = &self.nodes[at];
@@ -89,7 +102,8 @@ pub(crate) struct Claims {
 
 impl Claims {
     /// Add a claim. A peer that claims the same path again changes its
-    /// priority and `on_lost` and keeps its place in the queue.
+    /// priority and `on_lost` and keeps its place in the queue. With `yields`, the claim
+    /// waits if another peer has a claim on the path. True if the claim is new.
     pub(crate) fn add(
         &mut self,
         peer: &str,
@@ -97,7 +111,8 @@ impl Claims {
         path: Vec<String>,
         priority: i64,
         on_lost: OnLost,
-    ) {
+        yields: bool,
+    ) -> bool {
         if let Some(c) = self
             .list
             .iter_mut()
@@ -105,17 +120,53 @@ impl Claims {
         {
             c.priority = priority;
             c.on_lost = on_lost;
-            return;
+            return false;
         }
         self.next += 1;
+        let waits = yields && self.others_on(datastore, &path);
         self.list.push(Claim {
             peer: peer.to_owned(),
             datastore: datastore.to_owned(),
             path,
             priority,
             on_lost,
+            waits,
             seq: self.next,
         });
+        true
+    }
+
+    /// The claim that is the owner of exactly this path, of the claims on it.
+    pub(crate) fn holder(&self, datastore: &str, path: &[String]) -> Option<&Claim> {
+        let on = |c: &&Claim| c.datastore == datastore && same_path(&c.path, path);
+        self.list.iter().filter(on).max_by_key(|c| c.rank())
+    }
+
+    /// True if `peer` has a claim on exactly this path.
+    pub(crate) fn has(&self, peer: &str, datastore: &str, path: &[String]) -> bool {
+        let on = |c: &Claim| c.datastore == datastore && same_path(&c.path, path);
+        self.list.iter().any(|c| c.peer == peer && on(c))
+    }
+
+    /// The claims of `peer`.
+    pub(crate) fn of<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a Claim> {
+        self.list.iter().filter(move |c| c.peer == peer)
+    }
+
+    /// A claim that is the owner of its path does not wait again.
+    fn settle(&mut self) {
+        let owners: Vec<usize> = (0..self.list.len())
+            .filter(|i| {
+                let c = &self.list[*i];
+                c.waits
+                    && self
+                        .holder(&c.datastore, &c.path)
+                        .is_some_and(|h| h.seq == c.seq)
+            })
+            .collect();
+        for i in owners {
+            self.list[i].waits = false;
+        }
     }
 
     /// Drop one claim; true if it existed.
@@ -124,7 +175,9 @@ impl Claims {
             .list
             .iter()
             .position(|c| c.peer == peer && c.datastore == datastore && same_path(&c.path, path))?;
-        Some(self.list.remove(i))
+        let gone = self.list.remove(i);
+        self.settle();
+        Some(gone)
     }
 
     /// Drop every claim of a peer and return them.
@@ -133,6 +186,7 @@ impl Claims {
             .into_iter()
             .partition(|c| c.peer == peer);
         self.list = kept;
+        self.settle();
         gone
     }
 
@@ -141,13 +195,7 @@ impl Claims {
         self.list
             .iter()
             .filter(|c| c.datastore == datastore && starts_with(path, &c.path))
-            .max_by(|a, b| {
-                a.path
-                    .len()
-                    .cmp(&b.path.len())
-                    .then(a.priority.cmp(&b.priority))
-                    .then(b.seq.cmp(&a.seq))
-            })
+            .max_by_key(|c| (c.path.len(), c.rank()))
     }
 
     /// True if another peer owns a node below `path`, so that a write at
@@ -205,19 +253,17 @@ impl Claims {
                 };
             }
             // the highest priority wins and, for equal priorities, the claim made first
-            let better = zones.nodes[at]
-                .best
-                .is_none_or(|(priority, seq, _)| (c.priority, seq) > (priority, c.seq));
+            let better = zones.nodes[at].best.is_none_or(|(rank, _)| c.rank() > rank);
             if better {
-                zones.nodes[at].best = Some((c.priority, c.seq, c.peer == peer));
+                zones.nodes[at].best = Some((c.rank(), c.peer == peer));
             }
         }
         // a node comes after its parent, so the last nodes are the deepest
         for i in (1..zones.nodes.len()).rev() {
             let n = &zones.nodes[i];
             let (own, other) = (
-                n.own_below || n.best.is_some_and(|b| b.2),
-                n.other_below || n.best.is_some_and(|b| !b.2),
+                n.own_below || n.best.is_some_and(|b| b.1),
+                n.other_below || n.best.is_some_and(|b| !b.1),
             );
             let parent = n.parent;
             zones.nodes[parent].own_below |= own;
@@ -258,7 +304,7 @@ mod tests {
     }
 
     fn add(c: &mut Claims, peer: &str, path: &str, prio: i64) {
-        c.add(peer, "main", p(path), prio, OnLost::Stale);
+        c.add(peer, "main", p(path), prio, OnLost::Stale, false);
     }
 
     fn owner<'a>(c: &'a Claims, path: &str) -> Option<&'a str> {

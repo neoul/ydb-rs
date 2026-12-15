@@ -2,10 +2,11 @@
 
 use std::ffi::{c_char, c_int, c_uint};
 
-pub const YDBX_ABI_VERSION: u32 = 4;
+pub const YDBX_ABI_VERSION: u32 = 5;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_LOCAL: u32 = 2;
 pub const YDBX_NO_INITIAL: u32 = 4;
+pub const YDBX_NO_PREEMPT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +33,7 @@ pub enum ydbx_event_kind {
     YDBX_EVENT_REPLY,
     YDBX_EVENT_LOST,
     YDBX_EVENT_CONNECTED,
+    YDBX_EVENT_OWNER,
 }
 
 #[repr(C)]
@@ -138,6 +140,7 @@ pub struct ydbx_event {
     pub code: *const c_char,
     pub message: *const c_char,
     pub reply: *const ydbx_reply,
+    pub owner: c_int,
 }
 
 #[repr(C)]

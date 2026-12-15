@@ -138,7 +138,7 @@ def _peers(found):
 
 # in the order of `ydbx_event_kind`
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
-          "lost", "connected"]
+          "lost", "connected", "owner"]
 # in the order of `ydbx_request_kind`
 _REQUESTS = ["claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit",
              "event", "subscribe", "unsubscribe", "get", "call", "peers"]
@@ -178,6 +178,7 @@ class Event:
     code: Optional[str] = None
     message: Optional[str] = None
     reply: Optional[Reply] = None
+    owner: bool = False
 
 
 @dataclass
@@ -281,9 +282,12 @@ class Peer:
         return self._result(lib.ydbx_list_peers, _abi.ydbx_peers, lib.ydbx_peers_free,
                             _peers, _bytes(name))
 
-    def claim(self, datastore, path, priority=0, on_lost="stale"):
+    def claim(self, datastore, path, priority=0, on_lost="stale", preempt=True):
+        """Own the data under `path`. With `preempt=False`, the claim that the peer makes
+        again after a loss does not take the path from an owner that is alive. An event
+        of kind `"owner"` tells the state."""
         self._call(lib.ydbx_claim, _bytes(datastore), _bytes(path), priority,
-                   _index(_ON_LOST, on_lost, "on_lost"))
+                   _index(_ON_LOST, on_lost, "on_lost"), 0 if preempt else _abi.NO_PREEMPT)
 
     def unclaim(self, datastore, path):
         self._call(lib.ydbx_unclaim, _bytes(datastore), _bytes(path))
@@ -367,7 +371,8 @@ class Peer:
 
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               priority=0, on_lost="stale", changes=(), if_version=None,
-              ignore_not_owner=False, initial=True, local=False, sub=0, timeout=5.0):
+              ignore_not_owner=False, initial=True, local=False, sub=0, timeout=5.0,
+              preempt=True):
         """Send a request and return its id at once. `kind` is the name of a method
         (`"get"`, `"call"`, ...), and `path` is the pattern of `"subscribe"`. The reply
         is an event of kind `"reply"` from `poll()`."""
@@ -386,7 +391,8 @@ class Peer:
         request.if_version = _bytes(if_version)
         request.flags = ((_abi.IGNORE_NOT_OWNER if ignore_not_owner else 0)
                          | (_abi.LOCAL if local else 0)
-                         | (0 if initial else _abi.NO_INITIAL))
+                         | (0 if initial else _abi.NO_INITIAL)
+                         | (0 if preempt else _abi.NO_PREEMPT))
         request.sub = sub
         request.timeout_ms = _milliseconds(timeout)
         id = ctypes.c_uint64()
@@ -413,7 +419,7 @@ class Peer:
         return [
             Event(_KINDS[e.kind], e.sub, e.id, e.timeout_ms, _text(getattr(e, "from")),
                   _text(e.datastore), _text(e.path), _text(e.yaml), _text(e.code),
-                  _text(e.message), Peer._reply(e.reply))
+                  _text(e.message), Peer._reply(e.reply), bool(e.owner))
             for e in found.items[:found.count]
         ]
 

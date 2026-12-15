@@ -10,6 +10,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **A claim that does not take the ownership back.** `claim` has the field `preempt`. With
+  `false`, the claim that a peer makes again after a loss waits behind a provider that is
+  alive, also with a higher priority (the name is from RFC 9568 §6.1, `Preempt_Mode`). The
+  hub tells a provider the state of its claim with the new `notify` kind `owner`: when a
+  new claim is not the owner, and at each change after that. `Peer` has `claim_with` and
+  the event `Incoming::Owner`. The packages have the option and the event (C:
+  `YDBX_NO_PREEMPT`, `YDBX_EVENT_OWNER`). See `docs/preempt-design.md`.
 - **A peer that connects again.** With `reconnect: true` in `PeerOptions`, a `Peer` does
   not end with its connection. It tells `Incoming::Lost`, tries to connect again (after
   100 ms, then with a wait that doubles to 5 s), claims and subscribes again, and writes
@@ -99,6 +106,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **`YDBX_ABI_VERSION` is 5.** `ydbx_claim` has the new last argument `flags`, and
+  `ydbx_event` has the new last member `owner`. `Request::Claim` of the Rust library has
+  the new member `preempt`.
+- A provider whose claim is not the owner of its path now gets the event `Owner`. Before,
+  it got no event.
 - **`YDBX_ABI_VERSION` is 4.** `ydbx_options` has the new member `reconnect` at its end.
   Build a C program again with the new header. `ydbx_options_init` sets the member to 0.
 - **A write changes only the data of its owner.** In an `owner` datastore, an `edit` at a

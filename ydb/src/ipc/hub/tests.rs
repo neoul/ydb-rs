@@ -185,8 +185,77 @@ impl Sim {
             path: path.into(),
             priority: prio,
             on_lost,
+            preempt: true,
+            restore: false,
         };
         self.ask(c, Some(id), op);
+    }
+
+    /// The claim of a peer that connected again, on `/svc`. The hub accepts it.
+    fn again(&mut self, c: u64, prio: i64, preempt: bool) {
+        let op = Operation::Claim {
+            datastore: "main".into(),
+            path: "/svc".into(),
+            priority: prio,
+            on_lost: OnLost::Stale,
+            preempt,
+            restore: true,
+        };
+        self.ask(c, Some(1), op);
+        self.ack_claim(c, 1);
+    }
+
+    /// The first claim of a program on `/svc`. The hub accepts it.
+    fn first(&mut self, c: u64, prio: i64, preempt: bool) {
+        let op = Operation::Claim {
+            datastore: "main".into(),
+            path: "/svc".into(),
+            priority: prio,
+            on_lost: OnLost::Stale,
+            preempt,
+            restore: false,
+        };
+        self.ask(c, Some(1), op);
+        self.ack_claim(c, 1);
+    }
+
+    /// The hub accepted the claim `id`. The state of the claim comes before the reply: it
+    /// stays for the test to take.
+    fn ack_claim(&mut self, c: u64, id: u64) {
+        let first = self.take(c);
+        let state = matches!(first, Message::Notify { sub: 0, .. });
+        self.inbox.get_mut(&c).unwrap().push_front(first);
+        if !state {
+            return self.ack_ok(c, id);
+        }
+        let first = self.take(c);
+        self.ack_ok(c, id);
+        self.inbox.get_mut(&c).unwrap().push_front(first);
+    }
+
+    /// The hub tells `c` that it is, or is not, the owner of `/svc`.
+    #[track_caller]
+    fn owner(&mut self, c: u64, owner: bool) {
+        self.owner_of(c, "/svc", owner);
+    }
+
+    #[track_caller]
+    fn owner_of(&mut self, c: u64, path: &str, owner: bool) {
+        let notice = Notice::Owner {
+            datastore: "main".into(),
+            path: path.into(),
+            owner,
+        };
+        assert_eq!(self.take(c), Message::Notify { sub: 0, notice });
+    }
+
+    /// True if the hub accepts a write of `c` at `/svc`.
+    fn owns(&mut self, c: u64) -> bool {
+        self.write(c, Some(9), "/svc/x", "1");
+        match self.take(c) {
+            Message::Reply { reply, .. } => reply.result.is_ok(),
+            other => panic!("{other:?}"),
+        }
     }
 
     fn write(&mut self, c: u64, id: Option<u64>, path: &str, yaml: &str) {
@@ -503,6 +572,8 @@ fn only_providers_may_claim_and_paths_must_be_valid() {
             path: "/a".into(),
             priority: 0,
             on_lost: OnLost::Stale,
+            preempt: true,
+            restore: false,
         },
     );
     assert_eq!(s.ack_err(p, 3), Code::BadValue);
@@ -876,7 +947,8 @@ fn a_higher_priority_takes_the_path_over_and_the_old_owner_is_refused() {
     s.claim(p1, 1, "/a", 1, OnLost::Stale);
     s.ack_ok(p1, 1);
     s.claim(p2, 1, "/a", 1, OnLost::Stale);
-    s.ack_ok(p2, 1);
+    s.ack_claim(p2, 1);
+    s.owner_of(p2, "/a", false);
     s.write(p2, Some(2), "/a", "x: 1");
     assert_eq!(
         s.ack_err(p2, 2),
@@ -884,7 +956,9 @@ fn a_higher_priority_takes_the_path_over_and_the_old_owner_is_refused() {
         "equal priority: the first keeps it"
     );
     s.claim(p2, 3, "/a", 5, OnLost::Stale);
-    s.ack_ok(p2, 3);
+    s.ack_claim(p2, 3);
+    s.owner_of(p1, "/a", false);
+    s.owner_of(p2, "/a", true);
     s.write(p2, Some(4), "/a", "x: 1");
     s.ack_ok(p2, 4);
     s.write(p1, Some(2), "/a", "x: 2");
@@ -961,7 +1035,8 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     s.claim(q1, 1, "/k", 0, OnLost::Remove);
     s.ack_ok(q1, 1);
     s.claim(q2, 1, "/k", 0, OnLost::Remove);
-    s.ack_ok(q2, 1);
+    s.ack_claim(q2, 1);
+    s.owner_of(q2, "/k", false);
     let (u2, _) = s.consumer("u2");
     s.subscribe(u2, 1, "/k/**");
     s.ack_ok(u2, 1);
@@ -970,6 +1045,7 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     s.change(u2);
     s.closed_conn(q1);
     s.none(u2);
+    s.owner_of(q2, "/k", true);
 }
 
 #[test]
@@ -1460,6 +1536,8 @@ fn claim_event_and_call_are_only_for_owner_datastores() {
         path: "/sys".into(),
         priority: 0,
         on_lost: OnLost::Stale,
+        preempt: true,
+        restore: false,
     };
     let unclaim = Operation::Unclaim {
         datastore: "running".into(),
@@ -2285,6 +2363,129 @@ fn a_claim_of_a_third_peer_in_the_part_of_another_owner_is_kept_from_both() {
         false,
     );
     s.ack_ok(p3, 5);
+}
+
+// A claim that does not take the ownership back (docs/preempt-design.md).
+
+#[test]
+fn a_claim_made_again_without_preempt_waits_for_the_owner_that_is_alive() {
+    let mut s = Sim::new();
+    let (backup, _) = s.provider("backup");
+    let (primary, _) = s.provider("primary");
+    s.first(backup, 5, true);
+    s.again(primary, 10, false);
+    s.owner(primary, false);
+    assert!(s.owns(backup) && !s.owns(primary));
+    s.none(backup);
+    // the owner is lost: the claim that waits takes over
+    s.closed_conn(backup);
+    s.owner(primary, true);
+    assert!(s.owns(primary));
+    // the other one comes again with the lower priority
+    let (backup, _) = s.provider("backup");
+    s.again(backup, 5, false);
+    s.owner(backup, false);
+    assert!(s.owns(primary) && !s.owns(backup));
+    s.none(primary);
+}
+
+#[test]
+fn a_claim_made_again_with_preempt_takes_the_ownership_by_its_priority() {
+    let mut s = Sim::new();
+    let (backup, _) = s.provider("backup");
+    let (primary, _) = s.provider("primary");
+    s.first(backup, 5, true);
+    s.again(primary, 10, true);
+    s.owner(backup, false);
+    assert!(s.owns(primary) && !s.owns(backup));
+    s.none(primary);
+}
+
+#[test]
+fn without_the_mark_of_a_restore_a_claim_follows_its_priority() {
+    let mut s = Sim::new();
+    let (backup, _) = s.provider("backup");
+    let (primary, _) = s.provider("primary");
+    s.first(backup, 5, true);
+    // `preempt: false` does nothing for the first claim of a program
+    s.first(primary, 10, false);
+    s.owner(backup, false);
+    assert!(s.owns(primary));
+    // a first claim with a lower priority learns that it is not the owner, and when it is
+    let (low, _) = s.provider("low");
+    s.first(low, 1, true);
+    s.owner(low, false);
+    s.closed_conn(primary);
+    s.owner(backup, true);
+    s.none(low);
+    s.ask(
+        backup,
+        Some(2),
+        Operation::Unclaim {
+            datastore: "main".into(),
+            path: "/svc".into(),
+        },
+    );
+    s.ack_ok(backup, 2);
+    s.owner(low, true);
+    s.none(backup);
+}
+
+#[test]
+fn a_claim_that_waits_stays_behind_each_claim_that_does_not_wait() {
+    let mut s = Sim::new();
+    let (backup, _) = s.provider("backup");
+    let (primary, _) = s.provider("primary");
+    let (third, _) = s.provider("third");
+    s.first(backup, 5, true);
+    s.again(primary, 10, false);
+    s.owner(primary, false);
+    // a first claim with a priority between the two takes the path from the owner
+    s.first(third, 7, true);
+    s.owner(backup, false);
+    assert!(s.owns(third) && !s.owns(primary));
+    s.none(primary);
+    // the claim that waits takes over when no other claim is the owner
+    s.closed_conn(third);
+    s.owner(backup, true);
+    s.closed_conn(backup);
+    s.owner(primary, true);
+    assert!(s.owns(primary));
+    // it does not wait again: a first claim with a lower priority stays behind it
+    let (low, _) = s.provider("low");
+    s.first(low, 9, true);
+    s.owner(low, false);
+    assert!(s.owns(primary));
+}
+
+#[test]
+fn the_first_claim_made_again_at_a_hub_without_claims_is_the_owner() {
+    let mut s = Sim::new();
+    let (backup, _) = s.provider("backup");
+    let (primary, _) = s.provider("primary");
+    s.again(backup, 5, false);
+    s.none(backup);
+    // the one that comes later waits, also with the higher priority
+    s.again(primary, 10, false);
+    s.owner(primary, false);
+    assert!(s.owns(backup) && !s.owns(primary));
+    // the rule is for the same path only: a longer path has its own owner
+    s.ask(
+        primary,
+        Some(3),
+        Operation::Claim {
+            datastore: "main".into(),
+            path: "/svc/deep".into(),
+            priority: 0,
+            on_lost: OnLost::Stale,
+            preempt: false,
+            restore: true,
+        },
+    );
+    s.ack_ok(primary, 3);
+    s.none(primary);
+    s.write(primary, Some(4), "/svc/deep/x", "1");
+    s.ack_ok(primary, 4);
 }
 
 /// The cost of an edit above the data of another owner, for docs/write-ownership-design.md:

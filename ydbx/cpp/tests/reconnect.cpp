@@ -1,12 +1,15 @@
 // A peer that connects again (docs/reconnect-design.md).
 #include <deque>
+#include <map>
+#include <memory>
 
 #include "check.hpp"
 
 // Poll until an event of `kind` comes. An event of kind `never` before it is an error.
 static ydbx::Event wait_for(ydbx::Peer &p, ydbx::Kind kind, ydbx::Kind never = ydbx::Kind::Error) {
     // the events that came with an event that the test took
-    static std::deque<ydbx::Event> kept;
+    static std::map<ydbx::Peer *, std::deque<ydbx::Event>> all;
+    auto &kept = all[&p];
     for (int tries = 0; tries < 400; tries++) {
         if (kept.empty())
             for (auto &event : p.poll(std::chrono::milliseconds(50)))
@@ -34,6 +37,12 @@ int main() {
     p.claim("main", "/x");
     p.subscribe("main", "/x/**", ydbx::SubOptions::with_local());
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
+    // two claims on one path: the second one learns that it is not the owner
+    p.claim("main", "/y", 10, ydbx::OnLost::Stale, false);
+    auto backup = std::make_unique<ydbx::Peer>(hub.addr, "backup", options);
+    backup->claim("main", "/y", 5);
+    const auto behind = wait_for(*backup, ydbx::Kind::Owner);
+    CHECK(!behind.owner && behind.datastore == "main" && behind.path == "/y");
     // a call that the peer does not answer
     ydbx::Request asked{ydbx::RequestKind::Call};
     asked.datastore = "main";
@@ -62,7 +71,15 @@ int main() {
     CHECK(!plain.connected());
 
     hub.start();
+    // the backup connects first, and the claim without preempt does not take /y back
+    wait_for(*backup, ydbx::Kind::Connected);
+    CHECK(!wait_for(p, ydbx::Kind::Owner).owner);
     wait_for(p, ydbx::Kind::Connected);
+    THROWS(p.merge("main", "/y/v", "1"), ydbx::Remote, "not_owner");
+    backup->merge("main", "/y/v", "2");
+    backup.reset();
+    CHECK(wait_for(p, ydbx::Kind::Owner).owner);
+    p.merge("main", "/y/v", "1");
     CHECK(p.connected() && !p.id().empty());
     CHECK(p.get("main", "/x/if[name=e0]/mtu").yaml->find("9000") != std::string::npos);
     THROWS(plain.get("main", "/x"), ydbx::NotConnected, "");

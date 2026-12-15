@@ -47,7 +47,7 @@ ydbx_status ydbx_connect(const char *addr, const ydbx_options *opts, ydbx_peer *
 void        ydbx_close(ydbx_peer *peer);
 
 ydbx_status ydbx_claim(ydbx_peer *, const char *datastore, const char *path,
-                       int64_t priority, ydbx_on_lost on_lost);
+                       int64_t priority, ydbx_on_lost on_lost, uint32_t flags);
 ydbx_status ydbx_merge(ydbx_peer *, const char *datastore, const char *path,
                        const char *yaml, unsigned flags);
 ydbx_status ydbx_edit(ydbx_peer *, const char *datastore, const ydbx_change *changes,

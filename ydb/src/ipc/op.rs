@@ -120,6 +120,11 @@ pub(crate) enum Operation {
         path: String,
         priority: i64,
         on_lost: OnLost,
+        /// `false`: with `restore`, the claim does not take the path from an owner that
+        /// is alive (docs/preempt-design.md).
+        preempt: bool,
+        /// The peer makes this claim again after it lost its connection.
+        restore: bool,
     },
     Unclaim {
         datastore: String,
@@ -333,6 +338,8 @@ impl Operation {
                         return Err(format!("`on_lost` is remove, stale or keep, not `{o}`"))
                     }
                 },
+                preempt: flag(v, "preempt")?.unwrap_or(true),
+                restore: flag(v, "restore")?.unwrap_or(false),
             },
             "unclaim" => Operation::Unclaim {
                 datastore: datastore()?,
@@ -442,10 +449,19 @@ impl Operation {
                 path,
                 priority,
                 on_lost,
+                preempt,
+                restore,
             } => {
                 at(m, datastore, path);
                 m.push(s("priority", priority));
                 m.push(s("on_lost", on_lost.as_str()));
+                // the defaults are not written
+                if !preempt {
+                    m.push(s("preempt", preempt));
+                }
+                if *restore {
+                    m.push(s("restore", restore));
+                }
             }
             Operation::Event {
                 datastore,

@@ -174,7 +174,7 @@ Without `reconnect`, nothing changes: no `Lost` event, and each function gives
 | Go | field `Reconnect` of `Options` | `Lost`, `Connected` | `Connected()` |
 | Node | option `reconnect` | `"lost"`, `"connected"` | `connected` |
 
-`ydbx_options` has the member, so `YDBX_ABI_VERSION` is 4. Without `reconnect`, Go closes
+`ydbx_options` has the member, so `YDBX_ABI_VERSION` changed (the header has its value). Without `reconnect`, Go closes
 `Events` and Node ends `nextEvent` when the connection ends. With `reconnect` they stay
 open. After `Connected`, the id of the peer is the new one in each language. In C, a
 pointer from `ydbx_id` before the loss stays valid until `ydbx_close`.
@@ -209,8 +209,6 @@ package has a test of the call that is cancelled at the loss.
 - The peer does not check a write while the connection is lost against a schema, and it
   does not add `ordered-by user` positions (`insert`).
   [peer-schema-design.md](peer-schema-design.md) proposes the check.
-- The program gets no event if the hub drops the restore of its data, because another
-  provider is the owner now. [preempt-design.md](preempt-design.md) proposes the event.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the
   connection. The peer then tries again each 5 s without an end.
 - A TCP try to connect can block the function for as long as the operating system waits.

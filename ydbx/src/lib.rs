@@ -329,14 +329,16 @@ pub unsafe extern "C" fn ydbx_claim(
     path: *const c_char,
     priority: i64,
     on_lost: c_int,
+    flags: c_uint,
 ) -> ydbx_status {
     with(peer, |p| {
         let on_lost = on_lost_name(on_lost)?;
-        p.claim(
+        p.claim_with(
             text(datastore, "datastore")?,
             text(path, "path")?,
             priority,
             on_lost,
+            flags & YDBX_NO_PREEMPT == 0,
         )?;
         Ok(())
     })
@@ -471,6 +473,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             path: path()?,
             priority: r.priority,
             on_lost: on_lost_name(r.on_lost)?.into(),
+            preempt: r.flags & YDBX_NO_PREEMPT == 0,
         },
         YDBX_REQ_UNCLAIM => Request::Unclaim {
             datastore: datastore()?,

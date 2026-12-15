@@ -54,6 +54,30 @@ class ReconnectTest(HubTest):
         self.assertTrue(p.id)
         self.assertIn("9000", p.get("main", "/x/if[name=e0]/mtu").yaml)
 
+    def test_a_claim_without_preempt_does_not_take_the_path_back(self):
+        primary = self.peer("primary", reconnect=True)
+        backup = self.peer("backup", reconnect=True)
+        primary.claim("main", "/x", priority=10, preempt=False)
+        backup.claim("main", "/x", priority=5)
+        # the second claim learns that it is not the owner
+        told = self.wait(backup, "owner")
+        self.assertEqual((told.owner, told.datastore, told.path), (False, "main", "/x"))
+        self.stop_hub()
+        self.wait(primary, "lost")
+        self.wait(backup, "lost")
+        self.start_hub()
+        # the backup connects first, so it is the owner at the new hub
+        self.wait(backup, "connected")
+        self.assertFalse(self.wait(primary, "owner").owner)
+        self.wait(primary, "connected")
+        with self.assertRaises(ydbx.Remote) as refused:
+            primary.merge("main", "/x/v", "1")
+        self.assertEqual(refused.exception.code, "not_owner")
+        backup.merge("main", "/x/v", "2")
+        backup.close()
+        self.assertTrue(self.wait(primary, "owner").owner)
+        primary.merge("main", "/x/v", "1")
+
     def test_a_peer_without_the_option_ends_with_its_connection(self):
         p = self.peer("p")
         self.assertTrue(p.connected)

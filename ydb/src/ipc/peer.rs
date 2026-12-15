@@ -132,6 +132,17 @@ pub enum Incoming {
         /// The subscription.
         sub: u64,
     },
+    /// The peer is, or is not, the owner of the path of one of its claims. The hub tells
+    /// it when a claim is not the owner at the start, and at each change after that.
+    /// Without this event, a claim is the owner of its path.
+    Owner {
+        /// The datastore of the claim.
+        datastore: String,
+        /// The path of the claim.
+        path: String,
+        /// True if the peer owns the path now.
+        owner: bool,
+    },
     /// A call to answer with [`Peer::respond`] or [`Peer::respond_error`].
     Call(IncomingCall),
     /// The caller gave up (or is gone).
@@ -216,6 +227,9 @@ pub enum Request {
         priority: i64,
         /// `remove`, `stale` or `keep`.
         on_lost: String,
+        /// `false`: after the peer connected again, the claim does not take the path
+        /// from an owner that is alive (docs/preempt-design.md).
+        preempt: bool,
     },
     /// [`Peer::unclaim`].
     Unclaim {
@@ -386,6 +400,7 @@ struct ClaimRecord {
     path: String,
     priority: i64,
     on_lost: OnLost,
+    preempt: bool,
 }
 
 /// A subscription that the peer makes again, with the same number.
@@ -759,6 +774,8 @@ impl Peer {
                 path: c.path.clone(),
                 priority: c.priority,
                 on_lost: c.on_lost,
+                preempt: c.preempt,
+                restore: true,
             };
             let part = Restored::Claim {
                 datastore: c.datastore,
@@ -1063,6 +1080,15 @@ impl Peer {
                     self.local.synced(sub);
                     Incoming::Synced { sub }
                 }
+                Notice::Owner {
+                    datastore,
+                    path,
+                    owner,
+                } => Incoming::Owner {
+                    datastore,
+                    path,
+                    owner,
+                },
             },
             Message::Request {
                 id: Some(id),
@@ -1310,11 +1336,14 @@ impl Peer {
                 path,
                 priority,
                 on_lost,
+                preempt,
+                ..
             } => Note::Claim(ClaimRecord {
                 datastore: datastore.clone(),
                 path: path.clone(),
                 priority: *priority,
                 on_lost: *on_lost,
+                preempt: *preempt,
             }),
             Operation::Unclaim { datastore, path } => Note::Unclaim {
                 datastore: datastore.clone(),
@@ -1409,7 +1438,8 @@ impl Peer {
         }
     }
 
-    /// Claim `path` (and everything below it) in `datastore`.
+    /// Claim `path` (and everything below it) in `datastore`. If another provider is the
+    /// owner of the path, [`Incoming::Owner`] tells it.
     pub fn claim(
         &mut self,
         datastore: &str,
@@ -1417,11 +1447,27 @@ impl Peer {
         priority: i64,
         on_lost: &str,
     ) -> Result<()> {
+        self.claim_with(datastore, path, priority, on_lost, true)
+    }
+
+    /// [`Peer::claim`] with `preempt`. With `false`, the claim that the peer makes again
+    /// after it lost its connection does not take the path from an owner that is alive.
+    /// It waits until no other claim is the owner (docs/preempt-design.md). The first
+    /// claim follows its priority.
+    pub fn claim_with(
+        &mut self,
+        datastore: &str,
+        path: &str,
+        priority: i64,
+        on_lost: &str,
+        preempt: bool,
+    ) -> Result<()> {
         self.run(Request::Claim {
             datastore: datastore.into(),
             path: path.into(),
             priority,
             on_lost: on_lost.into(),
+            preempt,
         })
     }
 
@@ -1718,6 +1764,7 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             path,
             priority,
             on_lost,
+            preempt,
         } => {
             let on_lost = match on_lost.as_str() {
                 "remove" => OnLost::Remove,
@@ -1734,6 +1781,8 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
                 path,
                 priority,
                 on_lost,
+                preempt,
+                restore: false,
             })
         }
         Request::Unclaim { datastore, path } => done(Operation::Unclaim { datastore, path }),
