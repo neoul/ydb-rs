@@ -96,8 +96,8 @@ pub(crate) enum Operation {
         initial: bool,
         /// Send the tags of the lists in each payload (docs/local-data-design.md).
         tags: bool,
-        /// Send the cut of the schema before the content (docs/peer-schema-design.md).
-        /// `true`, or the digest of the cut that the peer has.
+        /// Send the subset of the schema before the content (docs/peer-schema-design.md).
+        /// `true`, or the digest of the subset that the peer has.
         schema: Option<String>,
     },
     Unsubscribe {

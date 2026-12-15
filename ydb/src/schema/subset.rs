@@ -1,7 +1,7 @@
-//! The cut of a schema: the part that a subscription pattern can match, as a tree of plain
+//! The subset of a schema: the part that a subscription pattern can match, as a tree of plain
 //! values, and the schema that a peer builds from it (docs/peer-schema-design.md).
 //!
-//! A cut has what the `syntax` check needs: the node kinds, the keys of the lists and the
+//! A subset has what the `syntax` check needs: the node kinds, the keys of the lists and the
 //! types. It has no XPath expression. An `identityref` has the names that it accepts, and
 //! a `leafref` has the type of the leaf that its path points to (RFC 7950 §9.9).
 
@@ -110,12 +110,12 @@ fn text_into(mut node: Node, text: &ErrorText) -> Node {
     node
 }
 
-struct Cutter<'a> {
+struct Subsetter<'a> {
     set: &'a SchemaSet,
 }
 
-impl Cutter<'_> {
-    /// The cut of the nodes `list`. Without `states`, each node goes in with all below it.
+impl Subsetter<'_> {
+    /// The subset of the nodes `list`. Without `states`, each node goes in with all below it.
     fn nodes(
         &self,
         list: &[SNode],
@@ -128,7 +128,7 @@ impl Cutter<'_> {
             .collect()
     }
 
-    /// The cut of one node, and true if the pattern matches it or a node below it.
+    /// The subset of one node, and true if the pattern matches it or a node below it.
     fn node(
         &self,
         n: &SNode,
@@ -430,7 +430,7 @@ impl Cutter<'_> {
 }
 
 fn bad(message: impl Into<String>) -> Error {
-    Error::InvalidValue(format!("the cut of a schema: {}", message.into()))
+    Error::InvalidValue(format!("the subset of a schema: {}", message.into()))
 }
 
 fn text<'a>(n: &'a Node, key: &str) -> Result<Option<&'a str>> {
@@ -672,17 +672,17 @@ fn node_from(n: &Node, parent: Option<&str>) -> Result<SNode> {
 }
 
 impl SchemaSet {
-    /// The cut of the subscription pattern `pattern`: the nodes that the pattern can match
+    /// The subset of the subscription pattern `pattern`: the nodes that the pattern can match
     /// with all the nodes below them, and the nodes on the way from the root to them.
     ///
     /// A node on the way has its name, its module and its kind. A list on the way has its
     /// keys and its key leaves too. The result is a mapping with the key `nodes`.
-    pub fn cut(&self, pattern: &str) -> Result<Node> {
+    pub fn subset(&self, pattern: &str) -> Result<Node> {
         let pattern = parse_pattern(pattern).map_err(Error::InvalidValue)?;
         let start: States = vec![&pattern];
-        let cutter = Cutter { set: self };
+        let subsetter = Subsetter { set: self };
         let states = (!done(&start)).then_some(start.as_slice());
-        let nodes = cutter.nodes(&self.roots, states, "", &mut Vec::new());
+        let nodes = subsetter.nodes(&self.roots, states, "", &mut Vec::new());
         let mut out = Node::map();
         if !nodes.is_empty() {
             out.insert("nodes", seq(nodes));
@@ -690,14 +690,14 @@ impl SchemaSet {
         Ok(out)
     }
 
-    /// The schema of a cut. It checks a value as the schema of the cut does
+    /// The schema of a subset. It checks a value as the schema of the subset does
     /// ([`SchemaSet::annotate`], [`SchemaSet::check_path`]). It has no `must`, no `when`
     /// expression, no default and no identity.
-    pub fn from_cut(cut: &Node) -> Result<SchemaSet> {
-        if !cut.is_mapping() {
+    pub fn from_subset(subset: &Node) -> Result<SchemaSet> {
+        if !subset.is_mapping() {
             return Err(bad("it is not a mapping"));
         }
-        let roots = items(cut, "nodes")?
+        let roots = items(subset, "nodes")?
             .into_iter()
             .map(|n| node_from(n, None))
             .collect::<Result<_>>()?;

@@ -125,7 +125,7 @@ impl TypeEnv for Env<'_> {
     }
 }
 
-/// A leafref that points to a leafref is followed this number of times, as in the cut of
+/// A leafref that points to a leafref is followed this number of times, as in the subset of
 /// a schema.
 const MAX_LEAFREFS: usize = 8;
 

@@ -2,7 +2,7 @@
 //! local subscriptions, in one tree for each datastore.
 //!
 //! The trees have no schema. The payloads of the hub have the tags of the lists, so a
-//! tree merges them as the tree of the hub does. A local subscription keeps the cut of the
+//! tree merges them as the tree of the hub does. A local subscription keeps the subset of the
 //! schema that the hub sends, for the check of a write without a connection
 //! (docs/peer-schema-design.md).
 
@@ -32,15 +32,15 @@ struct Kept {
     /// The content of now came one time or more. Before that, the peer does not know the
     /// data of the hub, so it does not hold the data.
     synced: bool,
-    /// The cut of the schema for the pattern, if the hub sent one
+    /// The subset of the schema for the pattern, if the hub sent one
     /// (docs/peer-schema-design.md).
-    cut: Option<Cut>,
-    /// The hub of this connection told the cut, or that the peer has it.
+    subset: Option<Subset>,
+    /// The hub of this connection told the subset, or that the peer has it.
     told: bool,
 }
 
-/// The cut of a schema, as a schema that checks a write.
-struct Cut {
+/// The subset of a schema, as a schema that checks a write.
+struct Subset {
     digest: String,
     schema: std::sync::Arc<SchemaSet>,
 }
@@ -147,12 +147,12 @@ impl Tree {
             }
         };
         let held = |k: &&Kept| holds(&k.pattern, &parts);
-        if let Some(cut) = self.kept.iter().find(held).and_then(|k| k.cut.as_ref()) {
+        if let Some(subset) = self.kept.iter().find(held).and_then(|k| k.subset.as_ref()) {
             let entry = (change.kind, parts, change.payload.clone());
-            let schema = Some(cut.schema.clone());
+            let schema = Some(subset.schema.clone());
             return edit_as_the_hub(&mut self.db, schema, entry).map_err(as_the_hub);
         }
-        // Without a cut the peer does not know the lists of the schema.
+        // Without a subset the peer does not know the lists of the schema.
         let text = to_string(&parts);
         let at = Path::parse(&text).map_err(|e| bad(e.to_string()))?;
         let node = match parts.as_slice() {
@@ -291,7 +291,7 @@ impl Local {
             pattern,
             again: false,
             synced: false,
-            cut: None,
+            subset: None,
             told: false,
         });
     }
@@ -318,27 +318,27 @@ impl Local {
         }
     }
 
-    /// The digest of the cut that the local subscription `sub` has.
+    /// The digest of the subset that the local subscription `sub` has.
     pub(crate) fn digest(&self, sub: u64) -> Option<String> {
         let mut kept = self.trees.values().flat_map(|t| &t.kept);
-        let cut = kept.find(|k| k.sub == sub)?.cut.as_ref()?;
-        Some(cut.digest.clone())
+        let subset = kept.find(|k| k.sub == sub)?.subset.as_ref()?;
+        Some(subset.digest.clone())
     }
 
-    /// The hub sent the cut of the schema for `sub`. Without `nodes`, the hub has the cut
+    /// The hub sent the subset of the schema for `sub`. Without `nodes`, the hub has the subset
     /// of `digest`, and the peer keeps the one that it has if it is that one.
     pub(crate) fn schema(&mut self, sub: u64, digest: String, nodes: Option<&Value>) {
         let all = self.trees.values_mut().flat_map(|t| t.kept.iter_mut());
         for k in all.filter(|k| k.sub == sub) {
             k.told = true;
             match nodes {
-                None if k.cut.as_ref().is_some_and(|c| c.digest == digest) => {}
-                None => k.cut = None,
+                None if k.subset.as_ref().is_some_and(|c| c.digest == digest) => {}
+                None => k.subset = None,
                 Some(nodes) => {
-                    let mut cut = Node::map();
-                    cut.insert("nodes", node_of(nodes));
-                    k.cut = match SchemaSet::from_cut(&cut) {
-                        Ok(schema) => Some(Cut {
+                    let mut subset = Node::map();
+                    subset.insert("nodes", node_of(nodes));
+                    k.subset = match SchemaSet::from_subset(&subset) {
+                        Ok(schema) => Some(Subset {
                             digest: digest.clone(),
                             schema: std::sync::Arc::new(schema),
                         }),
@@ -364,9 +364,9 @@ impl Local {
             tree.renew(sub);
             for k in tree.kept.iter_mut().filter(|k| k.sub == sub) {
                 k.synced = true;
-                // the hub of this connection has no schema, or its cut is too large
+                // the hub of this connection has no schema, or its subset is too large
                 if !k.told {
-                    k.cut = None;
+                    k.subset = None;
                 }
             }
         }

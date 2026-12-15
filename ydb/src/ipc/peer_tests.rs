@@ -473,8 +473,8 @@ fn a_local_subscribe_returns_when_the_content_of_now_is_in_the_peer() {
 }
 
 #[test]
-fn a_local_subscription_keeps_the_cut_of_the_schema_and_checks_a_write_with_it() {
-    let (l, addr) = listen("cut");
+fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_it() {
+    let (l, addr) = listen("subset");
     let hub = std::thread::spawn(move || {
         let content = |c: &mut Conn, schema: Option<Notice>| {
             let notify = |notice| Message::Notify { sub: 2, notice };
@@ -493,18 +493,18 @@ fn a_local_subscription_keeps_the_cut_of_the_schema_and_checks_a_write_with_it()
                      children: [{name: a, kind: leaf, type: {base: uint8}}]}";
         let nodes = wire::parse(nodes, &wire::Limits::default()).unwrap();
         let mut seen = Vec::new();
-        // the hub sends the cut
+        // the hub sends the subset
         let mut c = accept(&l);
         c.welcome();
         seen.push(c.accept_requests(SHORT));
         let digest = || "00000000000000d1".to_owned();
-        let cut = Notice::Schema {
+        let subset = Notice::Schema {
             digest: digest(),
             nodes: Some(nodes),
         };
-        content(&mut c, Some(cut));
+        content(&mut c, Some(subset));
         drop(c);
-        // the peer has the cut: the hub sends the digest only
+        // the peer has the subset: the hub sends the digest only
         let mut c = accept(&l);
         c.welcome();
         seen.push(c.accept_requests(SHORT));
@@ -552,7 +552,7 @@ fn a_local_subscription_keeps_the_cut_of_the_schema_and_checks_a_write_with_it()
         p.merge("main", "/x/a", "1", false).unwrap();
         until(&mut p, &Incoming::Synced { sub: 2 });
     }
-    // without a cut, the peer does not check
+    // without a subset, the peer does not check
     until(&mut p, &Incoming::Lost);
     p.merge("main", "/x/a", "300", false).unwrap();
     let seen = hub.join().unwrap();
@@ -568,8 +568,8 @@ fn a_local_subscription_keeps_the_cut_of_the_schema_and_checks_a_write_with_it()
 }
 
 #[test]
-fn a_cut_that_the_peer_cannot_read_is_not_used() {
-    let (l, addr) = listen("bad-cut");
+fn a_subset_that_the_peer_cannot_read_is_not_used() {
+    let (l, addr) = listen("bad-subset");
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
         c.welcome();
@@ -593,7 +593,7 @@ fn a_cut_that_the_peer_cannot_read_is_not_used() {
     p.claim("main", "/x", 0, "stale").unwrap();
     p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
     until(&mut p, &Incoming::Lost);
-    // the peer works as it does without a cut
+    // the peer works as it does without a subset
     p.merge("main", "/x/a", "300", false).unwrap();
     until(&mut p, &Incoming::Connected);
     let again = hub.join().unwrap();
@@ -605,8 +605,8 @@ fn a_cut_that_the_peer_cannot_read_is_not_used() {
 }
 
 #[test]
-fn a_subscription_that_is_not_local_does_not_ask_for_the_cut() {
-    let (l, addr) = listen("no-cut");
+fn a_subscription_that_is_not_local_does_not_ask_for_the_subset() {
+    let (l, addr) = listen("no-subset");
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
         c.welcome();
@@ -622,9 +622,9 @@ fn a_subscription_that_is_not_local_does_not_ask_for_the_cut() {
 }
 
 #[test]
-fn a_peer_that_does_not_connect_again_does_not_ask_for_the_cut() {
-    // such a peer does not write without a connection, so it does not use a cut
-    let (l, addr) = listen("no-cut-plain");
+fn a_peer_that_does_not_connect_again_does_not_ask_for_the_subset() {
+    // such a peer does not write without a connection, so it does not use a subset
+    let (l, addr) = listen("no-subset-plain");
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
         c.welcome();
