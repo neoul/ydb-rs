@@ -1,6 +1,7 @@
 package ydbx_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -64,4 +65,33 @@ func TestAPeerWithoutTheOptionEndsWithItsConnection(t *testing.T) {
 	h.start(t)
 	_, err := p.Get("main", "/x")
 	refused(t, err, ydbx.ErrNotConnected, "")
+}
+
+func TestACallWithoutAnAnswerIsCancelledBeforeTheLossIsTold(t *testing.T) {
+	h := startHub(t)
+	p, err := ydbx.Connect(h.addr, "p", &ydbx.Options{Reconnect: true})
+	ok(t, err)
+	t.Cleanup(p.Close)
+	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	done := start(context.Background(), h.peer(t, "ui"))
+	call := next(t, p, ydbx.Called)
+	h.stop()
+	for {
+		e := <-p.Events()
+		if e.Kind == ydbx.Lost {
+			t.Fatal("the loss is told before the call is cancelled")
+		}
+		if e.Kind == ydbx.Cancelled {
+			if e.ID != call.ID {
+				t.Fatal("another call")
+			}
+			break
+		}
+	}
+	next(t, p, ydbx.Lost)
+	refused(t, p.Respond(call, ""), ydbx.ErrNotConnected, "")
+	// the peer that called has no option, so its call ends with its connection
+	if r := <-done; r.err == nil {
+		t.Fatal("the call has a reply")
+	}
 }

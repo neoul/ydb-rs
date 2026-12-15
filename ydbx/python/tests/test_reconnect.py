@@ -6,12 +6,31 @@ from hub import HubTest
 
 
 class ReconnectTest(HubTest):
-    def wait(self, p, kind):
+    def wait(self, p, kind, never=None):
+        """Poll until an event of `kind` comes. An event of kind `never` before it is an
+        error."""
         deadline = time.monotonic() + 15
+        # the events that came with an event that the test took
+        kept = self.__dict__.setdefault("kept", {}).setdefault(id(p), [])
         while time.monotonic() < deadline:
-            if any(e.kind == kind for e in p.poll(0.05)):
-                return
+            kept.extend(p.poll(0.05) if not kept else ())
+            while kept:
+                e = kept.pop(0)
+                if e.kind == kind:
+                    return e
+                self.assertNotEqual(e.kind, never)
         self.fail(f"no event of kind {kind}")
+
+    def test_a_call_without_an_answer_is_cancelled_before_the_loss_is_told(self):
+        p, ui = self.peer("p", reconnect=True), self.peer("ui")
+        p.claim("main", "/x")
+        ui.start("call", "main", "/x", timeout=60)
+        call = self.wait(p, "call")
+        self.stop_hub()
+        self.assertEqual(self.wait(p, "cancelled", never="lost").id, call.id)
+        self.wait(p, "lost")
+        with self.assertRaises(ydbx.NotConnected):
+            p.respond(call)
 
     def test_a_peer_connects_again_and_keeps_its_data(self):
         p = self.peer("p", reconnect=True)

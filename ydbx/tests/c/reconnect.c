@@ -1,19 +1,36 @@
 /* A peer that connects again (docs/reconnect-design.md). */
 #include "check.h"
 
-/* Poll until an event of `kind` comes. */
-static void wait_for(ydbx_peer *p, ydbx_event_kind kind) {
+/* Poll until an event of `kind` comes. Its id comes back. An event of kind `not` before
+ * it is an error. `*next` is the kind of the event that came with it and after it, or -1. */
+static uint64_t wait_with(ydbx_peer *p, ydbx_event_kind kind, int not, int *next) {
     for (int tries = 0; tries < 400; tries++) {
         ydbx_events *events = NULL;
         OK(ydbx_poll(p, 50, &events));
         int found = 0;
-        for (size_t i = 0; i < events->count; i++)
-            found |= events->items[i].kind == kind;
+        uint64_t id = 0;
+        size_t i = 0;
+        for (; i < events->count && !found; i++) {
+            CHECK((int)events->items[i].kind != not);
+            found = events->items[i].kind == kind;
+            id = events->items[i].id;
+        }
+        if (next)
+            *next = found && i < events->count ? (int)events->items[i].kind : -1;
         ydbx_events_free(events);
         if (found)
-            return;
+            return id;
     }
     CHECK(!"the event came");
+    return 0;
+}
+
+static uint64_t wait_before(ydbx_peer *p, ydbx_event_kind kind, int not) {
+    return wait_with(p, kind, not, NULL);
+}
+
+static uint64_t wait_for(ydbx_peer *p, ydbx_event_kind kind) {
+    return wait_before(p, kind, -1);
 }
 
 static void step(const char *name) {
@@ -38,6 +55,15 @@ int main(int argc, char **argv) {
     OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE));
     OK(ydbx_subscribe(p, "main", "/x/**", YDBX_LOCAL, &sub));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
+    /* a call that the peer does not answer */
+    ydbx_request r;
+    ydbx_request_init(&r, YDBX_REQ_CALL);
+    r.datastore = "main";
+    r.path = "/x";
+    r.timeout_ms = 60000;
+    uint64_t started = 0;
+    OK(ydbx_start(plain, &r, &started));
+    uint64_t call = wait_for(p, YDBX_EVENT_CALL);
 
     step("ready"); /* the hub is gone now */
     ydbx_events *none = NULL;
@@ -49,7 +75,10 @@ int main(int argc, char **argv) {
     }
     CHECK(ended == YDBX_NOT_CONNECTED && ydbx_connected(plain) == 0);
     ydbx_close(plain);
-    wait_for(p, YDBX_EVENT_LOST);
+    /* the call is cancelled, then the loss is told */
+    int next = -1;
+    CHECK(wait_with(p, YDBX_EVENT_CANCELLED, YDBX_EVENT_LOST, &next) == call);
+    CHECK(next == YDBX_EVENT_LOST);
     CHECK(ydbx_connected(p) == 0);
     /* a write of data that the peer holds goes into the local data */
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "9000", 0));
