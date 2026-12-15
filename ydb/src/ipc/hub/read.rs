@@ -137,14 +137,13 @@ impl Hub {
                             self.send(out, conn, &m, now);
                         }
                     }
+                    // the end of the content of now
+                    let synced = Message::Notify {
+                        sub: id,
+                        notice: Notice::Synced,
+                    };
+                    self.send(out, conn, &synced, now);
                 }
-                // The subscription is active, and the content of now is complete if the
-                // peer asked for it. Each subscription gets this one time.
-                let synced = Message::Notify {
-                    sub: id,
-                    notice: Notice::Synced,
-                };
-                self.send(out, conn, &synced, now);
             }
         }
     }

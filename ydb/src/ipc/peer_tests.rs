@@ -433,3 +433,41 @@ fn a_peer_on_tcp_sees_the_loss_by_the_silence_of_the_hub_and_connects_again() {
         "{restored:?}"
     );
 }
+
+#[test]
+fn a_local_subscribe_returns_when_the_content_of_now_is_in_the_peer() {
+    let (l, addr) = listen("local-content");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), 1);
+        // the content comes some time after the reply
+        let content = |notice| Message::Notify { sub: 1, notice };
+        c.send(&content(Notice::Change {
+            datastore: "main".into(),
+            path: "/x".into(),
+            delete: false,
+            payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+        }));
+        c.send(&content(Notice::Synced));
+        // a second subscription gets its reply, and no content: the hub ends
+        assert_eq!(c.accept_requests(SHORT).len(), 1);
+    });
+    let mut p = again(&addr);
+    assert_eq!(
+        p.subscribe("main", "/x/**", SubOptions::local()).unwrap(),
+        1
+    );
+    assert_eq!(p.read("main", "/x/a").unwrap().yaml.as_deref(), Some("1\n"));
+    // the events are there for the program
+    let events = p.poll(Duration::ZERO).unwrap();
+    assert!(events.contains(&Incoming::Synced { sub: 1 }), "{events:?}");
+    // without the content, the function returns when the connection is lost
+    assert_eq!(
+        p.subscribe("main", "/y/**", SubOptions::local()).unwrap(),
+        2
+    );
+    assert!(!p.connected());
+    assert_eq!(p.read("main", "/y").unwrap().yaml, None);
+    hub.join().unwrap();
+}

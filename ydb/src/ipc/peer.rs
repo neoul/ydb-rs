@@ -127,8 +127,7 @@ pub enum Incoming {
         /// The top of the stale data.
         path: String,
     },
-    /// The subscription is active, and its content of now is complete. It comes one time
-    /// after `subscribe`, and one time each time the peer connected again.
+    /// The initial content of the subscription is complete.
     Synced {
         /// The subscription.
         sub: u64,
@@ -169,7 +168,7 @@ pub enum Incoming {
 /// keeps no data in the peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubOptions {
-    /// The current content comes first, then `Synced`. Without it, `Synced` comes alone.
+    /// The current content comes first, then `Synced`.
     pub initial: bool,
     /// The peer keeps the data, for [`Peer::read`]. The current content always comes
     /// first then.
@@ -276,7 +275,7 @@ pub enum Request {
         datastore: String,
         /// The paths to watch.
         pattern: String,
-        /// Send the current content first, then `Synced`. Without it, `Synced` comes alone.
+        /// Send the current content first, then `Synced`.
         initial: bool,
         /// Keep the data in the peer, for [`Peer::read`]. The current content always
         /// comes first then.
@@ -395,6 +394,8 @@ struct SubRecord {
     id: u64,
     datastore: String,
     pattern: String,
+    initial: bool,
+    local: bool,
 }
 
 /// What the peer does when the hub accepts a request.
@@ -797,9 +798,7 @@ impl Peer {
             let op = Operation::Subscribe {
                 datastore: s.datastore,
                 path: s.pattern,
-                // also for a subscription without it: it missed the changes of the time
-                // without a connection
-                initial: true,
+                initial: s.initial || s.local,
                 tags: true,
             };
             self.local.again(s.id);
@@ -1300,6 +1299,10 @@ impl Peer {
             Request::Unsubscribe { sub } => Some(*sub),
             _ => None,
         };
+        let asked = match &request {
+            Request::Subscribe { initial, local, .. } => (*initial, *local),
+            _ => (false, false),
+        };
         let (op, kind, timeout) = operation(request)?;
         let note = match &op {
             Operation::Claim {
@@ -1323,6 +1326,8 @@ impl Peer {
                 id: 0,
                 datastore: datastore.clone(),
                 pattern: path.clone(),
+                initial: asked.0,
+                local: asked.1,
             }),
             _ => Note::None,
         };
@@ -1539,12 +1544,12 @@ impl Peer {
     }
 
     /// Subscribe to `pattern`; the returned number tags what arrives for it.
-    /// With `initial`, the current content comes first, then `Synced`. Without it,
-    /// `Synced` comes alone. With `local`, the
+    /// With `initial`, the current content comes first, then `Synced`. With `local`, the
     /// peer also keeps the data for [`Peer::read`] (docs/local-data-design.md): the
     /// current content always comes first then, the peer keeps only what the pattern
     /// matches, and two local subscriptions of one datastore must not be able to have the
-    /// same data.
+    /// same data. With `local`, the function returns when the content is in the peer. It
+    /// also returns if the connection is lost before that, or after 10 s.
     pub fn subscribe(
         &mut self,
         datastore: &str,
@@ -1557,7 +1562,16 @@ impl Peer {
             initial: options.initial,
             local: options.local,
         };
-        self.ask(request).map(|(id, _)| id)
+        let (sub, _) = self.ask(request)?;
+        // the local data is complete when the function returns
+        let end = Instant::now() + REPLY_TIMEOUT;
+        while options.local && !self.local.complete(sub) && self.link == Link::Up {
+            let now = Instant::now();
+            if now >= end || self.pump(now + Duration::from_millis(200)).is_err() {
+                break;
+            }
+        }
+        Ok(sub)
     }
 
     /// The data that the peer keeps at `path`, a path without a wildcard. No message goes

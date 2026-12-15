@@ -284,6 +284,12 @@ impl Local {
         }
     }
 
+    /// True if the local subscription `sub` does not wait for its content of now.
+    pub(crate) fn complete(&self, sub: u64) -> bool {
+        let mut kept = self.trees.values().flat_map(|t| &t.kept);
+        kept.find(|k| k.sub == sub).is_none_or(|k| k.synced)
+    }
+
     /// The content of now of `sub` is complete.
     pub(crate) fn synced(&mut self, sub: u64) {
         for tree in self.trees.values_mut() {

@@ -1675,12 +1675,8 @@ fn the_fd_is_readable_only_when_something_arrived() {
     let hub = Hub::start(HubOptions::default());
     let (mut ui, mut a) = (hub.peer("ui"), hub.peer("a"));
     a.claim("main", "/x", 0, "stale").unwrap();
-    let sub = ui
-        .subscribe("main", "/x/**", SubOptions::no_initial())
+    ui.subscribe("main", "/x/**", SubOptions::no_initial())
         .unwrap();
-    // the subscription is active
-    assert!(readable(ui.fd(), Duration::from_secs(2)), "synced");
-    assert_eq!(ui.poll(Duration::ZERO).unwrap(), [Incoming::Synced { sub }]);
     assert!(
         !readable(ui.fd(), Duration::from_millis(100)),
         "nothing yet"
@@ -1703,10 +1699,7 @@ fn what_arrived_during_a_call_makes_the_fd_readable() {
     a.merge("main", "/x/y", "1", false).unwrap();
     assert!(readable(a.fd(), Duration::from_millis(100)));
     let got = a.poll(Duration::ZERO).unwrap();
-    assert!(
-        matches!(got[..], [Incoming::Synced { .. }, Incoming::Change { .. }]),
-        "{got:?}"
-    );
+    assert!(matches!(got[..], [Incoming::Change { .. }]), "{got:?}");
     assert!(!readable(a.fd(), Duration::from_millis(100)));
 }
 

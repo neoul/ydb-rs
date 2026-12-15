@@ -99,9 +99,6 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
-- **A peer that connects again gets the content of now for each subscription**, then
-  `synced`, also for a subscription that the program made without the content. Each
-  subscription gets `synced` one time after `subscribe`, as before this release.
 - **`YDBX_ABI_VERSION` is 4.** `ydbx_options` has the new member `reconnect` at its end.
   Build a C program again with the new header. `ydbx_options_init` sets the member to 0.
 - **A write changes only the data of its owner.** In an `owner` datastore, an `edit` at a
@@ -118,6 +115,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `0` meant "no content" before. A `ydbx_request` has the same flags and no member
   `initial`. So the ABI version is 3. In Go and C++, `Subscribe` and `subscribe` take a
   `SubOptions`. Python has the new argument `local` after `initial`.
+- **No `synced` without the initial content.** A subscription with `initial: false` gets
+  no `synced` notification. Before, the hub sent one with no content before it.
 - **One tag handle.** The tags of the node types have the handle `!ydb!`, as the delete
   marker has: `!ydb!list:name`, `!ydb!leaf-list`, `!ydb!uint16`. The prefix of the handle is
   `tag:github.com/neoul/ydb-rs/`. The handle `!yang!` and the prefix of libydb have no
@@ -162,6 +161,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A local `subscribe` returned at the reply of the hub. A `read` directly after it had
+  no data if the content of now came later. The function now returns when the content is
+  in the peer.
 - A write of a peer or the hub to a closed socket no longer raises `SIGPIPE`. The signal
   ended a program that did not ignore it, such as a C program.
 - **Hub paths:** the hub compares claims, subscriptions and stale marks by the node, not by the

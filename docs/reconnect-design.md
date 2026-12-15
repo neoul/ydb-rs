@@ -114,12 +114,7 @@ of now of a subscription can come before `Connected` or after it.
   error. The same occurs if the hub did not yet see that the old connection ended. This is
   possible with TCP. A unix socket tells the hub at once. The program gets no event for
   it. The local tree then shows the data of the hub.
-- Each subscription gets the content of now again and then `synced`, also a subscription
-  that the program made without the content. It missed the changes of the time without a
-  connection. For a subscription that is not local, the content does not tell what was
-  deleted. So the program replaces what it has with the changes between `Connected` and
-  `Synced`.
-- For a local subscription the peer does this itself. Before the peer merges the first
+- A local subscription gets the content of now again. Before the peer merges the first
   `change`, it removes the data that this subscription holds. A `synced` without a
   `change` removes it too. The data of other subscriptions stays. So the local tree is
   equal to the hub again, also after a refusal.
@@ -224,7 +219,11 @@ package has a test of the call that is cancelled at the loss.
 - A refusal at the restore drops all changes of that claim from the time without a
   connection, also if only one value is wrong.
 - No list of the changes that were lost by a refusal.
-- A subscription that is not local does not learn what was deleted in the time without a
+- A subscription without the content of now misses the changes of the time without a
+  connection. This stays (owner, 2026-12-15): such a subscription never gets the content
+  and never gets `synced`, also not at the restore. A program that needs the data of now
+  reads it with `get` when it gets `Connected`. A `get` that is larger than `max_frame`
+  is an error for that request only. A content of now that is too large closes the
   connection.
 - A write while the connection is lost has no size limit and is not saved to disk.
 - The other peers see the writes of the time without a connection as one `replace`.

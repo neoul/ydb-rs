@@ -203,7 +203,7 @@ void ydbx_content_free(ydbx_content *content);
 ydbx_status ydbx_event_send(ydbx_peer *peer, const char *datastore, const char *path,
                             const char *yaml);
 /* Subscribe. With the flags 0, the content of now comes first, then the event of kind
- * synced. With YDBX_NO_INITIAL, synced comes alone. With YDBX_LOCAL, the peer also keeps the data: it keeps only what the pattern
+ * synced. With YDBX_LOCAL, the peer also keeps the data: it keeps only what the pattern
  * matches, and two local subscriptions must not be able to have the same data. */
 ydbx_status ydbx_subscribe(ydbx_peer *peer, const char *datastore, const char *pattern,
                            unsigned flags, uint64_t *sub);

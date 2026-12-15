@@ -335,13 +335,12 @@ fn the_options_of_subscribe_say_what_comes_first_and_what_is_kept() {
         ui.read("main", "/a/x").unwrap().yaml.as_deref(),
         Some("1\n")
     );
-    // without the content of now, `Synced` comes alone
+    // without the content of now, nothing comes before the first change: no `Synced`
     let mut late = hub.peer("late");
-    let sub = late
-        .subscribe("main", "/a/**", SubOptions::no_initial())
+    late.subscribe("main", "/a/**", SubOptions::no_initial())
         .unwrap();
     let first = late.poll(std::time::Duration::from_millis(100)).unwrap();
-    assert_eq!(first, [Incoming::Synced { sub }]);
+    assert!(first.is_empty(), "{first:?}");
     invalid(late.read("main", "/a/x"));
 }
 

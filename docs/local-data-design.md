@@ -109,7 +109,9 @@ A subscription without `local` works as today.
   so the peer cuts off the rest. The key leaves of a list entry stay. A read of a path
   above the matched data gives only the kept part.
 - A local subscription always asks for the content of now and for tags. It is complete
-  after `synced`. The program gets the events as it does without `local`.
+  after `synced`. The function `subscribe` returns then, so a read directly after it has
+  the data. A subscribe that does not block (`start`) has the data after the event
+  `Synced`. The program gets the events as it does without `local`.
 - A `change` merges its payload at its path, or deletes the path.
 - The peer changes the tree when it reads a message from the socket. This also happens
   while a function of `Peer` waits. So `read` can be newer than the last event that the

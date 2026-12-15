@@ -823,7 +823,7 @@ type SubOptions struct {
 }
 
 // Subscribe asks for the changes and events that match pattern. The data of now comes
-// first, then Synced. With NoInitial, Synced comes alone. With Local, the peer also keeps the data:
+// first, then Synced, unless NoInitial is set. With Local, the peer also keeps the data:
 // the data of now always comes first then, and two local subscriptions must not be able
 // to have the same data.
 func (p *Peer) Subscribe(datastore, pattern string, o SubOptions) (uint64, error) {
