@@ -64,3 +64,17 @@ test("a call without an answer is cancelled before the loss is told", async (t) 
   await next(p, "lost");
   await assert.rejects(reply);
 });
+
+test("a claim behind another one learns its state", async (t) => {
+  const hub = await Hub.start(t);
+  const first = await hub.peer(t, "first");
+  const second = await hub.peer(t, "second");
+  await first.claim("main", "/x", { priority: 10 });
+  await second.claim("main", "/x", { priority: 5, preempt: false });
+  const told = await next(second, "owner");
+  assert.deepEqual([told.owner, told.datastore, told.path], [false, "main", "/x"]);
+  await refused(second.merge("main", "/x/v", "1"), "remote", "not_owner");
+  await first.close();
+  assert.equal((await next(second, "owner")).owner, true);
+  await second.merge("main", "/x/v", "1");
+});

@@ -38,7 +38,7 @@ Who writes the data of a provider again:
 |---|---|---|
 | A | The program writes again when it gets `Connected` | Simple. Each provider program must handle the event. |
 | **Chosen (owner)** | The peer writes again from the local tree. While the connection is lost, a write goes into the local tree without a check, and the hub checks it later | The program does nothing. It also restores a hub that started again without data. A refusal comes later, as an event. |
-| Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. |
+| Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. A smaller form is a proposal now: [peer-schema-design.md](peer-schema-design.md). |
 
 A request that waits for its reply is not sent again. The hub possibly applied it before
 the connection ended. A second `create` or an edit with `if_version` then gives a different
@@ -174,7 +174,7 @@ Without `reconnect`, nothing changes: no `Lost` event, and each function gives
 | Go | field `Reconnect` of `Options` | `Lost`, `Connected` | `Connected()` |
 | Node | option `reconnect` | `"lost"`, `"connected"` | `connected` |
 
-`ydbx_options` has the member, so `YDBX_ABI_VERSION` is 4. Without `reconnect`, Go closes
+`ydbx_options` has the member, so `YDBX_ABI_VERSION` changed (the header has its value). Without `reconnect`, Go closes
 `Events` and Node ends `nextEvent` when the connection ends. With `reconnect` they stay
 open. After `Connected`, the id of the peer is the new one in each language. In C, a
 pointer from `ydbx_id` before the loss stays valid until `ydbx_close`.
@@ -208,8 +208,7 @@ package has a test of the call that is cancelled at the loss.
   ([architecture.md](architecture.md), O8).
 - The peer does not check a write while the connection is lost against a schema, and it
   does not add `ordered-by user` positions (`insert`).
-- The program gets no event if the hub drops the restore of its data, because another
-  provider is the owner now.
+  [peer-schema-design.md](peer-schema-design.md) proposes the check.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the
   connection. The peer then tries again each 5 s without an end.
 - A TCP try to connect can block the function for as long as the operating system waits.
@@ -219,6 +218,10 @@ package has a test of the call that is cancelled at the loss.
   connection, also if only one value is wrong.
 - No list of the changes that were lost by a refusal.
 - A subscription without the content of now misses the changes of the time without a
+  connection. This stays (owner, 2026-12-15): such a subscription never gets the content
+  and never gets `synced`, also not at the restore. A program that needs the data of now
+  reads it with `get` when it gets `Connected`. A `get` that is larger than `max_frame`
+  is an error for that request only. A content of now that is too large closes the
   connection.
 - A write while the connection is lost has no size limit and is not saved to disk.
 - The other peers see the writes of the time without a connection as one `replace`.

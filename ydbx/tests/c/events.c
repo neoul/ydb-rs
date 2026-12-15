@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     ydbx_peer *p = join(argv[1], "c-provider");
     ydbx_peer *ui = join(argv[1], "c-ui");
-    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_REMOVE));
+    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_REMOVE, 0));
     CHECK(ydbx_fd(p) >= 0 && ydbx_fd(NULL) == -1);
 
     uint64_t sub = 0;
@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
     CHECK(cancelled(p));
 
     /* the data of a provider that is gone */
-    OK(ydbx_claim(p, "main", "/x/s", 0, YDBX_ON_LOST_STALE));
+    OK(ydbx_claim(p, "main", "/x/s", 0, YDBX_ON_LOST_STALE, 0));
     OK(ydbx_merge(p, "main", "/x/s", "1", 0));
     ydbx_close(p);
     e = next(ui, YDBX_EVENT_STALE, &keep);

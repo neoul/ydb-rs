@@ -35,8 +35,8 @@ int main(int argc, char **argv) {
 
     FAILS(ydbx_merge(p, "main", "/x", "1", 0), YDBX_REMOTE, "not_owner");
     OK(ydbx_merge(p, "main", "/x", "1", YDBX_IGNORE_NOT_OWNER));
-    FAILS(ydbx_claim(p, "main", "/x", 0, 99), YDBX_INVALID, NULL);
-    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE));
+    FAILS(ydbx_claim(p, "main", "/x", 0, 99, 0), YDBX_INVALID, NULL);
+    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE, 0));
     OK(ydbx_merge(p, "main", "/x/y", "text with spaces", 0));
     FAILS(ydbx_merge(p, "main", "/x", "[", 0), YDBX_INVALID, NULL);
     FAILS(ydbx_merge(p, "main", NULL, "1", 0), YDBX_INVALID, NULL);

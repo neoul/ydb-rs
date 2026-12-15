@@ -15,7 +15,7 @@ int main(int argc, char **argv) {
     ydbx_content *c = NULL;
     uint64_t sub = 0, other = 0;
 
-    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE));
+    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE, 0));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
 
     /* nothing is kept yet */

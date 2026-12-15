@@ -226,7 +226,8 @@ fn the_claims_and_the_subscriptions_are_there_again() {
     until(&mut p, lost);
 
     let _hub = run(&addr, saved());
-    // the subscription with the content of now gets it again
+    // the subscription with the content of now gets it again, and the one without it gets
+    // nothing: three events in all
     let mut events = Vec::new();
     while !(events.iter().any(connected) && events.contains(&Incoming::Synced { sub: first })) {
         events.extend(until(&mut p, |_| true));
@@ -697,4 +698,106 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
         Some("9000\n")
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn owner_of(i: &Incoming, state: bool) -> bool {
+    matches!(i, Incoming::Owner { datastore, path, owner }
+        if datastore == "main" && path == "/svc" && *owner == state)
+}
+
+#[test]
+fn a_claim_without_preempt_does_not_take_the_path_back_after_a_loss() {
+    // the new hub lets a claim wait at once
+    let owner = || HubOptions {
+        preempt_grace_ms: 0,
+        ..owner()
+    };
+    for preempt in [false, true] {
+        let addr = address();
+        let hub = run(&addr, owner());
+        let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
+        primary
+            .claim_with("main", "/svc", 10, "stale", preempt)
+            .unwrap();
+        backup.claim("main", "/svc", 5, "stale").unwrap();
+        // the claim with the lower priority learns that it is not the owner
+        let told = until(&mut backup, |i| owner_of(i, false));
+        assert_eq!(told.len(), 1, "{told:?}");
+        primary.merge("main", "/svc/by", "primary", false).unwrap();
+        assert_eq!(
+            code(backup.merge("main", "/svc/by", "backup", false)),
+            "not_owner"
+        );
+        drop(hub);
+        until(&mut primary, lost);
+        until(&mut backup, lost);
+
+        // the backup connects first, so it is the owner at the new hub
+        let _hub = run(&addr, owner());
+        let events = until(&mut backup, connected);
+        assert!(
+            !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
+            "{events:?}"
+        );
+        backup.merge("main", "/svc/by", "backup", false).unwrap();
+        let events = until(&mut primary, connected);
+        if preempt {
+            // the higher priority takes the path back
+            assert!(
+                !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
+                "{events:?}"
+            );
+            until(&mut backup, |i| owner_of(i, false));
+            primary.merge("main", "/svc/by", "primary", false).unwrap();
+            continue;
+        }
+        // the primary waits
+        assert!(events.iter().any(|i| owner_of(i, false)), "{events:?}");
+        assert_eq!(
+            code(primary.merge("main", "/svc/by", "primary", false)),
+            "not_owner"
+        );
+        assert_eq!(backup.poll(Duration::from_millis(100)).unwrap(), []);
+        // it takes over when the owner is lost
+        drop(backup);
+        let told = until(&mut primary, |i| owner_of(i, true));
+        assert_eq!(told.len(), 1, "{told:?}");
+        primary.merge("main", "/svc/by", "primary", false).unwrap();
+        let now = primary.get("main", "/svc/by").unwrap().yaml;
+        assert_eq!(now.as_deref(), Some("primary\n"));
+    }
+}
+
+#[test]
+fn a_hub_that_started_a_short_time_ago_gives_the_path_to_the_higher_priority() {
+    // The default: for 10 s after its start, the hub follows the priority.
+    let addr = address();
+    let hub = run(&addr, owner());
+    let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
+    primary
+        .claim_with("main", "/svc", 10, "stale", false)
+        .unwrap();
+    backup
+        .claim_with("main", "/svc", 5, "stale", false)
+        .unwrap();
+    until(&mut backup, |i| owner_of(i, false));
+    drop(hub);
+    until(&mut primary, lost);
+    until(&mut backup, lost);
+
+    // the backup connects first, but the primary gets the path back
+    let _hub = run(&addr, owner());
+    until(&mut backup, connected);
+    backup.merge("main", "/svc/by", "backup", false).unwrap();
+    let events = until(&mut primary, connected);
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
+        "{events:?}"
+    );
+    until(&mut backup, |i| owner_of(i, false));
+    primary.merge("main", "/svc/by", "primary", false).unwrap();
+    assert_eq!(
+        code(backup.merge("main", "/svc/by", "backup", false)),
+        "not_owner"
+    );
 }

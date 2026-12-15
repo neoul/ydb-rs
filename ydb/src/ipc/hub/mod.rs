@@ -97,6 +97,8 @@ pub(crate) struct Hub {
     dirty: HashSet<String>,
     /// Makes the versions of this run different from those of each other run.
     run: String,
+    /// When the hub started.
+    started: Instant,
 }
 
 /// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
@@ -229,6 +231,7 @@ impl Hub {
             reqs: Requests::default(),
             dirty: HashSet::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
+            started: Instant::now(),
         };
         hub.fill_candidates()?;
         Ok(hub)
@@ -416,13 +419,36 @@ impl Hub {
                 path,
                 priority,
                 on_lost,
+                preempt,
+                restore,
             } => {
-                let r = self.claim(peer, &datastore, &path, priority, on_lost);
-                self.reply(out, conn, id, r, now);
+                // A hub that started a short time ago has no claims from before. Each peer
+                // connects again then, and the first one is not the owner from before. So
+                // the hub follows the priority for that time (docs/preempt-design.md).
+                let grace = Duration::from_millis(self.cfg.preempt_grace_ms);
+                let young = now.saturating_duration_since(self.started) < grace;
+                let yields = restore && !preempt && !young;
+                let r = self.claim(peer, &datastore, &path, priority, on_lost, yields);
+                // The state of the claim comes before the reply. So a peer that makes its
+                // claims again knows the state when all the replies are there.
+                let reply = r.as_ref().map(|_| None).map_err(Clone::clone);
+                if let Ok(told) = r {
+                    self.tell_owners(out, told, now);
+                }
+                self.reply(out, conn, id, reply, now);
             }
             Operation::Unclaim { datastore, path } => {
                 let r = self.unclaim(out, peer, &datastore, &path, now);
-                self.reply(out, conn, id, r.map(|_| None), now);
+                self.reply(
+                    out,
+                    conn,
+                    id,
+                    r.as_ref().map(|_| None).map_err(Clone::clone),
+                    now,
+                );
+                if let Ok(told) = r {
+                    self.tell_owners(out, told, now);
+                }
             }
             Operation::Edit {
                 datastore,
@@ -558,8 +584,10 @@ impl Hub {
             );
             self.send(&mut out, p.requester_conn, &m, now);
         }
+        let before = self.holders_of(&peer);
         let claims = self.claims.remove_peer(&peer);
         self.released(&mut out, claims, now);
+        self.tell_owners(&mut out, before, now);
         out
     }
 

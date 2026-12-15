@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
     INVALID(ydbx_get_datastores(NULL, NULL));
     INVALID(ydbx_get_datastores(p, NULL));
     INVALID(ydbx_list_peers(p, NULL, NULL));
-    INVALID(ydbx_claim(none, "main", "/x", 0, YDBX_ON_LOST_KEEP));
+    INVALID(ydbx_claim(none, "main", "/x", 0, YDBX_ON_LOST_KEEP, 0));
     INVALID(ydbx_unclaim(p, NULL, "/x"));
     INVALID(ydbx_lock(p, NULL));
     INVALID(ydbx_unlock(none, "shared"));
@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
     o.provider = 0;
     OK(ydbx_connect(argv[1], &o, &none));
     CHECK(ydbx_lease_ms(none) == 2000);
-    FAILS(ydbx_claim(none, "main", "/x", 0, YDBX_ON_LOST_STALE), YDBX_REMOTE, "denied");
+    FAILS(ydbx_claim(none, "main", "/x", 0, YDBX_ON_LOST_STALE, 0), YDBX_REMOTE, "denied");
     ydbx_close(none);
 
     ydbx_close(p);

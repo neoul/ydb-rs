@@ -32,7 +32,7 @@ int main(int argc, char **argv) {
     check(ydbx_connect(addr, &options, &peer), "connect");
 
     /* the data goes when this program goes */
-    check(ydbx_claim(peer, "main", "/demo", 0, YDBX_ON_LOST_REMOVE), "claim");
+    check(ydbx_claim(peer, "main", "/demo", 0, YDBX_ON_LOST_REMOVE, 0), "claim");
     check(ydbx_merge(peer, "main", "/demo", "{level: 1}", 0), "merge");
     puts("ready");
     fflush(stdout);

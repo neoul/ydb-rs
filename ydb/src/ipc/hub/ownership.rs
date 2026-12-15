@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// The owner of a claimed path before a change of the claims.
+pub(super) struct Held {
+    datastore: String,
+    path: Vec<String>,
+    owner: Option<String>,
+    /// The peer of a claim that the change adds.
+    new: Option<String>,
+}
+
 impl Hub {
     pub(super) fn claim(
         &mut self,
@@ -10,7 +19,8 @@ impl Hub {
         path: &str,
         priority: i64,
         on_lost: OnLost,
-    ) -> Result<Option<Value>, (Code, String)> {
+        yields: bool,
+    ) -> Result<Vec<Held>, (Code, String)> {
         self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         let is_provider = self
@@ -21,8 +31,67 @@ impl Hub {
             return Err((Code::Denied, "the peer did not say it is a provider".into()));
         }
         self.path_in_schema(datastore, &p)?;
-        self.claims.add(peer, datastore, p, priority, on_lost);
-        Ok(None)
+        let mut held = Held {
+            datastore: datastore.to_owned(),
+            owner: self.claims.holder(datastore, &p).map(|c| c.peer.clone()),
+            path: p.clone(),
+            new: None,
+        };
+        if self
+            .claims
+            .add(peer, datastore, p, priority, on_lost, yields)
+        {
+            held.new = Some(peer.to_owned());
+        }
+        Ok(vec![held])
+    }
+
+    /// The owner of the path of each claim of `peer`, before the claims go away.
+    pub(super) fn holders_of(&self, peer: &str) -> Vec<Held> {
+        let of = self.claims.of(peer);
+        of.map(|c| Held {
+            datastore: c.datastore.clone(),
+            owner: self
+                .claims
+                .holder(&c.datastore, &c.path)
+                .map(|h| h.peer.clone()),
+            path: c.path.clone(),
+            new: None,
+        })
+        .collect()
+    }
+
+    /// Tell the providers whose state on a path changed (docs/preempt-design.md). A
+    /// provider is the owner of its path if the hub does not tell it another thing.
+    pub(super) fn tell_owners(&mut self, out: &mut Vec<Out>, before: Vec<Held>, now: Instant) {
+        for held in before {
+            let (datastore, path) = (&held.datastore, &held.path);
+            let owner = self.claims.holder(datastore, path).map(|c| c.peer.clone());
+            let mut told: Vec<(String, bool)> = Vec::new();
+            if owner != held.owner {
+                // the old owner has its claim and lost the path
+                let old = held.owner.clone();
+                let old = old.filter(|o| self.claims.has(o, datastore, path));
+                told.extend(old.map(|o| (o, false)));
+                // a claim that was behind another one is the owner now
+                let took = owner.clone().filter(|o| held.new.as_ref() != Some(o));
+                told.extend(took.map(|o| (o, true)));
+            }
+            // a new claim that is not the owner
+            let behind = held.new.clone().filter(|n| owner.as_ref() != Some(n));
+            told.extend(behind.map(|n| (n, false)));
+            for (peer, owner) in told {
+                let Some(&conn) = self.by_peer.get(&peer) else {
+                    continue;
+                };
+                let notice = Notice::Owner {
+                    datastore: datastore.clone(),
+                    path: self.shown(datastore, path),
+                    owner,
+                };
+                self.send(out, conn, &Message::Notify { sub: 0, notice }, now);
+            }
+        }
     }
 
     pub(super) fn unclaim(
@@ -32,15 +101,21 @@ impl Hub {
         datastore: &str,
         path: &str,
         now: Instant,
-    ) -> Result<(), (Code, String)> {
+    ) -> Result<Vec<Held>, (Code, String)> {
         self.owner_only(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
+        let held = Held {
+            datastore: datastore.to_owned(),
+            owner: self.claims.holder(datastore, &p).map(|c| c.peer.clone()),
+            path: p.clone(),
+            new: None,
+        };
         let c = self.claims.remove(peer, datastore, &p).ok_or((
             Code::BadValue,
             format!("`{path}` is not claimed by this peer"),
         ))?;
         self.released(out, vec![c], now);
-        Ok(())
+        Ok(vec![held])
     }
 
     /// Claims were given up or lost: where nobody else claims the same path,

@@ -1304,14 +1304,15 @@ fn max_frame_is_16_mib_unless_set_and_at_most_32_mib() {
 fn a_peer_and_a_hub_set_to_32_mib_move_more_than_16_mib() {
     let hub = frame_hub(32 * MIB);
     let mut a = hub.peer_with_max_frame("a", 32 * MIB);
-    let mut default = hub.peer("b");
     let long = "x".repeat(17 * MIB);
     a.merge("running", "/long", &long, false).unwrap();
     assert_eq!(
         a.get("running", "/long").unwrap().yaml.unwrap().trim(),
         long
     );
-    // a peer with the default still takes no more than 16 MiB
+    // A peer with the default still takes no more than 16 MiB. It connects now: the work
+    // above can take longer than the lease of a peer that sends nothing.
+    let mut default = hub.peer("b");
     let refused = default.get("running", "/long").unwrap_err();
     assert_eq!(code(refused), "bad_value");
 }

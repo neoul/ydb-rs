@@ -128,7 +128,7 @@ The **write permission** of a datastore tells who can change its content.
 A setting follows the datastore name of `yhub`, for example `-D NAME:schema=dev`. The other
 options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore` (default
 `main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--daemon`, `--pid-file`,
-`--log-file`, `--verbose` and the lease and heartbeat options. `yhub --help` shows all of them.
+`--log-file`, `--verbose`, `--preempt-grace` and the lease and heartbeat options. `yhub --help` shows all of them.
 
 ### Operations
 
@@ -151,7 +151,7 @@ a lock or a claim ends.
 | `unsubscribe` | `sub` | optional | hub | both |
 | `peers` | `name` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version` | optional | hub | both |
-| `claim` | `datastore`, `path`, `priority`, `on_lost` | optional | hub | `owner` |
+| `claim` | `datastore`, `path`, `priority`, `on_lost`, `preempt`, `restore` | optional | hub | `owner` |
 | `unclaim` | `datastore`, `path` | optional | hub | `owner` |
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms` | needed | owner of the path | `owner` |
@@ -235,6 +235,7 @@ then take 3 to 4 µs.
 | `event` | `datastore`, `path`, `payload` | the owner sent an event | no, only subscribers that exist now get it |
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
 | `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
+| `owner` | `datastore`, `path`, `owner` | the peer is, or is not, the owner of the path of its claim ([preempt-design.md](preempt-design.md)). `sub` is 0. | no |
 
 The order for one subscription: `reply`, `change`, `stale`, `synced`, then live notifications.
 
@@ -265,6 +266,8 @@ mid: 12        # optional
   alive ones owns it, as DDS `OWNERSHIP` `EXCLUSIVE` does; the owner changes when a higher-priority
   claim appears, when priorities change or when the owner is lost. (Decided; DDS behavior
   taken from vendor documentation, not from the OMG text.)
+- A claim that a peer makes again after a loss, with `preempt: false`, waits behind each
+  other claim on its path ([preempt-design.md](preempt-design.md)).
 - Equal priorities: the claim made first keeps ownership; later claims queue behind it in
   order and take over in that order when the owner is lost. (My call: the owner does not flap.
   DDS breaks ties differently, by writer GUID as far as I know; not read in the OMG text.)
