@@ -122,3 +122,73 @@ fn an_interface_without_a_type_or_with_an_mtu_out_of_range_is_refused() {
         )
         .is_err());
 }
+
+/// The cut of a schema goes to a peer as text and comes back as the same cut
+/// (docs/peer-schema-design.md). The test prints the size and the time of each cut.
+#[test]
+fn the_cut_of_each_kept_module_survives_writing_and_reading() {
+    let mut with_data = 0;
+    for e in std::fs::read_dir(dir()).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".yang") {
+            continue;
+        }
+        let s = loaded(&name);
+        let start = std::time::Instant::now();
+        let cut = s.cut("/**").unwrap();
+        let took = start.elapsed();
+        let text = cut.to_yaml();
+        println!("{name}: {} bytes, {took:?}", text.len());
+        let again = SchemaSet::from_cut(&ydb::Node::from_yaml(&text).unwrap())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(again.cut("/**").unwrap().to_yaml(), text, "{name}");
+        with_data += usize::from(cut.get("nodes").is_some());
+    }
+    assert!(with_data >= 3, "modules with data nodes: {with_data}");
+}
+
+#[test]
+fn the_cut_of_the_interfaces_refuses_what_the_modules_refuse() {
+    let s = loaded("ietf-ip@2018-02-22.yang");
+    let cut = s.cut("/interfaces/interface/*/mtu").unwrap();
+    let small = cut.to_yaml().len();
+    assert!(small < s.cut("/**").unwrap().to_yaml().len() / 4, "{small}");
+    let peer = SchemaSet::from_cut(&s.cut("/interfaces/**").unwrap()).unwrap();
+    let check = |set: &SchemaSet, path: &str, yaml: &str| {
+        let at = ydb::path::Path::parse(path).unwrap();
+        let mut node = ydb::Node::from_yaml(yaml).unwrap();
+        set.check_path(&at)
+            .and_then(|()| set.annotate(&mut node, &at, true))
+            .map_err(|e| e.to_string())
+    };
+    for (path, yaml) in [
+        (
+            "/interfaces/interface[name=eth0]/type",
+            "iana-if-type:ethernetCsmacd",
+        ),
+        ("/interfaces/interface[name=eth0]/ipv4/mtu", "1500"),
+        ("/interfaces/interface[name=eth0]/ipv4/mtu", "67"),
+        (
+            "/interfaces/interface[name=eth0]/ipv4/address[ip=192.0.2.1]/prefix-length",
+            "24",
+        ),
+        (
+            "/interfaces/interface[name=eth0]/ipv4/address[ip=192.0.2.1]/prefix-length",
+            "33",
+        ),
+        (
+            "/interfaces/interface[name=eth0]/ipv4/address[ip=192.0.2.999]/prefix-length",
+            "24",
+        ),
+        ("/interfaces/interface[name=eth0]/enabled", "maybe"),
+        ("/interfaces/interface[name=eth0]/type", "no-such-type"),
+    ] {
+        assert_eq!(
+            check(&peer, path, yaml).is_ok(),
+            check(&s, path, yaml).is_ok(),
+            "{path} {yaml}"
+        );
+    }
+    assert!(check(&peer, "/interfaces/interface[name=eth0]/ipv4/mtu", "67").is_err());
+    assert!(check(&peer, "/interfaces/interface[name=eth0]/ipv4/mtu", "1500").is_ok());
+}

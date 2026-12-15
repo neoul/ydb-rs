@@ -471,3 +471,152 @@ fn a_local_subscribe_returns_when_the_content_of_now_is_in_the_peer() {
     assert_eq!(p.read("main", "/y").unwrap().yaml, None);
     hub.join().unwrap();
 }
+
+#[test]
+fn a_local_subscription_keeps_the_cut_of_the_schema_and_checks_a_write_with_it() {
+    let (l, addr) = listen("cut");
+    let hub = std::thread::spawn(move || {
+        let content = |c: &mut Conn, schema: Option<Notice>| {
+            let notify = |notice| Message::Notify { sub: 2, notice };
+            if let Some(schema) = schema {
+                c.send(&notify(schema));
+            }
+            c.send(&notify(Notice::Change {
+                datastore: "main".into(),
+                path: "/x".into(),
+                delete: false,
+                payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+            }));
+            c.send(&notify(Notice::Synced));
+        };
+        let nodes = "- {name: x, module: m, kind: container, \
+                     children: [{name: a, kind: leaf, type: {base: uint8}}]}";
+        let nodes = wire::parse(nodes, &wire::Limits::default()).unwrap();
+        let mut seen = Vec::new();
+        // the hub sends the cut
+        let mut c = accept(&l);
+        c.welcome();
+        seen.push(c.accept_requests(SHORT));
+        let digest = || "00000000000000d1".to_owned();
+        let cut = Notice::Schema {
+            digest: digest(),
+            nodes: Some(nodes),
+        };
+        content(&mut c, Some(cut));
+        drop(c);
+        // the peer has the cut: the hub sends the digest only
+        let mut c = accept(&l);
+        c.welcome();
+        seen.push(c.accept_requests(SHORT));
+        let same = Notice::Schema {
+            digest: digest(),
+            nodes: None,
+        };
+        content(&mut c, Some(same));
+        drop(c);
+        // the hub has no schema now
+        let mut c = accept(&l);
+        c.welcome();
+        seen.push(c.accept_requests(SHORT));
+        content(&mut c, None);
+        drop(c);
+        seen
+    });
+    let refused = |r: Result<(), Error>| match r {
+        Err(Error::Remote {
+            code,
+            detail: Some(d),
+            ..
+        }) => (code, d.error_tag.clone(), d.error_path.clone()),
+        other => panic!("{other:?}"),
+    };
+    let tag = |t: &str| Some(t.to_owned());
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
+    for _ in 0..2 {
+        until(&mut p, &Incoming::Lost);
+        // the write is refused at once, as the hub refuses it
+        assert_eq!(
+            refused(p.merge("main", "/x/a", "300", false)),
+            ("invalid".into(), tag("invalid-value"), tag("/x/a"))
+        );
+        assert_eq!(
+            refused(p.merge("main", "/x", "{a: 2, b: 1}", false)),
+            ("invalid".into(), tag("unknown-element"), tag("/x/b"))
+        );
+        assert_eq!(
+            p.read("main", "/x").unwrap().yaml.as_deref(),
+            Some("a: 1\n")
+        );
+        p.merge("main", "/x/a", "1", false).unwrap();
+        until(&mut p, &Incoming::Synced { sub: 2 });
+    }
+    // without a cut, the peer does not check
+    until(&mut p, &Incoming::Lost);
+    p.merge("main", "/x/a", "300", false).unwrap();
+    let seen = hub.join().unwrap();
+    let asked = |ops: &[Operation]| {
+        ops.iter().find_map(|o| match o {
+            Operation::Subscribe { schema, .. } => Some(schema.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(asked(&seen[0]), Some(tag("true")), "{seen:?}");
+    assert_eq!(asked(&seen[1]), Some(tag("00000000000000d1")), "{seen:?}");
+    assert_eq!(asked(&seen[2]), Some(tag("00000000000000d1")), "{seen:?}");
+}
+
+#[test]
+fn a_cut_that_the_peer_cannot_read_is_not_used() {
+    let (l, addr) = listen("bad-cut");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT);
+        let notify = |notice| Message::Notify { sub: 2, notice };
+        let nodes = wire::parse(
+            "- {name: x, module: m, kind: tree}",
+            &wire::Limits::default(),
+        );
+        c.send(&notify(Notice::Schema {
+            digest: "00000000000000d1".into(),
+            nodes: Some(nodes.unwrap()),
+        }));
+        c.send(&notify(Notice::Synced));
+        drop(c);
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT)
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
+    until(&mut p, &Incoming::Lost);
+    // the peer works as it does without a cut
+    p.merge("main", "/x/a", "300", false).unwrap();
+    until(&mut p, &Incoming::Connected);
+    let again = hub.join().unwrap();
+    let asked = again.iter().find_map(|o| match o {
+        Operation::Subscribe { schema, .. } => Some(schema.clone()),
+        _ => None,
+    });
+    assert_eq!(asked, Some(Some("true".to_owned())), "{again:?}");
+}
+
+#[test]
+fn a_subscription_that_is_not_local_does_not_ask_for_the_cut() {
+    let (l, addr) = listen("no-cut");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT)
+    });
+    let mut p = again(&addr);
+    p.subscribe("main", "/x/**", SubOptions::default()).unwrap();
+    let seen = hub.join().unwrap();
+    assert!(
+        matches!(&seen[..], [Operation::Subscribe { schema: None, .. }]),
+        "{seen:?}"
+    );
+}

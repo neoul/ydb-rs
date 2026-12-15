@@ -96,6 +96,9 @@ pub(crate) enum Operation {
         initial: bool,
         /// Send the tags of the lists in each payload (docs/local-data-design.md).
         tags: bool,
+        /// Send the cut of the schema before the content (docs/peer-schema-design.md).
+        /// `true`, or the digest of the cut that the peer has.
+        schema: Option<String>,
     },
     Unsubscribe {
         sub: u64,
@@ -297,6 +300,7 @@ impl Operation {
                 path: path()?,
                 initial: flag(v, "initial")?.unwrap_or(true),
                 tags: flag(v, "tags")?.unwrap_or(true),
+                schema: opt_text(v, "schema")?,
             },
             "unsubscribe" => Operation::Unsubscribe {
                 sub: num(v, "sub")?,
@@ -403,8 +407,12 @@ impl Operation {
                 path,
                 initial,
                 tags,
+                schema,
             } => {
                 at(m, datastore, path);
+                if let Some(schema) = schema {
+                    m.push(s("schema", schema));
+                }
                 if !initial {
                     m.push(s("initial", "false"));
                 }

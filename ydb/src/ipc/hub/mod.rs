@@ -474,7 +474,15 @@ impl Hub {
                 path,
                 initial,
                 tags,
-            } => self.subscribe(out, conn, asked, &datastore, &path, initial, tags, now),
+                schema,
+            } => {
+                let options = read::SubOptions {
+                    initial,
+                    tags,
+                    schema,
+                };
+                self.subscribe(out, conn, asked, &datastore, &path, options, now)
+            }
             Operation::Unsubscribe { sub } => {
                 let r = if self.subs.remove(conn, sub) {
                     Ok(None)

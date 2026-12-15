@@ -37,8 +37,8 @@ Who writes the data of a provider again:
 | | Approach | Result |
 |---|---|---|
 | A | The program writes again when it gets `Connected` | Simple. Each provider program must handle the event. |
-| **Chosen (owner)** | The peer writes again from the local tree. While the connection is lost, a write goes into the local tree without a check, and the hub checks it later | The program does nothing. It also restores a hub that started again without data. A refusal comes later, as an event. |
-| Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. A smaller form is a proposal now: [peer-schema-design.md](peer-schema-design.md). |
+| **Chosen (owner)** | The peer writes again from the local tree. While the connection is lost, a write goes into the local tree, and the hub checks it later | The program does nothing. It also restores a hub that started again without data. A refusal comes later, as an event. |
+| Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. A smaller form is built: the hub sends the cut of the schema, and the peer checks the types with it ([peer-schema-design.md](peer-schema-design.md)). |
 
 A request that waits for its reply is not sent again. The hub possibly applied it before
 the connection ended. A second `create` or an edit with `if_version` then gives a different
@@ -140,7 +140,9 @@ Rules of such a write:
 - `create` of data that exists and `delete` of data that does not exist are errors, with
   the codes of the hub (`exists`, `missing`).
 - A delete of a key leaf of a list entry is an error (`invalid`), as in a hub with a schema.
-- The peer does not check a type, a range or a `must`. The hub does at the restore.
+- With the cut of the schema, the peer checks a type and a range
+  ([peer-schema-design.md](peer-schema-design.md)). It does not check a `must`. The hub
+  checks all at the restore.
 - The peer knows a list from its tag in the local tree or from a key in the path
   (`if[name=e0]`). A sequence in the YAML for a node that has no tag of a list or a
   leaf-list is an error (`bad_value`): the peer cannot know the keys. The program then
@@ -206,9 +208,10 @@ package has a test of the call that is cancelled at the loss.
 - The CLI `ypeer` has no option for it.
 - One address only. A second hub to connect to is not planned here
   ([architecture.md](architecture.md), O8).
-- The peer does not check a write while the connection is lost against a schema, and it
-  does not add `ordered-by user` positions (`insert`).
-  [peer-schema-design.md](peer-schema-design.md) proposes the check.
+- While the connection is lost, the peer checks a write with the cut of the schema
+  ([peer-schema-design.md](peer-schema-design.md)): the types and the unknown nodes. It
+  does not check `must`, `when`, `mandatory` and `unique`, and it does not add
+  `ordered-by user` positions (`insert`). The hub checks these at the restore.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the
   connection. The peer then tries again each 5 s without an end.
 - A TCP try to connect can block the function for as long as the operating system waits.

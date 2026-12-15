@@ -19,7 +19,7 @@ use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
 use super::hub::path;
-use super::local::Local;
+use super::local::{Local, Refused};
 use super::message::{Code, Message, Notice, Reply};
 use super::op::{Ack, Change, EditKind, OnLost, Operation};
 use super::session::{Hello, Range, Role, Session};
@@ -818,6 +818,10 @@ impl Peer {
                 path: s.pattern,
                 initial: s.initial || s.local,
                 tags: true,
+                // the hub does not send a cut again that the peer has
+                schema: s
+                    .local
+                    .then(|| self.local.digest(s.id).unwrap_or("true".into())),
             };
             self.local.again(s.id);
             sent &= self.restore_with(Some(s.id), op, Restored::Sub(s.id));
@@ -1080,6 +1084,10 @@ impl Peer {
                 Notice::Synced => {
                     self.local.synced(sub);
                     Incoming::Synced { sub }
+                }
+                // the cut is for the library, not for the program
+                Notice::Schema { digest, nodes } => {
+                    return self.local.schema(sub, digest, nodes.as_ref());
                 }
                 Notice::Owner {
                     datastore,
@@ -1406,10 +1414,14 @@ impl Peer {
         self.next_id += 1;
         let result = match self.local.write(&datastore, &changes) {
             Ok(()) => Ok(Answer::Done),
-            Err((code, message)) => Err(ReplyError::Remote {
+            Err(Refused {
+                code,
+                message,
+                detail,
+            }) => Err(ReplyError::Remote {
                 code: code.as_str().to_owned(),
                 message,
-                detail: None,
+                detail,
             }),
         };
         self.inbox.push_back(Incoming::Reply { id, result });
@@ -1827,6 +1839,8 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             path: pattern,
             initial: initial || local,
             tags: true,
+            // a local subscription gets the cut of the schema (docs/peer-schema-design.md)
+            schema: local.then(|| "true".to_owned()),
         }),
         Request::Unsubscribe { sub } => done(Operation::Unsubscribe { sub }),
         Request::Get { datastore, path } => Ok((

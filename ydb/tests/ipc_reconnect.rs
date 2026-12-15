@@ -479,12 +479,11 @@ const MODULE: &str = "module dev { yang-version 1.1; namespace urn:dev; prefix d
   container ifs { leaf host { type string; }
     list if { key name; leaf name { type string; } leaf mtu { type uint16; } } } }";
 
-/// The options of a hub with the schema `dev` for `main`. The directory is that of the
-/// module file.
-fn with_schema(dir: &std::path::Path) -> HubOptions {
+/// The options of a hub with the module `module` for `main`, and with its `validate`.
+fn with_module(dir: &std::path::Path, module: &str, validate: Option<&str>) -> HubOptions {
     std::fs::create_dir_all(dir).unwrap();
     let file = dir.join("dev.yang");
-    std::fs::write(&file, MODULE).unwrap();
+    std::fs::write(&file, module).unwrap();
     HubOptions {
         schemas: vec![SchemaSpec {
             name: "dev".into(),
@@ -493,6 +492,7 @@ fn with_schema(dir: &std::path::Path) -> HubOptions {
         }],
         datastores: vec![DatastoreSpec {
             schema: Some("dev".into()),
+            validate: validate.map(str::to_owned),
             ..DatastoreSpec::owner("main")
         }],
         ..HubOptions::default()
@@ -649,9 +649,13 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
     let addr = address();
     let dir = std::env::temp_dir().join(format!("ydb-reconnect-schema-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    // The peer checks the types. It has no `must`, so it takes a value that a hub with
+    // `validate: full` refuses.
+    let module = MODULE.replace("leaf mtu {", "leaf mtu { must \". >= 100\";");
+    assert!(module != MODULE);
+    let with_schema = |dir: &std::path::Path| with_module(dir, &module, Some("full"));
     let (mut p, local) = provider_without_connection(&addr, with_schema(&dir));
-    // the peer has no schema, so it takes a value that the hub refuses
-    p.merge("main", "/ifs/if[name=e0]/mtu", "much", false)
+    p.merge("main", "/ifs/if[name=e0]/mtu", "50", false)
         .unwrap();
     p.merge("main", "/ifs/host", "r2", false).unwrap();
     let hub = run(&addr, with_schema(&dir));
@@ -800,4 +804,129 @@ fn a_hub_that_started_a_short_time_ago_gives_the_path_to_the_higher_priority() {
         code(backup.merge("main", "/svc/by", "backup", false)),
         "not_owner"
     );
+}
+
+const TYPES: &str = "module dev { yang-version 1.1; namespace \"urn:dev\"; prefix dev;
+  identity animal; identity cat { base animal; } identity plant;
+  container far { leaf x { type string; } }
+  container ifs { leaf host { type string { length \"1..4\"; pattern \"[a-z0-9]+\"; } }
+    leaf kind { type identityref { base animal; } }
+    leaf main { type leafref { path \"../if/mtu\"; } }
+    leaf-list tag { type string { length \"2\"; } }
+    list if { key name; leaf name { type string { length \"1..4\"; } }
+      leaf mtu { type uint16 { range \"68..9000\" { error-app-tag bad-mtu; } } }
+      leaf mode { type enumeration { enum access; enum trunk; } } } } }";
+
+/// The code, the tag, the path and the app-tag of a refusal.
+type Refusal = (String, Option<String>, Option<String>, Option<String>);
+
+/// What a write gives: nothing, or its refusal.
+fn result_of(r: Result<(), Error>) -> Option<Refusal> {
+    match r {
+        Ok(()) => None,
+        Err(Error::Remote { code, detail, .. }) => {
+            let d = detail.unwrap_or_default();
+            Some((code, d.error_tag, d.error_path, d.error_app_tag))
+        }
+        Err(other) => panic!("{other}"),
+    }
+}
+
+#[test]
+fn a_write_without_a_connection_is_refused_as_the_hub_refuses_it() {
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-cut-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let options = || with_module(&dir, TYPES, None);
+    let hub = run(&addr, options());
+    let mut p = again(&addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    let writes = [
+        ("/ifs/host", "r1"),
+        ("/ifs/host", "router"),
+        ("/ifs/host", "R1"),
+        ("/ifs/kind", "cat"),
+        ("/ifs/kind", "dev:cat"),
+        ("/ifs/kind", "plant"),
+        ("/ifs/kind", "dog"),
+        ("/ifs/tag", "[ab, cd]"),
+        ("/ifs/tag", "[ab, cde]"),
+        ("/ifs/if[name=e0]/mtu", "1500"),
+        ("/ifs/if[name=e0]/mtu", "67"),
+        ("/ifs/if[name=e0]/mtu", "much"),
+        ("/ifs/if[name=e0]/mode", "trunk"),
+        ("/ifs/if[name=e0]/mode", "hybrid"),
+        ("/ifs/if[name=e0]/none", "1"),
+        ("/ifs/if[name=much-too-long]/mtu", "1500"),
+        ("/ifs/main", "9000"),
+        ("/ifs/main", "9001"),
+        ("/ifs", "{host: r2, if: [{name: e1, mtu: 100}]}"),
+        ("/ifs", "{host: r2, if: [{name: e1, mtu: 1}]}"),
+        ("/ifs", "{host: r2, none: 1}"),
+        ("/ifs", "{if: 3}"),
+    ];
+    let run_all = |p: &mut Peer| -> Vec<_> {
+        let all = writes.iter();
+        all.map(|(path, yaml)| result_of(p.merge("main", path, yaml, false)))
+            .collect()
+    };
+    let of_hub = run_all(&mut p);
+    let refused = of_hub.iter().filter(|r| r.is_some()).count();
+    assert_eq!(refused, 14, "{of_hub:?}");
+    for r in of_hub.iter().flatten() {
+        assert_eq!(r.0, "invalid", "{of_hub:?}");
+    }
+    assert!(of_hub
+        .iter()
+        .flatten()
+        .any(|r| r.3.as_deref() == Some("bad-mtu")));
+    same(&mut p, "/ifs");
+    drop(hub);
+    until(&mut p, lost);
+    let of_peer = run_all(&mut p);
+    for ((write, hub), peer) in writes.iter().zip(&of_hub).zip(&of_peer) {
+        assert_eq!(peer, hub, "{write:?}");
+    }
+    // the hub takes all that the peer accepted
+    let all = read(&mut p, "/ifs");
+    let _hub = run(&addr, options());
+    let events = until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+    );
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
+        "{events:?}"
+    );
+    assert_eq!(same(&mut p, "/ifs"), all);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_peer_drops_its_cut_when_the_new_hub_has_no_schema() {
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-nocut-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let hub = run(&addr, with_module(&dir, TYPES, None));
+    let mut p = again(&addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.merge("main", "/ifs/host", "r1", false).unwrap();
+    same(&mut p, "/ifs");
+    drop(hub);
+    until(&mut p, lost);
+    assert_eq!(
+        code(p.merge("main", "/ifs/host", "router", false)),
+        "invalid"
+    );
+    let hub = run(&addr, owner());
+    until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+    );
+    drop(hub);
+    until(&mut p, lost);
+    p.merge("main", "/ifs/host", "router", false).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -176,6 +176,12 @@ pub(crate) enum Notice {
     Stale { datastore: String, path: String },
     /// The initial content of the subscription is complete.
     Synced,
+    /// The cut of the schema for the pattern of the subscription
+    /// (docs/peer-schema-design.md). Without `nodes`, the peer has the cut of this digest.
+    Schema {
+        digest: String,
+        nodes: Option<Value>,
+    },
     /// The peer is, or is not, the owner of the path of one of its claims
     /// (docs/preempt-design.md). It belongs to no subscription: `sub` is 0.
     Owner {
@@ -293,6 +299,14 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
             path: need("path")?,
         },
         "synced" => Notice::Synced,
+        "schema" => Notice::Schema {
+            digest: need("digest")?,
+            nodes: match v.get("nodes") {
+                None => None,
+                Some(nodes @ Value::List(_)) => Some(nodes.clone()),
+                Some(_) => return Err("`nodes` is not a list".into()),
+            },
+        },
         "owner" => Notice::Owner {
             datastore: need("datastore")?,
             path: need("path")?,
@@ -414,6 +428,13 @@ impl Message {
                         at(&mut m, datastore, path);
                     }
                     Notice::Synced => m.push(s("kind", "synced")),
+                    Notice::Schema { digest, nodes } => {
+                        m.push(s("kind", "schema"));
+                        m.push(s("digest", digest));
+                        if let Some(nodes) = nodes {
+                            m.push(("nodes".into(), nodes.clone()));
+                        }
+                    }
                     Notice::Owner {
                         datastore,
                         path,
@@ -565,6 +586,7 @@ mod tests {
                     path: p("/a/**"),
                     initial: false,
                     tags: false,
+                    schema: None,
                 },
             ),
             request(Some(6), Operation::Unsubscribe { sub: 5 }),
@@ -630,6 +652,24 @@ mod tests {
                 path: p("/a"),
             }),
             notify(Notice::Synced),
+            request(
+                Some(4),
+                Operation::Subscribe {
+                    datastore: ds(),
+                    path: p("/a/**"),
+                    initial: true,
+                    tags: true,
+                    schema: Some(p("true")),
+                },
+            ),
+            notify(Notice::Schema {
+                digest: p("5d41402abc4b2a76"),
+                nodes: Some(Value::List(vec![doc()])),
+            }),
+            notify(Notice::Schema {
+                digest: p("5d41402abc4b2a76"),
+                nodes: None,
+            }),
             notify(Notice::Owner {
                 datastore: ds(),
                 path: p("/a"),
@@ -712,6 +752,9 @@ mod tests {
             "type: request\nid: x\nop: edit\ndatastore: main\nedits: []\n",
             "type: request\nop: subscribe\ndatastore: main\npath: /a\n",
             "type: request\nid: 1\nop: subscribe\ndatastore: main\npath: /a\ninitial: maybe\n",
+            "type: request\nid: 1\nop: subscribe\ndatastore: main\npath: /a\nschema: [a]\n",
+            "type: notify\nsub: 1\nkind: schema\nnodes: []\n",
+            "type: notify\nsub: 1\nkind: schema\ndigest: ab\nnodes: 3\n",
             "type: request\nid: -1\nop: call\ndatastore: main\npath: /a\n",
             "type: request\nid: 1\nop: call\ndatastore: main\npath: /a\ntimeout_ms: soon\n",
             "type: request\nop: call\ndatastore: main\npath: /a\n",

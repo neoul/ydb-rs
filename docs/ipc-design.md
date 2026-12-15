@@ -147,7 +147,7 @@ a lock or a claim ends.
 | `op` | Parameters | `id` | Answer from | `write_permission` |
 |---|---|---|---|---|
 | `get` | `datastore`, `path` | needed | hub | both |
-| `subscribe` | `datastore`, `path`, `initial`, `tags` | needed, it becomes `sub` | hub | both |
+| `subscribe` | `datastore`, `path`, `initial`, `tags`, `schema` | needed, it becomes `sub` | hub | both |
 | `unsubscribe` | `sub` | optional | hub | both |
 | `peers` | `name` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version` | optional | hub | both |
@@ -235,6 +235,7 @@ then take 3 to 4 µs.
 | `event` | `datastore`, `path`, `payload` | the owner sent an event | no, only subscribers that exist now get it |
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
 | `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
+| `schema` | `digest`, `nodes` | the cut of the schema for the pattern, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
 | `owner` | `datastore`, `path`, `owner` | the peer is, or is not, the owner of the path of its claim ([preempt-design.md](preempt-design.md)). `sub` is 0. | no |
 
 The order for one subscription: `reply`, `change`, `stale`, `synced`, then live notifications.

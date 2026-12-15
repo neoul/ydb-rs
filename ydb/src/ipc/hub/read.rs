@@ -15,6 +15,25 @@ fn s_marks(
         .unwrap_or_default()
 }
 
+/// The options of a `subscribe`.
+pub(super) struct SubOptions {
+    pub initial: bool,
+    pub tags: bool,
+    /// `true`, or the digest of the cut that the peer has.
+    pub schema: Option<String>,
+}
+
+/// The digest of the text of a cut: FNV-1a, 64 bits, as 16 hexadecimal digits. Each build
+/// gives the same digest for the same text.
+pub(crate) fn digest_of(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 impl Hub {
     pub(super) fn notify_stale(
         &mut self,
@@ -75,6 +94,38 @@ impl Hub {
         }
     }
 
+    /// Send the cut of the schema of `datastore` for `pattern`, if there is a schema and
+    /// the cut fits in one message. `has` is the digest of the cut that the peer has.
+    #[allow(clippy::too_many_arguments)]
+    fn send_cut(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        sub: u64,
+        datastore: &str,
+        pattern: &str,
+        has: &str,
+        now: Instant,
+    ) {
+        let schema = self.stores.get(datastore).and_then(|s| s.schema());
+        let Some(Ok(cut)) = schema.map(|s| s.cut(pattern)) else {
+            return;
+        };
+        let nodes = match cut.get("nodes") {
+            Some(nodes) => config::value_of(nodes),
+            None => Value::List(Vec::new()),
+        };
+        let digest = digest_of(&crate::ipc::wire::emit(&nodes));
+        let nodes = (digest != has).then_some(nodes);
+        let notice = Notice::Schema { digest, nodes };
+        let bytes = Message::Notify { sub, notice }.to_bytes();
+        if bytes.len() > self.frame_limit(conn) {
+            log::debug!("ydb hub: the cut of `{pattern}` is too large for one message");
+            return;
+        }
+        self.send_bytes(out, conn, bytes, now);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn subscribe(
         &mut self,
@@ -83,10 +134,14 @@ impl Hub {
         id: u64,
         datastore: &str,
         pattern: &str,
-        initial: bool,
-        tags: bool,
+        options: SubOptions,
         now: Instant,
     ) {
+        let SubOptions {
+            initial,
+            tags,
+            schema,
+        } = options;
         let r = self.known(datastore).and_then(|_| {
             let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
             self.in_schema(datastore, &pat)?;
@@ -108,6 +163,9 @@ impl Hub {
             Err(e) => self.reply(out, conn, Some(id), Err(e), now),
             Ok(root) => {
                 self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
+                if let Some(has) = schema {
+                    self.send_cut(out, conn, id, datastore, pattern, &has, now);
+                }
                 if initial {
                     let s = self.stores.get_mut(datastore).expect("known datastore");
                     if let Some(v) = s.get(&root) {
