@@ -121,8 +121,9 @@ type. A level is a list of pairs.
   (`edit_as_the_hub` in `ydb/src/ipc/hub/store.rs`). So `merge`, `create`, `replace`,
   `delete` and `remove` get the code, the tag, the path and the app-tag that the hub gives
   for the same write ([errors.md](errors.md)). The write is all or none.
-- A module name in a pattern does not count for the cut, as for the data: the hub sends
-  the data of `/ifs` for the pattern `/x:ifs`, so the cut has `ifs` too.
+- A module name in a pattern does not count for the cut, as for the data that the hub
+  sends. The hub refuses a `subscribe` with a wrong module name before it makes the cut
+  ([ipc-design.md](ipc-design.md)).
 - A write with a connection goes to the hub. The peer does not check it.
 - Without a cut (no schema, a cut that is too large, or a cut that the peer cannot read),
   a write is not checked.

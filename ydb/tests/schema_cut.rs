@@ -196,7 +196,7 @@ fn the_cut_of_a_pattern_has_the_nodes_that_the_pattern_can_match() {
     assert_eq!(cut_names(&s, "/ifs"), format!("ifs(if({ENTRY}))"));
     assert_eq!(cut_names(&s, "/ifs/**"), format!("ifs(if({ENTRY}))"));
     assert_eq!(cut_names(&s, "/m:ifs/if"), format!("ifs(if({ENTRY}))"));
-    // The hub sends the data of `/ifs` for the pattern `/x:ifs`, because a path of the
+    // The hub compares a pattern with the data by the names without the modules, because a path of the
     // data has no module names. So the cut has the node too.
     assert_eq!(cut_names(&s, "/x:ifs/if"), format!("ifs(if({ENTRY}))"));
     assert_eq!(cut_names(&s, "/sys/x:host"), "sys(host)");

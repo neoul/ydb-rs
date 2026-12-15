@@ -345,6 +345,13 @@ A path of the hub is `/` and the levels of the data tree. A list entry is `eth[n
 - A datastore with a schema refuses, with `bad_value`, a `get`, `claim` or `subscribe` of a
   path that the modules do not have. It sends each path in one form:
   [path-expressions.md](path-expressions.md), section 6.
+- In a pattern, the levels before the first `**` are checked with their place in the
+  schema, and a module name must be that of the node. After `**` the place is not known.
+  There a level `m:name` is refused if a node has the name but not the module, or if `m` is
+  a module without such a node. A text as `eth0:1` passes, because it can be the key of a
+  list entry.
+- The hub compares a pattern with the data by the names without the modules. So two nodes
+  with one name from two modules at one place are not told apart.
 
 ## Reading once: `get`
 

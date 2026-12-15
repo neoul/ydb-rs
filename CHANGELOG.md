@@ -190,6 +190,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A `subscribe` with a wrong module name after `**` (`/**/wrong:host`) was accepted by a
+  datastore with a schema, and the data came. It is now refused with `bad_value`, as a
+  wrong module name before `**` is.
 - A peer without a connection did not answer each write as the hub does. It accepted a
   path with an index for a list entry, refused a `delete` of an entry whose key has a wrong
   type, gave `bad_value` without a tag for a wrong key name, gave no tag and no path for

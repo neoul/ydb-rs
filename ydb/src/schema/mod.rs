@@ -730,6 +730,26 @@ impl SchemaSet {
         Some(at)
     }
 
+    /// Can the level `module:name` of a pattern match something, at a place that the pattern
+    /// does not fix (after `**`)? It cannot if a node has the name but not the module, or if
+    /// the module has no such node. A text as `eth0:1` can be the key of a list entry: no
+    /// node has the name `1` and no module has the name `eth0`, so it can match.
+    pub(crate) fn can_name(&self, module: &str, name: &str) -> bool {
+        fn walk(nodes: &[SNode], module: &str, name: &str, seen: &mut (bool, bool)) {
+            for n in nodes {
+                if n.name == name {
+                    seen.0 = true;
+                    seen.1 |= n.module == module;
+                }
+                walk(&n.children, module, name, seen);
+            }
+        }
+        let mut seen = (false, false);
+        walk(&self.roots, module, name, &mut seen);
+        let (a_node, of_module) = seen;
+        of_module || !(a_node || self.modules.iter().any(|m| m.name == module))
+    }
+
     /// The names of the data nodes along a data path. An entry of a list and a value of a
     /// leaf-list have no name, in each form of the path (`if[name=e0]` and `if/e0`).
     pub(crate) fn names_of(&self, path: &Path) -> Vec<String> {

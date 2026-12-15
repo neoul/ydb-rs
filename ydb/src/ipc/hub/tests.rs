@@ -2859,3 +2859,58 @@ fn a_subscribe_with_too_many_levels_is_refused() {
     s.ask(ui, Some(4), subscribe_with_schema(&run, Some("true")));
     s.ack_ok(ui, 4);
 }
+
+#[test]
+fn a_pattern_with_a_module_name_that_its_node_does_not_have_is_refused() {
+    let (mut s, ui) = hub_of(&deep(3));
+    let mut id = 10;
+    // `eth0:1` and `fe80::1` can be keys of a list entry
+    for ok in [
+        "/m:c0/**",
+        "/c0/m:c1",
+        "/**/m:v",
+        "/*/m:c1/**",
+        "/**/m:c2/v",
+        "/**/none",
+        "/**/eth0:1",
+        "/**/fe80::1/**",
+        "/**/c2[k=x:v]",
+    ] {
+        id += 1;
+        s.ask(ui, Some(id), subscribe_with_schema(ok, None));
+        s.ack_ok(ui, id);
+        let end = s.take(ui);
+        assert!(
+            matches!(
+                end,
+                Message::Notify {
+                    notice: Notice::Synced,
+                    ..
+                }
+            ),
+            "{ok}: {end:?}"
+        );
+    }
+    let mut wrong = Vec::new();
+    for bad in [
+        "/x:c0/**",
+        "/c0/x:c1",
+        "/**/x:v",
+        "/*/x:c1/**",
+        "/**/x:c2/v",
+        "/**/m:none",
+    ] {
+        id += 1;
+        s.ask(ui, Some(id), subscribe_with_schema(bad, None));
+        let answer = s.take(ui);
+        let refused = matches!(
+            &answer,
+            Message::Reply { reply, .. } if matches!(reply.result, Err((Code::BadValue, _)))
+        );
+        if !refused {
+            wrong.push(bad);
+            s.inbox.get_mut(&ui).unwrap().clear();
+        }
+    }
+    assert!(wrong.is_empty(), "not refused: {wrong:?}");
+}
