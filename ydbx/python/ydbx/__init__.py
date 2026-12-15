@@ -137,7 +137,8 @@ def _peers(found):
 
 
 # in the order of `ydbx_event_kind`
-_KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply"]
+_KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
+          "lost", "connected"]
 # in the order of `ydbx_request_kind`
 _REQUESTS = ["claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit",
              "event", "subscribe", "unsubscribe", "get", "call", "peers"]
@@ -203,12 +204,15 @@ class Peer:
     """A connection to the hub. Close it, or use it as a context manager."""
 
     def __init__(self, addr, name="python", *, provider=True, consumer=True, lease_ms=0,
-                 connect_timeout=5.0, max_frame=0):
+                 connect_timeout=5.0, max_frame=0, reconnect=False):
+        """With `reconnect`, the peer connects again after the connection is lost. It
+        claims and subscribes again, and writes the data of its claims again from its
+        local data. `poll` gives the events "lost" and "connected"."""
         self._peer = None
         name_bytes = _bytes(name)  # alive until the call returns
         options = _abi.ydbx_options(
             name_bytes, provider, consumer, lease_ms, _milliseconds(connect_timeout),
-            max_frame)
+            max_frame, reconnect)
         peer = ctypes.c_void_p()
         _check(lib.ydbx_connect(_bytes(addr), ctypes.byref(options), ctypes.byref(peer)))
         self._peer = peer
@@ -231,6 +235,12 @@ class Peer:
         if not self._peer:
             raise Invalid("the peer is closed")
         return self._peer
+
+    @property
+    def connected(self):
+        """True if the peer has a connection and its state is there. With `reconnect` it
+        is false between the events "lost" and "connected"."""
+        return bool(lib.ydbx_connected(self._open()))
 
     @property
     def id(self):

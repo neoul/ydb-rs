@@ -23,10 +23,16 @@ class HubTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="ydbx-py-")
         self.addCleanup(shutil.rmtree, self.dir)
-        module = os.path.join(self.dir, "s.yang")
-        with open(module, "w", encoding="utf-8") as f:
+        self.module = os.path.join(self.dir, "s.yang")
+        with open(self.module, "w", encoding="utf-8") as f:
             f.write(MODULE)
         self.addr = f"unix-abstract://{os.path.basename(self.dir)}"
+        self.addCleanup(self.stop_hub)
+        self.start_hub()
+
+    def start_hub(self):
+        """Start the hub at the address of the test. It has no data."""
+        module = self.module
         schema = "write_permission=any,schema=s,content=config"
         self.hub = subprocess.Popen(
             [os.environ["YHUB"], "-l", self.addr, "--schema", f"s={module}",
@@ -35,7 +41,6 @@ class HubTest(unittest.TestCase):
              "-D", f"candidate:{schema},commit_to=running"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        self.addCleanup(self.stop_hub)
         deadline = time.monotonic() + 5
         while True:
             try:

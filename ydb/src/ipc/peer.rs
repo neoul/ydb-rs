@@ -18,6 +18,7 @@ use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
+use super::hub::path;
 use super::local::Local;
 use super::message::{Code, Message, Notice, Reply};
 use super::op::{Ack, Change, EditKind, OnLost, Operation};
@@ -45,6 +46,10 @@ pub struct PeerOptions {
     /// Largest message of this peer: 16 MiB by default, at most 32 MiB. The connection uses
     /// the smaller of this value and the value of the hub.
     pub max_frame: usize,
+    /// The peer connects again after the connection is lost, and claims, subscribes and
+    /// writes its data again (docs/reconnect-design.md). Without it, the peer ends with
+    /// the connection.
+    pub reconnect: bool,
 }
 
 impl PeerOptions {
@@ -57,6 +62,7 @@ impl PeerOptions {
             lease_ms: None,
             connect_timeout: Duration::from_secs(5),
             max_frame: STANDARD_MAX_FRAME,
+            reconnect: false,
         }
     }
 }
@@ -142,7 +148,14 @@ pub enum Incoming {
         /// The answer, or why there is none.
         result: std::result::Result<Answer, ReplyError>,
     },
-    /// The hub refused or did not understand a message.
+    /// The connection is lost. The peer tries to connect again. Only a peer with
+    /// [`PeerOptions::reconnect`] sends this.
+    Lost,
+    /// The connection is there again, and the hub answered each request that restores
+    /// the claims, the data and the subscriptions.
+    Connected,
+    /// The hub refused or did not understand a message, or refused to restore a claim, its
+    /// data or a subscription after the peer connected again.
     Error {
         /// The error code.
         code: String,
@@ -363,7 +376,66 @@ enum Kind {
 struct Pending {
     kind: Kind,
     deadline: Instant,
+    note: Note,
 }
+
+/// A claim that the peer makes again after it connects again.
+#[derive(Clone)]
+struct ClaimRecord {
+    datastore: String,
+    path: String,
+    priority: i64,
+    on_lost: OnLost,
+}
+
+/// A subscription that the peer makes again, with the same number.
+#[derive(Clone)]
+struct SubRecord {
+    id: u64,
+    datastore: String,
+    pattern: String,
+    initial: bool,
+    local: bool,
+}
+
+/// What the peer does when the hub accepts a request.
+enum Note {
+    None,
+    /// Keep the record of the claim.
+    Claim(ClaimRecord),
+    /// Remove the record of the claim.
+    Unclaim {
+        datastore: String,
+        path: String,
+    },
+    /// Keep the record of the subscription. The id is that of the request.
+    Subscribe(SubRecord),
+    /// A request that restores a part of the state. The program gets no reply for it.
+    Restore(Restored),
+}
+
+/// A part of the state that a request restores.
+enum Restored {
+    Claim { datastore: String, path: String },
+    Data { datastore: String, path: String },
+    Sub(u64),
+}
+
+/// The state of the connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Up,
+    /// No connection. The next try is due at this time.
+    Lost(Instant),
+    /// `hello` is sent. `welcome` must come before this time.
+    Hello(Instant),
+    /// The requests that restore the state wait for their replies.
+    Restoring,
+}
+
+/// The wait before the first try to connect again. It doubles to `LONGEST_WAIT`.
+const FIRST_WAIT: Duration = Duration::from_millis(100);
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a request other than `call` waits for its reply.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -460,6 +532,16 @@ pub struct Peer {
     local: Local,
     /// The `unsubscribe` requests that wait: the id of the request and its subscription.
     ending: HashMap<u64, u64>,
+    addr: Address,
+    opts: PeerOptions,
+    link: Link,
+    /// The wait before the next try, if the try that comes now fails.
+    wait: Duration,
+    /// What the peer makes again after it connects again.
+    claims: Vec<ClaimRecord>,
+    subs: Vec<SubRecord>,
+    /// The calls that the program did not answer yet: the caller and its request id.
+    calls: Vec<(String, u64)>,
 }
 
 /// The YAML for a program. It has no tags: the parsers of other languages refuse them.
@@ -472,17 +554,24 @@ fn value_of(yaml: &str) -> Result<Value> {
     wire::parse(yaml, &wire::Limits::frame(usize::MAX)).map_err(|e| Error::Yaml(e.to_string()))
 }
 
+/// Read the YAML of an edit. It can have the tag of a list or of a leaf-list
+/// (`!ydb!list:name`, `!ydb!leaf-list`), without a `%TAG` line.
+fn edit_value_of(yaml: &str) -> Result<Value> {
+    let limits = wire::Limits::frame(usize::MAX).with_tags();
+    let declared;
+    let text = if yaml.contains("!ydb!") && !yaml.starts_with('%') {
+        declared = format!("%TAG !ydb! {}\n---\n{yaml}", crate::yaml::YDB_PREFIX);
+        &declared
+    } else {
+        yaml
+    };
+    wire::parse(text, &limits).map_err(|e| Error::Yaml(e.to_string()))
+}
+
 impl Peer {
     /// Connect to the hub at `addr` and say hello.
     pub fn connect(addr: &str, opts: PeerOptions) -> Result<Peer> {
         let a: Address = addr.parse()?;
-        let mut roles = Vec::new();
-        if opts.provider {
-            roles.push(Role::Provider);
-        }
-        if opts.consumer {
-            roles.push(Role::Consumer);
-        }
         check_max_frame(opts.max_frame)?;
         let mut chan = transport::transport_for(&a).connect(&a, Limits::default())?;
         let poll = Poll::new()?;
@@ -515,58 +604,281 @@ impl Peer {
             closed: false,
             local: Local::default(),
             ending: HashMap::new(),
+            addr: a,
+            opts,
+            link: Link::Up,
+            wait: FIRST_WAIT,
+            claims: Vec::new(),
+            subs: Vec::new(),
+            calls: Vec::new(),
         };
-        let hello = Hello {
-            proto: Range { min: 1, max: 1 },
-            name: opts.name,
-            roles,
-            codecs: vec!["yaml".into()],
-            lease_ms: opts.lease_ms,
-            max_frame: opts.max_frame,
-            features: Vec::new(),
-        };
-        peer.send(&Message::Session(Session::Hello(hello)))?;
-        let deadline = Instant::now() + opts.connect_timeout;
+        peer.hello()?;
+        let deadline = Instant::now() + peer.opts.connect_timeout;
         loop {
             let mut msgs = peer.receive(deadline)?;
             if !msgs.is_empty() {
-                return match msgs.remove(0) {
-                    Message::Session(Session::Welcome(w)) => {
-                        peer.id = w.peer_id;
-                        peer.hub_id = w.hub_id;
-                        peer.max_frame = w.max_frame;
-                        peer.lease = Duration::from_millis(w.lease_ms);
-                        peer.heartbeat = Duration::from_millis(w.heartbeat_ms.max(1));
-                        peer.datastores = w
-                            .datastores
-                            .into_iter()
-                            .map(|i| DatastoreInfo {
-                                name: i.name,
-                                write_permission: i.write_permission,
-                                schema: i.schema,
-                                content: i.content,
-                                config_from: i.config_from,
-                                message_defaults: i.message_defaults,
-                                commit_to: i.commit_to,
-                            })
-                            .collect();
-                        // the lease is known now
-                        peer.arm();
-                        Ok(peer)
-                    }
-                    Message::Session(Session::Error(e)) => Err(Error::Remote {
-                        code: e.code.as_str().to_owned(),
-                        message: e.message,
-                        detail: None,
-                    }),
-                    other => Err(Error::Protocol(format!(
-                        "the hub answered hello with {other:?}"
-                    ))),
-                };
+                peer.welcome(msgs.remove(0))?;
+                return Ok(peer);
             }
             if Instant::now() >= deadline {
                 return Err(Error::Timeout);
             }
+        }
+    }
+
+    fn hello(&mut self) -> Result<()> {
+        let mut roles = Vec::new();
+        if self.opts.provider {
+            roles.push(Role::Provider);
+        }
+        if self.opts.consumer {
+            roles.push(Role::Consumer);
+        }
+        let hello = Hello {
+            proto: Range { min: 1, max: 1 },
+            name: self.opts.name.clone(),
+            roles,
+            codecs: vec!["yaml".into()],
+            lease_ms: self.opts.lease_ms,
+            max_frame: self.opts.max_frame,
+            features: Vec::new(),
+        };
+        self.send(&Message::Session(Session::Hello(hello)))
+    }
+
+    /// Take the answer of the hub to `hello`.
+    fn welcome(&mut self, answer: Message) -> Result<()> {
+        match answer {
+            Message::Session(Session::Welcome(w)) => {
+                self.id = w.peer_id;
+                self.hub_id = w.hub_id;
+                self.max_frame = w.max_frame;
+                self.lease = Duration::from_millis(w.lease_ms);
+                self.heartbeat = Duration::from_millis(w.heartbeat_ms.max(1));
+                self.datastores = w
+                    .datastores
+                    .into_iter()
+                    .map(|i| DatastoreInfo {
+                        name: i.name,
+                        write_permission: i.write_permission,
+                        schema: i.schema,
+                        content: i.content,
+                        config_from: i.config_from,
+                        message_defaults: i.message_defaults,
+                        commit_to: i.commit_to,
+                    })
+                    .collect();
+                // the lease is known now
+                self.arm();
+                Ok(())
+            }
+            Message::Session(Session::Error(e)) => Err(Error::Remote {
+                code: e.code.as_str().to_owned(),
+                message: e.message,
+                detail: None,
+            }),
+            other => Err(Error::Protocol(format!(
+                "the hub answered hello with {other:?}"
+            ))),
+        }
+    }
+
+    /// True if the peer has a connection to the hub and the state of the peer is restored.
+    /// With [`PeerOptions::reconnect`] it is `false` between the events
+    /// [`Incoming::Lost`] and [`Incoming::Connected`].
+    pub fn connected(&self) -> bool {
+        self.link == Link::Up && !self.closed
+    }
+
+    /// True if no request can go to the hub now.
+    fn offline(&self) -> bool {
+        matches!(self.link, Link::Lost(_) | Link::Hello(_))
+    }
+
+    /// The connection is lost, and the peer connects again later.
+    fn lose(&mut self) {
+        let _ = self.poll.registry().deregister(self.chan.source());
+        self.want_write = false;
+        self.closed = false;
+        let lost = "the connection is lost".to_owned();
+        self.fail(|_| true, ReplyError::NotConnected(lost));
+        for (from, id) in std::mem::take(&mut self.calls) {
+            self.inbox.push_back(Incoming::Cancelled { from, id });
+        }
+        if self.link == Link::Up {
+            self.wait = FIRST_WAIT;
+            self.inbox.push_back(Incoming::Lost);
+        }
+        self.link = Link::Lost(Instant::now() + self.wait);
+        self.wait = (self.wait * 2).min(LONGEST_WAIT);
+    }
+
+    /// Connect and send `hello`. `welcome` comes later.
+    fn retry(&mut self) {
+        let made = transport::transport_for(&self.addr).connect(&self.addr, Limits::default());
+        let Ok(chan) = made else {
+            return self.lose();
+        };
+        self.chan = chan;
+        let now = Instant::now();
+        (self.last_sent, self.last_heard) = (now, now);
+        self.max_frame = self.opts.max_frame;
+        self.link = Link::Hello(now + self.opts.connect_timeout);
+        let registry = self.poll.registry();
+        let watched = registry.register(self.chan.source(), Token(0), Interest::READABLE);
+        if watched.is_err() || self.hello().is_err() {
+            self.lose();
+        }
+    }
+
+    /// Wait for `welcome`, then restore the state.
+    fn greet(&mut self, deadline: Instant, limit: Instant) {
+        match self.receive(deadline.min(limit)) {
+            Ok(mut messages) if !messages.is_empty() => {
+                // the hub can close at once after `welcome`
+                if self.welcome(messages.remove(0)).is_err() || self.closed || !self.restore() {
+                    return self.lose();
+                }
+                for m in messages {
+                    self.keep(m);
+                }
+            }
+            Ok(_) if Instant::now() < limit => {}
+            _ => self.lose(),
+        }
+    }
+
+    /// Claim again, write the data again, and subscribe again. The hub handles the
+    /// requests in this order. False: the connection is lost again.
+    fn restore(&mut self) -> bool {
+        self.link = Link::Restoring;
+        let mut sent = true;
+        for c in self.claims.clone() {
+            let op = Operation::Claim {
+                datastore: c.datastore.clone(),
+                path: c.path.clone(),
+                priority: c.priority,
+                on_lost: c.on_lost,
+            };
+            let part = Restored::Claim {
+                datastore: c.datastore,
+                path: c.path,
+            };
+            sent &= self.restore_with(None, op, part);
+        }
+        for c in self.claims.clone() {
+            // the peer does not hold the data of this claim
+            let Some(data) = self.local.held(&c.datastore, &c.path) else {
+                continue;
+            };
+            let change = Change {
+                kind: if data.is_some() {
+                    EditKind::Replace
+                } else {
+                    EditKind::Remove
+                },
+                path: c.path.clone(),
+                payload: data,
+            };
+            let op = Operation::Edit {
+                datastore: c.datastore.clone(),
+                edits: vec![change],
+                ack: Ack::Back2Back,
+                // the local data can have the data of another provider below the path
+                ignore: true,
+                if_version: None,
+            };
+            let part = Restored::Data {
+                datastore: c.datastore,
+                path: c.path,
+            };
+            sent &= self.restore_with(None, op, part);
+        }
+        for s in self.subs.clone() {
+            let op = Operation::Subscribe {
+                datastore: s.datastore,
+                path: s.pattern,
+                initial: s.initial || s.local,
+                tags: true,
+            };
+            self.local.again(s.id);
+            sent &= self.restore_with(Some(s.id), op, Restored::Sub(s.id));
+        }
+        if sent {
+            self.restored();
+        }
+        sent
+    }
+
+    /// Send a request of the restore. False: the connection is lost again.
+    fn restore_with(&mut self, id: Option<u64>, op: Operation, part: Restored) -> bool {
+        let note = Note::Restore(part);
+        match self.begin(id, op, Kind::Done, REPLY_TIMEOUT, note) {
+            Ok(_) => true,
+            // the message is too large: the other parts can go
+            Err(e) if matches!(&e, Error::Io(io) if io.kind() == io::ErrorKind::InvalidInput) => {
+                self.inbox.push_back(Incoming::Error {
+                    code: e.code().to_owned(),
+                    message: format!("the peer did not restore a part of its state: {e}"),
+                });
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Tell the program when no request of the restore waits.
+    fn restored(&mut self) {
+        let waits = |p: &Pending| matches!(p.note, Note::Restore(_));
+        if self.link == Link::Restoring && !self.pending.values().any(waits) {
+            self.link = Link::Up;
+            self.wait = FIRST_WAIT;
+            self.inbox.push_back(Incoming::Connected);
+        }
+    }
+
+    /// The reply of the hub to a request of the restore.
+    fn restore_reply(&mut self, part: Restored, result: std::result::Result<(), (Code, String)>) {
+        if let Err((code, message)) = result {
+            let what = match part {
+                Restored::Claim { datastore, path } => {
+                    self.claims
+                        .retain(|c| !(c.datastore == datastore && c.path == path));
+                    format!("the claim of `{path}` in `{datastore}`")
+                }
+                Restored::Data { datastore, path } => {
+                    format!("the data of `{path}` in `{datastore}`")
+                }
+                Restored::Sub(id) => {
+                    let at = self.subs.iter().position(|s| s.id == id);
+                    let gone = at.map(|at| self.subs.remove(at));
+                    self.local.remove(id);
+                    gone.map_or_else(String::new, |s| {
+                        format!("the subscription `{}` in `{}`", s.pattern, s.datastore)
+                    })
+                }
+            };
+            self.inbox.push_back(Incoming::Error {
+                code: code.as_str().to_owned(),
+                message: format!("the hub did not restore {what}: {message}"),
+            });
+        }
+        self.restored();
+    }
+
+    /// The hub accepted a request: keep or remove the record of a claim or a subscription.
+    fn record(&mut self, id: u64, note: Note) {
+        match note {
+            Note::Claim(c) => {
+                self.claims
+                    .retain(|o| !(o.datastore == c.datastore && o.path == c.path));
+                self.claims.push(c);
+            }
+            Note::Unclaim { datastore, path } => self
+                .claims
+                .retain(|c| !(c.datastore == datastore && c.path == path)),
+            Note::Subscribe(s) => self.subs.push(SubRecord { id, ..s }),
+            Note::None | Note::Restore(_) => {}
         }
     }
 
@@ -608,8 +920,11 @@ impl Peer {
 
     /// Set the timer for what [`Peer::fd`] must tell next.
     fn arm(&self) {
+        let now = Instant::now();
         let wait = if self.closed || !self.inbox.is_empty() {
             Duration::ZERO
+        } else if let Link::Lost(at) | Link::Hello(at) = self.link {
+            at.saturating_duration_since(now)
         } else {
             let ping = (self.lease / 3).saturating_sub(self.last_sent.elapsed());
             self.next_deadline().map_or(ping, |d| {
@@ -622,6 +937,9 @@ impl Peer {
     fn send(&mut self, m: &Message) -> Result<()> {
         if self.closed {
             return Err(Error::NotConnected("the hub closed the connection".into()));
+        }
+        if let Link::Lost(_) = self.link {
+            return Err(Error::NotConnected("the connection is lost".into()));
         }
         let bytes = m.to_bytes();
         if bytes.len() > self.max_frame {
@@ -741,7 +1059,10 @@ impl Peer {
                     self.local.stale(&datastore, sub, &path);
                     Incoming::Stale { sub, path }
                 }
-                Notice::Synced => Incoming::Synced { sub },
+                Notice::Synced => {
+                    self.local.synced(sub);
+                    Incoming::Synced { sub }
+                }
             },
             Message::Request {
                 id: Some(id),
@@ -754,7 +1075,10 @@ impl Peer {
                         payload,
                     },
             } => Incoming::Call(IncomingCall {
-                from: from.unwrap_or_default(),
+                from: {
+                    self.calls.push((from.clone().unwrap_or_default(), id));
+                    from.unwrap_or_default()
+                },
                 id,
                 datastore,
                 path,
@@ -765,18 +1089,27 @@ impl Peer {
                 from,
                 op: Operation::Cancel { target },
                 ..
-            } => Incoming::Cancelled {
-                from: from.unwrap_or_default(),
-                id: target,
-            },
+            } => {
+                let from = from.unwrap_or_default();
+                self.calls.retain(|c| !(c.0 == from && c.1 == target));
+                Incoming::Cancelled { from, id: target }
+            }
             // a reply to no pending request is late or cancelled
             Message::Reply { reply, .. } => match self.pending.remove(&reply.id) {
+                Some(Pending {
+                    note: Note::Restore(part),
+                    ..
+                }) => return self.restore_reply(part, reply.result.map(|_| ())),
                 Some(p) => {
                     match (&reply.result, self.ending.remove(&reply.id)) {
                         // the hub ended the subscription
-                        (Ok(_), Some(sub)) => self.local.remove(sub),
+                        (Ok(_), Some(sub)) => {
+                            self.local.remove(sub);
+                            self.subs.retain(|s| s.id != sub);
+                        }
                         // a local subscription that the hub refused
                         (Err(_), None) => self.local.remove(reply.id),
+                        (Ok(_), None) => self.record(reply.id, p.note),
                         _ => {}
                     }
                     Incoming::Reply {
@@ -803,6 +1136,23 @@ impl Peer {
 
     /// Take what arrives into the inbox, and end the requests that cannot get a reply.
     fn pump(&mut self, deadline: Instant) -> Result<()> {
+        match self.link {
+            Link::Lost(at) => {
+                let now = Instant::now();
+                if now >= at {
+                    self.retry();
+                } else {
+                    let wait = deadline.min(at).saturating_duration_since(now);
+                    let _ = self.poll.poll(&mut self.events, Some(wait));
+                }
+                return Ok(());
+            }
+            Link::Hello(limit) => {
+                self.greet(deadline, limit);
+                return Ok(());
+            }
+            Link::Up | Link::Restoring => {}
+        }
         match self.receive(deadline) {
             Ok(messages) => {
                 for m in messages {
@@ -810,6 +1160,10 @@ impl Peer {
                 }
                 let now = Instant::now();
                 self.fail(|p| p.deadline <= now, ReplyError::Timeout);
+                Ok(())
+            }
+            Err(_) if self.closed && self.opts.reconnect => {
+                self.lose();
                 Ok(())
             }
             Err(e) => {
@@ -832,8 +1186,20 @@ impl Peer {
             .collect();
         ids.sort_unstable();
         for id in ids {
-            self.pending.remove(&id);
+            let gone = self.pending.remove(&id);
             self.ending.remove(&id);
+            if let Some(Pending {
+                note: Note::Restore(part),
+                ..
+            }) = gone
+            {
+                // a loss leaves the records for the next try
+                if matches!(error, ReplyError::Timeout) {
+                    let late = (Code::Timeout, "no reply".to_owned());
+                    self.restore_reply(part, Err(late));
+                }
+                continue;
+            }
             self.local.remove(id);
             self.inbox.push_back(Incoming::Reply {
                 id,
@@ -855,9 +1221,21 @@ impl Peer {
     }
 
     /// Send a request. The reply comes later with the returned id.
-    fn begin(&mut self, op: Operation, kind: Kind, timeout: Duration) -> Result<u64> {
-        let id = self.next_id;
-        self.next_id += 1;
+    fn begin(
+        &mut self,
+        id: Option<u64>,
+        op: Operation,
+        kind: Kind,
+        timeout: Duration,
+        note: Note,
+    ) -> Result<u64> {
+        if self.offline() && !matches!(note, Note::Restore(_)) {
+            return Err(Error::NotConnected("the connection is lost".into()));
+        }
+        let id = id.unwrap_or_else(|| {
+            self.next_id += 1;
+            self.next_id - 1
+        });
         self.send(&Message::Request {
             id: Some(id),
             from: None,
@@ -865,7 +1243,12 @@ impl Peer {
         })?;
         // a day, so that a huge timeout does not overflow the clock
         let deadline = Instant::now() + timeout.min(Duration::from_secs(86_400));
-        self.pending.insert(id, Pending { kind, deadline });
+        let waits = Pending {
+            kind,
+            deadline,
+            note,
+        };
+        self.pending.insert(id, waits);
         self.arm();
         Ok(id)
     }
@@ -900,6 +1283,9 @@ impl Peer {
     /// The hub applies the edits of one peer in the order of the calls. The replies of
     /// [`Request::Call`] can come in another order, because the owners answer them.
     pub fn start(&mut self, request: Request) -> Result<u64> {
+        if let (true, Request::Edit { .. }) = (self.offline(), &request) {
+            return self.write_local(request);
+        }
         let kept = match &request {
             Request::Subscribe {
                 datastore,
@@ -913,14 +1299,91 @@ impl Peer {
             Request::Unsubscribe { sub } => Some(*sub),
             _ => None,
         };
+        let asked = match &request {
+            Request::Subscribe { initial, local, .. } => (*initial, *local),
+            _ => (false, false),
+        };
         let (op, kind, timeout) = operation(request)?;
-        let id = self.begin(op, kind, timeout)?;
+        let note = match &op {
+            Operation::Claim {
+                datastore,
+                path,
+                priority,
+                on_lost,
+            } => Note::Claim(ClaimRecord {
+                datastore: datastore.clone(),
+                path: path.clone(),
+                priority: *priority,
+                on_lost: *on_lost,
+            }),
+            Operation::Unclaim { datastore, path } => Note::Unclaim {
+                datastore: datastore.clone(),
+                path: path.clone(),
+            },
+            Operation::Subscribe {
+                datastore, path, ..
+            } => Note::Subscribe(SubRecord {
+                id: 0,
+                datastore: datastore.clone(),
+                pattern: path.clone(),
+                initial: asked.0,
+                local: asked.1,
+            }),
+            _ => Note::None,
+        };
+        let id = self.begin(None, op, kind, timeout, note)?;
         if let Some((datastore, root)) = kept {
             self.local.add(&datastore, id, root);
         }
         if let Some(sub) = ends {
             self.ending.insert(id, sub);
         }
+        Ok(id)
+    }
+
+    /// An edit while the connection is lost: it goes into the local data, and the hub gets
+    /// it when the peer connects again (docs/reconnect-design.md). The peer must hold the
+    /// data of each path.
+    fn write_local(&mut self, request: Request) -> Result<u64> {
+        let lost = |why: String| Error::NotConnected(format!("the connection is lost, and {why}"));
+        let Request::Edit {
+            datastore,
+            edits,
+            if_version,
+            ..
+        } = request
+        else {
+            return Err(lost("only an edit can wait".into()));
+        };
+        if if_version.is_some() {
+            return Err(lost("the peer does not know the version of the hub".into()));
+        }
+        let changes = changes(&edits)?;
+        for c in &changes {
+            let held = self.claims.iter().any(|k| {
+                k.datastore == datastore
+                    && path::below(&c.path, &k.path)
+                    && self.local.held(&datastore, &k.path).is_some()
+            });
+            if !held {
+                return Err(lost(format!(
+                    "the peer does not hold the data of `{}` in `{datastore}`",
+                    c.path
+                )));
+            }
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let result = match self.local.write(&datastore, &changes) {
+            Ok(()) => Ok(Answer::Done),
+            Err((code, message)) => Err(ReplyError::Remote {
+                code: code.as_str().to_owned(),
+                message,
+                detail: None,
+            }),
+        };
+        self.inbox.push_back(Incoming::Reply { id, result });
+        self.arm();
         Ok(id)
     }
 
@@ -1025,7 +1488,9 @@ impl Peer {
     }
 
     /// Merge `yaml` at `path`. `ignore` drops the edit silently when this
-    /// peer does not own the path.
+    /// peer does not own the path. Below the path, the data of another owner stays: a
+    /// change of it is `not_owner`, or is dropped with `ignore`
+    /// (docs/write-ownership-design.md).
     pub fn merge(&mut self, datastore: &str, path: &str, yaml: &str, ignore: bool) -> Result<()> {
         self.send_edit(datastore, vec![Edit::merge(path, yaml)], ignore, None)
     }
@@ -1104,7 +1569,7 @@ impl Peer {
     /// when a function of the peer reads the messages of the hub. After the connection is
     /// lost, the data stays and all of it is stale. The `version` is empty.
     pub fn read(&mut self, datastore: &str, path: &str) -> Result<Content> {
-        let found = self.local.read(datastore, path, self.closed)?;
+        let found = self.local.read(datastore, path, !self.connected())?;
         Ok(Content {
             yaml: found.yaml,
             stale: found.stale,
@@ -1155,6 +1620,10 @@ impl Peer {
         call: &IncomingCall,
         result: std::result::Result<Option<Value>, (Code, String)>,
     ) -> Result<()> {
+        if self.offline() {
+            return Err(Error::NotConnected("the connection is lost".into()));
+        }
+        self.calls.retain(|c| !(c.0 == call.from && c.1 == call.id));
         self.send(&Message::Reply {
             to: Some(call.from.clone()),
             reply: Reply {
@@ -1223,7 +1692,8 @@ impl Drop for Peer {
     /// Write what is still in the queue, for example the reply to a call.
     fn drop(&mut self) {
         let end = Instant::now() + DROP_FLUSH;
-        while !self.closed && matches!(self.chan.flush(), Ok(false)) && Instant::now() < end {
+        let open = !self.closed && !matches!(self.link, Link::Lost(_));
+        while open && matches!(self.chan.flush(), Ok(false)) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1337,7 +1807,7 @@ fn changes(edits: &[Edit]) -> Result<Vec<Change>> {
         out.push(Change {
             kind,
             path: e.path.clone(),
-            payload: e.yaml.as_deref().map(value_of).transpose()?,
+            payload: e.yaml.as_deref().map(edit_value_of).transpose()?,
         });
     }
     Ok(out)
@@ -1403,3 +1873,7 @@ fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, Re
         })
         .collect())
 }
+
+#[cfg(test)]
+#[path = "peer_tests.rs"]
+mod tests;

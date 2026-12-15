@@ -21,6 +21,7 @@ var hubs atomic.Int32
 
 type hub struct {
 	addr string
+	file string
 	cmd  *exec.Cmd
 }
 
@@ -31,7 +32,16 @@ func startHub(t *testing.T) *hub {
 	if err := os.WriteFile(file, []byte(module), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := &hub{addr: fmt.Sprintf("unix-abstract://ydbx-go-%d-%d", os.Getpid(), hubs.Add(1))}
+	h := &hub{addr: fmt.Sprintf("unix-abstract://ydbx-go-%d-%d", os.Getpid(), hubs.Add(1)), file: file}
+	t.Cleanup(h.stop)
+	h.start(t)
+	return h
+}
+
+// start starts the hub at its address. It has no data.
+func (h *hub) start(t *testing.T) {
+	t.Helper()
+	file := h.file
 	config := "write_permission=any,schema=s,content=config"
 	h.cmd = exec.Command(os.Getenv("YHUB"), "-l", h.addr, "--schema", "s="+file,
 		"-D", "main", "-D", "shared:write_permission=any", "-D", "running:"+config,
@@ -41,12 +51,11 @@ func startHub(t *testing.T) *hub {
 	if err := h.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(h.stop)
 	for end := time.Now().Add(5 * time.Second); ; {
 		p, err := ydbx.Connect(h.addr, "probe", nil)
 		if err == nil {
 			p.Close()
-			return h
+			return
 		}
 		if time.Now().After(end) {
 			t.Fatal(err)
@@ -56,8 +65,11 @@ func startHub(t *testing.T) *hub {
 }
 
 func (h *hub) stop() {
-	_ = h.cmd.Process.Kill()
-	_ = h.cmd.Wait()
+	if h.cmd != nil {
+		_ = h.cmd.Process.Kill()
+		_ = h.cmd.Wait()
+		h.cmd = nil
+	}
 }
 
 func (h *hub) peer(t *testing.T, name string) *ydbx.Peer {

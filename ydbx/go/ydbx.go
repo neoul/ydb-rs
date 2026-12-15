@@ -76,6 +76,10 @@ type Options struct {
 	Lease                  time.Duration // 0: the hub decides
 	ConnectTimeout         time.Duration // 0: 5 s
 	MaxFrame               int           // 0: 16 MiB
+	// Reconnect makes the peer connect again after the connection is lost. It claims and
+	// subscribes again, and writes the data of its claims again from its local data.
+	// Events gives Lost and Connected, and stays open.
+	Reconnect bool
 }
 
 // OnLost tells what happens to claimed data when the peer is lost. The zero value is
@@ -132,7 +136,8 @@ func IfVersion(version string) EditOption {
 	return func(o *editOptions) { o.version = version }
 }
 
-// IgnoreNotOwner drops an edit of data of another owner without an error.
+// IgnoreNotOwner drops an edit at a path of another owner without an error. It drops also
+// a change of the data of another owner below the path.
 func IgnoreNotOwner() EditOption {
 	return func(o *editOptions) { o.flags |= C.YDBX_IGNORE_NOT_OWNER }
 }
@@ -156,6 +161,9 @@ const (
 	Called    Kind = C.YDBX_EVENT_CALL
 	Cancelled Kind = C.YDBX_EVENT_CANCELLED
 	Failure   Kind = C.YDBX_EVENT_ERROR
+	// Lost and Connected come only with Options.Reconnect.
+	Lost      Kind = C.YDBX_EVENT_LOST
+	Connected Kind = C.YDBX_EVENT_CONNECTED
 )
 
 // Event is what arrived without a call.
@@ -229,10 +237,10 @@ type PeerSummary struct {
 
 // Peer is a connection to the hub. Close it after use.
 type Peer struct {
+	mu       sync.Mutex
 	id, hubID string
 	lease     time.Duration
-
-	mu       sync.Mutex
+	offline   bool
 	requests []*request
 	closed   bool
 	err      error
@@ -293,6 +301,7 @@ func connect(addr, name string, opts Options) (*C.ydbx_peer, error) {
 	o.lease_ms = C.uint64_t(opts.Lease.Milliseconds())
 	o.connect_timeout_ms = C.uint32_t(opts.ConnectTimeout.Milliseconds())
 	o.max_frame = C.size_t(opts.MaxFrame)
+	o.reconnect = cbool(opts.Reconnect)
 	address := s.add(addr)
 	if s.bad {
 		return nil, s.err()
@@ -370,7 +379,18 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 	p.mu.Lock()
 	p.inbox = append(p.inbox, events...)
 	if err != nil {
-		p.err, p.lost = err, true
+		p.err, p.lost, p.offline = err, true, true
+	}
+	for _, e := range events {
+		switch e.Kind {
+		case Lost:
+			p.offline = true
+		case Connected:
+			p.offline = false
+			p.id = C.GoString(C.ydbx_id(peer))
+			p.hubID = C.GoString(C.ydbx_hub_id(peer))
+			p.lease = time.Duration(C.ydbx_lease_ms(peer)) * time.Millisecond
+		}
 	}
 	p.mu.Unlock()
 	if err != nil || len(events) > 0 {
@@ -601,14 +621,34 @@ func (p *Peer) Err() error {
 	return p.err
 }
 
-// ID is the id that the hub gave to this peer.
-func (p *Peer) ID() string { return p.id }
+// Connected tells if the peer has a connection and its state is there. With
+// Options.Reconnect it is false between the events Lost and Connected.
+func (p *Peer) Connected() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.offline && !p.closed
+}
+
+// ID is the id that the hub gave to this peer. It changes when the peer connects again.
+func (p *Peer) ID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.id
+}
 
 // HubID is the id of the hub.
-func (p *Peer) HubID() string { return p.hubID }
+func (p *Peer) HubID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hubID
+}
 
 // Lease is the time after which the hub drops a silent peer.
-func (p *Peer) Lease() time.Duration { return p.lease }
+func (p *Peer) Lease() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lease
+}
 
 // Claim makes this peer the owner of the data under path.
 func (p *Peer) Claim(datastore, path string, priority int64, onLost OnLost) error {

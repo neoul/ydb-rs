@@ -4,7 +4,7 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 3;
+export const ABI_VERSION = 4;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
@@ -13,6 +13,7 @@ const ydbx_options = koffi.struct("ydbx_options", {
   lease_ms: "uint64_t",
   connect_timeout_ms: "uint32_t",
   max_frame: "size_t",
+  reconnect: "int",
 });
 const ydbx_error = koffi.struct("ydbx_error", {
   status: "int",
@@ -128,6 +129,7 @@ export function load() {
     respond: f("int ydbx_respond(ydbx_peer *peer, str from, uint64_t id, str yaml)"),
     respondError: f("int ydbx_respond_error(ydbx_peer *peer, str from, uint64_t id, str code, str message)"),
     fd: f("int ydbx_fd(const ydbx_peer *peer)"),
+    connected: f("int ydbx_connected(const ydbx_peer *peer)"),
     poll: f("int ydbx_poll(ydbx_peer *peer, uint32_t timeout_ms, _Out_ ydbx_events **out)"),
     eventsFree: f("void ydbx_events_free(ydbx_events *events)"),
     start: f("int ydbx_start(ydbx_peer *peer, const ydbx_request *request, _Out_ uint64_t *id)"),

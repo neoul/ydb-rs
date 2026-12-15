@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ydb::{
     DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Layer,
@@ -1777,4 +1777,164 @@ fn a_write_to_a_gone_hub_does_not_end_a_c_program() {
     let status = child.wait().unwrap();
     assert!(status.success(), "{status:?}: {rest:?}");
     assert!(rest.iter().any(|l| l.contains("error: ")), "{rest:?}");
+}
+
+// A write changes only the data of its owner (docs/write-ownership-design.md).
+#[test]
+fn a_provider_writes_above_the_data_of_another_provider() {
+    const MODULE: &str = "module own { yang-version 1.1; namespace urn:own; prefix o;
+      container ifs { list if { key name; leaf name { type string; }
+        leaf mtu { type uint16; } leaf up { type boolean; } } } }";
+    for with_schema in [false, true] {
+        let dir =
+            std::env::temp_dir().join(format!("ydb-own-{}-{with_schema}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("own.yang");
+        std::fs::write(&file, MODULE).unwrap();
+        let options = || HubOptions {
+            schemas: vec![SchemaSpec {
+                name: "own".into(),
+                files: vec![file.clone()],
+                search: vec![],
+            }],
+            datastores: vec![DatastoreSpec {
+                schema: with_schema.then(|| "own".into()),
+                persist: Some(dir.join("saved")),
+                ..DatastoreSpec::owner("main")
+            }],
+            ..HubOptions::default()
+        };
+        let mtu = |p: &mut Peer, name: &str| {
+            let path = format!("/ifs/if[name={name}]/mtu");
+            p.get("main", &path).unwrap().yaml
+        };
+        {
+            let hub = Hub::start(options());
+            let (mut p1, mut p2, mut ui) = (hub.peer("p1"), hub.peer("p2"), hub.peer("ui"));
+            p1.claim("main", "/ifs", 0, "stale").unwrap();
+            p2.claim("main", "/ifs/if[name=e1]", 0, "stale").unwrap();
+            p1.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
+                .unwrap();
+            p2.merge("main", "/ifs/if[name=e1]/mtu", "9000", false)
+                .unwrap();
+            ui.subscribe("main", "/ifs/**", SubOptions::local())
+                .unwrap();
+            // a replace above the entry of p2
+            let all = [Edit::replace("/ifs", "if: [{name: e0, up: true}]")];
+            p1.edit("main", &all, false).unwrap();
+            assert_eq!(mtu(&mut p1, "e0"), None);
+            assert_eq!(mtu(&mut p1, "e1").as_deref(), Some("9000\n"));
+            // a change of the entry of p2 is refused, or dropped with `ignore`
+            let other = "if: [{name: e0, mtu: 1400}, {name: e1, mtu: 1}]";
+            let e = p1.merge("main", "/ifs", other, false).unwrap_err();
+            assert_eq!(code(e), "not_owner", "{with_schema}");
+            assert_eq!(mtu(&mut p1, "e0"), None);
+            p1.merge("main", "/ifs", other, true).unwrap();
+            assert_eq!(mtu(&mut p1, "e0").as_deref(), Some("1400\n"));
+            assert_eq!(mtu(&mut p1, "e1").as_deref(), Some("9000\n"));
+            // a subscriber that applies the messages has the content of the hub
+            let hub_now = ui.get("main", "/ifs").unwrap().yaml;
+            assert_eq!(
+                ui.read("main", "/ifs").unwrap().yaml,
+                hub_now,
+                "{with_schema}"
+            );
+            // a delete removes only the data of p1
+            p1.delete("main", "/ifs").unwrap();
+            assert_eq!(mtu(&mut p1, "e0"), None);
+            assert_eq!(mtu(&mut p1, "e1").as_deref(), Some("9000\n"));
+            let hub_now = ui.get("main", "/ifs").unwrap().yaml;
+            assert_eq!(
+                ui.read("main", "/ifs").unwrap().yaml,
+                hub_now,
+                "{with_schema}"
+            );
+        }
+        // the saved data has the same content
+        let hub = Hub::start(options());
+        let mut ui = hub.peer("ui");
+        assert_eq!(mtu(&mut ui, "e0"), None, "{with_schema}");
+        assert_eq!(
+            mtu(&mut ui, "e1").as_deref(),
+            Some("9000\n"),
+            "{with_schema}"
+        );
+        drop(hub);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+// The hub takes the tag of a list in the payload of an edit (docs/ipc-design.md).
+#[test]
+fn an_edit_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
+    let dir = std::env::temp_dir().join(format!("ydb-list-tag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let options = || HubOptions {
+        datastores: vec![DatastoreSpec {
+            persist: Some(dir.clone()),
+            ..DatastoreSpec::owner("main")
+        }],
+        ..HubOptions::default()
+    };
+    let mtu = |p: &mut Peer| p.get("main", "/ifs/if[name=e0]/mtu").unwrap().yaml;
+    {
+        let hub = Hub::start(options());
+        let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
+        p.claim("main", "/ifs", 0, "stale").unwrap();
+        let sub = ui
+            .subscribe("main", "/ifs/**", SubOptions::no_initial())
+            .unwrap();
+        let entries = |p: &mut Peer| {
+            let all = p.get("main", "/ifs").unwrap().yaml.unwrap();
+            all.matches("name: e0").count()
+        };
+        // without the tag, the sequence is no list: a merge adds an entry
+        let plain = [Edit::replace("/ifs", "if: [{name: e0, mtu: 1}]")];
+        p.edit("main", &plain, false).unwrap();
+        p.merge("main", "/ifs", "if: [{name: e0, mtu: 5}]", false)
+            .unwrap();
+        assert_eq!(entries(&mut p), 2);
+        // with the tag, the entries merge by their key
+        let tagged = "{if: !ydb!list:name [{name: e0, mtu: 1}], tag: !ydb!leaf-list [a, b]}";
+        p.edit("main", &[Edit::replace("/ifs", tagged)], false)
+            .unwrap();
+        p.merge("main", "/ifs", "if: [{name: e0, mtu: 5}]", false)
+            .unwrap();
+        assert_eq!(entries(&mut p), 1);
+        assert_eq!(mtu(&mut p).as_deref(), Some("5\n"));
+        p.merge("main", "/ifs/if[name=e0]/mtu", "2", false).unwrap();
+        // a program gets YAML without tags
+        let all = p.get("main", "/ifs").unwrap().yaml.unwrap();
+        assert!(!all.contains('!'), "{all}");
+        let mut seen = 0;
+        let end = Instant::now() + Duration::from_secs(5);
+        while seen < 6 && Instant::now() < end {
+            for i in ui.poll(Duration::from_millis(50)).unwrap() {
+                if let Incoming::Change { sub: s, yaml, .. } = i {
+                    assert_eq!(s, sub);
+                    assert!(!yaml.unwrap_or_default().contains('!'));
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 6, "the second replace gives a delete and a write");
+        // only the tags of a list, and only in an edit
+        let typed = [Edit::merge("/ifs", "n: !ydb!uint16 5")];
+        assert!(p.edit("main", &typed, false).is_err());
+        assert!(p.event("main", "/ifs", "tag: !ydb!leaf-list [a]").is_err());
+        let call = p.call(
+            "main",
+            "/ifs",
+            Some("tag: !ydb!leaf-list [a]"),
+            Duration::from_secs(1),
+        );
+        assert!(matches!(call, Err(Error::Yaml(_))), "{call:?}");
+    }
+    // the saved data keeps the list
+    let hub = Hub::start(options());
+    let mut ui = hub.peer("ui");
+    assert_eq!(mtu(&mut ui).as_deref(), Some("2\n"));
+    drop(hub);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

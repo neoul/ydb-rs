@@ -130,6 +130,13 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
     }
 }
 
+/// A key for a map of levels: two levels that are the same by [`same`] have the same
+/// key. Two levels with the same key can be different, so compare them with `same` too.
+pub(crate) fn bucket(level: &str) -> String {
+    let text = entry_id(level).unwrap_or_else(|| level.to_owned());
+    local_name(&text).unwrap_or(&text).to_owned()
+}
+
 /// True if two paths name the same node.
 pub(crate) fn same_path(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && starts_with(a, b)
@@ -184,6 +191,15 @@ pub(crate) fn literal_prefix(pat: &[Seg]) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// True if the path `path` is the path `prefix` or is below it. A path that does not parse
+/// is below nothing.
+pub(crate) fn below(path: &str, prefix: &str) -> bool {
+    match (parse_path(path), parse_path(prefix)) {
+        (Ok(path), Ok(prefix)) => starts_with(&path, &prefix),
+        _ => false,
+    }
 }
 
 /// True if `path` is `prefix` or below it.

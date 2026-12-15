@@ -1,0 +1,224 @@
+# A peer that connects again
+
+Status: built, in `Peer`, in `libydbx` and in the four packages.
+
+## Purpose
+
+Without the option `reconnect`, a `Peer` ends when its connection ends. Each function then
+gives `NotConnected`, and the program must make a new `Peer`, claim again, subscribe again
+and write its data again.
+
+With the option `reconnect`, the `Peer` connects again by itself. It claims and subscribes
+again. It writes the data of the provider again from the
+[local tree](local-data-design.md). While the connection is lost, the provider can continue
+to write its own data. The writes go into the local tree, and the hub checks them when
+the connection is there again.
+
+```text
+connected --(connection lost)--> lost --(a try is due)--> hello sent --(welcome)--> restoring
+    ^                              ^                          |                        |
+    |                              +------(the try failed)----+                        |
+    +-----------------------(all restore requests have a reply)------------------------+
+
+lost:       event Lost. The requests that wait fail with NotConnected.
+restoring:  claim again -> write own data again -> subscribe again
+connected:  event Connected
+```
+
+The hub gives a new `peer_id` to the new connection and keeps nothing of the old one
+([ipc-design.md](ipc-design.md)). The restore uses two rules of the hub:
+[a write changes only the data of its owner](write-ownership-design.md), and an `edit` can
+have the tag of a list.
+
+## Approaches
+
+Who writes the data of a provider again:
+
+| | Approach | Result |
+|---|---|---|
+| A | The program writes again when it gets `Connected` | Simple. Each provider program must handle the event. |
+| **Chosen (owner)** | The peer writes again from the local tree. While the connection is lost, a write goes into the local tree without a check, and the hub checks it later | The program does nothing. It also restores a hub that started again without data. A refusal comes later, as an event. |
+| Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. |
+
+A request that waits for its reply is not sent again. The hub possibly applied it before
+the connection ended. A second `create` or an edit with `if_version` then gives a different
+result. So the program gets `NotConnected` and decides.
+
+## What the peer remembers
+
+The peer keeps a record of what it must restore:
+
+| Record | Made by | Removed by |
+|---|---|---|
+| Claim: datastore, path, priority, `on_lost` | a `claim` that the hub accepted | `unclaim`, or a restore that the hub refused |
+| Subscription: number, datastore, pattern, options | a `subscribe` that the hub accepted | `unsubscribe`, or a restore that the hub refused |
+
+A lock, an open candidate and a call are not restored. They end with the connection, as
+today.
+
+## When the connection is lost
+
+- Each request that waits for its reply fails with `NotConnected`.
+- Each call that the program answers gets the event `Cancelled`.
+- The program gets the event `Lost`.
+- All data of the local tree is stale, as today. It means "the hub did not confirm this".
+- The first try to connect comes after 100 ms. After each try that fails the wait doubles,
+  to a maximum of 5 s (my call).
+- A try runs when the program calls `poll` or another function of the peer. The peer has no
+  thread of its own. `fd` becomes readable when a try is due. The fd of `Peer::fd` does not
+  change when the peer connects again.
+- A try does not make `poll` wait. The peer sends `hello` and reads `welcome` when it
+  arrives. If no `welcome` arrives in `connect_timeout`, the try failed.
+- The wait goes back to 100 ms only after `Connected`. So a connection that ends again
+  during the restore does not make a fast loop.
+- The request numbers continue. So a number of an old subscription cannot be the number of
+  a new request.
+
+## Restore
+
+After `welcome`, the peer sends these requests in this order, without a wait for the
+replies. The hub handles the requests of one connection in order.
+
+1. Each claim of the record, with the same priority and `on_lost`.
+2. For each claim whose data the peer holds: one `edit` with `replace` at the path of the
+   claim and the data of the local tree. If the local tree has no data there, the edit is a
+   `remove`. The edit has `on_not_owner: ignore`. The local tree can hold the data of
+   another provider below the path, and the peer does not know which data that is. The hub
+   drops those parts and applies the rest ([write-ownership-design.md](write-ownership-design.md)).
+   The payload has the tags of the lists of the local tree, so a datastore without a
+   schema gets its lists again ([ipc-design.md](ipc-design.md)).
+3. Each subscription of the record, with the same number and options.
+
+The peer holds the data of a claim if one local subscription has the path of the claim, or
+a path above it, with all that is below, and that subscription got the content of now one
+time or more (`synced`). Before that, the local tree is empty or not complete, and a
+restore from it would remove data of the peer in the hub. `/a/**` and `/a` hold the claim `/a/b`. `/a/*/x`
+does not. For a claim that the peer does not hold, step 2 does nothing, and the program
+writes its data again after `Connected`.
+
+If the peer cannot send a restore request because the connection ended again, the try
+failed: no `Connected` comes, and the peer tries again later. When each restore request has
+a reply, the program gets the event `Connected`. The content
+of now of a subscription can come before `Connected` or after it.
+
+- A request of the program after `welcome` goes to the hub, after the restore requests.
+- If the hub refuses a claim or a subscription, the peer removes its record, and the
+  program gets the event `Error` with the datastore and the path in the message. A restore
+  request with no reply in 10 s is handled as a refusal.
+- If the hub refuses the edit of step 2, the program gets the event `Error` with the
+  error of the hub. All changes of that claim from the time without a connection are
+  lost. The peer keeps the claim and does not try the edit again. The causes:
+  - a value that the schema refuses,
+  - data that is larger than `max_frame`.
+- If another provider is the owner of the path now, the hub drops the edit without an
+  error. The same occurs if the hub did not yet see that the old connection ended. This is
+  possible with TCP. A unix socket tells the hub at once. The program gets no event for
+  it. The local tree then shows the data of the hub.
+- A local subscription gets the content of now again. Before the peer merges the first
+  `change`, it removes the data that this subscription holds. A `synced` without a
+  `change` removes it too. The data of other subscriptions stays. So the local tree is
+  equal to the hub again, also after a refusal.
+- A subscription with the content of now gives that content to the program again, then
+  `Synced`. A subscription without it gives nothing. It missed the changes of the time
+  without a connection.
+
+## Writes while the connection is lost
+
+An `edit` (and `merge`, `delete`, `remove`) is applied to the local tree, and the function
+returns `Ok`, if all of these are true:
+
+- the option `reconnect` is on, and the connection is lost,
+- each path of the edit is in a claim whose data the peer holds,
+- the edit has no `if_version`.
+
+If not, the function gives `NotConnected`, as do `get`, `call`, `send_event`, `claim`,
+`subscribe` and each other request.
+
+Rules of such a write:
+
+- All changes of one edit apply, or none.
+- `create` of data that exists and `delete` of data that does not exist are errors, with
+  the codes of the hub (`exists`, `missing`).
+- A delete of a key leaf of a list entry is an error (`invalid`), as in a hub with a schema.
+- The peer does not check a type, a range or a `must`. The hub does at the restore.
+- The peer knows a list from its tag in the local tree or from a key in the path
+  (`if[name=e0]`). A sequence in the YAML for a node that has no tag of a list or a
+  leaf-list is an error (`bad_value`): the peer cannot know the keys. The program then
+  writes with the key in the path, or gives the tag in the YAML (`!ydb!list:name`).
+- `read` gives the guess of the peer until the restore. The hub can remove data for a
+  `when` or a `choice` (RFC 7950 §8.2). The local tree shows that after the restore.
+- The program gets no `change` event for the write. `read` gives the new data at once.
+
+## Interface
+
+In Rust:
+
+| Item | Meaning |
+|---|---|
+| `reconnect: bool` in `PeerOptions` | Default `false`: the peer works as today |
+| `Incoming::Lost` | The connection is lost. The peer tries to connect again. |
+| `Incoming::Connected` | The connection is there again, and each restore request has a reply |
+| `Peer::connected()` | `true` between `Connected` (or the first connect) and `Lost` |
+
+`Peer::id`, `Peer::hub_id` and `Peer::datastores` give the values of the new connection.
+
+Without `reconnect`, nothing changes: no `Lost` event, and each function gives
+`NotConnected` after the loss.
+
+## C library and packages
+
+| | Option | Events | State |
+|---|---|---|---|
+| C | member `reconnect` of `ydbx_options` | `YDBX_EVENT_LOST`, `YDBX_EVENT_CONNECTED` | `ydbx_connected` |
+| C++, Python | `reconnect` | `Lost`, `Connected` / `"lost"`, `"connected"` | `connected()` |
+| Go | field `Reconnect` of `Options` | `Lost`, `Connected` | `Connected()` |
+| Node | option `reconnect` | `"lost"`, `"connected"` | `connected` |
+
+`ydbx_options` has the member, so `YDBX_ABI_VERSION` is 4. Without `reconnect`, Go closes
+`Events` and Node ends `nextEvent` when the connection ends. With `reconnect` they stay
+open. After `Connected`, the id of the peer is the new one in each language. In C, a
+pointer from `ydbx_id` before the loss stays valid until `ydbx_close`.
+
+## Tests
+
+`ydb/tests/ipc_reconnect.rs` has the tests, with a real hub that stops and starts again.
+The main tests compare `read` of the provider with `get` of the hub after a loss, writes
+during the loss, and the restore. They run with a hub that kept its data and with a hub
+that lost it. Failure cases: a write outside a held claim, a write with `if_version`, a new
+list as a sequence, a value that the schema refuses at the restore, another owner at the
+restore, a datastore that is gone, and a peer without the option. `libydbx` and each
+package have one test of a peer that connects again and one of a peer without the option
+(`ydbx/tests/c/reconnect.c`, `ydbx/cpp/tests/reconnect.cpp`,
+`ydbx/python/tests/test_reconnect.py`, `ydbx/go/reconnect_test.go`,
+`ydbx/node/test/reconnect.test.ts`).
+
+`ydb/src/ipc/peer_tests.rs` has a hub that the test controls message by message. Its cases:
+a loss before the first content of a local subscription, and a hub that closes at once
+after `welcome`.
+
+## Remaining work
+
+- Not tested: a TCP connection, where the peer sees the loss only by the silence of the
+  hub. A loss after the restore requests are sent. A restore request without a reply. Data that is larger
+  than `max_frame` at the restore. The call that is cancelled at the loss, in the packages.
+- The CLI `ypeer` has no option for it.
+- One address only. A second hub to connect to is not planned here
+  ([architecture.md](architecture.md), O8).
+- The peer does not check a write while the connection is lost against a schema, and it
+  does not add `ordered-by user` positions (`insert`).
+- The program gets no event if the hub drops the restore of its data, because another
+  provider is the owner now.
+- If the content of now of a subscription is larger than `max_frame`, the hub closes the
+  connection. The peer then tries again each 5 s without an end.
+- A TCP try to connect can block the function for as long as the operating system waits.
+  A unix socket answers at once.
+- The times of the tries (100 ms to 5 s) are fixed.
+- A refusal at the restore drops all changes of that claim from the time without a
+  connection, also if only one value is wrong.
+- No list of the changes that were lost by a refusal.
+- A subscription without the content of now misses the changes of the time without a
+  connection.
+- A write while the connection is lost has no size limit and is not saved to disk.
+- The other peers see the writes of the time without a connection as one `replace`.
+- A claim whose data the peer does not hold is not restored with its data.
+- An event that a provider sends while the connection is lost is not kept.

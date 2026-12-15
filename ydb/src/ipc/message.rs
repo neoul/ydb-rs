@@ -411,6 +411,19 @@ impl Message {
 
     /// Read a message. A `type` that is none of the known ones gives
     /// `unknown_type`; the session messages are read too.
+    /// True if a payload has a tag, and the message is not an edit.
+    pub(crate) fn has_tag_outside_edit(&self) -> bool {
+        let tagged = |v: &Option<Value>| v.as_ref().is_some_and(Value::has_tag);
+        match self {
+            Message::Request {
+                op: Operation::Call { payload, .. } | Operation::Event { payload, .. },
+                ..
+            } => tagged(payload),
+            Message::Reply { reply, .. } => reply.result.as_ref().is_ok_and(tagged),
+            _ => false,
+        }
+    }
+
     pub(crate) fn from_text(text: &str, limits: &Limits) -> Result<Message, Invalid> {
         let v = wire::parse(text, limits).map_err(|e| Invalid {
             code: super::session::ErrorCode::BadRequest,

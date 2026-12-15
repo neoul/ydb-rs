@@ -10,6 +10,22 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **A peer that connects again.** With `reconnect: true` in `PeerOptions`, a `Peer` does
+  not end with its connection. It tells `Incoming::Lost`, tries to connect again (after
+  100 ms, then with a wait that doubles to 5 s), claims and subscribes again, and writes
+  the data of its claims again from its local data. Then it tells `Incoming::Connected`.
+  `Peer::connected()` gives the state. A request that waited for its reply gets
+  `NotConnected`. While the connection is lost, an edit of data that the peer holds (a
+  claim with a local subscription) goes into the local data, and the hub gets and checks it
+  when the peer connects again. `libydbx` has the member `reconnect` of `ydbx_options`,
+  the events `YDBX_EVENT_LOST` and `YDBX_EVENT_CONNECTED`, and `ydbx_connected`. The
+  packages have the option `reconnect`, the two events and `connected` (C++, Python, Go,
+  Node). See `docs/reconnect-design.md`.
+- **List tags in an edit.** The YAML of `Peer::edit`, `merge` and of an `edit` request can
+  have the tag of a list or of a leaf-list (`if: !ydb!list:name [{name: e0}]`,
+  `tag: !ydb!leaf-list [a]`). In a datastore without a schema, the sequence then is a list
+  and its entries merge by their keys. Each other tag, and a tag in a `call` or an `event`,
+  is an error as before. See `docs/ipc-design.md`.
 - **Local data of a peer** (`ydb`): `Peer::subscribe` with the option `local` keeps the
   data of a subscription in the peer, and `Peer::read` reads it without a message to the hub.
   `Request::Subscribe` has the new field `local`, so a struct literal needs it
@@ -83,6 +99,15 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **`YDBX_ABI_VERSION` is 4.** `ydbx_options` has the new member `reconnect` at its end.
+  Build a C program again with the new header. `ydbx_options_init` sets the member to 0.
+- **A write changes only the data of its owner.** In an `owner` datastore, an `edit` at a
+  path with the claim of another peer below it is not refused. `merge`, `replace`, `create`,
+  `delete` and `remove` change the data of the peer, and the data of the other owner stays.
+  An entry that changes the data of the other owner gets `not_owner`, with the path of that
+  data as its `error-path`. With `on_not_owner: ignore` (`YDBX_IGNORE_NOT_OWNER`) the hub
+  drops only that part of the entry and applies the rest. Before, the hub refused or dropped
+  each such `edit`. See `docs/write-ownership-design.md`.
 - **Options of `subscribe`.** `Peer::subscribe` takes a `SubOptions` in place of the
   `bool` `initial`: `SubOptions::default()` has the content of now first, and
   `SubOptions::no_initial()` does not. In C, `ydbx_subscribe` takes flags in place of

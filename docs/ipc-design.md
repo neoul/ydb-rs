@@ -184,6 +184,8 @@ edits:                  # all of them apply, or none
 
 In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
 them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
+An entry changes only the data of its owner. The data that another peer owns below the path
+stays ([write-ownership-design.md](write-ownership-design.md)).
 The operations are those of `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-design.md)).
 
 #### All or none
@@ -619,10 +621,16 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
   keys, JSON does not); a key that is a list or a map (`? [a, b]`) is rejected (my call;
   `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
-- no tags. The one exception is the payload of a `change` that the hub sends: it has the
-  `!ydb!` tag of each list and leaf-list, if the subscription did not send `tags: false`.
-  Such a message starts with one `%TAG` directive. Only a peer reads these tags
-  ([local-data-design.md](local-data-design.md));
+- no tags, with two exceptions. The tags are those of a list and of a leaf-list
+  (`!ydb!list:name`, `!ydb!leaf-list`), and such a message starts with one `%TAG` directive:
+  - the payload of a `change` that the hub sends has the tag of each list and leaf-list, if
+    the subscription did not send `tags: false`. Only a peer reads these tags
+    ([local-data-design.md](local-data-design.md));
+  - the payload of an `edit` can have them (owner, 2026-12-15). In a datastore without a
+    schema, a sequence with the tag of a list becomes a list: its entries merge by their
+    keys. Without the tag it is a plain sequence, and a merge adds entries to it. A peer
+    writes its data again with these tags ([reconnect-design.md](reconnect-design.md)). A
+    subscription with `tags: false` gets the payload without them;
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
   an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
   and `1e3` mean what the field says; this is how `Node` already holds scalars;
@@ -710,8 +718,9 @@ Two doubts about the key check were tested on the event stream of `yaml-rust2` 0
 
 Findings that changed the plan:
 
-- **The wire reader of the hub refuses all tags.** `yaml-rust2` has no way to declare the
-  `!ydb!` handle in advance. A message of the hub with list tags declares it with `%TAG`.
+- **The wire reader of the hub refuses all tags but the list tags of an `edit`.**
+  `yaml-rust2` has no way to declare the `!ydb!` handle in advance. A message with list tags
+  declares it with `%TAG`. `Peer` adds the directive to the YAML of an edit.
 
 ### `%TAG` directives (YAML 1.2.2 §6.8.2, §9.1, §9.2; checked 2026-12-11)
 
@@ -924,9 +933,11 @@ specifications (which are not in `docs/standards/`):
 - **Undo of an edit:** a sequence, a root `edit` and a path that the walk cannot follow are
   noted as a whole. Review this when a schema gives lists an order (O1).
 - **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
-  without an `id` gets no answer. An edit at `P` is refused (`not_owner`) if `P` has no owner,
-  another peer owns it, or another peer owns data below `P` (a write cannot overwrite it);
-  with `on_not_owner: ignore` it is dropped and acknowledged.
+  without an `id` gets no answer. An edit at `P` is refused (`not_owner`) if `P` has no owner or
+  another peer owns it. With `on_not_owner: ignore` it is dropped and acknowledged. Data
+  that another peer owns below `P` stays, and an edit that changes it is refused
+  ([write-ownership-design.md](write-ownership-design.md)). An event at `P` is refused
+  also if another peer has a claim below `P`.
 - **Subscriptions are not filtered inside a change:** a subscriber gets a change when it is
   above, on or below a node the pattern matches (`relevant`), and gets the whole change, not
   only the part that matches. The initial content is the whole subtree at the pattern's
@@ -962,8 +973,7 @@ specifications (which are not in `docs/standards/`):
 - **Single thread:** the hub serves all peers in one thread; a large `Patch`-like write blocks
   the others while it is applied. Not measured.
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
-  provider may claim any path), a write deadline for slow readers, `Peer` reconnect and
-  re-claiming after the hub restarts, the call that does not block (R5).
+  provider may claim any path), a write deadline for slow readers, the call that does not block (R5).
 - **Paths that are one node and compare as two:** a leaf-list value `[.=v]` and its position,
   an entry of a list with several keys and its internal key, and two texts of one typed value
   (`07` and `7`).

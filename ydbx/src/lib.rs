@@ -130,6 +130,9 @@ pub struct ydbx_peer {
     broken: bool,
     id: CString,
     hub_id: CString,
+    /// The ids of the connections before this one. A pointer to an id is valid until
+    /// `ydbx_close`.
+    old: Vec<CString>,
 }
 
 /// Run a function on a peer.
@@ -148,6 +151,12 @@ unsafe fn with(
     }
     let status = guard(|| body(&mut p.peer));
     p.broken = status == ydbx_status::YDBX_PANIC;
+    // the peer connected again
+    if !p.broken && p.id.to_bytes() != p.peer.id().as_bytes() {
+        let id = std::mem::replace(&mut p.id, c_string(p.peer.id()));
+        let hub_id = std::mem::replace(&mut p.hub_id, c_string(p.peer.hub_id()));
+        p.old.extend([id, hub_id]);
+    }
     status
 }
 
@@ -202,6 +211,7 @@ pub unsafe extern "C" fn ydbx_options_init(opts: *mut ydbx_options, name: *const
             lease_ms: 0,
             connect_timeout_ms: 0,
             max_frame: 0,
+            reconnect: 0,
         };
     }
 }
@@ -227,6 +237,7 @@ pub unsafe extern "C" fn ydbx_connect(
             if c.max_frame != 0 {
                 o.max_frame = c.max_frame;
             }
+            o.reconnect = c.reconnect != 0;
         }
         let p = Peer::connect(addr, o)?;
         *slot = Box::into_raw(Box::new(ydbx_peer {
@@ -234,6 +245,7 @@ pub unsafe extern "C" fn ydbx_connect(
             hub_id: c_string(p.hub_id()),
             peer: p,
             broken: false,
+            old: Vec::new(),
         }));
         Ok(())
     })
@@ -245,6 +257,12 @@ pub unsafe extern "C" fn ydbx_close(peer: *mut ydbx_peer) {
         let p = Box::from_raw(peer);
         let _ = catch_unwind(AssertUnwindSafe(|| drop(p)));
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_connected(peer: *const ydbx_peer) -> c_int {
+    peer.as_ref()
+        .map_or(0, |p| c_int::from(!p.broken && p.peer.connected()))
 }
 
 #[no_mangle]

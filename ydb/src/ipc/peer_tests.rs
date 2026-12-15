@@ -1,0 +1,212 @@
+//! A peer against a hub that the test controls message by message
+//! (docs/reconnect-design.md).
+
+use std::io::{Read, Write};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+
+use super::*;
+use crate::ipc::session::Welcome;
+use crate::ipc::transport::HEADER_LEN;
+
+/// One connection of a peer, as the hub has it.
+struct Conn(UnixStream);
+
+impl Conn {
+    fn send(&mut self, m: &Message) {
+        let body = m.to_bytes();
+        let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+        frame.extend([0, 0]);
+        frame.extend(body.iter());
+        self.0.write_all(&frame).unwrap();
+    }
+
+    /// The next message that is no `ping`. `None`: nothing came in `wait`.
+    fn next(&mut self, wait: Duration) -> Option<Message> {
+        self.0.set_read_timeout(Some(wait)).unwrap();
+        loop {
+            let mut header = [0; HEADER_LEN];
+            self.0.read_exact(&mut header).ok()?;
+            let len = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+            let mut body = vec![0; len];
+            self.0.read_exact(&mut body).ok()?;
+            let text = std::str::from_utf8(&body).unwrap();
+            let limits = wire::Limits::default().with_tags();
+            match Message::from_text(text, &limits).unwrap() {
+                Message::Session(Session::Ping { .. }) => {}
+                m => return Some(m),
+            }
+        }
+    }
+
+    /// Answer `hello`.
+    fn welcome(&mut self) {
+        let hello = self.next(Duration::from_secs(5));
+        assert!(
+            matches!(hello, Some(Message::Session(Session::Hello(_)))),
+            "{hello:?}"
+        );
+        self.send(&Message::Session(Session::Welcome(Welcome {
+            proto: 1,
+            codec: "yaml".into(),
+            peer_id: "p.1".into(),
+            lease_ms: 10_000,
+            heartbeat_ms: 3_000,
+            max_frame: STANDARD_MAX_FRAME,
+            features: Vec::new(),
+            hub_id: "hub".into(),
+            hub_state: "active".into(),
+            datastores: Vec::new(),
+        })));
+    }
+
+    /// Take the requests that come in `wait`, and accept each one.
+    fn accept_requests(&mut self, wait: Duration) -> Vec<Operation> {
+        let mut seen = Vec::new();
+        while let Some(m) = self.next(wait) {
+            let Message::Request {
+                id: Some(id), op, ..
+            } = m
+            else {
+                panic!("no request: {m:?}");
+            };
+            seen.push(op);
+            self.send(&Message::Reply {
+                to: None,
+                reply: Reply {
+                    version: None,
+                    id,
+                    result: Ok(None),
+                    stale: Vec::new(),
+                    detail: None,
+                },
+            });
+        }
+        seen
+    }
+}
+
+fn listen(tag: &str) -> (UnixListener, String) {
+    let name = format!("ydb-peer-test-{tag}-{}", std::process::id());
+    let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+    (
+        UnixListener::bind_addr(&addr).unwrap(),
+        format!("unix-abstract://{name}"),
+    )
+}
+
+fn accept(l: &UnixListener) -> Conn {
+    Conn(l.accept().unwrap().0)
+}
+
+fn again(addr: &str) -> Peer {
+    let options = PeerOptions {
+        reconnect: true,
+        ..PeerOptions::new("p")
+    };
+    Peer::connect(addr, options).unwrap()
+}
+
+/// Poll until `last` is in the events. All the events come back.
+fn until(p: &mut Peer, last: &Incoming) -> Vec<Incoming> {
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    while !seen.contains(last) {
+        assert!(Instant::now() < end, "no {last:?} in {seen:?}");
+        seen.extend(p.poll(Duration::from_millis(20)).unwrap());
+    }
+    seen
+}
+
+const SHORT: Duration = Duration::from_millis(300);
+
+#[test]
+fn a_local_subscription_without_its_first_content_does_not_restore_data() {
+    let (l, addr) = listen("first-content");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        // the claim and the subscription get their replies, and no content comes
+        assert_eq!(c.accept_requests(SHORT).len(), 2);
+        drop(c);
+        let mut c = accept(&l);
+        c.welcome();
+        let restored = c.accept_requests(SHORT);
+        // the content comes now
+        let content = |notice| Message::Notify { sub: 2, notice };
+        c.send(&content(Notice::Change {
+            datastore: "main".into(),
+            path: "/x".into(),
+            delete: false,
+            payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+        }));
+        c.send(&content(Notice::Synced));
+        drop(c);
+        // the peer has the content, so it restores the data
+        let mut c = accept(&l);
+        c.welcome();
+        (restored, c.accept_requests(SHORT))
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    assert_eq!(
+        p.subscribe("main", "/x/**", SubOptions::local()).unwrap(),
+        2
+    );
+    until(&mut p, &Incoming::Lost);
+    // a write without a connection needs the content too
+    assert!(matches!(
+        p.merge("main", "/x/a", "2", false),
+        Err(Error::NotConnected(_))
+    ));
+    until(&mut p, &Incoming::Synced { sub: 2 });
+    until(&mut p, &Incoming::Lost);
+    until(&mut p, &Incoming::Connected);
+    let (first, second) = hub.join().unwrap();
+    let edits = |ops: &[Operation]| {
+        ops.iter()
+            .filter(|o| matches!(o, Operation::Edit { .. }))
+            .count()
+    };
+    assert_eq!((first.len(), edits(&first)), (2, 0), "{first:?}");
+    assert_eq!((second.len(), edits(&second)), (3, 1), "{second:?}");
+}
+
+#[test]
+fn a_connection_that_ends_at_the_restore_is_not_told_as_connected() {
+    let (l, addr) = listen("restore-ends");
+    let (told, closed) = std::sync::mpsc::channel();
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), 1);
+        drop(c);
+        // the hub closes at once after `welcome`
+        let mut c = accept(&l);
+        c.welcome();
+        drop(c);
+        told.send(()).unwrap();
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT)
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    until(&mut p, &Incoming::Lost);
+    // the peer sends `hello`, then reads nothing until the hub closed
+    let end = Instant::now() + Duration::from_secs(10);
+    while closed.try_recv().is_err() {
+        assert!(Instant::now() < end);
+        if matches!(p.link, Link::Lost(_)) {
+            assert_eq!(p.poll(Duration::ZERO).unwrap(), []);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(until(&mut p, &Incoming::Connected), [Incoming::Connected]);
+    assert!(p.connected());
+    let restored = hub.join().unwrap();
+    assert!(
+        matches!(&restored[..], [Operation::Claim { .. }]),
+        "{restored:?}"
+    );
+}

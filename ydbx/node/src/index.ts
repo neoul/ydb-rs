@@ -62,6 +62,13 @@ export class Peer {
   #waiters: Waiter[] = [];
   #closing: Promise<void> | null = null;
   #dead = false;
+  #connected = true;
+
+  // True if the peer has a connection and its state is there. With the option
+  // `reconnect` it is false between the events "lost" and "connected".
+  get connected(): boolean {
+    return this.#connected && !this.#dead && this.#closing === null;
+  }
 
   private constructor(worker: Worker, pipe: Pipe) {
     this.#worker = worker;
@@ -100,11 +107,18 @@ export class Peer {
   #receive(message: any): void {
     if (message.type === "events") {
       for (const event of message.events as Event[]) {
+        if (event.kind === "lost") this.#connected = false;
+        else if (event.kind === "connected") this.#connected = true;
         const waiter = this.#waiters.shift();
         if (waiter) waiter.resolve(event);
         else this.#inbox.push(event);
       }
+    } else if (message.type === "ids") {
+      this.id = message.id;
+      this.hubId = message.hubId;
+      this.leaseMs = message.leaseMs;
     } else if (message.type === "lost") {
+      this.#connected = false;
       this.error = new YdbxError(message.failure);
       this.#end();
     } else {

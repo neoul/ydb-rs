@@ -85,6 +85,7 @@ function connect(): unknown {
     lease_ms: count(options.leaseMs ?? 0),
     connect_timeout_ms: count(options.connectTimeoutMs ?? 0),
     max_frame: count(options.maxFrame ?? 0),
+    reconnect: options.reconnect ? 1 : 0,
   };
   check(c.connect(text(addr), settings, out));
   return out[0];
@@ -208,7 +209,8 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
       const list: Event[] = [];
       for (const e of array(found.items, "ydbx_event", found.count)) {
         const id = Number(e.id);
-        if (KINDS[e.kind] === undefined) {
+        const kind = KINDS[e.kind];
+        if (kind === null || kind === undefined) {
           const waiting = sent.get(id);
           if (waiting) {
             sent.delete(id);
@@ -217,7 +219,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           continue;
         }
         list.push({
-          kind: KINDS[e.kind],
+          kind,
           sub: Number(e.sub),
           id,
           timeoutMs: Number(e.timeout_ms),
@@ -273,11 +275,14 @@ function serve(peer: unknown): void {
   const { pipe } = workerData as { pipe: Pipe };
   let fd: number = c.fd(peer);
   let closing: number | null = null;
+  const ids = () => ({ id: c.id(peer), hubId: c.hubId(peer), leaseMs: Number(c.leaseMs(peer)) });
   // send what arrived to the main thread
   const pass = () => {
     if (fd < 0) return;
     try {
       const list = receive(peer, sent);
+      // the peer connected again: the hub gave it a new id
+      if (list.some((e) => e.kind === "connected")) port.postMessage({ type: "ids", ...ids() });
       if (list.length > 0) port.postMessage({ type: "events", events: list });
     } catch (error) {
       fd = -1; // the connection is lost
@@ -303,12 +308,7 @@ function serve(peer: unknown): void {
       sent.set(Number(id[0]), { seq, op });
     }
   };
-  port.postMessage({
-    type: "connected",
-    id: c.id(peer),
-    hubId: c.hubId(peer),
-    leaseMs: Number(c.leaseMs(peer)),
-  });
+  port.postMessage({ type: "connected", ...ids() });
   for (;;) {
     for (let found; (found = receiveMessageOnPort(port)); ) {
       const message = found.message as { seq: number; op: string; args: unknown[] };

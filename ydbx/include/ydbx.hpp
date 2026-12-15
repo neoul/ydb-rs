@@ -89,7 +89,7 @@ template <class T, void (*Free)(T *)> using Owned = std::unique_ptr<T, Deleter<T
 
 enum class OnLost { Remove, Stale, Keep };
 enum class Op { Merge, Replace, Create, Delete, Remove };
-enum class Kind { Change, Event, Stale, Synced, Call, Cancelled, Error, Reply };
+enum class Kind { Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected };
 enum class RequestKind {
     Claim, Unclaim, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Subscribe,
     Unsubscribe, Get, Call, Peers
@@ -101,6 +101,10 @@ struct Options {
     std::chrono::milliseconds lease{0}; // 0: the hub decides
     std::chrono::milliseconds connect_timeout{5000};
     std::size_t max_frame = 0; // 0: 16 MiB
+    // The peer connects again after the connection is lost. It claims and subscribes
+    // again, and writes the data of its claims again from its local data. poll() gives
+    // the events Kind::Lost and Kind::Connected.
+    bool reconnect = false;
 };
 
 struct Change {
@@ -232,6 +236,7 @@ public:
         o.lease_ms = static_cast<std::uint64_t>(options.lease.count());
         o.connect_timeout_ms = static_cast<std::uint32_t>(options.connect_timeout.count());
         o.max_frame = options.max_frame;
+        o.reconnect = options.reconnect;
         ydbx_peer *peer = nullptr;
         detail::check(ydbx_connect(detail::c(addr), &o, &peer));
         peer_.reset(peer);
@@ -239,6 +244,9 @@ public:
 
     // The fd for an event loop. When it is readable, call poll().
     int fd() const { return ydbx_fd(open()); }
+    // True if the peer has a connection and its state is there. With `reconnect` it is
+    // false between the events Kind::Lost and Kind::Connected.
+    bool connected() const { return ydbx_connected(open()) != 0; }
     std::string id() const { return ydbx_id(open()); }
     std::string hub_id() const { return ydbx_hub_id(open()); }
     std::chrono::milliseconds lease() const {
