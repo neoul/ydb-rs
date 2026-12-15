@@ -90,11 +90,15 @@ replies. The hub handles the requests of one connection in order.
 3. Each subscription of the record, with the same number and options.
 
 The peer holds the data of a claim if one local subscription has the path of the claim, or
-a path above it, with all that is below. `/a/**` and `/a` hold the claim `/a/b`. `/a/*/x`
+a path above it, with all that is below, and that subscription got the content of now one
+time or more (`synced`). Before that, the local tree is empty or not complete, and a
+restore from it would remove data of the peer in the hub. `/a/**` and `/a` hold the claim `/a/b`. `/a/*/x`
 does not. For a claim that the peer does not hold, step 2 does nothing, and the program
 writes its data again after `Connected`.
 
-When each restore request has a reply, the program gets the event `Connected`. The content
+If the peer cannot send a restore request because the connection ended again, the try
+failed: no `Connected` comes, and the peer tries again later. When each restore request has
+a reply, the program gets the event `Connected`. The content
 of now of a subscription can come before `Connected` or after it.
 
 - A request of the program after `welcome` goes to the hub, after the restore requests.
@@ -188,10 +192,14 @@ package have one test of a peer that connects again and one of a peer without th
 `ydbx/python/tests/test_reconnect.py`, `ydbx/go/reconnect_test.go`,
 `ydbx/node/test/reconnect.test.ts`).
 
+`ydb/src/ipc/peer_tests.rs` has a hub that the test controls message by message. Its cases:
+a loss before the first content of a local subscription, and a hub that closes at once
+after `welcome`.
+
 ## Remaining work
 
 - Not tested: a TCP connection, where the peer sees the loss only by the silence of the
-  hub. A loss during the restore. A restore request without a reply. Data that is larger
+  hub. A loss after the restore requests are sent. A restore request without a reply. Data that is larger
   than `max_frame` at the restore. The call that is cancelled at the loss, in the packages.
 - The CLI `ypeer` has no option for it.
 - One address only. A second hub to connect to is not planned here

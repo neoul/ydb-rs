@@ -25,6 +25,9 @@ struct Kept {
     /// The hub sends the content of now again. The first message of it removes the data
     /// that the subscription has from before.
     again: bool,
+    /// The content of now came one time or more. Before that, the peer does not know the
+    /// data of the hub, so it does not hold the data.
+    synced: bool,
 }
 
 struct Tree {
@@ -256,6 +259,7 @@ impl Local {
             sub,
             pattern,
             again: false,
+            synced: false,
         });
     }
 
@@ -284,14 +288,20 @@ impl Local {
     pub(crate) fn synced(&mut self, sub: u64) {
         for tree in self.trees.values_mut() {
             tree.renew(sub);
+            for k in tree.kept.iter_mut().filter(|k| k.sub == sub) {
+                k.synced = true;
+            }
         }
     }
 
     /// The data at `path` with the tags of its lists, if a local subscription has the
-    /// path and all that is below it. The inner `None` means that no data is there.
+    /// path and all that is below it, and got the content of now. The inner `None` means
+    /// that no data is there.
     pub(crate) fn held(&self, datastore: &str, path: &str) -> Option<Option<Value>> {
         let parts = parse_path(path).ok()?;
-        let tree = self.trees.get(datastore).filter(|t| t.holds(&parts))?;
+        let tree = self.trees.get(datastore)?;
+        let known = |k: &Kept| k.synced && holds(&k.pattern, &parts);
+        tree.kept.iter().find(|k| known(k))?;
         let node = match parts.as_slice() {
             [] => Some(tree.db.root()).filter(|n| !n.is_empty()),
             _ => tree

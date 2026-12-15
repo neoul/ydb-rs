@@ -735,10 +735,10 @@ impl Peer {
     fn greet(&mut self, deadline: Instant, limit: Instant) {
         match self.receive(deadline.min(limit)) {
             Ok(mut messages) if !messages.is_empty() => {
-                if self.welcome(messages.remove(0)).is_err() {
+                // the hub can close at once after `welcome`
+                if self.welcome(messages.remove(0)).is_err() || self.closed || !self.restore() {
                     return self.lose();
                 }
-                self.restore();
                 for m in messages {
                     self.keep(m);
                 }
@@ -749,9 +749,10 @@ impl Peer {
     }
 
     /// Claim again, write the data again, and subscribe again. The hub handles the
-    /// requests in this order.
-    fn restore(&mut self) {
+    /// requests in this order. False: the connection is lost again.
+    fn restore(&mut self) -> bool {
         self.link = Link::Restoring;
+        let mut sent = true;
         for c in self.claims.clone() {
             let op = Operation::Claim {
                 datastore: c.datastore.clone(),
@@ -763,7 +764,7 @@ impl Peer {
                 datastore: c.datastore,
                 path: c.path,
             };
-            self.restore_with(None, op, part);
+            sent &= self.restore_with(None, op, part);
         }
         for c in self.claims.clone() {
             // the peer does not hold the data of this claim
@@ -791,7 +792,7 @@ impl Peer {
                 datastore: c.datastore,
                 path: c.path,
             };
-            self.restore_with(None, op, part);
+            sent &= self.restore_with(None, op, part);
         }
         for s in self.subs.clone() {
             let op = Operation::Subscribe {
@@ -801,19 +802,28 @@ impl Peer {
                 tags: true,
             };
             self.local.again(s.id);
-            self.restore_with(Some(s.id), op, Restored::Sub(s.id));
+            sent &= self.restore_with(Some(s.id), op, Restored::Sub(s.id));
         }
-        self.restored();
+        if sent {
+            self.restored();
+        }
+        sent
     }
 
-    fn restore_with(&mut self, id: Option<u64>, op: Operation, part: Restored) {
+    /// Send a request of the restore. False: the connection is lost again.
+    fn restore_with(&mut self, id: Option<u64>, op: Operation, part: Restored) -> bool {
         let note = Note::Restore(part);
-        if let Err(e) = self.begin(id, op, Kind::Done, REPLY_TIMEOUT, note) {
-            // the message is too large, or the connection is lost again
-            self.inbox.push_back(Incoming::Error {
-                code: e.code().to_owned(),
-                message: format!("the peer did not restore a part of its state: {e}"),
-            });
+        match self.begin(id, op, Kind::Done, REPLY_TIMEOUT, note) {
+            Ok(_) => true,
+            // the message is too large: the other parts can go
+            Err(e) if matches!(&e, Error::Io(io) if io.kind() == io::ErrorKind::InvalidInput) => {
+                self.inbox.push_back(Incoming::Error {
+                    code: e.code().to_owned(),
+                    message: format!("the peer did not restore a part of its state: {e}"),
+                });
+                true
+            }
+            Err(_) => false,
         }
     }
 
@@ -1863,3 +1873,7 @@ fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, Re
         })
         .collect())
 }
+
+#[cfg(test)]
+#[path = "peer_tests.rs"]
+mod tests;
