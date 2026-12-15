@@ -1037,7 +1037,8 @@ specifications (which are not in `docs/standards/`):
   parent's pid unless `--id` is given. A stale socket file is not removed at start (the bind
   fails).
 - **Single thread:** the hub serves all peers in one thread; a large `Patch`-like write blocks
-  the others while it is applied. Not measured.
+  the others while it is applied. [hub-threads-design.md](hub-threads-design.md) has the
+  measurements and the options in work.
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
   provider may claim any path), a write deadline for slow readers, the call that does not block (R5).
 - **Paths that are one node and compare as two:** a leaf-list value `[.=v]` and its position,
