@@ -126,18 +126,56 @@ impl Hub {
             _ => None,
         };
         for (conn, sub, tags) in targets {
+            let payload = if tags {
+                tagged.clone()
+            } else {
+                payload.as_ref().map(Value::untagged)
+            };
+            self.send_change(out, conn, sub, datastore, &shown, delete, payload, now);
+        }
+    }
+
+    /// Send a `change` of `sub`. A payload that is too large for one message goes in parts
+    /// (docs/ipc-design.md, "Content in parts").
+    #[allow(clippy::too_many_arguments)]
+    fn send_change(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        sub: u64,
+        datastore: &str,
+        path: &str,
+        delete: bool,
+        payload: Option<Value>,
+        now: Instant,
+    ) {
+        let message = |payload: Option<Value>| {
             let notice = Notice::Change {
                 datastore: datastore.to_owned(),
-                path: shown.clone(),
+                path: path.to_owned(),
                 delete,
-                payload: if tags {
-                    tagged.clone()
-                } else {
-                    payload.as_ref().map(Value::untagged)
-                },
+                payload,
             };
-            let m = Message::Notify { sub, notice };
-            self.send(out, conn, &m, now);
+            Message::Notify { sub, notice }.to_bytes()
+        };
+        let limit = self.frame_limit(conn);
+        let most = limit.min(split::PART_SIZE);
+        let whole = message(payload.clone());
+        let Some(payload) = payload.filter(|_| whole.len() > most) else {
+            return self.send_bytes(out, conn, whole, now);
+        };
+        let around = message(Some(Value::scalar(""))).len();
+        let mut parts = Vec::new();
+        let make = |part: &Value| message(Some(part.clone()));
+        split::fit(
+            &make,
+            &payload,
+            most.saturating_sub(around),
+            limit,
+            &mut parts,
+        );
+        for part in parts {
+            self.send_bytes(out, conn, part, now);
         }
     }
 
@@ -218,14 +256,8 @@ impl Hub {
                     let s = self.stores.get_mut(datastore).expect("known datastore");
                     if let Some(v) = s.get(&root) {
                         let v = if tags { s.tagged(&root, &v) } else { v };
-                        let notice = Notice::Change {
-                            datastore: datastore.to_owned(),
-                            path: self.shown(datastore, &root),
-                            delete: false,
-                            payload: Some(v),
-                        };
-                        let m = Message::Notify { sub: id, notice };
-                        self.send(out, conn, &m, now);
+                        let shown = self.shown(datastore, &root);
+                        self.send_change(out, conn, id, datastore, &shown, false, Some(v), now);
                     }
                     // A new subscriber must learn which data is stale (the live
                     // `stale` message reaches only those who subscribed before).

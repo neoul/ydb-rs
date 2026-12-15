@@ -123,6 +123,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **A large content comes in parts.** The hub sends the payload of a `change` that is larger
+  than 1 MiB, or than `max_frame` of the connection, as more than one `change`. This is so
+  for the content of now of a subscription and for a live change. Before, a `change` larger
+  than `max_frame` closed the connection. A program gets one event for each part. A peer
+  that merges the parts in their order has the data of the whole content. One value that is
+  larger than `max_frame` closes the connection as before. See `docs/ipc-design.md`,
+  "Content in parts".
 - `yhub` and `HubServer::new` do not start if the schema of a datastore nests deeper than
   28 containers, one in the other. The error names the datastore and the deepest node. The
   subset of such a schema is deeper than a peer can read.

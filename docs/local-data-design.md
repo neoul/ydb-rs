@@ -116,7 +116,8 @@ A subscription without `local` works as today.
   after `synced`. The function `subscribe` returns then, so a read directly after it has
   the data. A subscribe that does not block (`start`) has the data after the event
   `Synced`. The program gets the events as it does without `local`.
-- A `change` merges its payload at its path, or deletes the path.
+- A `change` merges its payload at its path, or deletes the path. A large content comes as
+  more than one `change` ([ipc-design.md](ipc-design.md), "Content in parts").
 - The peer changes the tree when it reads a message from the socket. This also happens
   while a function of `Peer` waits. So `read` can be newer than the last event that the
   program took.

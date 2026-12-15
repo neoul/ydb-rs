@@ -23,6 +23,7 @@ pub(crate) mod requests;
 mod schema_tests;
 pub(crate) mod schemas;
 pub mod server;
+mod split;
 pub(crate) mod store;
 pub(crate) mod subs;
 mod undo;
