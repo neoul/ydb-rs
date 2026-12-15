@@ -123,6 +123,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- `yhub` and `HubServer::new` do not start if the schema of a datastore nests deeper than
+  28 containers, one in the other. The error names the datastore and the deepest node. The
+  cut of such a schema is deeper than a peer can read.
 - **`YDBX_ABI_VERSION` is 5.** `ydbx_claim` has the new last argument `flags`, and
   `ydbx_event` has the new last member `owner`. `Request::Claim` of the Rust library has
   the new member `preempt`.
@@ -190,6 +193,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A peer without a connection and without the cut of a schema gave `missing`, `exists` and
+  the refusal of a wrong path without a tag and a path. It now gives what a hub without a
+  schema gives.
 - A `subscribe` with a wrong module name after `**` (`/**/wrong:host`) was accepted by a
   datastore with a schema, and the data came. It is now refused with `bad_value`, as a
   wrong module name before `**` is.
@@ -215,8 +221,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   hub for seconds. A run of `**` is now one `**`, and a pattern has 64 levels at the most. A
   longer pattern is refused with `bad_value`.
 - A local `subscribe` failed with "nesting is too deep" if the schema had more than 28
-  containers, one in the other. The hub now sends no cut that nests deeper than a peer can
-  read. A peer without `reconnect` does not ask for the cut.
+  containers, one in the other. A peer without `reconnect` does not ask for the cut now.
 - A write while the connection is lost with a path that is below the claim but not in the
   data of a local subscription (`/wrong:ifs/host` for the pattern `/dev:ifs/**`) went into
   the local data without a check. At the restore the hub lost the data of the claim. The

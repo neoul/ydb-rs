@@ -109,17 +109,23 @@ fn refusal(e: crate::Error) -> EditError {
     }
 }
 
-/// Apply one entry to `db` as a datastore of the hub with `schema` does. `db` has no schema
-/// of its own. A peer uses this for a write without a connection, so the hub and the peer
-/// refuse the same writes with the same answer (docs/peer-schema-design.md).
+/// Apply one entry to `db` as a datastore of the hub does: one with `schema`, or one
+/// without a schema. `db` has no schema of its own. A peer uses this for a write without
+/// a connection, so the hub and the peer refuse the same writes with the same answer
+/// (docs/peer-schema-design.md).
 pub(crate) fn edit_as_the_hub(
     db: &mut Ydb,
-    schema: Arc<SchemaSet>,
+    schema: Option<Arc<SchemaSet>>,
     entry: Entry,
 ) -> Result<(), EditError> {
-    let mut store = TreeStore::checked("", schema.clone(), false);
+    let mut store = match &schema {
+        Some(schema) => TreeStore::checked("", schema.clone(), false),
+        None => TreeStore::new(""),
+    };
     std::mem::swap(&mut store.db, db);
-    store.db.share_schema(schema);
+    if let Some(schema) = schema {
+        store.db.share_schema(schema);
+    }
     let done = store.edit(&[entry]).map(drop);
     store.db.drop_schema();
     std::mem::swap(&mut store.db, db);

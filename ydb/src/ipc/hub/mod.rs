@@ -214,6 +214,9 @@ impl Hub {
             check_pair(i, &cfg.datastores)?;
             check_candidate(i, &cfg.datastores, schemas)?;
             let backend: Box<dyn Backend> = Box::new(schemas.store(i, &permission)?);
+            if let Some(schema) = backend.schema() {
+                read::cut_fits(&i.name, schema)?;
+            }
             permissions.insert(i.name.clone(), permission);
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));

@@ -136,70 +136,52 @@ impl Tree {
     fn write(&mut self, change: &Change) -> std::result::Result<(), Refused> {
         let bad = |message: String| Refused::from((Code::BadValue, message));
         let parts = parse_path(&change.path).map_err(bad)?;
-        // With the cut of the schema, the code of the hub does the write. So the peer
-        // refuses what the hub refuses, with the same code, tag and path.
+        // The store code of the hub does the write. So the peer refuses what the hub
+        // refuses, with the same code, tag and path.
+        let as_the_hub = |e| {
+            let fault = refused(e);
+            Refused {
+                code: fault.code,
+                message: fault.message,
+                detail: fault.detail,
+            }
+        };
         let held = |k: &&Kept| holds(&k.pattern, &parts);
         if let Some(cut) = self.kept.iter().find(held).and_then(|k| k.cut.as_ref()) {
             let entry = (change.kind, parts, change.payload.clone());
-            return edit_as_the_hub(&mut self.db, cut.schema.clone(), entry).map_err(|e| {
-                let fault = refused(e);
-                Refused {
-                    code: fault.code,
-                    message: fault.message,
-                    detail: fault.detail,
-                }
-            });
+            let schema = Some(cut.schema.clone());
+            return edit_as_the_hub(&mut self.db, schema, entry).map_err(as_the_hub);
         }
+        // Without a cut the peer does not know the lists of the schema.
         let text = to_string(&parts);
         let at = Path::parse(&text).map_err(|e| bad(e.to_string()))?;
         let node = match parts.as_slice() {
             [] => Some(self.db.root()).filter(|n| !n.is_empty()),
             _ => self.db.root().at_path(&at),
         };
-        match change.kind {
-            EditKind::Create if node.is_some() => {
-                return Err((Code::Exists, format!("data exists at `{text}`")).into())
-            }
-            EditKind::Delete if node.is_none() => {
-                return Err((Code::Missing, format!("data is missing at `{text}`")).into())
-            }
-            EditKind::Remove if node.is_none() => return Ok(()),
-            _ => {}
-        }
         // the lists that the tree knows get their tags
         let value = match (&change.payload, node) {
             (Some(v), Some(n)) => Some(with_tags(n, v)),
             (v, _) => v.clone(),
         };
-        if value.as_ref().is_some_and(plain_sequence) {
+        if value.as_ref().is_some_and(plain_sequence) && change.kind.has_payload() {
             return Err(bad(format!(
                 "the peer does not know the keys of a sequence at `{text}`: \
                  give it the tag of a list, or write with the key in the path"
             )));
         }
-        let delete = matches!(change.kind, EditKind::Delete | EditKind::Remove);
-        if delete {
+        if matches!(change.kind, EditKind::Delete | EditKind::Remove) && node.is_some() {
             if let [.., Seg::Keys(keys), Seg::Key(leaf)] = at.segments() {
                 if keys.iter().any(|(k, _)| k == leaf) {
-                    return Err((
-                        Code::Invalid,
-                        format!("`{text}` is a key of its list entry"),
-                    )
-                        .into());
+                    return Err(Refused {
+                        code: Code::Invalid,
+                        message: format!("`{text}` is a key of its list entry"),
+                        detail: Some(Box::new(ErrorDetail::new("bad-element", &text))),
+                    });
                 }
             }
         }
-        let value = value.filter(|_| change.kind.has_payload());
-        let new = value.as_ref().map(node_of);
-        if delete || (change.kind == EditKind::Replace && node.is_some()) {
-            self.delete(&parts);
-        }
-        if let Some(node) = new {
-            self.db
-                .put(if parts.is_empty() { "/" } else { &text }, node)
-                .map_err(|e| bad(e.to_string()))?;
-        }
-        Ok(())
+        edit_as_the_hub(&mut self.db, None, (change.kind, parts, value)).map_err(as_the_hub)
     }
 
     /// Remove the data that `sub` has from before the peer subscribed again.

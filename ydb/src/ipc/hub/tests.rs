@@ -2777,6 +2777,14 @@ fn a_cut_that_is_too_large_for_one_message_is_not_sent() {
 
 /// A hub whose datastore `main` has the schema of `module`, with a consumer.
 fn hub_of(module: &str) -> (Sim, u64) {
+    let mut s = Sim::with(HubConfig::default());
+    s.hub = try_hub_of(module).unwrap();
+    let (ui, _) = s.consumer("ui");
+    (s, ui)
+}
+
+/// A hub whose datastore `main` has the schema of `module`, or why it does not start.
+fn try_hub_of(module: &str) -> Result<Hub, String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("ydb-hub-of-{}-{n}", std::process::id()));
@@ -2789,10 +2797,7 @@ fn hub_of(module: &str) -> (Sim, u64) {
     schemas.sets.insert("m".into(), std::sync::Arc::new(set));
     let mut cfg = Sim::new().hub.cfg.clone();
     cfg.datastores[0].schema = Some("m".into());
-    let mut s = Sim::with(HubConfig::default());
-    s.hub = Hub::with_schemas(cfg, &schemas).unwrap();
-    let (ui, _) = s.consumer("ui");
-    (s, ui)
+    Hub::with_schemas(cfg, &schemas)
 }
 
 /// A module with `depth` containers, one in the other, and a leaf in the last one.
@@ -2807,43 +2812,37 @@ fn deep(depth: usize) -> String {
 }
 
 #[test]
-fn a_cut_that_nests_too_deep_for_the_reader_of_a_peer_is_not_sent() {
-    // the reader of a peer takes 64 levels (wire::Limits)
-    for depth in [20, 28] {
+fn a_hub_does_not_start_with_a_schema_that_nests_too_deep_for_a_cut() {
+    // the reader of a peer takes 64 levels (wire::Limits), and a node of a cut is two
+    for depth in [1, 20, 28] {
         let (mut s, ui) = hub_of(&deep(depth));
         s.ask(ui, Some(3), subscribe_with_schema("/c0/**", Some("true")));
         s.ack_ok(ui, 3);
         assert!(s.schema(ui, 3).1.is_some(), "{depth}");
     }
     for depth in [29, 40] {
-        let (mut s, ui) = hub_of(&deep(depth));
-        s.ask(ui, Some(3), subscribe_with_schema("/c0/**", Some("true")));
-        s.ack_ok(ui, 3);
-        // no cut: the end of the content of now comes next
-        let next = s.take(ui);
-        assert!(
-            matches!(
-                next,
-                Message::Notify {
-                    sub: 3,
-                    notice: Notice::Synced
-                }
-            ),
-            "{depth}: {next:?}"
-        );
-        s.none(ui);
+        let e = try_hub_of(&deep(depth)).err().unwrap();
+        assert!(e.contains("datastore `main`"), "{e}");
+        assert!(e.contains("nests too deep"), "{e}");
+        // the error names the deepest node
+        let last = format!("/c{}/v", depth - 1);
+        assert!(e.contains("/c0/c1/") && e.contains(&last), "{e}");
     }
 }
 
 #[test]
 fn each_message_with_a_cut_is_one_that_a_peer_can_read() {
-    for depth in 1..32 {
+    for depth in 1..=28 {
         let (mut s, ui) = hub_of(&deep(depth));
-        s.ask(ui, Some(3), subscribe_with_schema("/**", Some("true")));
-        for message in s.inbox.get(&ui).unwrap() {
-            let text = crate::ipc::wire::emit(&message.to_value());
-            let limits = crate::ipc::wire::Limits::default().with_tags();
-            assert!(Message::from_text(&text, &limits).is_ok(), "{depth}");
+        for pattern in ["/**", "/c0/**", "/**/v"] {
+            s.ask(ui, Some(3), subscribe_with_schema(pattern, Some("true")));
+            for message in s.inbox.get_mut(&ui).unwrap().drain(..) {
+                let text = crate::ipc::wire::emit(&message.to_value());
+                let limits = crate::ipc::wire::Limits::default().with_tags();
+                assert!(Message::from_text(&text, &limits).is_ok(), "{depth}");
+            }
+            s.ask(ui, Some(4), Operation::Unsubscribe { sub: 3 });
+            s.inbox.get_mut(&ui).unwrap().clear();
         }
     }
 }

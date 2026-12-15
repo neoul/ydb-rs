@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::ipc::message::Fault;
+use crate::node::Node;
+use crate::schema::SchemaSet;
 
 /// The stale marks of `datastore` that touch `path`.
 fn s_marks(
@@ -32,6 +34,51 @@ pub(crate) fn digest_of(text: &str) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+/// The names to the deepest node of a cut, by the children.
+fn deepest(nodes: &Node) -> Vec<String> {
+    let mut best = Vec::new();
+    for (_, node) in nodes.children() {
+        let mut path = vec![node
+            .get("name")
+            .and_then(Node::as_str)
+            .unwrap_or("?")
+            .to_owned()];
+        if let Some(children) = node.get("children") {
+            path.extend(deepest(children));
+        }
+        if path.len() > best.len() {
+            best = path;
+        }
+    }
+    best
+}
+
+/// Refuse a schema whose cut nests deeper than the reader of a peer takes. A peer that
+/// cannot read one message loses its connection, so the hub does not start with such a
+/// schema (docs/peer-schema-design.md).
+pub(super) fn cut_fits(datastore: &str, schema: &SchemaSet) -> Result<(), String> {
+    let Ok(cut) = schema.cut("/**") else {
+        return Ok(());
+    };
+    let Some(nodes) = cut.get("nodes") else {
+        return Ok(());
+    };
+    let notice = Notice::Schema {
+        digest: String::new(),
+        nodes: Some(config::value_of(nodes)),
+    };
+    let depth = Message::Notify { sub: 0, notice }.to_value().depth();
+    let limit = crate::ipc::wire::Limits::default().depth;
+    if depth <= limit {
+        return Ok(());
+    }
+    Err(format!(
+        "datastore `{datastore}`: the schema nests too deep at `/{}`: its cut for a peer \
+         has {depth} levels, and a message has {limit} at the most",
+        deepest(nodes).join("/")
+    ))
 }
 
 impl Hub {
@@ -118,14 +165,8 @@ impl Hub {
         let digest = digest_of(&crate::ipc::wire::emit(&nodes));
         let nodes = (digest != has).then_some(nodes);
         let notice = Notice::Schema { digest, nodes };
-        let message = Message::Notify { sub, notice };
-        // A peer that cannot read one message loses its connection. So the hub sends only
-        // a cut that the reader of a peer takes.
-        if message.to_value().depth() > crate::ipc::wire::Limits::default().depth {
-            log::debug!("ydb hub: the cut of `{pattern}` nests too deep for one message");
-            return;
-        }
-        let bytes = message.to_bytes();
+        // No cut nests too deep for the reader of a peer: `cut_fits` at the start of the hub.
+        let bytes = Message::Notify { sub, notice }.to_bytes();
         if bytes.len() > self.frame_limit(conn) {
             log::debug!("ydb hub: the cut of `{pattern}` is too large for one message");
             return;
