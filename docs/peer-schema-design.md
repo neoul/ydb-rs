@@ -1,6 +1,7 @@
 # The part of a schema that the hub sends to a peer
 
-Status: proposal. Not built. The owner chose the level (structure and types, 2026-12-15).
+Status: step 1 of "Order of work" is built (`SchemaSet::cut`, `SchemaSet::from_cut`). The
+hub does not send a cut yet. The owner chose the level (structure and types, 2026-12-15).
 
 ## Purpose
 
@@ -31,8 +32,14 @@ for a datastore with `syntax`, the peer and the hub refuse the same writes.
 
 The **cut** of a subscription is the part of the compiled schema that its pattern can match:
 
-- the nodes from the root to the matched nodes, with name, module, kind and list keys only,
-- the matched nodes, and for a pattern that ends with `**` all nodes below them.
+- the nodes from the root to the matched nodes, with name, module and kind only. A list on
+  the way has its keys and its key leaves too, because a path with the keys of an entry
+  needs their types.
+- the matched nodes with all the nodes below them. A subscription gets the data below a
+  node that it matches, with or without `**`.
+
+A level of a pattern that is a name can also be the key of a list entry. So `/**/mtu`
+matches each list entry with the key `mtu`, and the cut has those lists in full.
 
 For each node of the cut:
 
@@ -47,10 +54,13 @@ For each node of the cut:
 
 A type has its built-in base type and the restrictions of each level: `range`, `length`,
 `pattern` (the text, with `invert-match`), `enum`, `bits`, `fraction-digits`, the members of
-a `union`, and the `error-message` and `error-app-tag` texts. Two types change:
+a `union`, and the `error-message` and `error-app-tag` texts. A field with its default value
+is not in the cut (`config: true`, `ordered_by: system`, `min: 0`). Two types change:
 
-- `identityref`: the hub sends the names of the identities that are allowed. The peer gets
-  no table of identities.
+- `identityref`: the hub sends each text that the leaf accepts (`identities`): the name
+  alone, with its module, and with a prefix of its module. The peer gets no table of
+  identities. So the message of its refusal is not that of the hub. The code, the tag and
+  the path are the same.
 - `leafref`: the hub sends the type of the leaf that the path points to (RFC 7950 §9.9: the
   value space is that of the leaf). The peer does not look for the instance.
 
@@ -74,10 +84,13 @@ schema:
           kind: list
           keys: [name]
           children:
-            - {name: name, kind: leaf, type: {base: string, length: [[1, 64]]}}
-            - {name: mtu, kind: leaf, type: {base: uint16, range: [[68, 9000]]}}
+            - {name: name, kind: leaf, type: {base: string, length: [[[1, 64]]]}}
+            - {name: mtu, kind: leaf, type: {base: uint16, range: [[[68, 9000]]]}}
             - {name: mode, kind: leaf, type: {base: enumeration, enum: [access, trunk]}}
 ```
+
+`range` and `length` are lists of levels, one for each `typedef` on the way to the built-in
+type. A level is a list of pairs.
 
 ## When the hub sends it
 
@@ -134,9 +147,14 @@ Each step starts with a test that fails.
 
 ## Remaining work
 
-- All of "Order of work".
-- Not read yet: if the peer can give a cut to the check code of `ydb/src/schema/` as it is,
-  or if the cut needs its own small check. Step 1 decides this.
+- Steps 2 to 4 of "Order of work".
+- The schema of a cut uses the check code of `ydb/src/schema/` as it is. A type has the two
+  members `allowed` and `target` for this.
+- The cut has `config`, but the peer does not refuse a `config false` node for a datastore
+  with configuration only. The hub does.
+- A `leafref` that points to a `leafref` is followed 8 times. After that the cut has no
+  target and the peer accepts each value.
+- The standard modules of `docs/standards/yang/` have no test of their cuts yet.
 - Later steps, not planned in detail: the checks of `mandatory`, `min-elements`,
   `max-elements` and `unique` in the data that the peer holds, positions in an
   `ordered-by user` list (`insert`), and payloads without tags for a peer that has a cut.
