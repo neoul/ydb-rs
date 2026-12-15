@@ -38,7 +38,7 @@ Who writes the data of a provider again:
 |---|---|---|
 | A | The program writes again when it gets `Connected` | Simple. Each provider program must handle the event. |
 | **Chosen (owner)** | The peer writes again from the local tree. While the connection is lost, a write goes into the local tree without a check, and the hub checks it later | The program does nothing. It also restores a hub that started again without data. A refusal comes later, as an event. |
-| Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. |
+| Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. A smaller form is a proposal now: [peer-schema-design.md](peer-schema-design.md). |
 
 A request that waits for its reply is not sent again. The hub possibly applied it before
 the connection ended. A second `create` or an edit with `if_version` then gives a different
@@ -208,8 +208,9 @@ package has a test of the call that is cancelled at the loss.
   ([architecture.md](architecture.md), O8).
 - The peer does not check a write while the connection is lost against a schema, and it
   does not add `ordered-by user` positions (`insert`).
+  [peer-schema-design.md](peer-schema-design.md) proposes the check.
 - The program gets no event if the hub drops the restore of its data, because another
-  provider is the owner now.
+  provider is the owner now. [preempt-design.md](preempt-design.md) proposes the event.
 - If the content of now of a subscription is larger than `max_frame`, the hub closes the
   connection. The peer then tries again each 5 s without an end.
 - A TCP try to connect can block the function for as long as the operating system waits.
@@ -219,7 +220,11 @@ package has a test of the call that is cancelled at the loss.
   connection, also if only one value is wrong.
 - No list of the changes that were lost by a refusal.
 - A subscription without the content of now misses the changes of the time without a
-  connection.
+  connection. Decided (owner, 2026-12-15), not built: at the restore the peer asks for the
+  content of now for each subscription. The program then gets the content as changes and
+  `Synced`, also for a subscription that it made without the content. For a subscription
+  that is not local, the content does not tell what was deleted. So the program replaces
+  what it has with the changes between `Connected` and `Synced`.
 - A write while the connection is lost has no size limit and is not saved to disk.
 - The other peers see the writes of the time without a connection as one `replace`.
 - A claim whose data the peer does not hold is not restored with its data.
