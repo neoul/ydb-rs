@@ -25,7 +25,8 @@ fn closure<'a>(states: &[&'a [Seg]]) -> States<'a> {
     for state in states {
         let mut state = *state;
         loop {
-            if !out.contains(&state) {
+            // Each state is an end part of one pattern, so its length says which one it is.
+            if !out.iter().any(|s| s.len() == state.len()) {
                 out.push(state);
             }
             match state.first() {
@@ -61,7 +62,7 @@ fn step<'a>(states: &[&'a [Seg]], node: Option<(&str, &str)>) -> States<'a> {
             (Some(Seg::Lit(l)), Some((name, module))) if named(l, name, module) => &state[1..],
             _ => continue,
         };
-        if !out.contains(&next) {
+        if !out.iter().any(|s| s.len() == next.len()) {
             out.push(next);
         }
     }

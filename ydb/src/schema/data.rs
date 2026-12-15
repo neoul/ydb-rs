@@ -95,6 +95,12 @@ impl TypeEnv for Env<'_> {
     }
 
     fn leafref(&self, path: &str, value: &str) -> std::result::Result<(), String> {
+        // A lenient schema can have a circular chain of leafrefs, also through a union.
+        // Such a chain has no type at its end, so the value is accepted.
+        let _step = match LeafrefStep::begin() {
+            Some(step) => step,
+            None => return Ok(()),
+        };
         let names = leafref_names(path, &self.leaf);
         let Some(target) = self.set.find_names(&names) else {
             return Ok(());
@@ -116,6 +122,36 @@ impl TypeEnv for Env<'_> {
             },
         )
         .map_err(|e| e.message)
+    }
+}
+
+/// A leafref that points to a leafref is followed this number of times, as in the cut of
+/// a schema.
+const MAX_LEAFREFS: usize = 8;
+
+thread_local! {
+    /// How many leafrefs the check of one value follows now.
+    static LEAFREFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One step along a chain of leafrefs. It ends when it is dropped.
+struct LeafrefStep;
+
+impl LeafrefStep {
+    /// `None` if the chain is too long.
+    fn begin() -> Option<LeafrefStep> {
+        LEAFREFS.with(|n| {
+            (n.get() < MAX_LEAFREFS).then(|| {
+                n.set(n.get() + 1);
+                LeafrefStep
+            })
+        })
+    }
+}
+
+impl Drop for LeafrefStep {
+    fn drop(&mut self) {
+        LEAFREFS.with(|n| n.set(n.get() - 1));
     }
 }
 

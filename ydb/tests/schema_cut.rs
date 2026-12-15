@@ -337,3 +337,23 @@ fn a_cut_that_is_not_right_is_refused() {
         assert!(e.to_string().contains(word), "{text}: {e}");
     }
 }
+
+#[test]
+fn a_long_pattern_gives_its_cut_in_a_short_time() {
+    let s = schema("long");
+    let start = std::time::Instant::now();
+    // a run of `**` is one `**`
+    let run = format!("{}/host", "/**".repeat(800));
+    assert_eq!(cut_names(&s, &run), cut_names(&s, "/**/host"));
+    // the longest pattern: `**` and a name, 32 times
+    let long = "/**/x".repeat(32);
+    assert_eq!(cut_names(&s, &long), "");
+    assert_eq!(cut_names(&s, "/sys/**/**/host"), "sys(host)");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    // one level more is refused
+    assert!(s.cut(&"/a".repeat(65)).is_err());
+}

@@ -103,6 +103,11 @@ type. A level is a list of pairs.
   has the digest and no `nodes`, and the peer keeps its cut.
 - The cut must fit in one message (`max_frame`). If it does not, the hub sends no cut and
   the subscription works without one.
+- The cut must not nest deeper than the reader of a peer takes (64 levels). A node of the
+  schema is two levels. So a schema with more than 28 containers, one in the other, gets
+  no cut for the nodes below.
+- Only a peer with `reconnect` asks for the cut. Another peer does not write without a
+  connection.
 - If no message `schema` comes before the end of the content of now, the peer drops the cut
   that it has. This is the case for a new hub without a schema.
 
@@ -162,6 +167,11 @@ that it accepts.
 - The schema of a cut uses the check code of `ydb/src/schema/` as it is. A type has the two
   members `allowed` and `target` for this.
 - The hub makes the cut again for each subscribe. It does not keep cuts.
+- A cut is a tree, so a deep schema gets no cut. A flat list of nodes has no such limit.
+- A code review found more differences between the check of the peer and that of the hub
+  (2026-12-16). They are not corrected yet: a path with a wrong key name or an index, the
+  order of the checks, a pattern with a module name that the schema does not have, and the
+  code and the tag of the refusals that do not come from the cut.
 - Two local subscriptions of one peer get one cut each, also if the cuts have the same
   nodes.
 - The packages of the other languages have no test of the check. They use the same `Peer`.

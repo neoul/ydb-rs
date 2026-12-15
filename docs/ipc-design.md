@@ -238,7 +238,8 @@ then take 3 to 4 µs.
 | `schema` | `digest`, `nodes` | the cut of the schema for the pattern, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
 | `owner` | `datastore`, `path`, `owner` | the peer is, or is not, the owner of the path of its claim ([preempt-design.md](preempt-design.md)). `sub` is 0. | no |
 
-The order for one subscription: `reply`, `change`, `stale`, `synced`, then live notifications.
+The order for one subscription: `reply`, `schema` (if the subscribe asks for it), `change`,
+`stale`, `synced`, then live notifications.
 
 ### Control messages: `ping`
 
@@ -327,6 +328,8 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
   A predicate names one entry ("Paths"). No filter on a value and no XPath function: a consumer
   who needs a filter subscribes with `**` and filters itself. A pattern that is not an absolute
   path is answered with `bad_value`. The hub matches by comparing segments only.
+  A run of `**` segments is one `**`. A pattern has 64 levels at the most, because a message
+  nests 64 levels at the most. A longer pattern is answered with `bad_value`.
 
 ## Paths
 

@@ -190,6 +190,20 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A `subscribe` that asks for the cut of a schema with a long run of `**` levels blocked the
+  hub for seconds. A run of `**` is now one `**`, and a pattern has 64 levels at the most. A
+  longer pattern is refused with `bad_value`.
+- A local `subscribe` failed with "nesting is too deep" if the schema had more than 28
+  containers, one in the other. The hub now sends no cut that nests deeper than a peer can
+  read. A peer without `reconnect` does not ask for the cut.
+- A write while the connection is lost with a path that is below the claim but not in the
+  data of a local subscription (`/wrong:ifs/host` for the pattern `/dev:ifs/**`) went into
+  the local data without a check. At the restore the hub lost the data of the claim. The
+  write is now refused (`NotConnected`).
+- A module with a circular chain of leafrefs was loaded, and the check of a value ended
+  the process with a stack overflow. The load now fails (RFC 7950 §9.9, new warning kind
+  `CircularLeafref`, class `Conformance`). A lenient schema accepts each value of such a
+  leaf.
 - A local `subscribe` returned at the reply of the hub. A `read` directly after it had
   no data if the content of now came later. The function now returns when the content is
   in the peer.

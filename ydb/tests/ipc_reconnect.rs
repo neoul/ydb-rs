@@ -930,3 +930,68 @@ fn a_peer_drops_its_cut_when_the_new_hub_has_no_schema() {
     p.merge("main", "/ifs/host", "router", false).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_write_without_a_connection_needs_a_subscription_that_holds_its_path() {
+    // `ifs` is `dev:ifs` and is `wrong:ifs`, but `dev:ifs` is not `wrong:ifs`
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let options = || with_module(&dir, MODULE, None);
+    let hub = run(&addr, options());
+    let mut p = again(&addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    let local = p
+        .subscribe("main", "/dev:ifs/**", SubOptions::local())
+        .unwrap();
+    p.merge("main", "/ifs/host", "r1", false).unwrap();
+    p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
+        .unwrap();
+    same(&mut p, "/ifs");
+    let before = read(&mut p, "/ifs");
+    assert!(before.is_some());
+    drop(hub);
+    until(&mut p, lost);
+    not_connected(p.merge("main", "/wrong:ifs/host", "r2", false));
+    not_connected(p.merge("main", "/wrong:ifs/if[name=e0]/mtu", "70000", false));
+    assert_eq!(read(&mut p, "/ifs"), before);
+    // a path that the subscription holds works
+    p.merge("main", "/dev:ifs/host", "r3", false).unwrap();
+    p.merge("main", "/ifs/host", "r4", false).unwrap();
+    // the hub has the data of the claim after the restore
+    let _hub = run(&addr, options());
+    let events = until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+    );
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
+        "{events:?}"
+    );
+    assert_eq!(same(&mut p, "/ifs/host").as_deref(), Some("r4\n"));
+    assert_eq!(
+        same(&mut p, "/ifs/if[name=e0]/mtu").as_deref(),
+        Some("1500\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_local_subscription_works_with_a_schema_that_nests_deep() {
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-deep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut module = String::from("module dev { yang-version 1.1; namespace urn:dev; prefix d;\n");
+    for i in 0..40 {
+        module.push_str(&format!("container c{i} {{ "));
+    }
+    module.push_str("leaf v { type uint8; }");
+    module.push_str(&" }".repeat(41));
+    let _hub = run(&addr, with_module(&dir, &module, None));
+    let mut p = again(&addr, "p");
+    p.claim("main", "/c0", 0, "stale").unwrap();
+    let local = p.subscribe("main", "/c0/**", SubOptions::local()).unwrap();
+    assert!(local > 0);
+    p.merge("main", "/c0/c1/c2", "{}", false).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -1338,7 +1338,12 @@ impl Peer {
             Request::Subscribe { initial, local, .. } => (*initial, *local),
             _ => (false, false),
         };
-        let (op, kind, timeout) = operation(request)?;
+        let (mut op, kind, timeout) = operation(request)?;
+        if let (Operation::Subscribe { schema, .. }, false) = (&mut op, self.opts.reconnect) {
+            // Only a peer that connects again writes without a connection. Another peer
+            // does not use the cut of the schema, so it does not ask for it.
+            *schema = None;
+        }
         let note = match &op {
             Operation::Claim {
                 datastore,
@@ -1403,6 +1408,10 @@ impl Peer {
                     && path::below(&c.path, &k.path)
                     && self.local.held(&datastore, &k.path).is_some()
             });
+            // A name without its module is the name with each module. So a path can be
+            // below the claim and not in the data of a subscription: `/wrong:ifs` for the
+            // claim `/ifs` and the pattern `/dev:ifs/**`.
+            let held = held && self.local.holds(&datastore, &c.path);
             if !held {
                 return Err(lost(format!(
                     "the peer does not hold the data of `{}` in `{datastore}`",

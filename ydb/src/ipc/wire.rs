@@ -68,6 +68,16 @@ impl Value {
         }
     }
 
+    /// How deep the lists and the mappings of the value nest. A scalar has the depth 0.
+    pub(crate) fn depth(&self) -> usize {
+        match self {
+            Value::Scalar(_) => 0,
+            Value::List(l) => 1 + l.iter().map(Value::depth).max().unwrap_or(0),
+            Value::Map(m) => 1 + m.iter().map(|(_, v)| v.depth()).max().unwrap_or(0),
+            Value::Tagged(_, v) => v.depth(),
+        }
+    }
+
     /// The items of a list.
     pub(crate) fn as_list(&self) -> Option<&[Value]> {
         match self {

@@ -416,6 +416,15 @@ impl Local {
         Some(node.map(|n| with_tags(n, &value_of_json(&n.to_json()))))
     }
 
+    /// True if a local subscription that got the content of now has `path` in its data.
+    pub(crate) fn holds(&self, datastore: &str, path: &str) -> bool {
+        let (Ok(parts), Some(tree)) = (parse_path(path), self.trees.get(datastore)) else {
+            return false;
+        };
+        let mut kept = tree.kept.iter();
+        kept.any(|k| k.synced && holds(&k.pattern, &parts))
+    }
+
     /// Apply the changes of an edit to the local data: all of them, or none. The peer has
     /// no connection, and it holds the data of each path (docs/reconnect-design.md). The
     /// error has the code that the hub gives.

@@ -93,7 +93,9 @@ The peer holds the data of a claim if one local subscription has the path of the
 a path above it, with all that is below, and that subscription got the content of now one
 time or more (`synced`). Before that, the local tree is empty or not complete, and a
 restore from it would remove data of the peer in the hub. `/a/**` and `/a` hold the claim `/a/b`. `/a/*/x`
-does not. For a claim that the peer does not hold, step 2 does nothing, and the program
+does not. A write while the connection is lost also needs a subscription that has the path
+of the write. `/wrong:a/x` is below the claim `/a`, but the pattern `/m:a/**` does not have
+it. For a claim that the peer does not hold, step 2 does nothing, and the program
 writes its data again after `Connected`.
 
 If the peer cannot send a restore request because the connection ended again, the try

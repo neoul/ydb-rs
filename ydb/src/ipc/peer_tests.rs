@@ -620,3 +620,26 @@ fn a_subscription_that_is_not_local_does_not_ask_for_the_cut() {
         "{seen:?}"
     );
 }
+
+#[test]
+fn a_peer_that_does_not_connect_again_does_not_ask_for_the_cut() {
+    // such a peer does not write without a connection, so it does not use a cut
+    let (l, addr) = listen("no-cut-plain");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        let seen = c.accept_requests(SHORT);
+        c.send(&Message::Notify {
+            sub: 1,
+            notice: Notice::Synced,
+        });
+        (seen, c)
+    });
+    let mut p = Peer::connect(&addr, PeerOptions::new("p")).unwrap();
+    p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
+    let (seen, _c) = hub.join().unwrap();
+    assert!(
+        matches!(&seen[..], [Operation::Subscribe { schema: None, .. }]),
+        "{seen:?}"
+    );
+}

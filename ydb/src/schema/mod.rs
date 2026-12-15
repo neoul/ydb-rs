@@ -303,6 +303,9 @@ pub enum WarningKind {
     QuoteInUnquoted,
     /// A control character or noncharacter in a YANG 1.1 module.
     IllegalCharacter,
+    /// A chain of leafrefs comes back to its first leaf (RFC 7950 §9.9). A value of such a
+    /// leaf has no type to check.
+    CircularLeafref,
 }
 
 /// How much a [`Warning`] matters.
@@ -330,7 +333,7 @@ impl WarningKind {
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
             | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
-            | QuoteInUnquoted | IllegalCharacter => WarningClass::Conformance,
+            | QuoteInUnquoted | IllegalCharacter | CircularLeafref => WarningClass::Conformance,
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep
