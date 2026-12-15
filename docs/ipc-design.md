@@ -283,6 +283,7 @@ and for a live change. `ydb/src/ipc/hub/split.rs` has the code.
   | Python | `Event.more` |
   | Go | `Event.More` |
   | Node | `event.more` |
+  | `ypeer watch` | the line `change PATH (more)` |
 
 - The local data of a peer has each part when the event of the part comes. So `read` can
   give a part of a large change while its `more` is true.
@@ -1054,8 +1055,7 @@ specifications (which are not in `docs/standards/`):
   ([peer-schema-design.md](peer-schema-design.md)). The size of a part (1 MiB) is not
   measured. If the connection ends between two parts, a local subscription has a part of the
   new content until the peer subscribes again. The hub makes the whole payload before it
-  splits it, so its memory use is not smaller. The command `ypeer` prints each part as a
-  change and does not show `more`. A local subscription with a wildcard before
+  splits it, so its memory use is not smaller. A local subscription with a wildcard before
   its end cuts off the rest of its data after each part. The time for this is not measured.
 
 Everything else below is open.
