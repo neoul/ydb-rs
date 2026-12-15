@@ -35,6 +35,8 @@ usage: yhub [options]
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
       --io-threads N      threads for the sockets and the YAML of the messages (default 0:
                           the thread of the hub does this; at most 64)
+      --job-threads N     threads that do jobs for the hub: the YAML of the messages and,
+                          with --persist-thread, the files. Not with --io-threads
       --persist-thread[=nowait]
                           another thread writes the files of the saved datastores.
                           With `nowait`, the hub answers an edit before it is on the disk
@@ -204,6 +206,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--preempt-grace" => o.preempt_grace_ms = num(val()?)?,
             "--max-frame" => o.max_frame = num(val()?)? as usize,
             "--io-threads" => o.io_threads = num(val()?)? as usize,
+            "--job-threads" => o.job_threads = num(val()?)? as usize,
             "--persist-thread" => o.persist_thread = PersistThread::Wait,
             "--persist-thread=nowait" => o.persist_thread = PersistThread::NoWait,
             "-d" | "--daemon" => daemon = true,

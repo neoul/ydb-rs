@@ -2122,3 +2122,87 @@ fn a_hub_refuses_too_many_threads_for_the_sockets() {
     });
     assert!(e.is_err_and(|e| e.to_string().contains("io_threads")));
 }
+
+#[test]
+fn a_hub_with_threads_that_do_jobs_serves_its_peers() {
+    let dir = std::env::temp_dir().join(format!("ydb-job-threads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let options = |job_threads| HubOptions {
+        datastores: vec![DatastoreSpec {
+            persist: Some(dir.clone()),
+            ..DatastoreSpec::owner("main")
+        }],
+        persist_thread: PersistThread::Wait,
+        job_threads,
+        ..HubOptions::default()
+    };
+    {
+        let hub = Hub::start(options(3));
+        let mut ui = hub.peer("ui");
+        let sub = ui
+            .subscribe("main", "/**", SubOptions::no_initial())
+            .unwrap();
+        let writers: Vec<_> = (0..6)
+            .map(|w| {
+                let mut p = hub.peer(&format!("w{w}"));
+                std::thread::spawn(move || {
+                    p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+                    for i in 0..50 {
+                        p.merge("main", &format!("/w{w}/k"), &i.to_string(), false)
+                            .unwrap();
+                    }
+                    let e = p.merge("main", "/other", "1", false).unwrap_err();
+                    assert_eq!(code(e), "not_owner");
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        // each change comes, and the changes of one writer keep their order
+        let mut last: std::collections::HashMap<String, i64> = Default::default();
+        let mut seen = 0;
+        let end = Instant::now() + Duration::from_secs(10);
+        while seen < 300 && Instant::now() < end {
+            for i in ui.poll(Duration::from_millis(50)).unwrap() {
+                if let Incoming::Change {
+                    sub: s, path, yaml, ..
+                } = i
+                {
+                    assert_eq!(s, sub);
+                    let n: i64 = yaml.unwrap().trim().parse().unwrap();
+                    let before = last.insert(path.clone(), n).unwrap_or(-1);
+                    assert_eq!(n, before + 1, "{path}");
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 300);
+    }
+    // the records are on the disk
+    let hub = Hub::start(options(0));
+    let mut p = hub.peer("p");
+    for w in 0..6 {
+        assert_eq!(
+            p.get("main", &format!("/w{w}/k")).unwrap().yaml.as_deref(),
+            Some("49\n")
+        );
+    }
+    drop(hub);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_hub_refuses_threads_for_the_sockets_together_with_threads_that_do_jobs() {
+    let e = HubServer::new(HubOptions {
+        io_threads: 1,
+        job_threads: 1,
+        ..HubOptions::default()
+    });
+    assert!(e.is_err_and(|e| e.to_string().contains("not the two")));
+    let e = HubServer::new(HubOptions {
+        job_threads: 65,
+        ..HubOptions::default()
+    });
+    assert!(e.is_err());
+}

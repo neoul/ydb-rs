@@ -594,6 +594,22 @@ fn yhub_serves_its_peers_with_io_threads() {
 }
 
 #[test]
+fn yhub_serves_its_peers_with_job_threads() {
+    let d = Dir::new();
+    let _hub = hub(&d, &["--job-threads", "2"]);
+    let o = peer(&d, &["merge", "/a", "v: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["get", "/a"]);
+    assert!(out(&o).contains("v: 1"), "{} {}", out(&o), err(&o));
+    let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
+        .args(["--listen", &Dir::new().sock(), "--job-threads", "2"])
+        .args(["--io-threads", "2"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}
+
+#[test]
 fn ypeer_says_which_constraint_failed() {
     let d = Dir::new();
     let file = d.path("m.yang");

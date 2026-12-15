@@ -15,11 +15,14 @@ use mio::{Events, Interest, Poll, Token, Waker};
 
 use super::io::{Cmd, Event, Io};
 use super::persist::{write_batch, Job, Written};
+use super::pool::{Done, Lane, Pool, Work};
 use super::schemas::{SaveSpec, Schemas};
+use super::Arrived;
 use super::{Hub, Out};
 use crate::error::Result;
 use crate::ipc::addr::Address;
 use crate::ipc::session::HubConfig;
+use crate::ipc::session::HANDSHAKE_MAX_FRAME;
 use crate::ipc::transport::{self, Channel, Limits, Listener, Queued};
 use crate::schema::SchemaSet;
 
@@ -41,7 +44,61 @@ pub(crate) struct Server {
     /// The threads that are not started yet: the jobs of the thread that saves, and the
     /// number of threads for the sockets. The first [`Server::run_once`] starts them, so
     /// that a program can make the hub, fork, and then run the hub.
-    later: Option<(Option<Receiver<Job>>, usize)>,
+    later: Option<Later>,
+    /// The threads that do jobs, and what waits for them. With them, `io` and `saver`
+    /// are empty.
+    jobs: Option<Jobs>,
+}
+
+/// The threads that a hub starts when it runs the first time.
+struct Later {
+    /// The records for the disk, with a thread that saves.
+    save: Option<Receiver<Job>>,
+    io_threads: usize,
+    job_threads: usize,
+}
+
+/// A message that arrived on a connection, or its end.
+enum Rx {
+    Arrived(Arrived),
+    Closed,
+}
+
+/// Bytes to send on a connection, or its end.
+enum Tx {
+    Bytes(Vec<Arc<[u8]>>),
+    Close,
+}
+
+/// The state of a hub with threads that do jobs (docs/hub-threads-design.md, "Jobs").
+struct Jobs {
+    /// It is there until the hub ends.
+    pool: Option<Pool>,
+    /// The messages of each connection that arrived, in their order.
+    rx: HashMap<u64, Lane<Rx>>,
+    /// The messages of each connection to send, in their order.
+    tx: HashMap<u64, Lane<Tx>>,
+    /// The records for the disk.
+    save: Option<Receiver<Job>>,
+    /// A job writes records now. The next job takes all that came in this time.
+    saving: bool,
+}
+
+/// Give `work` to the threads of `pool`.
+fn give(pool: &Option<Pool>, work: Work) {
+    if let Some(pool) = pool {
+        pool.give(work);
+    }
+}
+
+impl Drop for Jobs {
+    /// Put the records that wait on the disk.
+    fn drop(&mut self) {
+        // first the job that writes now
+        self.pool = None;
+        let records: Vec<Job> = self.save.iter().flat_map(|s| s.try_iter()).collect();
+        write_batch(&mut HashSet::new(), records);
+    }
 }
 
 /// The events of the threads for the sockets that the hub does before it looks at its
@@ -100,6 +157,7 @@ impl Server {
         schemas: &Schemas,
         persist: PersistThread,
         io_threads: usize,
+        job_threads: usize,
     ) -> Result<Server> {
         let limits = Limits {
             max_frame: cfg.max_frame,
@@ -115,7 +173,7 @@ impl Server {
                 Some(waiting)
             }
         };
-        if io_threads > 0 {
+        if io_threads > 0 || job_threads > 0 {
             hub.make_later();
         }
         let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
@@ -130,7 +188,12 @@ impl Server {
             saver: None,
             io: None,
             waker,
-            later: Some((jobs, io_threads)),
+            later: Some(Later {
+                save: jobs,
+                io_threads,
+                job_threads,
+            }),
+            jobs: None,
         })
     }
 
@@ -161,12 +224,22 @@ impl Server {
 
     /// Wait up to `max` for activity, handle it and the timers.
     pub(crate) fn run_once(&mut self, max: Option<Duration>) -> Result<()> {
-        if let Some((jobs, io_threads)) = self.later.take() {
-            if let Some(jobs) = jobs {
-                self.saver = Some(Saver::start(jobs, self.waker.clone())?);
-            }
-            if io_threads > 0 {
-                self.io = Some(Io::start(io_threads, self.waker.clone())?);
+        if let Some(later) = self.later.take() {
+            if later.job_threads > 0 {
+                self.jobs = Some(Jobs {
+                    pool: Some(Pool::start(later.job_threads, &self.waker)?),
+                    rx: HashMap::new(),
+                    tx: HashMap::new(),
+                    save: later.save,
+                    saving: false,
+                });
+            } else {
+                if let Some(jobs) = later.save {
+                    self.saver = Some(Saver::start(jobs, self.waker.clone())?);
+                }
+                if later.io_threads > 0 {
+                    self.io = Some(Io::start(later.io_threads, self.waker.clone())?);
+                }
             }
         }
         let now = Instant::now();
@@ -197,6 +270,7 @@ impl Server {
                 outs.extend(self.hub.saved(&written, now));
             }
         }
+        self.jobs_done(now, &mut outs, &mut dead);
         if let Some(io) = &self.io {
             let mut count = 0;
             while let Some(event) = io.event() {
@@ -308,8 +382,11 @@ impl Server {
                 false
             }
         };
+        let conn = t.0 as u64;
+        if self.jobs.is_some() {
+            return self.read_with_jobs(conn, msgs, open, now, outs, dead);
+        }
         for m in msgs {
-            let conn = t.0 as u64;
             if m.len() > self.hub.frame_limit(conn) {
                 log::warn!(
                     "ydb hub: connection {conn} sent {} bytes, more than allowed",
@@ -321,8 +398,145 @@ impl Server {
             outs.extend(self.hub.message(conn, &m, now));
         }
         if !open {
-            dead.push(t.0 as u64);
+            dead.push(conn);
         }
+    }
+
+    /// Give the messages of `conn` that arrived to the threads that do jobs.
+    fn read_with_jobs(
+        &mut self,
+        conn: u64,
+        msgs: Vec<Vec<u8>>,
+        open: bool,
+        now: Instant,
+        outs: &mut Vec<Out>,
+        dead: &mut Vec<u64>,
+    ) {
+        let limit = self.hub.frame_limit(conn);
+        let Some(jobs) = &mut self.jobs else { return };
+        let lane = jobs.rx.entry(conn).or_default();
+        let mut open = open;
+        for bytes in msgs {
+            if bytes.len() > limit {
+                let len = bytes.len();
+                log::warn!("ydb hub: connection {conn} sent {len} bytes, more than allowed");
+                open = false;
+                break;
+            }
+            // the hub reads the handshake itself
+            if limit == HANDSHAKE_MAX_FRAME {
+                lane.add(Rx::Arrived(Arrived::Bytes(bytes)));
+                continue;
+            }
+            let seq = lane.place();
+            give(
+                &jobs.pool,
+                Work::Read {
+                    conn,
+                    seq,
+                    bytes,
+                    limit,
+                },
+            );
+        }
+        if !open {
+            lane.add(Rx::Closed);
+        }
+        self.take_arrived(conn, now, outs, dead);
+    }
+
+    /// Give the hub the messages of `conn` that are read, in their order.
+    fn take_arrived(&mut self, conn: u64, now: Instant, outs: &mut Vec<Out>, dead: &mut Vec<u64>) {
+        loop {
+            let lane = self.jobs.as_mut().and_then(|j| j.rx.get_mut(&conn));
+            match lane.and_then(Lane::take) {
+                Some(Rx::Arrived(m)) => outs.extend(self.hub.arrived(conn, m, now)),
+                Some(Rx::Closed) => dead.push(conn),
+                None => return,
+            }
+        }
+    }
+
+    /// Queue the bytes of `conn` that are made, in their order.
+    fn take_made(&mut self, conn: u64, dead: &mut Vec<u64>) {
+        loop {
+            let lane = self.jobs.as_mut().and_then(|j| j.tx.get_mut(&conn));
+            match lane.and_then(Lane::take) {
+                Some(Tx::Bytes(all)) => {
+                    for bytes in all {
+                        self.send(conn, bytes, dead);
+                    }
+                }
+                Some(Tx::Close) => self.drop_chan(Token(conn as usize)),
+                None => return,
+            }
+        }
+    }
+
+    /// Take the results of the threads that do jobs.
+    fn jobs_done(&mut self, now: Instant, outs: &mut Vec<Out>, dead: &mut Vec<u64>) {
+        let mut count = 0;
+        while let Some(done) = self.jobs.as_ref().and_then(|j| j.pool.as_ref()?.done()) {
+            let Some(jobs) = &mut self.jobs else { return };
+            match done {
+                Done::Read { conn, seq, read } => {
+                    if let Some(lane) = jobs.rx.get_mut(&conn) {
+                        lane.put(seq, Rx::Arrived(Arrived::Read(read)));
+                        self.take_arrived(conn, now, outs, dead);
+                    }
+                }
+                Done::Made { conn, seq, bytes } => {
+                    if let Some(lane) = jobs.tx.get_mut(&conn) {
+                        lane.put(seq, Tx::Bytes(bytes));
+                        self.take_made(conn, dead);
+                    }
+                }
+                Done::Saved(written) => {
+                    jobs.saving = false;
+                    outs.extend(self.hub.saved(&written, now));
+                }
+            }
+            count += 1;
+            // the timers of the hub get their turn, and then the results that are left
+            if count == EVENTS {
+                let _ = self.waker.wake();
+                break;
+            }
+        }
+    }
+
+    /// Give the records that wait for the disk to a thread, if no thread writes now.
+    fn save_with_jobs(&mut self) {
+        let Some(jobs) = &mut self.jobs else { return };
+        if jobs.saving {
+            return;
+        }
+        let records: Vec<Job> = jobs.save.iter().flat_map(|s| s.try_iter()).collect();
+        if !records.is_empty() {
+            jobs.saving = true;
+            give(&jobs.pool, Work::Save(records));
+        }
+    }
+
+    /// Carry out one order of the hub with the threads that do jobs.
+    fn out_with_jobs(&mut self, o: Out, dead: &mut Vec<u64>) {
+        let conn = o.conn();
+        let Some(jobs) = &mut self.jobs else { return };
+        if !self.chans.contains_key(&Token(conn as usize)) {
+            return;
+        }
+        let lane = jobs.tx.entry(conn).or_default();
+        match o {
+            Out::Make(_, make) => {
+                let seq = lane.place();
+                give(&jobs.pool, Work::Make { conn, seq, make });
+                return;
+            }
+            Out::Send(_, bytes) => lane.add(Tx::Bytes(vec![bytes])),
+            Out::Close(_) => lane.add(Tx::Close),
+            Out::Active(..) => {}
+        }
+        self.take_made(conn, dead);
     }
 
     /// Carry out the hub's orders; a connection that cannot take its data
@@ -330,6 +544,10 @@ impl Server {
     fn finish(&mut self, mut outs: Vec<Out>, mut dead: Vec<u64>, now: Instant) {
         loop {
             for o in std::mem::take(&mut outs) {
+                if self.jobs.is_some() {
+                    self.out_with_jobs(o, &mut dead);
+                    continue;
+                }
                 match (o, &self.io) {
                     (Out::Send(c, bytes), Some(io)) => io.tell(c, Cmd::Send(c, bytes)),
                     (Out::Make(c, make), Some(io)) => io.tell(c, Cmd::Make(c, make)),
@@ -352,6 +570,7 @@ impl Server {
         if let Some(io) = &self.io {
             io.wake();
         }
+        self.save_with_jobs();
     }
 
     /// Queue `bytes` on the connection `c`, which this thread has.
@@ -391,6 +610,10 @@ impl Server {
     }
 
     fn drop_chan(&mut self, t: Token) {
+        if let Some(jobs) = &mut self.jobs {
+            jobs.rx.remove(&(t.0 as u64));
+            jobs.tx.remove(&(t.0 as u64));
+        }
         if let Some((mut chan, _)) = self.chans.remove(&t) {
             let _ = chan.flush();
             let _ = self.poll.registry().deregister(chan.source());
@@ -512,6 +735,10 @@ pub struct HubOptions {
     /// The number of threads that read and write the sockets and the YAML of the
     /// messages, 64 at the most. 0: the thread of the hub does this.
     pub io_threads: usize,
+    /// The number of threads that do jobs for the hub, 64 at the most: they read and write
+    /// the YAML of the messages, and they write the files if `persist_thread` is not off.
+    /// The thread of the hub has the sockets. Not together with `io_threads`.
+    pub job_threads: usize,
 }
 
 /// How a hub writes the files of its saved datastores (`HubOptions::persist_thread`).
@@ -543,6 +770,7 @@ impl Default for HubOptions {
             max_frame: d.max_frame,
             persist_thread: PersistThread::Off,
             io_threads: 0,
+            job_threads: 0,
         }
     }
 }
@@ -574,7 +802,7 @@ impl HubServer {
         crate::ipc::session::check_max_frame(opts.max_frame)?;
         let mut opts = opts;
         // for a trial and for the tests: the environment sets the options that are off
-        if opts.io_threads == 0 {
+        if opts.io_threads == 0 && opts.job_threads == 0 {
             let n = std::env::var("YDB_HUB_IO_THREADS").ok();
             opts.io_threads = n.and_then(|n| n.parse().ok()).unwrap_or(0);
         }
@@ -585,9 +813,18 @@ impl HubServer {
                 _ => PersistThread::Off,
             };
         }
-        if opts.io_threads > 64 {
+        if opts.job_threads == 0 && opts.io_threads == 0 {
+            let n = std::env::var("YDB_HUB_JOB_THREADS").ok();
+            opts.job_threads = n.and_then(|n| n.parse().ok()).unwrap_or(0);
+        }
+        if opts.io_threads > 64 || opts.job_threads > 64 {
             return Err(crate::Error::InvalidValue(
-                "io_threads must not be above 64".into(),
+                "io_threads and job_threads must not be above 64".into(),
+            ));
+        }
+        if opts.io_threads > 0 && opts.job_threads > 0 {
+            return Err(crate::Error::InvalidValue(
+                "a hub has `io_threads` or `job_threads`, not the two".into(),
             ));
         }
         let mut schemas = Schemas::default();
@@ -644,7 +881,13 @@ impl HubServer {
             ..HubConfig::default()
         };
         Ok(HubServer {
-            inner: Server::new(cfg, &schemas, opts.persist_thread, opts.io_threads)?,
+            inner: Server::new(
+                cfg,
+                &schemas,
+                opts.persist_thread,
+                opts.io_threads,
+                opts.job_threads,
+            )?,
         })
     }
 

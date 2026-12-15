@@ -103,6 +103,60 @@ The hub sends each message at once. This is for data that can lose its last chan
 - If a write fails, the hub does not take the edits back, because the peers heard of them.
   The datastore takes no more `edit`.
 
+## Jobs (`job_threads`)
+
+This is a second structure, built to compare it with `io_threads` (the owner asked for
+it on 2026-12-16). It is on the branch `hub-job-pool`.
+
+`yhub --job-threads N` (`HubOptions::job_threads`, `YDB_HUB_JOB_THREADS`) starts N threads
+that do jobs. No connection belongs to a thread: each thread takes the next job that
+waits. A hub has `io_threads` or `job_threads`, not the two.
+
+```text
+state thread                                  job thread 1..N
+read the socket    -- read this YAML -->      read the YAML
+the hub            <-- the message --
+the hub            -- write this YAML -->     write the YAML, split
+write the socket   <-- the bytes --
+the hub            -- write these records --> write the logs, fdatasync
+```
+
+- The state thread has the sockets and the state. It reads and writes the sockets itself.
+- A job reads the YAML of one message, or writes the YAML of the messages of one step, or
+  writes the records that wait for the disk (with `persist_thread`).
+- The jobs do not end in their order. So each connection has a place for each result, for
+  each direction, and the state thread takes the results in the order of the places.
+- One job at a time writes records. The next job takes all records that came in that time.
+
+Measured one time on 2026-12-16 on the same machine, each column in one run. The columns
+with threads have `PersistThread::Wait`:
+
+| Load | No thread | `io_threads` 4 | `job_threads` 4 | `job_threads` 2 |
+|---|---|---|---|---|
+| 1 writer, small writes | 10,632 edits/s | 6,644 | 4,391 | 4,446 |
+| 1 writer, 4 subscribers of all | 6,313 edits/s | 5,141 | 3,584 | 3,489 |
+| 8 writers | 37,827 edits/s | 38,360 | 28,299 | 28,269 |
+| 8 writers, 4 subscribers of all | 13,555 edits/s | 31,640 | 12,716 | 11,510 |
+| 1 writer, 200 subscribers of all | 388 edits/s | 893 | 368 | 373 |
+| 1 writer, writes of 31 KB | 159 edits/s | 142 | 148 | 152 |
+| 4 writers, writes of 31 KB | 237 edits/s | 276 | 263 | 267 |
+| 4 writers, writes of 31 KB, 4 subscribers of all | 125 edits/s | 167 | 166 | 159 |
+| 8 writers, saved datastore | 714 edits/s | 2,905 | 2,744 | 2,739 |
+| 32 writers, saved datastore | 715 edits/s | 11,333 | 10,811 | 10,847 |
+| 4 local subscriptions of 100,000 entries | synced after 3.1 s | 2.7 s | 2.7 s | 2.7 s |
+
+What the values show:
+
+- For small messages, the jobs are slower than no thread (0.4 to 0.9 times). Each message
+  is one job to a thread and one result back, and this costs more than the YAML of a
+  small message. The state thread also keeps each read and write of a socket.
+- For large messages and for the saved data, the jobs are as good as `io_threads`.
+- `io_threads` is better or equal in each row but one (1 writer, writes of 31 KB, where
+  the difference is small).
+
+Not tried: a job for many small messages at one time, and no job for a message below
+some size. These can make the jobs faster for small messages.
+
 ## Tokio
 
 Not used (my call, 2026-12-16). The reasons:
@@ -223,6 +277,9 @@ so each `fdatasync` has one record.
   of its own. The limit of the send queue of a connection holds when the I/O thread takes
   the message.
 - `io_threads`: the hub copies a reply before it gives it to the I/O thread.
+- `job_threads` is a trial. Decide if it stays. It has no limit for the jobs that wait.
+  If the hub ends while a job writes records, the hub waits for it and then writes the
+  records that are left itself.
 - `Wait` holds the messages of all datastores, not only those of the datastore with a
   record that waits. A hold for each datastore needs a rule for the order of the messages
   of one connection.

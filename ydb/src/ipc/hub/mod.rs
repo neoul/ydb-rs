@@ -19,6 +19,7 @@ pub(crate) mod path;
 mod persist;
 #[cfg(test)]
 mod persist_tests;
+mod pool;
 mod read;
 pub(crate) use read::digest_of;
 pub(crate) mod requests;
