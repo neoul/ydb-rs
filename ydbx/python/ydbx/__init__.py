@@ -179,6 +179,7 @@ class Event:
     message: Optional[str] = None
     reply: Optional[Reply] = None
     owner: bool = False
+    more: bool = False
 
 
 @dataclass
@@ -420,7 +421,7 @@ class Peer:
         return [
             Event(_KINDS[e.kind], e.sub, e.id, e.timeout_ms, _text(getattr(e, "from")),
                   _text(e.datastore), _text(e.path), _text(e.yaml), _text(e.code),
-                  _text(e.message), Peer._reply(e.reply), bool(e.owner))
+                  _text(e.message), Peer._reply(e.reply), bool(e.owner), bool(e.more))
             for e in found.items[:found.count]
         ]
 

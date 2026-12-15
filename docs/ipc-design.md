@@ -231,7 +231,7 @@ then take 3 to 4 µs.
 
 | `kind` | Fields | Meaning | Stored |
 |---|---|---|---|
-| `change` | `datastore`, `path`, `edit`, `payload` | the content changed, also the initial content | yes, a new subscriber gets the current content |
+| `change` | `datastore`, `path`, `edit`, `payload`, `more` | the content changed, also the initial content. With `more: true`, the payload is a part ("Content in parts"). | yes, a new subscriber gets the current content |
 | `event` | `datastore`, `path`, `payload` | the owner sent an event | no, only subscribers that exist now get it |
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
 | `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
@@ -252,7 +252,11 @@ and for a live change. `ydb/src/ipc/hub/split.rs` has the code.
   smaller. The value 1 MiB is not measured. A smaller content is one message, as before.
 - Each part has the datastore and the path of the whole `change`. Its payload has the form of
   the whole payload and some of its content. So each part has the tags of the lists above its
-  content. There is no new field, and a peer does not ask for the parts.
+  content. A peer does not ask for the parts.
+- Each part but the last has the field `more: true`. The change is complete with the first
+  `change` of the subscription without it. This is so for the content of now too: its last
+  part has no `more`, and `synced` comes after it. A `change` that is one message has no
+  `more`.
 - A peer merges the parts in their order. After the last part it has the data of the whole
   payload. The local data of `Peer` does this as for each other `change`.
 - The hub makes all parts in one step, and no other message of the subscription comes
@@ -267,8 +271,21 @@ and for a live change. `ydb/src/ipc/hub/split.rs` has the code.
   | sequence without a tag | between its items, because a merge adds the items at the end |
   | scalar, one item of a sequence without a tag, an entry without its key leaves | not split |
 
-- A program gets one event for each part. Before `synced`, the content of now is not
-  complete.
+- A program gets one event for each part, with `more` (`Incoming::Change`). A program that
+  acts on a change waits for the event without `more`. The table shows the name in each
+  package.
+
+  | Package | `more` of a change event |
+  |---|---|
+  | Rust | `Incoming::Change { more, .. }` |
+  | C | `ydbx_event.more` |
+  | C++ | `Event::more` |
+  | Python | `Event.more` |
+  | Go | `Event.More` |
+  | Node | `event.more` |
+
+- The local data of a peer has each part when the event of the part comes. So `read` can
+  give a part of a large change while its `more` is true.
 - If a value that is not split is larger than `max_frame`, the hub closes the connection, as
   before.
 - A subscription without tags (`tags: false`) gets a list as a sequence without a tag. Its
@@ -1037,7 +1054,8 @@ specifications (which are not in `docs/standards/`):
   ([peer-schema-design.md](peer-schema-design.md)). The size of a part (1 MiB) is not
   measured. If the connection ends between two parts, a local subscription has a part of the
   new content until the peer subscribes again. The hub makes the whole payload before it
-  splits it, so its memory use is not smaller. A local subscription with a wildcard before
+  splits it, so its memory use is not smaller. The command `ypeer` prints each part as a
+  change and does not show `more`. A local subscription with a wildcard before
   its end cuts off the rest of its data after each part. The time for this is not measured.
 
 Everything else below is open.

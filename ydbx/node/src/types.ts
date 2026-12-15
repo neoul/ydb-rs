@@ -65,6 +65,10 @@ export interface Event {
   code: string;
   message: string;
   owner: boolean; // of the kind "owner": the peer owns `path` in `datastore`
+  // of the kind "change": `yaml` is a part of a change that is too large for one message,
+  // and the next part comes after it. The change is complete with the first event that
+  // has false here.
+  more: boolean;
 }
 
 export interface Datastore {

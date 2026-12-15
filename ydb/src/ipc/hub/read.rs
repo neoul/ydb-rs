@@ -150,33 +150,31 @@ impl Hub {
         payload: Option<Value>,
         now: Instant,
     ) {
-        let message = |payload: Option<Value>| {
+        let message = |payload: Option<Value>, more: bool| {
             let notice = Notice::Change {
                 datastore: datastore.to_owned(),
                 path: path.to_owned(),
                 delete,
                 payload,
+                more,
             };
             Message::Notify { sub, notice }.to_bytes()
         };
         let limit = self.frame_limit(conn);
         let most = limit.min(split::PART_SIZE);
-        let whole = message(payload.clone());
+        let whole = message(payload.clone(), false);
         let Some(payload) = payload.filter(|_| whole.len() > most) else {
             return self.send_bytes(out, conn, whole, now);
         };
-        let around = message(Some(Value::scalar(""))).len();
+        let around = message(Some(Value::scalar("")), true).len();
+        let budget = most.saturating_sub(around);
+        let fits = |part: &Value| message(Some(part.clone()), true).len() <= limit;
         let mut parts = Vec::new();
-        let make = |part: &Value| message(Some(part.clone()));
-        split::fit(
-            &make,
-            &payload,
-            most.saturating_sub(around),
-            limit,
-            &mut parts,
-        );
-        for part in parts {
-            self.send_bytes(out, conn, part, now);
+        split::fit(&payload, budget, &fits, &mut parts);
+        let last = parts.len().saturating_sub(1);
+        for (i, part) in parts.into_iter().enumerate() {
+            // each part but the last tells that the next one comes
+            self.send_bytes(out, conn, message(Some(part), i < last), now);
         }
     }
 

@@ -39,6 +39,30 @@ test("subscribe", async (t) => {
   await refused(ui.unsubscribe(sub), "remote", "bad_value");
 });
 
+test("a change that is larger than a message comes in parts", async (t) => {
+  const hub = await Hub.start(t);
+  const p = await hub.peer(t, "p");
+  const small = await hub.peer(t, "small", { maxFrame: 1024 });
+  await p.claim("main", "/x");
+  const sub = await small.subscribe("main", "/x/**");
+  await next(small, "synced");
+  const members = Array.from({ length: 40 }, (_, i) => `k${i}: v${String(i).padStart(40, "0")}`);
+  await p.merge("main", "/x/big", `{${members.join(", ")}}`);
+  const parts = [await next(small, "change")];
+  while (parts.at(-1)!.more) parts.push(await next(small, "change"));
+  assert.ok(parts.length > 1);
+  assert.deepEqual(
+    parts.map((e) => e.more),
+    parts.map((_, i) => i < parts.length - 1),
+  );
+  assert.ok(parts.every((e) => e.sub === sub));
+  // the parts have all the values
+  assert.equal(parts.reduce((n, e) => n + e.yaml!.split(": v").length - 1, 0), 40);
+  // a small change is whole
+  await p.merge("main", "/x/big/k0", "1");
+  assert.equal((await next(small, "change")).more, false);
+});
+
 test("for await ends when the peer closes", async (t) => {
   const p = await (await Hub.start(t)).peer(t, "p");
   await p.claim("main", "/x");

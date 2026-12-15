@@ -110,6 +110,10 @@ pub enum Incoming {
         path: String,
         /// The new content as YAML; `None` for a delete.
         yaml: Option<String>,
+        /// The content is a part of a change that is too large for one message, and the
+        /// next part comes after it. The change is complete with the first event that has
+        /// `false` here.
+        more: bool,
     },
     /// An event under a subscription.
     Event {
@@ -1063,6 +1067,7 @@ impl Peer {
                     path,
                     delete,
                     payload,
+                    more,
                 } => {
                     self.local
                         .change(&datastore, sub, &path, delete, payload.as_ref());
@@ -1070,6 +1075,7 @@ impl Peer {
                         sub,
                         path,
                         yaml: if delete { None } else { yaml_of(&payload) },
+                        more,
                     }
                 }
                 Notice::Event { path, payload, .. } => Incoming::Event {

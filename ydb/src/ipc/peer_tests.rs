@@ -176,6 +176,7 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
             path: "/x".into(),
             delete: false,
             payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+            more: false,
         }));
         c.send(&content(Notice::Synced));
         drop(c);
@@ -350,6 +351,7 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
             path: "/x".into(),
             delete: false,
             payload: Some(wire::parse(&long, &wire::Limits::default()).unwrap()),
+            more: false,
         }));
         c.send(&content(Notice::Synced));
         // the peer reads the content before the loss
@@ -448,6 +450,7 @@ fn a_local_subscribe_returns_when_the_content_of_now_is_in_the_peer() {
             path: "/x".into(),
             delete: false,
             payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+            more: false,
         }));
         c.send(&content(Notice::Synced));
         // a second subscription gets its reply, and no content: the hub ends
@@ -486,6 +489,7 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
                 path: "/x".into(),
                 delete: false,
                 payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+                more: false,
             }));
             c.send(&notify(Notice::Synced));
         };

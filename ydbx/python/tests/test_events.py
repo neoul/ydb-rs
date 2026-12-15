@@ -45,6 +45,28 @@ class EventTest(HubTest):
         with self.assertRaises(ydbx.Remote):
             ui.unsubscribe(sub)
 
+    def test_a_change_that_is_larger_than_a_message_comes_in_parts(self):
+        p, small = self.peer("p"), self.peer("small", max_frame=1024)
+        p.claim("main", "/x", on_lost="stale")
+        sub = small.subscribe("main", "/x/**", initial=False)
+        yaml = "{" + ", ".join(f"k{i}: v{i:040d}" for i in range(40)) + "}"
+        p.merge("main", "/x/big", yaml)
+        # some parts can come in one poll
+        parts = []
+        deadline = time.monotonic() + 10
+        while (not parts or parts[-1].more) and time.monotonic() < deadline:
+            select.select([small], [], [], 0.1)
+            parts.extend(small.poll())
+        self.assertEqual({e.kind for e in parts}, {"change"})
+        self.assertGreater(len(parts), 1)
+        self.assertEqual({e.sub for e in parts}, {sub})
+        self.assertEqual([e.more for e in parts], [True] * (len(parts) - 1) + [False])
+        # the parts have all the values
+        self.assertEqual(sum(e.yaml.count(": v") for e in parts), 40)
+        # a small change is whole
+        p.merge("main", "/x/big/k0", "1")
+        self.assertFalse(self.next(small, "change").more)
+
     def test_poll_waits_no_longer_than_the_timeout(self):
         p = self.peer("p")
         start = time.monotonic()

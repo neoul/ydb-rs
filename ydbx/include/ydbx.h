@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 5
+#define YDBX_ABI_VERSION 6
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -94,7 +94,7 @@ typedef struct {
 } ydbx_content;
 
 typedef enum {
-    YDBX_EVENT_CHANGE = 0, /* sub, path, yaml (NULL for a delete) */
+    YDBX_EVENT_CHANGE = 0, /* sub, path, yaml (NULL for a delete), more */
     YDBX_EVENT_EVENT,      /* sub, path, yaml */
     YDBX_EVENT_STALE,      /* sub, path */
     YDBX_EVENT_SYNCED,     /* sub */
@@ -122,6 +122,10 @@ typedef struct {
     const char *message;
     const struct ydbx_reply *reply; /* NULL if the kind is not YDBX_EVENT_REPLY */
     int owner;                      /* YDBX_EVENT_OWNER: 1 if the peer owns the path, or 0 */
+    /* YDBX_EVENT_CHANGE: 1 if yaml is a part of a change that is too large for one message,
+     * and the next part comes after it. The change is complete with the first event that
+     * has 0 here. */
+    int more;
 } ydbx_event;
 
 typedef struct {

@@ -12,8 +12,6 @@
 //!
 //! A scalar and an item of a sequence without keys have no parts.
 
-use std::sync::Arc;
-
 use crate::ipc::wire::Value;
 use crate::yang::Schema;
 
@@ -203,21 +201,14 @@ pub(super) fn split(v: &Value, budget: usize) -> Vec<Value> {
 /// is not measured.
 pub(super) const PART_SIZE: usize = 1024 * 1024;
 
-/// Put the messages of the parts of `v` into `out`. `message` makes the message of a part.
-/// A part whose message is larger than `limit` is split again with half the budget.
-pub(super) fn fit(
-    message: &dyn Fn(&Value) -> Arc<[u8]>,
-    v: &Value,
-    budget: usize,
-    limit: usize,
-    out: &mut Vec<Arc<[u8]>>,
-) {
+/// Put the parts of `v` into `out`. `fits` tells if the message of a part is small enough.
+/// A part that does not fit is split again with half the budget.
+pub(super) fn fit(v: &Value, budget: usize, fits: &dyn Fn(&Value) -> bool, out: &mut Vec<Value>) {
     for part in split(v, budget) {
-        let bytes = message(&part);
-        if bytes.len() > limit && budget > 0 {
-            fit(message, &part, budget / 2, limit, out);
+        if budget > 0 && !fits(&part) {
+            fit(&part, budget / 2, fits, out);
         } else {
-            out.push(bytes);
+            out.push(part);
         }
     }
 }

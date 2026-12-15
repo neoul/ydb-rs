@@ -236,6 +236,7 @@ fn the_claims_and_the_subscriptions_are_there_again() {
         sub: first,
         path: "/b".into(),
         yaml: Some("k: 1\n".into()),
+        more: false,
     };
     assert!(events.contains(&content), "{events:?}");
     assert_eq!(events.len(), 3, "{events:?}");

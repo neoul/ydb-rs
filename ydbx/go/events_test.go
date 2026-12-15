@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +80,40 @@ func TestSubscribe(t *testing.T) {
 	}
 	ok(t, ui.Unsubscribe(sub))
 	refused(t, ui.Unsubscribe(sub), ydbx.ErrRemote, "bad_value")
+}
+
+func TestAChangeThatIsLargerThanAMessageComesInParts(t *testing.T) {
+	h := startHub(t)
+	p := h.peer(t, "p")
+	small, err := ydbx.Connect(h.addr, "small", &ydbx.Options{MaxFrame: 1024})
+	ok(t, err)
+	t.Cleanup(small.Close)
+	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	sub, err := small.Subscribe("main", "/x/**", ydbx.SubOptions{})
+	ok(t, err)
+	next(t, small, ydbx.Synced)
+	var members []string
+	for i := 0; i < 40; i++ {
+		members = append(members, fmt.Sprintf("k%d: v%040d", i, i))
+	}
+	ok(t, p.Merge("main", "/x/big", "{"+strings.Join(members, ", ")+"}"))
+	parts, values := 0, 0
+	for more := true; more; parts++ {
+		e := next(t, small, ydbx.Changed)
+		if e.Sub != sub {
+			t.Fatalf("%+v", e)
+		}
+		values += strings.Count(e.YAML, ": v")
+		more = e.More
+	}
+	if parts < 2 || values != 40 {
+		t.Fatalf("%d parts with %d values", parts, values)
+	}
+	// a small change is whole
+	ok(t, p.Merge("main", "/x/big/k0", "1"))
+	if next(t, small, ydbx.Changed).More {
+		t.Fatal("a small change tells that more comes")
+	}
 }
 
 // A reader of the events can call the peer: events that wait do not stop a call.

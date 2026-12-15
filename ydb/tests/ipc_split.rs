@@ -90,20 +90,27 @@ fn with_module(module: &str) -> Hub {
     hub
 }
 
-/// The number of `change` events that `peer` has until `synced` comes.
+/// The number of `change` events that `peer` has until `synced` comes. Each of them but the
+/// last tells that more parts come.
 fn changes_until_synced(peer: &mut Peer) -> usize {
-    let mut changes = 0;
+    let mut flags = Vec::new();
     let end = Instant::now() + Duration::from_secs(10);
     while Instant::now() < end {
         for i in peer.poll(Duration::from_millis(50)).unwrap() {
             match i {
-                Incoming::Change { .. } => changes += 1,
-                Incoming::Synced { .. } => return changes,
+                Incoming::Change { more, .. } => flags.push(more),
+                Incoming::Synced { .. } => {
+                    let last = flags.len().saturating_sub(1);
+                    for (i, more) in flags.iter().enumerate() {
+                        assert_eq!(*more, i < last, "part {i} of {}", flags.len());
+                    }
+                    return flags.len();
+                }
                 other => panic!("{other:?}"),
             }
         }
     }
-    panic!("no synced, {changes} changes");
+    panic!("no synced, {} changes", flags.len());
 }
 
 /// The local data of `peer` at `path`, after the hub answered a request. So the peer has
@@ -287,6 +294,7 @@ fn a_change_that_is_larger_than_a_message_comes_in_parts() {
     let (mut whole, mut parts) = (hub.peer("whole"), hub.small("parts"));
     whole.subscribe("main", "/**", SubOptions::local()).unwrap();
     parts.subscribe("main", "/**", SubOptions::local()).unwrap();
+    assert_eq!(changes_until_synced(&mut whole), 1);
     assert_eq!(changes_until_synced(&mut parts), 1);
     let entries: Vec<String> = (0..40)
         .map(|i| format!("{{name: n{i}, descr: {}}}", text("port", 40)))
@@ -298,6 +306,24 @@ fn a_change_that_is_larger_than_a_message_comes_in_parts() {
         words.join(", ")
     );
     p.merge("main", "/a", &yaml, false).unwrap();
+    // each part but the last tells that more parts of the change come
+    let flags = |peer: &mut Peer| -> Vec<bool> {
+        let _ = peer.get("main", "/none");
+        let events = peer.poll(Duration::ZERO).unwrap().into_iter();
+        events
+            .map(|i| match i {
+                Incoming::Change { more, .. } => more,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(flags(&mut whole), [false]);
+    let of_parts = flags(&mut parts);
+    assert!(of_parts.len() > 3, "{of_parts:?}");
+    let last = of_parts.len() - 1;
+    for (i, more) in of_parts.iter().enumerate() {
+        assert_eq!(*more, i < last, "part {i}");
+    }
     same(
         &mut whole,
         &mut parts,
@@ -307,6 +333,7 @@ fn a_change_that_is_larger_than_a_message_comes_in_parts() {
     // a small change after it comes as it is
     p.merge("main", "/a/if[name=e0]/mtu", "9000", false)
         .unwrap();
+    assert_eq!(flags(&mut parts), [false]);
     same(&mut whole, &mut parts, "main", &["/a/if[name=e0]"]);
 }
 

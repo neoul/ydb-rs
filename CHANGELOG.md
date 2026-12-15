@@ -130,6 +130,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   that merges the parts in their order has the data of the whole content. One value that is
   larger than `max_frame` closes the connection as before. See `docs/ipc-design.md`,
   "Content in parts".
+- **A part of a change tells that more parts come.** A `notify` of the kind `change` has the
+  new field `more`, and `Incoming::Change` has the new member `more`. It is true for each
+  part but the last. A program that acts on a change waits for the event with `more` false.
+  The packages have it too: `ydbx_event.more` (C), `Event::more` (C++), `Event.more`
+  (Python), `Event.More` (Go) and `event.more` (Node).
+- **`YDBX_ABI_VERSION` is 6.** `ydbx_event` has the new member `more` at its end.
 - **A large subset of a schema comes in parts.** A `notify` of the kind `schema` has the new
   field `more`. The hub sends a subset that is larger than 1 MiB, or than `max_frame` of the
   connection, as more than one message, and `Peer` joins the parts and checks their digest.
