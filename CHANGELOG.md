@@ -190,6 +190,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A list that is written as a mapping (`if: {e0: {mtu: 1500}}`) did not get the check of
+  the key leaf for the names of its entries (RFC 7950 §7.8.2). A name of the wrong type and
+  a key leaf with another value than the name are now refused.
+- A `leafref` with a relative path was not checked for a path in the form
+  `/ifs/if/e0/peer` (RFC 7950 §9.9). Each value was accepted.
+- A refused write through a path left the nodes that it made on the way, for example an
+  empty list or an entry with its keys only.
 - A `subscribe` that asks for the cut of a schema with a long run of `**` levels blocked the
   hub for seconds. A run of `**` is now one `**`, and a pattern has 64 levels at the most. A
   longer pattern is refused with `bad_value`.

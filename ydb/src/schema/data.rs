@@ -180,7 +180,7 @@ impl SchemaSet {
     fn check_value(&self, ty: &Type, v: &str, path: &Path) -> Result<()> {
         let env = Env {
             set: self,
-            leaf: data_names(path),
+            leaf: self.names_of(path),
             data: None,
         };
         ty.check(v, &env).map_err(|e| refused(bad_value(path, e)))
@@ -250,6 +250,7 @@ impl SchemaSet {
                         .tag(),
                     );
                 }
+                self.entry_names(n, s, keys, path)?;
                 let entries: Vec<&mut Node> = match &mut n.value {
                     Value::Seq(q) => q.iter_mut().collect(),
                     Value::Map(m) => m.values_mut().collect(),
@@ -305,6 +306,42 @@ impl SchemaSet {
             },
             _ => Ok(()),
         }
+    }
+
+    /// A list as a mapping: the name of each entry is the value of the key of the list. So
+    /// it has the type of the key leaf, and a key leaf in the entry has the same value.
+    fn entry_names(&self, n: &Node, list: &SNode, keys: &[String], path: &Path) -> Result<()> {
+        let [key] = keys else {
+            return Ok(());
+        };
+        let entries: Vec<(&String, &Node)> = match &n.value {
+            Value::Map(m) => m.iter().collect(),
+            Value::OMap(m) => m.iter().collect(),
+            _ => return Ok(()),
+        };
+        let Some(SNode {
+            kind: SKind::Leaf { ty, .. },
+            ..
+        }) = data_child(&list.children, key)
+        else {
+            return Ok(());
+        };
+        for (name, e) in entries {
+            if e.is_delete_marker() {
+                continue;
+            }
+            let at = path.join(Seg::Keys(vec![(key.clone(), name.clone())]));
+            match e.get(key).and_then(Node::as_str) {
+                Some(v) if v != name => {
+                    return Err(invalid(
+                        &at,
+                        format!("the entry `{name}` has the key `{key}: {v}`"),
+                    ))
+                }
+                _ => self.check_value(ty, name, &at.join(Seg::Key(key.clone())))?,
+            }
+        }
+        Ok(())
     }
 
     fn entry(&self, e: &mut Node, list: &SNode, path: &Path, strict: bool) -> Result<()> {

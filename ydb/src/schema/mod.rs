@@ -730,6 +730,22 @@ impl SchemaSet {
         Some(at)
     }
 
+    /// The names of the data nodes along a data path. An entry of a list and a value of a
+    /// leaf-list have no name, in each form of the path (`if[name=e0]` and `if/e0`).
+    pub(crate) fn names_of(&self, path: &Path) -> Vec<String> {
+        let mut names = Vec::new();
+        for len in 1..=path.len() {
+            let prefix = Path::from_segments(path.segments()[..len].iter().cloned());
+            match self.find(&prefix) {
+                Some(Found::Node(n)) => names.push(n.name.clone()),
+                Some(Found::Any(n)) if names.last() != Some(&n.name) => names.push(n.name.clone()),
+                Some(_) => {}
+                None => return data_names(path),
+            }
+        }
+        names
+    }
+
     /// The data node at a schema path given as names (`["interfaces", "interface", "name"]`).
     pub(crate) fn find_names(&self, names: &[String]) -> Option<&SNode> {
         let (first, rest) = names.split_first()?;

@@ -52,6 +52,13 @@ The library gets `HubOptions::schemas` (a name, the files, the search directorie
   syntax.
 - `full` follows RFC 7950 §8.1 and §8.3.3: `running` is valid after each change.
 - A key leaf cannot be deleted from its list entry.
+- A list can be a mapping in a value: `if: {e0: {mtu: 1500}}`. The name of each entry is the
+  value of the key, so it has the type of the key leaf. A key leaf in the entry has the same
+  value as the name. This is for a list with one key.
+- A `leafref` with a relative path is checked below an entry in each form of the path:
+  `/ifs/if[name=e0]/peer` and `/ifs/if/e0/peer`.
+- A refused write leaves no node that it made on the way to its path: no empty list and no
+  entry with its keys only.
 
 An `edit` that fails a check gets `invalid` with the path and the reason. Nothing changes and
 no subscriber hears of it. The subscribers also get the deletes that §8.2 causes.
@@ -105,6 +112,9 @@ Not built:
 
 - `copy` ([candidate-design.md](candidate-design.md))
 - `syntax`: two cases of one `choice` in one datastore
+- a list with two or more keys as a mapping: the names of its entries are not checked
+- a refused merge of a mapping into data that exists can leave the members that it merged
+  before the refusal
 - `full` in an `owner` datastore: the writes of `on_lost: remove` are not checked
 - defaults in the answer of `get` (RFC 6243 is not read)
 - the choice of features
