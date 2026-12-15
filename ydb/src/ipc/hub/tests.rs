@@ -647,7 +647,8 @@ fn a_subscription_can_skip_the_initial_content_and_ids_and_patterns_are_checked(
     s.write(p, None, "/a/x", "1");
     s.ask(ui, Some(1), subscribe("main", "/a/**", false));
     s.ack_ok(ui, 1);
-    // no content of now, so no `synced`
+    // no content of now: `synced` comes alone
+    s.synced(ui, 1);
     s.none(ui);
     s.subscribe(ui, 1, "/b");
     assert_eq!(s.ack_err(ui, 1), Code::BadValue, "id in use");
@@ -803,6 +804,8 @@ fn stale_is_not_sent_without_initial_content_or_outside_the_pattern_or_after_a_w
     s.closed_conn(p);
     s.ask(ui, Some(1), subscribe("main", "/**", false));
     s.ack_ok(ui, 1);
+    // no content of now and no mark: `synced` comes alone
+    s.synced(ui, 1);
     s.subscribe(ui, 2, "/b/**");
     s.ack_ok(ui, 2);
     assert!(matches!(
@@ -1435,6 +1438,7 @@ fn each_peer_writes_an_any_datastore_and_the_others_see_it() {
     let (mut s, a, b) = shared();
     s.ask(b, Some(1), subscribe("running", "/", false));
     s.ack_ok(b, 1);
+    s.synced(b, 1);
     put(&mut s, a, 2, "/sys/name", "r1");
     s.ack_ok(a, 2);
     assert_eq!(s.change(b).1, "/sys/name");

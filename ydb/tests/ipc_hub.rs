@@ -1304,14 +1304,15 @@ fn max_frame_is_16_mib_unless_set_and_at_most_32_mib() {
 fn a_peer_and_a_hub_set_to_32_mib_move_more_than_16_mib() {
     let hub = frame_hub(32 * MIB);
     let mut a = hub.peer_with_max_frame("a", 32 * MIB);
-    let mut default = hub.peer("b");
     let long = "x".repeat(17 * MIB);
     a.merge("running", "/long", &long, false).unwrap();
     assert_eq!(
         a.get("running", "/long").unwrap().yaml.unwrap().trim(),
         long
     );
-    // a peer with the default still takes no more than 16 MiB
+    // A peer with the default still takes no more than 16 MiB. It connects now: the work
+    // above can take longer than the lease of a peer that sends nothing.
+    let mut default = hub.peer("b");
     let refused = default.get("running", "/long").unwrap_err();
     assert_eq!(code(refused), "bad_value");
 }
@@ -1674,8 +1675,12 @@ fn the_fd_is_readable_only_when_something_arrived() {
     let hub = Hub::start(HubOptions::default());
     let (mut ui, mut a) = (hub.peer("ui"), hub.peer("a"));
     a.claim("main", "/x", 0, "stale").unwrap();
-    ui.subscribe("main", "/x/**", SubOptions::no_initial())
+    let sub = ui
+        .subscribe("main", "/x/**", SubOptions::no_initial())
         .unwrap();
+    // the subscription is active
+    assert!(readable(ui.fd(), Duration::from_secs(2)), "synced");
+    assert_eq!(ui.poll(Duration::ZERO).unwrap(), [Incoming::Synced { sub }]);
     assert!(
         !readable(ui.fd(), Duration::from_millis(100)),
         "nothing yet"
@@ -1698,7 +1703,10 @@ fn what_arrived_during_a_call_makes_the_fd_readable() {
     a.merge("main", "/x/y", "1", false).unwrap();
     assert!(readable(a.fd(), Duration::from_millis(100)));
     let got = a.poll(Duration::ZERO).unwrap();
-    assert!(matches!(got[..], [Incoming::Change { .. }]), "{got:?}");
+    assert!(
+        matches!(got[..], [Incoming::Synced { .. }, Incoming::Change { .. }]),
+        "{got:?}"
+    );
     assert!(!readable(a.fd(), Duration::from_millis(100)));
 }
 

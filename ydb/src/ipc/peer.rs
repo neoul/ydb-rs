@@ -127,7 +127,8 @@ pub enum Incoming {
         /// The top of the stale data.
         path: String,
     },
-    /// The initial content of the subscription is complete.
+    /// The subscription is active, and its content of now is complete. It comes one time
+    /// after `subscribe`, and one time each time the peer connected again.
     Synced {
         /// The subscription.
         sub: u64,
@@ -168,7 +169,7 @@ pub enum Incoming {
 /// keeps no data in the peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubOptions {
-    /// The current content comes first, then `Synced`.
+    /// The current content comes first, then `Synced`. Without it, `Synced` comes alone.
     pub initial: bool,
     /// The peer keeps the data, for [`Peer::read`]. The current content always comes
     /// first then.
@@ -275,7 +276,7 @@ pub enum Request {
         datastore: String,
         /// The paths to watch.
         pattern: String,
-        /// Send the current content first, then `Synced`.
+        /// Send the current content first, then `Synced`. Without it, `Synced` comes alone.
         initial: bool,
         /// Keep the data in the peer, for [`Peer::read`]. The current content always
         /// comes first then.
@@ -394,8 +395,6 @@ struct SubRecord {
     id: u64,
     datastore: String,
     pattern: String,
-    initial: bool,
-    local: bool,
 }
 
 /// What the peer does when the hub accepts a request.
@@ -798,7 +797,9 @@ impl Peer {
             let op = Operation::Subscribe {
                 datastore: s.datastore,
                 path: s.pattern,
-                initial: s.initial || s.local,
+                // also for a subscription without it: it missed the changes of the time
+                // without a connection
+                initial: true,
                 tags: true,
             };
             self.local.again(s.id);
@@ -1299,10 +1300,6 @@ impl Peer {
             Request::Unsubscribe { sub } => Some(*sub),
             _ => None,
         };
-        let asked = match &request {
-            Request::Subscribe { initial, local, .. } => (*initial, *local),
-            _ => (false, false),
-        };
         let (op, kind, timeout) = operation(request)?;
         let note = match &op {
             Operation::Claim {
@@ -1326,8 +1323,6 @@ impl Peer {
                 id: 0,
                 datastore: datastore.clone(),
                 pattern: path.clone(),
-                initial: asked.0,
-                local: asked.1,
             }),
             _ => Note::None,
         };
@@ -1544,7 +1539,8 @@ impl Peer {
     }
 
     /// Subscribe to `pattern`; the returned number tags what arrives for it.
-    /// With `initial`, the current content comes first, then `Synced`. With `local`, the
+    /// With `initial`, the current content comes first, then `Synced`. Without it,
+    /// `Synced` comes alone. With `local`, the
     /// peer also keeps the data for [`Peer::read`] (docs/local-data-design.md): the
     /// current content always comes first then, the peer keeps only what the pattern
     /// matches, and two local subscriptions of one datastore must not be able to have the

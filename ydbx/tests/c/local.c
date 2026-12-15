@@ -24,6 +24,15 @@ int main(int argc, char **argv) {
 
     OK(ydbx_subscribe(p, "main", "/x/**", YDBX_LOCAL, &sub));
     CHECK(sub != 0);
+    /* the local data is complete after the event of kind synced */
+    for (int synced = 0, tries = 0; !synced; tries++) {
+        CHECK(tries < 100);
+        ydbx_events *events = NULL;
+        OK(ydbx_poll(p, 100, &events));
+        for (size_t i = 0; i < events->count; i++)
+            synced |= events->items[i].kind == YDBX_EVENT_SYNCED;
+        ydbx_events_free(events);
+    }
     CHECK(has(p, "/x/if[name=e0]/mtu", "1500"));
     /* the data is there when the edit returns */
     OK(ydbx_merge(p, "main", "/x", "if: [{name: e0, up: true}, {name: e1}]", 0));

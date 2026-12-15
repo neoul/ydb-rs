@@ -234,7 +234,7 @@ then take 3 to 4 µs.
 | `change` | `datastore`, `path`, `edit`, `payload` | the content changed, also the initial content | yes, a new subscriber gets the current content |
 | `event` | `datastore`, `path`, `payload` | the owner sent an event | no, only subscribers that exist now get it |
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
-| `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
+| `synced` | none | the subscription is active, and the initial content is complete. Each subscription gets it one time. With `initial: false` it comes alone. | no |
 
 The order for one subscription: `reply`, `change`, `stale`, `synced`, then live notifications.
 
@@ -942,7 +942,8 @@ specifications (which are not in `docs/standards/`):
   above, on or below a node the pattern matches (`relevant`), and gets the whole change, not
   only the part that matches. The initial content is the whole subtree at the pattern's
   literal prefix (`/a/*/c` gives `/a`), also unfiltered. A subscription with the
-  initial content ends that phase with `synced`. With `initial: false` there is no `synced`.
+  initial content ends that phase with `synced`. With `initial: false`, `synced` comes
+  alone, directly after the reply.
 - **Stale:** a lost or unclaiming provider's data is marked stale (kept in the store, a
   `stale` notification goes to concerned subscribers); a write at or above the marked path clears
   it. A write below it takes only the written part out of the mark: the other children on the

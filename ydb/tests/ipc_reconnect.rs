@@ -219,6 +219,9 @@ fn the_claims_and_the_subscriptions_are_there_again() {
     let second = p
         .subscribe("main", "/b/**", SubOptions::no_initial())
         .unwrap();
+    // without the content of now, `Synced` comes alone
+    let alone = until(&mut p, |i| matches!(i, Incoming::Synced { .. }));
+    assert_eq!(alone, [Incoming::Synced { sub: second }]);
     let ended = p.subscribe("main", "/b/**", SubOptions::default()).unwrap();
     until(&mut p, |i| matches!(i, Incoming::Synced { .. }));
     p.unsubscribe(ended).unwrap();
@@ -226,18 +229,24 @@ fn the_claims_and_the_subscriptions_are_there_again() {
     until(&mut p, lost);
 
     let _hub = run(&addr, saved());
-    // the subscription with the content of now gets it again
+    // each subscription gets the content of now, also the one that was made without it:
+    // it missed the changes of the time without a connection
     let mut events = Vec::new();
-    while !(events.iter().any(connected) && events.contains(&Incoming::Synced { sub: first })) {
+    while events.len() < 5 {
         events.extend(until(&mut p, |_| true));
     }
-    let content = Incoming::Change {
-        sub: first,
-        path: "/b".into(),
-        yaml: Some("k: 1\n".into()),
-    };
-    assert!(events.contains(&content), "{events:?}");
-    assert_eq!(events.len(), 3, "{events:?}");
+    for sub in [first, second] {
+        let content = Incoming::Change {
+            sub,
+            path: "/b".into(),
+            yaml: Some("k: 1\n".into()),
+        };
+        let at = |e: &Incoming| events.iter().position(|i| i == e);
+        let (content, synced) = (at(&content), at(&Incoming::Synced { sub }));
+        assert!(content.is_some() && content < synced, "{events:?}");
+    }
+    assert!(events.iter().any(connected), "{events:?}");
+    assert_eq!(events.len(), 5, "{events:?}");
     // the claim: with its priority, and not the one that was given up
     p.merge("main", "/a/x", "1", false).unwrap();
     let mut w = peer(&addr, "w");
