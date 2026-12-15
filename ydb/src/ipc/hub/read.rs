@@ -68,6 +68,7 @@ pub(super) fn subset_fits(datastore: &str, schema: &SchemaSet) -> Result<(), Str
     let notice = Notice::Schema {
         digest: String::new(),
         nodes: Some(config::value_of(nodes)),
+        more: false,
     };
     let depth = Message::Notify { sub: 0, notice }.to_value().depth();
     let limit = crate::ipc::wire::Limits::default().depth;
@@ -179,8 +180,9 @@ impl Hub {
         }
     }
 
-    /// Send the subset of the schema of `datastore` for `pattern`, if there is a schema and
-    /// the subset fits in one message. `has` is the digest of the subset that the peer has.
+    /// Send the subset of the schema of `datastore` for `pattern`, if there is a schema. A
+    /// subset that is too large for one message goes in parts. `has` is the digest of the
+    /// subset that the peer has.
     #[allow(clippy::too_many_arguments)]
     fn send_subset(
         &mut self,
@@ -201,15 +203,52 @@ impl Hub {
             None => Value::List(Vec::new()),
         };
         let digest = digest_of(&crate::ipc::wire::emit(&nodes));
-        let nodes = (digest != has).then_some(nodes);
-        let notice = Notice::Schema { digest, nodes };
-        // No subset nests too deep for the reader of a peer: `subset_fits` at the start of the hub.
-        let bytes = Message::Notify { sub, notice }.to_bytes();
-        if bytes.len() > self.frame_limit(conn) {
-            log::debug!("ydb hub: the subset of `{pattern}` is too large for one message");
-            return;
+        let message = |nodes: Option<Value>, more: bool| {
+            let digest = digest.clone();
+            let notice = Notice::Schema {
+                digest,
+                nodes,
+                more,
+            };
+            Message::Notify { sub, notice }.to_bytes()
+        };
+        if digest == has {
+            return self.send_bytes(out, conn, message(None, false), now);
         }
-        self.send_bytes(out, conn, bytes, now);
+        // No subset nests too deep for the reader of a peer: `subset_fits` at the start of the hub.
+        let limit = self.frame_limit(conn);
+        let most = limit.min(split::PART_SIZE);
+        let Value::List(all) = &nodes else {
+            return;
+        };
+        let whole = message(Some(nodes.clone()), false);
+        if whole.len() <= most {
+            return self.send_bytes(out, conn, whole, now);
+        }
+        let around = message(Some(Value::List(Vec::new())), true).len();
+        let mut budget = most.saturating_sub(around);
+        loop {
+            let groups = split::split_nodes(all, budget);
+            let last = groups.len().saturating_sub(1);
+            let parts: Vec<_> = groups
+                .into_iter()
+                .enumerate()
+                .map(|(i, group)| message(Some(Value::List(group)), i < last))
+                .collect();
+            if parts.iter().all(|part| part.len() <= limit) {
+                for part in parts {
+                    self.send_bytes(out, conn, part, now);
+                }
+                return;
+            }
+            if budget == 0 {
+                log::debug!(
+                    "ydb hub: a node of the subset of `{pattern}` is too large for one message"
+                );
+                return;
+            }
+            budget /= 2;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -235,7 +235,7 @@ then take 3 to 4 µs.
 | `event` | `datastore`, `path`, `payload` | the owner sent an event | no, only subscribers that exist now get it |
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
 | `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
-| `schema` | `digest`, `nodes` | the subset of the schema for the pattern, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
+| `schema` | `digest`, `nodes`, `more` | the subset of the schema for the pattern, or a part of it, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
 | `owner` | `datastore`, `path`, `owner` | the peer is, or is not, the owner of the path of its claim ([preempt-design.md](preempt-design.md)). `sub` is 0. | no |
 
 The order for one subscription: `reply`, `schema` (if the subscribe asks for it), `change`,
@@ -1033,7 +1033,7 @@ specifications (which are not in `docs/standards/`):
   needs is not measured.
 - **Content in parts:** the hub puts all parts into the send queue in one step. So a content
   larger than the send queue (8 times `max_frame` of the hub) closes the connection. The hub
-  does not wait for the peer to read. The subset of a schema is not split
+  does not wait for the peer to read. The subset of a schema comes in parts in its own way
   ([peer-schema-design.md](peer-schema-design.md)). The size of a part (1 MiB) is not
   measured. If the connection ends between two parts, a local subscription has a part of the
   new content until the peer subscribes again. The hub makes the whole payload before it

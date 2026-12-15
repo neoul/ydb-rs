@@ -125,6 +125,73 @@ fn parts(v: &Value, budget: usize, depth: usize) -> Vec<Value> {
     }
 }
 
+/// The parts of the node `node` of the subset of a schema. Each part has the node with
+/// some of its `children`. A node without children has no parts.
+fn node_parts(node: &Value, budget: usize, depth: usize) -> Vec<Value> {
+    let (Value::Map(members), Some(Value::List(children))) = (node, node.get("children")) else {
+        return vec![node.clone()];
+    };
+    if children.is_empty() {
+        return vec![node.clone()];
+    }
+    let head = members.iter().filter(|(name, _)| name != "children");
+    let used = weight(&Value::Map(head.cloned().collect()), depth);
+    let with = |group: Vec<Value>| {
+        let member = |(name, v): &(String, Value)| match name.as_str() {
+            "children" => (name.clone(), Value::List(group.clone())),
+            _ => (name.clone(), v.clone()),
+        };
+        Value::Map(members.iter().map(member).collect())
+    };
+    let groups = node_groups(children, budget.saturating_sub(used), depth + 1);
+    groups.into_iter().map(with).collect()
+}
+
+fn node_groups(nodes: &[Value], budget: usize, depth: usize) -> Vec<Vec<Value>> {
+    let weigh = |node: &Value| weight(node, depth + 1);
+    let open = |node: &Value| node_parts(node, budget, depth + 1);
+    pack(nodes, budget, weigh, open)
+}
+
+/// The parts of the nodes of the subset of a schema (docs/peer-schema-design.md), in their
+/// order. A part weighs about `budget` bytes at the most, if the nodes let it. A node that
+/// is too large comes again in each part that has some of its children.
+pub(crate) fn split_nodes(nodes: &[Value], budget: usize) -> Vec<Vec<Value>> {
+    if nodes.is_empty() {
+        return vec![Vec::new()];
+    }
+    node_groups(nodes, budget, 0)
+}
+
+/// The children of a node of a subset, if it has some.
+fn children_of(node: &mut Value) -> Option<&mut Vec<Value>> {
+    let Value::Map(members) = node else {
+        return None;
+    };
+    members.iter_mut().find_map(|(name, v)| match v {
+        Value::List(children) if name == "children" && !children.is_empty() => Some(children),
+        _ => None,
+    })
+}
+
+/// Add the nodes of the part `part` to `all`, the nodes of the parts before it. The first
+/// node of a part can be the last node of `all` again, with more children.
+pub(crate) fn join_nodes(all: &mut Vec<Value>, part: Vec<Value>) {
+    for mut node in part {
+        let same = |old: &Value| {
+            let equal = |name| old.get(name) == node.get(name);
+            equal("name") && equal("module") && equal("kind")
+        };
+        let again = all.last().is_some_and(same);
+        let old = all.last_mut().filter(|_| again).and_then(children_of);
+        if let (Some(old), Some(more)) = (old, children_of(&mut node)) {
+            join_nodes(old, std::mem::take(more));
+            continue;
+        }
+        all.push(node);
+    }
+}
+
 /// The parts of `v`, in the order in which a peer merges them. A part weighs about `budget`
 /// bytes at the most, if the value has parts that small. A value that is small enough is
 /// its one part.
@@ -240,6 +307,81 @@ mod tests {
         let parts = split(&whole, 1);
         let want = ["{tag: !ydb!leaf-list [a]}", "{tag: !ydb!leaf-list [b]}"];
         assert_eq!(parts, want.map(v));
+    }
+
+    const NODES: &str = "- name: a
+  module: m
+  kind: container
+  children:
+    - {name: b, kind: leaf, type: {base: string}}
+    - name: c
+      kind: list
+      keys: [k]
+      children:
+        - {name: k, kind: leaf, type: {base: string}}
+        - {name: v, kind: leaf, type: {base: uint8}}
+- {name: z, module: m, kind: leaf, type: {base: string}}";
+
+    fn nodes(text: &str) -> Vec<Value> {
+        match v(text) {
+            Value::List(nodes) => nodes,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_nodes_of_a_subset_are_split_between_the_children_and_join_again() {
+        let whole = nodes(NODES);
+        let parts = split_nodes(&whole, 1);
+        // one part for each leaf, with the nodes above it
+        let want = [
+            "- {name: a, module: m, kind: container, children: [
+                {name: b, kind: leaf, type: {base: string}}]}",
+            "- {name: a, module: m, kind: container, children: [
+                {name: c, kind: list, keys: [k], children: [
+                  {name: k, kind: leaf, type: {base: string}}]}]}",
+            "- {name: a, module: m, kind: container, children: [
+                {name: c, kind: list, keys: [k], children: [
+                  {name: v, kind: leaf, type: {base: uint8}}]}]}",
+            "- {name: z, module: m, kind: leaf, type: {base: string}}",
+        ];
+        assert_eq!(parts, want.map(nodes));
+        for budget in [0, 1, 40, 80, 120, 10_000] {
+            let mut all = Vec::new();
+            for part in split_nodes(&whole, budget) {
+                join_nodes(&mut all, part);
+            }
+            assert_eq!(all, whole, "budget {budget}");
+        }
+        assert_eq!(split_nodes(&whole, 10_000), [whole]);
+        assert_eq!(split_nodes(&[], 0), [Vec::<Value>::new()]);
+    }
+
+    #[test]
+    fn two_nodes_that_are_not_the_same_do_not_join() {
+        let child = "children: [{name: x, kind: leaf, type: {base: string}}]";
+        for (first, second) in [
+            (
+                "name: a, module: m, kind: container",
+                "name: b, module: m, kind: container",
+            ),
+            (
+                "name: a, module: m, kind: container",
+                "name: a, module: n, kind: container",
+            ),
+            (
+                "name: a, module: m, kind: container",
+                "name: a, module: m, kind: list",
+            ),
+        ] {
+            let mut all = nodes(&format!("- {{{first}, {child}}}"));
+            join_nodes(&mut all, nodes(&format!("- {{{second}, {child}}}")));
+            assert_eq!(all.len(), 2, "{first} and {second}");
+        }
+        // a node without children is whole
+        let mut all = nodes("- {name: a, module: m, kind: leaf}");
+        join_nodes(&mut all, nodes("- {name: a, module: m, kind: leaf}"));
+        assert_eq!(all.len(), 2);
     }
 
     #[test]

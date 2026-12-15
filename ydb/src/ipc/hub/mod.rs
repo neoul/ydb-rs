@@ -18,12 +18,13 @@ mod persist;
 #[cfg(test)]
 mod persist_tests;
 mod read;
+pub(crate) use read::digest_of;
 pub(crate) mod requests;
 #[cfg(test)]
 mod schema_tests;
 pub(crate) mod schemas;
 pub mod server;
-mod split;
+pub(crate) mod split;
 pub(crate) mod store;
 pub(crate) mod subs;
 mod undo;

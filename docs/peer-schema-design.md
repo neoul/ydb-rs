@@ -102,8 +102,19 @@ type. A level is a list of pairs.
 - `digest` is a hash of the text of the subset (FNV-1a, 64 bits, 16 hexadecimal digits). At a
   restore the peer sends the digest that it has. If the hub has the same one, its message
   has the digest and no `nodes`, and the peer keeps its subset.
-- The subset must fit in one message (`max_frame`). If it does not, the hub sends no subset and
-  the subscription works without one.
+- A subset that is larger than 1 MiB, or than `max_frame` of the connection, comes in parts.
+  Each part is one `notify` of the kind `schema` with the digest of the whole subset. Each
+  part but the last has the field `more: true`. The hub sends the parts one after the other,
+  before the content of now.
+- The hub splits the subset between the children of a node. A part has each node above its
+  children again, with the fields of that node. So each part is a subset that is right. A
+  node without children is not split. If such a node is larger than `max_frame`, the hub
+  sends no subset and the subscription works without one. A leaf with a large `enum` list
+  or `identities` list can be such a node.
+- The peer adds the children of each part to the node of the part before, if the two nodes
+  have the same `name`, `module` and `kind`. After the last part it makes the digest of all
+  the nodes. If this is not the digest of the messages, the peer drops the subset.
+  `ydb/src/ipc/hub/split.rs` has the code of the hub and of the peer.
 - No subset nests deeper than the reader of a peer takes (64 levels). A node of the schema is
   two levels of its subset, so a schema can have 28 containers, one in the other. The hub does
   not start with a deeper schema, and its error names the deepest node
@@ -127,7 +138,8 @@ type. A level is a list of pairs.
   sends. The hub refuses a `subscribe` with a wrong module name before it makes the subset
   ([ipc-design.md](ipc-design.md)).
 - A write with a connection goes to the hub. The peer does not check it.
-- Without a subset (no schema, a subset that is too large, or a subset that the peer cannot read),
+- Without a subset (no schema, a subset with a node that is too large, or a subset that the peer
+  cannot read),
   the values of a write are not checked. The peer does the write with the code of the hub
   for a datastore without a schema. So `exists`, `missing` and a wrong path get the code,
   the tag and the path of such a hub.
@@ -162,12 +174,15 @@ that it accepts.
   patterns (with `**`, with `*`, a list in a list, a pattern that matches nothing), and a
   subset that is not right.
 - The hub (`ydb/src/ipc/hub/tests.rs`): the message before the content, the digest, no
-  message without the field or without a schema, and a subset that is too large.
+  message without the field or without a schema, a subset in parts, and a subset with a node
+  that is too large.
 - The peer with a hub of the test (`ydb/src/ipc/peer_tests.rs`): the field `schema` of each
-  subscribe, the check, the kept subset, the dropped subset, and a subset that the peer cannot read.
+  subscribe, the check, the kept subset, the dropped subset, a subset that the peer cannot
+  read, and parts with and without the right digest.
 - The peer with a real hub (`ydb/tests/ipc_reconnect.rs`): one test writes 22 right and
   wrong values to the hub and then to the peer without a connection, and compares the
-  results one by one.
+  results one by one. One test does this for a peer with the smallest `max_frame`, which
+  gets the subset in parts.
 - The standard modules (`ydb/tests/standard_modules.rs`): the subset of each module goes to
   text and back without a difference.
 
@@ -178,8 +193,12 @@ that it accepts.
 - The hub makes the subset again for each subscribe. It does not keep subsets.
 - A subset is a tree, so the hub refuses a deep schema. A flat list of nodes has no such
   limit.
-- A hub with a schema and a peer without a subset (the subset is too large): the hub gives
-  `invalid` for a wrong path, and the peer gives `bad_value`.
+- A hub with a schema and a peer without a subset (a node of the subset is too large): the
+  hub gives `invalid` for a wrong path, and the peer gives `bad_value`.
+- The field `more` is new. A peer of a version before it reads each part as a whole subset
+  and keeps the last one. No handshake feature tells the hub that a peer reads parts (my
+  call: there is no release, and each package uses the same `Peer`).
+- The peer checks the digest only for a subset in parts.
 - A write below the claim that no local subscription holds is `NotConnected`. The hub gives
   its own answer for it, for example `invalid` for a module name that the schema does not
   have.

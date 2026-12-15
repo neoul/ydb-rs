@@ -95,6 +95,11 @@ impl Sim {
 
     /// A peer that has said hello; returns the connection and the peer id.
     fn join(&mut self, name: &str, roles: &[Role]) -> (u64, String) {
+        self.join_with(name, roles, 1 << 20)
+    }
+
+    /// [`Sim::join`] for a peer that reads no message larger than `max_frame`.
+    fn join_with(&mut self, name: &str, roles: &[Role], max_frame: usize) -> (u64, String) {
         let c = self.open();
         let h = Hello {
             proto: Range { min: 1, max: 1 },
@@ -102,7 +107,7 @@ impl Sim {
             roles: roles.to_vec(),
             codecs: vec!["yaml".into()],
             lease_ms: Some(2_000),
-            max_frame: 1 << 20,
+            max_frame,
             features: vec![],
         };
         self.send(c, &Message::Session(Session::Hello(h)));
@@ -2645,7 +2650,12 @@ impl Sim {
         match self.take(c) {
             Message::Notify {
                 sub: of,
-                notice: Notice::Schema { digest, nodes },
+                notice:
+                    Notice::Schema {
+                        digest,
+                        nodes,
+                        more: false,
+                    },
             } if of == sub => (digest, nodes),
             other => panic!("{other:?}"),
         }
@@ -2750,8 +2760,85 @@ fn a_subscription_gets_no_subset_if_it_does_not_ask_or_if_there_is_no_schema() {
     s.none(ui);
 }
 
+/// A module whose subset is larger than the smallest `max_frame`.
+fn wide() -> String {
+    let leaves: String = (0..30)
+        .map(|i| format!("leaf l{i} {{ type string {{ length \"1..10\"; }} }} "))
+        .collect();
+    format!(
+        "module w {{ yang-version 1.1; namespace urn:w; prefix w;
+  container box {{
+    list item {{ key id; leaf id {{ type string; }} {leaves}
+      container more {{ leaf a {{ type string; }} leaf b {{ type boolean; }} }} }}
+    leaf last {{ type uint8; }} }} }}"
+    )
+}
+
 #[test]
-fn a_subset_that_is_too_large_for_one_message_is_not_sent() {
+fn a_subset_that_is_too_large_for_one_message_comes_in_parts() {
+    let mut s = Sim::with(HubConfig::default());
+    s.hub = try_hub_of(&wide()).unwrap();
+    let (large, _) = s.consumer("large");
+    s.ask(large, Some(3), subscribe_with_schema("/**", Some("true")));
+    s.ack_ok(large, 3);
+    let (digest, whole) = s.schema(large, 3);
+    let Some(Value::List(whole)) = whole else {
+        panic!("no nodes");
+    };
+    // a peer that reads only small messages gets the same nodes in parts
+    let (small, _) = s.join_with("small", &[Role::Consumer], 1024);
+    s.ask(small, Some(4), subscribe_with_schema("/**", Some("true")));
+    s.ack_ok(small, 4);
+    let (mut all, mut parts) = (Vec::new(), 0);
+    loop {
+        let m = s.take(small);
+        assert!(m.to_bytes().len() <= 1024, "{m:?}");
+        let Message::Notify {
+            sub: 4,
+            notice:
+                Notice::Schema {
+                    digest: of,
+                    nodes: Some(Value::List(part)),
+                    more,
+                },
+        } = m
+        else {
+            panic!("{m:?}");
+        };
+        assert_eq!(of, digest);
+        split::join_nodes(&mut all, part);
+        parts += 1;
+        if !more {
+            break;
+        }
+    }
+    assert!(parts > 2, "{parts} parts");
+    assert_eq!(all, whole);
+    assert_eq!(
+        read::digest_of(&crate::ipc::wire::emit(&Value::List(all))),
+        digest
+    );
+    // the datastore is empty: the end of the content of now comes next
+    let end = s.take(small);
+    assert!(
+        matches!(
+            end,
+            Message::Notify {
+                sub: 4,
+                notice: Notice::Synced
+            }
+        ),
+        "{end:?}"
+    );
+    // the peer that has the subset gets the digest only, as before
+    let (again, _) = s.join_with("again", &[Role::Consumer], 1024);
+    s.ask(again, Some(5), subscribe_with_schema("/**", Some(&digest)));
+    s.ack_ok(again, 5);
+    assert_eq!(s.schema(again, 5), (digest, None));
+}
+
+#[test]
+fn a_subset_with_a_node_that_is_too_large_for_one_message_is_not_sent() {
     let (mut s, _fan, _, _) = ops_with(256);
     let (ui, _) = s.consumer("small");
     // the subset of one leaf fits

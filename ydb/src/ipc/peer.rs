@@ -1086,8 +1086,12 @@ impl Peer {
                     Incoming::Synced { sub }
                 }
                 // the subset is for the library, not for the program
-                Notice::Schema { digest, nodes } => {
-                    return self.local.schema(sub, digest, nodes.as_ref());
+                Notice::Schema {
+                    digest,
+                    nodes,
+                    more,
+                } => {
+                    return self.local.schema(sub, digest, nodes.as_ref(), more);
                 }
                 Notice::Owner {
                     datastore,

@@ -130,6 +130,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   that merges the parts in their order has the data of the whole content. One value that is
   larger than `max_frame` closes the connection as before. See `docs/ipc-design.md`,
   "Content in parts".
+- **A large subset of a schema comes in parts.** A `notify` of the kind `schema` has the new
+  field `more`. The hub sends a subset that is larger than 1 MiB, or than `max_frame` of the
+  connection, as more than one message, and `Peer` joins the parts and checks their digest.
+  Before, the hub sent no subset in this case, and the peer did not check a write without a
+  connection. See `docs/peer-schema-design.md`.
 - `yhub` and `HubServer::new` do not start if the schema of a datastore nests deeper than
   28 containers, one in the other. The error names the datastore and the deepest node. The
   subset of such a schema is deeper than a peer can read.

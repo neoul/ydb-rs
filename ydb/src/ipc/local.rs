@@ -8,9 +8,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use super::hub::digest_of;
 use super::hub::path::{
     literal_prefix, parse_path, parse_pattern, relevant, same, starts_with, to_string, Seg as Part,
 };
+use super::hub::split::join_nodes;
 use super::hub::store::{edit_as_the_hub, node_of, value_of_json, with_tags};
 use super::hub::write::refused;
 use super::message::Code;
@@ -37,6 +39,8 @@ struct Kept {
     subset: Option<Subset>,
     /// The hub of this connection told the subset, or that the peer has it.
     told: bool,
+    /// The nodes of the parts of a subset that came, while more parts come.
+    parts: Vec<Value>,
 }
 
 /// The subset of a schema, as a schema that checks a write.
@@ -293,6 +297,7 @@ impl Local {
             synced: false,
             subset: None,
             told: false,
+            parts: Vec::new(),
         });
     }
 
@@ -315,6 +320,7 @@ impl Local {
         for k in all.filter(|k| k.sub == sub) {
             k.again = true;
             k.told = false;
+            k.parts.clear();
         }
     }
 
@@ -325,30 +331,49 @@ impl Local {
         Some(subset.digest.clone())
     }
 
-    /// The hub sent the subset of the schema for `sub`. Without `nodes`, the hub has the subset
-    /// of `digest`, and the peer keeps the one that it has if it is that one.
-    pub(crate) fn schema(&mut self, sub: u64, digest: String, nodes: Option<&Value>) {
+    /// The hub sent the subset of the schema for `sub`, or a part of it if `more` parts
+    /// come. Without `nodes`, the hub has the subset of `digest`, and the peer keeps the one
+    /// that it has if it is that one.
+    pub(crate) fn schema(&mut self, sub: u64, digest: String, nodes: Option<&Value>, more: bool) {
         let all = self.trees.values_mut().flat_map(|t| t.kept.iter_mut());
         for k in all.filter(|k| k.sub == sub) {
-            k.told = true;
-            match nodes {
-                None if k.subset.as_ref().is_some_and(|c| c.digest == digest) => {}
-                None => k.subset = None,
-                Some(nodes) => {
-                    let mut subset = Node::map();
-                    subset.insert("nodes", node_of(nodes));
-                    k.subset = match SchemaSet::from_subset(&subset) {
-                        Ok(schema) => Some(Subset {
-                            digest: digest.clone(),
-                            schema: std::sync::Arc::new(schema),
-                        }),
-                        Err(e) => {
-                            log::warn!("ypeer: local data: {e}");
-                            None
-                        }
-                    };
+            let part = match nodes {
+                Some(Value::List(part)) => part.clone(),
+                Some(_) => continue,
+                None => {
+                    k.told = true;
+                    k.parts.clear();
+                    if k.subset.as_ref().is_none_or(|c| c.digest != digest) {
+                        k.subset = None;
+                    }
+                    continue;
                 }
+            };
+            let in_parts = more || !k.parts.is_empty();
+            join_nodes(&mut k.parts, part);
+            if more {
+                continue;
             }
+            k.told = true;
+            let nodes = Value::List(std::mem::take(&mut k.parts));
+            // The digest is that of all the nodes. So it shows a part that is not there.
+            if in_parts && digest_of(&wire::emit(&nodes)) != digest {
+                log::warn!("ypeer: local data: the parts of the subset do not give its digest");
+                k.subset = None;
+                continue;
+            }
+            let mut subset = Node::map();
+            subset.insert("nodes", node_of(&nodes));
+            k.subset = match SchemaSet::from_subset(&subset) {
+                Ok(schema) => Some(Subset {
+                    digest: digest.clone(),
+                    schema: std::sync::Arc::new(schema),
+                }),
+                Err(e) => {
+                    log::warn!("ypeer: local data: {e}");
+                    None
+                }
+            };
         }
     }
 
@@ -368,6 +393,7 @@ impl Local {
                 if !k.told {
                     k.subset = None;
                 }
+                k.parts.clear();
             }
         }
     }

@@ -178,9 +178,11 @@ pub(crate) enum Notice {
     Synced,
     /// The subset of the schema for the pattern of the subscription
     /// (docs/peer-schema-design.md). Without `nodes`, the peer has the subset of this digest.
+    /// With `more`, the message has a part of the nodes, and the next part comes after it.
     Schema {
         digest: String,
         nodes: Option<Value>,
+        more: bool,
     },
     /// The peer is, or is not, the owner of the path of one of its claims
     /// (docs/preempt-design.md). It belongs to no subscription: `sub` is 0.
@@ -306,6 +308,13 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
                 Some(nodes @ Value::List(_)) => Some(nodes.clone()),
                 Some(_) => return Err("`nodes` is not a list".into()),
             },
+            more: match v.get("more").map(|m| m.as_str()) {
+                None => false,
+                Some(Some("true")) if v.get("nodes").is_some() => true,
+                Some(Some("false")) => false,
+                Some(Some("true")) => return Err("`more` needs `nodes`".into()),
+                Some(_) => return Err("`more` is not `true` or `false`".into()),
+            },
         },
         "owner" => Notice::Owner {
             datastore: need("datastore")?,
@@ -428,9 +437,16 @@ impl Message {
                         at(&mut m, datastore, path);
                     }
                     Notice::Synced => m.push(s("kind", "synced")),
-                    Notice::Schema { digest, nodes } => {
+                    Notice::Schema {
+                        digest,
+                        nodes,
+                        more,
+                    } => {
                         m.push(s("kind", "schema"));
                         m.push(s("digest", digest));
+                        if *more {
+                            m.push(s("more", "true"));
+                        }
                         if let Some(nodes) = nodes {
                             m.push(("nodes".into(), nodes.clone()));
                         }
@@ -665,10 +681,17 @@ mod tests {
             notify(Notice::Schema {
                 digest: p("5d41402abc4b2a76"),
                 nodes: Some(Value::List(vec![doc()])),
+                more: false,
+            }),
+            notify(Notice::Schema {
+                digest: p("5d41402abc4b2a76"),
+                nodes: Some(Value::List(vec![doc()])),
+                more: true,
             }),
             notify(Notice::Schema {
                 digest: p("5d41402abc4b2a76"),
                 nodes: None,
+                more: false,
             }),
             notify(Notice::Owner {
                 datastore: ds(),
@@ -741,6 +764,8 @@ mod tests {
             "type: request\nop: claim\ndatastore: main\npath: /a\npreempt: maybe\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\nrestore: 1\n",
             "type: notify\nsub: 0\nkind: owner\ndatastore: main\npath: /a\n",
+            "type: notify\nsub: 1\nkind: schema\ndigest: d1\nmore: true\n",
+            "type: notify\nsub: 1\nkind: schema\ndigest: d1\nmore: some\nnodes: []\n",
             "type: request\nop: edit\ndatastore: main\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{path: /a}]\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{edit: erase, path: /a}]\n",

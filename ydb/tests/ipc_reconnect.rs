@@ -904,6 +904,55 @@ fn a_write_without_a_connection_is_refused_as_the_hub_refuses_it() {
 }
 
 #[test]
+fn a_subset_that_is_larger_than_a_message_comes_in_parts() {
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let hub = run(&addr, with_module(&dir, TYPES, None));
+    // the smallest `max_frame`: the subset of `/ifs/**` does not fit in one message
+    let options = PeerOptions {
+        reconnect: true,
+        max_frame: 1024,
+        ..PeerOptions::new("p")
+    };
+    let mut p = Peer::connect(&addr, options).unwrap();
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    let writes = [
+        ("/ifs/host", "r1"),
+        ("/ifs/host", "router"),
+        ("/ifs/kind", "cat"),
+        ("/ifs/kind", "plant"),
+        ("/ifs/tag", "[ab, cde]"),
+        ("/ifs/if[name=e0]/mtu", "1500"),
+        ("/ifs/if[name=e0]/mtu", "67"),
+        ("/ifs/if[name=e0]/mode", "trunk"),
+        ("/ifs/if[name=e0]/mode", "hybrid"),
+        ("/ifs/if[name=e0]/none", "1"),
+        ("/ifs/if[name=much-too-long]/mtu", "1500"),
+        ("/ifs/main", "9001"),
+    ];
+    let run_all = |p: &mut Peer| -> Vec<_> {
+        let all = writes.iter();
+        all.map(|(path, yaml)| result_of(p.merge("main", path, yaml, false)))
+            .collect()
+    };
+    let of_hub = run_all(&mut p);
+    assert_eq!(
+        of_hub.iter().filter(|r| r.is_some()).count(),
+        8,
+        "{of_hub:?}"
+    );
+    drop(hub);
+    until(&mut p, lost);
+    let of_peer = run_all(&mut p);
+    for ((write, hub), peer) in writes.iter().zip(&of_hub).zip(&of_peer) {
+        assert_eq!(peer, hub, "{write:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_peer_drops_its_subset_when_the_new_hub_has_no_schema() {
     let addr = address();
     let dir = std::env::temp_dir().join(format!("ydb-reconnect-nosubset-{}", std::process::id()));
