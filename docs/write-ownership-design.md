@@ -135,4 +135,3 @@ machine of the developer, 2026-12-15). P1 owns `/ports`. P2 has one claim for ea
   only at the foreign parts that the payload names. Not started.
 - The search for the owner of a path reads each claim. With 10 000 claims a small write
   needs 0.6 ms. An index of the claims is not started.
-- Not tested: a foreign part below a foreign part of a third peer.

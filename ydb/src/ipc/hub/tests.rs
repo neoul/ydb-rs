@@ -2223,6 +2223,70 @@ fn a_stale_mark_in_the_part_of_another_owner_stays() {
     assert_eq!(content(&mut s, q).1, Vec::<String>::new());
 }
 
+#[test]
+fn a_claim_of_a_third_peer_in_the_part_of_another_owner_is_kept_from_both() {
+    let (mut s, p1, p2, ui) = nested();
+    let (p3, _) = s.provider("p3");
+    s.claim(p3, 1, "/a/b/c", 0, OnLost::Stale);
+    s.ack_ok(p3, 1);
+    s.write(p3, None, "/a/b/c/k", "7");
+    drain(&mut s, ui);
+    // the owner of /a/b replaces its data: the data of p3 below it stays
+    one(
+        &mut s,
+        p2,
+        5,
+        EditKind::Replace,
+        "/a/b",
+        Some("w: 3"),
+        false,
+    );
+    s.ack_ok(p2, 5);
+    // the owner of /a replaces its data: the data of p2 and of p3 stays
+    one(&mut s, p1, 5, EditKind::Replace, "/a", Some("x: 5"), false);
+    s.ack_ok(p1, 5);
+    get(&mut s, p1, 6, "main", "/a");
+    assert_eq!(
+        content(&mut s, p1).0,
+        Some(v("{b: {c: {k: 7}, w: 3}, x: 5}"))
+    );
+    // a change of the data of p3 is refused for both, and changes nothing
+    for (p, path, payload) in [
+        (p2, "/a/b", "{w: 4, c: {k: 8}}"),
+        (p1, "/a", "{x: 6, b: {c: {k: 8}}}"),
+    ] {
+        one(&mut s, p, 7, EditKind::Merge, path, Some(payload), false);
+        assert_eq!(s.ack_err(p, 7), Code::NotOwner);
+    }
+    // with `ignore`, p1 changes only its own data
+    one(
+        &mut s,
+        p1,
+        8,
+        EditKind::Replace,
+        "/a",
+        Some("{x: 7, b: {w: 0, c: {k: 0}}}"),
+        true,
+    );
+    s.ack_ok(p1, 8);
+    get(&mut s, p1, 9, "main", "/a");
+    assert_eq!(
+        content(&mut s, p1).0,
+        Some(v("{b: {c: {k: 7}, w: 3}, x: 7}"))
+    );
+    // p3 changes its own data
+    one(
+        &mut s,
+        p3,
+        5,
+        EditKind::Replace,
+        "/a/b/c",
+        Some("k: 9"),
+        false,
+    );
+    s.ack_ok(p3, 5);
+}
+
 /// The cost of an edit above the data of another owner, for docs/write-ownership-design.md:
 /// `cargo test --release -p ydb --lib measure_owner_check_cost -- --ignored --nocapture`.
 #[test]

@@ -374,6 +374,47 @@ fn the_data_of_a_provider_is_written_again_from_its_local_data() {
 }
 
 #[test]
+fn a_peer_on_tcp_connects_again_and_restores_its_data() {
+    // a port that is free now
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("tcp://{}", free.local_addr().unwrap());
+    drop(free);
+    let hub = run(&addr, owner());
+    let mut p = again(&addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
+        .unwrap();
+    let before = same(&mut p, "/ifs");
+    drop(hub);
+    until(&mut p, lost);
+    // no hub listens: a try fails, and the function does not wait for it
+    let start = Instant::now();
+    assert_eq!(p.poll(Duration::from_millis(400)).unwrap(), []);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    p.merge("main", "/ifs/if[name=e0]/mtu", "9000", false)
+        .unwrap();
+    let _hub = run(&addr, owner());
+    let events = until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+    );
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
+        "{events:?}"
+    );
+    assert_ne!(same(&mut p, "/ifs"), before);
+    assert_eq!(
+        same(&mut p, "/ifs/if[name=e0]/mtu").as_deref(),
+        Some("9000\n")
+    );
+}
+
+#[test]
 fn the_local_data_is_that_of_the_hub_if_another_provider_is_the_owner_now() {
     let addr = address();
     let hub = run(&addr, owner());

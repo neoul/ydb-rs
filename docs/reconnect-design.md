@@ -193,14 +193,16 @@ package have one test of a peer that connects again and one of a peer without th
 `ydbx/node/test/reconnect.test.ts`).
 
 `ydb/src/ipc/peer_tests.rs` has a hub that the test controls message by message. Its cases:
-a loss before the first content of a local subscription, and a hub that closes at once
-after `welcome`.
+a loss before the first content of a local subscription, a hub that closes at once after
+`welcome`, a hub that closes after it got the restore requests, a restore request without
+a reply, data that is larger than `max_frame` of the new hub, and a hub on TCP that
+becomes silent. One test of `ydb/tests/ipc_reconnect.rs` uses a real hub on TCP. Each
+package has a test of the call that is cancelled at the loss.
 
 ## Remaining work
 
-- Not tested: a TCP connection, where the peer sees the loss only by the silence of the
-  hub. A loss after the restore requests are sent. A restore request without a reply. Data that is larger
-  than `max_frame` at the restore. The call that is cancelled at the loss, in the packages.
+- Not tested: a real network. The TCP tests use the loopback address, where a try to
+  connect fails at once. A loss while the peer reads the content of now again.
 - The CLI `ypeer` has no option for it.
 - One address only. A second hub to connect to is not planned here
   ([architecture.md](architecture.md), O8).

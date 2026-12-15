@@ -43,3 +43,24 @@ test("a peer without the option ends with its connection", async (t) => {
   await hub.again();
   await refused(p.get("main", "/x"), "not_connected");
 });
+
+test("a call without an answer is cancelled before the loss is told", async (t) => {
+  const hub = await Hub.start(t);
+  const p = await hub.peer(t, "p", { reconnect: true });
+  const ui = await hub.peer(t, "ui");
+  await p.claim("main", "/x");
+  const reply = ui.call("main", "/x", "q", { timeoutMs: 60_000 });
+  reply.catch(() => {});
+  const call = await next(p, "call");
+  hub.kill();
+  for (;;) {
+    const event = await p.nextEvent({ signal: AbortSignal.timeout(10_000) });
+    assert.notEqual(event?.kind, "lost");
+    if (event?.kind === "cancelled") {
+      assert.equal(event.id, call.id);
+      break;
+    }
+  }
+  await next(p, "lost");
+  await assert.rejects(reply);
+});

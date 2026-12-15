@@ -2,6 +2,7 @@
 //! (docs/reconnect-design.md).
 
 use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 
@@ -9,8 +10,36 @@ use super::*;
 use crate::ipc::session::Welcome;
 use crate::ipc::transport::HEADER_LEN;
 
+/// The stream of a connection: a unix socket or TCP.
+trait Stream: Read + Write + Send {
+    fn wait(&self, wait: Duration);
+}
+
+impl Stream for UnixStream {
+    fn wait(&self, wait: Duration) {
+        self.set_read_timeout(Some(wait)).unwrap();
+    }
+}
+
+impl Stream for TcpStream {
+    fn wait(&self, wait: Duration) {
+        self.set_read_timeout(Some(wait)).unwrap();
+    }
+}
+
 /// One connection of a peer, as the hub has it.
-struct Conn(UnixStream);
+struct Conn(Box<dyn Stream>);
+
+/// What the hub tells in `welcome`.
+struct Terms {
+    heartbeat_ms: u64,
+    max_frame: usize,
+}
+
+const USUAL: Terms = Terms {
+    heartbeat_ms: 3_000,
+    max_frame: STANDARD_MAX_FRAME,
+};
 
 impl Conn {
     fn send(&mut self, m: &Message) {
@@ -23,7 +52,7 @@ impl Conn {
 
     /// The next message that is no `ping`. `None`: nothing came in `wait`.
     fn next(&mut self, wait: Duration) -> Option<Message> {
-        self.0.set_read_timeout(Some(wait)).unwrap();
+        self.0.wait(wait);
         loop {
             let mut header = [0; HEADER_LEN];
             self.0.read_exact(&mut header).ok()?;
@@ -41,6 +70,10 @@ impl Conn {
 
     /// Answer `hello`.
     fn welcome(&mut self) {
+        self.welcome_with(USUAL);
+    }
+
+    fn welcome_with(&mut self, terms: Terms) {
         let hello = self.next(Duration::from_secs(5));
         assert!(
             matches!(hello, Some(Message::Session(Session::Hello(_)))),
@@ -51,8 +84,8 @@ impl Conn {
             codec: "yaml".into(),
             peer_id: "p.1".into(),
             lease_ms: 10_000,
-            heartbeat_ms: 3_000,
-            max_frame: STANDARD_MAX_FRAME,
+            heartbeat_ms: terms.heartbeat_ms,
+            max_frame: terms.max_frame,
             features: Vec::new(),
             hub_id: "hub".into(),
             hub_state: "active".into(),
@@ -96,7 +129,11 @@ fn listen(tag: &str) -> (UnixListener, String) {
 }
 
 fn accept(l: &UnixListener) -> Conn {
-    Conn(l.accept().unwrap().0)
+    Conn(Box::new(l.accept().unwrap().0))
+}
+
+fn is_error(i: &Incoming) -> bool {
+    matches!(i, Incoming::Error { .. })
 }
 
 fn again(addr: &str) -> Peer {
@@ -204,6 +241,192 @@ fn a_connection_that_ends_at_the_restore_is_not_told_as_connected() {
     }
     assert_eq!(until(&mut p, &Incoming::Connected), [Incoming::Connected]);
     assert!(p.connected());
+    let restored = hub.join().unwrap();
+    assert!(
+        matches!(&restored[..], [Operation::Claim { .. }]),
+        "{restored:?}"
+    );
+}
+
+#[test]
+fn a_loss_after_the_restore_requests_keeps_the_records_for_the_next_try() {
+    let (l, addr) = listen("restore-lost");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), 2);
+        drop(c);
+        // the hub gets the requests, and closes before it answers
+        let mut c = accept(&l);
+        c.welcome();
+        let first = c.next(SHORT);
+        assert!(matches!(first, Some(Message::Request { .. })), "{first:?}");
+        drop(c);
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT)
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    assert_eq!(
+        p.subscribe("main", "/x/**", SubOptions::default()).unwrap(),
+        2
+    );
+    until(&mut p, &Incoming::Lost);
+    // no error and no second `Lost`: the try failed, and the next one restores all
+    assert_eq!(until(&mut p, &Incoming::Connected), [Incoming::Connected]);
+    let restored = hub.join().unwrap();
+    assert!(
+        matches!(
+            &restored[..],
+            [Operation::Claim { .. }, Operation::Subscribe { .. }]
+        ),
+        "{restored:?}"
+    );
+}
+
+#[test]
+fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
+    let (l, addr) = listen("restore-silent");
+    let (told, done) = std::sync::mpsc::channel();
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), 1);
+        drop(c);
+        // the hub is there, and does not answer the claim
+        let mut c = accept(&l);
+        c.welcome_with(Terms {
+            heartbeat_ms: 60_000,
+            ..USUAL
+        });
+        let claim = c.next(SHORT);
+        assert!(matches!(claim, Some(Message::Request { .. })), "{claim:?}");
+        while done.try_recv().is_err() {
+            assert!(c.next(Duration::from_millis(50)).is_none());
+        }
+        drop(c);
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT)
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    until(&mut p, &Incoming::Lost);
+    let start = Instant::now();
+    let mut events = Vec::new();
+    while !events.contains(&Incoming::Connected) {
+        assert!(start.elapsed() < REPLY_TIMEOUT * 2, "{events:?}");
+        events.extend(p.poll(Duration::from_millis(50)).unwrap());
+    }
+    assert!(
+        start.elapsed() >= REPLY_TIMEOUT - SHORT,
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        matches!(&events[..], [Incoming::Error { code, message }, Incoming::Connected]
+            if code == "timeout" && message.contains("the claim of `/x` in `main`")),
+        "{events:?}"
+    );
+    // the peer does not try the claim again
+    told.send(()).unwrap();
+    until(&mut p, &Incoming::Lost);
+    until(&mut p, &Incoming::Connected);
+    assert_eq!(hub.join().unwrap(), []);
+}
+
+#[test]
+fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
+    let (l, addr) = listen("restore-large");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), 2);
+        let content = |notice| Message::Notify { sub: 2, notice };
+        let long = format!("a: {}", "v".repeat(4_000));
+        c.send(&content(Notice::Change {
+            datastore: "main".into(),
+            path: "/x".into(),
+            delete: false,
+            payload: Some(wire::parse(&long, &wire::Limits::default()).unwrap()),
+        }));
+        c.send(&content(Notice::Synced));
+        // the peer reads the content before the loss
+        assert!(c.next(SHORT).is_none());
+        drop(c);
+        // the next hub takes smaller messages
+        let mut c = accept(&l);
+        c.welcome_with(Terms {
+            max_frame: 2_000,
+            ..USUAL
+        });
+        c.accept_requests(SHORT)
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    assert_eq!(
+        p.subscribe("main", "/x/**", SubOptions::local()).unwrap(),
+        2
+    );
+    until(&mut p, &Incoming::Synced { sub: 2 });
+    until(&mut p, &Incoming::Lost);
+    let events = until(&mut p, &Incoming::Connected);
+    assert!(
+        matches!(&events[..], [Incoming::Error { message, .. }, Incoming::Connected]
+            if message.contains("did not restore a part of its state")),
+        "{events:?}"
+    );
+    let restored = hub.join().unwrap();
+    assert!(
+        matches!(
+            &restored[..],
+            [Operation::Claim { .. }, Operation::Subscribe { .. }]
+        ),
+        "{restored:?}"
+    );
+    // the data stays in the peer
+    let kept = p.read("main", "/x/a").unwrap().yaml;
+    assert_eq!(kept.map(|y| y.len()), Some(4_001));
+    assert!(!events.iter().skip(1).any(is_error));
+}
+
+#[test]
+fn a_peer_on_tcp_sees_the_loss_by_the_silence_of_the_hub_and_connects_again() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("tcp://{}", l.local_addr().unwrap());
+    let (told, done) = std::sync::mpsc::channel::<()>();
+    let hub = std::thread::spawn(move || {
+        let tcp = |l: &TcpListener| Conn(Box::new(l.accept().unwrap().0));
+        let mut c = tcp(&l);
+        c.welcome_with(Terms {
+            heartbeat_ms: 100,
+            ..USUAL
+        });
+        assert_eq!(c.accept_requests(SHORT).len(), 1);
+        // the hub keeps the connection open, and tells nothing more
+        let silent = c;
+        let mut c = tcp(&l);
+        c.welcome();
+        let restored = c.accept_requests(SHORT);
+        let _ = done.recv();
+        drop(silent);
+        restored
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    let start = Instant::now();
+    until(&mut p, &Incoming::Lost);
+    // three times the heartbeat of 100 ms
+    assert!(
+        start.elapsed() >= Duration::from_millis(300),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(!p.connected());
+    assert_eq!(until(&mut p, &Incoming::Connected), [Incoming::Connected]);
+    assert!(p.connected());
+    told.send(()).unwrap();
     let restored = hub.join().unwrap();
     assert!(
         matches!(&restored[..], [Operation::Claim { .. }]),
