@@ -160,10 +160,17 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             message: null,
             reply: std::ptr::null(),
             owner: 0,
+            more: 0,
         };
         match i {
-            Incoming::Change { sub, path, yaml } => {
+            Incoming::Change {
+                sub,
+                path,
+                yaml,
+                more,
+            } => {
                 e.kind = YDBX_EVENT_CHANGE;
+                e.more = i32::from(*more);
                 e.sub = *sub;
                 e.path = a.text(path);
                 e.yaml = a.opt(yaml.as_deref());

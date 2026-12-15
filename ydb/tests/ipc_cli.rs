@@ -214,6 +214,47 @@ fn watch_prints_the_current_content_and_changes() {
 }
 
 #[test]
+fn watch_marks_each_part_of_a_content_but_the_last() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let members: Vec<String> = (0..40).map(|i| format!("k{i}: v{i:040}")).collect();
+    let yaml = format!("{{{}}}", members.join(", "));
+    assert!(peer(&d, &["merge", "/a", &yaml]).status.success());
+    // the first line of each message
+    let first_lines = |text: &str| -> Vec<String> {
+        let lines = text
+            .lines()
+            .filter(|l| !l.starts_with('k') && !l.is_empty());
+        lines.map(str::to_owned).collect()
+    };
+    // the content in one message has no mark
+    let whole = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "watch", "/a/**", "-c", "2"])
+        .output()
+        .unwrap();
+    assert_eq!(first_lines(&out(&whole)), ["change /a", "synced"]);
+    // the content in parts: each part but the last has the mark
+    let parts = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "--max-frame", "1024"])
+        .args(["watch", "/a/**", "-c", "4"])
+        .output()
+        .unwrap();
+    let lines = first_lines(&out(&parts));
+    assert_eq!(
+        lines,
+        [
+            "change /a (more)",
+            "change /a (more)",
+            "change /a",
+            "synced"
+        ],
+        "{}",
+        out(&parts)
+    );
+    assert_eq!(out(&parts).matches(": v").count(), 40);
+}
+
+#[test]
 fn bad_peer_commands_fail_with_a_message() {
     let d = Dir::new();
     let _h = hub(&d, &[]);

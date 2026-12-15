@@ -214,8 +214,11 @@ package has a test of the call that is cancelled at the loss.
   ([peer-schema-design.md](peer-schema-design.md)): the types and the unknown nodes. It
   does not check `must`, `when`, `mandatory` and `unique`, and it does not add
   `ordered-by user` positions (`insert`). The hub checks these at the restore.
-- If the content of now of a subscription is larger than `max_frame`, the hub closes the
-  connection. The peer then tries again each 5 s without an end.
+- The content of now of a subscription comes in parts if it is large
+  ([ipc-design.md](ipc-design.md), "Content in parts"). If one value of it is larger than
+  `max_frame`, the hub closes the connection. The peer then tries again each 5 s without an
+  end. A loss between two parts leaves a part of the new content in the local data, and all
+  of it is stale.
 - A TCP try to connect can block the function for as long as the operating system waits.
   A unix socket answers at once.
 - The times of the tries (100 ms to 5 s) are fixed.
@@ -226,8 +229,7 @@ package has a test of the call that is cancelled at the loss.
   connection. This stays (owner, 2026-12-15): such a subscription never gets the content
   and never gets `synced`, also not at the restore. A program that needs the data of now
   reads it with `get` when it gets `Connected`. A `get` that is larger than `max_frame`
-  is an error for that request only. A content of now that is too large closes the
-  connection.
+  is an error for that request only.
 - A write while the connection is lost has no size limit and is not saved to disk.
 - The other peers see the writes of the time without a connection as one `replace`.
 - A claim whose data the peer does not hold is not restored with its data.

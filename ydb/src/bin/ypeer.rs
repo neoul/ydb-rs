@@ -17,7 +17,8 @@ commands:
   delete PATH                delete what is at PATH; an error if nothing is
   remove PATH                like delete, but no error if nothing is there
   event PATH YAML            claim PATH and send an event
-  watch PATTERN              print changes under PATTERN (* one segment, ** any)
+  watch PATTERN              print changes under PATTERN (* one segment, ** any);
+                             `(more)` marks a part of a change that is not the last
   serve PATH [REPLY_YAML]    claim PATH and answer its calls (default: echo)
   lock                       lock the `any` datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
@@ -273,6 +274,13 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 for i in p.poll(Duration::from_millis(200))? {
                     n += 1;
                     match i {
+                        // a part of a large change: the next part comes after it
+                        Incoming::Change {
+                            path,
+                            yaml: Some(y),
+                            more: true,
+                            ..
+                        } => println!("change {path} (more)\n{y}"),
                         Incoming::Change {
                             path,
                             yaml: Some(y),

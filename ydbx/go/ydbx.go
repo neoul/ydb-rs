@@ -178,6 +178,10 @@ type Event struct {
 	HasYAML         bool
 	Code, Message   string
 	Owner           bool // of the kind Owner: the peer owns Path in Datastore
+	// More is of the kind Change: YAML is a part of a change that is too large for one
+	// message, and the next part comes after it. The change is complete with the first
+	// event that has false here.
+	More bool
 }
 
 // RequestKind is what a Request of Start does.
@@ -377,6 +381,7 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				Path: C.GoString(e.path), YAML: C.GoString(e.yaml), HasYAML: e.yaml != nil,
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
 				Owner: e.owner != 0,
+				More:  e.more != 0,
 			})
 		}
 		C.ydbx_events_free(out)

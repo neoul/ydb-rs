@@ -176,6 +176,7 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
             path: "/x".into(),
             delete: false,
             payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+            more: false,
         }));
         c.send(&content(Notice::Synced));
         drop(c);
@@ -350,6 +351,7 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
             path: "/x".into(),
             delete: false,
             payload: Some(wire::parse(&long, &wire::Limits::default()).unwrap()),
+            more: false,
         }));
         c.send(&content(Notice::Synced));
         // the peer reads the content before the loss
@@ -448,6 +450,7 @@ fn a_local_subscribe_returns_when_the_content_of_now_is_in_the_peer() {
             path: "/x".into(),
             delete: false,
             payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+            more: false,
         }));
         c.send(&content(Notice::Synced));
         // a second subscription gets its reply, and no content: the hub ends
@@ -486,6 +489,7 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
                 path: "/x".into(),
                 delete: false,
                 payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+                more: false,
             }));
             c.send(&notify(Notice::Synced));
         };
@@ -501,6 +505,7 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
         let subset = Notice::Schema {
             digest: digest(),
             nodes: Some(nodes),
+            more: false,
         };
         content(&mut c, Some(subset));
         drop(c);
@@ -511,6 +516,7 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
         let same = Notice::Schema {
             digest: digest(),
             nodes: None,
+            more: false,
         };
         content(&mut c, Some(same));
         drop(c);
@@ -582,6 +588,7 @@ fn a_subset_that_the_peer_cannot_read_is_not_used() {
         c.send(&notify(Notice::Schema {
             digest: "00000000000000d1".into(),
             nodes: Some(nodes.unwrap()),
+            more: false,
         }));
         c.send(&notify(Notice::Synced));
         drop(c);
@@ -602,6 +609,64 @@ fn a_subset_that_the_peer_cannot_read_is_not_used() {
         _ => None,
     });
     assert_eq!(asked, Some(Some("true".to_owned())), "{again:?}");
+}
+
+#[test]
+fn the_parts_of_a_subset_are_one_subset_if_they_give_its_digest() {
+    let (l, addr) = listen("subset-parts");
+    let hub = std::thread::spawn(move || {
+        let part = |leaf: &str| {
+            let text = format!(
+                "- {{name: x, module: m, kind: container, \
+                 children: [{{name: {leaf}, kind: leaf, type: {{base: uint8}}}}]}}"
+            );
+            wire::parse(&text, &wire::Limits::default()).unwrap()
+        };
+        let whole = "- {name: x, module: m, kind: container, children: [\
+                     {name: a, kind: leaf, type: {base: uint8}}, \
+                     {name: b, kind: leaf, type: {base: uint8}}]}";
+        let whole = wire::parse(whole, &wire::Limits::default()).unwrap();
+        let right = crate::ipc::hub::digest_of(&wire::emit(&whole));
+        // first the parts with their digest, then the same parts with another digest
+        for digest in [right, "00000000000000d1".to_owned()] {
+            let mut c = accept(&l);
+            c.welcome();
+            c.accept_requests(SHORT);
+            let notify = |notice| Message::Notify { sub: 2, notice };
+            for (leaf, more) in [("a", true), ("b", false)] {
+                c.send(&notify(Notice::Schema {
+                    digest: digest.clone(),
+                    nodes: Some(part(leaf)),
+                    more,
+                }));
+            }
+            c.send(&notify(Notice::Synced));
+            drop(c);
+        }
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT);
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
+    until(&mut p, &Incoming::Lost);
+    // the two parts are one subset: the peer checks the leaf of each part
+    for leaf in ["/x/a", "/x/b"] {
+        let r = p.merge("main", leaf, "300", false);
+        assert!(
+            matches!(&r, Err(Error::Remote { code, .. }) if code == "invalid"),
+            "{leaf}: {r:?}"
+        );
+    }
+    assert!(p.merge("main", "/x/c", "1", false).is_err());
+    until(&mut p, &Incoming::Synced { sub: 2 });
+    until(&mut p, &Incoming::Lost);
+    // the parts do not give the digest: the peer works as it does without a subset
+    p.merge("main", "/x/b", "300", false).unwrap();
+    p.merge("main", "/x/c", "1", false).unwrap();
+    until(&mut p, &Incoming::Connected);
+    hub.join().unwrap();
 }
 
 #[test]

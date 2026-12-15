@@ -231,15 +231,66 @@ then take 3 to 4 µs.
 
 | `kind` | Fields | Meaning | Stored |
 |---|---|---|---|
-| `change` | `datastore`, `path`, `edit`, `payload` | the content changed, also the initial content | yes, a new subscriber gets the current content |
+| `change` | `datastore`, `path`, `edit`, `payload`, `more` | the content changed, also the initial content. With `more: true`, the payload is a part ("Content in parts"). | yes, a new subscriber gets the current content |
 | `event` | `datastore`, `path`, `payload` | the owner sent an event | no, only subscribers that exist now get it |
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
 | `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
-| `schema` | `digest`, `nodes` | the subset of the schema for the pattern, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
+| `schema` | `digest`, `nodes`, `more` | the subset of the schema for the pattern, or a part of it, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
 | `owner` | `datastore`, `path`, `owner` | the peer is, or is not, the owner of the path of its claim ([preempt-design.md](preempt-design.md)). `sub` is 0. | no |
 
 The order for one subscription: `reply`, `schema` (if the subscribe asks for it), `change`,
-`stale`, `synced`, then live notifications.
+`stale`, `synced`, then live notifications. A large content comes as more than one `change`
+("Content in parts").
+
+### Content in parts
+
+The payload of a `change` can be too large for one message. The hub then sends it as some
+`change` messages, one after the other. This is so for the content of now of a subscription
+and for a live change. `ydb/src/ipc/hub/split.rs` has the code.
+
+- A message of a part is 1 MiB at the most, or `max_frame` of the connection if that is
+  smaller. The value 1 MiB is not measured. A smaller content is one message, as before.
+- Each part has the datastore and the path of the whole `change`. Its payload has the form of
+  the whole payload and some of its content. So each part has the tags of the lists above its
+  content. A peer does not ask for the parts.
+- Each part but the last has the field `more: true`. The change is complete with the first
+  `change` of the subscription without it. This is so for the content of now too: its last
+  part has no `more`, and `synced` comes after it. A `change` that is one message has no
+  `more`.
+- A peer merges the parts in their order. After the last part it has the data of the whole
+  payload. The local data of `Peer` does this as for each other `change`.
+- The hub makes all parts in one step, and no other message of the subscription comes
+  between them. The parts are the content of one moment.
+- Where the hub splits:
+
+  | Value | Split |
+  |---|---|
+  | mapping | between its members |
+  | list with keys (`!ydb!list`, `!ydb!user-list`) | between its entries. A large entry is split between its members, and each part has the key leaves. |
+  | leaf-list | between its values |
+  | sequence without a tag | between its items, because a merge adds the items at the end |
+  | scalar, one item of a sequence without a tag, an entry without its key leaves | not split |
+
+- A program gets one event for each part, with `more` (`Incoming::Change`). A program that
+  acts on a change waits for the event without `more`. The table shows the name in each
+  package.
+
+  | Package | `more` of a change event |
+  |---|---|
+  | Rust | `Incoming::Change { more, .. }` |
+  | C | `ydbx_event.more` |
+  | C++ | `Event::more` |
+  | Python | `Event.more` |
+  | Go | `Event.More` |
+  | Node | `event.more` |
+  | `ypeer watch` | the line `change PATH (more)` |
+
+- The local data of a peer has each part when the event of the part comes. So `read` can
+  give a part of a large change while its `more` is true.
+- If a value that is not split is larger than `max_frame`, the hub closes the connection, as
+  before.
+- A subscription without tags (`tags: false`) gets a list as a sequence without a tag. Its
+  entries are not split.
 
 ### Control messages: `ping`
 
@@ -599,9 +650,10 @@ The layers are in "Structure". This section gives the lower layers.
   is 32 MiB. A connection uses the smaller value, so both sides must raise it.
   `max_frame` of the handshake is the size limit of a message in both directions. It also
   bounds the number of nodes. The nesting limit is 64.
-  A large snapshot on a connection delays heartbeats and acks behind it, which can expire a
-  liveliness lease. **Open:** split large messages into fragments, give small messages
-  priority on the connection, or leave it to a multiplexing transport (QUIC, HTTP/2).
+  A large `change` goes in parts ("Content in parts"). A large reply is one message, and it
+  delays heartbeats and acks behind it, which can expire a liveliness lease. **Open:** give
+  small messages priority on the connection, or leave it to a multiplexing transport (QUIC,
+  HTTP/2).
 
 ### Transports
 
@@ -993,9 +1045,18 @@ specifications (which are not in `docs/standards/`):
   (`07` and `7`).
 - **Paths in errors:** `error_path` holds the path as the peer sent it.
 - **Large messages:** a message larger than `max_frame` of the connection is not sent. A large
-  call or answer gets `bad_value`. A large notification or snapshot closes the connection,
-  because splitting is not built. The memory that a message of many small nodes needs is not
-  measured.
+  call or answer gets `bad_value`: the reply of `get`, an `edit`, a `call` and an `event` are
+  not split. A `change` goes in parts ("Content in parts"). If one value of it is larger than
+  `max_frame`, the hub closes the connection. The memory that a message of many small nodes
+  needs is not measured.
+- **Content in parts:** the hub puts all parts into the send queue in one step. So a content
+  larger than the send queue (8 times `max_frame` of the hub) closes the connection. The hub
+  does not wait for the peer to read. The subset of a schema comes in parts in its own way
+  ([peer-schema-design.md](peer-schema-design.md)). The size of a part (1 MiB) is not
+  measured. If the connection ends between two parts, a local subscription has a part of the
+  new content until the peer subscribes again. The hub makes the whole payload before it
+  splits it, so its memory use is not smaller. A local subscription with a wildcard before
+  its end cuts off the rest of its data after each part. The time for this is not measured.
 
 Everything else below is open.
 
@@ -1007,8 +1068,8 @@ Everything else below is open.
 - **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
   state to the standby; how peers pick a hub; how the active hub is decided.
 - **Framing and codec:** the meaning of the frame flags (fragment, compressed; none defined);
-  the frame size limit as a hub setting; fragmentation or priority so that large messages do
-  not delay heartbeats and acks. These are inferred from the structure, not tested or
+  the frame size limit as a hub setting; priority so that large replies do not delay
+  heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
 - **Wire YAML payloads:** the subset is implemented in `ydb/src/ipc/wire.rs` (`parse`, `emit`)
   with tests, and the session messages use it. The hub refuses **every tag** that it
@@ -1029,8 +1090,6 @@ Everything else below is open.
   and reused (unique per connection, wrap-around is not specified).
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and
   whether an Event may carry an ack.
-- **Snapshot splitting:** the initial content of a subscription is one `change` message.
-  Splitting is not built.
 - **Message size:** measure real tree sizes (`ydb` and `yangdb` content, a subscription snapshot) before fixing the `max_frame` default.
 - **Transport:** a write deadline, a limit on the number of connections and transport
   options (`#key=value`) are not built.

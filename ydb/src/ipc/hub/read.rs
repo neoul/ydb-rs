@@ -68,6 +68,7 @@ pub(super) fn subset_fits(datastore: &str, schema: &SchemaSet) -> Result<(), Str
     let notice = Notice::Schema {
         digest: String::new(),
         nodes: Some(config::value_of(nodes)),
+        more: false,
     };
     let depth = Message::Notify { sub: 0, notice }.to_value().depth();
     let limit = crate::ipc::wire::Limits::default().depth;
@@ -126,23 +127,60 @@ impl Hub {
             _ => None,
         };
         for (conn, sub, tags) in targets {
-            let notice = Notice::Change {
-                datastore: datastore.to_owned(),
-                path: shown.clone(),
-                delete,
-                payload: if tags {
-                    tagged.clone()
-                } else {
-                    payload.as_ref().map(Value::untagged)
-                },
+            let payload = if tags {
+                tagged.clone()
+            } else {
+                payload.as_ref().map(Value::untagged)
             };
-            let m = Message::Notify { sub, notice };
-            self.send(out, conn, &m, now);
+            self.send_change(out, conn, sub, datastore, &shown, delete, payload, now);
         }
     }
 
-    /// Send the subset of the schema of `datastore` for `pattern`, if there is a schema and
-    /// the subset fits in one message. `has` is the digest of the subset that the peer has.
+    /// Send a `change` of `sub`. A payload that is too large for one message goes in parts
+    /// (docs/ipc-design.md, "Content in parts").
+    #[allow(clippy::too_many_arguments)]
+    fn send_change(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        sub: u64,
+        datastore: &str,
+        path: &str,
+        delete: bool,
+        payload: Option<Value>,
+        now: Instant,
+    ) {
+        let message = |payload: Option<Value>, more: bool| {
+            let notice = Notice::Change {
+                datastore: datastore.to_owned(),
+                path: path.to_owned(),
+                delete,
+                payload,
+                more,
+            };
+            Message::Notify { sub, notice }.to_bytes()
+        };
+        let limit = self.frame_limit(conn);
+        let most = limit.min(split::PART_SIZE);
+        let whole = message(payload.clone(), false);
+        let Some(payload) = payload.filter(|_| whole.len() > most) else {
+            return self.send_bytes(out, conn, whole, now);
+        };
+        let around = message(Some(Value::scalar("")), true).len();
+        let budget = most.saturating_sub(around);
+        let fits = |part: &Value| message(Some(part.clone()), true).len() <= limit;
+        let mut parts = Vec::new();
+        split::fit(&payload, budget, &fits, &mut parts);
+        let last = parts.len().saturating_sub(1);
+        for (i, part) in parts.into_iter().enumerate() {
+            // each part but the last tells that the next one comes
+            self.send_bytes(out, conn, message(Some(part), i < last), now);
+        }
+    }
+
+    /// Send the subset of the schema of `datastore` for `pattern`, if there is a schema. A
+    /// subset that is too large for one message goes in parts. `has` is the digest of the
+    /// subset that the peer has.
     #[allow(clippy::too_many_arguments)]
     fn send_subset(
         &mut self,
@@ -163,15 +201,52 @@ impl Hub {
             None => Value::List(Vec::new()),
         };
         let digest = digest_of(&crate::ipc::wire::emit(&nodes));
-        let nodes = (digest != has).then_some(nodes);
-        let notice = Notice::Schema { digest, nodes };
-        // No subset nests too deep for the reader of a peer: `subset_fits` at the start of the hub.
-        let bytes = Message::Notify { sub, notice }.to_bytes();
-        if bytes.len() > self.frame_limit(conn) {
-            log::debug!("ydb hub: the subset of `{pattern}` is too large for one message");
-            return;
+        let message = |nodes: Option<Value>, more: bool| {
+            let digest = digest.clone();
+            let notice = Notice::Schema {
+                digest,
+                nodes,
+                more,
+            };
+            Message::Notify { sub, notice }.to_bytes()
+        };
+        if digest == has {
+            return self.send_bytes(out, conn, message(None, false), now);
         }
-        self.send_bytes(out, conn, bytes, now);
+        // No subset nests too deep for the reader of a peer: `subset_fits` at the start of the hub.
+        let limit = self.frame_limit(conn);
+        let most = limit.min(split::PART_SIZE);
+        let Value::List(all) = &nodes else {
+            return;
+        };
+        let whole = message(Some(nodes.clone()), false);
+        if whole.len() <= most {
+            return self.send_bytes(out, conn, whole, now);
+        }
+        let around = message(Some(Value::List(Vec::new())), true).len();
+        let mut budget = most.saturating_sub(around);
+        loop {
+            let groups = split::split_nodes(all, budget);
+            let last = groups.len().saturating_sub(1);
+            let parts: Vec<_> = groups
+                .into_iter()
+                .enumerate()
+                .map(|(i, group)| message(Some(Value::List(group)), i < last))
+                .collect();
+            if parts.iter().all(|part| part.len() <= limit) {
+                for part in parts {
+                    self.send_bytes(out, conn, part, now);
+                }
+                return;
+            }
+            if budget == 0 {
+                log::debug!(
+                    "ydb hub: a node of the subset of `{pattern}` is too large for one message"
+                );
+                return;
+            }
+            budget /= 2;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -218,14 +293,8 @@ impl Hub {
                     let s = self.stores.get_mut(datastore).expect("known datastore");
                     if let Some(v) = s.get(&root) {
                         let v = if tags { s.tagged(&root, &v) } else { v };
-                        let notice = Notice::Change {
-                            datastore: datastore.to_owned(),
-                            path: self.shown(datastore, &root),
-                            delete: false,
-                            payload: Some(v),
-                        };
-                        let m = Message::Notify { sub: id, notice };
-                        self.send(out, conn, &m, now);
+                        let shown = self.shown(datastore, &root);
+                        self.send_change(out, conn, id, datastore, &shown, false, Some(v), now);
                     }
                     // A new subscriber must learn which data is stale (the live
                     // `stale` message reaches only those who subscribed before).

@@ -143,7 +143,8 @@ it becomes the owner.
 | Go | `ClaimWith(..., ClaimOptions{NoPreempt})` | `Owner`, `Event.Owner` |
 | Node | `claim(..., { preempt })` | `"owner"`, `event.owner` |
 
-`ydbx_claim` and `ydbx_event` changed, so `YDBX_ABI_VERSION` is 5. A `ydbx_request` of the
+`ydbx_claim` and `ydbx_event` changed, so `YDBX_ABI_VERSION` changed (the header has its
+value). A `ydbx_request` of the
 kind `YDBX_REQ_CLAIM` takes the flag too.
 
 ## Tests

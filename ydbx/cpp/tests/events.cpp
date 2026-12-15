@@ -55,6 +55,34 @@ int main() {
     next(*p, ydbx::Kind::Cancelled);
     THROWS(p->respond(ydbx::Event{}), ydbx::Invalid, "");
 
+    // a change that is larger than a message of the peer comes in parts
+    {
+        ydbx::Options options;
+        options.max_frame = 1024;
+        ydbx::Peer small(hub.addr, "small", options);
+        const auto big = small.subscribe("main", "/x/big/**", ydbx::SubOptions::without_initial());
+        std::string yaml = "{";
+        for (int i = 0; i < 40; i++)
+            yaml += "k" + std::to_string(i) + ": v" + std::string(40, '0') + ", ";
+        p->merge("main", "/x/big", yaml + "}");
+        int parts = 0;
+        bool more = true;
+        for (int i = 0; i < 100 && more; i++) {
+            pollfd fd{small.fd(), POLLIN, 0};
+            CHECK(poll(&fd, 1, 100) >= 0);
+            for (auto &event : small.poll()) {
+                // no event comes after the last part
+                CHECK(more && event.kind == ydbx::Kind::Change && event.sub == big);
+                more = event.more;
+                parts++;
+            }
+        }
+        CHECK(!more && parts > 1);
+        // a small change is whole
+        p->merge("main", "/x/big/k0", "1");
+        CHECK(!next(small, ydbx::Kind::Change).more);
+    }
+
     p->claim("main", "/x/s", 0, ydbx::OnLost::Stale);
     p->merge("main", "/x/s", "1");
     p.reset();  // closes the peer

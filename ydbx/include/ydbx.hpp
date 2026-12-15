@@ -186,6 +186,10 @@ struct Event {
     std::string code, message;
     std::optional<ydbx::Reply> reply; // of Kind::Reply
     bool owner = false;               // of Kind::Owner: the peer owns `path` in `datastore`
+    // of Kind::Change: `yaml` is a part of a change that is too large for one message, and
+    // the next part comes after it. The change is complete with the first event that has
+    // false here.
+    bool more = false;
 };
 
 namespace detail {
@@ -412,7 +416,8 @@ public:
                             std::chrono::milliseconds(e.timeout_ms), detail::text(e.from),
                             detail::text(e.datastore), detail::text(e.path),
                             detail::optional(e.yaml), detail::text(e.code),
-                            detail::text(e.message), std::nullopt, e.owner != 0});
+                            detail::text(e.message), std::nullopt, e.owner != 0,
+                            e.more != 0});
             if (e.reply)
                 list.back().reply = detail::reply(*e.reply);
         }

@@ -4,7 +4,7 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 5;
+export const ABI_VERSION = 6;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
@@ -43,6 +43,7 @@ const ydbx_event = koffi.struct("ydbx_event", {
   message: "str",
   reply: "void *",
   owner: "int",
+  more: "int",
 });
 const ydbx_request = koffi.struct("ydbx_request", {
   kind: "int",

@@ -236,6 +236,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           code: e.code ?? "",
           message: e.message ?? "",
           owner: e.owner !== 0,
+          more: e.more !== 0,
         });
       }
       return list;

@@ -1246,27 +1246,34 @@ fn an_answer_over_max_frame_is_refused() {
 }
 
 #[test]
-fn a_snapshot_over_max_frame_closes_the_connection_of_the_subscriber() {
+fn a_snapshot_over_max_frame_comes_in_parts() {
     let hub = frame_hub(64 * 1024);
     let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
     for k in ["/a", "/b"] {
         a.merge("running", k, &"x".repeat(40 * 1024), false)
             .unwrap();
     }
-    // the subscriber must not get `synced` as if it had the content
-    let mut failed = b
-        .subscribe("running", "/**", SubOptions::default())
-        .is_err();
+    // the two values do not fit in one message, and each of them fits in one
+    b.subscribe("running", "/**", SubOptions::default())
+        .unwrap();
+    let (mut changes, mut synced) = (0, false);
     for _ in 0..50 {
-        if failed {
+        if synced {
             break;
         }
-        match b.poll(Duration::from_millis(100)) {
-            Ok(got) => assert!(!got.iter().any(|i| matches!(i, Incoming::Synced { .. }))),
-            Err(_) => failed = true,
+        for i in b.poll(Duration::from_millis(100)).unwrap() {
+            match i {
+                Incoming::Change { yaml, .. } => {
+                    assert!(yaml.unwrap().len() > 40 * 1024);
+                    changes += 1;
+                }
+                Incoming::Synced { .. } => synced = true,
+                other => panic!("{other:?}"),
+            }
         }
     }
-    assert!(failed, "the connection stayed open");
+    assert!(synced, "no synced");
+    assert_eq!(changes, 2);
 }
 
 const MIB: usize = 1024 * 1024;

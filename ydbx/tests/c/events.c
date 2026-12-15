@@ -99,6 +99,41 @@ int main(int argc, char **argv) {
     FAILS(ydbx_call(ui, "main", "/x", NULL, 200, &reply), YDBX_REMOTE, "timeout");
     CHECK(cancelled(p));
 
+    /* a change that is larger than a message of the peer comes in parts */
+    {
+        ydbx_options o;
+        ydbx_options_init(&o, "c-small");
+        o.max_frame = 1024;
+        ydbx_peer *small = NULL;
+        OK(ydbx_connect(argv[1], &o, &small));
+        uint64_t big = 0;
+        OK(ydbx_subscribe(small, "main", "/x/big/**", YDBX_NO_INITIAL, &big));
+        char yaml[4096] = "{";
+        for (int i = 0; i < 40; i++)
+            snprintf(yaml + strlen(yaml), sizeof yaml - strlen(yaml), "k%d: v%040d, ", i, i);
+        strcat(yaml, "}");
+        OK(ydbx_merge(p, "main", "/x/big", yaml, 0));
+        int parts = 0, more = 1;
+        for (int i = 0; i < 100 && more; i++) {
+            ydbx_events *ev = NULL;
+            OK(ydbx_poll(small, 100, &ev));
+            for (size_t k = 0; k < ev->count; k++) {
+                /* no event comes after the last part */
+                CHECK(more && ev->items[k].kind == YDBX_EVENT_CHANGE && ev->items[k].sub == big);
+                more = ev->items[k].more;
+                parts++;
+            }
+            ydbx_events_free(ev);
+        }
+        CHECK(!more && parts > 1);
+        /* a small change is whole */
+        OK(ydbx_merge(p, "main", "/x/big/k0", "1", 0));
+        e = next(small, YDBX_EVENT_CHANGE, &keep);
+        CHECK(e.more == 0);
+        ydbx_events_free(keep);
+        ydbx_close(small);
+    }
+
     /* the data of a provider that is gone */
     OK(ydbx_claim(p, "main", "/x/s", 0, YDBX_ON_LOST_STALE, 0));
     OK(ydbx_merge(p, "main", "/x/s", "1", 0));

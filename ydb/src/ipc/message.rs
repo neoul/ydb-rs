@@ -165,6 +165,9 @@ pub(crate) enum Notice {
         path: String,
         delete: bool,
         payload: Option<Value>,
+        /// The payload is a part of a change, and the next part comes after it
+        /// (docs/ipc-design.md, "Content in parts").
+        more: bool,
     },
     /// The owner sent an event.
     Event {
@@ -178,9 +181,11 @@ pub(crate) enum Notice {
     Synced,
     /// The subset of the schema for the pattern of the subscription
     /// (docs/peer-schema-design.md). Without `nodes`, the peer has the subset of this digest.
+    /// With `more`, the message has a part of the nodes, and the next part comes after it.
     Schema {
         digest: String,
         nodes: Option<Value>,
+        more: bool,
     },
     /// The peer is, or is not, the owner of the path of one of its claims
     /// (docs/preempt-design.md). It belongs to no subscription: `sub` is 0.
@@ -275,6 +280,17 @@ fn reply_from(v: &Value) -> Result<Reply, String> {
     })
 }
 
+/// The field `more` of a `notify`: the message has a part, and the next part comes after
+/// it. A message without the field `with` has no part.
+fn more(v: &Value, with: &str) -> Result<bool, String> {
+    match v.get("more").map(Value::as_str) {
+        None | Some(Some("false")) => Ok(false),
+        Some(Some("true")) if v.get(with).is_some() => Ok(true),
+        Some(Some("true")) => Err(format!("`more` needs `{with}`")),
+        Some(_) => Err("`more` is not `true` or `false`".into()),
+    }
+}
+
 fn notice_from(v: &Value) -> Result<Notice, String> {
     let need = |k: &str| opt_text(v, k)?.ok_or_else(|| format!("`{k}` is missing"));
     let payload = || v.get("payload").cloned();
@@ -288,6 +304,7 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
                 o => return Err(format!("`edit` is merge or delete, not `{o}`")),
             },
             payload: payload(),
+            more: more(v, "payload")?,
         },
         "event" => Notice::Event {
             datastore: need("datastore")?,
@@ -306,6 +323,7 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
                 Some(nodes @ Value::List(_)) => Some(nodes.clone()),
                 Some(_) => return Err("`nodes` is not a list".into()),
             },
+            more: more(v, "nodes")?,
         },
         "owner" => Notice::Owner {
             datastore: need("datastore")?,
@@ -408,10 +426,14 @@ impl Message {
                         path,
                         delete,
                         payload,
+                        more,
                     } => {
                         m.push(s("kind", "change"));
                         m.push(s("edit", if *delete { "delete" } else { "merge" }));
                         at(&mut m, datastore, path);
+                        if *more {
+                            m.push(s("more", "true"));
+                        }
                         body(&mut m, payload);
                     }
                     Notice::Event {
@@ -428,9 +450,16 @@ impl Message {
                         at(&mut m, datastore, path);
                     }
                     Notice::Synced => m.push(s("kind", "synced")),
-                    Notice::Schema { digest, nodes } => {
+                    Notice::Schema {
+                        digest,
+                        nodes,
+                        more,
+                    } => {
                         m.push(s("kind", "schema"));
                         m.push(s("digest", digest));
+                        if *more {
+                            m.push(s("more", "true"));
+                        }
                         if let Some(nodes) = nodes {
                             m.push(("nodes".into(), nodes.clone()));
                         }
@@ -635,12 +664,21 @@ mod tests {
                 path: p("/a"),
                 delete: false,
                 payload: Some(doc()),
+                more: false,
+            }),
+            notify(Notice::Change {
+                datastore: ds(),
+                path: p("/a"),
+                delete: false,
+                payload: Some(doc()),
+                more: true,
             }),
             notify(Notice::Change {
                 datastore: ds(),
                 path: p("/a"),
                 delete: true,
                 payload: None,
+                more: false,
             }),
             notify(Notice::Event {
                 datastore: ds(),
@@ -665,10 +703,17 @@ mod tests {
             notify(Notice::Schema {
                 digest: p("5d41402abc4b2a76"),
                 nodes: Some(Value::List(vec![doc()])),
+                more: false,
+            }),
+            notify(Notice::Schema {
+                digest: p("5d41402abc4b2a76"),
+                nodes: Some(Value::List(vec![doc()])),
+                more: true,
             }),
             notify(Notice::Schema {
                 digest: p("5d41402abc4b2a76"),
                 nodes: None,
+                more: false,
             }),
             notify(Notice::Owner {
                 datastore: ds(),
@@ -706,6 +751,7 @@ mod tests {
                 path: "/a".into(),
                 delete,
                 payload: (!delete).then(|| Value::scalar("1")),
+                more: false,
             },
         };
         for (delete, field) in [(false, "\nedit: merge\n"), (true, "\nedit: delete\n")] {
@@ -741,6 +787,10 @@ mod tests {
             "type: request\nop: claim\ndatastore: main\npath: /a\npreempt: maybe\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\nrestore: 1\n",
             "type: notify\nsub: 0\nkind: owner\ndatastore: main\npath: /a\n",
+            "type: notify\nsub: 1\nkind: schema\ndigest: d1\nmore: true\n",
+            "type: notify\nsub: 1\nkind: change\nedit: delete\ndatastore: main\npath: /a\nmore: true\n",
+            "type: notify\nsub: 1\nkind: change\nedit: merge\ndatastore: main\npath: /a\nmore: 1\npayload: {a: 1}\n",
+            "type: notify\nsub: 1\nkind: schema\ndigest: d1\nmore: some\nnodes: []\n",
             "type: request\nop: edit\ndatastore: main\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{path: /a}]\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{edit: erase, path: /a}]\n",
