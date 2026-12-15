@@ -126,10 +126,10 @@ pub struct Type {
     pub require_instance: bool,
     /// Reject Unicode noncharacters in a `string` value (YANG 1.1, RFC 7950 §9.4).
     pub reject_noncharacters: bool,
-    /// identityref: each text that the type accepts. Only a type from the cut of a schema
+    /// identityref: each text that the type accepts. Only a type from the subset of a schema
     /// has it (docs/peer-schema-design.md). It is then used in place of `bases`.
     pub allowed: Option<Vec<String>>,
-    /// leafref: the type of the leaf that the path points to. Only a type from the cut of
+    /// leafref: the type of the leaf that the path points to. Only a type from the subset of
     /// a schema has it. It is then used in place of `path`.
     pub target: Option<Box<Type>>,
 }

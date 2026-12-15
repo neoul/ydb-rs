@@ -29,7 +29,8 @@ for a datastore with `syntax`, the peer and the hub refuse the same writes.
 
 ## What the hub sends
 
-The **cut** of a subscription is the part of the compiled schema that its pattern can match:
+The **schema subset** of a subscription is the part of the compiled schema that its pattern
+can match. This document calls it the subset:
 
 - the nodes from the root to the matched nodes, with name, module and kind only. A list on
   the way has its keys and its key leaves too, because a path with the keys of an entry
@@ -38,9 +39,9 @@ The **cut** of a subscription is the part of the compiled schema that its patter
   node that it matches, with or without `**`.
 
 A level of a pattern that is a name can also be the key of a list entry. So `/**/mtu`
-matches each list entry with the key `mtu`, and the cut has those lists in full.
+matches each list entry with the key `mtu`, and the subset has those lists in full.
 
-For each node of the cut:
+For each node of the subset:
 
 | Kind | Fields |
 |---|---|
@@ -54,7 +55,7 @@ For each node of the cut:
 A type has its built-in base type and the restrictions of each level: `range`, `length`,
 `pattern` (the text, with `invert-match`), `enum`, `bits`, `fraction-digits`, the members of
 a `union`, and the `error-message` and `error-app-tag` texts. A field with its default value
-is not in the cut (`config: true`, `ordered_by: system`, `min: 0`). Two types change:
+is not in the subset (`config: true`, `ordered_by: system`, `min: 0`). Two types change:
 
 - `identityref`: the hub sends each text that the leaf accepts (`identities`): the name
   alone, with its module, and with a prefix of its module. The peer gets no table of
@@ -64,7 +65,7 @@ is not in the cut (`config: true`, `ordered_by: system`, `min: 0`). Two types ch
   value space is that of the leaf). The peer does not look for the instance.
 
 Not sent: `must`, the expression of `when`, `default`, `description`, operations and
-notifications. `mandatory`, `min`, `max` and `unique` are in the cut, but the peer does not
+notifications. `mandatory`, `min`, `max` and `unique` are in the subset, but the peer does not
 check them. They are for a later step ("Remaining work").
 
 The format is YAML, as each other message. An example for the pattern `/ifs/**`:
@@ -93,40 +94,40 @@ type. A level is a list of pairs.
 
 ## When the hub sends it
 
-- `subscribe` has the field `schema`. Its value is `true`, or the digest of the cut that
+- `subscribe` has the field `schema`. Its value is `true`, or the digest of the subset that
   the peer has. A local subscription of `Peer` sets it. The hub then sends a `notify` of the
   kind `schema` one time, after the reply and before the content of now.
 - A datastore without a schema sends nothing. The tags of a payload stay as they are. They
   are the only source for such a datastore.
-- `digest` is a hash of the text of the cut (FNV-1a, 64 bits, 16 hexadecimal digits). At a
+- `digest` is a hash of the text of the subset (FNV-1a, 64 bits, 16 hexadecimal digits). At a
   restore the peer sends the digest that it has. If the hub has the same one, its message
-  has the digest and no `nodes`, and the peer keeps its cut.
-- The cut must fit in one message (`max_frame`). If it does not, the hub sends no cut and
+  has the digest and no `nodes`, and the peer keeps its subset.
+- The subset must fit in one message (`max_frame`). If it does not, the hub sends no subset and
   the subscription works without one.
-- No cut nests deeper than the reader of a peer takes (64 levels). A node of the schema is
-  two levels of its cut, so a schema can have 28 containers, one in the other. The hub does
+- No subset nests deeper than the reader of a peer takes (64 levels). A node of the schema is
+  two levels of its subset, so a schema can have 28 containers, one in the other. The hub does
   not start with a deeper schema, and its error names the deepest node
   ([schema-datastore-design.md](schema-datastore-design.md)).
-- Only a peer with `reconnect` asks for the cut. Another peer does not write without a
+- Only a peer with `reconnect` asks for the subset. Another peer does not write without a
   connection.
-- If no message `schema` comes before the end of the content of now, the peer drops the cut
+- If no message `schema` comes before the end of the content of now, the peer drops the subset
   that it has. This is the case for a new hub without a schema.
 
 ## What the peer does with it
 
-- The peer builds a schema from the cut of each local subscription
-  (`SchemaSet::from_cut`). The check code is that of the hub.
-- A write while the connection is lost is checked against the cut of the subscription that
+- The peer builds a schema from the subset of each local subscription
+  (`SchemaSet::from_subset`). The check code is that of the hub.
+- A write while the connection is lost is checked against the subset of the subscription that
   holds its path: unknown node, type, `range`, `length`, `pattern`, the keys of a list
   entry. The peer does the write with the code of the hub for a datastore with a schema
   (`edit_as_the_hub` in `ydb/src/ipc/hub/store.rs`). So `merge`, `create`, `replace`,
   `delete` and `remove` get the code, the tag, the path and the app-tag that the hub gives
   for the same write ([errors.md](errors.md)). The write is all or none.
-- A module name in a pattern does not count for the cut, as for the data that the hub
-  sends. The hub refuses a `subscribe` with a wrong module name before it makes the cut
+- A module name in a pattern does not count for the subset, as for the data that the hub
+  sends. The hub refuses a `subscribe` with a wrong module name before it makes the subset
   ([ipc-design.md](ipc-design.md)).
 - A write with a connection goes to the hub. The peer does not check it.
-- Without a cut (no schema, a cut that is too large, or a cut that the peer cannot read),
+- Without a subset (no schema, a subset that is too large, or a subset that the peer cannot read),
   the values of a write are not checked. The peer does the write with the code of the hub
   for a datastore without a schema. So `exists`, `missing` and a wrong path get the code,
   the tag and the path of such a hub.
@@ -145,56 +146,56 @@ codes of the hub for a wrong value.
 Measured one time with a test build without optimization
 (`ydb/tests/standard_modules.rs`), for the pattern `/**`:
 
-| Modules | Size of the cut | Time |
+| Modules | Size of the subset | Time |
 |---|---|---|
 | `ietf-interfaces` | 13.6 KB | 0.3 ms |
 | `ietf-yang-library` | 14.9 KB | 0.4 ms |
 | `ietf-ip` with `ietf-interfaces` | 35.3 KB | 0.6 ms |
 | `iana-if-type` with `ietf-interfaces` | 78.9 KB | 9.4 ms |
 
-The cut of `iana-if-type` is large because the leaf `type` has the texts of each identity
+The subset of `iana-if-type` is large because the leaf `type` has the texts of each identity
 that it accepts.
 
 ## Tests
 
-- The cut (`ydb/tests/schema_cut.rs`): each node kind and each type restriction, the
+- The subset (`ydb/tests/schema_subset.rs`): each node kind and each type restriction, the
   patterns (with `**`, with `*`, a list in a list, a pattern that matches nothing), and a
-  cut that is not right.
+  subset that is not right.
 - The hub (`ydb/src/ipc/hub/tests.rs`): the message before the content, the digest, no
-  message without the field or without a schema, and a cut that is too large.
+  message without the field or without a schema, and a subset that is too large.
 - The peer with a hub of the test (`ydb/src/ipc/peer_tests.rs`): the field `schema` of each
-  subscribe, the check, the kept cut, the dropped cut, and a cut that the peer cannot read.
+  subscribe, the check, the kept subset, the dropped subset, and a subset that the peer cannot read.
 - The peer with a real hub (`ydb/tests/ipc_reconnect.rs`): one test writes 22 right and
   wrong values to the hub and then to the peer without a connection, and compares the
   results one by one.
-- The standard modules (`ydb/tests/standard_modules.rs`): the cut of each module goes to
+- The standard modules (`ydb/tests/standard_modules.rs`): the subset of each module goes to
   text and back without a difference.
 
 ## Remaining work
 
-- The schema of a cut uses the check code of `ydb/src/schema/` as it is. A type has the two
+- The schema of a subset uses the check code of `ydb/src/schema/` as it is. A type has the two
   members `allowed` and `target` for this.
-- The hub makes the cut again for each subscribe. It does not keep cuts.
-- A cut is a tree, so the hub refuses a deep schema. A flat list of nodes has no such
+- The hub makes the subset again for each subscribe. It does not keep subsets.
+- A subset is a tree, so the hub refuses a deep schema. A flat list of nodes has no such
   limit.
-- A hub with a schema and a peer without a cut (the cut is too large): the hub gives
+- A hub with a schema and a peer without a subset (the subset is too large): the hub gives
   `invalid` for a wrong path, and the peer gives `bad_value`.
 - A write below the claim that no local subscription holds is `NotConnected`. The hub gives
   its own answer for it, for example `invalid` for a module name that the schema does not
   have.
-- Two local subscriptions of one peer get one cut each, also if the cuts have the same
+- Two local subscriptions of one peer get one subset each, also if the subsets have the same
   nodes.
 - The packages of the other languages have no test of the check. They use the same `Peer`.
-- The cut has `config`, but the peer does not refuse a `config false` node for a datastore
+- The subset has `config`, but the peer does not refuse a `config false` node for a datastore
   with configuration only. The hub does.
-- A `leafref` that points to a `leafref` is followed 8 times. After that the cut has no
+- A `leafref` that points to a `leafref` is followed 8 times. After that the subset has no
   target and the peer accepts each value.
 - Later steps, not planned in detail: the checks of `mandatory`, `min-elements`,
   `max-elements` and `unique` in the data that the peer holds, positions in an
-  `ordered-by user` list (`insert`), and payloads without tags for a peer that has a cut.
+  `ordered-by user` list (`insert`), and payloads without tags for a peer that has a subset.
 - A node with `when`: the peer accepts a write there. The hub with `full` deletes the node
   if the condition is false.
 - The data of two cases of one `choice`: the peer does not delete the old case.
 - A schema that the hub changes while it runs. The hub does not do this today.
-- The size and the time of a cut are measured one time, without optimization. A build with
+- The size and the time of a subset are measured one time, without optimization. A build with
   optimization is not measured.

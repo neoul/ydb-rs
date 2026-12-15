@@ -1,4 +1,4 @@
-//! The cut of a schema: the part that a subscription pattern can match, as YAML, and the
+//! The subset of a schema: the part that a subscription pattern can match, as YAML, and the
 //! schema that a peer builds from it (docs/peer-schema-design.md).
 
 use ydb::path::Path;
@@ -46,7 +46,7 @@ const BODY: &str = r#"
 "#;
 
 fn schema(test: &str) -> SchemaSet {
-    let dir = std::env::temp_dir().join(format!("ydb-cut-{}-{test}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ydb-subset-{}-{test}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("m.yang");
     let m = format!("module m {{ yang-version 1.1; namespace \"urn:m\"; prefix m;\n{BODY}\n}}");
@@ -76,7 +76,7 @@ fn check(s: &SchemaSet, path: &str, yaml: &str) -> Result<(), Refusal> {
         })
 }
 
-/// The names of the nodes of a cut, with the names of their children in `(...)`.
+/// The names of the nodes of a subset, with the names of their children in `(...)`.
 fn names(nodes: &Node) -> String {
     let one = |n: &Node| {
         let name = n.get("name").and_then(Node::as_str).unwrap().to_owned();
@@ -89,18 +89,18 @@ fn names(nodes: &Node) -> String {
     list.join(" ")
 }
 
-fn cut_names(s: &SchemaSet, pattern: &str) -> String {
-    let cut = s.cut(pattern).unwrap();
-    cut.get("nodes").map(names).unwrap_or_default()
+fn subset_names(s: &SchemaSet, pattern: &str) -> String {
+    let subset = s.subset(pattern).unwrap();
+    subset.get("nodes").map(names).unwrap_or_default()
 }
 
 const ENTRY: &str = "name mtu mode load label flags ratio either kind peer on mark tag \
                      how(a(fixed) b(auto)) addr(ip port note)";
 
 #[test]
-fn a_schema_from_a_cut_refuses_the_same_values_as_the_schema() {
+fn a_schema_from_a_subset_refuses_the_same_values_as_the_schema() {
     let hub = schema("same");
-    let peer = SchemaSet::from_cut(&hub.cut("/**").unwrap()).unwrap();
+    let peer = SchemaSet::from_subset(&hub.subset("/**").unwrap()).unwrap();
     let right = [
         ("/ifs/if[name=e0]/mtu", "1500"),
         ("/ifs/if[name=e0]/mode", "trunk"),
@@ -173,79 +173,82 @@ fn a_schema_from_a_cut_refuses_the_same_values_as_the_schema() {
 }
 
 #[test]
-fn a_restriction_keeps_its_error_texts_in_a_cut() {
+fn a_restriction_keeps_its_error_texts_in_a_subset() {
     let hub = schema("texts");
-    let peer = SchemaSet::from_cut(&hub.cut("/ifs/if/*/load").unwrap()).unwrap();
+    let peer = SchemaSet::from_subset(&hub.subset("/ifs/if/*/load").unwrap()).unwrap();
     let (tag, path, app_tag, message) = check(&peer, "/ifs/if[name=e0]/load", "51").unwrap_err();
     assert_eq!(tag, "invalid-value");
     assert_eq!(path, "/ifs/if[name=e0]/load");
     assert_eq!(app_tag.as_deref(), Some("too-much"));
     assert_eq!(message, "half only");
-    let peer = SchemaSet::from_cut(&hub.cut("/ifs/if/*/label").unwrap()).unwrap();
+    let peer = SchemaSet::from_subset(&hub.subset("/ifs/if/*/label").unwrap()).unwrap();
     let refused = check(&peer, "/ifs/if[name=e0]/label", "badly").unwrap_err();
     assert_eq!(refused.2.as_deref(), Some("no-bad"));
 }
 
 #[test]
-fn the_cut_of_a_pattern_has_the_nodes_that_the_pattern_can_match() {
+fn the_subset_of_a_pattern_has_the_nodes_that_the_pattern_can_match() {
     let s = schema("patterns");
     let all = format!("ifs(if({ENTRY})) sys(host up)");
-    assert_eq!(cut_names(&s, "/**"), all);
-    assert_eq!(cut_names(&s, "/*"), all);
-    assert_eq!(cut_names(&s, "/"), all);
-    assert_eq!(cut_names(&s, "/ifs"), format!("ifs(if({ENTRY}))"));
-    assert_eq!(cut_names(&s, "/ifs/**"), format!("ifs(if({ENTRY}))"));
-    assert_eq!(cut_names(&s, "/m:ifs/if"), format!("ifs(if({ENTRY}))"));
+    assert_eq!(subset_names(&s, "/**"), all);
+    assert_eq!(subset_names(&s, "/*"), all);
+    assert_eq!(subset_names(&s, "/"), all);
+    assert_eq!(subset_names(&s, "/ifs"), format!("ifs(if({ENTRY}))"));
+    assert_eq!(subset_names(&s, "/ifs/**"), format!("ifs(if({ENTRY}))"));
+    assert_eq!(subset_names(&s, "/m:ifs/if"), format!("ifs(if({ENTRY}))"));
     // The hub compares a pattern with the data by the names without the modules, because a path of the
-    // data has no module names. So the cut has the node too.
-    assert_eq!(cut_names(&s, "/x:ifs/if"), format!("ifs(if({ENTRY}))"));
-    assert_eq!(cut_names(&s, "/sys/x:host"), "sys(host)");
-    assert_eq!(cut_names(&s, "/ifs/if/*"), format!("ifs(if({ENTRY}))"));
+    // data has no module names. So the subset has the node too.
+    assert_eq!(subset_names(&s, "/x:ifs/if"), format!("ifs(if({ENTRY}))"));
+    assert_eq!(subset_names(&s, "/sys/x:host"), "sys(host)");
+    assert_eq!(subset_names(&s, "/ifs/if/*"), format!("ifs(if({ENTRY}))"));
     assert_eq!(
-        cut_names(&s, "/ifs/if[name=e0]"),
+        subset_names(&s, "/ifs/if[name=e0]"),
         format!("ifs(if({ENTRY}))")
     );
     // a list on the way keeps its key leaves
-    assert_eq!(cut_names(&s, "/ifs/if/*/mtu"), "ifs(if(name mtu))");
-    assert_eq!(cut_names(&s, "/ifs/if[name=e0]/mtu"), "ifs(if(name mtu))");
-    assert_eq!(cut_names(&s, "/ifs/*/*/mode"), "ifs(if(name mode))");
-    // `mtu` can be the key of an entry too, so `**` before it gives the list
-    assert_eq!(cut_names(&s, "/**/mtu"), format!("ifs(if({ENTRY}))"));
+    assert_eq!(subset_names(&s, "/ifs/if/*/mtu"), "ifs(if(name mtu))");
     assert_eq!(
-        cut_names(&s, "/**/host"),
+        subset_names(&s, "/ifs/if[name=e0]/mtu"),
+        "ifs(if(name mtu))"
+    );
+    assert_eq!(subset_names(&s, "/ifs/*/*/mode"), "ifs(if(name mode))");
+    // `mtu` can be the key of an entry too, so `**` before it gives the list
+    assert_eq!(subset_names(&s, "/**/mtu"), format!("ifs(if({ENTRY}))"));
+    assert_eq!(
+        subset_names(&s, "/**/host"),
         format!("ifs(if({ENTRY})) sys(host)")
     );
     // a choice and a case are no levels of a path
     assert_eq!(
-        cut_names(&s, "/ifs/if/*/auto"),
+        subset_names(&s, "/ifs/if/*/auto"),
         "ifs(if(name how(b(auto))))"
     );
     // a list in a list
     assert_eq!(
-        cut_names(&s, "/ifs/if/*/addr/*/note"),
+        subset_names(&s, "/ifs/if/*/addr/*/note"),
         "ifs(if(name addr(ip port note)))"
     );
     // the values of a leaf-list
-    assert_eq!(cut_names(&s, "/ifs/if/*/tag/*"), "ifs(if(name tag))");
-    assert_eq!(cut_names(&s, "/sys/host"), "sys(host)");
-    assert_eq!(cut_names(&s, "/*/host"), "sys(host)");
+    assert_eq!(subset_names(&s, "/ifs/if/*/tag/*"), "ifs(if(name tag))");
+    assert_eq!(subset_names(&s, "/sys/host"), "sys(host)");
+    assert_eq!(subset_names(&s, "/*/host"), "sys(host)");
 }
 
 #[test]
-fn a_pattern_that_matches_no_node_gives_an_empty_cut() {
+fn a_pattern_that_matches_no_node_gives_an_empty_subset() {
     let s = schema("none");
     for pattern in ["/none", "/ifs/none", "/sys/host/deep", "/ifs/if/*/mtu/deep"] {
-        assert_eq!(cut_names(&s, pattern), "", "{pattern}");
-        let peer = SchemaSet::from_cut(&s.cut(pattern).unwrap()).unwrap();
+        assert_eq!(subset_names(&s, pattern), "", "{pattern}");
+        let peer = SchemaSet::from_subset(&s.subset(pattern).unwrap()).unwrap();
         assert!(check(&peer, "/sys/host", "a").is_err(), "{pattern}");
     }
-    assert!(s.cut("no-slash").is_err());
+    assert!(s.subset("no-slash").is_err());
 }
 
 #[test]
 fn a_node_on_the_way_has_no_type_and_no_other_child() {
     let s = schema("way");
-    let peer = SchemaSet::from_cut(&s.cut("/ifs/if/*/mtu").unwrap()).unwrap();
+    let peer = SchemaSet::from_subset(&s.subset("/ifs/if/*/mtu").unwrap()).unwrap();
     assert_eq!(check(&peer, "/ifs/if[name=e0]/mtu", "1500"), Ok(()));
     assert!(check(&peer, "/ifs/if[name=e0]/mtu", "1").is_err());
     // the key of the path is checked with the type of the key leaf
@@ -258,14 +261,14 @@ fn a_node_on_the_way_has_no_type_and_no_other_child() {
 }
 
 #[test]
-fn a_cut_has_the_fields_of_each_node_kind() {
+fn a_subset_has_the_fields_of_each_node_kind() {
     let s = schema("fields");
-    let cut = s.cut("/**").unwrap();
-    let yaml = cut.to_yaml();
-    let peer = SchemaSet::from_cut(&Node::from_yaml(&yaml).unwrap()).unwrap();
-    // the text of a cut gives the same cut again
-    assert_eq!(peer.cut("/**").unwrap().to_yaml(), yaml);
-    let nodes = cut.get("nodes").unwrap();
+    let subset = s.subset("/**").unwrap();
+    let yaml = subset.to_yaml();
+    let peer = SchemaSet::from_subset(&Node::from_yaml(&yaml).unwrap()).unwrap();
+    // the text of a subset gives the same subset again
+    assert_eq!(peer.subset("/**").unwrap().to_yaml(), yaml);
+    let nodes = subset.get("nodes").unwrap();
     let ifs = nodes.get("0").unwrap();
     assert_eq!(ifs.get("module").and_then(Node::as_str), Some("m"));
     assert_eq!(ifs.get("kind").and_then(Node::as_str), Some("container"));
@@ -309,9 +312,9 @@ fn a_cut_has_the_fields_of_each_node_kind() {
 }
 
 #[test]
-fn a_cut_that_is_not_right_is_refused() {
+fn a_subset_that_is_not_right_is_refused() {
     let ok = "nodes:\n  - {name: a, module: m, kind: leaf, type: {base: uint8}}\n";
-    assert!(SchemaSet::from_cut(&Node::from_yaml(ok).unwrap()).is_ok());
+    assert!(SchemaSet::from_subset(&Node::from_yaml(ok).unwrap()).is_ok());
     let bad = [
         ("nodes: 3\n", "nodes"),
         ("nodes:\n  - {module: m, kind: leaf, type: {base: uint8}}\n", "name"),
@@ -329,7 +332,7 @@ fn a_cut_that_is_not_right_is_refused() {
         ),
         ("nodes:\n  - {name: a, module: m, kind: list, keys: 3}\n", "keys"),
         ("nodes:\n  - {name: a, module: m, kind: list, max: many}\n", "max"),
-        // each other refusal of a cut
+        // each other refusal of a subset
         ("3\n", "not a mapping"),
         ("nodes:\n  - 3\n", "a node is not a mapping"),
         ("nodes:\n  - {name: [a], module: m, kind: container}\n", "`name` is not a text"),
@@ -351,27 +354,27 @@ fn a_cut_that_is_not_right_is_refused() {
         ("nodes:\n  - {name: a, module: m, kind: leaf, mandatory: 3, type: {base: uint8}}\n", "`mandatory: 3`"),
     ];
     for (text, word) in bad {
-        let e = SchemaSet::from_cut(&Node::from_yaml(text).unwrap()).unwrap_err();
+        let e = SchemaSet::from_subset(&Node::from_yaml(text).unwrap()).unwrap_err();
         assert!(e.to_string().contains(word), "{text}: {e}");
     }
 }
 
 #[test]
-fn a_long_pattern_gives_its_cut_in_a_short_time() {
+fn a_long_pattern_gives_its_subset_in_a_short_time() {
     let s = schema("long");
     let start = std::time::Instant::now();
     // a run of `**` is one `**`
     let run = format!("{}/host", "/**".repeat(800));
-    assert_eq!(cut_names(&s, &run), cut_names(&s, "/**/host"));
+    assert_eq!(subset_names(&s, &run), subset_names(&s, "/**/host"));
     // the longest pattern: `**` and a name, 32 times
     let long = "/**/x".repeat(32);
-    assert_eq!(cut_names(&s, &long), "");
-    assert_eq!(cut_names(&s, "/sys/**/**/host"), "sys(host)");
+    assert_eq!(subset_names(&s, &long), "");
+    assert_eq!(subset_names(&s, "/sys/**/**/host"), "sys(host)");
     assert!(
         start.elapsed() < std::time::Duration::from_secs(2),
         "{:?}",
         start.elapsed()
     );
     // one level more is refused
-    assert!(s.cut(&"/a".repeat(65)).is_err());
+    assert!(s.subset(&"/a".repeat(65)).is_err());
 }

@@ -21,11 +21,11 @@ fn s_marks(
 pub(super) struct SubOptions {
     pub initial: bool,
     pub tags: bool,
-    /// `true`, or the digest of the cut that the peer has.
+    /// `true`, or the digest of the subset that the peer has.
     pub schema: Option<String>,
 }
 
-/// The digest of the text of a cut: FNV-1a, 64 bits, as 16 hexadecimal digits. Each build
+/// The digest of the text of a subset: FNV-1a, 64 bits, as 16 hexadecimal digits. Each build
 /// gives the same digest for the same text.
 pub(crate) fn digest_of(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -36,7 +36,7 @@ pub(crate) fn digest_of(text: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// The names to the deepest node of a cut, by the children.
+/// The names to the deepest node of a subset, by the children.
 fn deepest(nodes: &Node) -> Vec<String> {
     let mut best = Vec::new();
     for (_, node) in nodes.children() {
@@ -55,14 +55,14 @@ fn deepest(nodes: &Node) -> Vec<String> {
     best
 }
 
-/// Refuse a schema whose cut nests deeper than the reader of a peer takes. A peer that
+/// Refuse a schema whose subset nests deeper than the reader of a peer takes. A peer that
 /// cannot read one message loses its connection, so the hub does not start with such a
 /// schema (docs/peer-schema-design.md).
-pub(super) fn cut_fits(datastore: &str, schema: &SchemaSet) -> Result<(), String> {
-    let Ok(cut) = schema.cut("/**") else {
+pub(super) fn subset_fits(datastore: &str, schema: &SchemaSet) -> Result<(), String> {
+    let Ok(subset) = schema.subset("/**") else {
         return Ok(());
     };
-    let Some(nodes) = cut.get("nodes") else {
+    let Some(nodes) = subset.get("nodes") else {
         return Ok(());
     };
     let notice = Notice::Schema {
@@ -75,7 +75,7 @@ pub(super) fn cut_fits(datastore: &str, schema: &SchemaSet) -> Result<(), String
         return Ok(());
     }
     Err(format!(
-        "datastore `{datastore}`: the schema nests too deep at `/{}`: its cut for a peer \
+        "datastore `{datastore}`: the schema nests too deep at `/{}`: its subset for a peer \
          has {depth} levels, and a message has {limit} at the most",
         deepest(nodes).join("/")
     ))
@@ -141,10 +141,10 @@ impl Hub {
         }
     }
 
-    /// Send the cut of the schema of `datastore` for `pattern`, if there is a schema and
-    /// the cut fits in one message. `has` is the digest of the cut that the peer has.
+    /// Send the subset of the schema of `datastore` for `pattern`, if there is a schema and
+    /// the subset fits in one message. `has` is the digest of the subset that the peer has.
     #[allow(clippy::too_many_arguments)]
-    fn send_cut(
+    fn send_subset(
         &mut self,
         out: &mut Vec<Out>,
         conn: u64,
@@ -155,20 +155,20 @@ impl Hub {
         now: Instant,
     ) {
         let schema = self.stores.get(datastore).and_then(|s| s.schema());
-        let Some(Ok(cut)) = schema.map(|s| s.cut(pattern)) else {
+        let Some(Ok(subset)) = schema.map(|s| s.subset(pattern)) else {
             return;
         };
-        let nodes = match cut.get("nodes") {
+        let nodes = match subset.get("nodes") {
             Some(nodes) => config::value_of(nodes),
             None => Value::List(Vec::new()),
         };
         let digest = digest_of(&crate::ipc::wire::emit(&nodes));
         let nodes = (digest != has).then_some(nodes);
         let notice = Notice::Schema { digest, nodes };
-        // No cut nests too deep for the reader of a peer: `cut_fits` at the start of the hub.
+        // No subset nests too deep for the reader of a peer: `subset_fits` at the start of the hub.
         let bytes = Message::Notify { sub, notice }.to_bytes();
         if bytes.len() > self.frame_limit(conn) {
-            log::debug!("ydb hub: the cut of `{pattern}` is too large for one message");
+            log::debug!("ydb hub: the subset of `{pattern}` is too large for one message");
             return;
         }
         self.send_bytes(out, conn, bytes, now);
@@ -212,7 +212,7 @@ impl Hub {
             Ok(root) => {
                 self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
                 if let Some(has) = schema {
-                    self.send_cut(out, conn, id, datastore, pattern, &has, now);
+                    self.send_subset(out, conn, id, datastore, pattern, &has, now);
                 }
                 if initial {
                     let s = self.stores.get_mut(datastore).expect("known datastore");

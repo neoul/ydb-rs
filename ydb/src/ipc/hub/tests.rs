@@ -2627,7 +2627,7 @@ fn of_two_parts_of_other_owners_only_the_changed_one_is_refused_or_put_back() {
     assert_eq!(changes.last(), Some(&("/a/c".to_owned(), false)));
 }
 
-/// A subscription that asks for the cut of the schema (docs/peer-schema-design.md).
+/// A subscription that asks for the subset of the schema (docs/peer-schema-design.md).
 fn subscribe_with_schema(pattern: &str, schema: Option<&str>) -> Operation {
     Operation::Subscribe {
         datastore: "main".into(),
@@ -2668,7 +2668,7 @@ impl Sim {
 }
 
 #[test]
-fn a_subscription_that_asks_for_it_gets_the_cut_of_the_schema_before_the_content() {
+fn a_subscription_that_asks_for_it_gets_the_subset_of_the_schema_before_the_content() {
     let (mut s, _fan, _, ui) = ops();
     s.ask(
         ui,
@@ -2680,15 +2680,15 @@ fn a_subscription_that_asks_for_it_gets_the_cut_of_the_schema_before_the_content
     s.content(ui, 3);
     s.none(ui);
     assert_eq!(digest.len(), 16, "{digest}");
-    // the cut is that of the schema of the datastore, for the pattern
-    let mut cut = crate::node::Node::map();
-    cut.insert("nodes", store::node_of(&nodes.unwrap()));
-    let schema = crate::schema::SchemaSet::from_cut(&cut).unwrap();
+    // the subset is that of the schema of the datastore, for the pattern
+    let mut subset = crate::node::Node::map();
+    subset.insert("nodes", store::node_of(&nodes.unwrap()));
+    let schema = crate::schema::SchemaSet::from_subset(&subset).unwrap();
     let names: Vec<&str> = schema.roots().iter().map(|n| n.name.as_str()).collect();
     assert_eq!(names, ["ports"]);
     let port = &schema.roots()[0].children[0];
     assert_eq!((port.name.as_str(), port.children.len()), ("port", 1));
-    // another pattern has another cut, so another digest
+    // another pattern has another subset, so another digest
     s.ask(
         ui,
         Some(4),
@@ -2700,7 +2700,7 @@ fn a_subscription_that_asks_for_it_gets_the_cut_of_the_schema_before_the_content
 }
 
 #[test]
-fn the_hub_does_not_send_a_cut_that_the_peer_has() {
+fn the_hub_does_not_send_a_subset_that_the_peer_has() {
     let (mut s, _fan, _, ui) = ops();
     s.ask(
         ui,
@@ -2711,7 +2711,7 @@ fn the_hub_does_not_send_a_cut_that_the_peer_has() {
     let (digest, nodes) = s.schema(ui, 3);
     assert!(nodes.is_some());
     s.content(ui, 3);
-    // the peer has the cut with this digest: the hub sends the digest only
+    // the peer has the subset with this digest: the hub sends the digest only
     s.ask(
         ui,
         Some(4),
@@ -2720,7 +2720,7 @@ fn the_hub_does_not_send_a_cut_that_the_peer_has() {
     s.ack_ok(ui, 4);
     assert_eq!(s.schema(ui, 4), (digest.clone(), None));
     s.content(ui, 4);
-    // the peer has another cut: the hub sends its cut
+    // the peer has another subset: the hub sends its subset
     s.ask(
         ui,
         Some(5),
@@ -2731,7 +2731,7 @@ fn the_hub_does_not_send_a_cut_that_the_peer_has() {
 }
 
 #[test]
-fn a_subscription_gets_no_cut_if_it_does_not_ask_or_if_there_is_no_schema() {
+fn a_subscription_gets_no_subset_if_it_does_not_ask_or_if_there_is_no_schema() {
     let (mut s, _fan, _, ui) = ops();
     s.ask(ui, Some(3), subscribe_with_schema("/ports/**", None));
     s.ack_ok(ui, 3);
@@ -2751,10 +2751,10 @@ fn a_subscription_gets_no_cut_if_it_does_not_ask_or_if_there_is_no_schema() {
 }
 
 #[test]
-fn a_cut_that_is_too_large_for_one_message_is_not_sent() {
+fn a_subset_that_is_too_large_for_one_message_is_not_sent() {
     let (mut s, _fan, _, _) = ops_with(256);
     let (ui, _) = s.consumer("small");
-    // the cut of one leaf fits
+    // the subset of one leaf fits
     s.ask(
         ui,
         Some(3),
@@ -2763,7 +2763,7 @@ fn a_cut_that_is_too_large_for_one_message_is_not_sent() {
     s.ack_ok(ui, 3);
     assert!(s.schema(ui, 3).1.is_some());
     s.content(ui, 3);
-    // the cut of all does not: the subscription works without it
+    // the subset of all does not: the subscription works without it
     s.ask(
         ui,
         Some(4),
@@ -2812,8 +2812,8 @@ fn deep(depth: usize) -> String {
 }
 
 #[test]
-fn a_hub_does_not_start_with_a_schema_that_nests_too_deep_for_a_cut() {
-    // the reader of a peer takes 64 levels (wire::Limits), and a node of a cut is two
+fn a_hub_does_not_start_with_a_schema_that_nests_too_deep_for_a_subset() {
+    // the reader of a peer takes 64 levels (wire::Limits), and a node of a subset is two
     for depth in [1, 20, 28] {
         let (mut s, ui) = hub_of(&deep(depth));
         s.ask(ui, Some(3), subscribe_with_schema("/c0/**", Some("true")));
@@ -2831,7 +2831,7 @@ fn a_hub_does_not_start_with_a_schema_that_nests_too_deep_for_a_cut() {
 }
 
 #[test]
-fn each_message_with_a_cut_is_one_that_a_peer_can_read() {
+fn each_message_with_a_subset_is_one_that_a_peer_can_read() {
     for depth in 1..=28 {
         let (mut s, ui) = hub_of(&deep(depth));
         for pattern in ["/**", "/c0/**", "/**/v"] {

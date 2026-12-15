@@ -835,7 +835,7 @@ fn result_of(r: Result<(), Error>) -> Option<Refusal> {
 #[test]
 fn a_write_without_a_connection_is_refused_as_the_hub_refuses_it() {
     let addr = address();
-    let dir = std::env::temp_dir().join(format!("ydb-reconnect-cut-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-subset-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let options = || with_module(&dir, TYPES, None);
     let hub = run(&addr, options());
@@ -904,9 +904,9 @@ fn a_write_without_a_connection_is_refused_as_the_hub_refuses_it() {
 }
 
 #[test]
-fn a_peer_drops_its_cut_when_the_new_hub_has_no_schema() {
+fn a_peer_drops_its_subset_when_the_new_hub_has_no_schema() {
     let addr = address();
-    let dir = std::env::temp_dir().join(format!("ydb-reconnect-nocut-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-nosubset-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let hub = run(&addr, with_module(&dir, TYPES, None));
     let mut p = again(&addr, "p");
@@ -994,7 +994,7 @@ fn a_hub_does_not_start_with_a_schema_that_nests_too_deep() {
         .err()
         .unwrap();
     assert!(e.to_string().contains("nests too deep"), "{e}");
-    // a schema that is not too deep: the local subscription has its cut
+    // a schema that is not too deep: the local subscription has its subset
     let addr = address();
     let hub = run(&addr, with_module(&dir, &module(28), None));
     let mut p = again(&addr, "p");
@@ -1097,7 +1097,7 @@ fn step(p: &mut Peer, (op, path, yaml): Step, read: bool) -> (Option<Refusal>, O
     (answer, data)
 }
 
-/// The writes for a datastore without a schema. The peer has no cut there.
+/// The writes for a datastore without a schema. The peer has no subset there.
 const PLAIN_STEPS: &[Step] = &[
     ("merge", "/ifs/host", "r1"),
     ("merge", "/ifs/if[name=e0]/mtu", "1500"),

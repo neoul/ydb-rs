@@ -235,7 +235,7 @@ then take 3 to 4 µs.
 | `event` | `datastore`, `path`, `payload` | the owner sent an event | no, only subscribers that exist now get it |
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
 | `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
-| `schema` | `digest`, `nodes` | the cut of the schema for the pattern, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
+| `schema` | `digest`, `nodes` | the subset of the schema for the pattern, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
 | `owner` | `datastore`, `path`, `owner` | the peer is, or is not, the owner of the path of its claim ([preempt-design.md](preempt-design.md)). `sub` is 0. | no |
 
 The order for one subscription: `reply`, `schema` (if the subscribe asks for it), `change`,

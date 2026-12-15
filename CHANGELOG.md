@@ -10,19 +10,19 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
-- **The cut of a schema.** `SchemaSet::cut(pattern)` gives the part of a schema that a
-  subscription pattern can match, as a tree of plain values. `SchemaSet::from_cut` builds a
+- **The subset of a schema.** `SchemaSet::subset(pattern)` gives the part of a schema that a
+  subscription pattern can match, as a tree of plain values. `SchemaSet::from_subset` builds a
   schema from it that checks a value as the first one does (type, `range`, `length`,
   `pattern`, list keys, unknown node). An `identityref` has the texts that it accepts, and
   a `leafref` has the type of its target (RFC 7950 §9.9). `Type` has the new members
   `allowed` and `target`. See `docs/peer-schema-design.md`.
 - **A peer checks a write while its connection is lost.** `subscribe` has the field
-  `schema`, and the hub sends the cut of the schema in a `notify` of the kind `schema`
+  `schema`, and the hub sends the subset of the schema in a `notify` of the kind `schema`
   before the content. A local subscription of `Peer` asks for it. A write without a
   connection that has an unknown node or a wrong value now fails at once with the code
   `invalid`, and with the tag and the path that the hub gives. Before, the hub refused it
   when the peer connected again, with all the writes of that claim. At a restore the peer
-  sends the digest of its cut, and the hub does not send the same cut again.
+  sends the digest of its subset, and the hub does not send the same subset again.
 - **A claim that does not take the ownership back.** `claim` has the field `preempt`. With
   `false`, the claim that a peer makes again after a loss waits behind a provider that is
   alive, also with a higher priority (the name is from RFC 9568 §6.1, `Preempt_Mode`). The
@@ -125,7 +125,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 - `yhub` and `HubServer::new` do not start if the schema of a datastore nests deeper than
   28 containers, one in the other. The error names the datastore and the deepest node. The
-  cut of such a schema is deeper than a peer can read.
+  subset of such a schema is deeper than a peer can read.
 - **`YDBX_ABI_VERSION` is 5.** `ydbx_claim` has the new last argument `flags`, and
   `ydbx_event` has the new last member `owner`. `Request::Claim` of the Rust library has
   the new member `preempt`.
@@ -193,7 +193,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
-- A peer without a connection and without the cut of a schema gave `missing`, `exists` and
+- A peer without a connection and without the subset of a schema gave `missing`, `exists` and
   the refusal of a wrong path without a tag and a path. It now gives what a hub without a
   schema gives.
 - A `subscribe` with a wrong module name after `**` (`/**/wrong:host`) was accepted by a
@@ -204,9 +204,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   type, gave `bad_value` without a tag for a wrong key name, gave no tag and no path for
   `missing` and `exists`, and accepted the `delete` of a key leaf in the form
   `/ifs/if/e0/name`. The peer now does the write with the code of the hub.
-- The cut of a schema was empty for a pattern with a module name that the schema does not
+- The subset of a schema was empty for a pattern with a module name that the schema does not
   have (`/x:ifs/**`), but the hub sends the data for it. The peer then refused each write
-  without a connection. The cut now has the nodes.
+  without a connection. The subset now has the nodes.
 - One value of a leaf-list that the hub sent alone became a leaf in the local data of a
   peer. The next value replaced it, and a restore after a new start of the hub lost a
   value. The hub now sends it with the tag of the leaf-list.
@@ -217,11 +217,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `/ifs/if/e0/peer` (RFC 7950 §9.9). Each value was accepted.
 - A refused write through a path left the nodes that it made on the way, for example an
   empty list or an entry with its keys only.
-- A `subscribe` that asks for the cut of a schema with a long run of `**` levels blocked the
+- A `subscribe` that asks for the subset of a schema with a long run of `**` levels blocked the
   hub for seconds. A run of `**` is now one `**`, and a pattern has 64 levels at the most. A
   longer pattern is refused with `bad_value`.
 - A local `subscribe` failed with "nesting is too deep" if the schema had more than 28
-  containers, one in the other. A peer without `reconnect` does not ask for the cut now.
+  containers, one in the other. A peer without `reconnect` does not ask for the subset now.
 - A write while the connection is lost with a path that is below the claim but not in the
   data of a local subscription (`/wrong:ifs/host` for the pattern `/dev:ifs/**`) went into
   the local data without a check. At the restore the hub lost the data of the claim. The

@@ -176,8 +176,8 @@ pub(crate) enum Notice {
     Stale { datastore: String, path: String },
     /// The initial content of the subscription is complete.
     Synced,
-    /// The cut of the schema for the pattern of the subscription
-    /// (docs/peer-schema-design.md). Without `nodes`, the peer has the cut of this digest.
+    /// The subset of the schema for the pattern of the subscription
+    /// (docs/peer-schema-design.md). Without `nodes`, the peer has the subset of this digest.
     Schema {
         digest: String,
         nodes: Option<Value>,

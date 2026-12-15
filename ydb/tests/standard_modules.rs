@@ -123,10 +123,10 @@ fn an_interface_without_a_type_or_with_an_mtu_out_of_range_is_refused() {
         .is_err());
 }
 
-/// The cut of a schema goes to a peer as text and comes back as the same cut
-/// (docs/peer-schema-design.md). The test prints the size and the time of each cut.
+/// The subset of a schema goes to a peer as text and comes back as the same subset
+/// (docs/peer-schema-design.md). The test prints the size and the time of each subset.
 #[test]
-fn the_cut_of_each_kept_module_survives_writing_and_reading() {
+fn the_subset_of_each_kept_module_survives_writing_and_reading() {
     let mut with_data = 0;
     for e in std::fs::read_dir(dir()).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -135,25 +135,28 @@ fn the_cut_of_each_kept_module_survives_writing_and_reading() {
         }
         let s = loaded(&name);
         let start = std::time::Instant::now();
-        let cut = s.cut("/**").unwrap();
+        let subset = s.subset("/**").unwrap();
         let took = start.elapsed();
-        let text = cut.to_yaml();
+        let text = subset.to_yaml();
         println!("{name}: {} bytes, {took:?}", text.len());
-        let again = SchemaSet::from_cut(&ydb::Node::from_yaml(&text).unwrap())
+        let again = SchemaSet::from_subset(&ydb::Node::from_yaml(&text).unwrap())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(again.cut("/**").unwrap().to_yaml(), text, "{name}");
-        with_data += usize::from(cut.get("nodes").is_some());
+        assert_eq!(again.subset("/**").unwrap().to_yaml(), text, "{name}");
+        with_data += usize::from(subset.get("nodes").is_some());
     }
     assert!(with_data >= 3, "modules with data nodes: {with_data}");
 }
 
 #[test]
-fn the_cut_of_the_interfaces_refuses_what_the_modules_refuse() {
+fn the_subset_of_the_interfaces_refuses_what_the_modules_refuse() {
     let s = loaded("ietf-ip@2018-02-22.yang");
-    let cut = s.cut("/interfaces/interface/*/mtu").unwrap();
-    let small = cut.to_yaml().len();
-    assert!(small < s.cut("/**").unwrap().to_yaml().len() / 4, "{small}");
-    let peer = SchemaSet::from_cut(&s.cut("/interfaces/**").unwrap()).unwrap();
+    let subset = s.subset("/interfaces/interface/*/mtu").unwrap();
+    let small = subset.to_yaml().len();
+    assert!(
+        small < s.subset("/**").unwrap().to_yaml().len() / 4,
+        "{small}"
+    );
+    let peer = SchemaSet::from_subset(&s.subset("/interfaces/**").unwrap()).unwrap();
     let check = |set: &SchemaSet, path: &str, yaml: &str| {
         let at = ydb::path::Path::parse(path).unwrap();
         let mut node = ydb::Node::from_yaml(yaml).unwrap();
