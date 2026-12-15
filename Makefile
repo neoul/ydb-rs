@@ -17,6 +17,7 @@ test: test-rust test-bindings
 
 test-rust:
 	cargo test --workspace
+	YDB_HUB_IO_THREADS=2 YDB_HUB_PERSIST_THREAD=1 cargo test -p ydb
 
 # A language without its tool is skipped, and the output says so.
 test-bindings:

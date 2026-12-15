@@ -127,7 +127,7 @@ The **write permission** of a datastore tells who can change its content.
 
 A setting follows the datastore name of `yhub`, for example `-D NAME:schema=dev`. The other
 options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore` (default
-`main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--persist-thread`
+`main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--io-threads` and `--persist-thread`
 ([hub-threads-design.md](hub-threads-design.md)), `--daemon`, `--pid-file`,
 `--log-file`, `--verbose`, `--preempt-grace` and the lease and heartbeat options. `yhub --help` shows all of them.
 
@@ -661,7 +661,9 @@ The layers are in "Structure". This section gives the lower layers.
 The traits `Channel`, `Listener` and `Transport` are in `ydb/src/ipc/transport.rs`. The three
 transports are a Unix socket file, a Linux abstract Unix socket and TCP.
 
-- The hub registers each listener and channel in one `mio::Poll`. No async runtime.
+- The hub registers each listener and channel in one `mio::Poll`. No async runtime. With
+  `io_threads`, each thread for the sockets has its own `mio::Poll`
+  ([hub-threads-design.md](hub-threads-design.md)).
 - A stream channel puts a 6-byte header before each message (see "Frame header").
 - Each channel has a send queue of shared byte strings. The hub limits the queue to 8 times
   `max_frame`. If the queue is full, the hub closes the connection. The limit of a peer

@@ -10,6 +10,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Threads for the sockets.** `yhub --io-threads N` (`HubOptions::io_threads`, 64 at the
+  most) makes N threads read and write the sockets and the YAML of the messages. The state
+  of the hub stays on one thread. The option is off by default. The environment variables
+  `YDB_HUB_IO_THREADS` and `YDB_HUB_PERSIST_THREAD` set the two options of a hub that left
+  them off. See `docs/hub-threads-design.md`.
 - **A thread that saves.** `yhub --persist-thread` (`HubOptions::persist_thread`,
   `PersistThread::Wait`) makes another thread write the files of the saved datastores, with
   one `fdatasync` for the records that wait. The hub sends no message before its data is

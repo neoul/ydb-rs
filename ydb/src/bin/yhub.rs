@@ -33,6 +33,8 @@ usage: yhub [options]
       --preempt-grace MS  after the start, follow the priority of each claim for this
                           long: a claim with preempt false does not wait (default 10000)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
+      --io-threads N      threads for the sockets and the YAML of the messages (default 0:
+                          the thread of the hub does this; at most 64)
       --persist-thread[=nowait]
                           another thread writes the files of the saved datastores.
                           With `nowait`, the hub answers an edit before it is on the disk
@@ -201,6 +203,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--heartbeat" => o.heartbeat_ms = num(val()?)?,
             "--preempt-grace" => o.preempt_grace_ms = num(val()?)?,
             "--max-frame" => o.max_frame = num(val()?)? as usize,
+            "--io-threads" => o.io_threads = num(val()?)? as usize,
             "--persist-thread" => o.persist_thread = PersistThread::Wait,
             "--persist-thread=nowait" => o.persist_thread = PersistThread::NoWait,
             "-d" | "--daemon" => daemon = true,

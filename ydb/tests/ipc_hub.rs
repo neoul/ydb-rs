@@ -2043,3 +2043,82 @@ fn a_hub_that_does_not_wait_for_the_disk_saves_its_edits_too() {
     drop(hub);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_hub_with_threads_for_the_sockets_serves_its_peers() {
+    let hub = Hub::start(HubOptions {
+        io_threads: 3,
+        ..HubOptions::default()
+    });
+    let mut ui = hub.peer("ui");
+    let sub = ui
+        .subscribe("main", "/**", SubOptions::no_initial())
+        .unwrap();
+    let writers: Vec<_> = (0..6)
+        .map(|w| {
+            let mut p = hub.peer(&format!("w{w}"));
+            std::thread::spawn(move || {
+                p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+                for i in 0..50 {
+                    p.merge("main", &format!("/w{w}/k"), &i.to_string(), false)
+                        .unwrap();
+                }
+                // an edit that the hub refuses gets its error
+                let e = p.merge("main", "/other", "1", false).unwrap_err();
+                assert_eq!(code(e), "not_owner");
+                assert_eq!(
+                    p.get("main", &format!("/w{w}/k")).unwrap().yaml.as_deref(),
+                    Some("49\n")
+                );
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    // each change comes, and the changes of one writer keep their order
+    let mut last: std::collections::HashMap<String, i64> = Default::default();
+    let mut seen = 0;
+    let end = Instant::now() + Duration::from_secs(10);
+    while seen < 300 && Instant::now() < end {
+        for i in ui.poll(Duration::from_millis(50)).unwrap() {
+            if let Incoming::Change {
+                sub: s, path, yaml, ..
+            } = i
+            {
+                assert_eq!(s, sub);
+                let n: i64 = yaml.unwrap().trim().parse().unwrap();
+                let before = last.insert(path.clone(), n).unwrap_or(-1);
+                assert_eq!(n, before + 1, "{path}");
+                seen += 1;
+            }
+        }
+    }
+    assert_eq!(seen, 300);
+}
+
+#[test]
+fn a_hub_with_threads_for_the_sockets_closes_a_peer_that_sends_too_much() {
+    let hub = Hub::start(HubOptions {
+        io_threads: 2,
+        max_frame: 4096,
+        ..HubOptions::default()
+    });
+    let mut p = hub.peer("p");
+    p.claim("main", "/a", 0, "stale").unwrap();
+    p.merge("main", "/a/x", "1", false).unwrap();
+    let large = "v".repeat(8192);
+    assert!(p.merge("main", "/a/y", &large, false).is_err());
+    // the hub still works
+    let mut q = hub.peer("q");
+    assert_eq!(q.get("main", "/a/x").unwrap().yaml.as_deref(), Some("1\n"));
+}
+
+#[test]
+fn a_hub_refuses_too_many_threads_for_the_sockets() {
+    let e = HubServer::new(HubOptions {
+        io_threads: 65,
+        ..HubOptions::default()
+    });
+    assert!(e.is_err_and(|e| e.to_string().contains("io_threads")));
+}

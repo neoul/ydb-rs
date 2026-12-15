@@ -99,9 +99,9 @@ impl Hold {
                 failed.requests.extend(h.from);
             } else if h.need >= first {
                 for o in &h.outs {
-                    let (Out::Send(c, _) | Out::Close(c)) = o;
-                    if !failed.lost.contains(c) {
-                        failed.lost.push(*c);
+                    let c = o.conn();
+                    if !failed.lost.contains(&c) {
+                        failed.lost.push(c);
                     }
                 }
             } else {
@@ -121,11 +121,7 @@ mod tests {
     }
 
     fn conns(outs: &[Out]) -> Vec<u64> {
-        outs.iter()
-            .map(|o| match o {
-                Out::Send(c, _) | Out::Close(c) => *c,
-            })
-            .collect()
+        outs.iter().map(Out::conn).collect()
     }
 
     fn hold() -> (Hold, Arc<AtomicU64>) {

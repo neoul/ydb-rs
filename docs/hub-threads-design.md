@@ -1,6 +1,6 @@
 # Threads of the hub
 
-State: in work. `persist_thread` is built. `io_threads` is not built.
+State: in work. The two options are built and measured. They are off by default.
 
 ## Purpose
 
@@ -20,7 +20,10 @@ today. The owner decided to build the options first and to measure them then
 | `yhub --persist-thread` (`HubOptions::persist_thread`, `PersistThread::Wait`) | off | one thread writes the log and the snapshot of each saved datastore. The hub sends no message before its data is on the disk. |
 | `yhub --persist-thread=nowait` (`PersistThread::NoWait`) | off | the same thread, and the hub sends each message at once. |
 
-`io_threads` is a proposal.
+For a trial and for the tests, the environment sets an option that the program left off:
+`YDB_HUB_IO_THREADS` (a number) and `YDB_HUB_PERSIST_THREAD` (`1` or `nowait`).
+`HubServer::new` reads them. The hub starts its threads when it runs the first time, so a
+program can make the hub, fork, and then run it.
 
 ## What stays on one thread
 
@@ -46,13 +49,21 @@ read the socket, read the YAML --> the hub
 write the YAML, split, write   <-- the messages to send
 ```
 
-- One I/O thread has each connection from its start to its end. So the messages of one
-  connection keep their order.
-- The state thread gets a message that is read, and gives messages that are not written
-  yet. The rules that need the size of a message go to the I/O thread, because the size is
-  known only there: the reply that is too large, and the parts of a `change` and of a subset
-  of a schema.
-- The time of a message for the lease is the time when the I/O thread read it.
+- The state thread has the listeners. It gives a new connection to one I/O thread, which
+  has the connection to its end. So the messages of one connection keep their order.
+- After the handshake of a connection, its I/O thread reads the YAML of each message and
+  gives the result to the state thread. The handshake itself is read on the state thread.
+- The state thread gives a message that is not written yet for the common operations: a
+  reply, a `change` and its parts, the reply of `get` and its size check. The I/O thread
+  writes the YAML. The state thread writes the YAML itself where the size of the message
+  changes its state: a `call` that goes to its owner and the answer of the owner. It also
+  writes the subset of a schema itself.
+- The I/O thread closes a connection that sends or gets a message that is too large, or
+  that does not read, and tells the state thread.
+- The time of a message for the lease is the time when the state thread takes it.
+- An I/O thread does first what the hub sends, and then reads. At most 4096 messages
+  that are read wait for the state thread. So a peer waits, as with one thread, when the
+  hub has too much work.
 
 ## A thread for the saved data (`persist_thread`)
 
@@ -151,6 +162,33 @@ What the values show:
 - A saved datastore does about 700 edits/s with each number of writers. One `fdatasync`
   for each `edit` is the limit.
 
+### With `io_threads`
+
+Measured one time on 2026-12-16 on the same machine, in one run for each value:
+
+| Load | 0 | 2 | 4 |
+|---|---|---|---|
+| 1 writer, small writes | 10,425 edits/s | 6,625 | 6,454 |
+| 1 writer, 4 subscribers of all | 6,228 edits/s | 5,346 | 4,731 |
+| 8 writers | 36,793 edits/s | 46,452 | 37,409 |
+| 8 writers, 4 subscribers of all | 13,493 edits/s | 24,470 | 30,065 |
+| 1 writer, 200 subscribers of all | 381 edits/s | 562 | 862 |
+| 1 writer, writes of 31 KB | 154 edits/s | 150 | 148 |
+| 4 writers, writes of 31 KB | 220 edits/s | 262 | 263 |
+| 4 writers, writes of 31 KB, 4 subscribers of all | 121 edits/s | 164 | 161 |
+| 4 local subscriptions of 100,000 entries | synced after 3.1 s | 2.6 s | 2.7 s |
+| a small `get` in that time waited at the most | 860 ms | 605 ms | 521 ms |
+
+What the values show:
+
+- The threads help when one change goes to many subscribers: 1.8 to 2.3 times the edits.
+- One peer that asks and waits is slower (0.6 times): each message goes through two more
+  threads.
+- Large writes and a large content of now change little. The state thread still copies
+  the content from the tree, and applies each write.
+- The values of the first row for 0 differ by 7% from the table above. So a difference of
+  this size between two columns is not a result.
+
 ### With `persist_thread`
 
 Small writes of a saved datastore, measured one time on 2026-12-16 on the same machine:
@@ -172,15 +210,19 @@ so each `fdatasync` has one record.
 
 0. Done: the measurements of the hub with one thread.
 1. Done: `persist_thread`.
-2. Split the hub from the codec: the hub takes a message that is read, and gives messages
-   that are not written. No thread, and no change that a peer can see.
-3. `io_threads`: read the sockets and the YAML.
-4. `io_threads`: write the YAML and the sockets, and split.
-5. Measure again with each option, and decide the defaults.
+2. Done: the hub takes a message that is read, and gives messages that are not written.
+3. Done: `io_threads`.
+4. Decide the defaults. The owner decides this.
 
 ## Remaining work
 
-- Steps 2 to 5.
+- Step 4.
+- `make test-rust` runs the tests of `ydb` a second time with the two options. The tests of
+  the other languages run only without the options.
+- `io_threads`: the queue of the messages that the hub sends to an I/O thread has no limit
+  of its own. The limit of the send queue of a connection holds when the I/O thread takes
+  the message.
+- `io_threads`: the hub copies a reply before it gives it to the I/O thread.
 - `Wait` holds the messages of all datastores, not only those of the datastore with a
   record that waits. A hold for each datastore needs a rule for the order of the messages
   of one connection.

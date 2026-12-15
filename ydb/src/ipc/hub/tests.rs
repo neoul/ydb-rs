@@ -15,6 +15,27 @@ struct Sim {
     inbox: HashMap<u64, VecDeque<Message>>,
     closed: Vec<u64>,
     next: u64,
+    /// The connections after the handshake, with their largest message, if the hub works
+    /// as with threads for the sockets.
+    active: HashMap<u64, usize>,
+}
+
+/// `outs` with the bytes of each [`Out::Make`].
+fn plain(outs: Vec<Out>) -> Vec<Out> {
+    let mut all = Vec::new();
+    for o in outs {
+        match o {
+            Out::Make(c, make) => all.extend(make().into_iter().map(|b| Out::Send(c, b))),
+            o => all.push(o),
+        }
+    }
+    all
+}
+
+/// Do the tests run the hub as with threads for the sockets (docs/hub-threads-design.md)?
+/// `make test-rust` runs the tests one more time with this.
+fn threads() -> bool {
+    std::env::var("YDB_HUB_IO_THREADS").is_ok_and(|v| v != "0")
 }
 
 fn v(s: &str) -> Value {
@@ -47,12 +68,17 @@ impl Sim {
     }
 
     fn with(cfg: HubConfig) -> Sim {
+        let mut hub = Hub::new(cfg).unwrap();
+        if threads() {
+            hub.make_later();
+        }
         Sim {
-            hub: Hub::new(cfg).unwrap(),
+            hub,
             now: Instant::now(),
             inbox: HashMap::new(),
             closed: vec![],
             next: 1,
+            active: HashMap::new(),
         }
     }
 
@@ -64,6 +90,12 @@ impl Sim {
                     let m = Message::from_text(text, &Limits::default().with_tags())
                         .unwrap_or_else(|e| panic!("hub sent {text:?}: {}", e.message));
                     self.inbox.entry(c).or_default().push_back(m);
+                }
+                Out::Make(c, make) => {
+                    self.absorb(make().into_iter().map(|b| Out::Send(c, b)).collect())
+                }
+                Out::Active(c, max) => {
+                    self.active.insert(c, max);
                 }
                 Out::Close(c) => self.closed.push(c),
             }
@@ -83,7 +115,17 @@ impl Sim {
     }
 
     fn send_raw(&mut self, c: u64, bytes: &[u8]) {
-        let outs = self.hub.message(c, bytes, self.now);
+        // as a thread for the sockets does it
+        let outs = match self.active.get(&c) {
+            Some(max) => {
+                let read = Arrived::Read(read_message(bytes, *max));
+                self.hub.arrived(c, read, self.now)
+            }
+            None if threads() => self
+                .hub
+                .arrived(c, Arrived::Bytes(bytes.to_vec()), self.now),
+            None => self.hub.message(c, bytes, self.now),
+        };
         self.absorb(outs);
     }
 
@@ -142,12 +184,14 @@ impl Sim {
 
     fn advance(&mut self, ms: u64) -> Vec<Out> {
         self.now += Duration::from_millis(ms);
-        let outs = self.hub.tick(self.now);
+        let outs = plain(self.hub.tick(self.now));
         let copy: Vec<Out> = outs
             .iter()
             .map(|o| match o {
                 Out::Send(c, b) => Out::Send(*c, b.clone()),
+                Out::Active(c, max) => Out::Active(*c, *max),
                 Out::Close(c) => Out::Close(*c),
+                Out::Make(..) => unreachable!("made above"),
             })
             .collect();
         self.absorb(outs);
@@ -3055,7 +3099,7 @@ fn measure_codec_share() {
                     let text = std::str::from_utf8(b).unwrap();
                     Message::from_text(text, &Limits::default().with_tags()).ok()
                 }
-                Out::Close(_) => None,
+                _ => None,
             })
             .collect();
         let start = Instant::now();
