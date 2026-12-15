@@ -214,6 +214,7 @@ export class Peer {
 
   // With `preempt: false`, the claim that the peer makes again after a loss does not take
   // the path from an owner that is alive. An event of the kind "owner" tells the state.
+  // A hub that started a short time ago follows the priority (YDBX_NO_PREEMPT of ydbx.h).
   claim(
     datastore: string,
     path: string,

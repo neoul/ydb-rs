@@ -35,7 +35,7 @@ class HubTest(unittest.TestCase):
         module = self.module
         schema = "write_permission=any,schema=s,content=config"
         self.hub = subprocess.Popen(
-            [os.environ["YHUB"], "-l", self.addr, "--schema", f"s={module}",
+            [os.environ["YHUB"], "-l", self.addr, "--preempt-grace", "0", "--schema", f"s={module}",
              "-D", "main", "-D", "shared:write_permission=any",
              "-D", f"running:{schema}",
              "-D", f"candidate:{schema},commit_to=running"],

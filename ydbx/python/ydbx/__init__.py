@@ -285,7 +285,8 @@ class Peer:
     def claim(self, datastore, path, priority=0, on_lost="stale", preempt=True):
         """Own the data under `path`. With `preempt=False`, the claim that the peer makes
         again after a loss does not take the path from an owner that is alive. An event
-        of kind `"owner"` tells the state."""
+        of kind `"owner"` tells the state. A hub that started a short time ago follows
+        the priority (`YDBX_NO_PREEMPT` of `ydbx.h`)."""
         self._call(lib.ydbx_claim, _bytes(datastore), _bytes(path), priority,
                    _index(_ON_LOST, on_lost, "on_lost"), 0 if preempt else _abi.NO_PREEMPT)
 

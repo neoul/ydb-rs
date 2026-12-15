@@ -30,8 +30,17 @@ impl Sim {
                 message_defaults: "keep".into(),
                 commit_to: None,
             }],
+            // the hub of a test is new, and the tests of a claim that waits need an old one
+            preempt_grace_ms: 0,
             ..HubConfig::default()
         })
+    }
+
+    /// A hub that started a short time ago, with the time of `preempt_grace_ms`.
+    fn young(preempt_grace_ms: u64) -> Sim {
+        let mut cfg = Sim::new().hub.cfg.clone();
+        cfg.preempt_grace_ms = preempt_grace_ms;
+        Sim::with(cfg)
     }
 
     fn with(cfg: HubConfig) -> Sim {
@@ -2456,6 +2465,35 @@ fn a_claim_that_waits_stays_behind_each_claim_that_does_not_wait() {
     s.first(low, 9, true);
     s.owner(low, false);
     assert!(s.owns(primary));
+}
+
+#[test]
+fn a_hub_that_started_a_short_time_ago_follows_the_priority_of_each_claim() {
+    // Each peer connects again after the hub starts. The order of the connections does
+    // not decide the owner then.
+    let mut s = Sim::young(500);
+    let (backup, _) = s.provider("backup");
+    let (primary, _) = s.provider("primary");
+    s.again(backup, 5, false);
+    s.none(backup);
+    s.again(primary, 10, false);
+    s.none(primary);
+    s.owner(backup, false);
+    assert!(s.owns(primary) && !s.owns(backup));
+}
+
+#[test]
+fn after_the_time_of_its_start_a_hub_lets_a_claim_wait() {
+    let mut s = Sim::young(500);
+    let (backup, _) = s.provider("backup");
+    let (primary, _) = s.provider("primary");
+    s.again(backup, 5, false);
+    s.advance(501);
+    s.again(primary, 10, false);
+    s.owner(primary, false);
+    assert!(s.owns(backup) && !s.owns(primary));
+    // the default is the time of 10 s
+    assert_eq!(HubConfig::default().preempt_grace_ms, 10_000);
 }
 
 #[test]

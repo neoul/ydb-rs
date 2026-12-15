@@ -665,7 +665,8 @@ func (p *Peer) Claim(datastore, path string, priority int64, onLost OnLost) erro
 }
 
 // ClaimOptions are the options of ClaimWith. With NoPreempt, the claim that the peer makes
-// again after a loss does not take the path from an owner that is alive.
+// again after a loss does not take the path from an owner that is alive. A hub that started
+// a short time ago follows the priority (YDBX_NO_PREEMPT of ydbx.h).
 type ClaimOptions struct {
 	Priority  int64
 	OnLost    OnLost // the zero value is OnLostStale

@@ -283,6 +283,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen"],
         &["--lease-min", "soon"],
         &["--lease-min", "0"],
+        &["--preempt-grace", "soon"],
         &["--datastore", "a:write_permission=mine"],
         &["--datastore", "a:schema=device"],
         &["--datastore", "a:colour=red"],
@@ -298,7 +299,8 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         );
     }
     assert!(run(&["--help"]).status.success());
-    let _h = hub(&d, &[]);
+    // an option with a good value starts the hub
+    let _h = hub(&d, &["--preempt-grace", "0"]);
     let o = run(&["--listen", &d.sock()]);
     assert!(!o.status.success(), "the address is taken");
 }

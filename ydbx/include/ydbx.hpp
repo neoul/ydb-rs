@@ -257,7 +257,8 @@ public:
     }
 
     // With `preempt` false, the claim that the peer makes again after a loss does not take
-    // the path from an owner that is alive. An event of Kind::Owner tells the state.
+    // the path from an owner that is alive. An event of Kind::Owner tells the state. A hub
+    // that started a short time ago follows the priority (see YDBX_NO_PREEMPT).
     void claim(const std::string &datastore, const std::string &path, std::int64_t priority = 0,
                OnLost on_lost = OnLost::Stale, bool preempt = true) {
         detail::check(ydbx_claim(peer_.get(), detail::c(datastore), detail::c(path), priority,

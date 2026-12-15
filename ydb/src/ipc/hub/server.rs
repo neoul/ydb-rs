@@ -358,6 +358,9 @@ pub struct HubOptions {
     pub lease_max_ms: u64,
     /// The hub pings a peer it has sent nothing to for this long.
     pub heartbeat_ms: u64,
+    /// For this time after its start, the hub follows the priority of each claim: a claim
+    /// with `preempt: false` does not wait. 0: no such time.
+    pub preempt_grace_ms: u64,
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
     /// uses the smaller of this value and the value of the peer.
     pub max_frame: usize,
@@ -374,6 +377,7 @@ impl Default for HubOptions {
             lease_min_ms: d.lease_min_ms,
             lease_max_ms: d.lease_max_ms,
             heartbeat_ms: d.heartbeat_ms,
+            preempt_grace_ms: d.preempt_grace_ms,
             max_frame: d.max_frame,
         }
     }
@@ -440,6 +444,7 @@ impl HubServer {
             lease_min_ms: opts.lease_min_ms,
             lease_max_ms: opts.lease_max_ms,
             heartbeat_ms: opts.heartbeat_ms,
+            preempt_grace_ms: opts.preempt_grace_ms,
             max_frame: opts.max_frame,
             datastores: opts
                 .datastores

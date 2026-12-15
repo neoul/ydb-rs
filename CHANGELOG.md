@@ -23,6 +23,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   new claim is not the owner, and at each change after that. `Peer` has `claim_with` and
   the event `Incoming::Owner`. The packages have the option and the event (C:
   `YDBX_NO_PREEMPT`, `YDBX_EVENT_OWNER`). See `docs/preempt-design.md`.
+- **`yhub --preempt-grace MS`** (`HubOptions::preempt_grace_ms`, default 10000). For this
+  time after its start, the hub follows the priority of each claim: a claim with
+  `preempt: false` does not wait. So after a hub starts again, the order in which the peers
+  connect does not decide the owner.
 - **A peer that connects again.** With `reconnect: true` in `PeerOptions`, a `Peer` does
   not end with its connection. It tells `Incoming::Lost`, tries to connect again (after
   100 ms, then with a wait that doubles to 5 s), claims and subscribes again, and writes
