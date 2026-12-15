@@ -1315,6 +1315,7 @@ pub(crate) fn compile(
         }
     }
 
+    let circular = circular_leafrefs(&roots);
     Output {
         features,
         modules,
@@ -1325,9 +1326,94 @@ pub(crate) fn compile(
         warnings: {
             let mut w = c.warnings;
             w.extend(super::version::check(sources));
+            w.extend(circular);
             w
         },
     }
+}
+
+/// The leaves of the data tree with the names from the root, in the order of the tree.
+fn leaves<'a>(
+    nodes: &'a [SNode],
+    names: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, &'a SNode)>,
+) {
+    for n in nodes {
+        let data = n.is_data();
+        if data {
+            names.push(n.name.clone());
+        }
+        match &n.kind {
+            SKind::Leaf { .. } | SKind::LeafList { .. } => out.push((names.clone(), n)),
+            SKind::Container { .. } | SKind::List { .. } | SKind::Choice { .. } | SKind::Case => {
+                leaves(&n.children, names, out)
+            }
+            _ => {}
+        }
+        if data {
+            names.pop();
+        }
+    }
+}
+
+/// The paths of the leafrefs of a type, also of the members of a union.
+fn leafref_paths<'a>(ty: &'a Type, out: &mut Vec<&'a str>) {
+    out.extend(ty.path.as_deref().filter(|_| ty.base == LeafType::Leafref));
+    for member in &ty.union {
+        leafref_paths(member, out);
+    }
+}
+
+/// "There MUST NOT be any circular chains of leafrefs" (RFC 7950 §9.9). One warning for
+/// each leaf that is in such a chain.
+fn circular_leafrefs(roots: &[SNode]) -> Vec<Warning> {
+    let mut all = Vec::new();
+    leaves(roots, &mut Vec::new(), &mut all);
+    // the leaves that the leafrefs of each leaf point to
+    let mut to: HashMap<&[String], Vec<Vec<String>>> = HashMap::new();
+    for (names, node) in &all {
+        let (SKind::Leaf { ty, .. } | SKind::LeafList { ty, .. }) = &node.kind else {
+            continue;
+        };
+        let mut paths = Vec::new();
+        leafref_paths(ty, &mut paths);
+        if !paths.is_empty() {
+            let targets = paths.iter().map(|p| super::leafref_names(p, names));
+            to.insert(names, targets.collect());
+        }
+    }
+    let mut out = Vec::new();
+    for (names, node) in &all {
+        if !to.contains_key(names.as_slice()) {
+            continue;
+        }
+        // each leaf that the chains from this leaf come to
+        let mut seen: Vec<&[String]> = Vec::new();
+        let mut next: Vec<&[String]> = vec![names];
+        let mut circular = false;
+        while let Some(at) = next.pop() {
+            for target in to.get(at).into_iter().flatten() {
+                if target == names {
+                    circular = true;
+                } else if !seen.contains(&target.as_slice()) {
+                    seen.push(target);
+                    next.push(target);
+                }
+            }
+        }
+        if circular {
+            out.push(Warning {
+                kind: WarningKind::CircularLeafref,
+                module: node.module.clone(),
+                line: 0,
+                message: format!(
+                    "the leafref of `/{}` is in a circular chain of leafrefs",
+                    names.join("/")
+                ),
+            });
+        }
+    }
+    out
 }
 
 /// The `error-message` and `error-app-tag` of a restriction statement.

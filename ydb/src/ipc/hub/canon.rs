@@ -123,12 +123,20 @@ fn one_form(schema: &SchemaSet, path: &[String]) -> Option<Vec<String>> {
         .collect()
 }
 
-/// Can `pattern` match a node of the modules? What follows `**` is not checked.
+/// Can `pattern` match a node of the modules? After `**` the place of a level is not
+/// known. There only a module name is checked: `SchemaSet::can_name`.
 fn possible(schema: &SchemaSet, pattern: &[Pat]) -> bool {
     let mut at = vec![At::Root];
-    for seg in pattern {
+    for (i, seg) in pattern.iter().enumerate() {
         at = match seg {
-            Pat::Any => return true,
+            Pat::Any => {
+                return pattern[i..].iter().all(|p| match p {
+                    Pat::Lit(l) if !l.contains('[') => l
+                        .split_once(':')
+                        .is_none_or(|(module, name)| schema.can_name(module, name)),
+                    _ => true,
+                })
+            }
             Pat::Lit(l) => at
                 .iter()
                 .filter_map(|a| step(schema, *a, l).map(|s| s.0))

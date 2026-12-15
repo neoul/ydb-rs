@@ -318,7 +318,7 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
         },
         o => {
             return Err(format!(
-                "`kind` is change, event, stale, synced or owner, not `{o}`"
+                "`kind` is change, event, stale, synced, schema or owner, not `{o}`"
             ))
         }
     })

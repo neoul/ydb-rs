@@ -509,6 +509,7 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (InvalidEscape, Conformance),
         (QuoteInUnquoted, Conformance),
         (IllegalCharacter, Conformance),
+        (CircularLeafref, Conformance),
         (UnknownFeature, Unresolved),
         (InvalidIfFeature, Unresolved),
         (RefineIfFeatureIgnored, Unsupported),
@@ -584,4 +585,71 @@ fn path_syntax_errors_are_invalid_path_and_structure_errors_are_path_mismatch() 
     assert!(matches!(db.set(".a[", "1"), Err(Error::InvalidPath(_))));
     assert!(matches!(db.set(".a.x", "1"), Err(Error::PathMismatch(_))));
     assert!(matches!(db.set(".a[9]", "1"), Err(Error::PathMismatch(_))));
+}
+
+// ---------------------------------------------------------------------------
+// a circular chain of leafrefs (RFC 7950 §9.9)
+// ---------------------------------------------------------------------------
+
+const CIRCLE: &str = "  container c {\n    leaf a { type leafref { path \"../b\"; } }\n    \
+                      leaf b { type leafref { path \"../a\"; } }\n  }";
+
+#[test]
+fn a_circular_chain_of_leafrefs_is_refused() {
+    for (test, body) in [
+        ("circle-two", CIRCLE.to_owned()),
+        (
+            "circle-three",
+            "  leaf a { type leafref { path \"../b\"; } }\n  \
+             leaf b { type leafref { path \"/t:c\"; } }\n  \
+             leaf c { type union { type uint8; type leafref { path \"../a\"; } } }"
+                .to_owned(),
+        ),
+        (
+            "circle-one",
+            "  leaf a { type leafref { path \"../a\"; } }".to_owned(),
+        ),
+    ] {
+        // a leafref in a union is YANG 1.1
+        let text = module(&body).replace("prefix t;", "prefix t;\n  yang-version 1.1;");
+        let f = write(test, "t", &text);
+        let (_, _, msg) = schema_err(SchemaSet::new().load_file(&f).unwrap_err());
+        assert!(msg.contains("circular chain of leafrefs"), "{test}: {msg}");
+        assert!(msg.contains("/a"), "{test}: {msg}");
+    }
+}
+
+#[test]
+fn a_chain_of_leafrefs_that_ends_is_loaded() {
+    let body = "  leaf a { type leafref { path \"../b\"; } }\n  \
+                leaf b { type leafref { path \"../c\"; } }\n  \
+                leaf c { type uint8; }\n  \
+                leaf d { type leafref { path \"../c\"; } }";
+    let f = write("chain", "t", &module(body));
+    let mut s = SchemaSet::new();
+    s.load_file(&f).unwrap();
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    let mut db = Ydb::new("chain");
+    db.set_schema(s);
+    db.write("a: 7\n").unwrap();
+    assert!(db.write("a: many\n").is_err());
+}
+
+#[test]
+fn a_lenient_schema_with_a_circular_chain_checks_a_value_without_a_crash() {
+    let f = write("circle-lenient", "t", &module(CIRCLE));
+    let mut s = lenient();
+    s.load_file(&f).unwrap();
+    let kinds: Vec<_> = s
+        .warnings()
+        .iter()
+        .map(|w| (w.kind, w.kind.class()))
+        .collect();
+    // one warning for each leaf of the chain
+    let one = (WarningKind::CircularLeafref, WarningClass::Conformance);
+    assert_eq!(kinds, [one, one]);
+    // the chain has no end, so the value has no type to check: it is accepted
+    let mut db = Ydb::new("circle");
+    db.set_schema(s);
+    db.write("c: {a: x}\n").unwrap();
 }

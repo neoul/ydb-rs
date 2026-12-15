@@ -103,6 +103,11 @@ type. A level is a list of pairs.
   has the digest and no `nodes`, and the peer keeps its cut.
 - The cut must fit in one message (`max_frame`). If it does not, the hub sends no cut and
   the subscription works without one.
+- The cut must not nest deeper than the reader of a peer takes (64 levels). A node of the
+  schema is two levels. So a schema with more than 28 containers, one in the other, gets
+  no cut for the nodes below.
+- Only a peer with `reconnect` asks for the cut. Another peer does not write without a
+  connection.
 - If no message `schema` comes before the end of the content of now, the peer drops the cut
   that it has. This is the case for a new hub without a schema.
 
@@ -112,8 +117,13 @@ type. A level is a list of pairs.
   (`SchemaSet::from_cut`). The check code is that of the hub.
 - A write while the connection is lost is checked against the cut of the subscription that
   holds its path: unknown node, type, `range`, `length`, `pattern`, the keys of a list
-  entry. A refusal has the code `invalid`, and the tag, the path and the app-tag that the
-  hub gives for the same write ([errors.md](errors.md)). The write is all or none.
+  entry. The peer does the write with the code of the hub for a datastore with a schema
+  (`edit_as_the_hub` in `ydb/src/ipc/hub/store.rs`). So `merge`, `create`, `replace`,
+  `delete` and `remove` get the code, the tag, the path and the app-tag that the hub gives
+  for the same write ([errors.md](errors.md)). The write is all or none.
+- A module name in a pattern does not count for the cut, as for the data that the hub
+  sends. The hub refuses a `subscribe` with a wrong module name before it makes the cut
+  ([ipc-design.md](ipc-design.md)).
 - A write with a connection goes to the hub. The peer does not check it.
 - Without a cut (no schema, a cut that is too large, or a cut that the peer cannot read),
   a write is not checked.
@@ -162,6 +172,12 @@ that it accepts.
 - The schema of a cut uses the check code of `ydb/src/schema/` as it is. A type has the two
   members `allowed` and `target` for this.
 - The hub makes the cut again for each subscribe. It does not keep cuts.
+- A cut is a tree, so a deep schema gets no cut. A flat list of nodes has no such limit.
+- Without a cut, a refusal of the peer has the code only, and a wrong path is `bad_value`.
+  The hub gives a tag and a path there.
+- A write below the claim that no local subscription holds is `NotConnected`. The hub gives
+  its own answer for it, for example `invalid` for a module name that the schema does not
+  have.
 - Two local subscriptions of one peer get one cut each, also if the cuts have the same
   nodes.
 - The packages of the other languages have no test of the check. They use the same `Peer`.

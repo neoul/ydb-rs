@@ -930,3 +930,211 @@ fn a_peer_drops_its_cut_when_the_new_hub_has_no_schema() {
     p.merge("main", "/ifs/host", "router", false).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_write_without_a_connection_needs_a_subscription_that_holds_its_path() {
+    // `ifs` is `dev:ifs` and is `wrong:ifs`, but `dev:ifs` is not `wrong:ifs`
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let options = || with_module(&dir, MODULE, None);
+    let hub = run(&addr, options());
+    let mut p = again(&addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    let local = p
+        .subscribe("main", "/dev:ifs/**", SubOptions::local())
+        .unwrap();
+    p.merge("main", "/ifs/host", "r1", false).unwrap();
+    p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
+        .unwrap();
+    same(&mut p, "/ifs");
+    let before = read(&mut p, "/ifs");
+    assert!(before.is_some());
+    drop(hub);
+    until(&mut p, lost);
+    not_connected(p.merge("main", "/wrong:ifs/host", "r2", false));
+    not_connected(p.merge("main", "/wrong:ifs/if[name=e0]/mtu", "70000", false));
+    assert_eq!(read(&mut p, "/ifs"), before);
+    // a path that the subscription holds works
+    p.merge("main", "/dev:ifs/host", "r3", false).unwrap();
+    p.merge("main", "/ifs/host", "r4", false).unwrap();
+    // the hub has the data of the claim after the restore
+    let _hub = run(&addr, options());
+    let events = until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+    );
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
+        "{events:?}"
+    );
+    assert_eq!(same(&mut p, "/ifs/host").as_deref(), Some("r4\n"));
+    assert_eq!(
+        same(&mut p, "/ifs/if[name=e0]/mtu").as_deref(),
+        Some("1500\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_local_subscription_works_with_a_schema_that_nests_deep() {
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-deep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut module = String::from("module dev { yang-version 1.1; namespace urn:dev; prefix d;\n");
+    for i in 0..40 {
+        module.push_str(&format!("container c{i} {{ "));
+    }
+    module.push_str("leaf v { type uint8; }");
+    module.push_str(&" }".repeat(41));
+    let _hub = run(&addr, with_module(&dir, &module, None));
+    let mut p = again(&addr, "p");
+    p.claim("main", "/c0", 0, "stale").unwrap();
+    let local = p.subscribe("main", "/c0/**", SubOptions::local()).unwrap();
+    assert!(local > 0);
+    p.merge("main", "/c0/c1/c2", "{}", false).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One write of the comparison: the operation, the path and the value.
+type Step = (&'static str, &'static str, &'static str);
+
+/// The writes that the hub and a peer without a connection must answer in the same way.
+const STEPS: &[Step] = &[
+    ("merge", "/ifs/host", "r1"),
+    ("merge", "/ifs/if[name=e0]/mtu", "1500"),
+    // the keys of a path
+    ("merge", "/ifs/if[nam=e0]/mtu", "1500"),
+    ("merge", "/ifs/if[name=e0][x=1]/mtu", "1500"),
+    ("merge", "/ifs/if[mtu=1500]/mode", "trunk"),
+    ("merge", "/ifs/if[0]/mtu", "100"),
+    ("merge", "/ifs/if[7]/mtu", "100"),
+    ("merge", "/ifs/if/e0/mtu", "200"),
+    ("merge", "/ifs/if/e3/mtu", "300"),
+    ("merge", "/ifs/if/much-too-long/mtu", "300"),
+    ("merge", "/ifs/if[name=e0]/name", "e0"),
+    ("merge", "/ifs/if[name=e0]/name", "e9"),
+    // the module of a name
+    ("merge", "/dev:ifs/host", "r2"),
+    ("merge", "/ifs/dev:host", "r3"),
+    ("merge", "/ifs/wrong:host", "r4"),
+    ("merge", "/ifs/if[name=e0]/dev:mtu", "1400"),
+    // a value that is no data of its kind
+    ("merge", "/ifs/host/x", "1"),
+    ("merge", "/ifs/host", "{a: 1}"),
+    ("merge", "/ifs/if[name=e0]", "3"),
+    ("merge", "/ifs/tag", "ab"),
+    ("merge", "/ifs/tag", "[cd]"),
+    ("merge", "/ifs/tag", "abc"),
+    ("merge", "/ifs/tag[0]", "zz"),
+    // a list as a mapping
+    ("merge", "/ifs", "{if: {e4: {mtu: 400}}}"),
+    ("merge", "/ifs", "{if: {much-too-long: {mtu: 400}}}"),
+    ("merge", "/ifs", "{if: {e5: {name: e6, mtu: 400}}}"),
+    ("merge", "/ifs", "{if: [{mtu: 400}]}"),
+    // a refused write leaves nothing
+    ("merge", "/ifs/if[name=e7]/mtu", "1"),
+    ("merge", "/ifs/if[name=e7]/none", "1"),
+    // delete, remove, create, replace
+    ("delete", "/ifs/if[name=e0]/name", ""),
+    ("delete", "/ifs/if/e0/name", ""),
+    ("remove", "/ifs/if[name=e0]/name", ""),
+    ("remove", "/ifs/if/e0/name", ""),
+    ("delete", "/ifs/if[name=much-too-long]", ""),
+    ("remove", "/ifs/if[name=much-too-long]", ""),
+    ("delete", "/ifs/if[nam=e0]", ""),
+    ("delete", "/ifs/none", ""),
+    ("remove", "/ifs/none", ""),
+    ("delete", "/ifs/if[name=e3]/mtu", ""),
+    ("delete", "/ifs/if[name=e3]/mtu", ""),
+    ("create", "/ifs/host", "r5"),
+    ("create", "/ifs/kind", "cat"),
+    ("create", "/ifs/if[name=e8]/mtu", "1"),
+    ("replace", "/ifs/if[name=e0]", "{mode: trunk}"),
+    ("replace", "/ifs/if[name=e0]", "{name: e1, mode: trunk}"),
+    ("replace", "/ifs/if[name=e0]", "{mode: none}"),
+    ("replace", "/ifs/tag", "[xy, zz]"),
+    ("delete", "/ifs/tag[0]", ""),
+    ("delete", "/ifs/tag", ""),
+    ("delete", "/ifs/if/e3", ""),
+];
+
+/// The answer to one write and the data after it.
+fn step(p: &mut Peer, (op, path, yaml): Step, read: bool) -> (Option<Refusal>, Option<String>) {
+    let edit = match op {
+        "merge" => Edit::merge(path, yaml),
+        "create" => Edit::create(path, yaml),
+        "replace" => Edit::replace(path, yaml),
+        "delete" => Edit::delete(path),
+        _ => Edit::remove(path),
+    };
+    let answer = match p.edit("main", &[edit], false) {
+        Err(Error::NotConnected(m)) => Some((format!("not connected: {m}"), None, None, None)),
+        other => result_of(other),
+    };
+    let data = match read {
+        true => p.read("main", "/ifs").unwrap().yaml,
+        false => p.get("main", "/ifs").unwrap().yaml,
+    };
+    (answer, data)
+}
+
+#[test]
+fn the_hub_and_a_peer_without_a_connection_answer_each_write_in_the_same_way() {
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-steps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let options = || with_module(&dir, TYPES, None);
+    let hub = run(&addr, options());
+    let mut p = again(&addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    let of_hub: Vec<_> = STEPS.iter().map(|s| step(&mut p, *s, false)).collect();
+    p.remove("main", "/ifs").unwrap();
+    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    assert!(local > 0);
+    drop(hub);
+    until(&mut p, lost);
+    let of_peer: Vec<_> = STEPS.iter().map(|s| step(&mut p, *s, true)).collect();
+    let mut wrong = Vec::new();
+    for ((s, hub), peer) in STEPS.iter().zip(&of_hub).zip(&of_peer) {
+        if hub != peer {
+            wrong.push(format!("{s:?}\n  hub:  {hub:?}\n  peer: {peer:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_value_of_a_leaf_list_that_comes_alone_is_one_more_value_in_the_local_data() {
+    let addr = address();
+    let dir = std::env::temp_dir().join(format!("ydb-reconnect-ll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let options = || with_module(&dir, TYPES, None);
+    let hub = run(&addr, options());
+    let mut p = again(&addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.merge("main", "/ifs/tag", "ab", false).unwrap();
+    p.merge("main", "/ifs/tag", "cd", false).unwrap();
+    assert_eq!(same(&mut p, "/ifs/tag").as_deref(), Some("\n- ab\n- cd\n"));
+    // the hub has the two values after the restore
+    drop(hub);
+    until(&mut p, lost);
+    p.merge("main", "/ifs/tag", "ef", false).unwrap();
+    let _hub = run(&addr, options());
+    until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+    );
+    assert_eq!(
+        same(&mut p, "/ifs/tag").as_deref(),
+        Some("\n- ab\n- cd\n- ef\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

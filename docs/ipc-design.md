@@ -238,7 +238,8 @@ then take 3 to 4 µs.
 | `schema` | `digest`, `nodes` | the cut of the schema for the pattern, for a `subscribe` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
 | `owner` | `datastore`, `path`, `owner` | the peer is, or is not, the owner of the path of its claim ([preempt-design.md](preempt-design.md)). `sub` is 0. | no |
 
-The order for one subscription: `reply`, `change`, `stale`, `synced`, then live notifications.
+The order for one subscription: `reply`, `schema` (if the subscribe asks for it), `change`,
+`stale`, `synced`, then live notifications.
 
 ### Control messages: `ping`
 
@@ -327,6 +328,8 @@ Zenoh does the equivalent with liveliness tokens that turn into a Delete when dr
   A predicate names one entry ("Paths"). No filter on a value and no XPath function: a consumer
   who needs a filter subscribes with `**` and filters itself. A pattern that is not an absolute
   path is answered with `bad_value`. The hub matches by comparing segments only.
+  A run of `**` segments is one `**`. A pattern has 64 levels at the most, because a message
+  nests 64 levels at the most. A longer pattern is answered with `bad_value`.
 
 ## Paths
 
@@ -342,6 +345,13 @@ A path of the hub is `/` and the levels of the data tree. A list entry is `eth[n
 - A datastore with a schema refuses, with `bad_value`, a `get`, `claim` or `subscribe` of a
   path that the modules do not have. It sends each path in one form:
   [path-expressions.md](path-expressions.md), section 6.
+- In a pattern, the levels before the first `**` are checked with their place in the
+  schema, and a module name must be that of the node. After `**` the place is not known.
+  There a level `m:name` is refused if a node has the name but not the module, or if `m` is
+  a module without such a node. A text as `eth0:1` passes, because it can be the key of a
+  list entry.
+- The hub compares a pattern with the data by the names without the modules. So two nodes
+  with one name from two modules at one place are not told apart.
 
 ## Reading once: `get`
 

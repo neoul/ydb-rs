@@ -118,7 +118,14 @@ impl Hub {
         let digest = digest_of(&crate::ipc::wire::emit(&nodes));
         let nodes = (digest != has).then_some(nodes);
         let notice = Notice::Schema { digest, nodes };
-        let bytes = Message::Notify { sub, notice }.to_bytes();
+        let message = Message::Notify { sub, notice };
+        // A peer that cannot read one message loses its connection. So the hub sends only
+        // a cut that the reader of a peer takes.
+        if message.to_value().depth() > crate::ipc::wire::Limits::default().depth {
+            log::debug!("ydb hub: the cut of `{pattern}` nests too deep for one message");
+            return;
+        }
+        let bytes = message.to_bytes();
         if bytes.len() > self.frame_limit(conn) {
             log::debug!("ydb hub: the cut of `{pattern}` is too large for one message");
             return;

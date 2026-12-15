@@ -11,7 +11,8 @@ use std::collections::{BTreeSet, HashMap};
 use super::hub::path::{
     literal_prefix, parse_path, parse_pattern, relevant, same, starts_with, to_string, Seg as Part,
 };
-use super::hub::store::{node_of, value_of_json, with_tags};
+use super::hub::store::{edit_as_the_hub, node_of, value_of_json, with_tags};
+use super::hub::write::refused;
 use super::message::Code;
 use super::op::{Change, EditKind};
 use super::wire::{self, Value};
@@ -41,7 +42,7 @@ struct Kept {
 /// The cut of a schema, as a schema that checks a write.
 struct Cut {
     digest: String,
-    schema: SchemaSet,
+    schema: std::sync::Arc<SchemaSet>,
 }
 
 /// The refusal of a write into the local data: what the hub gives for the same write.
@@ -58,19 +59,6 @@ impl From<(Code, String)> for Refused {
             message,
             detail: None,
         }
-    }
-}
-
-/// What a schema refuses is `invalid`, with the tag and the path of the refusal.
-fn refused_by_schema(e: Error) -> Refused {
-    let detail = match &e {
-        Error::Constraint(issue) => ErrorDetail::from(&**issue),
-        other => ErrorDetail::from(other),
-    };
-    Refused {
-        code: Code::Invalid,
-        message: e.message(),
-        detail: Some(Box::new(detail)),
     }
 }
 
@@ -148,6 +136,20 @@ impl Tree {
     fn write(&mut self, change: &Change) -> std::result::Result<(), Refused> {
         let bad = |message: String| Refused::from((Code::BadValue, message));
         let parts = parse_path(&change.path).map_err(bad)?;
+        // With the cut of the schema, the code of the hub does the write. So the peer
+        // refuses what the hub refuses, with the same code, tag and path.
+        let held = |k: &&Kept| holds(&k.pattern, &parts);
+        if let Some(cut) = self.kept.iter().find(held).and_then(|k| k.cut.as_ref()) {
+            let entry = (change.kind, parts, change.payload.clone());
+            return edit_as_the_hub(&mut self.db, cut.schema.clone(), entry).map_err(|e| {
+                let fault = refused(e);
+                Refused {
+                    code: fault.code,
+                    message: fault.message,
+                    detail: fault.detail,
+                }
+            });
+        }
         let text = to_string(&parts);
         let at = Path::parse(&text).map_err(|e| bad(e.to_string()))?;
         let node = match parts.as_slice() {
@@ -188,17 +190,7 @@ impl Tree {
             }
         }
         let value = value.filter(|_| change.kind.has_payload());
-        let mut new = value.as_ref().map(node_of);
-        // the check of the hub, with the cut of the schema that the hub sent
-        let held = |k: &&Kept| holds(&k.pattern, &parts);
-        if let Some(cut) = self.kept.iter().find(held).and_then(|k| k.cut.as_ref()) {
-            cut.schema.check_path(&at).map_err(refused_by_schema)?;
-            if let Some(node) = &mut new {
-                cut.schema
-                    .annotate(node, &at, true)
-                    .map_err(refused_by_schema)?;
-            }
-        }
+        let new = value.as_ref().map(node_of);
         if delete || (change.kind == EditKind::Replace && node.is_some()) {
             self.delete(&parts);
         }
@@ -366,7 +358,7 @@ impl Local {
                     k.cut = match SchemaSet::from_cut(&cut) {
                         Ok(schema) => Some(Cut {
                             digest: digest.clone(),
-                            schema,
+                            schema: std::sync::Arc::new(schema),
                         }),
                         Err(e) => {
                             log::warn!("ypeer: local data: {e}");
@@ -414,6 +406,15 @@ impl Local {
                 .at_path(&Path::parse(&to_string(&parts)).ok()?),
         };
         Some(node.map(|n| with_tags(n, &value_of_json(&n.to_json()))))
+    }
+
+    /// True if a local subscription that got the content of now has `path` in its data.
+    pub(crate) fn holds(&self, datastore: &str, path: &str) -> bool {
+        let (Ok(parts), Some(tree)) = (parse_path(path), self.trees.get(datastore)) else {
+            return false;
+        };
+        let mut kept = tree.kept.iter();
+        kept.any(|k| k.synced && holds(&k.pattern, &parts))
     }
 
     /// Apply the changes of an edit to the local data: all of them, or none. The peer has

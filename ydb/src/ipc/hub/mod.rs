@@ -26,7 +26,7 @@ pub mod server;
 pub(crate) mod store;
 pub(crate) mod subs;
 mod undo;
-mod write;
+pub(crate) mod write;
 
 use crate::ipc::message::{complete, Fault};
 use std::collections::hash_map::RandomState;

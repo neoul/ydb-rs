@@ -264,14 +264,32 @@ impl Ydb {
             }
             writes.extend(for_path);
         }
+        // The first node on the way to each path that the tree does not have. A refused
+        // write removes it again, so it leaves no empty list and no entry with its keys only.
+        let first_new = |p: &Path| {
+            (1..=p.len())
+                .map(|len| Path::from_segments(p.segments()[..len].iter().cloned()))
+                .find(|prefix| self.root.at_path(prefix).is_none())
+        };
+        let paths = shells.iter().chain(&writes).map(|(p, _)| p);
+        let new: Vec<Path> = paths.filter_map(first_new).collect();
         self.local(|ed, root| {
-            for (p, shell) in shells {
-                ed.merge_at(root, &p, shell)?;
+            let merge = || {
+                for (p, shell) in shells {
+                    ed.merge_at(root, &p, shell)?;
+                }
+                for (p, v) in writes {
+                    ed.merge_at(root, &p, v)?;
+                }
+                Ok(n)
+            };
+            let done = merge();
+            if done.is_err() {
+                for p in new.iter().rev() {
+                    let _ = ed.delete_at(root, p);
+                }
             }
-            for (p, v) in writes {
-                ed.merge_at(root, &p, v)?;
-            }
-            Ok(n)
+            done
         })
     }
 
@@ -410,6 +428,11 @@ impl Ydb {
     /// Use a schema that other trees use too.
     pub(crate) fn share_schema(&mut self, schema: Arc<SchemaSet>) {
         self.schema = Some(schema);
+    }
+
+    /// Use no schema from now on.
+    pub(crate) fn drop_schema(&mut self) {
+        self.schema = None;
     }
 
     /// The loaded schema, if any.

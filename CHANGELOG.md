@@ -190,6 +190,41 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A `subscribe` with a wrong module name after `**` (`/**/wrong:host`) was accepted by a
+  datastore with a schema, and the data came. It is now refused with `bad_value`, as a
+  wrong module name before `**` is.
+- A peer without a connection did not answer each write as the hub does. It accepted a
+  path with an index for a list entry, refused a `delete` of an entry whose key has a wrong
+  type, gave `bad_value` without a tag for a wrong key name, gave no tag and no path for
+  `missing` and `exists`, and accepted the `delete` of a key leaf in the form
+  `/ifs/if/e0/name`. The peer now does the write with the code of the hub.
+- The cut of a schema was empty for a pattern with a module name that the schema does not
+  have (`/x:ifs/**`), but the hub sends the data for it. The peer then refused each write
+  without a connection. The cut now has the nodes.
+- One value of a leaf-list that the hub sent alone became a leaf in the local data of a
+  peer. The next value replaced it, and a restore after a new start of the hub lost a
+  value. The hub now sends it with the tag of the leaf-list.
+- A list that is written as a mapping (`if: {e0: {mtu: 1500}}`) did not get the check of
+  the key leaf for the names of its entries (RFC 7950 §7.8.2). A name of the wrong type and
+  a key leaf with another value than the name are now refused.
+- A `leafref` with a relative path was not checked for a path in the form
+  `/ifs/if/e0/peer` (RFC 7950 §9.9). Each value was accepted.
+- A refused write through a path left the nodes that it made on the way, for example an
+  empty list or an entry with its keys only.
+- A `subscribe` that asks for the cut of a schema with a long run of `**` levels blocked the
+  hub for seconds. A run of `**` is now one `**`, and a pattern has 64 levels at the most. A
+  longer pattern is refused with `bad_value`.
+- A local `subscribe` failed with "nesting is too deep" if the schema had more than 28
+  containers, one in the other. The hub now sends no cut that nests deeper than a peer can
+  read. A peer without `reconnect` does not ask for the cut.
+- A write while the connection is lost with a path that is below the claim but not in the
+  data of a local subscription (`/wrong:ifs/host` for the pattern `/dev:ifs/**`) went into
+  the local data without a check. At the restore the hub lost the data of the claim. The
+  write is now refused (`NotConnected`).
+- A module with a circular chain of leafrefs was loaded, and the check of a value ended
+  the process with a stack overflow. The load now fails (RFC 7950 §9.9, new warning kind
+  `CircularLeafref`, class `Conformance`). A lenient schema accepts each value of such a
+  leaf.
 - A local `subscribe` returned at the reply of the hub. A `read` directly after it had
   no data if the content of now came later. The function now returns when the content is
   in the peer.

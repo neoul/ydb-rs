@@ -154,17 +154,31 @@ pub(crate) fn parse_path(s: &str) -> Result<Vec<String>, String> {
     Ok(segs)
 }
 
-/// A subscription pattern.
+/// The most levels of a subscription pattern. A message nests 64 levels at the most
+/// (`wire::Limits`), so no data is deeper.
+pub(crate) const MAX_LEVELS: usize = 64;
+
+/// A subscription pattern. A run of `**` levels is one `**`: it matches the same paths.
 pub(crate) fn parse_pattern(s: &str) -> Result<Vec<Seg>, String> {
-    Ok(segments(s)?
-        .into_iter()
-        .map(|g| match g.as_str() {
+    let mut pattern: Vec<Seg> = Vec::new();
+    for g in segments(s)? {
+        let seg = match g.as_str() {
             "*" => Seg::One,
             "**" => Seg::Any,
             p if any_entry(p) => Seg::One,
             _ => Seg::Lit(g),
-        })
-        .collect())
+        };
+        if seg == Seg::Any && pattern.last() == Some(&Seg::Any) {
+            continue;
+        }
+        pattern.push(seg);
+        if pattern.len() > MAX_LEVELS {
+            return Err(format!(
+                "a pattern has {MAX_LEVELS} levels at the most, and this one has more"
+            ));
+        }
+    }
+    Ok(pattern)
 }
 
 /// The text of a path.
@@ -290,6 +304,30 @@ mod tests {
         assert!(literal_prefix(&parse_pattern("/**").unwrap()).is_empty());
         assert!(parse_pattern("a/*").is_err());
         assert!(parse_pattern("/a//b").is_err());
+    }
+
+    #[test]
+    fn a_run_of_any_levels_is_one_level() {
+        let pat = parse_pattern("/**/**/a/**/**/**").unwrap();
+        assert_eq!(pat, [Seg::Any, Seg::Lit("a".into()), Seg::Any]);
+        // a long run is one level too, so it is no long pattern
+        let long = format!("{}/a", "/**".repeat(2000));
+        assert_eq!(parse_pattern(&long).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_pattern_with_too_many_levels_is_refused() {
+        let levels = |n: usize| "/a".repeat(n);
+        assert_eq!(
+            parse_pattern(&levels(MAX_LEVELS)).unwrap().len(),
+            MAX_LEVELS
+        );
+        let e = parse_pattern(&levels(MAX_LEVELS + 1)).unwrap_err();
+        assert!(e.contains("64 levels"), "{e}");
+        // the levels that stay after the runs of `**` are counted
+        let mixed = "/**/a".repeat(MAX_LEVELS / 2);
+        assert_eq!(parse_pattern(&mixed).unwrap().len(), MAX_LEVELS);
+        assert!(parse_pattern(&format!("{mixed}/b")).is_err());
     }
 
     #[test]

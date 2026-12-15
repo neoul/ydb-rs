@@ -95,6 +95,12 @@ impl TypeEnv for Env<'_> {
     }
 
     fn leafref(&self, path: &str, value: &str) -> std::result::Result<(), String> {
+        // A lenient schema can have a circular chain of leafrefs, also through a union.
+        // Such a chain has no type at its end, so the value is accepted.
+        let _step = match LeafrefStep::begin() {
+            Some(step) => step,
+            None => return Ok(()),
+        };
         let names = leafref_names(path, &self.leaf);
         let Some(target) = self.set.find_names(&names) else {
             return Ok(());
@@ -116,6 +122,36 @@ impl TypeEnv for Env<'_> {
             },
         )
         .map_err(|e| e.message)
+    }
+}
+
+/// A leafref that points to a leafref is followed this number of times, as in the cut of
+/// a schema.
+const MAX_LEAFREFS: usize = 8;
+
+thread_local! {
+    /// How many leafrefs the check of one value follows now.
+    static LEAFREFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One step along a chain of leafrefs. It ends when it is dropped.
+struct LeafrefStep;
+
+impl LeafrefStep {
+    /// `None` if the chain is too long.
+    fn begin() -> Option<LeafrefStep> {
+        LEAFREFS.with(|n| {
+            (n.get() < MAX_LEAFREFS).then(|| {
+                n.set(n.get() + 1);
+                LeafrefStep
+            })
+        })
+    }
+}
+
+impl Drop for LeafrefStep {
+    fn drop(&mut self) {
+        LEAFREFS.with(|n| n.set(n.get() - 1));
     }
 }
 
@@ -144,7 +180,7 @@ impl SchemaSet {
     fn check_value(&self, ty: &Type, v: &str, path: &Path) -> Result<()> {
         let env = Env {
             set: self,
-            leaf: data_names(path),
+            leaf: self.names_of(path),
             data: None,
         };
         ty.check(v, &env).map_err(|e| refused(bad_value(path, e)))
@@ -214,6 +250,7 @@ impl SchemaSet {
                         .tag(),
                     );
                 }
+                self.entry_names(n, s, keys, path)?;
                 let entries: Vec<&mut Node> = match &mut n.value {
                     Value::Seq(q) => q.iter_mut().collect(),
                     Value::Map(m) => m.values_mut().collect(),
@@ -269,6 +306,42 @@ impl SchemaSet {
             },
             _ => Ok(()),
         }
+    }
+
+    /// A list as a mapping: the name of each entry is the value of the key of the list. So
+    /// it has the type of the key leaf, and a key leaf in the entry has the same value.
+    fn entry_names(&self, n: &Node, list: &SNode, keys: &[String], path: &Path) -> Result<()> {
+        let [key] = keys else {
+            return Ok(());
+        };
+        let entries: Vec<(&String, &Node)> = match &n.value {
+            Value::Map(m) => m.iter().collect(),
+            Value::OMap(m) => m.iter().collect(),
+            _ => return Ok(()),
+        };
+        let Some(SNode {
+            kind: SKind::Leaf { ty, .. },
+            ..
+        }) = data_child(&list.children, key)
+        else {
+            return Ok(());
+        };
+        for (name, e) in entries {
+            if e.is_delete_marker() {
+                continue;
+            }
+            let at = path.join(Seg::Keys(vec![(key.clone(), name.clone())]));
+            match e.get(key).and_then(Node::as_str) {
+                Some(v) if v != name => {
+                    return Err(invalid(
+                        &at,
+                        format!("the entry `{name}` has the key `{key}: {v}`"),
+                    ))
+                }
+                _ => self.check_value(ty, name, &at.join(Seg::Key(key.clone())))?,
+            }
+        }
+        Ok(())
     }
 
     fn entry(&self, e: &mut Node, list: &SNode, path: &Path, strict: bool) -> Result<()> {
