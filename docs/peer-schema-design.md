@@ -117,8 +117,12 @@ type. A level is a list of pairs.
   (`SchemaSet::from_cut`). The check code is that of the hub.
 - A write while the connection is lost is checked against the cut of the subscription that
   holds its path: unknown node, type, `range`, `length`, `pattern`, the keys of a list
-  entry. A refusal has the code `invalid`, and the tag, the path and the app-tag that the
-  hub gives for the same write ([errors.md](errors.md)). The write is all or none.
+  entry. The peer does the write with the code of the hub for a datastore with a schema
+  (`edit_as_the_hub` in `ydb/src/ipc/hub/store.rs`). So `merge`, `create`, `replace`,
+  `delete` and `remove` get the code, the tag, the path and the app-tag that the hub gives
+  for the same write ([errors.md](errors.md)). The write is all or none.
+- A module name in a pattern does not count for the cut, as for the data: the hub sends
+  the data of `/ifs` for the pattern `/x:ifs`, so the cut has `ifs` too.
 - A write with a connection goes to the hub. The peer does not check it.
 - Without a cut (no schema, a cut that is too large, or a cut that the peer cannot read),
   a write is not checked.
@@ -168,10 +172,11 @@ that it accepts.
   members `allowed` and `target` for this.
 - The hub makes the cut again for each subscribe. It does not keep cuts.
 - A cut is a tree, so a deep schema gets no cut. A flat list of nodes has no such limit.
-- A code review found more differences between the check of the peer and that of the hub
-  (2026-12-16). They are not corrected yet: a path with a wrong key name or an index, the
-  order of the checks, a pattern with a module name that the schema does not have, and the
-  code and the tag of the refusals that do not come from the cut.
+- Without a cut, a refusal of the peer has the code only, and a wrong path is `bad_value`.
+  The hub gives a tag and a path there.
+- A write below the claim that no local subscription holds is `NotConnected`. The hub gives
+  its own answer for it, for example `invalid` for a module name that the schema does not
+  have.
 - Two local subscriptions of one peer get one cut each, also if the cuts have the same
   nodes.
 - The packages of the other languages have no test of the check. They use the same `Peer`.

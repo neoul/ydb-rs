@@ -196,6 +196,10 @@ fn the_cut_of_a_pattern_has_the_nodes_that_the_pattern_can_match() {
     assert_eq!(cut_names(&s, "/ifs"), format!("ifs(if({ENTRY}))"));
     assert_eq!(cut_names(&s, "/ifs/**"), format!("ifs(if({ENTRY}))"));
     assert_eq!(cut_names(&s, "/m:ifs/if"), format!("ifs(if({ENTRY}))"));
+    // The hub sends the data of `/ifs` for the pattern `/x:ifs`, because a path of the
+    // data has no module names. So the cut has the node too.
+    assert_eq!(cut_names(&s, "/x:ifs/if"), format!("ifs(if({ENTRY}))"));
+    assert_eq!(cut_names(&s, "/sys/x:host"), "sys(host)");
     assert_eq!(cut_names(&s, "/ifs/if/*"), format!("ifs(if({ENTRY}))"));
     assert_eq!(
         cut_names(&s, "/ifs/if[name=e0]"),
@@ -230,13 +234,7 @@ fn the_cut_of_a_pattern_has_the_nodes_that_the_pattern_can_match() {
 #[test]
 fn a_pattern_that_matches_no_node_gives_an_empty_cut() {
     let s = schema("none");
-    for pattern in [
-        "/none",
-        "/ifs/none",
-        "/sys/host/deep",
-        "/ifs/if/*/mtu/deep",
-        "/x:ifs",
-    ] {
+    for pattern in ["/none", "/ifs/none", "/sys/host/deep", "/ifs/if/*/mtu/deep"] {
         assert_eq!(cut_names(&s, pattern), "", "{pattern}");
         let peer = SchemaSet::from_cut(&s.cut(pattern).unwrap()).unwrap();
         assert!(check(&peer, "/sys/host", "a").is_err(), "{pattern}");
@@ -331,6 +329,26 @@ fn a_cut_that_is_not_right_is_refused() {
         ),
         ("nodes:\n  - {name: a, module: m, kind: list, keys: 3}\n", "keys"),
         ("nodes:\n  - {name: a, module: m, kind: list, max: many}\n", "max"),
+        // each other refusal of a cut
+        ("3\n", "not a mapping"),
+        ("nodes:\n  - 3\n", "a node is not a mapping"),
+        ("nodes:\n  - {name: [a], module: m, kind: container}\n", "`name` is not a text"),
+        ("nodes:\n  - {name: a, module: m}\n", "has no `kind`"),
+        ("nodes:\n  - {name: a, module: m, kind: container, presence: 3}\n", "`presence: 3`"),
+        ("nodes:\n  - {name: a, module: m, kind: container, config: 3}\n", "`config: 3`"),
+        ("nodes:\n  - {name: a, module: m, kind: container, when: 3}\n", "`when: 3`"),
+        ("nodes:\n  - {name: a, module: m, kind: list, keys: [[k]]}\n", "an item of `keys`"),
+        ("nodes:\n  - {name: a, module: m, kind: list, ordered_by: time}\n", "`ordered_by: time`"),
+        ("nodes:\n  - {name: a, module: m, kind: list, unique: [a]}\n", "an item of `unique`"),
+        ("nodes:\n  - {name: a, module: m, kind: list, min: few}\n", "`min: few`"),
+        ("nodes:\n  - {name: a, module: m, kind: leaf, type: {range: [[[1, 2]]]}}\n", "no `base`"),
+        ("nodes:\n  - {name: a, module: m, kind: leaf, type: {base: uint8, range: [[1, 2]]}}\n", "levels with pairs"),
+        ("nodes:\n  - {name: a, module: m, kind: leaf, type: {base: string, length: [[[a, 2]]]}}\n", "number of `length`"),
+        ("nodes:\n  - {name: a, module: m, kind: leaf, type: {base: string, pattern: [{invert: true}]}}\n", "no `re`"),
+        ("nodes:\n  - {name: a, module: m, kind: leaf, type: {base: string, pattern: [{re: a, invert: 3}]}}\n", "`invert: 3`"),
+        ("nodes:\n  - {name: a, module: m, kind: leaf, type: {base: string, noncharacters: keep}}\n", "`noncharacters: keep`"),
+        ("nodes:\n  - {name: a, module: m, kind: leaf, type: {base: union, union: [{base: uint9}]}}\n", "uint9"),
+        ("nodes:\n  - {name: a, module: m, kind: leaf, mandatory: 3, type: {base: uint8}}\n", "`mandatory: 3`"),
     ];
     for (text, word) in bad {
         let e = SchemaSet::from_cut(&Node::from_yaml(text).unwrap()).unwrap_err();

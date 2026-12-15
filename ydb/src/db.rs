@@ -430,6 +430,11 @@ impl Ydb {
         self.schema = Some(schema);
     }
 
+    /// Use no schema from now on.
+    pub(crate) fn drop_schema(&mut self) {
+        self.schema = None;
+    }
+
     /// The loaded schema, if any.
     pub fn schema(&self) -> Option<&SchemaSet> {
         self.schema.as_deref()

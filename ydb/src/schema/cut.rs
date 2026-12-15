@@ -43,10 +43,12 @@ fn done(states: &[&[Seg]]) -> bool {
     closure(states).iter().any(|s| s.is_empty())
 }
 
-/// True if the level `text` of a pattern names the node `name` of `module`.
-fn named(text: &str, name: &str, module: &str) -> bool {
+/// True if the level `text` of a pattern names the node `name`. A module name in the
+/// pattern does not count, as in the hub: the paths of the data have no module names, so
+/// the hub sends the data of `/ifs` for the pattern `/x:ifs` too.
+fn named(text: &str, name: &str) -> bool {
     match text.split_once(':') {
-        Some((m, local)) => m == module && local == name,
+        Some((_, local)) => local == name,
         None => text == name,
     }
 }
@@ -59,7 +61,7 @@ fn step<'a>(states: &[&'a [Seg]], node: Option<(&str, &str)>) -> States<'a> {
         let next = match (state.first(), node) {
             (Some(Seg::Any), _) => state,
             (Some(Seg::One), _) | (Some(Seg::Lit(_)), None) => &state[1..],
-            (Some(Seg::Lit(l)), Some((name, module))) if named(l, name, module) => &state[1..],
+            (Some(Seg::Lit(l)), Some((name, _))) if named(l, name) => &state[1..],
             _ => continue,
         };
         if !out.iter().any(|s| s.len() == next.len()) {

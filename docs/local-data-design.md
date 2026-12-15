@@ -79,6 +79,8 @@ payload:
 - A tag is allowed only below `payload`. All other parts of a message refuse it, as today.
 - A change with a path and no list in its payload has no tag. The peer makes a missing
   list from the predicate of the path, for example `[name=e0]`, as the hub does.
+- One value of a leaf-list that comes alone (`tag: a`) goes out as a leaf-list with that
+  value. Without the tag the peer keeps it as a leaf, and the next value replaces it.
 - With `tags: false` the payload is as it is today.
 - The YAML that `Peer` gives to a program has no tags (my call). The parsers of other
   languages can fail on a tag that they do not know.

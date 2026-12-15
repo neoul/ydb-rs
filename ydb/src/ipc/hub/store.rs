@@ -109,6 +109,23 @@ fn refusal(e: crate::Error) -> EditError {
     }
 }
 
+/// Apply one entry to `db` as a datastore of the hub with `schema` does. `db` has no schema
+/// of its own. A peer uses this for a write without a connection, so the hub and the peer
+/// refuse the same writes with the same answer (docs/peer-schema-design.md).
+pub(crate) fn edit_as_the_hub(
+    db: &mut Ydb,
+    schema: Arc<SchemaSet>,
+    entry: Entry,
+) -> Result<(), EditError> {
+    let mut store = TreeStore::checked("", schema.clone(), false);
+    std::mem::swap(&mut store.db, db);
+    store.db.share_schema(schema);
+    let done = store.edit(&[entry]).map(drop);
+    store.db.drop_schema();
+    std::mem::swap(&mut store.db, db);
+    done
+}
+
 /// The operations of the hub on the data of one datastore. A path is a list of segments;
 /// the empty list is the root.
 pub(crate) trait Backend: Send {
@@ -198,6 +215,13 @@ enum Checks {
 /// peer needs the tags to merge the value as this tree does (docs/local-data-design.md).
 pub(crate) fn with_tags(node: &Node, v: &Value) -> Value {
     let inner = match v {
+        // One value of a leaf-list is one more value of it, not a leaf.
+        Value::Scalar(text)
+            if !text.is_empty()
+                && matches!(node.schema(), Some(crate::yang::Schema::LeafList { .. })) =>
+        {
+            Value::List(vec![v.clone()])
+        }
         Value::Scalar(_) => return v.clone(),
         Value::Tagged(_, v) => return with_tags(node, v),
         Value::Map(m) => Value::Map(

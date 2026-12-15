@@ -153,7 +153,7 @@ impl Hub {
 }
 
 /// The answer for an edit that the store refused.
-pub(super) fn refused(e: EditError) -> Fault {
+pub(crate) fn refused(e: EditError) -> Fault {
     let (code, detail) = match &e {
         EditError::Exists(p) => (
             Code::Exists,
