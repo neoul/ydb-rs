@@ -30,6 +30,8 @@ usage: yhub [options]
       --lease-min MS      shortest lease (default 1000)
       --lease-max MS      longest lease (default 60000)
       --heartbeat MS      ping a peer that heard nothing for this long (default 3000)
+      --preempt-grace MS  after the start, follow the priority of each claim for this
+                          long: a claim with preempt false does not wait (default 10000)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
   -d, --daemon            run in the background
       --pid-file FILE     write the process id here (removed at exit)
@@ -194,6 +196,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--lease-min" => o.lease_min_ms = num(val()?)?,
             "--lease-max" => o.lease_max_ms = num(val()?)?,
             "--heartbeat" => o.heartbeat_ms = num(val()?)?,
+            "--preempt-grace" => o.preempt_grace_ms = num(val()?)?,
             "--max-frame" => o.max_frame = num(val()?)? as usize,
             "-d" | "--daemon" => daemon = true,
             "--pid-file" => pid_file = Some(absolute(&val()?)?),

@@ -228,7 +228,8 @@ pub enum Request {
         /// `remove`, `stale` or `keep`.
         on_lost: String,
         /// `false`: after the peer connected again, the claim does not take the path
-        /// from an owner that is alive (docs/preempt-design.md).
+        /// from an owner that is alive. A hub that started a short time ago follows the
+        /// priority (docs/preempt-design.md).
         preempt: bool,
     },
     /// [`Peer::unclaim`].
@@ -1454,6 +1455,10 @@ impl Peer {
     /// after it lost its connection does not take the path from an owner that is alive.
     /// It waits until no other claim is the owner (docs/preempt-design.md). The first
     /// claim follows its priority.
+    ///
+    /// `preempt` is only about a claim that the peer makes again. After a hub starts again,
+    /// each peer connects again. For the first 10 s (`preempt_grace_ms` of the hub), the hub
+    /// then follows the priority, so the order of the connections does not decide the owner.
     pub fn claim_with(
         &mut self,
         datastore: &str,

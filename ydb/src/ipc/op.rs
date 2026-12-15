@@ -121,7 +121,8 @@ pub(crate) enum Operation {
         priority: i64,
         on_lost: OnLost,
         /// `false`: with `restore`, the claim does not take the path from an owner that
-        /// is alive (docs/preempt-design.md).
+        /// is alive. It has an effect only on a claim that a peer makes again, and not in
+        /// the first time after the start of the hub (docs/preempt-design.md).
         preempt: bool,
         /// The peer makes this claim again after it lost its connection.
         restore: bool,

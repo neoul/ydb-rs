@@ -528,6 +528,9 @@ pub(crate) struct HubConfig {
     pub lease_min_ms: u64,
     pub lease_max_ms: u64,
     pub heartbeat_ms: u64,
+    /// For this time after its start, the hub does not let a claim wait
+    /// (docs/preempt-design.md).
+    pub preempt_grace_ms: u64,
     pub max_frame: usize,
     pub features: Vec<String>,
     pub datastores: Vec<Datastore>,
@@ -543,6 +546,7 @@ impl Default for HubConfig {
             lease_min_ms: 1_000,
             lease_max_ms: 60_000,
             heartbeat_ms: 3_000,
+            preempt_grace_ms: 10_000,
             max_frame: STANDARD_MAX_FRAME,
             features: Vec::new(),
             datastores: Vec::new(),

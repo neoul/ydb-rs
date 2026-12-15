@@ -64,6 +64,8 @@ preempts (priority 255, §8.3.2). This design has no such claim.
   today (longest prefix).
 - Without `restore`, `preempt` does nothing. So the first claim of a program follows its
   priority.
+- For the time `preempt_grace_ms` after its start (default 10 s, `yhub --preempt-grace`),
+  the hub lets no claim wait. See "A hub that starts again".
 
 | Case | Owner |
 |---|---|
@@ -72,11 +74,31 @@ preempts (priority 255, §8.3.2). This design has no such claim.
 | then backup comes again (5, `restore`) | primary. backup has the lower priority |
 | backup (5) owns. primary (10, `preempt: true`) comes with `restore` | primary, as today |
 | backup (5) owns, primary (10) waits. A third provider (7) claims for the first time | the third provider. primary waits as long as one claim that does not wait is alive |
-| the hub started again and has no claim. primary (10, `preempt: false`) comes with `restore` | primary. No other peer owns the path |
-| then backup (5, `preempt: false`) comes with `restore` | primary. backup has the lower priority |
+| the hub started again and has no claim. backup (5, `preempt: false`) comes with `restore` | backup. No other peer owns the path |
+| then primary (10, `preempt: false`) comes with `restore`, in the time `preempt_grace_ms` | primary. The hub follows the priority |
+| the same, but primary comes after that time | backup. primary waits |
 
-After a hub started again, the peer that comes first owns the path until a claim with a
-higher priority that does not wait comes.
+## A hub that starts again
+
+The name `preempt` says less than the field does: it is only about a claim that a peer
+makes again (owner, 2026-12-15: the name stays).
+
+A hub that starts again has no claims. Each peer connects again and sets `restore`. The
+hub cannot know which peer was the owner before. Without one more rule, the peer that
+connects first is the owner, and a primary that comes 0.1 s later waits until the backup is
+lost.
+
+So the hub follows the priority for the time `preempt_grace_ms` after its start. A claim
+with `preempt: false` does not wait in that time. The owner can change in that time, each
+time a claim with a higher priority comes. After that time, a claim that comes with
+`restore` and `preempt: false` waits.
+
+- The default is 10 s. A peer waits 5 s at the most between two tries to connect again
+  ([reconnect-design.md](reconnect-design.md)). So a peer that is alive comes in that time
+  if the hub is away for a short time. The time is not measured with real programs.
+- With 0, the hub has no such time. Then the peer that connects first is the owner.
+- A peer that loses its connection in that time and comes back also takes the path by its
+  priority.
 
 ## The provider learns its state
 
@@ -133,6 +155,9 @@ with a real hub that stops and starts again shows the events `Owner` of two peer
 test with two peers. Go and Node have a test of the event.
 
 ## Remaining work
+
+- A hub that started a short time ago follows the priority for each claim, also for a peer
+  that lost only its own connection in that time.
 
 - Go and Node have no test of `preempt: false` with a hub that starts again. Their peers
   connect again by themselves, so the test cannot choose which one comes first.

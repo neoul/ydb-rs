@@ -707,6 +707,11 @@ fn owner_of(i: &Incoming, state: bool) -> bool {
 
 #[test]
 fn a_claim_without_preempt_does_not_take_the_path_back_after_a_loss() {
+    // the new hub lets a claim wait at once
+    let owner = || HubOptions {
+        preempt_grace_ms: 0,
+        ..owner()
+    };
     for preempt in [false, true] {
         let addr = address();
         let hub = run(&addr, owner());
@@ -761,4 +766,38 @@ fn a_claim_without_preempt_does_not_take_the_path_back_after_a_loss() {
         let now = primary.get("main", "/svc/by").unwrap().yaml;
         assert_eq!(now.as_deref(), Some("primary\n"));
     }
+}
+
+#[test]
+fn a_hub_that_started_a_short_time_ago_gives_the_path_to_the_higher_priority() {
+    // The default: for 10 s after its start, the hub follows the priority.
+    let addr = address();
+    let hub = run(&addr, owner());
+    let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
+    primary
+        .claim_with("main", "/svc", 10, "stale", false)
+        .unwrap();
+    backup
+        .claim_with("main", "/svc", 5, "stale", false)
+        .unwrap();
+    until(&mut backup, |i| owner_of(i, false));
+    drop(hub);
+    until(&mut primary, lost);
+    until(&mut backup, lost);
+
+    // the backup connects first, but the primary gets the path back
+    let _hub = run(&addr, owner());
+    until(&mut backup, connected);
+    backup.merge("main", "/svc/by", "backup", false).unwrap();
+    let events = until(&mut primary, connected);
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
+        "{events:?}"
+    );
+    until(&mut backup, |i| owner_of(i, false));
+    primary.merge("main", "/svc/by", "primary", false).unwrap();
+    assert_eq!(
+        code(backup.merge("main", "/svc/by", "backup", false)),
+        "not_owner"
+    );
 }

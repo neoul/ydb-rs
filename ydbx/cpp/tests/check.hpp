@@ -61,7 +61,8 @@ public:
             // a check that fails ends the test without destructors: the hub goes too
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             std::freopen("/dev/null", "w", stderr);
-            execl(yhub, yhub, "-l", addr.c_str(), "--schema", schema.c_str(), "-D", "main",
+            execl(yhub, yhub, "-l", addr.c_str(), "--preempt-grace", "0", "--schema",
+                  schema.c_str(), "-D", "main",
                   "-D", "shared:write_permission=any", "-D", running.c_str(), "-D",
                   candidate.c_str(), static_cast<char *>(nullptr));
             std::_Exit(127);

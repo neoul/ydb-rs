@@ -29,7 +29,9 @@ extern "C" {
 #define YDBX_LOCAL 2u      /* keep the data in the peer, for ydbx_read */
 #define YDBX_NO_INITIAL 4u /* no content of now, only what changes (not with YDBX_LOCAL) */
 /* Flag of ydbx_claim and of a ydbx_request of kind YDBX_REQ_CLAIM: the claim that the peer
- * makes again after a loss does not take the path from an owner that is alive. */
+ * makes again after a loss does not take the path from an owner that is alive. The flag
+ * is only about a claim that the peer makes again. A hub that started a short time ago
+ * (10 s, its option preempt_grace_ms) follows the priority. */
 #define YDBX_NO_PREEMPT 8u
 
 typedef struct ydbx_peer ydbx_peer;
