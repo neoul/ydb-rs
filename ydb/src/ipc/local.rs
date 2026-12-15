@@ -2,7 +2,9 @@
 //! local subscriptions, in one tree for each datastore.
 //!
 //! The trees have no schema. The payloads of the hub have the tags of the lists, so a
-//! tree merges them as the tree of the hub does.
+//! tree merges them as the tree of the hub does. A local subscription keeps the cut of the
+//! schema that the hub sends, for the check of a write without a connection
+//! (docs/peer-schema-design.md).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -13,9 +15,10 @@ use super::hub::store::{node_of, value_of_json, with_tags};
 use super::message::Code;
 use super::op::{Change, EditKind};
 use super::wire::{self, Value};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorDetail, Result};
 use crate::node::Node;
 use crate::path::{Path, Seg};
+use crate::schema::SchemaSet;
 use crate::{yang, Ydb};
 
 /// A local subscription: its number and its pattern.
@@ -28,6 +31,47 @@ struct Kept {
     /// The content of now came one time or more. Before that, the peer does not know the
     /// data of the hub, so it does not hold the data.
     synced: bool,
+    /// The cut of the schema for the pattern, if the hub sent one
+    /// (docs/peer-schema-design.md).
+    cut: Option<Cut>,
+    /// The hub of this connection told the cut, or that the peer has it.
+    told: bool,
+}
+
+/// The cut of a schema, as a schema that checks a write.
+struct Cut {
+    digest: String,
+    schema: SchemaSet,
+}
+
+/// The refusal of a write into the local data: what the hub gives for the same write.
+pub(crate) struct Refused {
+    pub code: Code,
+    pub message: String,
+    pub detail: Option<Box<ErrorDetail>>,
+}
+
+impl From<(Code, String)> for Refused {
+    fn from((code, message): (Code, String)) -> Refused {
+        Refused {
+            code,
+            message,
+            detail: None,
+        }
+    }
+}
+
+/// What a schema refuses is `invalid`, with the tag and the path of the refusal.
+fn refused_by_schema(e: Error) -> Refused {
+    let detail = match &e {
+        Error::Constraint(issue) => ErrorDetail::from(&**issue),
+        other => ErrorDetail::from(other),
+    };
+    Refused {
+        code: Code::Invalid,
+        message: e.message(),
+        detail: Some(Box::new(detail)),
+    }
 }
 
 struct Tree {
@@ -101,8 +145,8 @@ fn plain_sequence(v: &Value) -> bool {
 
 impl Tree {
     /// One change of an edit that the peer applies without the hub.
-    fn write(&mut self, change: &Change) -> std::result::Result<(), (Code, String)> {
-        let bad = |message: String| (Code::BadValue, message);
+    fn write(&mut self, change: &Change) -> std::result::Result<(), Refused> {
+        let bad = |message: String| Refused::from((Code::BadValue, message));
         let parts = parse_path(&change.path).map_err(bad)?;
         let text = to_string(&parts);
         let at = Path::parse(&text).map_err(|e| bad(e.to_string()))?;
@@ -112,10 +156,10 @@ impl Tree {
         };
         match change.kind {
             EditKind::Create if node.is_some() => {
-                return Err((Code::Exists, format!("data exists at `{text}`")))
+                return Err((Code::Exists, format!("data exists at `{text}`")).into())
             }
             EditKind::Delete if node.is_none() => {
-                return Err((Code::Missing, format!("data is missing at `{text}`")))
+                return Err((Code::Missing, format!("data is missing at `{text}`")).into())
             }
             EditKind::Remove if node.is_none() => return Ok(()),
             _ => {}
@@ -138,16 +182,29 @@ impl Tree {
                     return Err((
                         Code::Invalid,
                         format!("`{text}` is a key of its list entry"),
-                    ));
+                    )
+                        .into());
                 }
+            }
+        }
+        let value = value.filter(|_| change.kind.has_payload());
+        let mut new = value.as_ref().map(node_of);
+        // the check of the hub, with the cut of the schema that the hub sent
+        let held = |k: &&Kept| holds(&k.pattern, &parts);
+        if let Some(cut) = self.kept.iter().find(held).and_then(|k| k.cut.as_ref()) {
+            cut.schema.check_path(&at).map_err(refused_by_schema)?;
+            if let Some(node) = &mut new {
+                cut.schema
+                    .annotate(node, &at, true)
+                    .map_err(refused_by_schema)?;
             }
         }
         if delete || (change.kind == EditKind::Replace && node.is_some()) {
             self.delete(&parts);
         }
-        if let (true, Some(v)) = (change.kind.has_payload(), value) {
+        if let Some(node) = new {
             self.db
-                .put(if parts.is_empty() { "/" } else { &text }, node_of(&v))
+                .put(if parts.is_empty() { "/" } else { &text }, node)
                 .map_err(|e| bad(e.to_string()))?;
         }
         Ok(())
@@ -260,6 +317,8 @@ impl Local {
             pattern,
             again: false,
             synced: false,
+            cut: None,
+            told: false,
         });
     }
 
@@ -281,6 +340,41 @@ impl Local {
         let all = self.trees.values_mut().flat_map(|t| t.kept.iter_mut());
         for k in all.filter(|k| k.sub == sub) {
             k.again = true;
+            k.told = false;
+        }
+    }
+
+    /// The digest of the cut that the local subscription `sub` has.
+    pub(crate) fn digest(&self, sub: u64) -> Option<String> {
+        let mut kept = self.trees.values().flat_map(|t| &t.kept);
+        let cut = kept.find(|k| k.sub == sub)?.cut.as_ref()?;
+        Some(cut.digest.clone())
+    }
+
+    /// The hub sent the cut of the schema for `sub`. Without `nodes`, the hub has the cut
+    /// of `digest`, and the peer keeps the one that it has if it is that one.
+    pub(crate) fn schema(&mut self, sub: u64, digest: String, nodes: Option<&Value>) {
+        let all = self.trees.values_mut().flat_map(|t| t.kept.iter_mut());
+        for k in all.filter(|k| k.sub == sub) {
+            k.told = true;
+            match nodes {
+                None if k.cut.as_ref().is_some_and(|c| c.digest == digest) => {}
+                None => k.cut = None,
+                Some(nodes) => {
+                    let mut cut = Node::map();
+                    cut.insert("nodes", node_of(nodes));
+                    k.cut = match SchemaSet::from_cut(&cut) {
+                        Ok(schema) => Some(Cut {
+                            digest: digest.clone(),
+                            schema,
+                        }),
+                        Err(e) => {
+                            log::warn!("ypeer: local data: {e}");
+                            None
+                        }
+                    };
+                }
+            }
         }
     }
 
@@ -296,6 +390,10 @@ impl Local {
             tree.renew(sub);
             for k in tree.kept.iter_mut().filter(|k| k.sub == sub) {
                 k.synced = true;
+                // the hub of this connection has no schema, or its cut is too large
+                if !k.told {
+                    k.cut = None;
+                }
             }
         }
     }
@@ -325,8 +423,8 @@ impl Local {
         &mut self,
         datastore: &str,
         changes: &[Change],
-    ) -> std::result::Result<(), (Code, String)> {
-        let bad = |message: String| (Code::BadValue, message);
+    ) -> std::result::Result<(), Refused> {
+        let bad = |message: String| Refused::from((Code::BadValue, message));
         let tree = self
             .trees
             .get_mut(datastore)

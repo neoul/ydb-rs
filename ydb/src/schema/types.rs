@@ -126,6 +126,12 @@ pub struct Type {
     pub require_instance: bool,
     /// Reject Unicode noncharacters in a `string` value (YANG 1.1, RFC 7950 §9.4).
     pub reject_noncharacters: bool,
+    /// identityref: each text that the type accepts. Only a type from the cut of a schema
+    /// has it (docs/peer-schema-design.md). It is then used in place of `bases`.
+    pub allowed: Option<Vec<String>>,
+    /// leafref: the type of the leaf that the path points to. Only a type from the cut of
+    /// a schema has it. It is then used in place of `path`.
+    pub target: Option<Box<Type>>,
 }
 
 impl Type {
@@ -150,6 +156,8 @@ impl Type {
             path: None,
             require_instance: true,
             reject_noncharacters: false,
+            allowed: None,
+            target: None,
         }
     }
 
@@ -279,15 +287,23 @@ impl Type {
                 .into());
             }
             LeafType::Leafref => {
-                return match &self.path {
-                    Some(p) => env.leafref(p, v).map_err(TypeError::from),
-                    None => Ok(()),
+                return match (&self.target, &self.path) {
+                    // the app-tag of the other leaf is not that of this one
+                    (Some(t), _) => t.check(v, env).map_err(|e| TypeError::from(e.message)),
+                    (None, Some(p)) => env.leafref(p, v).map_err(TypeError::from),
+                    (None, None) => Ok(()),
                 };
             }
             LeafType::Identityref => {
+                if let Some(allowed) = &self.allowed {
+                    return match allowed.iter().any(|a| a == v) {
+                        true => Ok(()),
+                        false => Err(format!("`{v}` is not an identity of this leaf").into()),
+                    };
+                }
                 return env
                     .identity(v, &self.bases, &self.module)
-                    .map_err(TypeError::from)
+                    .map_err(TypeError::from);
             }
             _ => {}
         }

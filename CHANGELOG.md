@@ -10,6 +10,19 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **The cut of a schema.** `SchemaSet::cut(pattern)` gives the part of a schema that a
+  subscription pattern can match, as a tree of plain values. `SchemaSet::from_cut` builds a
+  schema from it that checks a value as the first one does (type, `range`, `length`,
+  `pattern`, list keys, unknown node). An `identityref` has the texts that it accepts, and
+  a `leafref` has the type of its target (RFC 7950 §9.9). `Type` has the new members
+  `allowed` and `target`. See `docs/peer-schema-design.md`.
+- **A peer checks a write while its connection is lost.** `subscribe` has the field
+  `schema`, and the hub sends the cut of the schema in a `notify` of the kind `schema`
+  before the content. A local subscription of `Peer` asks for it. A write without a
+  connection that has an unknown node or a wrong value now fails at once with the code
+  `invalid`, and with the tag and the path that the hub gives. Before, the hub refused it
+  when the peer connected again, with all the writes of that claim. At a restore the peer
+  sends the digest of its cut, and the hub does not send the same cut again.
 - **A claim that does not take the ownership back.** `claim` has the field `preempt`. With
   `false`, the claim that a peer makes again after a loss waits behind a provider that is
   alive, also with a higher priority (the name is from RFC 9568 §6.1, `Preempt_Mode`). The

@@ -103,7 +103,9 @@ A subscription without `local` works as today.
 
 ## Rules of the local tree
 
-- There is one tree for each datastore. It has no schema.
+- There is one tree for each datastore. It has no schema. A local subscription keeps the
+  cut of the schema that the hub sends, and the peer checks a write without a connection
+  with it ([peer-schema-design.md](peer-schema-design.md)).
 - A local pattern can have each wildcard of a subscription (owner).
 - The tree holds only what a local pattern matches. The hub can send more than the pattern,
   so the peer cuts off the rest. The key leaves of a list entry stay. A read of a path

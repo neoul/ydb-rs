@@ -351,6 +351,7 @@ fn subscribe(datastore: &str, pattern: &str, initial: bool) -> Operation {
         path: pattern.into(),
         initial,
         tags: false,
+        schema: None,
     }
 }
 
@@ -361,6 +362,7 @@ fn subscribe_tagged(pattern: &str) -> Operation {
         path: pattern.into(),
         initial: true,
         tags: true,
+        schema: None,
     }
 }
 
@@ -1650,6 +1652,11 @@ const OPS: &str = "module o { yang-version 1.1; namespace urn:o; prefix o;
 /// A hub whose datastore `main` has the schema `OPS`, with an owner of everything and the
 /// entry `a`.
 fn ops() -> (Sim, u64, String, u64) {
+    ops_with(HubConfig::default().max_frame)
+}
+
+/// [`ops`] with the largest message `max_frame`.
+fn ops_with(max_frame: usize) -> (Sim, u64, String, u64) {
     let dir = std::env::temp_dir().join(format!(
         "ydb-hub-ops-{}-{:?}",
         std::process::id(),
@@ -1672,6 +1679,7 @@ fn ops() -> (Sim, u64, String, u64) {
             message_defaults: "keep".into(),
             commit_to: None,
         }],
+        max_frame,
         ..HubConfig::default()
     };
     let mut s = Sim::with(HubConfig::default());
@@ -2617,4 +2625,152 @@ fn of_two_parts_of_other_owners_only_the_changed_one_is_refused_or_put_back() {
     let (changes, _) = drain(&mut s, ui);
     assert!(changes.iter().all(|(p, _)| p != "/a/b"), "{changes:?}");
     assert_eq!(changes.last(), Some(&("/a/c".to_owned(), false)));
+}
+
+/// A subscription that asks for the cut of the schema (docs/peer-schema-design.md).
+fn subscribe_with_schema(pattern: &str, schema: Option<&str>) -> Operation {
+    Operation::Subscribe {
+        datastore: "main".into(),
+        path: pattern.into(),
+        initial: true,
+        tags: true,
+        schema: schema.map(str::to_owned),
+    }
+}
+
+impl Sim {
+    /// The message `schema` that comes next for the subscription `sub` of `c`.
+    #[track_caller]
+    fn schema(&mut self, c: u64, sub: u64) -> (String, Option<Value>) {
+        match self.take(c) {
+            Message::Notify {
+                sub: of,
+                notice: Notice::Schema { digest, nodes },
+            } if of == sub => (digest, nodes),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The content of now and its end come next for the subscription `sub` of `c`.
+    #[track_caller]
+    fn content(&mut self, c: u64, sub: u64) {
+        let first = self.take(c);
+        assert!(
+            matches!(&first, Message::Notify { sub: of, notice: Notice::Change { .. } } if *of == sub),
+            "{first:?}"
+        );
+        let then = self.take(c);
+        assert!(
+            matches!(&then, Message::Notify { sub: of, notice: Notice::Synced } if *of == sub),
+            "{then:?}"
+        );
+    }
+}
+
+#[test]
+fn a_subscription_that_asks_for_it_gets_the_cut_of_the_schema_before_the_content() {
+    let (mut s, _fan, _, ui) = ops();
+    s.ask(
+        ui,
+        Some(3),
+        subscribe_with_schema("/ports/port/*/name", Some("true")),
+    );
+    s.ack_ok(ui, 3);
+    let (digest, nodes) = s.schema(ui, 3);
+    s.content(ui, 3);
+    s.none(ui);
+    assert_eq!(digest.len(), 16, "{digest}");
+    // the cut is that of the schema of the datastore, for the pattern
+    let mut cut = crate::node::Node::map();
+    cut.insert("nodes", store::node_of(&nodes.unwrap()));
+    let schema = crate::schema::SchemaSet::from_cut(&cut).unwrap();
+    let names: Vec<&str> = schema.roots().iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["ports"]);
+    let port = &schema.roots()[0].children[0];
+    assert_eq!((port.name.as_str(), port.children.len()), ("port", 1));
+    // another pattern has another cut, so another digest
+    s.ask(
+        ui,
+        Some(4),
+        subscribe_with_schema("/ports/**", Some("true")),
+    );
+    s.ack_ok(ui, 4);
+    let (other, nodes) = s.schema(ui, 4);
+    assert!(other != digest && nodes.is_some());
+}
+
+#[test]
+fn the_hub_does_not_send_a_cut_that_the_peer_has() {
+    let (mut s, _fan, _, ui) = ops();
+    s.ask(
+        ui,
+        Some(3),
+        subscribe_with_schema("/ports/**", Some("true")),
+    );
+    s.ack_ok(ui, 3);
+    let (digest, nodes) = s.schema(ui, 3);
+    assert!(nodes.is_some());
+    s.content(ui, 3);
+    // the peer has the cut with this digest: the hub sends the digest only
+    s.ask(
+        ui,
+        Some(4),
+        subscribe_with_schema("/ports/**", Some(&digest)),
+    );
+    s.ack_ok(ui, 4);
+    assert_eq!(s.schema(ui, 4), (digest.clone(), None));
+    s.content(ui, 4);
+    // the peer has another cut: the hub sends its cut
+    s.ask(
+        ui,
+        Some(5),
+        subscribe_with_schema("/ports/**", Some("0000000000000000")),
+    );
+    s.ack_ok(ui, 5);
+    assert_eq!(s.schema(ui, 5), (digest, nodes));
+}
+
+#[test]
+fn a_subscription_gets_no_cut_if_it_does_not_ask_or_if_there_is_no_schema() {
+    let (mut s, _fan, _, ui) = ops();
+    s.ask(ui, Some(3), subscribe_with_schema("/ports/**", None));
+    s.ack_ok(ui, 3);
+    s.content(ui, 3);
+    s.none(ui);
+    // a datastore without a schema
+    let mut s = Sim::new();
+    let (p, _) = s.provider("p");
+    let (ui, _) = s.consumer("ui");
+    s.claim(p, 1, "/a", 0, OnLost::Stale);
+    s.ack_ok(p, 1);
+    s.write(p, None, "/a/x", "1");
+    s.ask(ui, Some(3), subscribe_with_schema("/a/**", Some("true")));
+    s.ack_ok(ui, 3);
+    s.content(ui, 3);
+    s.none(ui);
+}
+
+#[test]
+fn a_cut_that_is_too_large_for_one_message_is_not_sent() {
+    let (mut s, _fan, _, _) = ops_with(256);
+    let (ui, _) = s.consumer("small");
+    // the cut of one leaf fits
+    s.ask(
+        ui,
+        Some(3),
+        subscribe_with_schema("/ports/limit", Some("true")),
+    );
+    s.ack_ok(ui, 3);
+    assert!(s.schema(ui, 3).1.is_some());
+    s.content(ui, 3);
+    // the cut of all does not: the subscription works without it
+    s.ask(
+        ui,
+        Some(4),
+        subscribe_with_schema("/ports/port/*/name", Some("true")),
+    );
+    s.ack_ok(ui, 4);
+    s.content(ui, 4);
+    s.none(ui);
+    assert!(s.closed.is_empty());
 }

@@ -21,6 +21,7 @@
 
 mod cbor;
 mod compile;
+mod cut;
 mod data;
 mod json;
 pub mod parse;
