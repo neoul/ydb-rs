@@ -33,6 +33,9 @@ yhub --yang-path /usr/share/yang \
   without a schema refuses the key.
 - All features are on.
 - `yhub` does not start if a module does not load, or if a datastore names an unknown schema.
+- `yhub` does not start if the schema of a datastore nests too deep: more than 28 containers,
+  one in the other. A `choice` and a `case` count as a container. The reason is the cut of
+  the schema for a peer ([peer-schema-design.md](peer-schema-design.md)).
 
 The library gets `HubOptions::schemas` (a name, the files, the search directories) and
 `DatastoreSpec::validate`.

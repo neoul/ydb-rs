@@ -977,22 +977,40 @@ fn a_write_without_a_connection_needs_a_subscription_that_holds_its_path() {
 }
 
 #[test]
-fn a_local_subscription_works_with_a_schema_that_nests_deep() {
-    let addr = address();
+fn a_hub_does_not_start_with_a_schema_that_nests_too_deep() {
     let dir = std::env::temp_dir().join(format!("ydb-reconnect-deep-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut module = String::from("module dev { yang-version 1.1; namespace urn:dev; prefix d;\n");
-    for i in 0..40 {
-        module.push_str(&format!("container c{i} {{ "));
-    }
-    module.push_str("leaf v { type uint8; }");
-    module.push_str(&" }".repeat(41));
-    let _hub = run(&addr, with_module(&dir, &module, None));
+    let module = |depth: usize| {
+        let mut text =
+            String::from("module dev { yang-version 1.1; namespace urn:dev; prefix d;\n");
+        for i in 0..depth {
+            text.push_str(&format!("container c{i} {{ "));
+        }
+        text.push_str("leaf v { type uint8; }");
+        text.push_str(&" }".repeat(depth + 1));
+        text
+    };
+    let e = HubServer::new(with_module(&dir, &module(40), None))
+        .err()
+        .unwrap();
+    assert!(e.to_string().contains("nests too deep"), "{e}");
+    // a schema that is not too deep: the local subscription has its cut
+    let addr = address();
+    let hub = run(&addr, with_module(&dir, &module(28), None));
     let mut p = again(&addr, "p");
     p.claim("main", "/c0", 0, "stale").unwrap();
-    let local = p.subscribe("main", "/c0/**", SubOptions::local()).unwrap();
-    assert!(local > 0);
-    p.merge("main", "/c0/c1/c2", "{}", false).unwrap();
+    p.subscribe("main", "/c0/**", SubOptions::local()).unwrap();
+    drop(hub);
+    until(&mut p, lost);
+    let deep = format!(
+        "/c{}/v",
+        (0..28)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("/c")
+    );
+    p.merge("main", &deep, "7", false).unwrap();
+    assert_eq!(code(p.merge("main", &deep, "much", false)), "invalid");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1077,6 +1095,60 @@ fn step(p: &mut Peer, (op, path, yaml): Step, read: bool) -> (Option<Refusal>, O
         false => p.get("main", "/ifs").unwrap().yaml,
     };
     (answer, data)
+}
+
+/// The writes for a datastore without a schema. The peer has no cut there.
+const PLAIN_STEPS: &[Step] = &[
+    ("merge", "/ifs/host", "r1"),
+    ("merge", "/ifs/if[name=e0]/mtu", "1500"),
+    ("merge", "/ifs/if[name=e0]/name", "e9"),
+    ("merge", "/ifs/if[nam=e0]/mtu", "1500"),
+    ("merge", "/ifs/host/x", "1"),
+    ("merge", "/ifs/if[name=e1]", "{mtu: 9}"),
+    ("create", "/ifs/host", "r5"),
+    ("create", "/ifs/kind", "cat"),
+    ("delete", "/ifs/none", ""),
+    ("remove", "/ifs/none", ""),
+    ("delete", "/ifs/kind", ""),
+    ("delete", "/ifs/kind", ""),
+    ("delete", "/ifs/if[name=e0]/mtu", ""),
+    ("replace", "/ifs/if[name=e1]", "{mode: trunk}"),
+    ("replace", "/ifs/host", "r6"),
+    ("delete", "/ifs/if[name=e1]", ""),
+    ("delete", "/ifs/if[name=e1]", ""),
+];
+
+#[test]
+fn without_a_schema_the_hub_and_a_peer_without_a_connection_give_the_same_answers() {
+    let addr = address();
+    let hub = run(&addr, owner());
+    let mut p = again(&addr, "p");
+    p.claim("main", "/ifs", 0, "stale").unwrap();
+    let of_hub: Vec<_> = PLAIN_STEPS
+        .iter()
+        .map(|s| step(&mut p, *s, false))
+        .collect();
+    assert!(
+        of_hub.iter().filter(|r| r.0.is_some()).count() >= 6,
+        "{of_hub:?}"
+    );
+    p.remove("main", "/ifs").unwrap();
+    p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    drop(hub);
+    until(&mut p, lost);
+    let of_peer: Vec<_> = PLAIN_STEPS.iter().map(|s| step(&mut p, *s, true)).collect();
+    let mut wrong = Vec::new();
+    for ((s, hub), peer) in PLAIN_STEPS.iter().zip(&of_hub).zip(&of_peer) {
+        if hub != peer {
+            wrong.push(format!("{s:?}\n  hub:  {hub:?}\n  peer: {peer:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]

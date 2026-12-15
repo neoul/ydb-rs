@@ -103,9 +103,10 @@ type. A level is a list of pairs.
   has the digest and no `nodes`, and the peer keeps its cut.
 - The cut must fit in one message (`max_frame`). If it does not, the hub sends no cut and
   the subscription works without one.
-- The cut must not nest deeper than the reader of a peer takes (64 levels). A node of the
-  schema is two levels. So a schema with more than 28 containers, one in the other, gets
-  no cut for the nodes below.
+- No cut nests deeper than the reader of a peer takes (64 levels). A node of the schema is
+  two levels of its cut, so a schema can have 28 containers, one in the other. The hub does
+  not start with a deeper schema, and its error names the deepest node
+  ([schema-datastore-design.md](schema-datastore-design.md)).
 - Only a peer with `reconnect` asks for the cut. Another peer does not write without a
   connection.
 - If no message `schema` comes before the end of the content of now, the peer drops the cut
@@ -126,7 +127,9 @@ type. A level is a list of pairs.
   ([ipc-design.md](ipc-design.md)).
 - A write with a connection goes to the hub. The peer does not check it.
 - Without a cut (no schema, a cut that is too large, or a cut that the peer cannot read),
-  a write is not checked.
+  the values of a write are not checked. The peer does the write with the code of the hub
+  for a datastore without a schema. So `exists`, `missing` and a wrong path get the code,
+  the tag and the path of such a hub.
 
 The hub checks all again at the restore. For a datastore with `validate: full`, the hub can
 still refuse there what the peer accepted (`must`, `when`, `mandatory`, `unique`,
@@ -172,9 +175,10 @@ that it accepts.
 - The schema of a cut uses the check code of `ydb/src/schema/` as it is. A type has the two
   members `allowed` and `target` for this.
 - The hub makes the cut again for each subscribe. It does not keep cuts.
-- A cut is a tree, so a deep schema gets no cut. A flat list of nodes has no such limit.
-- Without a cut, a refusal of the peer has the code only, and a wrong path is `bad_value`.
-  The hub gives a tag and a path there.
+- A cut is a tree, so the hub refuses a deep schema. A flat list of nodes has no such
+  limit.
+- A hub with a schema and a peer without a cut (the cut is too large): the hub gives
+  `invalid` for a wrong path, and the peer gives `bad_value`.
 - A write below the claim that no local subscription holds is `NotConnected`. The hub gives
   its own answer for it, for example `invalid` for a module name that the schema does not
   have.
