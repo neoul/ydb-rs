@@ -46,6 +46,7 @@ pub(crate) struct Output {
     pub modules: Vec<ModuleInfo>,
     pub roots: Vec<SNode>,
     pub ops: Vec<SNode>,
+    pub annotations: Vec<super::Annotation>,
     pub identities: HashMap<QName, Vec<QName>>,
     pub prefixes: HashMap<String, String>,
     pub warnings: Vec<Warning>,
@@ -724,6 +725,32 @@ impl<'a> Compiler<'a> {
                 );
             }
         }
+    }
+
+    /// The annotation that `md:annotation` `s` of `module` defines (RFC 7952 §3), or
+    /// `None` if its `if-feature` is false. Its `type` is mandatory.
+    fn annotation(
+        &mut self,
+        s: &'a Stmt,
+        frame: FrameId,
+        module: &str,
+    ) -> Option<super::Annotation> {
+        if !self.conditions_hold(s, frame) {
+            return None;
+        }
+        let Some(ts) = s.sub("type") else {
+            let m = format!("`md:annotation {}` has no `type`", s.arg());
+            self.warn(WarningKind::UnknownType, module, s.line, m);
+            return None;
+        };
+        let (ty, _) = self.resolve_type(ts, frame, module);
+        Some(super::Annotation {
+            module: module.to_owned(),
+            name: s.arg().to_owned(),
+            ty,
+            status: Status::parse(s.sub_arg("status").unwrap_or("current")),
+            description: s.sub_arg("description").map(str::to_owned),
+        })
     }
 
     /// Whether every `if-feature` of `s` holds.
@@ -1520,10 +1547,19 @@ pub(crate) fn compile(
     let mut ops = Vec::new();
     let mut augments = Vec::new();
     let mut deviations = Vec::new();
+    let mut annotations = Vec::new();
     for name in &names {
         let top = c.mods[name].top;
         for st in c.module_stmts(name) {
             for s in &st.subs {
+                if let Some((px, "annotation")) = s.keyword.split_once(':') {
+                    if c.module_of_prefix(top, px).as_deref() == Some("ietf-yang-metadata") {
+                        if let Some(a) = c.annotation(s, top, name) {
+                            annotations.push(a);
+                        }
+                        continue;
+                    }
+                }
                 match s.keyword.as_str() {
                     "rpc" | "notification" => c.node(s, top, name, true, &mut ops),
                     "augment" => {
@@ -1631,11 +1667,13 @@ pub(crate) fn compile(
     }
 
     let circular = circular_leafrefs(&roots);
+    annotations.sort_by(|a: &super::Annotation, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
     Output {
         features,
         modules,
         roots,
         ops,
+        annotations,
         identities,
         prefixes,
         warnings: {

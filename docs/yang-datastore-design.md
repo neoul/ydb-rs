@@ -110,13 +110,37 @@ RFC 8342 (NMDA):
   `intended`, `dynamic`, `system`, `learned`, `default`, `unknown`; a node without one takes
   its parent's origin, top-level nodes must have one). Both modules, with
   `ietf-yang-metadata` (RFC 7952), are kept in `docs/yang/` and load without
-  warnings (`ydb/tests/standard_modules.rs`), so the parser accepts `md:annotation`. Not
-  done: the `origin` annotation is not carried on data (metadata `@`, RFC 7951 §5.7, is
-  rejected on JSON input, see Phase 2) and RFC 7952 is not read.
+  warnings (`ydb/tests/standard_modules.rs`). The `origin` annotation can be carried on
+  data (see "Metadata annotations" below). Nothing sets it on its own: `operational` has no
+  origin from the system.
+
+## Metadata annotations (RFC 7952)
+
+- **Schema** (§3): each `md:annotation` of a loaded module gives an `Annotation` (module,
+  name, type, status) in `SchemaSet::annotations()`. One whose `if-feature` is false is not
+  there.
+- **Data** (§5.2, owner's decisions 2026-12-16): an annotation is kept in the node it
+  annotates (`Node::metadata`), not as a child. So validation, the subset of a schema and
+  the changes do not see it. A write with a YANG schema takes the keys of the JSON encoding
+  out of the data: `@` in a container or list entry, `@name` beside the leaf `name`, and
+  `@name` as one metadata object or null per entry beside the leaf-list `name`. It checks
+  that the schema defines each annotation (`module:name`) and that the value has its type.
+  A later write adds annotations or gives them new values.
+- **A change of an annotation alone is not a change** (owner, 2026-12-16): it gives no
+  change record, so no hook and no notification.
+- **Output only on request**: `dump` and the other reads give data without annotations.
+  `Ydb::dump_with_metadata` and `Node::with_metadata_keys` give the keys back, and a write
+  of that output gives the same annotations (`ydb/tests/annotations.rs`).
 
 ## Remaining work
 
 - The hub does not use `Yangdb`. It shares only `settle` with it.
+
+- **Limits of the metadata annotations** (RFC 7952): the JSON, XML and CBOR encodings do not
+  carry them yet; the hub and the peers do not carry them (the messages of the hub are
+  YAML without annotations, and the subset of a schema has no annotations, so a peer
+  refuses data with `@` keys); there is no way to remove one annotation; without a YANG
+  schema, an `@` key is data; the `origin` of `operational` is not set by the system.
 
 - **`status`** (RFC 7950 §7.21.2, `ydb/src/schema/status.rs`, `ydb/tests/schema_status.rs`).
   An obsolete node stays in the schema and accepts data. RFC 7950 says that it "SHOULD NOT

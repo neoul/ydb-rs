@@ -76,6 +76,21 @@ fn the_nmda_modules_define_the_datastore_identities_and_the_origin_annotation() 
 }
 
 #[test]
+fn ietf_origin_defines_the_annotation_origin() {
+    let s = loaded("ietf-origin@2018-02-14.yang");
+    let a = s
+        .annotations()
+        .iter()
+        .find(|a| a.name == "origin")
+        .expect("origin");
+    assert_eq!(a.module, "ietf-origin");
+    assert_eq!(a.ty.base, ydb::LeafType::Identityref);
+    assert!(loaded("ietf-interfaces@2018-02-20.yang")
+        .annotations()
+        .is_empty());
+}
+
+#[test]
 fn a_module_whose_import_is_not_on_the_search_path_is_refused() {
     // `load_file` searches the file's own directory, so copy the file alone.
     let alone = Path::new(env!("CARGO_TARGET_TMPDIR")).join("standard_modules_alone");

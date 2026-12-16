@@ -10,6 +10,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Metadata annotations** (RFC 7952 §3, §5.2): `SchemaSet::annotations()` gives each
+  `md:annotation` of the loaded modules. A write with a YANG schema reads the annotations
+  of the JSON form (`@` in a container or list entry, `@name` beside a leaf or leaf-list),
+  checks them, and keeps them in the node (`Node::metadata`, `Node::set_metadata`). They
+  are not data: a change of an annotation alone gives no change. `Ydb::dump_with_metadata`
+  and `Node::with_metadata_keys` output them.
+
 - **`status` of a schema node** (RFC 7950 §7.21.2): `SNode::status` and the type `Status`.
   An obsolete node stays in the schema and accepts data. A definition that references a
   definition of the same module with a lower status (`type`, `uses`, `base`, `if-feature`)

@@ -417,6 +417,22 @@ impl std::fmt::Display for Warning {
     }
 }
 
+/// A metadata annotation that `md:annotation` defines (RFC 7952 §3). An annotation
+/// whose `if-feature` is false is not in the schema.
+#[derive(Clone, Debug)]
+pub struct Annotation {
+    /// The module that defines it.
+    pub module: String,
+    /// The name of the annotation.
+    pub name: String,
+    /// The type of its value.
+    pub ty: types::Type,
+    /// `status` (RFC 7950 §7.21.2).
+    pub status: Status,
+    /// `description`.
+    pub description: Option<String>,
+}
+
 /// A set of compiled YANG modules.
 #[derive(Default)]
 pub struct SchemaSet {
@@ -425,6 +441,7 @@ pub struct SchemaSet {
     modules: Vec<ModuleInfo>,
     roots: Vec<SNode>,
     ops: Vec<SNode>,
+    annotations: Vec<Annotation>,
     identities: HashMap<QName, Vec<QName>>,
     prefixes: HashMap<String, String>,
     warnings: Vec<Warning>,
@@ -450,6 +467,20 @@ impl SchemaSet {
     /// An empty set.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The metadata annotations that the modules define (RFC 7952 §3), sorted by
+    /// module and name.
+    pub fn annotations(&self) -> &[Annotation] {
+        &self.annotations
+    }
+
+    /// The annotation `module:name`.
+    pub(crate) fn annotation(&self, qname: &str) -> Option<&Annotation> {
+        let (m, n) = qname.split_once(':')?;
+        self.annotations
+            .iter()
+            .find(|a| a.module == m && a.name == n)
     }
 
     /// Add a directory to look for imported and included modules in.
@@ -644,6 +675,7 @@ impl SchemaSet {
         self.modules = out.modules;
         self.roots = out.roots;
         self.ops = out.ops;
+        self.annotations = out.annotations;
         self.identities = out.identities;
         self.prefixes = out.prefixes;
         self.warnings = out.warnings;

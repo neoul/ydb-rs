@@ -60,12 +60,12 @@ pub use ipc::peer::{
     ReplyError, Request, SubOptions,
 };
 pub use names::Names;
-pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
+pub use node::{Children, Key, Kind, Metadata, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};
 pub use rpc_error::RpcError;
 pub use schema::{
-    Cbor, Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Status, Warning, WarningClass,
-    WarningKind, XValue, YangVersion,
+    Annotation, Cbor, Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Status, Warning,
+    WarningClass, WarningKind, XValue, YangVersion,
 };
 pub use yang::{LeafType, Schema};
 pub use yangdb::{Edit, EditOp, Insert, LockInfo, Store, Yangdb};

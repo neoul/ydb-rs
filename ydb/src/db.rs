@@ -798,6 +798,12 @@ impl Ydb {
         self.node(path).map(Node::to_yaml)
     }
 
+    /// The node at `path` as YAML, as `dump`, with its metadata annotations as keys
+    /// (RFC 7952 §5.2, see [`Node::with_metadata_keys`]). A write takes them back.
+    pub fn dump_with_metadata(&mut self, path: &str) -> Option<String> {
+        self.node(path).map(|n| n.with_metadata_keys().to_yaml())
+    }
+
     /// JSON of the subtree at `path`.
     pub fn to_json(&mut self, path: &str) -> Option<serde_json::Value> {
         self.node(path).map(Node::to_json)
