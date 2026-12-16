@@ -135,6 +135,14 @@ at least one success and one failure case (AGENTS.md).
   text, not in their canonical form (§9.9.5); a predicate on a key costs the length of the
   list (see "Cost"); RFC 7950 §14 `path-arg` is not checked, so a path that is more than
   the subset is evaluated as XPath (`ydb/tests/leafref_paths.rs`).
+- **`instance-identifier` (done 2026-12-16, RFC 7950 §9.13, §9.9.3):** a write checks the
+  form of the value (rule `instance-identifier` of §14). If `require-instance` is true,
+  `validate()` evaluates the value with the root as the context node and reports a value
+  that names no node. A prefix is a module name, and a step without a prefix is in the
+  module of the first step (RFC 7951 §6.11). Limits: the rule that a configuration leaf
+  names a configuration node (§9.13) is not checked; a member of a `union` is not checked;
+  a key predicate is not compared with the keys of the list, so a value that gives only a
+  part of the keys can name more than one entry (`ydb/tests/instance_identifier.rs`).
 - **User-visible gaps:** `SchemaSet::xpath` is Rust only. There is no CLI option.
 
 ## Cost of a step on a large list

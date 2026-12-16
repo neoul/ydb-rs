@@ -1004,7 +1004,62 @@ impl SchemaSet {
                     }
                 }
             }
+            // §9.13: the node an instance-identifier names must exist, if
+            // `require-instance` is true (§9.9.3).
+            let iid = child
+                .leaf_type()
+                .filter(|t| t.base == LeafType::InstanceIdentifier && t.require_instance);
+            if let (false, Some(_)) = (implicit, iid) {
+                let value = child.value().unwrap_or_default();
+                match self.instance_targets(tree, &child, &value) {
+                    Ok(0) => {
+                        let m = format!("instance-identifier `{value}` has no target");
+                        issue("data-missing", Some("instance-required"), m)
+                    }
+                    Ok(_) => {}
+                    // The form is checked when the value is written, so this is a
+                    // prefix that is not a module name.
+                    Err(e) => {
+                        let m = format!("instance-identifier `{value}` cannot be evaluated: {e}");
+                        issue("invalid-value", None, m)
+                    }
+                }
+            }
             self.v_xpath(tree, &child, out);
+        }
+    }
+
+    /// The number of nodes that the instance-identifier `value` of `leaf` names. The
+    /// context node is the root (RFC 7950 §9.13). A prefix is a module name, and a
+    /// step without a prefix is in the module of the first step (RFC 7951 §6.11).
+    fn instance_targets<'a>(
+        &'a self,
+        tree: &Tree<'a>,
+        leaf: &DNode<'a>,
+        value: &str,
+    ) -> Result<usize, String> {
+        let x = Xpath::parse(value).map_err(|e| e.to_string())?;
+        let first = value
+            .trim_start_matches('/')
+            .split(['/', '['])
+            .next()
+            .and_then(|s| s.split_once(':'))
+            .map(|(p, _)| p.to_owned());
+        let module = first
+            .or_else(|| leaf.module().map(str::to_owned))
+            .unwrap_or_default();
+        let names = self
+            .modules()
+            .iter()
+            .map(|m| (m.name.clone(), m.name.clone()))
+            .collect();
+        let saved = tree.scope.borrow().clone();
+        *tree.scope.borrow_mut() = Rc::new(Scope::new(&module, names));
+        let r = self.eval_in(tree, &DNode::root(leaf.0.tree), &x);
+        *tree.scope.borrow_mut() = saved;
+        match r.map_err(|e| e.to_string())? {
+            Value::NodeSet(nodes) => Ok(nodes.len()),
+            _ => Err("the value does not select nodes".to_owned()),
         }
     }
 

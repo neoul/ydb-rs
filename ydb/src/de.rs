@@ -53,7 +53,7 @@ impl de::Error for DeError {
 
 type R<T> = std::result::Result<T, DeError>;
 
-fn is_null(s: &str) -> bool {
+pub(crate) fn is_null(s: &str) -> bool {
     matches!(s, "" | "~" | "null" | "Null" | "NULL")
 }
 

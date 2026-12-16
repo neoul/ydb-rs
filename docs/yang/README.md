@@ -16,7 +16,9 @@ here without warnings.
 |---|---|---|
 | `ietf-datastores@2018-02-14.yang` | RFC 8342 §7 | Datastore identities and `datastore-ref` (NMDA, phase 3) |
 | `ietf-origin@2018-02-14.yang` | RFC 8342 §7 | `origin` annotation of `operational` nodes; needs `ietf-yang-metadata` |
-| `ietf-yang-metadata@2016-08-05.yang` | RFC 7952 | `md:annotation`; RFC 7952 itself is not downloaded or read |
+| `ietf-yang-metadata@2016-08-05.yang` | RFC 7952 | `md:annotation` (`../yang-datastore-design.md`) |
+| `ietf-yang-structure-ext@2020-06-17.yang` | RFC 8791 §4, taken from `../standards/rfc8791.txt` (page breaks and the 3-space indent removed) | `sx:structure` and `sx:augment-structure` |
+| `ietf-restconf@2017-01-26.yang` | RFC 8040 §8, taken from `../standards/rfc8040.txt` (page breaks and the 3-space indent removed) | `rc:yang-data` |
 | `ietf-netconf@2011-06-01.yang` | RFC 6241 | NETCONF operations and error types (`lock`, `commit`, ...) |
 | `ietf-netconf-partial-lock@2009-10-19.yang` | RFC 5717 | `partial-lock`, `partial-unlock`, `lock-id` (`uint32`). RFC 5717 gives the protocol as XML Schema; this YANG form was written for the repository, its text says "published as RFC 5717" |
 | `ietf-yang-library@2019-01-04.yang` | RFC 8525 | YANG library (schema mount, `../yang-datastore-design.md`) |

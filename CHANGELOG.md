@@ -10,6 +10,44 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **YANG data structures** (RFC 8791 §2, §4, RFC 8040 §8): `sx:structure`,
+  `sx:augment-structure` and `rc:yang-data` are compiled. `SchemaSet::structures()` lists
+  them, and `SchemaSet::structure_schema()` gives a schema to check their data with.
+  New warnings: `InvalidStructure` (Conformance) for a name that is in use and for a
+  `rc:yang-data` that does not give exactly one container, `StructureMustNotEnforced`
+  (NotEnforced) for a `must` of a `sx:structure` itself. Before, the compiler skipped
+  these extensions.
+- `docs/yang/` keeps `ietf-yang-structure-ext` and `ietf-restconf`.
+
+- **Metadata annotations** (RFC 7952 §3, §5.2): `SchemaSet::annotations()` gives each
+  `md:annotation` of the loaded modules. A write with a YANG schema reads the annotations
+  of the JSON form (`@` in a container or list entry, `@name` beside a leaf or leaf-list),
+  checks them, and keeps them in the node (`Node::metadata`, `Node::set_metadata`). They
+  are not data: a change of an annotation alone gives no change. `Ydb::dump_with_metadata`
+  and `Node::with_metadata_keys` output them.
+- **Metadata annotations in JSON** (RFC 7952 §5.2): `Ydb::encode_json_with_metadata` gives
+  the `@` members, and `Ydb::decode_json` reads them. Before, `decode_json` refused every
+  `@` member.
+- **Metadata annotations in XML** (RFC 7952 §5.1): `Ydb::encode_xml_with_metadata` gives
+  them as attributes, and `Ydb::decode_xml` reads an attribute in a namespace as an
+  annotation. Before, `decode_xml` refused every attribute other than `xmlns`.
+
+- **`status` of a schema node** (RFC 7950 §7.21.2): `SNode::status` and the type `Status`.
+  An obsolete node stays in the schema and accepts data. A definition that references a
+  definition of the same module with a lower status (`type`, `uses`, `base`, `if-feature`)
+  gives the new warning `StatusReference` (class `Conformance`).
+
+- **`deviate add`, `replace` and `delete` are applied** (RFC 7950 §7.20.3.2) to `config`,
+  `default`, `mandatory`, `min-elements`, `max-elements`, `must`, `type` and `unique`. A
+  `type` and a `must` use the prefixes of the module with the deviation. A deviate that
+  breaks a rule of §7.20.3.2 gives the new warning `InvalidDeviate` (class `Conformance`).
+  `DeviationIgnored` is now only for an extension in a `deviate`.
+
+- **`instance-identifier` is checked** (RFC 7950 §9.13, §9.9.3). A write refuses a value that
+  is not of the form of rule `instance-identifier` (§14). If `require-instance` is true,
+  `validate()` reports a value that names no node (`data-missing`, `instance-required`), and
+  a prefix that is not a module name (`invalid-value`). Before, only a leading `/` was checked.
+
 - **A warning for an import of another revision.** An `import` or `include` with a
   `revision-date` that is not the revision loaded gives the warning `RevisionNotLoaded`
   (class `Unsupported`, the load does not fail). A set has one revision of each module, so

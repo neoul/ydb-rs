@@ -22,8 +22,9 @@
 mod cbor;
 mod compile;
 mod data;
-mod json;
+pub(crate) mod json;
 pub mod parse;
+mod status;
 mod subset;
 mod tree;
 pub mod types;
@@ -66,6 +67,41 @@ pub struct SNode {
     pub musts: Vec<Condition>,
     /// `description`.
     pub description: Option<String>,
+    /// `status` (RFC 7950 §7.21.2). An obsolete node stays in the schema.
+    pub status: Status,
+}
+
+/// The `status` of a definition (RFC 7950 §7.21.2), from the highest to the lowest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Status {
+    /// Current and valid (the default).
+    #[default]
+    Current,
+    /// Obsolete, but it can be implemented for interoperability.
+    Deprecated,
+    /// Obsolete. It is not to be implemented.
+    Obsolete,
+}
+
+impl Status {
+    /// The status of the argument of a `status` statement. Another argument is
+    /// `Current`.
+    pub fn parse(arg: &str) -> Status {
+        match arg {
+            "deprecated" => Status::Deprecated,
+            "obsolete" => Status::Obsolete,
+            _ => Status::Current,
+        }
+    }
+
+    /// The keyword of the status.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Current => "current",
+            Status::Deprecated => "deprecated",
+            Status::Obsolete => "obsolete",
+        }
+    }
 }
 
 /// An XPath expression of a `when` or `must` statement, parsed when the module
@@ -275,8 +311,18 @@ pub enum WarningKind {
     PatternNotEnforced,
     /// A `deviation` target does not exist.
     DeviationTargetNotFound,
-    /// A `deviate` other than `not-supported` is ignored.
+    /// A substatement of a `deviate` that ydb-rs does not apply (an extension) is
+    /// ignored.
     DeviationIgnored,
+    /// A `deviate add`, `replace` or `delete` breaks a rule of RFC 7950 §7.20.3.2:
+    /// `add` of a property that the target has, `replace` of one that it does not
+    /// have, `delete` with another argument, or a property that does not apply to
+    /// the target. That property is not changed.
+    InvalidDeviate,
+    /// A definition references a definition of the same module with a lower status: a
+    /// `current` one a `deprecated` or `obsolete` one, or a `deprecated` one an
+    /// `obsolete` one (RFC 7950 §7.21.2).
+    StatusReference,
     /// `yang-version` is neither `1` nor `1.1`; the module is read as YANG 1.0.
     InvalidYangVersion,
     /// A statement that exists only in YANG 1.1 is used in a YANG 1.0 module.
@@ -308,6 +354,12 @@ pub enum WarningKind {
     /// A set has one revision of each module, so the loaded revision is used (RFC 7950
     /// §7.1.5 allows imports of several revisions).
     RevisionNotLoaded,
+    /// A structure breaks a rule of RFC 8791 or RFC 8040 §8: its name is the name of
+    /// another top-level node of the module, or a `rc:yang-data` does not give exactly
+    /// one container.
+    InvalidStructure,
+    /// A `must` of a `sx:structure` itself is kept but not checked.
+    StructureMustNotEnforced,
 }
 
 /// How much a [`Warning`] matters.
@@ -332,10 +384,11 @@ impl WarningKind {
         use WarningKind::*;
         match self {
             DeviationIgnored | RevisionNotLoaded => WarningClass::Unsupported,
-            PatternNotEnforced => WarningClass::NotEnforced,
+            PatternNotEnforced | StructureMustNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
             | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
-            | QuoteInUnquoted | IllegalCharacter | CircularLeafref => WarningClass::Conformance,
+            | QuoteInUnquoted | IllegalCharacter | CircularLeafref | InvalidDeviate
+            | StatusReference | InvalidStructure => WarningClass::Conformance,
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep
@@ -370,6 +423,56 @@ impl std::fmt::Display for Warning {
     }
 }
 
+/// A metadata annotation that `md:annotation` defines (RFC 7952 §3). An annotation
+/// whose `if-feature` is false is not in the schema.
+#[derive(Clone, Debug)]
+pub struct Annotation {
+    /// The module that defines it.
+    pub module: String,
+    /// The name of the annotation.
+    pub name: String,
+    /// The type of its value.
+    pub ty: types::Type,
+    /// `status` (RFC 7950 §7.21.2).
+    pub status: Status,
+    /// `description`.
+    pub description: Option<String>,
+}
+
+/// The extension that defines a [`Structure`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureKind {
+    /// `sx:structure` (RFC 8791): the name of the structure is its top container.
+    Structure,
+    /// `rc:yang-data` (RFC 8040 §8): its one container is the top element.
+    YangData,
+}
+
+/// A YANG data structure: `sx:structure` (RFC 8791) or `rc:yang-data` (RFC 8040 §8).
+/// It is not data of the datastore. [`SchemaSet::structure_schema`] gives a schema to
+/// check its data with.
+#[derive(Clone, Debug)]
+pub struct Structure {
+    /// The module that defines it.
+    pub module: String,
+    /// The argument of the extension.
+    pub name: String,
+    /// The extension.
+    pub kind: StructureKind,
+    /// The nodes of its data-def statements, with those that `sx:augment-structure`
+    /// adds. They are the children of the XPath document root.
+    pub nodes: Vec<SNode>,
+    /// `status` (RFC 8791 §4).
+    pub status: Status,
+    /// `description`.
+    pub description: Option<String>,
+    /// For `rc:yang-data`: the modules whose identities an identityref can take, the
+    /// module and its imports (RFC 8040 §8).
+    pub(crate) identity_modules: Option<BTreeSet<String>>,
+    /// The line of the extension statement.
+    pub(crate) line: usize,
+}
+
 /// A set of compiled YANG modules.
 #[derive(Default)]
 pub struct SchemaSet {
@@ -378,6 +481,8 @@ pub struct SchemaSet {
     modules: Vec<ModuleInfo>,
     roots: Vec<SNode>,
     ops: Vec<SNode>,
+    annotations: Vec<Annotation>,
+    structures: Vec<Structure>,
     identities: HashMap<QName, Vec<QName>>,
     prefixes: HashMap<String, String>,
     warnings: Vec<Warning>,
@@ -403,6 +508,58 @@ impl SchemaSet {
     /// An empty set.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The metadata annotations that the modules define (RFC 7952 §3), sorted by
+    /// module and name.
+    pub fn annotations(&self) -> &[Annotation] {
+        &self.annotations
+    }
+
+    /// The YANG data structures that the modules define (RFC 8791, RFC 8040 §8),
+    /// sorted by module and name.
+    pub fn structures(&self) -> &[Structure] {
+        &self.structures
+    }
+
+    /// The schema of the data of the structure `name` of `module`: its top-level
+    /// nodes are the nodes of the structure, because the XPath document root is the
+    /// extension statement (RFC 8791 §4, RFC 8040 §8). For `rc:yang-data`, an
+    /// identityref takes only the identities of the module and its imports. Give it to
+    /// a [`Ydb`](crate::Ydb) with `set_schema` to check data of the structure.
+    pub fn structure_schema(&self, module: &str, name: &str) -> Option<SchemaSet> {
+        let t = self
+            .structures
+            .iter()
+            .find(|t| t.module == module && t.name == name)?;
+        let identities = match &t.identity_modules {
+            Some(ms) => self
+                .identities
+                .iter()
+                .filter(|((m, _), _)| ms.contains(m))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            None => self.identities.clone(),
+        };
+        Some(SchemaSet {
+            modules: self.modules.clone(),
+            roots: t.nodes.clone(),
+            annotations: self.annotations.clone(),
+            identities,
+            prefixes: self.prefixes.clone(),
+            features: self.features.clone(),
+            chosen: self.chosen.clone(),
+            lenient: self.lenient,
+            ..SchemaSet::default()
+        })
+    }
+
+    /// The annotation `module:name`.
+    pub(crate) fn annotation(&self, qname: &str) -> Option<&Annotation> {
+        let (m, n) = qname.split_once(':')?;
+        self.annotations
+            .iter()
+            .find(|a| a.module == m && a.name == n)
     }
 
     /// Add a directory to look for imported and included modules in.
@@ -597,6 +754,8 @@ impl SchemaSet {
         self.modules = out.modules;
         self.roots = out.roots;
         self.ops = out.ops;
+        self.annotations = out.annotations;
+        self.structures = out.structures;
         self.identities = out.identities;
         self.prefixes = out.prefixes;
         self.warnings = out.warnings;

@@ -195,12 +195,20 @@ impl Editor<'_> {
         if src.tag.is_some() && !src.is_delete_marker() {
             root.tag = src.tag.clone();
         }
+        // An annotation is not data, so it is not a change (RFC 7952 §3).
+        root.merge_metadata(src.meta.take());
         self.merge_children(root, src, &mut path)
     }
 
     /// Merge `src` onto the existing node `target` at `path`.
     pub fn merge_node(&mut self, target: &mut Node, mut src: Node, path: &mut Path) -> Result<()> {
         yang::adopt(target, &mut src)?;
+        // An annotation is not data, so it is not a change (RFC 7952 §3). A node that
+        // `src` replaces below takes the annotations of `src` with it.
+        let scalars = target.kind() == Kind::Scalar && src.kind() == Kind::Scalar;
+        if scalars || compatible(target.kind(), src.kind()) {
+            target.merge_metadata(src.meta.take());
+        }
         match (target.kind(), src.kind()) {
             (Kind::Scalar, Kind::Scalar) => {
                 let tag_changed = src.tag.is_some() && target.tag != src.tag;
@@ -281,11 +289,16 @@ impl Editor<'_> {
                     if v.is_delete_marker() {
                         continue;
                     }
-                    if dedupe
-                        && v.as_str()
-                            .is_some_and(|s| target.children().any(|(_, n)| n.as_str() == Some(s)))
-                    {
-                        continue;
+                    if dedupe {
+                        if let Value::Seq(have) = &mut target.value {
+                            if let Some(n) = have
+                                .iter_mut()
+                                .find(|n| n.as_str().is_some() && n.as_str() == v.as_str())
+                            {
+                                n.merge_metadata(v.meta);
+                                continue;
+                            }
+                        }
                     }
                     let idx = target.len();
                     path.push(Seg::Index(idx));
@@ -662,6 +675,7 @@ impl Editor<'_> {
         let old = Node {
             value: std::mem::replace(&mut node.value, empty),
             tag: node.tag.clone(),
+            meta: None,
         };
         for (seg, c) in old.entries().rev() {
             path.push(seg);

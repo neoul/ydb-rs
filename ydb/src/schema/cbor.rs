@@ -418,7 +418,14 @@ impl SchemaSet {
         at: &Path,
         mounts: MountAt<'_>,
     ) -> Result<Vec<u8>> {
-        let j = self.encode_with(data, at, mounts)?;
+        let j = self.encode_with(
+            data,
+            at,
+            super::json::Enc {
+                mounts,
+                meta: false,
+            },
+        )?;
         Ok(self.top_to_cbor(&j, at, mounts)?.to_bytes())
     }
 

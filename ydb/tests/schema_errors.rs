@@ -447,13 +447,28 @@ fn unresolved_deviation_target() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn unsupported_deviate_add_only_warns() {
+fn an_extension_in_a_deviate_only_warns() {
     assert_tolerated(
-        "deviate-add",
-        "  leaf x { type string; }\n  deviation \"/t:x\" {\n    deviate add { default \"a\"; }\n  }",
+        "deviate-ext",
+        "  extension e { argument a; }\n  leaf x { type string; }\n  deviation \"/t:x\" {\n    deviate add { t:e \"v\"; }\n  }",
         WarningKind::DeviationIgnored,
         WarningClass::Unsupported,
     );
+}
+
+#[test]
+fn a_deviate_that_breaks_a_rule_fails_a_strict_load() {
+    let body = "  leaf x { type string; }\n  deviation \"/t:x\" {\n    deviate delete { default \"a\"; }\n  }";
+    let w = only_warning("deviate-bad", body);
+    assert_eq!(w.kind, WarningKind::InvalidDeviate, "{w}");
+    assert_eq!(w.kind.class(), WarningClass::Conformance);
+    assert!(
+        w.message
+            .contains("`deviate delete { default a; }` of `x`: the target has none, not `a`"),
+        "{w}"
+    );
+    let f = write("deviate-bad", "t", &module(body));
+    assert!(SchemaSet::new().load_file(&f).is_err());
 }
 
 #[test]
@@ -498,6 +513,8 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (InvalidRestriction, Unresolved),
         (DeviationTargetNotFound, Unresolved),
         (DeviationIgnored, Unsupported),
+        (InvalidDeviate, Conformance),
+        (StatusReference, Conformance),
         (PatternNotEnforced, NotEnforced),
         (InvalidYangVersion, Conformance),
         (Yang11InYang10, Conformance),
@@ -513,6 +530,8 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (UnknownFeature, Unresolved),
         (InvalidIfFeature, Unresolved),
         (RevisionNotLoaded, Unsupported),
+        (InvalidStructure, Conformance),
+        (StructureMustNotEnforced, NotEnforced),
     ];
     for (kind, class) in table {
         assert_eq!(kind.class(), class, "{kind:?}");
