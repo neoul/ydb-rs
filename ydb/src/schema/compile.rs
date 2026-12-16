@@ -13,7 +13,8 @@ use std::sync::Arc;
 use super::parse::Stmt;
 use super::types::{ErrorText, QName, Type};
 use super::{
-    Condition, FeatureInfo, ModuleInfo, SKind, SNode, Source, Warning, WarningKind, YangVersion,
+    Condition, FeatureInfo, ModuleInfo, SKind, SNode, Source, Status, Warning, WarningKind,
+    YangVersion,
 };
 use crate::yang::LeafType;
 
@@ -45,6 +46,8 @@ pub(crate) struct Output {
     pub modules: Vec<ModuleInfo>,
     pub roots: Vec<SNode>,
     pub ops: Vec<SNode>,
+    pub annotations: Vec<super::Annotation>,
+    pub structures: Vec<super::Structure>,
     pub identities: HashMap<QName, Vec<QName>>,
     pub prefixes: HashMap<String, String>,
     pub warnings: Vec<Warning>,
@@ -64,6 +67,9 @@ struct Compiler<'a> {
     chosen: &'a BTreeMap<String, BTreeSet<String>>,
     /// Memo of `feature_on`; `None` while a feature is being evaluated.
     feature_memo: HashMap<QName, Option<bool>>,
+    /// Every `if-feature` holds. Set only to find a refine target that a feature
+    /// left out (`Compiler::left_out_by_feature`).
+    all_features: bool,
 }
 
 const DATA_DEFS: &[&str] = &[
@@ -99,6 +105,15 @@ fn local(name: &str) -> &str {
 }
 
 /// Steps of a schema node identifier (`/a:b/a:c` or `b/c`), without prefixes.
+/// Set `config` of `nodes` and their descendants to true: a structure ignores
+/// `config` (RFC 8791 §4, RFC 8040 §8).
+fn config_true(nodes: &mut [SNode]) {
+    for n in nodes {
+        n.config = true;
+        config_true(&mut n.children);
+    }
+}
+
 fn schema_path(id: &str) -> Vec<String> {
     id.split('/')
         .filter(|s| !s.is_empty())
@@ -118,6 +133,112 @@ pub(crate) fn find_schema_mut<'n>(
         Some(n)
     } else {
         find_schema_mut(&mut n.children, rest)
+    }
+}
+
+/// Set `config` of `t`. `config false` makes the whole subtree state data (RFC 7950
+/// §7.21.1).
+fn set_config(t: &mut SNode, config: bool) {
+    t.config = config;
+    if !config {
+        for c in &mut t.children {
+            set_config(c, false);
+        }
+    }
+}
+
+fn not_for(kw: &str, t: &SNode) -> String {
+    format!("`{kw}` does not apply to `{}`", t.name)
+}
+
+/// A `deviate` of a property with one value. `add` needs no value (if `on_add`),
+/// `replace` needs one (if `on_replace`), and `delete` needs the same value.
+fn one(
+    how: &str,
+    cur: &mut Option<String>,
+    arg: &str,
+    (on_add, on_replace): (bool, bool),
+) -> Result<(), String> {
+    match how {
+        "add" if on_add && cur.is_some() => {
+            Err("the target has it, so `add` is not allowed".into())
+        }
+        "replace" if on_replace && cur.is_none() => {
+            Err("the target does not have it, so `replace` is not allowed".into())
+        }
+        "delete" if cur.as_deref() != Some(arg) => Err(format!(
+            "the target has {}, not `{arg}`",
+            match cur {
+                Some(v) => format!("`{v}`"),
+                None => "none".to_owned(),
+            }
+        )),
+        "delete" => {
+            *cur = None;
+            Ok(())
+        }
+        _ => {
+            *cur = Some(arg.to_owned());
+            Ok(())
+        }
+    }
+}
+
+/// A `deviate` of a property with several values (RFC 7950 §7.20.3.2). The first
+/// value of a `replace` clears the old ones.
+fn many<'k, T: PartialEq>(
+    how: &str,
+    set: &mut Vec<T>,
+    v: T,
+    cleared: &mut Vec<&'k str>,
+    kw: &'k str,
+) -> Result<(), String> {
+    many_by(how, set, v, cleared, kw, |a, b| a == b)
+}
+
+fn many_by<'k, T>(
+    how: &str,
+    set: &mut Vec<T>,
+    v: T,
+    cleared: &mut Vec<&'k str>,
+    kw: &'k str,
+    same: impl Fn(&T, &T) -> bool,
+) -> Result<(), String> {
+    match how {
+        "delete" => match set.iter().position(|x| same(x, &v)) {
+            Some(p) => {
+                set.remove(p);
+                Ok(())
+            }
+            None => Err("the target does not have this value".into()),
+        },
+        "replace" => {
+            if !cleared.contains(&kw) {
+                if set.is_empty() {
+                    return Err("the target does not have it, so `replace` is not allowed".into());
+                }
+                set.clear();
+                cleared.push(kw);
+            }
+            set.push(v);
+            Ok(())
+        }
+        _ => {
+            set.push(v);
+            Ok(())
+        }
+    }
+}
+
+/// Remove the node at `path` among `nodes`, if it is there.
+fn remove_schema(nodes: &mut Vec<SNode>, path: &[String]) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        nodes.retain(|n| &n.name != first);
+    } else if let Some(n) = nodes.iter_mut().find(|n| &n.name == first) {
+        remove_schema(&mut n.children, rest);
     }
 }
 
@@ -461,8 +582,332 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Whether `path` is a node of grouping `d` when every feature is on. The
+    /// expansion is made again with every `if-feature` true, and its warnings are
+    /// dropped (the first expansion gave them).
+    fn left_out_by_feature(&mut self, d: DefId, ns: &str, config: bool, path: &[String]) -> bool {
+        let (gstmt, gframe) = (self.defs[d].stmt, self.defs[d].frame);
+        let (warnings, all) = (self.warnings.len(), self.all_features);
+        self.all_features = true;
+        self.depth += 1;
+        self.expanding.push(d);
+        let mut full = Vec::new();
+        self.children(gstmt, gframe, ns, config, &mut full);
+        self.expanding.pop();
+        self.depth -= 1;
+        self.all_features = all;
+        self.warnings.truncate(warnings);
+        find_schema(&full, path).is_some()
+    }
+
+    /// Apply one `deviate add`, `replace` or `delete` to its target `t` (RFC 7950
+    /// §7.20.3.2). `frame` is the top frame of `module`, the module with the deviation:
+    /// its prefixes resolve a `type` and a `must`. A substatement that breaks a rule is
+    /// reported and changes nothing.
+    fn deviate(&mut self, t: &mut SNode, dv: &'a Stmt, frame: FrameId, module: &str) {
+        let how = dv.arg();
+        if !matches!(how, "add" | "replace" | "delete") {
+            let m = format!("`deviate {how}` is not one of not-supported, add, replace, delete");
+            self.warn(WarningKind::InvalidDeviate, module, dv.line, m);
+            return;
+        }
+        // `must`, `unique` and the defaults of a leaf-list have several values. A
+        // `replace` of one of them gives the new set.
+        let musts = self.conds(dv, frame, "must", false);
+        let mut cleared: Vec<&str> = Vec::new();
+        for (s, i) in dv.subs.iter().zip(0..) {
+            let (kw, arg) = (s.keyword.as_str(), s.arg());
+            let r = match kw {
+                "config" => match how {
+                    "delete" => Err("`config` cannot be deleted".to_owned()),
+                    _ => {
+                        set_config(t, arg != "false");
+                        Ok(())
+                    }
+                },
+                "type" => match (&mut t.kind, how) {
+                    (SKind::Leaf { .. } | SKind::LeafList { .. }, "add") => {
+                        Err("the target has a `type`, so `add` is not allowed".to_owned())
+                    }
+                    (SKind::Leaf { .. } | SKind::LeafList { .. }, "delete") => {
+                        Err("`type` cannot be deleted".to_owned())
+                    }
+                    (SKind::Leaf { .. } | SKind::LeafList { .. }, _) => {
+                        let (ty, _) = self.resolve_type(s, frame, &t.module);
+                        match &mut t.kind {
+                            SKind::Leaf { ty: old, .. } | SKind::LeafList { ty: old, .. } => {
+                                *old = ty
+                            }
+                            _ => unreachable!(),
+                        }
+                        Ok(())
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "default" => match &mut t.kind {
+                    // A default can come from the typedef, so `add` does not check
+                    // that the leaf has none.
+                    SKind::Leaf { default, .. } => one(how, default, arg, (false, true)),
+                    SKind::Choice { default, .. } => one(how, default, arg, (true, true)),
+                    SKind::LeafList { defaults, .. } => {
+                        many(how, defaults, arg.to_owned(), &mut cleared, kw)
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "mandatory" => match &mut t.kind {
+                    SKind::Leaf { mandatory, .. } | SKind::Choice { mandatory, .. } => {
+                        let mut cur = mandatory.then(|| "true".to_owned());
+                        // `mandatory false` can be written, so `replace` does not check.
+                        let r = one(how, &mut cur, arg, (true, false));
+                        if r.is_ok() {
+                            *mandatory = cur.as_deref() == Some("true");
+                        }
+                        r
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "min-elements" | "max-elements" => match &mut t.kind {
+                    SKind::List { min, max, .. } | SKind::LeafList { min, max, .. } => {
+                        let mut cur = if kw == "min-elements" {
+                            (*min > 0).then(|| min.to_string())
+                        } else {
+                            max.map(|m| m.to_string())
+                        };
+                        let r = one(how, &mut cur, arg, (true, false));
+                        if r.is_ok() {
+                            let v = cur.as_deref();
+                            if kw == "min-elements" {
+                                *min = v.and_then(|v| v.parse().ok()).unwrap_or(0);
+                            } else {
+                                *max = v.and_then(|v| v.parse().ok());
+                            }
+                        }
+                        r
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "unique" => match &mut t.kind {
+                    SKind::List { unique, .. } => {
+                        let u: Vec<String> = arg
+                            .split_whitespace()
+                            .map(|p| p.split('/').map(local).collect::<Vec<_>>().join("/"))
+                            .collect();
+                        many(how, unique, u, &mut cleared, kw)
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "must" => {
+                    if !t.is_data() {
+                        Err(not_for(kw, t))
+                    } else {
+                        let n = dv.subs[..i].iter().filter(|x| x.keyword == "must").count();
+                        match musts.get(n) {
+                            Some(m) => {
+                                let r = many_by(
+                                    how,
+                                    &mut t.musts,
+                                    m.clone(),
+                                    &mut cleared,
+                                    kw,
+                                    |a, b| a.source == b.source,
+                                );
+                                t.must = t.musts.len();
+                                r
+                            }
+                            None => Ok(()), // reported by `conds`
+                        }
+                    }
+                }
+                "units" | "description" | "reference" => Ok(()), // not kept
+                k if k.contains(':') => {
+                    let m = format!("extension `{k}` in `deviate {how}` is ignored");
+                    self.warn(WarningKind::DeviationIgnored, module, s.line, m);
+                    Ok(())
+                }
+                k => Err(format!("`{k}` cannot be deviated")),
+            };
+            if let Err(e) = r {
+                self.warn(
+                    WarningKind::InvalidDeviate,
+                    module,
+                    s.line,
+                    format!("`deviate {how} {{ {kw} {arg}; }}` of `{}`: {e}", t.name),
+                );
+            }
+        }
+    }
+
+    /// The structure that the extension statement `s` of `module` defines. Its nodes
+    /// take the namespace of `module`, and `config` is ignored (RFC 8791 §4). In a
+    /// `rc:yang-data`, `if-feature` is ignored too, and it gives exactly one container
+    /// (RFC 8040 §8).
+    fn structure(
+        &mut self,
+        s: &'a Stmt,
+        frame: FrameId,
+        module: &str,
+        kind: super::StructureKind,
+    ) -> super::Structure {
+        use super::StructureKind as K;
+        let saved = self.all_features;
+        self.all_features |= kind == K::YangData;
+        let mut nodes = Vec::new();
+        self.children(s, frame, module, true, &mut nodes);
+        self.all_features = saved;
+        config_true(&mut nodes);
+        let ext = s.keyword.as_str();
+        if kind == K::YangData
+            && !(nodes.len() == 1 && matches!(nodes[0].kind, SKind::Container { .. }))
+        {
+            let m = format!(
+                "`{ext} {}` gives {} node(s); it must give exactly one container (RFC 8040 §8)",
+                s.arg(),
+                nodes.len()
+            );
+            self.warn(WarningKind::InvalidStructure, module, s.line, m);
+        }
+        if kind == K::Structure && s.sub("must").is_some() {
+            let m = format!("the `must` of `{ext} {}` is not checked", s.arg());
+            self.warn(WarningKind::StructureMustNotEnforced, module, s.line, m);
+        }
+        let identity_modules = (kind == K::YangData).then(|| {
+            let mut ms: BTreeSet<String> = self
+                .mods
+                .get(module)
+                .map(|c| c.imports.values().cloned().collect())
+                .unwrap_or_default();
+            ms.insert(module.to_owned());
+            ms
+        });
+        super::Structure {
+            module: module.to_owned(),
+            name: s.arg().to_owned(),
+            kind,
+            nodes,
+            status: Status::parse(s.sub_arg("status").unwrap_or("current")),
+            description: s.sub_arg("description").map(str::to_owned),
+            identity_modules,
+            line: s.line,
+        }
+    }
+
+    /// Apply each `sx:augment-structure` (RFC 8791 §4). The first step of its path
+    /// names the structure, the rest a node in it. An augment into nodes that another
+    /// augment adds waits for that augment.
+    fn augment_structures(
+        &mut self,
+        structures: &mut [super::Structure],
+        mut augments: Vec<(&'a Stmt, FrameId, String)>,
+    ) {
+        loop {
+            let mut progress = false;
+            let mut left = Vec::new();
+            for (a, frame, ns) in augments {
+                let steps: Vec<&str> = a.arg().split('/').filter(|s| !s.is_empty()).collect();
+                let target = steps.split_first().and_then(|(first, rest)| {
+                    let (px, name) = split_prefix(first.trim());
+                    let module = match px {
+                        Some(px) => self.module_of_prefix(frame, px)?,
+                        None => ns.clone(),
+                    };
+                    let i = structures
+                        .iter()
+                        .position(|t| t.module == module && t.name == name)?;
+                    let rest: Vec<String> =
+                        rest.iter().map(|s| local(s.trim()).to_owned()).collect();
+                    if rest.is_empty() {
+                        return Some((i, rest, false));
+                    }
+                    let t = find_schema(&structures[i].nodes, &rest)?;
+                    Some((i, rest, matches!(t.kind, SKind::Choice { .. })))
+                });
+                let Some((i, rest, choice)) = target else {
+                    left.push((a, frame, ns));
+                    continue;
+                };
+                let mut add = Vec::new();
+                self.augment_body(a, frame, &ns, true, choice, &mut add);
+                config_true(&mut add);
+                let t = &mut structures[i];
+                match find_schema_mut(&mut t.nodes, &rest) {
+                    Some(n) => n.children.extend(add),
+                    None => t.nodes.extend(add),
+                }
+                progress = true;
+            }
+            augments = left;
+            if !progress || augments.is_empty() {
+                break;
+            }
+        }
+        for (a, _, ns) in &augments {
+            let m = format!("augment-structure target `{}` not found", a.arg());
+            self.warn(WarningKind::AugmentTargetNotFound, ns, a.line, m);
+        }
+    }
+
+    /// A structure shares the identifier namespace of the top-level nodes of its
+    /// module (RFC 8791 §2, RFC 7950 §6.2.1).
+    fn check_structure_names(
+        &mut self,
+        structures: &[super::Structure],
+        roots: &[SNode],
+        ops: &[SNode],
+    ) {
+        for (i, t) in structures.iter().enumerate() {
+            let twice = structures[..i]
+                .iter()
+                .any(|o| o.module == t.module && o.name == t.name);
+            let node = roots
+                .iter()
+                .chain(ops)
+                .any(|n| n.module == t.module && n.name == t.name);
+            if twice || node {
+                let what = if twice {
+                    "another structure"
+                } else {
+                    "a top-level node"
+                };
+                let m = format!(
+                    "structure `{}` has the name of {what} of module `{}` (RFC 8791 §2)",
+                    t.name, t.module
+                );
+                self.warn(WarningKind::InvalidStructure, &t.module, t.line, m);
+            }
+        }
+    }
+
+    /// The annotation that `md:annotation` `s` of `module` defines (RFC 7952 §3), or
+    /// `None` if its `if-feature` is false. Its `type` is mandatory.
+    fn annotation(
+        &mut self,
+        s: &'a Stmt,
+        frame: FrameId,
+        module: &str,
+    ) -> Option<super::Annotation> {
+        if !self.conditions_hold(s, frame) {
+            return None;
+        }
+        let Some(ts) = s.sub("type") else {
+            let m = format!("`md:annotation {}` has no `type`", s.arg());
+            self.warn(WarningKind::UnknownType, module, s.line, m);
+            return None;
+        };
+        let (ty, _) = self.resolve_type(ts, frame, module);
+        Some(super::Annotation {
+            module: module.to_owned(),
+            name: s.arg().to_owned(),
+            ty,
+            status: Status::parse(s.sub_arg("status").unwrap_or("current")),
+            description: s.sub_arg("description").map(str::to_owned),
+        })
+    }
+
     /// Whether every `if-feature` of `s` holds.
     fn conditions_hold(&mut self, s: &Stmt, frame: FrameId) -> bool {
+        if self.all_features {
+            return true;
+        }
         let mut ok = true;
         for f in s.subs_of("if-feature") {
             // Evaluate all of them, so every unknown feature is reported.
@@ -646,6 +1091,7 @@ impl<'a> Compiler<'a> {
             whens: Vec::new(),
             musts: Vec::new(),
             description: s.sub_arg("description").map(str::to_owned),
+            status: Status::parse(s.sub_arg("status").unwrap_or("current")),
         }
     }
 
@@ -945,6 +1391,7 @@ impl<'a> Compiler<'a> {
                     whens: Vec::new(),
                     musts: Vec::new(),
                     description: None,
+                    status: n.status,
                 };
                 case.children.push(n);
                 out.push(case);
@@ -999,6 +1446,9 @@ impl<'a> Compiler<'a> {
                     refine(t, r);
                     t.musts.extend(musts);
                 }
+                // The target is in the grouping, but an `if-feature` that is false
+                // left it out (RFC 7950 §7.13.2: the target is a node of the grouping).
+                None if self.left_out_by_feature(d, ns, config, &path) => {}
                 None => self.warn(
                     WarningKind::RefineTargetNotFound,
                     &module,
@@ -1007,14 +1457,12 @@ impl<'a> Compiler<'a> {
                 ),
             }
         }
+        // An `if-feature` of a refine adds to those of its target (RFC 7950 §7.13.2).
+        // This runs after every other refinement, so a refine below a target that
+        // goes is not reported as a missing target.
         for r in s.subs_of("refine") {
-            if r.sub("if-feature").is_some() {
-                self.warn(
-                    WarningKind::RefineIfFeatureIgnored,
-                    &module,
-                    r.line,
-                    format!("`if-feature` in `refine {}` is not applied", r.arg()),
-                );
+            if r.sub("if-feature").is_some() && !self.conditions_hold(r, frame) {
+                remove_schema(&mut nodes, &schema_path(r.arg()));
             }
         }
         for a in s.subs_of("augment") {
@@ -1159,6 +1607,7 @@ pub(crate) fn compile(
         expanding: Vec::new(),
         chosen,
         feature_memo: HashMap::new(),
+        all_features: false,
     };
     let mut modules = Vec::new();
     let mut prefixes = HashMap::new();
@@ -1248,10 +1697,37 @@ pub(crate) fn compile(
     let mut ops = Vec::new();
     let mut augments = Vec::new();
     let mut deviations = Vec::new();
+    let mut annotations = Vec::new();
+    let mut structures = Vec::new();
+    let mut sx_augments = Vec::new();
     for name in &names {
         let top = c.mods[name].top;
         for st in c.module_stmts(name) {
             for s in &st.subs {
+                if let Some((px, kw)) = s.keyword.split_once(':') {
+                    use super::StructureKind as K;
+                    match (c.module_of_prefix(top, px).as_deref(), kw) {
+                        (Some("ietf-yang-metadata"), "annotation") => {
+                            if let Some(a) = c.annotation(s, top, name) {
+                                annotations.push(a);
+                            }
+                            continue;
+                        }
+                        (Some("ietf-yang-structure-ext"), "structure") => {
+                            structures.push(c.structure(s, top, name, K::Structure));
+                            continue;
+                        }
+                        (Some("ietf-restconf"), "yang-data") => {
+                            structures.push(c.structure(s, top, name, K::YangData));
+                            continue;
+                        }
+                        (Some("ietf-yang-structure-ext"), "augment-structure") => {
+                            sx_augments.push((s, top, name.clone()));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 match s.keyword.as_str() {
                     "rpc" | "notification" => c.node(s, top, name, true, &mut ops),
                     "augment" => {
@@ -1303,10 +1779,30 @@ pub(crate) fn compile(
         );
     }
 
-    // Deviations: only `deviate not-supported` changes the tree.
+    // Deviations (RFC 7950 §7.20.3.2).
     for (d, ns) in deviations {
         let path = schema_path(d.arg());
-        if d.subs_of("deviate").any(|x| x.arg() == "not-supported") {
+        if !d.subs_of("deviate").any(|x| x.arg() == "not-supported") {
+            let frame = c.mods[&ns].top;
+            let target = match find_schema_mut(&mut roots, &path) {
+                Some(t) => Some(t),
+                None => find_schema_mut(&mut ops, &path),
+            };
+            let Some(t) = target else {
+                c.warn(
+                    WarningKind::DeviationTargetNotFound,
+                    &ns,
+                    d.line,
+                    format!("deviation target `{}` not found", d.arg()),
+                );
+                continue;
+            };
+            for dv in d.subs_of("deviate") {
+                c.deviate(t, dv, frame, &ns);
+            }
+            continue;
+        }
+        {
             let (parent, last) = path.split_at(path.len().saturating_sub(1));
             let siblings = if parent.is_empty() {
                 Some(&mut roots)
@@ -1322,16 +1818,6 @@ pub(crate) fn compile(
                     format!("deviation target `{}` not found", d.arg()),
                 ),
             }
-        } else {
-            c.warn(
-                WarningKind::DeviationIgnored,
-                &ns,
-                d.line,
-                format!(
-                    "deviation `{}` other than not-supported is ignored",
-                    d.arg()
-                ),
-            );
         }
     }
 
@@ -1349,16 +1835,23 @@ pub(crate) fn compile(
     }
 
     let circular = circular_leafrefs(&roots);
+    c.augment_structures(&mut structures, sx_augments);
+    c.check_structure_names(&structures, &roots, &ops);
+    structures.sort_by(|a: &super::Structure, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
+    annotations.sort_by(|a: &super::Annotation, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
     Output {
         features,
         modules,
         roots,
         ops,
+        annotations,
+        structures,
         identities,
         prefixes,
         warnings: {
             let mut w = c.warnings;
             w.extend(super::version::check(sources));
+            w.extend(super::status::check(sources));
             w.extend(circular);
             w
         },

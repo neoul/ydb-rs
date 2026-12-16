@@ -189,6 +189,7 @@ impl SchemaSet {
     /// leaf-lists their storage tags. In strict mode nodes the schema does
     /// not define are errors; otherwise they are left alone.
     pub fn annotate(&self, node: &mut Node, path: &Path, strict: bool) -> Result<()> {
+        self.lift_metadata(node, path)?;
         match self.find(path) {
             Some(Found::Root) => self.children(node, &self.roots, path, strict),
             Some(Found::Node(s)) => self.node(node, s, path, strict),
@@ -203,6 +204,109 @@ impl SchemaSet {
             None if strict => Err(unknown(path)),
             None => Ok(()),
         }
+    }
+
+    /// Move the metadata keys of `node` (RFC 7952 §5.2: `@` in a mapping, `@name`
+    /// beside the child `name`) into the annotations of the nodes they annotate, and
+    /// check each annotation: the schema defines it, and its value has its type.
+    fn lift_metadata(&self, node: &mut Node, path: &Path) -> Result<()> {
+        let keys: Vec<String> = match &node.value {
+            Value::Map(m) => m.keys().filter(|k| k.starts_with('@')).cloned().collect(),
+            Value::OMap(m) => m.keys().filter(|k| k.starts_with('@')).cloned().collect(),
+            Value::Seq(_) => {
+                if let Value::Seq(items) = &mut node.value {
+                    for (i, item) in items.iter_mut().enumerate() {
+                        self.lift_metadata(item, &path.join(Seg::Index(i)))?;
+                    }
+                }
+                return Ok(());
+            }
+            Value::Scalar(_) => return Ok(()),
+        };
+        for k in keys {
+            let v = match &mut node.value {
+                Value::Map(m) => m.remove(&k),
+                Value::OMap(m) => m.shift_remove(&k),
+                _ => None,
+            }
+            .expect("the key is there");
+            let p = path.join(Seg::Key(k.clone()));
+            if k == "@" {
+                let m = self.metadata_object(&v, &p)?;
+                node.merge_metadata(Some(Box::new(m)));
+                continue;
+            }
+            let name = &k[1..];
+            let child = match &mut node.value {
+                Value::Map(m) => m.get_mut(name),
+                Value::OMap(m) => m.get_mut(name),
+                _ => None,
+            };
+            let Some(child) = child else {
+                return Err(invalid(
+                    &p,
+                    format!("`{k}` annotates `{name}`, which is not here"),
+                ));
+            };
+            match (&mut child.value, &v.value) {
+                (Value::Seq(items), Value::Seq(objects)) => {
+                    if objects.len() > items.len() {
+                        let m = format!("`{k}` has more entries than `{name}`");
+                        return Err(invalid(&p, m));
+                    }
+                    for (item, o) in items.iter_mut().zip(objects) {
+                        if !matches!(&o.value, Value::Scalar(s) if crate::de::is_null(s)) {
+                            let m = self.metadata_object(o, &p)?;
+                            item.merge_metadata(Some(Box::new(m)));
+                        }
+                    }
+                }
+                (Value::Seq(_), _) => {
+                    let m = format!("`{k}` is a sequence of metadata objects, one per entry");
+                    return Err(invalid(&p, m));
+                }
+                _ => {
+                    let m = self.metadata_object(&v, &p)?;
+                    child.merge_metadata(Some(Box::new(m)));
+                }
+            }
+        }
+        let children: Vec<(String, &mut Node)> = match &mut node.value {
+            Value::Map(m) => m.iter_mut().map(|(k, c)| (k.clone(), c)).collect(),
+            Value::OMap(m) => m.iter_mut().map(|(k, c)| (k.clone(), c)).collect(),
+            _ => Vec::new(),
+        };
+        for (k, c) in children {
+            self.lift_metadata(c, &path.join(Seg::Key(k)))?;
+        }
+        Ok(())
+    }
+
+    /// The annotations of the metadata object `v` (RFC 7952 §5.2.1): names
+    /// `module:name` that the schema defines, values of their types.
+    fn metadata_object(&self, v: &Node, path: &Path) -> Result<crate::node::Metadata> {
+        let entries: Vec<(&String, &Node)> = match &v.value {
+            Value::Map(m) => m.iter().collect(),
+            Value::OMap(m) => m.iter().collect(),
+            _ => return Err(invalid(path, "a metadata object (a mapping) is expected")),
+        };
+        let mut out = crate::node::Metadata::new();
+        for (name, value) in entries {
+            let Some(a) = self.annotation(name) else {
+                let m =
+                    format!("`{name}` is not an annotation of the loaded modules (`module:name`)");
+                return Err(invalid(path, m));
+            };
+            let Some(text) = value.as_str() else {
+                return Err(invalid(
+                    path,
+                    format!("the value of `{name}` is not a scalar"),
+                ));
+            };
+            self.check_value(&a.ty, text, path)?;
+            out.insert(name.clone(), text.to_owned());
+        }
+        Ok(out)
     }
 
     fn children(&self, node: &mut Node, schema: &[SNode], path: &Path, strict: bool) -> Result<()> {

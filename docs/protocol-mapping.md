@@ -23,7 +23,7 @@ leaves that follow.
 RFC 8343 has no `mtu` leaf. The `mtu` leaf belongs to `ietf-ip` (RFC 8344). It is in the presence
 container `ipv4` of the interface: `/interfaces/interface[name=eth0]/ietf-ip:ipv4/mtu` (`uint16`).
 The leaves `enabled` and `oper-status` are direct children of `interface`. The model has no
-`config` or `state` container. The modules are in `docs/standards/yang/`, and a test makes sure
+`config` or `state` container. The modules are in `docs/yang/`, and a test makes sure
 that the samples of this document are valid data (`ydb/tests/standard_modules.rs`).
 
 The samples use the datastores `running` and `operational`

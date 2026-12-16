@@ -27,6 +27,14 @@ use crate::yang::LeafType;
 /// concrete path, when that node is the mount point of one.
 pub(crate) type MountAt<'a> = &'a dyn Fn(&Path) -> Option<&'a SchemaSet>;
 
+/// What the encoder needs besides the data: the schemas attached below, and whether
+/// the metadata annotations go out (RFC 7952 §5.2).
+#[derive(Clone, Copy)]
+pub(crate) struct Enc<'m> {
+    pub mounts: MountAt<'m>,
+    pub meta: bool,
+}
+
 fn bad<T>(path: &Path, msg: impl Into<String>) -> Result<T> {
     Err(Error::Validation(format!("{path}: {}", msg.into())))
 }
@@ -37,10 +45,17 @@ impl SchemaSet {
     /// object with that node as its only member (a list entry is wrapped in
     /// its list's array).
     pub fn to_json(&self, data: &Node, at: &Path) -> Result<J> {
-        self.encode_with(data, at, &|_| None)
+        self.encode_with(
+            data,
+            at,
+            Enc {
+                mounts: &|_| None,
+                meta: false,
+            },
+        )
     }
 
-    pub(crate) fn encode_with(&self, data: &Node, at: &Path, mounts: MountAt<'_>) -> Result<J> {
+    pub(crate) fn encode_with(&self, data: &Node, at: &Path, cx: Enc<'_>) -> Result<J> {
         let Some(node) = data.at_path(at) else {
             return Err(Error::NotFound(format!("{at}")));
         };
@@ -50,14 +65,14 @@ impl SchemaSet {
                 &self.roots,
                 None,
                 at,
-                mounts,
+                cx,
             )?)),
             Some(Found::Node(s)) => {
                 let parent_mod = self.parent_module(&at.parent());
                 let mut m = Map::new();
                 m.insert(
                     member(s, parent_mod.as_deref()),
-                    self.enc_node(node, s, at, mounts)?,
+                    self.enc_node(node, s, at, cx)?,
                 );
                 Ok(J::Object(m))
             }
@@ -66,7 +81,7 @@ impl SchemaSet {
                 let mut m = Map::new();
                 m.insert(
                     member(l, parent_mod.as_deref()),
-                    J::Array(vec![self.enc_entry(node, l, at, mounts)?]),
+                    J::Array(vec![self.enc_entry(node, l, at, cx)?]),
                 );
                 Ok(J::Object(m))
             }
@@ -91,10 +106,10 @@ impl SchemaSet {
         schema: &[SNode],
         parent_mod: Option<&str>,
         at: &Path,
-        mounts: MountAt<'_>,
+        cx: Enc<'_>,
     ) -> Result<Map<String, J>> {
         let mut out = Map::new();
-        self.enc_level(node, schema, parent_mod, at, mounts, &mut out)?;
+        self.enc_level(node, schema, parent_mod, at, cx, &mut out)?;
         Ok(out)
     }
 
@@ -104,13 +119,13 @@ impl SchemaSet {
         schema: &[SNode],
         parent_mod: Option<&str>,
         at: &Path,
-        mounts: MountAt<'_>,
+        cx: Enc<'_>,
         out: &mut Map<String, J>,
     ) -> Result<()> {
         for s in schema {
             match s.kind {
                 SKind::Choice { .. } | SKind::Case => {
-                    self.enc_level(node, &s.children, parent_mod, at, mounts, out)?;
+                    self.enc_level(node, &s.children, parent_mod, at, cx, out)?;
                 }
                 _ if !s.is_data() => {}
                 _ => {
@@ -121,7 +136,13 @@ impl SchemaSet {
                         continue;
                     };
                     let p = at.join(Seg::Key(s.name.clone()));
-                    out.insert(member(s, parent_mod), self.enc_node(child, s, &p, mounts)?);
+                    let name = member(s, parent_mod);
+                    if cx.meta {
+                        if let Some(m) = self.enc_beside(child, s) {
+                            out.insert(format!("@{name}"), m);
+                        }
+                    }
+                    out.insert(name, self.enc_node(child, s, &p, cx)?);
                 }
             }
         }
@@ -133,35 +154,31 @@ impl SchemaSet {
                 continue;
             }
             let p = at.join(Seg::Key(name.clone()));
-            if let Some(m) = mounts(&p) {
+            if let Some(m) = (cx.mounts)(&p) {
                 out.insert(
                     name,
-                    J::Object(m.enc_children(child, &m.roots, None, &p, mounts)?),
+                    J::Object(m.enc_children(child, &m.roots, None, &p, cx)?),
                 );
             }
         }
         Ok(())
     }
 
-    fn enc_node(&self, n: &Node, s: &SNode, at: &Path, mounts: MountAt<'_>) -> Result<J> {
+    fn enc_node(&self, n: &Node, s: &SNode, at: &Path, cx: Enc<'_>) -> Result<J> {
         match &s.kind {
             SKind::Container { .. } => {
-                if let Some(m) = mounts(at) {
+                if let Some(m) = (cx.mounts)(at) {
                     // The mount point holds the top-level nodes of the mounted schema.
-                    return Ok(J::Object(m.enc_children(n, &m.roots, None, at, mounts)?));
+                    return Ok(J::Object(m.enc_children(n, &m.roots, None, at, cx)?));
                 }
-                Ok(J::Object(self.enc_children(
-                    n,
-                    &s.children,
-                    Some(&s.module),
-                    at,
-                    mounts,
-                )?))
+                let mut o = self.enc_children(n, &s.children, Some(&s.module), at, cx)?;
+                self.enc_own(n, cx, &mut o);
+                Ok(J::Object(o))
             }
             SKind::List { .. } => {
                 let mut items = Vec::new();
                 for (seg, e) in n.entries() {
-                    items.push(self.enc_entry(e, s, &at.join(seg), mounts)?);
+                    items.push(self.enc_entry(e, s, &at.join(seg), cx)?);
                 }
                 Ok(J::Array(items))
             }
@@ -173,8 +190,8 @@ impl SchemaSet {
                 Ok(J::Array(items))
             }
             SKind::Leaf { ty, .. } => {
-                if let Some(m) = mounts(at) {
-                    return Ok(J::Object(m.enc_children(n, &m.roots, None, at, mounts)?));
+                if let Some(m) = (cx.mounts)(at) {
+                    return Ok(J::Object(m.enc_children(n, &m.roots, None, at, cx)?));
                 }
                 self.enc_value(ty, n, at, s)
             }
@@ -182,14 +199,51 @@ impl SchemaSet {
         }
     }
 
-    fn enc_entry(&self, e: &Node, l: &SNode, at: &Path, mounts: MountAt<'_>) -> Result<J> {
-        Ok(J::Object(self.enc_children(
-            e,
-            &l.children,
-            Some(&l.module),
-            at,
-            mounts,
-        )?))
+    fn enc_entry(&self, e: &Node, l: &SNode, at: &Path, cx: Enc<'_>) -> Result<J> {
+        let mut o = self.enc_children(e, &l.children, Some(&l.module), at, cx)?;
+        self.enc_own(e, cx, &mut o);
+        Ok(J::Object(o))
+    }
+
+    /// The metadata object of the annotations `m` (RFC 7952 §5.2.1): each value as
+    /// the JSON value of a leaf of the type of the annotation.
+    fn enc_metadata(&self, m: &crate::node::Metadata) -> J {
+        let mut o = Map::new();
+        for (name, v) in m {
+            let j = self
+                .annotation(name)
+                .and_then(|a| self.json_of(&a.ty, v, &a.module, &[], 0))
+                .unwrap_or_else(|| J::String(v.clone()));
+            o.insert(name.clone(), j);
+        }
+        J::Object(o)
+    }
+
+    /// The member `@` of a container or list entry `n` with annotations (§5.2.2).
+    fn enc_own(&self, n: &Node, cx: Enc<'_>, o: &mut Map<String, J>) {
+        if let (true, Some(m)) = (cx.meta, n.meta.as_deref()) {
+            o.shift_insert(0, "@".to_owned(), self.enc_metadata(m));
+        }
+    }
+
+    /// The value of the member `@name` beside the leaf or leaf-list `n` (§5.2.3,
+    /// §5.2.4), if it has annotations. A leaf-list gives one metadata object or null
+    /// per entry, without the nulls at the end.
+    fn enc_beside(&self, n: &Node, s: &SNode) -> Option<J> {
+        match s.kind {
+            SKind::Leaf { .. } => n.meta.as_deref().map(|m| self.enc_metadata(m)),
+            SKind::LeafList { .. } => {
+                let mut items: Vec<J> = n
+                    .entries()
+                    .map(|(_, v)| v.meta.as_deref().map_or(J::Null, |m| self.enc_metadata(m)))
+                    .collect();
+                while items.last() == Some(&J::Null) {
+                    items.pop();
+                }
+                (!items.is_empty()).then_some(J::Array(items))
+            }
+            _ => None,
+        }
     }
 
     fn enc_value(&self, ty: &Type, v: &Node, at: &Path, s: &SNode) -> Result<J> {
@@ -289,9 +343,6 @@ impl SchemaSet {
             Some((m, l)) => (Some(m), l),
             None => (None, name),
         };
-        if name.starts_with('@') {
-            return bad(at, format!("metadata member `{name}` is not supported"));
-        }
         if module.is_none() && parent_mod.is_none() {
             return bad(
                 at,
@@ -317,6 +368,22 @@ impl SchemaSet {
     ) -> Result<Node> {
         let mut out = Node::map();
         for (name, v) in obj {
+            if let Some(of) = name.strip_prefix('@') {
+                // Metadata (RFC 7952 §5.2): as the keys of a YAML write, which checks them.
+                let key = match of {
+                    "" => "@".to_owned(),
+                    _ => {
+                        let s = self.resolve(of, schema, parent_mod, at)?;
+                        if parent_mod.is_some_and(|m| m != s.module) {
+                            format!("@{}:{}", s.module, s.name)
+                        } else {
+                            format!("@{}", s.name)
+                        }
+                    }
+                };
+                out.insert(key, self.dec_metadata(v, at)?);
+                continue;
+            }
             // A mount point the schema does not define.
             let p = at.join(Seg::Key(name.clone()));
             if data_child(schema, name).is_none() {
@@ -404,6 +471,44 @@ impl SchemaSet {
             }
         }
         self.dec_children(o, &l.children, Some(&l.module), &entry_at, mounts)
+    }
+
+    /// A metadata object, or an array of them and nulls (RFC 7952 §5.2), as a node of a
+    /// YAML write. Each value has the JSON type of its annotation (RFC 7951 §6).
+    fn dec_metadata(&self, v: &J, at: &Path) -> Result<Node> {
+        match v {
+            J::Null => Ok(Node::null()),
+            J::Array(a) => {
+                let mut seq = Node::seq();
+                for x in a {
+                    seq.push(self.dec_metadata(x, at)?);
+                }
+                Ok(seq)
+            }
+            J::Object(o) => {
+                let mut m = Node::map();
+                for (name, x) in o {
+                    let Some(a) = self.annotation(name) else {
+                        return bad(
+                            at,
+                            format!("`{name}` is not an annotation of the loaded modules"),
+                        );
+                    };
+                    let Some(text) = self.text_of(&a.ty, x, &[], 0) else {
+                        return bad(
+                            at,
+                            format!(
+                                "JSON {} is not valid for annotation `{name}` (RFC 7951 §6)",
+                                kind_of(x)
+                            ),
+                        );
+                    };
+                    m.insert(name.clone(), Node::scalar(text));
+                }
+                Ok(m)
+            }
+            _ => bad(at, "a metadata object is expected (RFC 7952 §5.2)"),
+        }
     }
 
     /// The text of a leaf value, after checking the JSON type (§6).

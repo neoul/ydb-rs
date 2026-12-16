@@ -522,6 +522,17 @@ impl Ydb {
     /// attached below is used for its subtrees. Fails without a schema for
     /// `at`, or when `at` does not exist.
     pub fn encode_json(&self, at: &str) -> Result<serde_json::Value> {
+        self.encode_json_opts(at, false)
+    }
+
+    /// The JSON of [`Ydb::encode_json`] with the metadata annotations (RFC 7952
+    /// §5.2): a member `@` in a container or list entry, and `@name` beside a leaf
+    /// or leaf-list. [`Ydb::decode_json`] reads them back.
+    pub fn encode_json_with_metadata(&self, at: &str) -> Result<serde_json::Value> {
+        self.encode_json_opts(at, true)
+    }
+
+    fn encode_json_opts(&self, at: &str, meta: bool) -> Result<serde_json::Value> {
         let p = parse_at(at)?;
         let (Some(s), rel) = self.schema_of(&p) else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
@@ -532,11 +543,26 @@ impl Ydb {
                     .root
                     .at_path(&p)
                     .ok_or_else(|| Error::NotFound(format!("{p}")))?;
-                m.schema.to_json(sub, &rel)
+                let none = |_: &Path| None;
+                m.schema.encode_with(
+                    sub,
+                    &rel,
+                    crate::schema::json::Enc {
+                        mounts: &none,
+                        meta,
+                    },
+                )
             }
             None => {
                 let hook = |abs: &Path| self.mount_point(abs);
-                s.encode_with(&self.root, &rel, &hook)
+                s.encode_with(
+                    &self.root,
+                    &rel,
+                    crate::schema::json::Enc {
+                        mounts: &hook,
+                        meta,
+                    },
+                )
             }
         }
     }
@@ -568,6 +594,16 @@ impl Ydb {
     /// At the root: the top-level elements one after the other; at a node: its
     /// element. A schema attached below is used for its subtree.
     pub fn encode_xml(&self, at: &str) -> Result<String> {
+        self.encode_xml_opts(at, false)
+    }
+
+    /// The XML of [`Ydb::encode_xml`] with the metadata annotations as attributes
+    /// (RFC 7952 §5.1). [`Ydb::decode_xml`] reads them back.
+    pub fn encode_xml_with_metadata(&self, at: &str) -> Result<String> {
+        self.encode_xml_opts(at, true)
+    }
+
+    fn encode_xml_opts(&self, at: &str, meta: bool) -> Result<String> {
         let p = parse_at(at)?;
         let (Some(s), rel) = self.schema_of(&p) else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
@@ -578,11 +614,26 @@ impl Ydb {
                     .root
                     .at_path(&p)
                     .ok_or_else(|| Error::NotFound(format!("{p}")))?;
-                m.schema.to_xml(sub, &rel)
+                let none = |_: &Path| None;
+                m.schema.encode_xml_with(
+                    sub,
+                    &rel,
+                    crate::schema::json::Enc {
+                        mounts: &none,
+                        meta,
+                    },
+                )
             }
             None => {
                 let hook = |abs: &Path| self.mount_point(abs);
-                s.encode_xml_with(&self.root, &rel, &hook)
+                s.encode_xml_with(
+                    &self.root,
+                    &rel,
+                    crate::schema::json::Enc {
+                        mounts: &hook,
+                        meta,
+                    },
+                )
             }
         }
     }
@@ -796,6 +847,12 @@ impl Ydb {
     /// YAML of the subtree at `path` (`/` or `.` for everything).
     pub fn dump(&mut self, path: &str) -> Option<String> {
         self.node(path).map(Node::to_yaml)
+    }
+
+    /// The node at `path` as YAML, as `dump`, with its metadata annotations as keys
+    /// (RFC 7952 §5.2, see [`Node::with_metadata_keys`]). A write takes them back.
+    pub fn dump_with_metadata(&mut self, path: &str) -> Option<String> {
+        self.node(path).map(|n| n.with_metadata_keys().to_yaml())
     }
 
     /// JSON of the subtree at `path`.

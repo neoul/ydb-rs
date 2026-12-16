@@ -392,8 +392,10 @@ impl Type {
                     }
                 }
             }
-            LeafType::InstanceIdentifier if !v.starts_with('/') => {
-                return Err(self.ctx(format!("`{v}` is not an instance-identifier")));
+            LeafType::InstanceIdentifier => {
+                if let Err(e) = instance_identifier_form(v) {
+                    return Err(self.ctx(format!("`{v}` is not an instance-identifier: {e}")));
+                }
             }
             _ => {}
         }
@@ -577,6 +579,109 @@ pub(crate) fn xsd_to_regex(p: &str) -> String {
     }
     out.push_str(")$");
     out
+}
+
+/// Check the form of an `instance-identifier` value (RFC 7950 §9.13, rule
+/// `instance-identifier` of §14): steps `/[prefix:]name`, each with key predicates
+/// `[name='v']`, one leaf-list predicate `[.='v']` or one position `[n]`.
+pub(crate) fn instance_identifier_form(v: &str) -> Result<(), String> {
+    let b = v.as_bytes();
+    let mut i = 0;
+    let ws = |i: &mut usize| {
+        while *i < b.len() && (b[*i] == b' ' || b[*i] == b'\t') {
+            *i += 1;
+        }
+    };
+    // identifier = (ALPHA / "_") *(ALPHA / DIGIT / "_" / "-" / ".")
+    let ident = |i: &mut usize| -> bool {
+        if *i < b.len() && (b[*i].is_ascii_alphabetic() || b[*i] == b'_') {
+            *i += 1;
+            while *i < b.len() && (b[*i].is_ascii_alphanumeric() || b"_-.".contains(&b[*i])) {
+                *i += 1;
+            }
+            true
+        } else {
+            false
+        }
+    };
+    let node_id = |i: &mut usize| -> bool {
+        if !ident(i) {
+            return false;
+        }
+        if *i < b.len() && b[*i] == b':' {
+            *i += 1;
+            return ident(i);
+        }
+        true
+    };
+    let quoted = |i: &mut usize| -> bool {
+        let Some(&q) = b.get(*i).filter(|&&c| c == b'\'' || c == b'"') else {
+            return false;
+        };
+        match b[*i + 1..].iter().position(|&c| c == q) {
+            Some(n) => {
+                *i += n + 2;
+                true
+            }
+            None => false,
+        }
+    };
+    if b.is_empty() {
+        return Err("it is empty".into());
+    }
+    while i < b.len() {
+        if b[i] != b'/' {
+            return Err(format!("`/` expected at {i}"));
+        }
+        i += 1;
+        if !node_id(&mut i) {
+            return Err(format!("a node name expected at {i}"));
+        }
+        // predicates: keys (one or more), or one `.` or one position
+        let mut kind = None;
+        while i < b.len() && b[i] == b'[' {
+            i += 1;
+            ws(&mut i);
+            let this = if b.get(i) == Some(&b'.') {
+                i += 1;
+                "value"
+            } else if b.get(i).is_some_and(u8::is_ascii_digit) {
+                let start = i;
+                while i < b.len() && b[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if b[start] == b'0' {
+                    return Err(format!("a position starts with 0 at {start}"));
+                }
+                "position"
+            } else if node_id(&mut i) {
+                "key"
+            } else {
+                return Err(format!("a predicate expected at {i}"));
+            };
+            if this != "position" {
+                ws(&mut i);
+                if b.get(i) != Some(&b'=') {
+                    return Err(format!("`=` expected at {i}"));
+                }
+                i += 1;
+                ws(&mut i);
+                if !quoted(&mut i) {
+                    return Err(format!("a quoted string expected at {i}"));
+                }
+            }
+            ws(&mut i);
+            if b.get(i) != Some(&b']') {
+                return Err(format!("`]` expected at {i}"));
+            }
+            i += 1;
+            if kind.is_some_and(|k| k != "key" || this != "key") {
+                return Err("only key predicates can follow a predicate".into());
+            }
+            kind = Some(this);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

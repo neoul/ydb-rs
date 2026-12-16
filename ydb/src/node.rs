@@ -45,14 +45,21 @@ pub enum Value {
 /// Scalars are stored as strings without type conversion, as in libydb; tags
 /// such as `!!binary` are kept and written back out. Use
 /// [`from_node`](crate::from_node) to convert a node into a typed Rust value.
+///
+/// A node can carry metadata annotations (RFC 7952): `module:name` → value. They are
+/// beside the node and are not data: a comparison of nodes does not see them.
 #[derive(Clone)]
 pub struct Node {
     pub(crate) value: Value,
     pub(crate) tag: Option<String>,
+    pub(crate) meta: Option<Box<Metadata>>,
 }
 
+/// The metadata annotations of a node: `module:name` → value (RFC 7952 §5.2.1).
+pub type Metadata = BTreeMap<String, String>;
+
 impl PartialEq for Node {
-    /// Compares value and tag.
+    /// Compares value and tag. The metadata annotations are not compared.
     fn eq(&self, other: &Self) -> bool {
         self.value == other.value && self.tag == other.tag
     }
@@ -64,6 +71,9 @@ impl fmt::Debug for Node {
         d.field("value", &self.value);
         if let Some(t) = &self.tag {
             d.field("tag", t);
+        }
+        if let Some(m) = &self.meta {
+            d.field("meta", m);
         }
         d.finish()
     }
@@ -161,6 +171,7 @@ impl Node {
         Node {
             value: Value::Scalar(v.into()),
             tag: None,
+            meta: None,
         }
     }
     /// A null (empty) scalar.
@@ -172,6 +183,7 @@ impl Node {
         Node {
             value: Value::Map(Default::default()),
             tag: None,
+            meta: None,
         }
     }
     /// An empty ordered mapping (`!!omap`).
@@ -179,6 +191,7 @@ impl Node {
         Node {
             value: Value::OMap(Default::default()),
             tag: None,
+            meta: None,
         }
     }
     /// An empty sequence.
@@ -186,6 +199,7 @@ impl Node {
         Node {
             value: Value::Seq(VecDeque::new()),
             tag: None,
+            meta: None,
         }
     }
     /// An empty node of the given kind.
@@ -587,6 +601,7 @@ impl Node {
             J::Array(a) => Node {
                 value: Value::Seq(a.iter().map(Node::from_json).collect()),
                 tag: None,
+                meta: None,
             },
             J::Object(o) => Node {
                 value: Value::Map(
@@ -595,11 +610,121 @@ impl Node {
                         .collect(),
                 ),
                 tag: None,
+                meta: None,
             },
         }
     }
 
+    /// The value of the metadata annotation `module:name` of this node (RFC 7952).
+    pub fn metadata(&self, name: &str) -> Option<&str> {
+        self.meta.as_ref()?.get(name).map(String::as_str)
+    }
+
+    /// Every metadata annotation of this node.
+    pub fn metadata_entries(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.meta
+            .iter()
+            .flat_map(|m| m.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    }
+
+    /// Set the metadata annotation `module:name`. The value is not checked here: a
+    /// write with a YANG schema checks it.
+    pub fn set_metadata(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        self.meta
+            .get_or_insert_with(Default::default)
+            .insert(name.into(), value.into());
+    }
+
+    /// A copy of the node whose metadata annotations are keys again, as in the JSON
+    /// encoding (RFC 7952 §5.2): `@` in a mapping (a container or list entry), and
+    /// `@name` beside a scalar or a sequence of scalars (a leaf or leaf-list). A
+    /// sequence gives one metadata object or null per entry, without the nulls at the
+    /// end.
+    pub fn with_metadata_keys(&self) -> Node {
+        fn object(m: &Metadata) -> Node {
+            Node::from_iter_map(m.iter().map(|(k, v)| (k.clone(), Node::scalar(v.clone()))))
+        }
+        // The `@name` value for the child `c`, if it has annotations.
+        fn beside(c: &Node) -> Option<Node> {
+            match &c.value {
+                Value::Scalar(_) => c.meta.as_deref().map(object),
+                Value::Seq(items) if items.iter().all(Node::is_scalar) => {
+                    let mut out: Vec<Node> = items
+                        .iter()
+                        .map(|i| i.meta.as_deref().map_or_else(Node::null, object))
+                        .collect();
+                    while out.last().is_some_and(|n| n.meta_free_null()) {
+                        out.pop();
+                    }
+                    (!out.is_empty()).then(|| Node {
+                        value: Value::Seq(out.into()),
+                        tag: None,
+                        meta: None,
+                    })
+                }
+                _ => None,
+            }
+        }
+        let list = matches!(self.schema(), Some(Schema::List { .. }));
+        let value = match &self.value {
+            Value::Map(m) => {
+                let mut out: BTreeMap<String, Node> = BTreeMap::new();
+                if let (Some(meta), false) = (&self.meta, list) {
+                    out.insert("@".to_owned(), object(meta));
+                }
+                for (k, c) in m.iter() {
+                    out.insert(k.clone(), c.with_metadata_keys());
+                    if let Some(b) = beside(c) {
+                        out.insert(format!("@{k}"), b);
+                    }
+                }
+                Value::Map(out.into())
+            }
+            Value::OMap(m) => {
+                let mut out: IndexMap<String, Node> = IndexMap::new();
+                if let (Some(meta), false) = (&self.meta, list) {
+                    out.insert("@".to_owned(), object(meta));
+                }
+                for (k, c) in m.iter() {
+                    out.insert(k.clone(), c.with_metadata_keys());
+                    if let (Some(b), false) = (beside(c), list) {
+                        out.insert(format!("@{k}"), b);
+                    }
+                }
+                Value::OMap(out.into())
+            }
+            Value::Seq(q) => Value::Seq(q.iter().map(Node::with_metadata_keys).collect()),
+            Value::Scalar(v) => Value::Scalar(v.clone()),
+        };
+        Node {
+            value,
+            tag: self.tag.clone(),
+            meta: None,
+        }
+    }
+
     // -- crate internals ---------------------------------------------------
+
+    /// A sorted mapping of `entries`.
+    fn from_iter_map(entries: impl Iterator<Item = (String, Node)>) -> Node {
+        Node {
+            value: Value::Map(entries.collect()),
+            tag: None,
+            meta: None,
+        }
+    }
+
+    /// A null scalar (the placeholder of an entry without annotations).
+    fn meta_free_null(&self) -> bool {
+        matches!(&self.value, Value::Scalar(s) if s.is_empty())
+    }
+
+    /// Add the annotations `m` to this node. A name that it has takes the new value.
+    pub(crate) fn merge_metadata(&mut self, m: Option<Box<Metadata>>) {
+        if let Some(m) = m {
+            self.meta.get_or_insert_with(Default::default).extend(*m);
+        }
+    }
 
     /// Same kind and tag, no children (or a clone for scalars).
     pub(crate) fn shell(&self) -> Node {
@@ -612,6 +737,7 @@ impl Node {
         Node {
             value,
             tag: self.tag.clone(),
+            meta: None,
         }
     }
 

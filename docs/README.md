@@ -52,4 +52,5 @@ This is the index. Each topic has one document. The rules for documents are in
 | [yang-1.0-vs-1.1.md](yang-1.0-vs-1.1.md) | the changes of YANG 1.1 and what ydb-rs does |
 | [yang-standards.md](yang-standards.md) | the list of YANG standards |
 | [original-libydb.md](original-libydb.md) | what the code of the original libydb does |
-| [standards/README.md](standards/README.md) | the copies of the RFCs and YANG modules |
+| [standards/README.md](standards/README.md) | the copies of the RFCs and other standards |
+| [yang/README.md](yang/README.md) | the copies of YANG modules |

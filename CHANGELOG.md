@@ -10,6 +10,44 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **YANG data structures** (RFC 8791 §2, §4, RFC 8040 §8): `sx:structure`,
+  `sx:augment-structure` and `rc:yang-data` are compiled. `SchemaSet::structures()` lists
+  them, and `SchemaSet::structure_schema()` gives a schema to check their data with.
+  New warnings: `InvalidStructure` (Conformance) for a name that is in use and for a
+  `rc:yang-data` that does not give exactly one container, `StructureMustNotEnforced`
+  (NotEnforced) for a `must` of a `sx:structure` itself. Before, the compiler skipped
+  these extensions.
+- `docs/yang/` keeps `ietf-yang-structure-ext` and `ietf-restconf`.
+
+- **Metadata annotations** (RFC 7952 §3, §5.2): `SchemaSet::annotations()` gives each
+  `md:annotation` of the loaded modules. A write with a YANG schema reads the annotations
+  of the JSON form (`@` in a container or list entry, `@name` beside a leaf or leaf-list),
+  checks them, and keeps them in the node (`Node::metadata`, `Node::set_metadata`). They
+  are not data: a change of an annotation alone gives no change. `Ydb::dump_with_metadata`
+  and `Node::with_metadata_keys` output them.
+- **Metadata annotations in JSON** (RFC 7952 §5.2): `Ydb::encode_json_with_metadata` gives
+  the `@` members, and `Ydb::decode_json` reads them. Before, `decode_json` refused every
+  `@` member.
+- **Metadata annotations in XML** (RFC 7952 §5.1): `Ydb::encode_xml_with_metadata` gives
+  them as attributes, and `Ydb::decode_xml` reads an attribute in a namespace as an
+  annotation. Before, `decode_xml` refused every attribute other than `xmlns`.
+
+- **`status` of a schema node** (RFC 7950 §7.21.2): `SNode::status` and the type `Status`.
+  An obsolete node stays in the schema and accepts data. A definition that references a
+  definition of the same module with a lower status (`type`, `uses`, `base`, `if-feature`)
+  gives the new warning `StatusReference` (class `Conformance`).
+
+- **`deviate add`, `replace` and `delete` are applied** (RFC 7950 §7.20.3.2) to `config`,
+  `default`, `mandatory`, `min-elements`, `max-elements`, `must`, `type` and `unique`. A
+  `type` and a `must` use the prefixes of the module with the deviation. A deviate that
+  breaks a rule of §7.20.3.2 gives the new warning `InvalidDeviate` (class `Conformance`).
+  `DeviationIgnored` is now only for an extension in a `deviate`.
+
+- **`instance-identifier` is checked** (RFC 7950 §9.13, §9.9.3). A write refuses a value that
+  is not of the form of rule `instance-identifier` (§14). If `require-instance` is true,
+  `validate()` reports a value that names no node (`data-missing`, `instance-required`), and
+  a prefix that is not a module name (`invalid-value`). Before, only a leading `/` was checked.
+
 - **A warning for an import of another revision.** An `import` or `include` with a
   `revision-date` that is not the revision loaded gives the warning `RevisionNotLoaded`
   (class `Unsupported`, the load does not fail). A set has one revision of each module, so
@@ -137,10 +175,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **YANG 1.0 and 1.1:** `yang-version`, version rules, lexical rules (RFC 7950 §6, §12),
   `if-feature` and `set_features`, enum/bits subtyping, union and key rules.
 - **Standards:** RFCs and the standard YANG modules kept unmodified in `docs/standards/`
-  (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
+  (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
 
+- **`if-feature` in `refine` is applied** (RFC 7950 §7.13.2). It adds to the `if-feature`
+  of the target node. When it is false, the target node is not in the schema. Before, the
+  node stayed and the load gave the warning `RefineIfFeatureIgnored`.
 - **The `path` of a leafref is evaluated as XPath** (RFC 7950 §9.9.2, §6.4.1).
   `validate()` and the checks of the parameters of an operation find the instance with the
   predicates and `current()` of the path. Before, a value of any entry of the list was
@@ -235,12 +276,16 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Unresolved`, `Conformance`, ...).
 
 ### Removed
+- **`WarningKind::RefineIfFeatureIgnored`.** `if-feature` in `refine` is now applied, so the warning does not occur.
 - **The origin of data:** `Ydb::id`, `Ydb::set_id`, `Node::origin`. A node does not record which instance wrote it. The hub knows the owner through claims.
 - **The old IPC of `Ydb`:** `Ydb::connect`, `connect_with`, `disconnect`, `is_connected`, `peers`, `fd`, `serve`, `flush`, `sync`, `set_timeout`, `whisper_write`, `whisper_delete`, `DEFAULT_TIMEOUT`, `ConnectOptions`, `Role` and `PeerInfo`, and the options `-a`, `-r`, `-w`, `-u`, `-S` and `-d` of the `ydb` command. A peer now uses the hub (`yhub`, `Peer`, `ypeer`). `sync` and `whisper` have no replacement. A request to the owner of a path does the work of `whisper`.
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
 
+- **A `refine` whose target an `if-feature` left out is not an error** (RFC 7950 §7.13.2: the
+  target is a node of the grouping). Before, a module with such a refine failed to load after
+  `set_features` with "refine target not found".
 - A subset of a schema in parts that was larger than the send queue of the connection closed
   the connection, again at each restore. Now the hub sends no subset if its parts are more
   than half of the queue (4 times `max_frame` of the hub). The subscription works without
