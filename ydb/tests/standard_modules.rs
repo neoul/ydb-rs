@@ -1,11 +1,11 @@
-//! The YANG modules kept in `docs/standards/yang/` (unmodified copies of the standards'
+//! The YANG modules kept in `docs/yang/` (unmodified copies of the standards'
 //! own modules) must load without warnings, and loading needs their imports.
 
 use std::path::{Path, PathBuf};
 use ydb::{Error, SchemaSet, Ydb};
 
 fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/standards/yang")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/yang")
 }
 
 fn file(name: &str) -> PathBuf {
@@ -31,7 +31,7 @@ fn every_kept_module_loads_without_warnings() {
             n += 1;
         }
     }
-    assert_eq!(n, 11, "the kept modules (docs/standards/README.md)");
+    assert_eq!(n, 11, "the kept modules (docs/yang/README.md)");
 }
 
 #[test]

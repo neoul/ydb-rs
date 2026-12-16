@@ -109,7 +109,7 @@ RFC 8342 (NMDA):
   `ietf-origin` (the `origin` metadata annotation on configuration nodes of `operational`:
   `intended`, `dynamic`, `system`, `learned`, `default`, `unknown`; a node without one takes
   its parent's origin, top-level nodes must have one). Both modules, with
-  `ietf-yang-metadata` (RFC 7952), are kept in `docs/standards/yang/` and load without
+  `ietf-yang-metadata` (RFC 7952), are kept in `docs/yang/` and load without
   warnings (`ydb/tests/standard_modules.rs`), so the parser accepts `md:annotation`. Not
   done: the `origin` annotation is not carried on data (metadata `@`, RFC 7951 §5.7, is
   rejected on JSON input, see Phase 2) and RFC 7952 is not read.

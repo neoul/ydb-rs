@@ -137,7 +137,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **YANG 1.0 and 1.1:** `yang-version`, version rules, lexical rules (RFC 7950 §6, §12),
   `if-feature` and `set_features`, enum/bits subtyping, union and key rules.
 - **Standards:** RFCs and the standard YANG modules kept unmodified in `docs/standards/`
-  (`docs/standards/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
+  (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
 
