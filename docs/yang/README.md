@@ -67,8 +67,8 @@ file is not changed. `bbf/LICENSE` is the license of the repository (BSD 3-Claus
 also has its own copyright notice.
 
 `ydb/tests/standard_modules.rs` loads each module with `docs/yang/` and `docs/yang/bbf/` on
-the search path, and validates data of a G-PON channel termination. 56 modules give the
-warning `RefineIfFeatureIgnored` (a known gap, see "미완료 항목" in the README).
+the search path, and validates data of a G-PON channel termination. The modules load without
+warnings.
 
 ## Missing modules
 

@@ -295,8 +295,6 @@ pub enum WarningKind {
     UnknownFeature,
     /// An `if-feature` expression cannot be parsed; it counts as true.
     InvalidIfFeature,
-    /// `if-feature` in a `refine` is not applied.
-    RefineIfFeatureIgnored,
     /// A backslash escape other than `\n`, `\t`, `\"`, `\\` in a YANG 1.1 module.
     InvalidEscape,
     /// A quote character inside an unquoted string in a YANG 1.1 module.
@@ -333,9 +331,7 @@ impl WarningKind {
     pub fn class(self) -> WarningClass {
         use WarningKind::*;
         match self {
-            DeviationIgnored | RefineIfFeatureIgnored | RevisionNotLoaded => {
-                WarningClass::Unsupported
-            }
+            DeviationIgnored | RevisionNotLoaded => WarningClass::Unsupported,
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
             | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
