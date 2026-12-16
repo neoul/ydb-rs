@@ -58,8 +58,36 @@ pub(crate) fn check(sources: &BTreeMap<String, Source>) -> Vec<Warning> {
             lexical(name, src, &mut out);
         }
         coexistence(name, src, v, sources, &mut out);
+        revisions(name, src, sources, &mut out);
     }
     out
+}
+
+/// RFC 7950 §7.1.5, §7.1.6: an `import` or `include` with a `revision-date` wants that
+/// revision. The set has one revision of each module (`sources` is keyed by name), so
+/// another revision that is loaded is used. Report it.
+fn revisions(name: &str, src: &Source, sources: &BTreeMap<String, Source>, out: &mut Vec<Warning>) {
+    for (kw, verb) in [("import", "imports"), ("include", "includes")] {
+        for s in src.stmt.subs_of(kw) {
+            let (Some(want), Some(dep)) = (s.sub_arg("revision-date"), sources.get(s.arg())) else {
+                continue;
+            };
+            let loaded = dep.stmt.subs_of("revision").map(Stmt::arg).max();
+            if loaded == Some(want) {
+                continue;
+            }
+            let used = match loaded {
+                Some(r) => format!("revision {r} is loaded and used"),
+                None => "the loaded module has no revision".to_owned(),
+            };
+            out.push(Warning {
+                kind: WarningKind::RevisionNotLoaded,
+                module: name.to_owned(),
+                line: s.line,
+                message: format!("`{name}` {verb} `{}` revision {want}, but {used}", s.arg()),
+            });
+        }
+    }
 }
 
 struct Walker<'a> {

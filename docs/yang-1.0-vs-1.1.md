@@ -43,7 +43,7 @@ Letters follow the order in RFC 7950 §1.1. Section numbers are the ones the RFC
 | m | `must` allowed in `input`, `output`, `notification` | Supported. `SchemaSet` checks `must` in the messages of operations ([call-event-design.md](call-event-design.md)). |
 | n | `require-instance` allowed in leafref | Supported |
 | o | `description` and `reference` allowed in `import`, `include` | Supported |
-| p | Imports of multiple revisions of a module | Not implemented, silent. Modules are keyed by name only. |
+| p | Imports of multiple revisions of a module | Not implemented. Modules are keyed by name only. An import of a revision that is not the loaded one gives the warning `RevisionNotLoaded`. |
 | q | `augment` may add conditionally mandatory nodes (§7.17) | Supported. `validate()` uses `when` for the RFC 7950 §8.1 exemption. |
 | r | New XPath functions (§10) | Supported (`SchemaSet::xpath`) |
 | s | XPath context tree clarified (§6.4.1) | Supported ([xpath-design.md](xpath-design.md)) |
@@ -86,7 +86,9 @@ excuse change p, which is about import by revision.
 ## Remaining work
 
 - p: import of multiple revisions of a module. A module that imports a revision gets the
-  revision that was loaded first.
+  revision that was loaded first, with the warning `RevisionNotLoaded`. RFC 7950 §5.6.5
+  allows one implemented revision, but more than one revision of a module that is only
+  imported (RFC 8525 `import-only-module`).
 - j, w: see the table.
 - y: non-unique values in non-configuration leaf-lists.
 - How RFC 8528 (schema mount) fits the one-revision rule of §5.6.5 was not read in detail.

@@ -564,6 +564,56 @@ fn a_1_0_module_importing_a_1_0_module_by_revision_is_accepted() {
     assert_eq!(import_pair("imp-d", "1", "1", true), []);
 }
 
+// RFC 7950 §7.1.5, §5.6.5: an import by revision wants that revision. ydb-rs keeps one
+// revision of each module, so another revision that is already loaded is used.
+const DEP_OLD: &str = "module dep { yang-version 1.1; namespace \"urn:d\"; prefix d;
+  revision 2015-01-01; typedef small { type uint8 { range \"0..10\"; } } }";
+const DEP_NEW: &str = "module dep { yang-version 1.1; namespace \"urn:d\"; prefix d;
+  revision 2016-01-01; revision 2015-01-01; typedef small { type uint8 { range \"0..100\"; } } }";
+
+/// The warnings after loading `first` and then `second`, each of which imports `dep`
+/// by the revision that it names.
+fn revisions(test: &str, first: &str, second: &str) -> Vec<(WarningKind, WarningClass, String)> {
+    write(test, "dep@2015-01-01", DEP_OLD);
+    write(test, "dep@2016-01-01", DEP_NEW);
+    let importer = |name: &str, rev: &str| {
+        let text = format!(
+            "module {name} {{ yang-version 1.1; namespace \"urn:{name}\"; prefix {name};
+  import dep {{ prefix d; revision-date {rev}; }}
+  leaf {name}v {{ type d:small; }} }}"
+        );
+        write(test, name, &text)
+    };
+    let a = importer("a", first);
+    let b = importer("b", second);
+    let mut s = SchemaSet::new();
+    s.load_file(&a).unwrap();
+    s.load_file(&b).unwrap();
+    s.warnings()
+        .iter()
+        .map(|w| (w.kind, w.kind.class(), w.to_string()))
+        .collect()
+}
+
+#[test]
+fn imports_of_the_revision_that_is_loaded_are_accepted() {
+    assert_eq!(revisions("rev-same", "2016-01-01", "2016-01-01"), []);
+}
+
+#[test]
+fn an_import_of_a_revision_that_is_not_loaded_is_reported() {
+    let w = revisions("rev-other", "2015-01-01", "2016-01-01");
+    assert_eq!(w.len(), 1, "{w:?}");
+    let (kind, class, text) = &w[0];
+    assert_eq!(*kind, WarningKind::RevisionNotLoaded);
+    // the load does not fail: the module works, with the other revision
+    assert_eq!(*class, WarningClass::Unsupported);
+    assert!(
+        text.starts_with("b:") && text.contains("2016-01-01") && text.contains("2015-01-01"),
+        "{text}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Rules that need a resolved type: enum/bits subtyping (§9.6, §9.7), `empty` and
 // `leafref` in a union, `empty` in a key.

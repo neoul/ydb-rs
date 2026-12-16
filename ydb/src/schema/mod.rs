@@ -306,6 +306,10 @@ pub enum WarningKind {
     /// A chain of leafrefs comes back to its first leaf (RFC 7950 §9.9). A value of such a
     /// leaf has no type to check.
     CircularLeafref,
+    /// An `import` or `include` names a `revision-date` that is not the revision loaded.
+    /// A set has one revision of each module, so the loaded revision is used (RFC 7950
+    /// §7.1.5 allows imports of several revisions).
+    RevisionNotLoaded,
 }
 
 /// How much a [`Warning`] matters.
@@ -329,7 +333,9 @@ impl WarningKind {
     pub fn class(self) -> WarningClass {
         use WarningKind::*;
         match self {
-            DeviationIgnored | RefineIfFeatureIgnored => WarningClass::Unsupported,
+            DeviationIgnored | RefineIfFeatureIgnored | RevisionNotLoaded => {
+                WarningClass::Unsupported
+            }
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
             | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape

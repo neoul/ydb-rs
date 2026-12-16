@@ -10,6 +10,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **A warning for an import of another revision.** An `import` or `include` with a
+  `revision-date` that is not the revision loaded gives the warning `RevisionNotLoaded`
+  (class `Unsupported`, the load does not fail). A set has one revision of each module, so
+  the loaded revision is used. Before, nothing told it (RFC 7950 §7.1.5, §5.6.5).
 - **Threads for the sockets.** `yhub --io-threads N` (`HubOptions::io_threads`, 64 at the
   most) makes N threads read and write the sockets and the YAML of the messages. The state
   of the hub stays on one thread. The option is off by default. The environment variables
