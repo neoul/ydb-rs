@@ -333,5 +333,5 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 - **XPath 노출**: `SchemaSet::xpath`는 Rust API뿐입니다. CLI는 아직 없습니다.
 - **`if-feature`**: feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션은 아직 없습니다.
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import하면 먼저 로드된 것을 쓰고 경고(`RevisionNotLoaded`)를 냅니다.
-- **metadata annotation**: YAML의 `@` key로 쓰고 node에 저장합니다(RFC 7952). JSON·XML·CBOR 변환과 hub·peer는 아직 annotation을 싣지 않습니다([docs/yang-datastore-design.md](docs/yang-datastore-design.md)).
+- **metadata annotation**: YAML의 `@` key로 쓰고 node에 저장합니다(RFC 7952). JSON은 `@` member로 주고받습니다(`encode_json_with_metadata`). XML·CBOR 변환과 hub·peer는 아직 annotation을 싣지 않습니다([docs/yang-datastore-design.md](docs/yang-datastore-design.md)).
 - **leaf-list 중복**: config false leaf-list에서도 중복 값을 허용하지 않습니다(YANG 1.1은 허용).

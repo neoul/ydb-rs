@@ -522,6 +522,17 @@ impl Ydb {
     /// attached below is used for its subtrees. Fails without a schema for
     /// `at`, or when `at` does not exist.
     pub fn encode_json(&self, at: &str) -> Result<serde_json::Value> {
+        self.encode_json_opts(at, false)
+    }
+
+    /// The JSON of [`Ydb::encode_json`] with the metadata annotations (RFC 7952
+    /// §5.2): a member `@` in a container or list entry, and `@name` beside a leaf
+    /// or leaf-list. [`Ydb::decode_json`] reads them back.
+    pub fn encode_json_with_metadata(&self, at: &str) -> Result<serde_json::Value> {
+        self.encode_json_opts(at, true)
+    }
+
+    fn encode_json_opts(&self, at: &str, meta: bool) -> Result<serde_json::Value> {
         let p = parse_at(at)?;
         let (Some(s), rel) = self.schema_of(&p) else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
@@ -532,11 +543,26 @@ impl Ydb {
                     .root
                     .at_path(&p)
                     .ok_or_else(|| Error::NotFound(format!("{p}")))?;
-                m.schema.to_json(sub, &rel)
+                let none = |_: &Path| None;
+                m.schema.encode_with(
+                    sub,
+                    &rel,
+                    crate::schema::json::Enc {
+                        mounts: &none,
+                        meta,
+                    },
+                )
             }
             None => {
                 let hook = |abs: &Path| self.mount_point(abs);
-                s.encode_with(&self.root, &rel, &hook)
+                s.encode_with(
+                    &self.root,
+                    &rel,
+                    crate::schema::json::Enc {
+                        mounts: &hook,
+                        meta,
+                    },
+                )
             }
         }
     }

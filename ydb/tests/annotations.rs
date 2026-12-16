@@ -182,3 +182,46 @@ fn without_a_schema_an_at_key_is_data() {
     assert!(db.node("/c").unwrap().get("@x").is_some());
     assert_eq!(Node::from_yaml("a: 1").unwrap().metadata("x:y"), None);
 }
+
+// -- JSON encoding (RFC 7952 §5.2) ---------------------------------------------------
+
+#[test]
+fn the_json_has_the_annotations_only_on_request() {
+    let mut db = db("json-out");
+    db.write(WRITTEN).unwrap();
+    let plain = db.encode_json("/").unwrap().to_string();
+    assert!(!plain.contains('@'), "{plain}");
+    let j = db.encode_json_with_metadata("/").unwrap();
+    let c = &j["d:c"];
+    assert_eq!(c["@"]["ann:last-modified"], "t0");
+    assert_eq!(
+        c["@x"]["ann:count"], 3,
+        "a uint8 is a JSON number (RFC 7951 §6.1)"
+    );
+    assert_eq!(c["@ll"][0], serde_json::Value::Null);
+    assert_eq!(c["@ll"][1]["ann:count"], 7);
+    assert_eq!(c["l"][0]["@"]["ann:last-modified"], "t2");
+}
+
+#[test]
+fn json_with_annotations_is_read_back() {
+    let mut db = db("json-in");
+    db.write(WRITTEN).unwrap();
+    let j = db.encode_json_with_metadata("/").unwrap();
+    let mut again = self::db("json-in-again");
+    again.decode_json("/", &j).unwrap();
+    assert_eq!(again.dump_with_metadata("/"), db.dump_with_metadata("/"));
+}
+
+#[test]
+fn json_with_a_wrong_annotation_is_refused() {
+    for j in [
+        serde_json::json!({"d:c": {"x": "one", "@x": {"ann:count": "3"}}}),
+        serde_json::json!({"d:c": {"x": "one", "@x": {"ann:nope": 1}}}),
+        serde_json::json!({"d:c": {"@": {"ann:count": 300}}}),
+        serde_json::json!({"d:c": {"@nothere": {"ann:count": 1}}}),
+    ] {
+        let mut db = db("json-bad");
+        assert!(db.decode_json("/", &j).is_err(), "{j}");
+    }
+}

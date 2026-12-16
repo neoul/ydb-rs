@@ -22,7 +22,7 @@
 mod cbor;
 mod compile;
 mod data;
-mod json;
+pub(crate) mod json;
 pub mod parse;
 mod status;
 mod subset;

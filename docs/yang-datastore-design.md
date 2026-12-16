@@ -131,13 +131,16 @@ RFC 8342 (NMDA):
 - **Output only on request**: `dump` and the other reads give data without annotations.
   `Ydb::dump_with_metadata` and `Node::with_metadata_keys` give the keys back, and a write
   of that output gives the same annotations (`ydb/tests/annotations.rs`).
+- **JSON** (§5.2): `Ydb::encode_json_with_metadata` gives the `@` members. Each value has
+  the JSON type of its annotation (RFC 7951 §6), so a `uint8` is a number.
+  `Ydb::decode_json` reads `@` members and checks them as a write does.
 
 ## Remaining work
 
 - The hub does not use `Yangdb`. It shares only `settle` with it.
 
-- **Limits of the metadata annotations** (RFC 7952): the JSON, XML and CBOR encodings do not
-  carry them yet; the hub and the peers do not carry them (the messages of the hub are
+- **Limits of the metadata annotations** (RFC 7952): the XML (§5.1) and CBOR encodings do
+  not carry them yet; the hub and the peers do not carry them (the messages of the hub are
   YAML without annotations, and the subset of a schema has no annotations, so a peer
   refuses data with `@` keys); there is no way to remove one annotation; without a YANG
   schema, an `@` key is data; the `origin` of `operational` is not set by the system.
@@ -178,8 +181,7 @@ RFC 8342 (NMDA):
 - **Phase 2 (encodings): JSON, XML and CBOR are done.**
   - JSON (RFC 7951, §3 to §7 read in full): `SchemaSet::to_json`/`from_json` in
     `schema/json.rs`, `Ydb::encode_json`/`decode_json`, mount points included
-    (`ydb/tests/json_encoding.rs`, 17 tests). Not done: `anyxml`, `@` metadata (§5.7,
-    rejected on input), `anydata` is written as generic JSON, a JSON string for a
+    (`ydb/tests/json_encoding.rs`, 17 tests). Not done: `anyxml`, `anydata` is written as generic JSON, a JSON string for a
     `union` that has several string-like members takes the first member that accepts it,
     and without any schema for the path encoding fails (no schema-less fallback).
   - XML (RFC 7950 §7.5.7, §7.6.6, §7.7.8, §7.8.5, §7.10.2, §9.10.3, §9.13.2; those

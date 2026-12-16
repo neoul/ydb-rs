@@ -16,6 +16,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   checks them, and keeps them in the node (`Node::metadata`, `Node::set_metadata`). They
   are not data: a change of an annotation alone gives no change. `Ydb::dump_with_metadata`
   and `Node::with_metadata_keys` output them.
+- **Metadata annotations in JSON** (RFC 7952 §5.2): `Ydb::encode_json_with_metadata` gives
+  the `@` members, and `Ydb::decode_json` reads them. Before, `decode_json` refused every
+  `@` member.
 
 - **`status` of a schema node** (RFC 7950 §7.21.2): `SNode::status` and the type `Status`.
   An obsolete node stays in the schema and accepts data. A definition that references a
