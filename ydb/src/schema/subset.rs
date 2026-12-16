@@ -667,6 +667,7 @@ fn node_from(n: &Node, parent: Option<&str>) -> Result<SNode> {
         whens: Vec::new(),
         musts: Vec::new(),
         description: None,
+        status: super::Status::Current,
     })
 }
 

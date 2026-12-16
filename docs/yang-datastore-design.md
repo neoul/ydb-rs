@@ -118,6 +118,14 @@ RFC 8342 (NMDA):
 
 - The hub does not use `Yangdb`. It shares only `settle` with it.
 
+- **`status`** (RFC 7950 §7.21.2, `ydb/src/schema/status.rs`, `ydb/tests/schema_status.rs`).
+  An obsolete node stays in the schema and accepts data. RFC 7950 says that it "SHOULD NOT
+  be implemented". There is no option to leave obsolete nodes out. The rule on references
+  checks `type`, `uses`, `base` and `if-feature` by name, in the module and its
+  submodules. A name that the module defines two times with two statuses (in two scopes)
+  is not checked. A definition without `status` has the status of the definition around
+  it (RFC 7950 gives `current`). The subset of a schema does not carry the status.
+
 - **Limits of `deviate add`, `replace` and `delete`** (RFC 7950 §7.20.3.2,
   `ydb/tests/deviations.rs`). The compiled schema does not record which properties a
   module wrote, so some rules are not checked: `add` of a `default` to a leaf (the default

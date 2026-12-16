@@ -10,6 +10,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`status` of a schema node** (RFC 7950 §7.21.2): `SNode::status` and the type `Status`.
+  An obsolete node stays in the schema and accepts data. A definition that references a
+  definition of the same module with a lower status (`type`, `uses`, `base`, `if-feature`)
+  gives the new warning `StatusReference` (class `Conformance`).
+
 - **`deviate add`, `replace` and `delete` are applied** (RFC 7950 §7.20.3.2) to `config`,
   `default`, `mandatory`, `min-elements`, `max-elements`, `must`, `type` and `unique`. A
   `type` and a `must` use the prefixes of the module with the deviation. A deviate that

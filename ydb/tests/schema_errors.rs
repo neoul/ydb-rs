@@ -514,6 +514,7 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (DeviationTargetNotFound, Unresolved),
         (DeviationIgnored, Unsupported),
         (InvalidDeviate, Conformance),
+        (StatusReference, Conformance),
         (PatternNotEnforced, NotEnforced),
         (InvalidYangVersion, Conformance),
         (Yang11InYang10, Conformance),

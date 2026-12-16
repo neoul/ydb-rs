@@ -13,7 +13,8 @@ use std::sync::Arc;
 use super::parse::Stmt;
 use super::types::{ErrorText, QName, Type};
 use super::{
-    Condition, FeatureInfo, ModuleInfo, SKind, SNode, Source, Warning, WarningKind, YangVersion,
+    Condition, FeatureInfo, ModuleInfo, SKind, SNode, Source, Status, Warning, WarningKind,
+    YangVersion,
 };
 use crate::yang::LeafType;
 
@@ -913,6 +914,7 @@ impl<'a> Compiler<'a> {
             whens: Vec::new(),
             musts: Vec::new(),
             description: s.sub_arg("description").map(str::to_owned),
+            status: Status::parse(s.sub_arg("status").unwrap_or("current")),
         }
     }
 
@@ -1212,6 +1214,7 @@ impl<'a> Compiler<'a> {
                     whens: Vec::new(),
                     musts: Vec::new(),
                     description: None,
+                    status: n.status,
                 };
                 case.children.push(n);
                 out.push(case);
@@ -1638,6 +1641,7 @@ pub(crate) fn compile(
         warnings: {
             let mut w = c.warnings;
             w.extend(super::version::check(sources));
+            w.extend(super::status::check(sources));
             w.extend(circular);
             w
         },

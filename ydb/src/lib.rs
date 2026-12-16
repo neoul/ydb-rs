@@ -64,7 +64,7 @@ pub use node::{Children, Key, Kind, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};
 pub use rpc_error::RpcError;
 pub use schema::{
-    Cbor, Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Warning, WarningClass,
+    Cbor, Condition, FeatureInfo, Issue, SKind, SNode, SchemaSet, Status, Warning, WarningClass,
     WarningKind, XValue, YangVersion,
 };
 pub use yang::{LeafType, Schema};

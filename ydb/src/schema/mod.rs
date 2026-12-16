@@ -24,6 +24,7 @@ mod compile;
 mod data;
 mod json;
 pub mod parse;
+mod status;
 mod subset;
 mod tree;
 pub mod types;
@@ -66,6 +67,41 @@ pub struct SNode {
     pub musts: Vec<Condition>,
     /// `description`.
     pub description: Option<String>,
+    /// `status` (RFC 7950 §7.21.2). An obsolete node stays in the schema.
+    pub status: Status,
+}
+
+/// The `status` of a definition (RFC 7950 §7.21.2), from the highest to the lowest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Status {
+    /// Current and valid (the default).
+    #[default]
+    Current,
+    /// Obsolete, but it can be implemented for interoperability.
+    Deprecated,
+    /// Obsolete. It is not to be implemented.
+    Obsolete,
+}
+
+impl Status {
+    /// The status of the argument of a `status` statement. Another argument is
+    /// `Current`.
+    pub fn parse(arg: &str) -> Status {
+        match arg {
+            "deprecated" => Status::Deprecated,
+            "obsolete" => Status::Obsolete,
+            _ => Status::Current,
+        }
+    }
+
+    /// The keyword of the status.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Current => "current",
+            Status::Deprecated => "deprecated",
+            Status::Obsolete => "obsolete",
+        }
+    }
 }
 
 /// An XPath expression of a `when` or `must` statement, parsed when the module
@@ -283,6 +319,10 @@ pub enum WarningKind {
     /// have, `delete` with another argument, or a property that does not apply to
     /// the target. That property is not changed.
     InvalidDeviate,
+    /// A definition references a definition of the same module with a lower status: a
+    /// `current` one a `deprecated` or `obsolete` one, or a `deprecated` one an
+    /// `obsolete` one (RFC 7950 §7.21.2).
+    StatusReference,
     /// `yang-version` is neither `1` nor `1.1`; the module is read as YANG 1.0.
     InvalidYangVersion,
     /// A statement that exists only in YANG 1.1 is used in a YANG 1.0 module.
@@ -341,9 +381,8 @@ impl WarningKind {
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
             | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
-            | QuoteInUnquoted | IllegalCharacter | CircularLeafref | InvalidDeviate => {
-                WarningClass::Conformance
-            }
+            | QuoteInUnquoted | IllegalCharacter | CircularLeafref | InvalidDeviate
+            | StatusReference => WarningClass::Conformance,
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep
