@@ -2885,6 +2885,43 @@ fn a_subset_that_is_too_large_for_one_message_comes_in_parts() {
 }
 
 #[test]
+fn a_subset_whose_parts_are_more_than_half_the_send_queue_is_not_sent() {
+    // the send queue of a connection is 8 times the `max_frame` of the hub
+    let leaves: String = (0..200)
+        .map(|i| format!("leaf l{i} {{ type string {{ length \"1..10\"; }} }} "))
+        .collect();
+    let module = format!(
+        "module w {{ yang-version 1.1; namespace urn:w; prefix w; container box {{ {leaves} }} }}"
+    );
+    let mut s = Sim::with(HubConfig::default());
+    s.hub = try_hub_with(&module, 1024).unwrap();
+    let (ui, _) = s.consumer("ui");
+    s.ask(ui, Some(3), subscribe_with_schema("/**", Some("true")));
+    s.ack_ok(ui, 3);
+    // no part of the subset: the subscription works without it (the datastore is empty)
+    let end = s.take(ui);
+    assert!(
+        matches!(
+            end,
+            Message::Notify {
+                sub: 3,
+                notice: Notice::Synced
+            }
+        ),
+        "{end:?}"
+    );
+    s.none(ui);
+    assert!(s.closed.is_empty());
+    // a hub with a larger send queue sends it
+    let mut s = Sim::with(HubConfig::default());
+    s.hub = try_hub_with(&module, 64 * 1024).unwrap();
+    let (ui, _) = s.consumer("ui");
+    s.ask(ui, Some(3), subscribe_with_schema("/**", Some("true")));
+    s.ack_ok(ui, 3);
+    assert!(s.schema(ui, 3).1.is_some());
+}
+
+#[test]
 fn a_subset_with_a_node_that_is_too_large_for_one_message_is_not_sent() {
     let (mut s, _fan, _, _) = ops_with(256);
     let (ui, _) = s.consumer("small");
@@ -2919,6 +2956,11 @@ fn hub_of(module: &str) -> (Sim, u64) {
 
 /// A hub whose datastore `main` has the schema of `module`, or why it does not start.
 fn try_hub_of(module: &str) -> Result<Hub, String> {
+    try_hub_with(module, Sim::new().hub.cfg.max_frame)
+}
+
+/// [`try_hub_of`] with the `max_frame` of the hub.
+fn try_hub_with(module: &str, max_frame: usize) -> Result<Hub, String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("ydb-hub-of-{}-{n}", std::process::id()));
@@ -2931,6 +2973,7 @@ fn try_hub_of(module: &str) -> Result<Hub, String> {
     schemas.sets.insert("m".into(), std::sync::Arc::new(set));
     let mut cfg = Sim::new().hub.cfg.clone();
     cfg.datastores[0].schema = Some("m".into());
+    cfg.max_frame = max_frame;
     Hub::with_schemas(cfg, &schemas)
 }
 

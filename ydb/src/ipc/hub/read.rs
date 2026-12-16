@@ -212,6 +212,17 @@ impl Hub {
                 .map(|(i, group)| message(Some(Value::List(group)), i < last))
                 .collect();
             if parts.iter().all(|part| part.len() <= limit) {
+                // The parts go into the send queue in one step, before the content of now.
+                // A subset that takes more than half of the queue is not sent, so that it
+                // does not close the connection. The subscription works without it.
+                let total: usize = parts.iter().map(|part| part.len()).sum();
+                let half = self.cfg.max_frame.saturating_mul(super::SEND_QUEUE_FRAMES) / 2;
+                if total > half {
+                    log::debug!(
+                        "ydb hub: the subset of `{pattern}` is too large for the send queue"
+                    );
+                    return;
+                }
                 for part in parts {
                     self.send_bytes(out, conn, part, now);
                 }

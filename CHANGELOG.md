@@ -241,6 +241,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A subset of a schema in parts that was larger than the send queue of the connection closed
+  the connection, again at each restore. Now the hub sends no subset if its parts are more
+  than half of the queue (4 times `max_frame` of the hub). The subscription works without
+  it (docs/peer-schema-design.md).
 - A `change` in parts with a value that is larger than `max_frame` after the first parts sent
   those parts, then the hub closed the connection. The peer merged a part of the content.
   Now the hub checks each part first and sends none of them (docs/ipc-design.md).
