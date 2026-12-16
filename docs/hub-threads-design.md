@@ -189,6 +189,28 @@ What the values show:
 - The values of the first row for 0 differ by 7% from the table above. So a difference of
   this size between two columns is not a result.
 
+### Connections that stay
+
+`measure_kept_connections` runs `yhub` in its own process for 40 s in each case
+(`YDB_LOAD_SECONDS=40`), with 8 writers that pause between their edits and 4 subscribers of
+all. Measured one time on 2026-12-16 on the same machine. The values are those of the 4
+parts of 10 s:
+
+| Load | Value | No thread | `io_threads` 4 |
+|---|---|---|---|
+| 750 edits/s | reply p50 | 0.25 to 0.26 ms | 0.29 to 0.31 ms |
+| | reply p99 | 0.50 to 0.76 ms | 0.50 to 0.57 ms |
+| | processor time of the hub | 10 to 11% | 20 to 21% |
+| 750 edits/s, 300 idle connections | reply p50 | 0.27 to 0.29 ms | 0.30 to 0.31 ms |
+| | processor time of the hub | 12% | 20 to 22% |
+| a pause of 1 ms, 300 idle connections | edits | 6,030 to 6,080/s | 5,510 to 5,560/s |
+| | reply p50 | 0.20 ms | 0.32 to 0.33 ms |
+| | processor time of the hub | 66 to 68% | 63 to 65% |
+| all | memory of the hub | 4.1 to 4.6 MB | 4.9 to 5.4 MB |
+
+No connection was lost, each subscriber got each change, and the memory did not grow. Some
+replies took 33 to 41 ms, with and without threads. The cause is not known.
+
 ### With `persist_thread`
 
 Small writes of a saved datastore, measured one time on 2026-12-16 on the same machine:
@@ -243,5 +265,6 @@ so each `fdatasync` has one record.
 - The time that the state thread needs to copy the content of now from the tree is not
   measured apart. The I/O threads do not make it shorter.
 - No measurement with TCP.
+- The cause of single replies of 33 to 41 ms is not known. The longest measurement is 40 s.
 - `validate=full` on another thread ([ipc-design.md](ipc-design.md) has the single thread
   as a limit).
