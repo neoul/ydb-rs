@@ -47,6 +47,7 @@ pub(crate) struct Output {
     pub roots: Vec<SNode>,
     pub ops: Vec<SNode>,
     pub annotations: Vec<super::Annotation>,
+    pub structures: Vec<super::Structure>,
     pub identities: HashMap<QName, Vec<QName>>,
     pub prefixes: HashMap<String, String>,
     pub warnings: Vec<Warning>,
@@ -104,6 +105,15 @@ fn local(name: &str) -> &str {
 }
 
 /// Steps of a schema node identifier (`/a:b/a:c` or `b/c`), without prefixes.
+/// Set `config` of `nodes` and their descendants to true: a structure ignores
+/// `config` (RFC 8791 §4, RFC 8040 §8).
+fn config_true(nodes: &mut [SNode]) {
+    for n in nodes {
+        n.config = true;
+        config_true(&mut n.children);
+    }
+}
+
 fn schema_path(id: &str) -> Vec<String> {
     id.split('/')
         .filter(|s| !s.is_empty())
@@ -723,6 +733,146 @@ impl<'a> Compiler<'a> {
                     s.line,
                     format!("`deviate {how} {{ {kw} {arg}; }}` of `{}`: {e}", t.name),
                 );
+            }
+        }
+    }
+
+    /// The structure that the extension statement `s` of `module` defines. Its nodes
+    /// take the namespace of `module`, and `config` is ignored (RFC 8791 §4). In a
+    /// `rc:yang-data`, `if-feature` is ignored too, and it gives exactly one container
+    /// (RFC 8040 §8).
+    fn structure(
+        &mut self,
+        s: &'a Stmt,
+        frame: FrameId,
+        module: &str,
+        kind: super::StructureKind,
+    ) -> super::Structure {
+        use super::StructureKind as K;
+        let saved = self.all_features;
+        self.all_features |= kind == K::YangData;
+        let mut nodes = Vec::new();
+        self.children(s, frame, module, true, &mut nodes);
+        self.all_features = saved;
+        config_true(&mut nodes);
+        let ext = s.keyword.as_str();
+        if kind == K::YangData
+            && !(nodes.len() == 1 && matches!(nodes[0].kind, SKind::Container { .. }))
+        {
+            let m = format!(
+                "`{ext} {}` gives {} node(s); it must give exactly one container (RFC 8040 §8)",
+                s.arg(),
+                nodes.len()
+            );
+            self.warn(WarningKind::InvalidStructure, module, s.line, m);
+        }
+        if kind == K::Structure && s.sub("must").is_some() {
+            let m = format!("the `must` of `{ext} {}` is not checked", s.arg());
+            self.warn(WarningKind::StructureMustNotEnforced, module, s.line, m);
+        }
+        let identity_modules = (kind == K::YangData).then(|| {
+            let mut ms: BTreeSet<String> = self
+                .mods
+                .get(module)
+                .map(|c| c.imports.values().cloned().collect())
+                .unwrap_or_default();
+            ms.insert(module.to_owned());
+            ms
+        });
+        super::Structure {
+            module: module.to_owned(),
+            name: s.arg().to_owned(),
+            kind,
+            nodes,
+            status: Status::parse(s.sub_arg("status").unwrap_or("current")),
+            description: s.sub_arg("description").map(str::to_owned),
+            identity_modules,
+            line: s.line,
+        }
+    }
+
+    /// Apply each `sx:augment-structure` (RFC 8791 §4). The first step of its path
+    /// names the structure, the rest a node in it. An augment into nodes that another
+    /// augment adds waits for that augment.
+    fn augment_structures(
+        &mut self,
+        structures: &mut [super::Structure],
+        mut augments: Vec<(&'a Stmt, FrameId, String)>,
+    ) {
+        loop {
+            let mut progress = false;
+            let mut left = Vec::new();
+            for (a, frame, ns) in augments {
+                let steps: Vec<&str> = a.arg().split('/').filter(|s| !s.is_empty()).collect();
+                let target = steps.split_first().and_then(|(first, rest)| {
+                    let (px, name) = split_prefix(first.trim());
+                    let module = match px {
+                        Some(px) => self.module_of_prefix(frame, px)?,
+                        None => ns.clone(),
+                    };
+                    let i = structures
+                        .iter()
+                        .position(|t| t.module == module && t.name == name)?;
+                    let rest: Vec<String> =
+                        rest.iter().map(|s| local(s.trim()).to_owned()).collect();
+                    if rest.is_empty() {
+                        return Some((i, rest, false));
+                    }
+                    let t = find_schema(&structures[i].nodes, &rest)?;
+                    Some((i, rest, matches!(t.kind, SKind::Choice { .. })))
+                });
+                let Some((i, rest, choice)) = target else {
+                    left.push((a, frame, ns));
+                    continue;
+                };
+                let mut add = Vec::new();
+                self.augment_body(a, frame, &ns, true, choice, &mut add);
+                config_true(&mut add);
+                let t = &mut structures[i];
+                match find_schema_mut(&mut t.nodes, &rest) {
+                    Some(n) => n.children.extend(add),
+                    None => t.nodes.extend(add),
+                }
+                progress = true;
+            }
+            augments = left;
+            if !progress || augments.is_empty() {
+                break;
+            }
+        }
+        for (a, _, ns) in &augments {
+            let m = format!("augment-structure target `{}` not found", a.arg());
+            self.warn(WarningKind::AugmentTargetNotFound, ns, a.line, m);
+        }
+    }
+
+    /// A structure shares the identifier namespace of the top-level nodes of its
+    /// module (RFC 8791 §2, RFC 7950 §6.2.1).
+    fn check_structure_names(
+        &mut self,
+        structures: &[super::Structure],
+        roots: &[SNode],
+        ops: &[SNode],
+    ) {
+        for (i, t) in structures.iter().enumerate() {
+            let twice = structures[..i]
+                .iter()
+                .any(|o| o.module == t.module && o.name == t.name);
+            let node = roots
+                .iter()
+                .chain(ops)
+                .any(|n| n.module == t.module && n.name == t.name);
+            if twice || node {
+                let what = if twice {
+                    "another structure"
+                } else {
+                    "a top-level node"
+                };
+                let m = format!(
+                    "structure `{}` has the name of {what} of module `{}` (RFC 8791 §2)",
+                    t.name, t.module
+                );
+                self.warn(WarningKind::InvalidStructure, &t.module, t.line, m);
             }
         }
     }
@@ -1548,16 +1698,34 @@ pub(crate) fn compile(
     let mut augments = Vec::new();
     let mut deviations = Vec::new();
     let mut annotations = Vec::new();
+    let mut structures = Vec::new();
+    let mut sx_augments = Vec::new();
     for name in &names {
         let top = c.mods[name].top;
         for st in c.module_stmts(name) {
             for s in &st.subs {
-                if let Some((px, "annotation")) = s.keyword.split_once(':') {
-                    if c.module_of_prefix(top, px).as_deref() == Some("ietf-yang-metadata") {
-                        if let Some(a) = c.annotation(s, top, name) {
-                            annotations.push(a);
+                if let Some((px, kw)) = s.keyword.split_once(':') {
+                    use super::StructureKind as K;
+                    match (c.module_of_prefix(top, px).as_deref(), kw) {
+                        (Some("ietf-yang-metadata"), "annotation") => {
+                            if let Some(a) = c.annotation(s, top, name) {
+                                annotations.push(a);
+                            }
+                            continue;
                         }
-                        continue;
+                        (Some("ietf-yang-structure-ext"), "structure") => {
+                            structures.push(c.structure(s, top, name, K::Structure));
+                            continue;
+                        }
+                        (Some("ietf-restconf"), "yang-data") => {
+                            structures.push(c.structure(s, top, name, K::YangData));
+                            continue;
+                        }
+                        (Some("ietf-yang-structure-ext"), "augment-structure") => {
+                            sx_augments.push((s, top, name.clone()));
+                            continue;
+                        }
+                        _ => {}
                     }
                 }
                 match s.keyword.as_str() {
@@ -1667,6 +1835,9 @@ pub(crate) fn compile(
     }
 
     let circular = circular_leafrefs(&roots);
+    c.augment_structures(&mut structures, sx_augments);
+    c.check_structure_names(&structures, &roots, &ops);
+    structures.sort_by(|a: &super::Structure, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
     annotations.sort_by(|a: &super::Annotation, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
     Output {
         features,
@@ -1674,6 +1845,7 @@ pub(crate) fn compile(
         roots,
         ops,
         annotations,
+        structures,
         identities,
         prefixes,
         warnings: {

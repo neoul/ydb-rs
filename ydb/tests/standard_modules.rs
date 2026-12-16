@@ -36,7 +36,7 @@ fn every_kept_module_loads_without_warnings() {
             n += 1;
         }
     }
-    assert_eq!(n, 39, "the kept modules (docs/yang/README.md)");
+    assert_eq!(n, 41, "the kept modules (docs/yang/README.md)");
 }
 
 #[test]
@@ -73,6 +73,30 @@ fn the_nmda_modules_define_the_datastore_identities_and_the_origin_annotation() 
     let mut s = loaded("ietf-origin@2018-02-14.yang");
     s.load_module("ietf-yang-metadata").unwrap();
     assert!(s.modules().iter().any(|m| m.name == "ietf-origin"));
+}
+
+#[test]
+fn ietf_restconf_defines_two_yang_data_templates() {
+    let s = loaded("ietf-restconf@2017-01-26.yang");
+    let names: Vec<&str> = s.structures().iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["yang-api", "yang-errors"]);
+    // RFC 8040 §8: each gives exactly one container.
+    let api = s.structure_schema("ietf-restconf", "yang-api").unwrap();
+    assert_eq!(api.roots().len(), 1);
+    assert_eq!(api.roots()[0].name, "restconf");
+    assert!(
+        s.roots().is_empty(),
+        "a yang-data template is not data of the datastore"
+    );
+}
+
+#[test]
+fn ietf_yang_structure_ext_loads_without_structures() {
+    let s = loaded("ietf-yang-structure-ext@2020-06-17.yang");
+    assert!(s.structures().is_empty());
+    assert!(loaded("ietf-interfaces@2018-02-20.yang")
+        .structures()
+        .is_empty());
 }
 
 #[test]

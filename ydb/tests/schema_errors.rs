@@ -530,6 +530,8 @@ fn every_warning_kind_has_the_class_the_docs_promise() {
         (UnknownFeature, Unresolved),
         (InvalidIfFeature, Unresolved),
         (RevisionNotLoaded, Unsupported),
+        (InvalidStructure, Conformance),
+        (StructureMustNotEnforced, NotEnforced),
     ];
     for (kind, class) in table {
         assert_eq!(kind.class(), class, "{kind:?}");

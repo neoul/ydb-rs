@@ -10,6 +10,15 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **YANG data structures** (RFC 8791 §2, §4, RFC 8040 §8): `sx:structure`,
+  `sx:augment-structure` and `rc:yang-data` are compiled. `SchemaSet::structures()` lists
+  them, and `SchemaSet::structure_schema()` gives a schema to check their data with.
+  New warnings: `InvalidStructure` (Conformance) for a name that is in use and for a
+  `rc:yang-data` that does not give exactly one container, `StructureMustNotEnforced`
+  (NotEnforced) for a `must` of a `sx:structure` itself. Before, the compiler skipped
+  these extensions.
+- `docs/yang/` keeps `ietf-yang-structure-ext` and `ietf-restconf`.
+
 - **Metadata annotations** (RFC 7952 §3, §5.2): `SchemaSet::annotations()` gives each
   `md:annotation` of the loaded modules. A write with a YANG schema reads the annotations
   of the JSON form (`@` in a container or list entry, `@name` beside a leaf or leaf-list),

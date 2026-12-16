@@ -140,7 +140,40 @@ RFC 8342 (NMDA):
   attribute that the result cannot carry: on a leaf or leaf-list at the path of the call
   (its `@name` is a member of the parent), on a mount point, and on `anydata`.
 
+## YANG data structures (RFC 8791, RFC 8040 §8)
+
+- **Compiled beside the data**: `sx:structure` and `rc:yang-data` are top-level extension
+  statements. The compiler knows them by the module of their prefix
+  (`ietf-yang-structure-ext`, `ietf-restconf`), so an extension of the same name in
+  another module is not a structure. Each gives a `Structure` in
+  `SchemaSet::structures()`. Its nodes are not in `roots()`, so a write to the datastore
+  does not take them.
+- **The schema of a structure**: `SchemaSet::structure_schema(module, name)` gives a
+  `SchemaSet` whose top-level nodes are the nodes of the structure, because the XPath
+  document root is the extension statement. A `Ydb` with that schema (`set_schema`)
+  checks data of the structure with every rule of a datastore: types, `must`, `when`,
+  leafref, `mandatory`, `min-elements`, `unique`. For `sx:structure`, the data is the
+  content of its top container. A protocol that sends the structure wraps it in a
+  container of the name of the structure (RFC 8791 §2).
+- **Differences** (RFC 8791 §4, RFC 8040 §8): `config` is ignored, and a list needs no
+  key. In a `rc:yang-data`, `if-feature` is ignored, it gives exactly one container
+  (`InvalidStructure`), and an identityref takes only the identities of the module and its
+  imports.
+- **Names** (RFC 8791 §2): the name of a structure is in the identifier namespace of the
+  top-level nodes of its module (`InvalidStructure`).
+- **`sx:augment-structure`**: the first step of the path names the structure, and the
+  rest a node in it. A missing target is `AugmentTargetNotFound`.
+- Tests: `ydb/tests/structures.rs`, and `ydb/tests/standard_modules.rs` for the
+  `yang-data` templates of `ietf-restconf`.
+
 ## Remaining work
+
+- **Limits of the YANG data structures** (RFC 8791, RFC 8040 §8): the `must` of a
+  `sx:structure` itself is not checked (`StructureMustNotEnforced`), because no rule of a
+  datastore checks a condition at the document root; an extension that is not a top-level
+  statement is ignored without a warning; a `deviation` whose target is in a structure
+  gives `DeviationTargetNotFound`; `SchemaSet::tree()` does not show structures; the encodings
+  have no function that wraps the data in the container of a `sx:structure`.
 
 - The hub does not use `Yangdb`. It shares only `settle` with it.
 
