@@ -283,6 +283,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- **The command `ydb` without `-y` refused all data** with "not defined in the loaded YANG
+  modules". It made an empty schema, and a strict write then refused each node. Now it makes
+  a schema only for the modules of `-y`.
 - **A `refine` whose target an `if-feature` left out is not an error** (RFC 7950 §7.13.2: the
   target is a node of the grouping). Before, a module with such a refine failed to load after
   `set_features` with "refine target not found".
