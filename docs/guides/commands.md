@@ -8,15 +8,22 @@ options with `--help`.
 | `ydb` | Reads, writes and checks one data tree in one process. No hub is necessary. |
 | `yhub` | The hub. It keeps the datastores and connects the peers. |
 | `ypeer` | A peer. It connects to a hub to read, write, watch and call. |
-| `yangcheck` | An example program. It loads each YANG module of a directory and shows the errors and warnings. |
+| `yyang` | Checks YANG modules and shows them as a tree. |
 
-## Build
+## Install
 
-Run the commands from the root of the repository.
+Run the commands from the root of the repository. This installs the four commands in
+`~/.local/bin`, without `sudo`:
 
 ```sh
-cargo build --release -p ydb --bins --example yangcheck
-export PATH=$PWD/target/release:$PWD/target/release/examples:$PATH
+make install PREFIX=$HOME/.local
+```
+
+If `~/.local/bin` is not in `PATH`, add it. To use the commands without an install:
+
+```sh
+cargo build --release -p ydb --bins
+export PATH=$PWD/target/release:$PATH
 ```
 
 ## ydb
@@ -62,6 +69,24 @@ wait
 kill "$(cat /tmp/demo-hub.pid)"
 ```
 
+## yyang
+
+`yyang check` loads each module alone and gives one line for each file (`ok`, `warn` or
+`FAIL`), then the totals and the number of each kind of warning. `-v` shows each
+warning. `yyang tree` loads the modules together and shows them as a tree.
+
+```sh
+yyang check docs/yang                                 # each module of a directory
+yyang check -v docs/yang/ietf-ip@2018-02-22.yang      # one file, with each warning
+yyang tree docs/yang/ietf-interfaces@2018-02-20.yang
+yyang tree docs/yang/ietf-interfaces@2018-02-20.yang --features ietf-interfaces:
+                                                      # with all its features off
+```
+
+The exit code is 0 if each module loads and has no warning that makes a strict load fail
+in `ydb` and `yhub`. It is 1 if not, and 2 for a wrong command line. The rules are in
+[yyang-design.md](../yyang-design.md).
+
 ## Load test of the BBF modules
 
 The Broadband Forum modules are in `docs/yang/bbf/`. They import IETF and IANA modules
@@ -71,11 +96,17 @@ from `docs/yang/`, so give both directories. The sources of the modules are in
 ### Load each module
 
 ```sh
-yangcheck docs/yang/bbf docs/yang
+yyang check docs/yang/bbf -p docs/yang
 ```
 
-The last line gives `411 files: 410 ok (0 with warnings), 1 failed`.
+The last line gives `411 files: 410 ok, 0 with warnings, 1 failed`, and the exit code is 1.
 `bbf-eth-oam-interfaces` fails because its import `itut-eth-oam` is not public.
+
+### Show the G-PON modules as a tree
+
+```sh
+yyang tree docs/yang/bbf/bbf-xpon@2026-11-02.yang -p docs/yang | head -20
+```
 
 ### Check G-PON data with ydb
 
@@ -86,7 +117,6 @@ XPON="-Y docs/yang -Y docs/yang/bbf
   -y docs/yang/iana-if-type@2026-10-23.yang
   -y docs/yang/ietf-interfaces@2018-02-20.yang
   -y docs/yang/bbf/bbf-xpon@2026-11-02.yang"
-ydb $XPON -t | head -20                               # the tree of the modules
 ```
 
 Valid data. The command prints the tree and exits with 0:
