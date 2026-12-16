@@ -90,7 +90,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     for d in &yang_path {
         db.add_yang_path(d);
     }
-    db.set_lenient_schema(lenient_schema);
+    // `set_lenient_schema` makes a schema. Without modules, an empty schema would
+    // refuse all data.
+    if lenient_schema && !yang.is_empty() {
+        db.set_lenient_schema(true);
+    }
     for f in &yang {
         db.load_yang(f)?;
     }

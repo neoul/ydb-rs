@@ -10,6 +10,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **The command `yyang`**: `yyang check PATH...` loads each YANG module alone and gives a
+  line for each file, the totals and the kinds of warnings. `yyang tree FILE...` shows the
+  modules as a tree, with `--features` to choose features. The exit code is 1 if a module
+  does not load or has a warning that a strict load refuses. `make install` installs it.
+
 - **YANG data structures** (RFC 8791 §2, §4, RFC 8040 §8): `sx:structure`,
   `sx:augment-structure` and `rc:yang-data` are compiled. `SchemaSet::structures()` lists
   them, and `SchemaSet::structure_schema()` gives a schema to check their data with.
@@ -276,6 +281,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Unresolved`, `Conformance`, ...).
 
 ### Removed
+
+- The examples `yangcheck` and `yangtree`. `yyang check` and `yyang tree` replace them.
 - **`WarningKind::RefineIfFeatureIgnored`.** `if-feature` in `refine` is now applied, so the warning does not occur.
 - **The origin of data:** `Ydb::id`, `Ydb::set_id`, `Node::origin`. A node does not record which instance wrote it. The hub knows the owner through claims.
 - **The old IPC of `Ydb`:** `Ydb::connect`, `connect_with`, `disconnect`, `is_connected`, `peers`, `fd`, `serve`, `flush`, `sync`, `set_timeout`, `whisper_write`, `whisper_delete`, `DEFAULT_TIMEOUT`, `ConnectOptions`, `Role` and `PeerInfo`, and the options `-a`, `-r`, `-w`, `-u`, `-S` and `-d` of the `ydb` command. A peer now uses the hub (`yhub`, `Peer`, `ypeer`). `sync` and `whisper` have no replacement. A request to the owner of a path does the work of `whisper`.
@@ -283,6 +290,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- **The command `ydb` without `-y` refused all data** with "not defined in the loaded YANG
+  modules". It made an empty schema, and a strict write then refused each node. Now it makes
+  a schema only for the modules of `-y`.
 - **A `refine` whose target an `if-feature` left out is not an error** (RFC 7950 §7.13.2: the
   target is a node of the grouping). Before, a module with such a refine failed to load after
   `set_features` with "refine target not found".

@@ -18,9 +18,10 @@ Rust test는 `ydb/tests/`에 있고, YANG test용 모듈은 `ydb/tests/yang/`에
 ## Build · Test · Install
 
 ```sh
-make            # cargo build --release → target/release/{ydb,yhub,ypeer}
+make            # cargo build --release → target/release/{ydb,yhub,ypeer,yyang}
 make test       # 전체 test (cargo test --workspace 와 make test-bindings)
-sudo make install PREFIX=/usr/local   # ydb, yhub, ypeer 설치
+sudo make install PREFIX=/usr/local   # ydb, yhub, ypeer, yyang 설치
+make install PREFIX=$HOME/.local      # sudo 없이 ~/.local/bin에 설치
 ```
 
 요구 사항: Rust 1.82+. `ydbx` test에는 C compiler(`cc`)가, `make test-bindings`에는 Python 3, C++17 compiler, Go(1.27에서 확인), Node 24+(npm)가 필요합니다. Node test는 처음 실행할 때 `npm ci`로 package를 받습니다. 없는 도구의 test는 건너뛰고 그렇게 출력합니다.
@@ -46,7 +47,7 @@ cargo fmt --all --check                    # 형식 검사
 | `ydb/tests/schema.rs` | 실제 IETF 모듈(ietf-interfaces, ietf-ip, iana-if-type)에 대한 data 검증 |
 | `ydb/tests/yang.rs` | `!ydb!` tag 기반 list, leaf-list, 타입 |
 
-YANG test용 모듈은 `ydb/tests/yang/`에 있고, 오류 test는 모듈을 임시 directory에 직접 써서 만듭니다. 모듈 수백 개를 한꺼번에 컴파일해 보는 점검은 `cargo run --release -p ydb --example yangcheck -- DIR`입니다.
+YANG test용 모듈은 `ydb/tests/yang/`에 있고, 오류 test는 모듈을 임시 directory에 직접 써서 만듭니다. 모듈 수백 개를 한꺼번에 컴파일해 보는 점검은 `yyang check DIR`입니다([docs/guides/commands.md](docs/guides/commands.md)).
 
 ## Path 문법
 
@@ -161,7 +162,7 @@ ydb -y ietf-ip.yang -Y /usr/share/yang -f config.yaml -V        # 로드 후 전
 
   `set_lenient_schema(true)`(CLI `--lenient-schema`)로 바꾸면 `Unresolved`와 `Conformance`도 경고로만 남기고 로드합니다. 풀리지 않은 부분은 schema에서 빠집니다. 로드가 실패하면 이전에 로드한 모듈은 그대로입니다. 경고는 `SchemaSet::warnings()`에서 `kind`, 모듈, 줄 번호, 메시지로 읽습니다.
 - **IPC**: schema가 있는 hub datastore는 맞지 않는 변경을 거절합니다([docs/schema-datastore-design.md](docs/schema-datastore-design.md)).
-- **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`cargo run --example yangcheck -- DIR`).
+- **검증 범위**: IETF RFC 모듈 500개(YangModels/yang)가 경고 없이 컴파일됩니다(`yyang check DIR`).
 
 **아직 하지 않는 것**: choice `default` case의 기본값, schema 로드 전에 이미 있던 data의 자동 변환. XSD pattern은 Rust regex로 변환하는데, 변환할 수 없는 pattern은 경고만 남기고 검사하지 않습니다(IETF 500개 모듈에서는 해당 없음).
 

@@ -3,6 +3,12 @@
 This is the index. Each topic has one document. The rules for documents are in
 [AGENTS.md](../AGENTS.md).
 
+## Guides
+
+| Document | Content |
+|---|---|
+| [guides/commands.md](guides/commands.md) | short examples of `ydb`, `yhub`, `ypeer` and `yyang`, with a load test of the BBF modules |
+
 ## The system
 
 | Document | Content |
@@ -44,6 +50,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [xpath-design.md](xpath-design.md) | XPath for `when` and `must`, and its cost |
 | [path-expressions.md](path-expressions.md) | how NETCONF, RESTCONF, gNMI and ydb-rs name a node |
 | [protocol-mapping.md](protocol-mapping.md) | NETCONF messages and the hub messages for them |
+| [yyang-design.md](yyang-design.md) | the command `yyang`: check YANG modules and show them as a tree |
 
 ## Background
 
