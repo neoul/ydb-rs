@@ -8,18 +8,23 @@
 //! identityref is written as a qualified name, with a prefix declared on the
 //! element when the identity is in another module.
 //!
-//! Not supported: attributes other than `xmlns` (NETCONF `operation`, the
-//! `insert`/`key`/`value` attributes), `anyxml`, mixed content. An instance
+//! An attribute in a namespace is a metadata annotation (RFC 7952 §5.1). Not
+//! supported: other attributes (NETCONF `operation`, the `insert`/`key`/`value`
+//! attributes), `anyxml`, mixed content. An instance
 //! identifier is written with the prefixes it has in ydb (module names, as in
 //! RFC 7951 §6.11) and those prefixes are declared on its element.
 
-use super::json::MountAt;
+use super::json::{Enc, MountAt};
 use super::types::Type;
 use super::{data_child, data_names, leafref_names, Found, SKind, SNode, SchemaSet};
 use crate::error::{Error, Result};
 use crate::node::Node;
 use crate::path::{Path, Seg};
 use crate::yang::LeafType;
+
+/// Pairs of names and values: namespace declarations (prefix, URI) or attributes
+/// (qualified name, value).
+type Pairs = Vec<(String, String)>;
 
 // --- a small XML reader ------------------------------------------------------
 
@@ -30,6 +35,8 @@ struct Elem {
     local: String,
     /// Namespace declarations in scope: prefix (`""` is the default) → URI.
     scope: Vec<(String, String)>,
+    /// Attributes in a namespace: (namespace, local name, value).
+    attrs: Vec<(String, String, String)>,
     children: Vec<Elem>,
     text: String,
 }
@@ -158,6 +165,7 @@ impl<'a> Reader<'a> {
         }
         let mut scope = outer.to_vec();
         let mut decls: Vec<(String, String)> = Vec::new();
+        let mut raw: Vec<(String, String, String)> = Vec::new();
         loop {
             let t = self.rest().trim_start();
             self.i = self.s.len() - t.len();
@@ -188,6 +196,8 @@ impl<'a> Reader<'a> {
                 decls.push((String::new(), val));
             } else if let Some(p) = attr.strip_prefix("xmlns:") {
                 decls.push((p.to_owned(), val));
+            } else if let Some((p, l)) = attr.split_once(':') {
+                raw.push((p.to_owned(), l.to_owned(), val));
             } else {
                 return xml_err(format!("attribute `{attr}` on `{qname}` is not supported"));
             }
@@ -195,6 +205,13 @@ impl<'a> Reader<'a> {
         for (p, u) in decls {
             scope.retain(|(q, _)| *q != p);
             scope.push((p, u));
+        }
+        let mut attrs = Vec::new();
+        for (p, l, v) in raw {
+            let Some((_, ns)) = scope.iter().find(|(q, _)| *q == p) else {
+                return xml_err(format!("the prefix of attribute `{p}:{l}` is not declared"));
+            };
+            attrs.push((ns.clone(), l, v));
         }
         let (pfx, local) = match qname.split_once(':') {
             Some((p, l)) => (p.to_owned(), l.to_owned()),
@@ -211,6 +228,7 @@ impl<'a> Reader<'a> {
                 ns,
                 local,
                 scope,
+                attrs,
                 children: Vec::new(),
                 text: String::new(),
             });
@@ -232,6 +250,7 @@ impl<'a> Reader<'a> {
             ns,
             local,
             scope,
+            attrs,
             children,
             text,
         })
@@ -278,23 +297,25 @@ impl SchemaSet {
     /// XML of the data at `at` in `data`: at the root the top-level elements one
     /// after the other, at a node that node's element (a list entry: its element).
     pub fn to_xml(&self, data: &Node, at: &Path) -> Result<String> {
-        self.encode_xml_with(data, at, &|_| None)
+        self.encode_xml_with(
+            data,
+            at,
+            Enc {
+                mounts: &|_| None,
+                meta: false,
+            },
+        )
     }
 
-    pub(crate) fn encode_xml_with(
-        &self,
-        data: &Node,
-        at: &Path,
-        mounts: MountAt<'_>,
-    ) -> Result<String> {
+    pub(crate) fn encode_xml_with(&self, data: &Node, at: &Path, cx: Enc<'_>) -> Result<String> {
         let Some(node) = data.at_path(at) else {
             return Err(Error::NotFound(format!("{at}")));
         };
         let mut out = String::new();
         match self.find(at) {
-            Some(Found::Root) => self.x_level(node, &self.roots, None, at, mounts, &mut out)?,
-            Some(Found::Node(s)) => self.x_node(node, s, at, None, mounts, &mut out)?,
-            Some(Found::Entry(l)) => self.x_entry(node, l, at, None, mounts, &mut out)?,
+            Some(Found::Root) => self.x_level(node, &self.roots, None, at, cx, &mut out)?,
+            Some(Found::Node(s)) => self.x_node(node, s, at, None, cx, &mut out)?,
+            Some(Found::Entry(l)) => self.x_entry(node, l, at, None, cx, &mut out)?,
             _ => return xml_err(format!("{at}: not a container, list, list entry or leaf")),
         }
         Ok(out)
@@ -306,10 +327,10 @@ impl SchemaSet {
         schema: &[SNode],
         parent_ns: Option<&str>,
         at: &Path,
-        mounts: MountAt<'_>,
+        cx: Enc<'_>,
         out: &mut String,
     ) -> Result<()> {
-        self.x_level_in(node, schema, parent_ns, at, mounts, out)?;
+        self.x_level_in(node, schema, parent_ns, at, cx, out)?;
         // A mount point the schema does not define.
         for (k, child) in node.children() {
             let name = k.to_string();
@@ -317,9 +338,9 @@ impl SchemaSet {
                 continue;
             }
             let p = at.join(Seg::Key(name.clone()));
-            if let Some(m) = mounts(&p) {
+            if let Some(m) = (cx.mounts)(&p) {
                 open(out, &name, parent_ns, parent_ns.unwrap_or(""), &[]);
-                m.x_level(child, &m.roots, None, &p, mounts, out)?;
+                m.x_level(child, &m.roots, None, &p, cx, out)?;
                 close(out, &name);
             }
         }
@@ -332,13 +353,13 @@ impl SchemaSet {
         schema: &[SNode],
         parent_ns: Option<&str>,
         at: &Path,
-        mounts: MountAt<'_>,
+        cx: Enc<'_>,
         out: &mut String,
     ) -> Result<()> {
         for s in schema {
             match s.kind {
                 SKind::Choice { .. } | SKind::Case => {
-                    self.x_level_in(node, &s.children, parent_ns, at, mounts, out)?
+                    self.x_level_in(node, &s.children, parent_ns, at, cx, out)?
                 }
                 _ if !s.is_data() => {}
                 _ => {
@@ -349,7 +370,7 @@ impl SchemaSet {
                         continue;
                     };
                     let p = at.join(Seg::Key(s.name.clone()));
-                    self.x_node(child, s, &p, parent_ns, mounts, out)?;
+                    self.x_node(child, s, &p, parent_ns, cx, out)?;
                 }
             }
         }
@@ -362,30 +383,31 @@ impl SchemaSet {
         s: &SNode,
         at: &Path,
         parent_ns: Option<&str>,
-        mounts: MountAt<'_>,
+        cx: Enc<'_>,
         out: &mut String,
     ) -> Result<()> {
         let ns = self.ns_of(&s.module);
         match &s.kind {
             SKind::Container { .. } => {
-                open(out, &s.name, parent_ns, ns, &[]);
-                match mounts(at) {
-                    Some(m) => m.x_level(n, &m.roots, None, at, mounts, out)?,
-                    None => self.x_level(n, &s.children, Some(ns), at, mounts, out)?,
+                let (decls, attrs) = self.x_meta(n, cx);
+                open_with(out, &s.name, parent_ns, ns, &decls, &attrs);
+                match (cx.mounts)(at) {
+                    Some(m) => m.x_level(n, &m.roots, None, at, cx, out)?,
+                    None => self.x_level(n, &s.children, Some(ns), at, cx, out)?,
                 }
                 close(out, &s.name);
             }
             SKind::List { .. } => {
                 for (seg, e) in n.entries() {
-                    self.x_entry(e, s, &at.join(seg), parent_ns, mounts, out)?;
+                    self.x_entry(e, s, &at.join(seg), parent_ns, cx, out)?;
                 }
             }
-            SKind::LeafList { ty, .. } => {
+            SKind::LeafList { .. } => {
                 for (seg, v) in n.entries() {
-                    self.x_leaf(ty, v, s, &at.join(seg), parent_ns, out)?;
+                    self.x_leaf(v, s, &at.join(seg), parent_ns, cx, out)?;
                 }
             }
-            SKind::Leaf { ty, .. } => self.x_leaf(ty, n, s, at, parent_ns, out)?,
+            SKind::Leaf { .. } => self.x_leaf(n, s, at, parent_ns, cx, out)?,
             _ => {
                 open(out, &s.name, parent_ns, ns, &[]);
                 out.push_str(&escape(n.as_str().unwrap_or("")));
@@ -402,22 +424,16 @@ impl SchemaSet {
         l: &SNode,
         at: &Path,
         parent_ns: Option<&str>,
-        mounts: MountAt<'_>,
+        cx: Enc<'_>,
         out: &mut String,
     ) -> Result<()> {
         let ns = self.ns_of(&l.module);
-        open(out, &l.name, parent_ns, ns, &[]);
+        let (decls, attrs) = self.x_meta(e, cx);
+        open_with(out, &l.name, parent_ns, ns, &decls, &attrs);
         if let SKind::List { keys, .. } = &l.kind {
             for k in keys {
                 if let (Some(child), Some(ks)) = (e.get(k), data_child(&l.children, k)) {
-                    self.x_node(
-                        child,
-                        ks,
-                        &at.join(Seg::Key(k.clone())),
-                        Some(ns),
-                        mounts,
-                        out,
-                    )?;
+                    self.x_node(child, ks, &at.join(Seg::Key(k.clone())), Some(ns), cx, out)?;
                 }
             }
             let rest: Vec<SNode> = l
@@ -426,33 +442,72 @@ impl SchemaSet {
                 .filter(|c| !keys.contains(&c.name))
                 .cloned()
                 .collect();
-            self.x_level(e, &rest, Some(ns), at, mounts, out)?;
+            self.x_level(e, &rest, Some(ns), at, cx, out)?;
         } else {
-            self.x_level(e, &l.children, Some(ns), at, mounts, out)?;
+            self.x_level(e, &l.children, Some(ns), at, cx, out)?;
         }
         close(out, &l.name);
         Ok(())
     }
 
+    /// A leaf or one entry of a leaf-list `s`.
     fn x_leaf(
         &self,
-        ty: &Type,
         v: &Node,
         s: &SNode,
         at: &Path,
         parent_ns: Option<&str>,
+        cx: Enc<'_>,
         out: &mut String,
     ) -> Result<()> {
         let Some(text) = v.as_str() else {
             return xml_err(format!("{at}: a scalar value is expected"));
         };
+        let (SKind::Leaf { ty, .. } | SKind::LeafList { ty, .. }) = &s.kind else {
+            return xml_err(format!("{at}: not a leaf or leaf-list"));
+        };
         let leaf = data_names(at);
-        let mut decls: Vec<(String, String)> = Vec::new();
+        let (mut decls, attrs) = self.x_meta(v, cx);
         let value = self.x_text(ty, text, &s.module, &leaf, &mut decls, 0);
-        open(out, &s.name, parent_ns, self.ns_of(&s.module), &decls);
+        open_with(
+            out,
+            &s.name,
+            parent_ns,
+            self.ns_of(&s.module),
+            &decls,
+            &attrs,
+        );
         out.push_str(&escape(&value));
         close(out, &s.name);
         Ok(())
+    }
+
+    /// The namespace declarations and the attributes of the annotations of `n`
+    /// (RFC 7952 §5.1), if `cx` asks for them. The prefix of an attribute is the
+    /// prefix of the module of the annotation, or its name if that prefix is in use
+    /// for another namespace.
+    fn x_meta(&self, n: &Node, cx: Enc<'_>) -> (Pairs, Pairs) {
+        let mut decls: Vec<(String, String)> = Vec::new();
+        let mut attrs = Vec::new();
+        let (true, Some(meta)) = (cx.meta, n.meta.as_deref()) else {
+            return (decls, attrs);
+        };
+        for (name, v) in meta {
+            let Some(a) = self.annotation(name) else {
+                continue;
+            };
+            let ns = self.ns_of(&a.module).to_owned();
+            let mut p = self.prefix_of(&a.module).to_owned();
+            if decls.iter().any(|(q, u)| *q == p && *u != ns) {
+                p = a.module.clone();
+            }
+            if !decls.iter().any(|(q, _)| *q == p) {
+                decls.push((p.clone(), ns));
+            }
+            let value = self.x_text(&a.ty, v, &a.module, &[], &mut decls, 0);
+            attrs.push((format!("{p}:{}", a.name), value));
+        }
+        (decls, attrs)
     }
 
     /// The text of a value (§9.10.3 for identityref, §9.13.2 for instance-identifier);
@@ -540,6 +595,10 @@ impl SchemaSet {
                     return xml_err(format!("{at}: exactly one element is expected"));
                 };
                 self.xd_check_name(e, s, at)?;
+                if matches!(s.kind, SKind::Leaf { .. } | SKind::LeafList { .. }) {
+                    // The `@name` of a leaf is a member of its parent (RFC 7952 §5.2).
+                    self.xd_no_meta(e, at, "give the element of its parent")?;
+                }
                 match &s.kind {
                     SKind::List { .. } => self.xd_entry(e, s, at, mounts),
                     _ => self.xd_node(&[e], s, at, mounts),
@@ -596,6 +655,9 @@ impl SchemaSet {
         for (name, s, group) in groups {
             let p = at.join(Seg::Key(name.clone()));
             let n = self.xd_node(&group, s, &p, mounts)?;
+            if let Some(m) = self.xd_beside(&group, s, &p)? {
+                out.insert(format!("@{name}"), m);
+            }
             out.insert(name, n);
         }
         Ok(out)
@@ -608,10 +670,17 @@ impl SchemaSet {
                     return xml_err(format!("{at}: a container occurs once"));
                 };
                 match mounts(at) {
-                    Some(m) => m.xd_children(&e.children, &m.roots, at, mounts),
+                    Some(m) => {
+                        self.xd_no_meta(e, at, "a mount point has none")?;
+                        m.xd_children(&e.children, &m.roots, at, mounts)
+                    }
                     None => {
                         self.xd_text_free(e, at)?;
-                        self.xd_children(&e.children, &s.children, at, mounts)
+                        let mut n = self.xd_children(&e.children, &s.children, at, mounts)?;
+                        if let Some(m) = self.xd_meta(e, at)? {
+                            n.insert("@".to_owned(), m);
+                        }
+                        Ok(n)
                     }
                 }
             }
@@ -633,13 +702,27 @@ impl SchemaSet {
                 let [e] = group else {
                     return xml_err(format!("{at}: a leaf occurs once"));
                 };
-                if mounts(at).is_some() {
-                    let m = mounts(at).unwrap();
+                if let Some(m) = mounts(at) {
+                    self.xd_no_meta(e, at, "a mount point has none")?;
                     return m.xd_children(&e.children, &m.roots, at, mounts);
                 }
                 Ok(Node::scalar(self.xd_value(ty, e, at)?))
             }
-            _ => Ok(Node::scalar(group[0].text.clone())),
+            _ => {
+                self.xd_no_meta(group[0], at, "not supported on this node")?;
+                Ok(Node::scalar(group[0].text.clone()))
+            }
+        }
+    }
+
+    /// Refuse the annotations of `e`, which the result cannot carry, and say why.
+    fn xd_no_meta(&self, e: &Elem, at: &Path, why: &str) -> Result<()> {
+        match e.attrs.first() {
+            Some((_, local, _)) => xml_err(format!(
+                "{at}: annotation attribute `{local}` on `{}`: {why}",
+                e.local
+            )),
+            None => Ok(()),
         }
     }
 
@@ -672,7 +755,54 @@ impl SchemaSet {
                 entry_at = at.join(Seg::Keys(kv));
             }
         }
-        self.xd_children(&e.children, &l.children, &entry_at, mounts)
+        let mut n = self.xd_children(&e.children, &l.children, &entry_at, mounts)?;
+        if let Some(m) = self.xd_meta(e, at)? {
+            n.insert("@".to_owned(), m);
+        }
+        Ok(n)
+    }
+
+    /// The annotations of `e` (RFC 7952 §5.1) as a metadata object of a write
+    /// (`module:name` → value), or `None` if it has none. The write checks them.
+    fn xd_meta(&self, e: &Elem, at: &Path) -> Result<Option<Node>> {
+        if e.attrs.is_empty() {
+            return Ok(None);
+        }
+        let mut m = Node::map();
+        for (ns, local, v) in &e.attrs {
+            let Some(module) = self.module_of_ns(ns) else {
+                return xml_err(format!(
+                    "{at}: attribute `{local}`: namespace `{ns}` is not of a loaded module"
+                ));
+            };
+            let name = format!("{module}:{local}");
+            let Some(a) = self.annotation(&name) else {
+                return xml_err(format!(
+                    "{at}: `{name}` is not an annotation of the loaded modules"
+                ));
+            };
+            m.insert(name, Node::scalar(self.xd_text(&a.ty, v, e)));
+        }
+        Ok(Some(m))
+    }
+
+    /// The `@name` member beside the leaf or leaf-list elements `group` that have
+    /// annotations: a metadata object, or one per entry and null.
+    fn xd_beside(&self, group: &[&Elem], s: &SNode, at: &Path) -> Result<Option<Node>> {
+        if group.iter().all(|e| e.attrs.is_empty()) {
+            return Ok(None);
+        }
+        match s.kind {
+            SKind::Leaf { .. } => self.xd_meta(group[0], at),
+            SKind::LeafList { .. } => {
+                let mut seq = Node::seq();
+                for e in group {
+                    seq.push(self.xd_meta(e, at)?.unwrap_or_else(Node::null));
+                }
+                Ok(Some(seq))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// The stored text of a value: identityref and instance-identifier prefixes
@@ -681,8 +811,13 @@ impl SchemaSet {
         if !e.children.is_empty() {
             return xml_err(format!("{at}: `{}` has subelements but is a leaf", e.local));
         }
+        Ok(self.xd_text(ty, &e.text, e))
+    }
+
+    /// The stored text of `text`, a value of `ty` in `e` (its element, or an
+    /// attribute of it): prefixes become module names.
+    fn xd_text(&self, ty: &Type, text: &str, e: &Elem) -> String {
         let (idref, instid) = prefix_kinds(ty, 0);
-        let text = e.text.as_str();
         if idref {
             let t = text.trim();
             let (p, name) = t.split_once(':').unwrap_or(("", t));
@@ -693,11 +828,9 @@ impl SchemaSet {
                 .map(|(_, u)| u.as_str())
                 .unwrap_or("");
             return match self.module_of_ns(ns) {
-                Some(m) if p.is_empty() && self.module_of_ns(&e.ns) == Some(m) => {
-                    Ok(name.to_owned())
-                }
-                Some(m) => Ok(format!("{m}:{name}")),
-                None => Ok(t.to_owned()),
+                Some(m) if p.is_empty() && self.module_of_ns(&e.ns) == Some(m) => name.to_owned(),
+                Some(m) => format!("{m}:{name}"),
+                None => t.to_owned(),
             };
         }
         if instid {
@@ -707,9 +840,9 @@ impl SchemaSet {
                     t = t.replace(&format!("{p}:"), &format!("{m}:"));
                 }
             }
-            return Ok(t);
+            return t;
         }
-        Ok(text.to_owned())
+        text.to_owned()
     }
 }
 
@@ -736,6 +869,18 @@ fn open(
     ns: &str,
     decls: &[(String, String)],
 ) {
+    open_with(out, name, parent_ns, ns, decls, &[]);
+}
+
+/// `open` with the attributes `attrs` (qualified name, value).
+fn open_with(
+    out: &mut String,
+    name: &str,
+    parent_ns: Option<&str>,
+    ns: &str,
+    decls: &[(String, String)],
+    attrs: &[(String, String)],
+) {
     out.push('<');
     out.push_str(name);
     if parent_ns != Some(ns) && !ns.is_empty() {
@@ -743,6 +888,9 @@ fn open(
     }
     for (p, u) in decls {
         out.push_str(&format!(" xmlns:{p}=\"{}\"", escape_attr(u)));
+    }
+    for (q, v) in attrs {
+        out.push_str(&format!(" {q}=\"{}\"", escape_attr(v)));
     }
     out.push('>');
 }

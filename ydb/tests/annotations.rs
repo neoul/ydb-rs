@@ -225,3 +225,80 @@ fn json_with_a_wrong_annotation_is_refused() {
         assert!(db.decode_json("/", &j).is_err(), "{j}");
     }
 }
+
+// -- XML encoding (RFC 7952 §5.1) ----------------------------------------------------
+
+#[test]
+fn the_xml_has_the_annotations_as_attributes_only_on_request() {
+    let mut db = db("xml-out");
+    db.write(WRITTEN).unwrap();
+    let plain = db.encode_xml("/").unwrap();
+    assert!(!plain.contains("last-modified"), "{plain}");
+    let x = db.encode_xml_with_metadata("/").unwrap();
+    // The prefix of the module is the prefix of the attribute (§5.1).
+    assert!(
+        x.contains(r#"<c xmlns="urn:d" xmlns:a="urn:ann" a:last-modified="t0">"#),
+        "{x}"
+    );
+    assert!(x.contains(r#"a:count="3""#), "{x}");
+    assert!(
+        x.contains(r#"<ll>p</ll>"#),
+        "an entry without annotations: {x}"
+    );
+    assert!(x.contains(r#"a:count="7">q</ll>"#), "{x}");
+    assert!(x.contains(r#"a:last-modified="t2"><k>a</k>"#), "{x}");
+}
+
+#[test]
+fn xml_with_annotations_is_read_back() {
+    let mut db = db("xml-in");
+    db.write(WRITTEN).unwrap();
+    let x = db.encode_xml_with_metadata("/").unwrap();
+    let mut again = self::db("xml-in-again");
+    again.decode_xml("/", &x).unwrap();
+    assert_eq!(again.dump_with_metadata("/"), db.dump_with_metadata("/"));
+}
+
+#[test]
+fn xml_with_a_wrong_attribute_is_refused() {
+    for x in [
+        // Not an annotation of the namespace.
+        r#"<c xmlns="urn:d" xmlns:a="urn:ann" a:nope="1"><x>one</x></c>"#,
+        // A namespace of no loaded module.
+        r#"<c xmlns="urn:d" xmlns:z="urn:zzz" z:count="1"><x>one</x></c>"#,
+        // A prefix that is not declared.
+        r#"<c xmlns="urn:d" q:count="1"><x>one</x></c>"#,
+        // A value that is not of the type.
+        r#"<c xmlns="urn:d"><x xmlns:a="urn:ann" a:count="300">one</x></c>"#,
+        // An attribute without a namespace is not an annotation.
+        r#"<c xmlns="urn:d" count="1"><x>one</x></c>"#,
+    ] {
+        let mut db = db("xml-bad");
+        assert!(db.decode_xml("/", x).is_err(), "{x}");
+    }
+}
+
+#[test]
+fn xml_of_one_node_keeps_or_refuses_its_attributes() {
+    let mut db = db("xml-node");
+    db.write("c: {x: one}").unwrap();
+    // A container at the path takes its annotations.
+    db.decode_xml(
+        "/c",
+        r#"<c xmlns="urn:d" xmlns:a="urn:ann" a:last-modified="t5"><x>two</x></c>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        meta(&mut db, ".c", "ann:last-modified").as_deref(),
+        Some("t5")
+    );
+    // A leaf at the path has no parent in the input to carry `@x`: refused, not dropped.
+    let e = db
+        .decode_xml(
+            "/c/x",
+            r#"<x xmlns="urn:d" xmlns:a="urn:ann" a:count="1">three</x>"#,
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("annotation"), "{e}");
+    assert_eq!(db.dump(".c.x").unwrap().trim(), "two");
+}

@@ -134,13 +134,18 @@ RFC 8342 (NMDA):
 - **JSON** (§5.2): `Ydb::encode_json_with_metadata` gives the `@` members. Each value has
   the JSON type of its annotation (RFC 7951 §6), so a `uint8` is a number.
   `Ydb::decode_json` reads `@` members and checks them as a write does.
+- **XML** (§5.1): `Ydb::encode_xml_with_metadata` gives each annotation as an attribute in
+  the namespace of its module, with the prefix of that module. `Ydb::decode_xml` reads an
+  attribute in a namespace as an annotation and checks it as a write does. It refuses an
+  attribute that the result cannot carry: on a leaf or leaf-list at the path of the call
+  (its `@name` is a member of the parent), on a mount point, and on `anydata`.
 
 ## Remaining work
 
 - The hub does not use `Yangdb`. It shares only `settle` with it.
 
-- **Limits of the metadata annotations** (RFC 7952): the XML (§5.1) and CBOR encodings do
-  not carry them yet; the hub and the peers do not carry them (the messages of the hub are
+- **Limits of the metadata annotations** (RFC 7952): the CBOR encoding does not carry them
+  yet; the hub and the peers do not carry them (the messages of the hub are
   YAML without annotations, and the subset of a schema has no annotations, so a peer
   refuses data with `@` keys); there is no way to remove one annotation; without a YANG
   schema, an `@` key is data; the `origin` of `operational` is not set by the system.
@@ -188,7 +193,7 @@ RFC 8342 (NMDA):
     sections read): `SchemaSet::to_xml`/`from_xml` in `schema/xml.rs` with its own small
     reader (no dependency), `Ydb::encode_xml`/`decode_xml`, mount points included
     (`ydb/tests/xml_encoding.rs`, 14 tests). Not done: attributes other than `xmlns`
-    (NETCONF `operation`, `insert`/`key`/`value`, §7.7.8, §7.8.5), `anyxml`, mixed
+    and the metadata annotations (NETCONF `operation`, `insert`/`key`/`value`, §7.7.8, §7.8.5), `anyxml`, mixed
     content, DTDs; instance-identifier values keep ydb's module-name prefixes and
     names without a prefix are not qualified (§9.13.2 wants all names qualified);
     XML written has no whitespace and no `<?xml?>` declaration.

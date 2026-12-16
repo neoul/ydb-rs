@@ -19,6 +19,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **Metadata annotations in JSON** (RFC 7952 §5.2): `Ydb::encode_json_with_metadata` gives
   the `@` members, and `Ydb::decode_json` reads them. Before, `decode_json` refused every
   `@` member.
+- **Metadata annotations in XML** (RFC 7952 §5.1): `Ydb::encode_xml_with_metadata` gives
+  them as attributes, and `Ydb::decode_xml` reads an attribute in a namespace as an
+  annotation. Before, `decode_xml` refused every attribute other than `xmlns`.
 
 - **`status` of a schema node** (RFC 7950 §7.21.2): `SNode::status` and the type `Status`.
   An obsolete node stays in the schema and accepts data. A definition that references a
