@@ -39,10 +39,10 @@ hooks:
 
 install: build
 	install -d $(DESTDIR)$(BINDIR)
-	install -m 755 $(OUT)/ydb $(OUT)/yhub $(OUT)/ypeer $(DESTDIR)$(BINDIR)/
+	install -m 755 $(OUT)/ydb $(OUT)/yhub $(OUT)/ypeer $(OUT)/yyang $(DESTDIR)$(BINDIR)/
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/ydb $(DESTDIR)$(BINDIR)/yhub $(DESTDIR)$(BINDIR)/ypeer
+	rm -f $(DESTDIR)$(BINDIR)/ydb $(DESTDIR)$(BINDIR)/yhub $(DESTDIR)$(BINDIR)/ypeer $(DESTDIR)$(BINDIR)/yyang
 
 clean:
 	cargo clean
