@@ -167,7 +167,7 @@ ydb -y ietf-ip.yang -Y /usr/share/yang -f config.yaml -V        # 로드 후 전
 
 ### Feature (`if-feature`)
 
-모든 feature는 기본으로 켜져 있습니다. `Ydb::set_features("모듈", &["f", "g"])`(또는 `SchemaSet::set_features`)를 부르면 그 모듈은 지정한 feature만 켜지고, `enable_all_features`로 되돌립니다. `if-feature` 식(`not`, `and`, `or`, 괄호; `not` > `and` > `or`)이 거짓인 노드, `uses`, `case`, `augment`, `identity`, `enum`, `bit`는 schema에서 빠지고, 빠진 노드의 data는 strict에서 "not defined" 오류입니다. feature 자신의 `if-feature`가 거짓이면 그 feature도 꺼집니다. 없는 feature 이름과 해석할 수 없는 식은 `Unresolved` 경고(strict에서는 로드 실패)입니다. 현재 상태는 `SchemaSet::features()`로 읽습니다.
+모든 feature는 기본으로 켜져 있습니다. `Ydb::set_features("모듈", &["f", "g"])`(또는 `SchemaSet::set_features`)를 부르면 그 모듈은 지정한 feature만 켜지고, `enable_all_features`로 되돌립니다. `if-feature` 식(`not`, `and`, `or`, 괄호; `not` > `and` > `or`)이 거짓인 노드, `uses`, `case`, `augment`, `identity`, `enum`, `bit`는 schema에서 빠지고(`refine`이 덧붙인 `if-feature`도 대상 노드의 조건에 더해집니다, RFC 7950 §7.13.2), 빠진 노드의 data는 strict에서 "not defined" 오류입니다. feature 자신의 `if-feature`가 거짓이면 그 feature도 꺼집니다. 없는 feature 이름과 해석할 수 없는 식은 `Unresolved` 경고(strict에서는 로드 실패)입니다. 현재 상태는 `SchemaSet::features()`로 읽습니다.
 
 ### 경로에 스키마 붙이기 (`attach`)
 
@@ -331,6 +331,6 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 - **문자열 규칙**: 렉서는 1.0과 1.1의 규칙을 모두 받아들이고, `yang-version 1.1` 모듈에서만 위반을 경고합니다. 1.1 모듈의 `string` leaf는 데이터에 noncharacter가 있으면 검증 오류입니다(1.0 모듈은 허용). 공백 정리를 escape 치환보다 먼저 합니다(RFC 7950 §6.1.3).
 - **enum 값**: 파생 type의 `enum`에 `value`를 다시 쓸 때 base와 같은지는 검사하지 않습니다(이름만 비교).
 - **XPath 노출**: `SchemaSet::xpath`는 Rust API뿐입니다. CLI는 아직 없습니다.
-- **`if-feature`**: 평가하지만 `refine`의 `if-feature`는 적용하지 않고 경고(`RefineIfFeatureIgnored`)만 냅니다. feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션은 아직 없습니다.
+- **`if-feature`**: feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션은 아직 없습니다.
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import하면 먼저 로드된 것을 쓰고 경고(`RevisionNotLoaded`)를 냅니다.
 - **leaf-list 중복**: config false leaf-list에서도 중복 값을 허용하지 않습니다(YANG 1.1은 허용).

@@ -513,15 +513,109 @@ fn unparsable_expression_is_a_warning_when_lenient_and_counts_as_true() {
     assert!(present(&s, "x"));
 }
 
+// ---------------------------------------------------------------------------
+// `if-feature` in `refine` (RFC 7950 §7.13.2: "additional if-feature expressions")
+// ---------------------------------------------------------------------------
+
+/// The names of the children of the root `c`.
+fn in_c(s: &SchemaSet) -> Vec<String> {
+    s.roots()
+        .iter()
+        .find(|n| n.name == "c")
+        .unwrap()
+        .children
+        .iter()
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+const REFINED: &str = "  grouping gr { leaf a { type string; } leaf b { type string; } }\n  container c { uses gr { refine a { if-feature f; } } }";
+
 #[test]
-fn if_feature_in_refine_is_reported_and_not_applied() {
-    let body = "  grouping gr { leaf a { type string; } }\n  container c { uses gr { refine a { if-feature f; } } }";
-    let f = write("refine", "t", &module(body));
+fn a_node_refined_with_if_feature_stays_when_the_feature_is_on() {
+    let s = load("refine-on", REFINED);
+    assert_eq!(in_c(&s), ["a", "b"]);
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+}
+
+#[test]
+fn a_node_refined_with_if_feature_is_left_out_when_the_feature_is_off() {
+    let mut s = load("refine-off", REFINED);
+    s.set_features("t", &["g"]).unwrap();
+    assert_eq!(in_c(&s), ["b"]);
+}
+
+#[test]
+fn the_if_feature_of_refine_adds_to_that_of_the_grouping() {
+    let body = "  grouping gr { leaf a { if-feature g; type string; } }\n  container c { uses gr { refine a { if-feature f; } } }";
+    let mut s = load("refine-and", body);
+    assert_eq!(in_c(&s), ["a"]);
+    s.set_features("t", &["g"]).unwrap();
+    assert!(in_c(&s).is_empty(), "f is off");
+    s.set_features("t", &["f"]).unwrap();
+    assert!(in_c(&s).is_empty(), "g is off");
+    s.set_features("t", &["f", "g"]).unwrap();
+    assert_eq!(in_c(&s), ["a"]);
+}
+
+#[test]
+fn a_refine_below_a_node_that_refine_left_out_gives_no_warning() {
+    let body = "  grouping gr { container a { leaf x { type string; } } }\n  container c { uses gr { refine a { if-feature f; } refine a/x { if-feature g; } } }";
+    let mut s = load("refine-below", body);
+    s.set_features("t", &["g"]).unwrap();
+    assert!(in_c(&s).is_empty());
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+}
+
+#[test]
+fn an_unknown_feature_in_refine_is_unresolved_and_counts_as_off() {
+    let body = "  grouping gr { leaf a { type string; } }\n  container c { uses gr { refine a { if-feature nope; } } }";
+    let f = write("refine-unk", "t", &module(body));
+    assert!(SchemaSet::new().load_file(&f).is_err(), "strict load");
     let mut s = SchemaSet::new();
+    s.set_lenient_schema(true);
     s.load_file(&f).unwrap();
-    let w = &s.warnings()[0];
-    assert_eq!(w.kind, WarningKind::RefineIfFeatureIgnored);
-    assert_eq!(w.kind.class(), WarningClass::Unsupported);
+    assert_eq!(s.warnings()[0].kind, WarningKind::UnknownFeature);
+    assert!(in_c(&s).is_empty());
+}
+
+#[test]
+fn a_refine_of_a_node_that_its_own_feature_left_out_is_not_an_error() {
+    let body = "  grouping gr { leaf a { if-feature f; type string; } leaf b { type string; } }\n  container c { uses gr { refine a { description x; } } }";
+    let mut s = load("refine-gone", body);
+    s.set_features("t", &["g"]).unwrap();
+    assert_eq!(in_c(&s), ["b"]);
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+}
+
+#[test]
+fn a_refine_of_a_node_that_is_not_in_the_grouping_is_still_an_error_with_a_feature_off() {
+    let body = "  grouping gr { leaf a { if-feature f; type string; } }\n  container c { uses gr { refine z { description x; } } }";
+    let f = write("refine-none", "t", &module(body));
+    let mut s = SchemaSet::new();
+    s.set_lenient_schema(true);
+    s.load_file(&f).unwrap();
+    s.set_features("t", &["g"]).unwrap();
+    assert!(
+        s.warnings()
+            .iter()
+            .any(|w| w.kind == WarningKind::RefineTargetNotFound),
+        "{:?}",
+        s.warnings()
+    );
+}
+
+#[test]
+fn data_of_a_node_that_refine_left_out_is_refused() {
+    let f = write("refine-data", "t", &module(REFINED));
+    let mut db = Ydb::new("d");
+    db.load_yang(&f).unwrap();
+    assert!(db.write("c: {a: x}\n").is_ok(), "f is on");
+    let mut db = Ydb::new("d");
+    db.load_yang(&f).unwrap();
+    db.set_features("t", &["g"]).unwrap();
+    assert!(db.write("c: {a: y}\n").is_err(), "`a` is not in the schema");
+    assert!(db.write("c: {b: y}\n").is_ok());
 }
 
 #[test]

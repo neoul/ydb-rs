@@ -64,6 +64,9 @@ struct Compiler<'a> {
     chosen: &'a BTreeMap<String, BTreeSet<String>>,
     /// Memo of `feature_on`; `None` while a feature is being evaluated.
     feature_memo: HashMap<QName, Option<bool>>,
+    /// Every `if-feature` holds. Set only to find a refine target that a feature
+    /// left out (`Compiler::left_out_by_feature`).
+    all_features: bool,
 }
 
 const DATA_DEFS: &[&str] = &[
@@ -118,6 +121,18 @@ pub(crate) fn find_schema_mut<'n>(
         Some(n)
     } else {
         find_schema_mut(&mut n.children, rest)
+    }
+}
+
+/// Remove the node at `path` among `nodes`, if it is there.
+fn remove_schema(nodes: &mut Vec<SNode>, path: &[String]) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        nodes.retain(|n| &n.name != first);
+    } else if let Some(n) = nodes.iter_mut().find(|n| &n.name == first) {
+        remove_schema(&mut n.children, rest);
     }
 }
 
@@ -461,8 +476,29 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Whether `path` is a node of grouping `d` when every feature is on. The
+    /// expansion is made again with every `if-feature` true, and its warnings are
+    /// dropped (the first expansion gave them).
+    fn left_out_by_feature(&mut self, d: DefId, ns: &str, config: bool, path: &[String]) -> bool {
+        let (gstmt, gframe) = (self.defs[d].stmt, self.defs[d].frame);
+        let (warnings, all) = (self.warnings.len(), self.all_features);
+        self.all_features = true;
+        self.depth += 1;
+        self.expanding.push(d);
+        let mut full = Vec::new();
+        self.children(gstmt, gframe, ns, config, &mut full);
+        self.expanding.pop();
+        self.depth -= 1;
+        self.all_features = all;
+        self.warnings.truncate(warnings);
+        find_schema(&full, path).is_some()
+    }
+
     /// Whether every `if-feature` of `s` holds.
     fn conditions_hold(&mut self, s: &Stmt, frame: FrameId) -> bool {
+        if self.all_features {
+            return true;
+        }
         let mut ok = true;
         for f in s.subs_of("if-feature") {
             // Evaluate all of them, so every unknown feature is reported.
@@ -999,6 +1035,9 @@ impl<'a> Compiler<'a> {
                     refine(t, r);
                     t.musts.extend(musts);
                 }
+                // The target is in the grouping, but an `if-feature` that is false
+                // left it out (RFC 7950 §7.13.2: the target is a node of the grouping).
+                None if self.left_out_by_feature(d, ns, config, &path) => {}
                 None => self.warn(
                     WarningKind::RefineTargetNotFound,
                     &module,
@@ -1007,14 +1046,12 @@ impl<'a> Compiler<'a> {
                 ),
             }
         }
+        // An `if-feature` of a refine adds to those of its target (RFC 7950 §7.13.2).
+        // This runs after every other refinement, so a refine below a target that
+        // goes is not reported as a missing target.
         for r in s.subs_of("refine") {
-            if r.sub("if-feature").is_some() {
-                self.warn(
-                    WarningKind::RefineIfFeatureIgnored,
-                    &module,
-                    r.line,
-                    format!("`if-feature` in `refine {}` is not applied", r.arg()),
-                );
+            if r.sub("if-feature").is_some() && !self.conditions_hold(r, frame) {
+                remove_schema(&mut nodes, &schema_path(r.arg()));
             }
         }
         for a in s.subs_of("augment") {
@@ -1159,6 +1196,7 @@ pub(crate) fn compile(
         expanding: Vec::new(),
         chosen,
         feature_memo: HashMap::new(),
+        all_features: false,
     };
     let mut modules = Vec::new();
     let mut prefixes = HashMap::new();

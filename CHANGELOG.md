@@ -141,6 +141,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **`if-feature` in `refine` is applied** (RFC 7950 §7.13.2). It adds to the `if-feature`
+  of the target node. When it is false, the target node is not in the schema. Before, the
+  node stayed and the load gave the warning `RefineIfFeatureIgnored`.
 - **The `path` of a leafref is evaluated as XPath** (RFC 7950 §9.9.2, §6.4.1).
   `validate()` and the checks of the parameters of an operation find the instance with the
   predicates and `current()` of the path. Before, a value of any entry of the list was
@@ -235,11 +238,16 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Unresolved`, `Conformance`, ...).
 
 ### Removed
+- **`WarningKind::RefineIfFeatureIgnored`.** `if-feature` in `refine` is now applied, so the warning does not occur.
 - **The origin of data:** `Ydb::id`, `Ydb::set_id`, `Node::origin`. A node does not record which instance wrote it. The hub knows the owner through claims.
 - **The old IPC of `Ydb`:** `Ydb::connect`, `connect_with`, `disconnect`, `is_connected`, `peers`, `fd`, `serve`, `flush`, `sync`, `set_timeout`, `whisper_write`, `whisper_delete`, `DEFAULT_TIMEOUT`, `ConnectOptions`, `Role` and `PeerInfo`, and the options `-a`, `-r`, `-w`, `-u`, `-S` and `-d` of the `ydb` command. A peer now uses the hub (`yhub`, `Peer`, `ypeer`). `sync` and `whisper` have no replacement. A request to the owner of a path does the work of `whisper`.
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+
+- **A `refine` whose target an `if-feature` left out is not an error** (RFC 7950 §7.13.2: the
+  target is a node of the grouping). Before, a module with such a refine failed to load after
+  `set_features` with "refine target not found".
 
 - A peer without a connection and without the subset of a schema gave `missing`, `exists` and
   the refusal of a wrong path without a tag and a path. It now gives what a hub without a

@@ -37,7 +37,7 @@ Letters follow the order in RFC 7950 §1.1. Section numbers are the ones the RFC
 | g | `yang-version` is mandatory in 1.1 | Supported. A 1.1 construct in a module without `yang-version 1.1` is reported. |
 | h | `if-feature` takes a boolean expression over feature names | Supported (`set_features`) |
 | i | `if-feature` allowed in `bit`, `enum`, `identity` | Supported |
-| j | `if-feature` allowed in `refine` | Partial. `if-feature` in `refine` is reported and not applied. |
+| j | `if-feature` allowed in `refine` | Supported. It adds to the `if-feature` of the target node (§7.13.2). |
 | k | `choice` as a shorthand `case` (§7.9.2) | Supported |
 | l | `modifier` in `pattern` (§9.4.6) | Supported (`invert-match`) |
 | m | `must` allowed in `input`, `output`, `notification` | Supported. `SchemaSet` checks `must` in the messages of operations ([call-event-design.md](call-event-design.md)). |

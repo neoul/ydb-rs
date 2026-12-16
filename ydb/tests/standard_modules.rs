@@ -213,9 +213,9 @@ fn bbf(name: &str) -> Result<SchemaSet, Error> {
     s.load_file(bbf_dir().join(name)).map(|_| s)
 }
 
-/// Each BBF module loads. `refine` with `if-feature` gives only a warning (README.md).
+/// Each BBF module loads without warnings.
 #[test]
-fn each_bbf_module_loads_with_only_the_refine_warning() {
+fn each_bbf_module_loads_without_warnings() {
     let (mut ok, mut failed) = (0, Vec::new());
     for e in std::fs::read_dir(bbf_dir()).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -224,12 +224,7 @@ fn each_bbf_module_loads_with_only_the_refine_warning() {
         }
         match bbf(&name) {
             Ok(s) => {
-                for w in s.warnings() {
-                    assert!(
-                        matches!(w.kind, ydb::WarningKind::RefineIfFeatureIgnored),
-                        "{name}: {w}"
-                    );
-                }
+                assert!(s.warnings().is_empty(), "{name}: {:?}", s.warnings());
                 ok += 1;
             }
             Err(_) => failed.push(name),
