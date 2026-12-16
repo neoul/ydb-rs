@@ -241,6 +241,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A `change` in parts with a value that is larger than `max_frame` after the first parts sent
+  those parts, then the hub closed the connection. The peer merged a part of the content.
+  Now the hub checks each part first and sends none of them (docs/ipc-design.md).
 - A peer that lost its connection between two parts of the content of now (`more`) wrote
   that part back to the hub at the next restore, with `replace`. The hub then lost the rest
   of the data of the claim. Now the peer does not hold the data of a local subscription from

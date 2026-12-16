@@ -1051,7 +1051,7 @@ specifications (which are not in `docs/standards/`):
 - **Large messages:** a message larger than `max_frame` of the connection is not sent. A large
   call or answer gets `bad_value`: the reply of `get`, an `edit`, a `call` and an `event` are
   not split. A `change` goes in parts ("Content in parts"). If one value of it is larger than
-  `max_frame`, the hub closes the connection. The memory that a message of many small nodes
+  `max_frame`, the hub closes the connection before it sends a part of that change. The memory that a message of many small nodes
   needs is not measured.
 - **Content in parts:** the hub puts all parts into the send queue in one step. So a content
   larger than the send queue (8 times `max_frame` of the hub) closes the connection. The hub

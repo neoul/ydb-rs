@@ -338,6 +338,39 @@ fn a_change_that_is_larger_than_a_message_comes_in_parts() {
 }
 
 #[test]
+fn a_value_that_is_larger_than_a_message_after_other_parts_sends_no_part() {
+    let hub = Hub::start(HubOptions::default());
+    let mut p = hub.peer("p");
+    p.claim("main", "/", 0, "stale").unwrap();
+    // members that fill some parts, then one that no part can hold
+    for i in 0..4 {
+        p.merge("main", &format!("/a/m{i}"), &text("v", SMALL / 2), false)
+            .unwrap();
+    }
+    p.merge("main", "/a/z", &text("v", 2 * SMALL), false)
+        .unwrap();
+    let mut parts = hub.small("parts");
+    let _ = parts.subscribe("main", "/**", SubOptions::default());
+    let mut changes = 0;
+    let end = Instant::now() + Duration::from_secs(10);
+    // the events that came before the end of the connection, then the error
+    while Instant::now() < end {
+        match parts.poll(Duration::from_millis(50)) {
+            Ok(events) => {
+                changes += events
+                    .iter()
+                    .filter(|i| matches!(i, Incoming::Change { .. }))
+                    .count()
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(!parts.connected());
+    // the peer got no part of the content, as it gets nothing of a value that is too large
+    assert_eq!(changes, 0);
+}
+
+#[test]
 fn a_value_that_is_larger_than_a_message_ends_the_connection() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");

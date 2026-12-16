@@ -404,9 +404,15 @@ fn change_messages(
     split::fit(&payload, budget, &fits, &mut parts);
     let last = parts.len().saturating_sub(1);
     // each part but the last tells that the next one comes
-    parts
+    let messages: Vec<Arc<[u8]>> = parts
         .into_iter()
         .enumerate()
         .map(|(i, part)| message(Some(part), i < last))
-        .collect()
+        .collect();
+    // A value that no part can hold ends the connection. No part goes before it, so the
+    // peer does not merge a part of the content.
+    if messages.iter().any(|m| m.len() > limit) {
+        return vec![whole];
+    }
+    messages
 }
