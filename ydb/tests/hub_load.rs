@@ -270,3 +270,156 @@ fn measure_content_of_now() {
         );
     }
 }
+
+/// The processor time of the process `pid` in seconds, and its memory (RSS) in KB.
+fn usage(pid: u32) -> (f64, u64) {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    // after the name, which can have spaces: the fields 14 and 15 are in ticks of 10 ms
+    let fields: Vec<&str> = stat[stat.rfind(')').unwrap() + 2..].split(' ').collect();
+    let ticks: u64 = fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let rss = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+    let rss = rss.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (ticks as f64 / 100.0, rss)
+}
+
+/// Stops a hub in its own process.
+struct Process(std::process::Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Connections that stay for a long time, with a steady load. `YDB_LOAD_SECONDS` sets the
+/// time of one case (default 20).
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_kept_connections() {
+    const WRITERS: usize = 8;
+    const SUBSCRIBERS: usize = 4;
+    const PARTS: usize = 4;
+    let seconds = std::env::var("YDB_LOAD_SECONDS").ok();
+    let seconds: u64 = seconds.and_then(|s| s.parse().ok()).unwrap_or(20);
+    let part = Duration::from_millis(seconds * 1000 / PARTS as u64);
+    println!("-- connections that stay, {seconds} s each ({})", mode());
+    for (idle, pause_ms) in [(0usize, 10u64), (300, 10), (300, 1)] {
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let addr = format!("unix-abstract://ydb-kept-{}-{n}", std::process::id());
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_yhub"))
+            .args(["--listen", &addr])
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let _process = Process(child);
+        let connect = |name: &str| {
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                match Peer::connect(&addr, PeerOptions::new(name)) {
+                    Ok(p) => return p,
+                    Err(e) => assert!(Instant::now() < end, "{e}"),
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        // peers that hear of nothing; they only keep their connection
+        let mut quiet: Vec<Peer> = (0..idle)
+            .map(|i| {
+                let mut p = connect(&format!("idle{i}"));
+                p.subscribe("main", "/never/**", SubOptions::default())
+                    .unwrap();
+                p
+            })
+            .collect();
+        let s = stop.clone();
+        let keeper = std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                for p in &mut quiet {
+                    p.poll(Duration::ZERO).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            quiet.iter().filter(|p| p.connected()).count()
+        });
+        let told = Arc::new(AtomicUsize::new(0));
+        let subs: Vec<_> = (0..SUBSCRIBERS)
+            .map(|i| {
+                let mut p = connect(&format!("s{i}"));
+                p.subscribe("main", "/**", SubOptions::no_initial())
+                    .unwrap();
+                let (s, told) = (stop.clone(), told.clone());
+                std::thread::spawn(move || {
+                    while !s.load(Ordering::SeqCst) {
+                        for i in p.poll(Duration::from_millis(50)).unwrap() {
+                            let is = matches!(i, Incoming::Change { .. });
+                            told.fetch_add(usize::from(is), Ordering::SeqCst);
+                        }
+                    }
+                })
+            })
+            .collect();
+        let start = Instant::now();
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|w| {
+                let mut p = connect(&format!("w{w}"));
+                p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+                std::thread::spawn(move || {
+                    let mut times: Vec<Vec<Duration>> = vec![Vec::new(); PARTS];
+                    let mut i = 0u64;
+                    loop {
+                        let at = (start.elapsed().as_millis() / part.as_millis()) as usize;
+                        if at >= PARTS {
+                            return times;
+                        }
+                        let t = Instant::now();
+                        p.merge("main", &format!("/w{w}/k"), &i.to_string(), false)
+                            .unwrap();
+                        times[at].push(t.elapsed());
+                        i += 1;
+                        std::thread::sleep(Duration::from_millis(pause_ms));
+                    }
+                })
+            })
+            .collect();
+        let mut before = usage(pid);
+        println!("{idle} idle connections, each writer pauses {pause_ms} ms:");
+        let mut used = Vec::new();
+        for i in 0..PARTS {
+            let end = start + part * (i as u32 + 1);
+            std::thread::sleep(end.saturating_duration_since(Instant::now()));
+            let now = usage(pid);
+            used.push(((now.0 - before.0) / part.as_secs_f64() * 100.0, now.1));
+            before = now;
+        }
+        let times: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        let count: usize = times.iter().flatten().map(Vec::len).sum();
+        for (i, (cpu, rss)) in used.into_iter().enumerate() {
+            let mut all: Vec<Duration> = times.iter().flat_map(|t| t[i].clone()).collect();
+            all.sort();
+            let at = |q: f64| all[((all.len() - 1) as f64 * q) as usize];
+            println!(
+                "  part {}: {} edits, reply p50 {:>8.1?} p99 {:>8.1?} max {:>8.1?}, hub {cpu:>4.0}% cpu {rss:>6} KB",
+                i + 1,
+                rate(all.len(), part),
+                at(0.5),
+                at(0.99),
+                at(1.0)
+            );
+        }
+        // each subscriber hears of each change
+        let end = Instant::now() + Duration::from_secs(10);
+        while told.load(Ordering::SeqCst) < count * SUBSCRIBERS && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop.store(true, Ordering::SeqCst);
+        for s in subs {
+            s.join().unwrap();
+        }
+        assert_eq!(told.load(Ordering::SeqCst), count * SUBSCRIBERS);
+        assert_eq!(keeper.join().unwrap(), idle, "a connection was lost");
+    }
+}
