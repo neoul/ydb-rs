@@ -3,6 +3,12 @@
 This is the index. Each topic has one document. The rules for documents are in
 [AGENTS.md](../AGENTS.md).
 
+## Guides
+
+| Document | Content |
+|---|---|
+| [guide/commands.md](guide/commands.md) | short examples of `ydb`, `yhub`, `ypeer` and `yangcheck`, with a load test of the BBF modules |
+
 ## The system
 
 | Document | Content |
