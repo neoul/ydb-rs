@@ -10,6 +10,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`instance-identifier` is checked** (RFC 7950 §9.13, §9.9.3). A write refuses a value that
+  is not of the form of rule `instance-identifier` (§14). If `require-instance` is true,
+  `validate()` reports a value that names no node (`data-missing`, `instance-required`), and
+  a prefix that is not a module name (`invalid-value`). Before, only a leading `/` was checked.
+
 - **A warning for an import of another revision.** An `import` or `include` with a
   `revision-date` that is not the revision loaded gives the warning `RevisionNotLoaded`
   (class `Unsupported`, the load does not fail). A set has one revision of each module, so

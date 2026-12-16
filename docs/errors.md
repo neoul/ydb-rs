@@ -84,6 +84,7 @@ The `hello` exchange has its own codes: `unsupported_version`, `no_common_codec`
 | `max-elements` | `operation-failed` | `too-many-elements` | §15.2 |
 | `min-elements` | `operation-failed` | `too-few-elements` | §15.3 |
 | `leafref` or `instance-identifier` without a target | `data-missing` | `instance-required` | §15.5 |
+| `instance-identifier` with a prefix that is not a module name | `invalid-value` | | ydb-rs choice |
 | mandatory `choice` without a case | `data-missing` | `missing-choice`, info `missing-choice` | §15.6 |
 | mandatory leaf is missing | `data-missing` | | ydb-rs choice |
 | a container, list or leaf of the wrong shape | `bad-element` | | ydb-rs choice |
