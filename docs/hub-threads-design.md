@@ -154,6 +154,11 @@ What the values show:
 - `io_threads` is better or equal in each row but one (1 writer, writes of 31 KB, where
   the difference is small).
 
+With `job_threads` 4, the loads of "Connections that stay" gave: at 750 edits/s a reply p50
+of 0.45 to 0.59 ms and 20 to 24% processor time, and with a pause of 1 ms 5,340 to 5,400
+edits/s, a reply p50 of 0.37 to 0.38 ms and 125% processor time. The memory was 4.3 to
+5.5 MB.
+
 Not tried: a job for many small messages at one time, and no job for a message below
 some size. These can make the jobs faster for small messages.
 
