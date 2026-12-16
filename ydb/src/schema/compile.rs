@@ -374,6 +374,7 @@ impl<'a> Compiler<'a> {
                 }
                 "path" => {
                     ty.path = Some(s.arg().to_owned());
+                    ty.path_expr = self.path_expr(s, &module);
                     Ok(())
                 }
                 "require-instance" => {
@@ -655,6 +656,38 @@ impl<'a> Compiler<'a> {
             .unwrap_or(0);
         let max = s.sub_arg("max-elements").and_then(|v| v.parse().ok());
         (min, max)
+    }
+
+    /// The leafref `path` statement `s` of a type written in `module`, parsed as XPath
+    /// with the prefixes of `module` (RFC 7950 §9.9.2, §6.4.1). One that does not parse
+    /// is reported, and its instances are not checked.
+    fn path_expr(&mut self, s: &Stmt, module: &str) -> Option<Arc<Condition>> {
+        match crate::xpath::Xpath::parse(s.arg()) {
+            Ok(expr) => Some(Arc::new(Condition {
+                source: s.arg().to_owned(),
+                module: module.to_owned(),
+                prefixes: Arc::new(
+                    self.mods
+                        .get(module)
+                        .map(|c| c.imports.clone())
+                        .unwrap_or_default(),
+                ),
+                on_parent: false,
+                message: None,
+                app_tag: None,
+                expr,
+                id: super::next_condition_id(),
+            })),
+            Err(e) => {
+                self.warn(
+                    WarningKind::InvalidXPath,
+                    module,
+                    s.line,
+                    format!("`path \"{}\"`: {e}", s.arg()),
+                );
+                None
+            }
+        }
     }
 
     /// The `when` or `must` statements (`kw`) of `s`, parsed. One that does not
@@ -1356,12 +1389,20 @@ fn leaves<'a>(
     }
 }
 
-/// The paths of the leafrefs of a type, also of the members of a union.
-fn leafref_paths<'a>(ty: &'a Type, out: &mut Vec<&'a str>) {
-    out.extend(ty.path.as_deref().filter(|_| ty.base == LeafType::Leafref));
+/// The leafref types of a type: itself, or the members of a union.
+fn leafref_paths<'a>(ty: &'a Type, out: &mut Vec<&'a Type>) {
+    if ty.base == LeafType::Leafref && ty.path.is_some() {
+        out.push(ty);
+    }
     for member in &ty.union {
         leafref_paths(member, out);
     }
+}
+
+/// `names` without the module of each name, as the paths of [`leaves`] are.
+fn unqualified(names: &[String]) -> Vec<String> {
+    let local = |n: &String| n.rsplit_once(':').map_or(n.clone(), |(_, l)| l.to_owned());
+    names.iter().map(local).collect()
 }
 
 /// "There MUST NOT be any circular chains of leafrefs" (RFC 7950 §9.9). One warning for
@@ -1378,8 +1419,8 @@ fn circular_leafrefs(roots: &[SNode]) -> Vec<Warning> {
         let mut paths = Vec::new();
         leafref_paths(ty, &mut paths);
         if !paths.is_empty() {
-            let targets = paths.iter().map(|p| super::leafref_names(p, names));
-            to.insert(names, targets.collect());
+            let targets = paths.iter().filter_map(|t| super::leafref_names(t, names));
+            to.insert(names, targets.map(|t| unqualified(&t)).collect());
         }
     }
     let mut out = Vec::new();

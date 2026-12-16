@@ -17,8 +17,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::data::case_present;
 use super::data::Issue;
+use super::data::{case_present, required_leafref};
 use super::types::QName;
 use super::{Condition, SKind, SNode, SchemaSet};
 use crate::node::Node;
@@ -702,24 +702,17 @@ impl<'a> YangLib<'a, '_> {
             return Ok(Vec::new());
         };
         let value = n.value().unwrap_or_default();
-        let resolve = |p: &str| {
-            self.scope
-                .prefixes
-                .get(p)
-                .or_else(|| self.set.prefixes.get(p))
-                .cloned()
-        };
-        let mut cx = Context::new(n.clone(), &resolve);
-        cx.default_ns = n.module().map(str::to_owned);
-        cx.current = n.clone();
-        cx.library = ctx.library;
         match ty.base {
             LeafType::Leafref => {
-                let Some(path) = &ty.path else {
+                // The prefixes are those of the module the path is written in (§6.4.1).
+                let Some(path) = ty.path_expr.as_deref() else {
                     return Ok(Vec::new());
                 };
-                let found = Xpath::parse(path)?.evaluate(&cx)?;
-                match found {
+                let resolve = |p: &str| path.prefixes.get(p).cloned();
+                let mut cx = Context::new(n.clone(), &resolve);
+                cx.default_ns = n.module().map(str::to_owned);
+                cx.library = ctx.library;
+                match path.expr.evaluate(&cx)? {
                     Value::NodeSet(ns) => Ok(ns
                         .into_iter()
                         .filter(|t| t.value().as_deref() == Some(value.as_str()))
@@ -892,18 +885,39 @@ impl SchemaSet {
         c: &Condition,
         ctx: &DNode<'a>,
     ) -> Result<bool, String> {
+        self.eval_condition(tree, c, ctx).map(|v| v.to_bool())
+    }
+
+    /// Evaluate `c` at `ctx`, in the scope of the module it is written in.
+    fn eval_condition<'a>(
+        &'a self,
+        tree: &Tree<'a>,
+        c: &Condition,
+        ctx: &DNode<'a>,
+    ) -> Result<Value<DNode<'a>>, String> {
         // Evaluating can reach a `when` that is evaluated on the way, which sets its
         // own scope: put the caller's back afterwards.
         let saved = tree.scope.borrow().clone();
         *tree.scope.borrow_mut() = Rc::new(Scope::of(c));
         tree.removed.borrow_mut().push(c.on_parent.then_some(c.id));
-        let r = self
-            .eval_in(tree, ctx, &c.expr)
-            .map(|v| v.to_bool())
-            .map_err(|e| e.to_string());
+        let r = self.eval_in(tree, ctx, &c.expr).map_err(|e| e.to_string());
         tree.removed.borrow_mut().pop();
         *tree.scope.borrow_mut() = saved;
         r
+    }
+
+    /// The values of the nodes that the leafref `path` `c` selects from the leaf `leaf`
+    /// (RFC 7950 §9.9.2: the leaf is the context node).
+    fn leafref_targets<'a>(
+        &'a self,
+        tree: &Tree<'a>,
+        c: &Condition,
+        leaf: &DNode<'a>,
+    ) -> Result<Vec<String>, String> {
+        match self.eval_condition(tree, c, leaf)? {
+            Value::NodeSet(nodes) => Ok(nodes.iter().filter_map(DNode::value).collect()),
+            _ => Err("the path does not select nodes".to_owned()),
+        }
     }
 
     /// Check the `when` and `must` of every node of the accessible tree below `node`
@@ -969,6 +983,23 @@ impl SchemaSet {
                     }
                     Err(e) => {
                         let m = format!("`must {}` cannot be evaluated: {e}", c.source);
+                        issue("operation-failed", None, m)
+                    }
+                }
+            }
+            // §9.9.3: the instance a leafref names must exist. A value that exists
+            // only through a default is not checked.
+            let leafref = child.leaf_type().and_then(required_leafref);
+            if let (false, Some(c)) = (implicit, leafref.and_then(|t| t.path_expr.as_deref())) {
+                let value = child.value().unwrap_or_default();
+                match self.leafref_targets(tree, c, &child) {
+                    Ok(values) if values.contains(&value) => {}
+                    Ok(_) => {
+                        let m = format!("leafref `{value}` has no target at {}", c.source);
+                        issue("data-missing", Some("instance-required"), m)
+                    }
+                    Err(e) => {
+                        let m = format!("leafref path `{}` cannot be evaluated: {e}", c.source);
                         issue("operation-failed", None, m)
                     }
                 }
@@ -1176,9 +1207,7 @@ impl SchemaSet {
         let schema: &[SNode] = io.map_or(&s.children, |io| &io.children);
         let mut out = Vec::new();
         let mut path = op.clone();
-        self.v_children(
-            params, schema, &mut path, strict, data, &tree, true, &mut out,
-        );
+        self.v_children(params, schema, &mut path, strict, &tree, true, &mut out);
         // `when` and `must` of the parameters, then the `must` of the statement(s) with
         // the operation as context node (§7.5.3).
         let root = DNode::root(&tree);

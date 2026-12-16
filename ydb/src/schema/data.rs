@@ -69,7 +69,6 @@ impl fmt::Display for Issue {
 pub(super) struct Env<'a> {
     pub(super) set: &'a SchemaSet,
     pub(super) leaf: Vec<String>,
-    pub(super) data: Option<&'a Node>,
 }
 
 impl TypeEnv for Env<'_> {
@@ -94,14 +93,16 @@ impl TypeEnv for Env<'_> {
         Ok(())
     }
 
-    fn leafref(&self, path: &str, value: &str) -> std::result::Result<(), String> {
+    fn leafref(&self, lr: &Type, value: &str) -> std::result::Result<(), String> {
         // A lenient schema can have a circular chain of leafrefs, also through a union.
         // Such a chain has no type at its end, so the value is accepted.
         let _step = match LeafrefStep::begin() {
             Some(step) => step,
             None => return Ok(()),
         };
-        let names = leafref_names(path, &self.leaf);
+        let Some(names) = leafref_names(lr, &self.leaf) else {
+            return Ok(());
+        };
         let Some(target) = self.set.find_names(&names) else {
             return Ok(());
         };
@@ -118,7 +119,6 @@ impl TypeEnv for Env<'_> {
             &Env {
                 set: self.set,
                 leaf: names,
-                data: None,
             },
         )
         .map_err(|e| e.message)
@@ -181,7 +181,6 @@ impl SchemaSet {
         let env = Env {
             set: self,
             leaf: self.names_of(path),
-            data: None,
         };
         ty.check(v, &env).map_err(|e| refused(bad_value(path, e)))
     }
@@ -405,16 +404,7 @@ impl SchemaSet {
         let mut out = Vec::new();
         let mut path = Path::root();
         let tree = Tree::new(self, root, Scope::new("", Default::default()));
-        self.v_children(
-            root,
-            &self.roots,
-            &mut path,
-            strict,
-            root,
-            &tree,
-            false,
-            &mut out,
-        );
+        self.v_children(root, &self.roots, &mut path, strict, &tree, false, &mut out);
         // `when` and `must` (RFC 7950 §7.5.3, §7.21.5).
         self.v_xpath(&tree, &DNode::root(&tree), &mut out);
         out.extend(tree.cycles.take());
@@ -428,7 +418,6 @@ impl SchemaSet {
         schema: &'a [SNode],
         path: &mut Path,
         strict: bool,
-        root: &Node,
         x: &Tree<'a>,
         exists: bool,
         out: &mut Vec<Issue>,
@@ -441,7 +430,7 @@ impl SchemaSet {
             let k = k.to_string();
             path.push(Seg::Key(k.clone()));
             match data_child(schema, &k) {
-                Some(s) => self.v_node(c, s, path, strict, root, x, out),
+                Some(s) => self.v_node(c, s, path, strict, x, out),
                 None if strict => issue(out, path, "not defined in the loaded YANG modules".into()),
                 None => {}
             }
@@ -529,7 +518,6 @@ impl SchemaSet {
         s: &'a SNode,
         path: &mut Path,
         strict: bool,
-        root: &Node,
         x: &Tree<'a>,
         out: &mut Vec<Issue>,
     ) {
@@ -539,7 +527,7 @@ impl SchemaSet {
                 if n.is_scalar() && !n.is_empty() {
                     return issue(format!("`{}` is a container", s.name));
                 }
-                self.v_children(n, &s.children, path, strict, root, x, true, out);
+                self.v_children(n, &s.children, path, strict, x, true, out);
             }
             SKind::List {
                 keys, max, unique, ..
@@ -584,7 +572,7 @@ impl SchemaSet {
                             }
                         }
                     }
-                    self.v_children(e, &s.children, path, strict, root, x, true, out);
+                    self.v_children(e, &s.children, path, strict, x, true, out);
                     path.pop();
                 }
             }
@@ -600,16 +588,16 @@ impl SchemaSet {
                 }
                 for (seg, v) in n.entries() {
                     path.push(seg);
-                    self.v_value(ty, v, path, root, out);
+                    self.v_value(ty, v, path, out);
                     path.pop();
                 }
             }
-            SKind::Leaf { ty, .. } => self.v_value(ty, n, path, root, out),
+            SKind::Leaf { ty, .. } => self.v_value(ty, n, path, out),
             _ => {}
         }
     }
 
-    fn v_value(&self, ty: &Type, v: &Node, path: &Path, root: &Node, out: &mut Vec<Issue>) {
+    fn v_value(&self, ty: &Type, v: &Node, path: &Path, out: &mut Vec<Issue>) {
         let Some(value) = v.as_str() else {
             let m = "a scalar value is expected";
             return out.push(Issue::new(path.clone(), "bad-element", m));
@@ -617,53 +605,18 @@ impl SchemaSet {
         let env = Env {
             set: self,
             leaf: data_names(path),
-            data: Some(root),
         };
         if let Err(e) = ty.check(value, &env) {
-            return out.push(bad_value(path, e));
-        }
-        // leafref with require-instance: the value must exist at the target.
-        let mut refs = Vec::new();
-        collect_leafrefs(ty, &mut refs);
-        if let (false, Some(data)) = (refs.is_empty(), env.data) {
-            for p in refs {
-                let names = leafref_names(p, &env.leaf);
-                if !instances(data, &names).contains(&value) {
-                    let m = format!("leafref `{value}` has no target at {p}");
-                    out.push(
-                        Issue::new(path.clone(), "data-missing", m).app_tag("instance-required"),
-                    );
-                }
-            }
+            out.push(bad_value(path, e));
         }
     }
 }
 
-fn collect_leafrefs<'t>(ty: &'t Type, out: &mut Vec<&'t str>) {
-    if let (Some(p), true) = (&ty.path, ty.require_instance) {
-        if ty.base == crate::yang::LeafType::Leafref {
-            out.push(p);
-        }
-    }
-    // A union passes if any member does; only check leafrefs of non-union types.
-}
-
-/// Every scalar reached by following `names` from `n` (through all list entries).
-fn instances<'n>(n: &'n Node, names: &[String]) -> Vec<&'n str> {
-    let mut cur = vec![n];
-    for name in names {
-        let mut next = Vec::new();
-        for c in cur {
-            let Some(child) = c.get(name) else { continue };
-            if child.is_seq() || crate::yang::list_keys(child).is_some() {
-                next.extend(child.children().map(|(_, e)| e));
-            } else {
-                next.push(child);
-            }
-        }
-        cur = next;
-    }
-    cur.into_iter().filter_map(Node::as_str).collect()
+/// The leafref type of `ty` whose instance must exist (RFC 7950 §9.9.3). A union passes
+/// if any member does, so the leafrefs of its members are not checked.
+pub(super) fn required_leafref(ty: &Type) -> Option<&Type> {
+    (ty.base == crate::yang::LeafType::Leafref && ty.require_instance && ty.path.is_some())
+        .then_some(ty)
 }
 
 pub(super) fn case_present(n: &Node, case: &SNode) -> bool {

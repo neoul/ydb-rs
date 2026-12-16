@@ -10,6 +10,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **A warning for an import of another revision.** An `import` or `include` with a
+  `revision-date` that is not the revision loaded gives the warning `RevisionNotLoaded`
+  (class `Unsupported`, the load does not fail). A set has one revision of each module, so
+  the loaded revision is used. Before, nothing told it (RFC 7950 §7.1.5, §5.6.5).
 - **Threads for the sockets.** `yhub --io-threads N` (`HubOptions::io_threads`, 64 at the
   most) makes N threads read and write the sockets and the YAML of the messages. The state
   of the hub stays on one thread. The option is off by default. The environment variables
@@ -137,6 +141,17 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **The `path` of a leafref is evaluated as XPath** (RFC 7950 §9.9.2, §6.4.1).
+  `validate()` and the checks of the parameters of an operation find the instance with the
+  predicates and `current()` of the path. Before, a value of any entry of the list was
+  enough: `../../interface[name = current()/../ifname]/address/ip` accepted an address of
+  another interface. A prefix of the path names a module through the imports of the module
+  that the path is written in, also in a typedef. An unprefixed name is in the module of the
+  leaf. Before, the prefixes were dropped, so a leaf of another module with the same name
+  could be the target. This is so for the type of the target too (writes, JSON, XML, CBOR,
+  the subset of a schema). Data that passed before can now be refused. A path that does not
+  parse gives the warning `InvalidXPath`. `TypeEnv::leafref` gets the leafref `Type` in
+  place of its path.
 - **A large content comes in parts.** The hub sends the payload of a `change` that is larger
   than 1 MiB, or than `max_frame` of the connection, as more than one `change`. This is so
   for the content of now of a subscription and for a live change. Before, a `change` larger

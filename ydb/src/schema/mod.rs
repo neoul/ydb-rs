@@ -306,6 +306,10 @@ pub enum WarningKind {
     /// A chain of leafrefs comes back to its first leaf (RFC 7950 §9.9). A value of such a
     /// leaf has no type to check.
     CircularLeafref,
+    /// An `import` or `include` names a `revision-date` that is not the revision loaded.
+    /// A set has one revision of each module, so the loaded revision is used (RFC 7950
+    /// §7.1.5 allows imports of several revisions).
+    RevisionNotLoaded,
 }
 
 /// How much a [`Warning`] matters.
@@ -329,7 +333,9 @@ impl WarningKind {
     pub fn class(self) -> WarningClass {
         use WarningKind::*;
         match self {
-            DeviationIgnored | RefineIfFeatureIgnored => WarningClass::Unsupported,
+            DeviationIgnored | RefineIfFeatureIgnored | RevisionNotLoaded => {
+                WarningClass::Unsupported
+            }
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
             | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
@@ -833,9 +839,15 @@ pub(crate) fn data_names(path: &Path) -> Vec<String> {
     path.segments().iter().filter_map(seg_name).collect()
 }
 
-/// Resolve a leafref `path` (absolute or relative to the leaf at
-/// `leaf_names`) to schema names, dropping prefixes and predicates.
-pub(crate) fn leafref_names(path: &str, leaf_names: &[String]) -> Vec<String> {
+/// Resolve the `path` of the leafref type `ty` (absolute or relative to the leaf at
+/// `leaf_names`) to schema names. Predicates are dropped: they select instances, not
+/// schema nodes. A name is given as `module:name` (RFC 7950 §6.4.1): a prefix names a
+/// module through the imports of the module the `path` is written in, and an unprefixed
+/// name is in the module of the leaf. A prefix that is not declared is dropped. `None`
+/// if `ty` has no `path`.
+pub(crate) fn leafref_names(ty: &types::Type, leaf_names: &[String]) -> Option<Vec<String>> {
+    let path = ty.path.as_deref()?;
+    let prefixes = ty.path_expr.as_ref().map(|c| &*c.prefixes);
     let mut clean = String::new();
     let mut depth = 0;
     for c in path.chars() {
@@ -855,8 +867,16 @@ pub(crate) fn leafref_names(path: &str, leaf_names: &[String]) -> Vec<String> {
         if step == ".." {
             names.pop();
         } else if step != "." {
-            names.push(step.rsplit(':').next().unwrap_or(step).to_owned());
+            let name = match step.split_once(':') {
+                Some((p, local)) => match prefixes.and_then(|m| m.get(p)) {
+                    Some(module) => format!("{module}:{local}"),
+                    None => local.to_owned(),
+                },
+                None if ty.module.is_empty() => step.to_owned(),
+                None => format!("{}:{step}", ty.module),
+            };
+            names.push(name);
         }
     }
-    names
+    Some(names)
 }

@@ -119,14 +119,22 @@ at least one success and one failure case (AGENTS.md).
   than once keeps one id per `uses` written in it, so the instances added at another place
   by the same `uses` statement are hidden too; only the `when` is affected, not `must`.
 - **Approximations:** unions are not looked into by `derived-from`,
-  `enum-value`, `deref`; leafref `path` prefixes use the expression module's prefixes,
-  then the global prefix table, not those of the module defining the typedef;
+  `enum-value`, `deref`, and the instance of a leafref in a union is not checked;
   `re-match` converts the XSD regex to Rust regex and fails on what it cannot convert.
 - **Cost:** a predicate on a key costs the length of the list. The cost of `when` is not
   measured.
-- **Related, not started:** evaluate leafref `path` with this engine (`current()`,
-  predicates, namespaces) instead of comparing local names; README lists namespace-aware
-  `leafref`.
+- **Leafref `path` (done 2026-12-16, RFC 7950 §9.9.2, §6.4.1):** the path is parsed when
+  the module is loaded, with the prefixes of the module that it is written in (also in a
+  typedef). `validate()` and the checks of the parameters of an operation evaluate it with
+  the leaf as the context node and `current()`, and look for the value among the nodes that
+  it selects. `deref()` evaluates it in the same way. The type of the target (for a write,
+  the encodings and the subset of a schema) is found from the path without its predicates:
+  a prefix gives the module, and an unprefixed name is in the module of the leaf. Limits: a
+  path that does not parse is reported (`InvalidXPath`) and its instances are not checked;
+  a value that exists only through a default is not checked; the values are compared as
+  text, not in their canonical form (§9.9.5); a predicate on a key costs the length of the
+  list (see "Cost"); RFC 7950 §14 `path-arg` is not checked, so a path that is more than
+  the subset is evaluated as XPath (`ydb/tests/leafref_paths.rs`).
 - **User-visible gaps:** `SchemaSet::xpath` is Rust only. There is no CLI option.
 
 ## Cost of a step on a large list

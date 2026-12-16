@@ -216,7 +216,7 @@ impl SchemaSet {
         }
         match ty.base {
             LeafType::Leafref => {
-                let names = leafref_names(ty.path.as_deref()?, leaf);
+                let names = leafref_names(ty, leaf)?;
                 match &self.find_names(&names)?.kind {
                     SKind::Leaf { ty: t, .. } | SKind::LeafList { ty: t, .. } => {
                         self.json_of(t, text, module, &names, depth + 1)
@@ -228,7 +228,6 @@ impl SchemaSet {
                 let env = Env {
                     set: self,
                     leaf: leaf.to_vec(),
-                    data: None,
                 };
                 let m = ty.union.iter().find(|m| m.check(text, &env).is_ok())?;
                 self.json_of(m, text, module, leaf, depth + 1)
@@ -431,7 +430,7 @@ impl SchemaSet {
         }
         let base = match ty.base {
             LeafType::Leafref => {
-                let names = leafref_names(ty.path.as_deref()?, leaf);
+                let names = leafref_names(ty, leaf)?;
                 return match &self.find_names(&names)?.kind {
                     SKind::Leaf { ty: t, .. } | SKind::LeafList { ty: t, .. } => {
                         self.text_of(t, v, &names, depth + 1)
@@ -443,7 +442,6 @@ impl SchemaSet {
                 let env = Env {
                     set: self,
                     leaf: leaf.to_vec(),
-                    data: None,
                 };
                 return ty.union.iter().find_map(|m| {
                     let t = self.text_of(m, v, leaf, depth + 1)?;

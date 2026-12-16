@@ -35,6 +35,10 @@ const MODULE: &str = r#"module o { yang-version 1.1; namespace "urn:o"; prefix o
     }
   }
   notification alarm { leaf level { type uint8; must '. <= 5' { error-message "level too high"; } } }
+  notification link-failure {
+    leaf if-name { type leafref { path "/iface/name"; } }
+    leaf up { type leafref { path "/iface[name = current()/../if-name]/up"; } }
+  }
 }"#;
 
 const DATA: &str = "limit: 10\niface:\n  - {name: eth0, up: true}\n  - {name: eth1, up: false}\n";
@@ -210,4 +214,21 @@ fn a_path_that_is_not_an_operation_is_an_error() {
     assert!(d.validate_notification(".reboot", "{}").is_err());
     // no schema
     assert!(Ydb::new("x").validate_input(".reboot", "{}").is_err());
+}
+
+// --- leafref in parameters (RFC 7950 §9.9.2, the example of §9.9.6) ----------------------
+
+#[test]
+fn a_leafref_parameter_with_a_predicate_finds_its_value_in_the_data() {
+    let d = db("lr-ok");
+    let i = issues(d.validate_notification(".link-failure", "if-name: eth0\nup: true\n"));
+    assert!(i.is_empty(), "{i:?}");
+}
+
+#[test]
+fn a_leafref_parameter_with_a_predicate_refuses_a_value_of_another_entry() {
+    let d = db("lr-bad");
+    // `false` is the value of `up` of eth1, not of eth0
+    let i = issues(d.validate_notification(".link-failure", "if-name: eth0\nup: false\n"));
+    reported(&i, "has no target");
 }
