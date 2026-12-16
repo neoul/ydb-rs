@@ -124,6 +124,100 @@ pub(crate) fn find_schema_mut<'n>(
     }
 }
 
+/// Set `config` of `t`. `config false` makes the whole subtree state data (RFC 7950
+/// §7.21.1).
+fn set_config(t: &mut SNode, config: bool) {
+    t.config = config;
+    if !config {
+        for c in &mut t.children {
+            set_config(c, false);
+        }
+    }
+}
+
+fn not_for(kw: &str, t: &SNode) -> String {
+    format!("`{kw}` does not apply to `{}`", t.name)
+}
+
+/// A `deviate` of a property with one value. `add` needs no value (if `on_add`),
+/// `replace` needs one (if `on_replace`), and `delete` needs the same value.
+fn one(
+    how: &str,
+    cur: &mut Option<String>,
+    arg: &str,
+    (on_add, on_replace): (bool, bool),
+) -> Result<(), String> {
+    match how {
+        "add" if on_add && cur.is_some() => {
+            Err("the target has it, so `add` is not allowed".into())
+        }
+        "replace" if on_replace && cur.is_none() => {
+            Err("the target does not have it, so `replace` is not allowed".into())
+        }
+        "delete" if cur.as_deref() != Some(arg) => Err(format!(
+            "the target has {}, not `{arg}`",
+            match cur {
+                Some(v) => format!("`{v}`"),
+                None => "none".to_owned(),
+            }
+        )),
+        "delete" => {
+            *cur = None;
+            Ok(())
+        }
+        _ => {
+            *cur = Some(arg.to_owned());
+            Ok(())
+        }
+    }
+}
+
+/// A `deviate` of a property with several values (RFC 7950 §7.20.3.2). The first
+/// value of a `replace` clears the old ones.
+fn many<'k, T: PartialEq>(
+    how: &str,
+    set: &mut Vec<T>,
+    v: T,
+    cleared: &mut Vec<&'k str>,
+    kw: &'k str,
+) -> Result<(), String> {
+    many_by(how, set, v, cleared, kw, |a, b| a == b)
+}
+
+fn many_by<'k, T>(
+    how: &str,
+    set: &mut Vec<T>,
+    v: T,
+    cleared: &mut Vec<&'k str>,
+    kw: &'k str,
+    same: impl Fn(&T, &T) -> bool,
+) -> Result<(), String> {
+    match how {
+        "delete" => match set.iter().position(|x| same(x, &v)) {
+            Some(p) => {
+                set.remove(p);
+                Ok(())
+            }
+            None => Err("the target does not have this value".into()),
+        },
+        "replace" => {
+            if !cleared.contains(&kw) {
+                if set.is_empty() {
+                    return Err("the target does not have it, so `replace` is not allowed".into());
+                }
+                set.clear();
+                cleared.push(kw);
+            }
+            set.push(v);
+            Ok(())
+        }
+        _ => {
+            set.push(v);
+            Ok(())
+        }
+    }
+}
+
 /// Remove the node at `path` among `nodes`, if it is there.
 fn remove_schema(nodes: &mut Vec<SNode>, path: &[String]) {
     let Some((first, rest)) = path.split_first() else {
@@ -492,6 +586,143 @@ impl<'a> Compiler<'a> {
         self.all_features = all;
         self.warnings.truncate(warnings);
         find_schema(&full, path).is_some()
+    }
+
+    /// Apply one `deviate add`, `replace` or `delete` to its target `t` (RFC 7950
+    /// §7.20.3.2). `frame` is the top frame of `module`, the module with the deviation:
+    /// its prefixes resolve a `type` and a `must`. A substatement that breaks a rule is
+    /// reported and changes nothing.
+    fn deviate(&mut self, t: &mut SNode, dv: &'a Stmt, frame: FrameId, module: &str) {
+        let how = dv.arg();
+        if !matches!(how, "add" | "replace" | "delete") {
+            let m = format!("`deviate {how}` is not one of not-supported, add, replace, delete");
+            self.warn(WarningKind::InvalidDeviate, module, dv.line, m);
+            return;
+        }
+        // `must`, `unique` and the defaults of a leaf-list have several values. A
+        // `replace` of one of them gives the new set.
+        let musts = self.conds(dv, frame, "must", false);
+        let mut cleared: Vec<&str> = Vec::new();
+        for (s, i) in dv.subs.iter().zip(0..) {
+            let (kw, arg) = (s.keyword.as_str(), s.arg());
+            let r = match kw {
+                "config" => match how {
+                    "delete" => Err("`config` cannot be deleted".to_owned()),
+                    _ => {
+                        set_config(t, arg != "false");
+                        Ok(())
+                    }
+                },
+                "type" => match (&mut t.kind, how) {
+                    (SKind::Leaf { .. } | SKind::LeafList { .. }, "add") => {
+                        Err("the target has a `type`, so `add` is not allowed".to_owned())
+                    }
+                    (SKind::Leaf { .. } | SKind::LeafList { .. }, "delete") => {
+                        Err("`type` cannot be deleted".to_owned())
+                    }
+                    (SKind::Leaf { .. } | SKind::LeafList { .. }, _) => {
+                        let (ty, _) = self.resolve_type(s, frame, &t.module);
+                        match &mut t.kind {
+                            SKind::Leaf { ty: old, .. } | SKind::LeafList { ty: old, .. } => {
+                                *old = ty
+                            }
+                            _ => unreachable!(),
+                        }
+                        Ok(())
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "default" => match &mut t.kind {
+                    // A default can come from the typedef, so `add` does not check
+                    // that the leaf has none.
+                    SKind::Leaf { default, .. } => one(how, default, arg, (false, true)),
+                    SKind::Choice { default, .. } => one(how, default, arg, (true, true)),
+                    SKind::LeafList { defaults, .. } => {
+                        many(how, defaults, arg.to_owned(), &mut cleared, kw)
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "mandatory" => match &mut t.kind {
+                    SKind::Leaf { mandatory, .. } | SKind::Choice { mandatory, .. } => {
+                        let mut cur = mandatory.then(|| "true".to_owned());
+                        // `mandatory false` can be written, so `replace` does not check.
+                        let r = one(how, &mut cur, arg, (true, false));
+                        if r.is_ok() {
+                            *mandatory = cur.as_deref() == Some("true");
+                        }
+                        r
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "min-elements" | "max-elements" => match &mut t.kind {
+                    SKind::List { min, max, .. } | SKind::LeafList { min, max, .. } => {
+                        let mut cur = if kw == "min-elements" {
+                            (*min > 0).then(|| min.to_string())
+                        } else {
+                            max.map(|m| m.to_string())
+                        };
+                        let r = one(how, &mut cur, arg, (true, false));
+                        if r.is_ok() {
+                            let v = cur.as_deref();
+                            if kw == "min-elements" {
+                                *min = v.and_then(|v| v.parse().ok()).unwrap_or(0);
+                            } else {
+                                *max = v.and_then(|v| v.parse().ok());
+                            }
+                        }
+                        r
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "unique" => match &mut t.kind {
+                    SKind::List { unique, .. } => {
+                        let u: Vec<String> = arg
+                            .split_whitespace()
+                            .map(|p| p.split('/').map(local).collect::<Vec<_>>().join("/"))
+                            .collect();
+                        many(how, unique, u, &mut cleared, kw)
+                    }
+                    _ => Err(not_for(kw, t)),
+                },
+                "must" => {
+                    if !t.is_data() {
+                        Err(not_for(kw, t))
+                    } else {
+                        let n = dv.subs[..i].iter().filter(|x| x.keyword == "must").count();
+                        match musts.get(n) {
+                            Some(m) => {
+                                let r = many_by(
+                                    how,
+                                    &mut t.musts,
+                                    m.clone(),
+                                    &mut cleared,
+                                    kw,
+                                    |a, b| a.source == b.source,
+                                );
+                                t.must = t.musts.len();
+                                r
+                            }
+                            None => Ok(()), // reported by `conds`
+                        }
+                    }
+                }
+                "units" | "description" | "reference" => Ok(()), // not kept
+                k if k.contains(':') => {
+                    let m = format!("extension `{k}` in `deviate {how}` is ignored");
+                    self.warn(WarningKind::DeviationIgnored, module, s.line, m);
+                    Ok(())
+                }
+                k => Err(format!("`{k}` cannot be deviated")),
+            };
+            if let Err(e) = r {
+                self.warn(
+                    WarningKind::InvalidDeviate,
+                    module,
+                    s.line,
+                    format!("`deviate {how} {{ {kw} {arg}; }}` of `{}`: {e}", t.name),
+                );
+            }
+        }
     }
 
     /// Whether every `if-feature` of `s` holds.
@@ -1341,10 +1572,30 @@ pub(crate) fn compile(
         );
     }
 
-    // Deviations: only `deviate not-supported` changes the tree.
+    // Deviations (RFC 7950 §7.20.3.2).
     for (d, ns) in deviations {
         let path = schema_path(d.arg());
-        if d.subs_of("deviate").any(|x| x.arg() == "not-supported") {
+        if !d.subs_of("deviate").any(|x| x.arg() == "not-supported") {
+            let frame = c.mods[&ns].top;
+            let target = match find_schema_mut(&mut roots, &path) {
+                Some(t) => Some(t),
+                None => find_schema_mut(&mut ops, &path),
+            };
+            let Some(t) = target else {
+                c.warn(
+                    WarningKind::DeviationTargetNotFound,
+                    &ns,
+                    d.line,
+                    format!("deviation target `{}` not found", d.arg()),
+                );
+                continue;
+            };
+            for dv in d.subs_of("deviate") {
+                c.deviate(t, dv, frame, &ns);
+            }
+            continue;
+        }
+        {
             let (parent, last) = path.split_at(path.len().saturating_sub(1));
             let siblings = if parent.is_empty() {
                 Some(&mut roots)
@@ -1360,16 +1611,6 @@ pub(crate) fn compile(
                     format!("deviation target `{}` not found", d.arg()),
                 ),
             }
-        } else {
-            c.warn(
-                WarningKind::DeviationIgnored,
-                &ns,
-                d.line,
-                format!(
-                    "deviation `{}` other than not-supported is ignored",
-                    d.arg()
-                ),
-            );
         }
     }
 

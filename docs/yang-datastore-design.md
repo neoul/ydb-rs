@@ -118,6 +118,15 @@ RFC 8342 (NMDA):
 
 - The hub does not use `Yangdb`. It shares only `settle` with it.
 
+- **Limits of `deviate add`, `replace` and `delete`** (RFC 7950 §7.20.3.2,
+  `ydb/tests/deviations.rs`). The compiled schema does not record which properties a
+  module wrote, so some rules are not checked: `add` of a `default` to a leaf (the default
+  can come from the typedef), and `replace` of `mandatory`, `min-elements`,
+  `max-elements` and `config` (an explicit `mandatory false` or `min-elements 0` looks
+  like no value). A `replace` of `type` keeps the default that the old typedef gave.
+  `units` is not kept, so a deviate of `units` changes nothing. A deviate of a property
+  defined by an extension (§7.19) gives `DeviationIgnored`.
+
 - **Phase 1 (schema at a path): done for the core**, in `ydb/src/mount.rs` and `Ydb::attach`,
   `detach`, `attached` (`ydb/tests/attach.rs`, 14 tests): attach by pattern with `[key=*]`,
   one shared `Arc<SchemaSet>` at several paths, writes (documents and by path), `get` defaults, `validate()` with root-relative issue paths, XPath inside the

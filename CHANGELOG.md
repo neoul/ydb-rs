@@ -10,6 +10,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`deviate add`, `replace` and `delete` are applied** (RFC 7950 §7.20.3.2) to `config`,
+  `default`, `mandatory`, `min-elements`, `max-elements`, `must`, `type` and `unique`. A
+  `type` and a `must` use the prefixes of the module with the deviation. A deviate that
+  breaks a rule of §7.20.3.2 gives the new warning `InvalidDeviate` (class `Conformance`).
+  `DeviationIgnored` is now only for an extension in a `deviate`.
+
 - **`instance-identifier` is checked** (RFC 7950 §9.13, §9.9.3). A write refuses a value that
   is not of the form of rule `instance-identifier` (§14). If `require-instance` is true,
   `validate()` reports a value that names no node (`data-missing`, `instance-required`), and

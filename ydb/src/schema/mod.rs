@@ -275,8 +275,14 @@ pub enum WarningKind {
     PatternNotEnforced,
     /// A `deviation` target does not exist.
     DeviationTargetNotFound,
-    /// A `deviate` other than `not-supported` is ignored.
+    /// A substatement of a `deviate` that ydb-rs does not apply (an extension) is
+    /// ignored.
     DeviationIgnored,
+    /// A `deviate add`, `replace` or `delete` breaks a rule of RFC 7950 §7.20.3.2:
+    /// `add` of a property that the target has, `replace` of one that it does not
+    /// have, `delete` with another argument, or a property that does not apply to
+    /// the target. That property is not changed.
+    InvalidDeviate,
     /// `yang-version` is neither `1` nor `1.1`; the module is read as YANG 1.0.
     InvalidYangVersion,
     /// A statement that exists only in YANG 1.1 is used in a YANG 1.0 module.
@@ -335,7 +341,9 @@ impl WarningKind {
             PatternNotEnforced => WarningClass::NotEnforced,
             InvalidYangVersion | Yang11InYang10 | ReservedName | ConditionOnKey
             | MixedVersionInclude | ImportOfNewerVersion | EnumNotSubset | InvalidEscape
-            | QuoteInUnquoted | IllegalCharacter | CircularLeafref => WarningClass::Conformance,
+            | QuoteInUnquoted | IllegalCharacter | CircularLeafref | InvalidDeviate => {
+                WarningClass::Conformance
+            }
             UnknownGrouping
             | RecursiveGrouping
             | GroupingTooDeep
