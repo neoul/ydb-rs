@@ -150,32 +150,10 @@ impl Hub {
         payload: Option<Value>,
         now: Instant,
     ) {
-        let message = |payload: Option<Value>, more: bool| {
-            let notice = Notice::Change {
-                datastore: datastore.to_owned(),
-                path: path.to_owned(),
-                delete,
-                payload,
-                more,
-            };
-            Message::Notify { sub, notice }.to_bytes()
-        };
         let limit = self.frame_limit(conn);
-        let most = limit.min(split::PART_SIZE);
-        let whole = message(payload.clone(), false);
-        let Some(payload) = payload.filter(|_| whole.len() > most) else {
-            return self.send_bytes(out, conn, whole, now);
-        };
-        let around = message(Some(Value::scalar("")), true).len();
-        let budget = most.saturating_sub(around);
-        let fits = |part: &Value| message(Some(part.clone()), true).len() <= limit;
-        let mut parts = Vec::new();
-        split::fit(&payload, budget, &fits, &mut parts);
-        let last = parts.len().saturating_sub(1);
-        for (i, part) in parts.into_iter().enumerate() {
-            // each part but the last tells that the next one comes
-            self.send_bytes(out, conn, message(Some(part), i < last), now);
-        }
+        let (datastore, path) = (datastore.to_owned(), path.to_owned());
+        let make = move || change_messages(sub, &datastore, &path, delete, payload, limit);
+        self.send_made(out, conn, make, now);
     }
 
     /// Send the subset of the schema of `datastore` for `pattern`, if there is a schema. A
@@ -359,15 +337,17 @@ impl Hub {
             detail: None,
         };
         let m = Message::Reply { to: None, reply };
-        let bytes = m.to_bytes();
         let max = self.frame_limit(conn);
-        if bytes.len() > max {
+        let make = move || {
+            let bytes = m.to_bytes();
+            if bytes.len() <= max {
+                return vec![bytes];
+            }
             let msg = format!("the answer is larger than {max} bytes");
             let e = (Code::BadValue, msg);
-            self.send(out, conn, &reply_to(id, Err(e.into())), now);
-            return;
-        }
-        self.send_bytes(out, conn, bytes, now);
+            vec![reply_to(id, Err(e.into())).to_bytes()]
+        };
+        self.send_made(out, conn, make, now);
     }
 
     /// Answer `peers`: all the peers, or those called `name`.
@@ -389,4 +369,44 @@ impl Hub {
         let peers = Value::Map(vec![("peers".into(), Value::List(list))]);
         self.send(out, conn, &reply_to(id, Ok(Some(peers))), now);
     }
+}
+
+/// The messages of a `change` of the subscription `sub`. A payload that is too large for
+/// one message goes in parts (docs/ipc-design.md, "Content in parts"). `limit` is the
+/// largest message of the connection.
+fn change_messages(
+    sub: u64,
+    datastore: &str,
+    path: &str,
+    delete: bool,
+    payload: Option<Value>,
+    limit: usize,
+) -> Vec<Arc<[u8]>> {
+    let message = |payload: Option<Value>, more: bool| {
+        let notice = Notice::Change {
+            datastore: datastore.to_owned(),
+            path: path.to_owned(),
+            delete,
+            payload,
+            more,
+        };
+        Message::Notify { sub, notice }.to_bytes()
+    };
+    let most = limit.min(split::PART_SIZE);
+    let whole = message(payload.clone(), false);
+    let Some(payload) = payload.filter(|_| whole.len() > most) else {
+        return vec![whole];
+    };
+    let around = message(Some(Value::scalar("")), true).len();
+    let budget = most.saturating_sub(around);
+    let fits = |part: &Value| message(Some(part.clone()), true).len() <= limit;
+    let mut parts = Vec::new();
+    split::fit(&payload, budget, &fits, &mut parts);
+    let last = parts.len().saturating_sub(1);
+    // each part but the last tells that the next one comes
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| message(Some(part), i < last))
+        .collect()
 }

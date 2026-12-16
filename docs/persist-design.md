@@ -73,6 +73,9 @@ same tree.
 2. Append the record and call `fdatasync`.
 3. Send the reply and the notifications.
 
+With the option `persist_thread`, another thread does step 2, and the rules for a write
+that fails are different ([hub-threads-design.md](hub-threads-design.md)).
+
 If step 2 fails, the hub takes the `edit` back and answers `storage_failed`
 ([errors.md](errors.md)). No subscriber hears of it. After that the datastore refuses each `edit` until the hub
 starts again, because the state of the file is not sure. It is possible that the refused
@@ -160,9 +163,9 @@ A dump of values only is not enough: it loses the `!ydb!` tags of the lists.
 ## Remaining work
 
 - to save claims, and to apply `on_lost` after a restart
-- a disk thread, so that other requests do not wait (see also the `full` check in
-  [schema-datastore-design.md](schema-datastore-design.md))
-- several changes in one `fdatasync`
+- the disk thread and several changes in one `fdatasync` are an option that is off
+  ([hub-threads-design.md](hub-threads-design.md)). The `full` check is on the thread of
+  the hub ([schema-datastore-design.md](schema-datastore-design.md)).
 - backup, compression, encryption, the permissions of the files
 - the copy to a standby hub (O8)
 - `persist_content=config`: a write of state at a whole `ordered-by user` list, or a `replace`

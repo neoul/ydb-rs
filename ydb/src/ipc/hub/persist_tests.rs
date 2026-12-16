@@ -255,7 +255,7 @@ fn a_failed_write_takes_the_edit_back_and_stops_the_datastore() {
     s.edit(&[merge("/a", "1")]).unwrap();
     let before = yaml(&s);
     // a file that cannot be written
-    s.files().log = std::fs::File::open(d.0.join("log")).unwrap();
+    s.files().log = Arc::new(std::fs::File::open(d.0.join("log")).unwrap());
     for _ in 0..2 {
         let r = s.edit(&[merge("/a", "2")]);
         assert!(matches!(r, Err(EditError::Storage(_))), "{r:?}");
@@ -476,5 +476,95 @@ fn measure_state_write_cost() {
                 t.elapsed() / 20
             );
         }
+    }
+}
+
+mod thread {
+    //! The work of the thread that saves (docs/hub-threads-design.md).
+    use std::collections::HashSet;
+    use std::fs::{File, OpenOptions};
+    use std::sync::Arc;
+
+    use super::super::persist::{write_batch, Job};
+    use super::Dir;
+
+    fn log(d: &Dir) -> Arc<File> {
+        let f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(d.0.join("log"));
+        Arc::new(f.unwrap())
+    }
+
+    fn append(ticket: u64, name: &str, log: &Arc<File>, text: &str) -> Job {
+        Job::Append {
+            ticket,
+            name: name.into(),
+            log: log.clone(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn the_records_of_a_batch_go_into_their_logs() {
+        let (a, b) = (Dir::new(), Dir::new());
+        let (la, lb) = (log(&a), log(&b));
+        let jobs = vec![
+            append(1, "a", &la, "one\n"),
+            append(2, "b", &lb, "two\n"),
+            append(3, "a", &la, "three\n"),
+        ];
+        let r = write_batch(&mut HashSet::new(), jobs);
+        let got: Vec<_> = r.iter().map(|r| (r.ticket, r.error.is_none())).collect();
+        assert_eq!(got, [(1, true), (2, true), (3, true)]);
+        assert_eq!(&*r[1].name, "b");
+        assert_eq!(a.file("log"), "one\nthree\n");
+        assert_eq!(b.file("log"), "two\n");
+    }
+
+    #[test]
+    fn a_log_that_fails_fails_each_record_of_its_datastore() {
+        let (a, b) = (Dir::new(), Dir::new());
+        let (la, lb) = (log(&a), log(&b));
+        let mut broken = HashSet::new();
+        write_batch(&mut broken, vec![append(1, "a", &la, "one\n")]);
+        // a file that cannot be written
+        let bad = Arc::new(File::open(a.0.join("log")).unwrap());
+        let jobs = vec![
+            append(2, "a", &la, "two\n"),
+            append(3, "a", &bad, "three\n"),
+            append(4, "b", &lb, "four\n"),
+        ];
+        let r = write_batch(&mut broken, jobs);
+        let got: Vec<_> = r.iter().map(|r| (r.ticket, r.error.is_none())).collect();
+        assert_eq!(got, [(2, false), (3, false), (4, true)]);
+        // the log has only what got "ok"
+        assert_eq!(a.file("log"), "one\n");
+        assert_eq!(b.file("log"), "four\n");
+        // and the datastore stays broken
+        let r = write_batch(&mut broken, vec![append(5, "a", &la, "five\n")]);
+        assert!(r[0].error.is_some());
+        assert_eq!(a.file("log"), "one\n");
+    }
+
+    #[test]
+    fn a_snapshot_of_a_batch_empties_the_log() {
+        let a = Dir::new();
+        let la = log(&a);
+        let snapshot = Job::Snapshot {
+            name: "a".into(),
+            dir: a.0.clone(),
+            log: la.clone(),
+            text: "# last change: 1\nx: 1\n".into(),
+        };
+        let jobs = vec![
+            append(1, "a", &la, "one\n"),
+            snapshot,
+            append(2, "a", &la, "two\n"),
+        ];
+        let r = write_batch(&mut HashSet::new(), jobs);
+        assert!(r.iter().all(|r| r.error.is_none()));
+        assert_eq!(a.file("snapshot.yaml"), "# last change: 1\nx: 1\n");
+        assert_eq!(a.file("log"), "two\n");
     }
 }

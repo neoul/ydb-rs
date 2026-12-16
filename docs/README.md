@@ -24,6 +24,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with the claim of another provider below its path |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its claims, subscriptions and data |
 | [preempt-design.md](preempt-design.md) | a claim that does not take the ownership back after its peer connected again |
+| [hub-threads-design.md](hub-threads-design.md) | options that move the sockets, the YAML and the saving of the hub to other threads (in work), and the measurements of the hub |
 | [peer-schema-design.md](peer-schema-design.md) | the part of a schema that the hub sends to a peer for its local data |
 | [event-loop.md](event-loop.md) | how an application connects a peer to its event loop, with requests that do not block |
 | [ffi-design.md](ffi-design.md) | `libydbx`: the C ABI of a peer, and the plan for C++, Python, Go and TypeScript |

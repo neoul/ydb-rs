@@ -10,6 +10,20 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Threads for the sockets.** `yhub --io-threads N` (`HubOptions::io_threads`, 64 at the
+  most) makes N threads read and write the sockets and the YAML of the messages. The state
+  of the hub stays on one thread. The option is off by default. The environment variables
+  `YDB_HUB_IO_THREADS` and `YDB_HUB_PERSIST_THREAD` set the two options of a hub that left
+  them off. See `docs/hub-threads-design.md`.
+- **A thread that saves.** `yhub --persist-thread` (`HubOptions::persist_thread`,
+  `PersistThread::Wait`) makes another thread write the files of the saved datastores, with
+  one `fdatasync` for the records that wait. The hub sends no message before its data is
+  on the disk. If a write fails, each `edit` that is not on the disk gets `storage_failed`
+  and is taken back, and the hub closes a connection that waited for other data.
+  `--persist-thread=nowait` (`PersistThread::NoWait`) sends each message at once: an `edit`
+  with the reply "ok" can be lost when the hub or the machine stops. The option is off by
+  default. `HubOptions` has the new field `persist_thread`. See
+  `docs/hub-threads-design.md`.
 - **The subset of a schema.** `SchemaSet::subset(pattern)` gives the part of a schema that a
   subscription pattern can match, as a tree of plain values. `SchemaSet::from_subset` builds a
   schema from it that checks a value as the first one does (type, `range`, `length`,

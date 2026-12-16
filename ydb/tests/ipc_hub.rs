@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ydb::{
     DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Layer,
-    Peer, PeerOptions, SchemaSpec, SubOptions,
+    Peer, PeerOptions, PersistThread, SchemaSpec, SubOptions,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -1945,4 +1945,180 @@ fn an_edit_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
     assert_eq!(mtu(&mut ui).as_deref(), Some("2\n"));
     drop(hub);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A hub that saves on another thread (docs/hub-threads-design.md).
+fn saved_hub(dir: &std::path::Path, persist_thread: PersistThread) -> Hub {
+    Hub::start(HubOptions {
+        datastores: vec![DatastoreSpec {
+            persist: Some(dir.to_owned()),
+            ..DatastoreSpec::owner("main")
+        }],
+        persist_thread,
+        ..HubOptions::default()
+    })
+}
+
+#[test]
+fn a_hub_with_a_persist_thread_has_each_edit_that_it_answered_on_the_disk() {
+    let dir = std::env::temp_dir().join(format!("ydb-persist-thread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    {
+        let hub = saved_hub(&dir, PersistThread::Wait);
+        let mut ui = hub.peer("ui");
+        ui.subscribe("main", "/**", SubOptions::no_initial())
+            .unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let mut p = hub.peer(&format!("w{w}"));
+                let log = dir.join("log");
+                std::thread::spawn(move || {
+                    p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+                    for i in 0..25 {
+                        let path = format!("/w{w}/k{i}");
+                        p.merge("main", &path, "1", false).unwrap();
+                        // the hub said "ok", so the record is in the file
+                        let text = std::fs::read_to_string(&log).unwrap();
+                        assert!(text.contains(&path), "{path} is not in the log");
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let mut seen = 0;
+        let end = Instant::now() + Duration::from_secs(10);
+        while seen < 100 && Instant::now() < end {
+            for i in ui.poll(Duration::from_millis(50)).unwrap() {
+                seen += usize::from(matches!(i, Incoming::Change { .. }));
+            }
+        }
+        assert_eq!(seen, 100);
+    }
+    // a hub that saves at once reads the same files
+    let hub = saved_hub(&dir, PersistThread::Off);
+    let mut p = hub.peer("p");
+    for w in 0..4 {
+        let all = p.get("main", &format!("/w{w}")).unwrap().yaml.unwrap();
+        assert_eq!(all.lines().count(), 25, "{all}");
+    }
+    drop(hub);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_hub_with_a_persist_thread_and_no_saved_datastore_works_as_before() {
+    let hub = Hub::start(HubOptions {
+        persist_thread: PersistThread::Wait,
+        ..HubOptions::default()
+    });
+    let mut p = hub.peer("p");
+    p.claim("main", "/a", 0, "stale").unwrap();
+    p.merge("main", "/a/x", "1", false).unwrap();
+    assert_eq!(p.get("main", "/a/x").unwrap().yaml.as_deref(), Some("1\n"));
+    // and an edit that the hub refuses gets its error
+    assert_eq!(
+        code(p.merge("main", "/b", "1", false).unwrap_err()),
+        "not_owner"
+    );
+}
+
+#[test]
+fn a_hub_that_does_not_wait_for_the_disk_saves_its_edits_too() {
+    let dir = std::env::temp_dir().join(format!("ydb-persist-nowait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    {
+        let hub = saved_hub(&dir, PersistThread::NoWait);
+        let mut p = hub.peer("p");
+        p.claim("main", "/a", 0, "stale").unwrap();
+        for i in 0..50 {
+            p.merge("main", &format!("/a/k{i}"), "1", false).unwrap();
+        }
+        // the hub puts the records that wait on the disk before it ends
+    }
+    let hub = saved_hub(&dir, PersistThread::Off);
+    let all = hub.peer("p").get("main", "/a").unwrap().yaml.unwrap();
+    assert_eq!(all.lines().count(), 50, "{all}");
+    drop(hub);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_hub_with_threads_for_the_sockets_serves_its_peers() {
+    let hub = Hub::start(HubOptions {
+        io_threads: 3,
+        ..HubOptions::default()
+    });
+    let mut ui = hub.peer("ui");
+    let sub = ui
+        .subscribe("main", "/**", SubOptions::no_initial())
+        .unwrap();
+    let writers: Vec<_> = (0..6)
+        .map(|w| {
+            let mut p = hub.peer(&format!("w{w}"));
+            std::thread::spawn(move || {
+                p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+                for i in 0..50 {
+                    p.merge("main", &format!("/w{w}/k"), &i.to_string(), false)
+                        .unwrap();
+                }
+                // an edit that the hub refuses gets its error
+                let e = p.merge("main", "/other", "1", false).unwrap_err();
+                assert_eq!(code(e), "not_owner");
+                assert_eq!(
+                    p.get("main", &format!("/w{w}/k")).unwrap().yaml.as_deref(),
+                    Some("49\n")
+                );
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    // each change comes, and the changes of one writer keep their order
+    let mut last: std::collections::HashMap<String, i64> = Default::default();
+    let mut seen = 0;
+    let end = Instant::now() + Duration::from_secs(10);
+    while seen < 300 && Instant::now() < end {
+        for i in ui.poll(Duration::from_millis(50)).unwrap() {
+            if let Incoming::Change {
+                sub: s, path, yaml, ..
+            } = i
+            {
+                assert_eq!(s, sub);
+                let n: i64 = yaml.unwrap().trim().parse().unwrap();
+                let before = last.insert(path.clone(), n).unwrap_or(-1);
+                assert_eq!(n, before + 1, "{path}");
+                seen += 1;
+            }
+        }
+    }
+    assert_eq!(seen, 300);
+}
+
+#[test]
+fn a_hub_with_threads_for_the_sockets_closes_a_peer_that_sends_too_much() {
+    let hub = Hub::start(HubOptions {
+        io_threads: 2,
+        max_frame: 4096,
+        ..HubOptions::default()
+    });
+    let mut p = hub.peer("p");
+    p.claim("main", "/a", 0, "stale").unwrap();
+    p.merge("main", "/a/x", "1", false).unwrap();
+    let large = "v".repeat(8192);
+    assert!(p.merge("main", "/a/y", &large, false).is_err());
+    // the hub still works
+    let mut q = hub.peer("q");
+    assert_eq!(q.get("main", "/a/x").unwrap().yaml.as_deref(), Some("1\n"));
+}
+
+#[test]
+fn a_hub_refuses_too_many_threads_for_the_sockets() {
+    let e = HubServer::new(HubOptions {
+        io_threads: 65,
+        ..HubOptions::default()
+    });
+    assert!(e.is_err_and(|e| e.to_string().contains("io_threads")));
 }

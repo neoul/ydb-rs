@@ -6,12 +6,36 @@ use crate::ipc::wire::parse;
 use crate::{ErrorDetail, Layer};
 use std::collections::VecDeque;
 
+#[path = "later_tests.rs"]
+mod later;
+
 struct Sim {
     hub: Hub,
     now: Instant,
     inbox: HashMap<u64, VecDeque<Message>>,
     closed: Vec<u64>,
     next: u64,
+    /// The connections after the handshake, with their largest message, if the hub works
+    /// as with threads for the sockets.
+    active: HashMap<u64, usize>,
+}
+
+/// `outs` with the bytes of each [`Out::Make`].
+fn plain(outs: Vec<Out>) -> Vec<Out> {
+    let mut all = Vec::new();
+    for o in outs {
+        match o {
+            Out::Make(c, make) => all.extend(make().into_iter().map(|b| Out::Send(c, b))),
+            o => all.push(o),
+        }
+    }
+    all
+}
+
+/// Do the tests run the hub as with threads for the sockets (docs/hub-threads-design.md)?
+/// `make test-rust` runs the tests one more time with this.
+fn threads() -> bool {
+    std::env::var("YDB_HUB_IO_THREADS").is_ok_and(|v| v != "0")
 }
 
 fn v(s: &str) -> Value {
@@ -44,12 +68,17 @@ impl Sim {
     }
 
     fn with(cfg: HubConfig) -> Sim {
+        let mut hub = Hub::new(cfg).unwrap();
+        if threads() {
+            hub.make_later();
+        }
         Sim {
-            hub: Hub::new(cfg).unwrap(),
+            hub,
             now: Instant::now(),
             inbox: HashMap::new(),
             closed: vec![],
             next: 1,
+            active: HashMap::new(),
         }
     }
 
@@ -61,6 +90,12 @@ impl Sim {
                     let m = Message::from_text(text, &Limits::default().with_tags())
                         .unwrap_or_else(|e| panic!("hub sent {text:?}: {}", e.message));
                     self.inbox.entry(c).or_default().push_back(m);
+                }
+                Out::Make(c, make) => {
+                    self.absorb(make().into_iter().map(|b| Out::Send(c, b)).collect())
+                }
+                Out::Active(c, max) => {
+                    self.active.insert(c, max);
                 }
                 Out::Close(c) => self.closed.push(c),
             }
@@ -80,7 +115,17 @@ impl Sim {
     }
 
     fn send_raw(&mut self, c: u64, bytes: &[u8]) {
-        let outs = self.hub.message(c, bytes, self.now);
+        // as a thread for the sockets does it
+        let outs = match self.active.get(&c) {
+            Some(max) => {
+                let read = Arrived::Read(read_message(bytes, *max));
+                self.hub.arrived(c, read, self.now)
+            }
+            None if threads() => self
+                .hub
+                .arrived(c, Arrived::Bytes(bytes.to_vec()), self.now),
+            None => self.hub.message(c, bytes, self.now),
+        };
         self.absorb(outs);
     }
 
@@ -139,12 +184,14 @@ impl Sim {
 
     fn advance(&mut self, ms: u64) -> Vec<Out> {
         self.now += Duration::from_millis(ms);
-        let outs = self.hub.tick(self.now);
+        let outs = plain(self.hub.tick(self.now));
         let copy: Vec<Out> = outs
             .iter()
             .map(|o| match o {
                 Out::Send(c, b) => Out::Send(*c, b.clone()),
+                Out::Active(c, max) => Out::Active(*c, *max),
                 Out::Close(c) => Out::Close(*c),
+                Out::Make(..) => unreachable!("made above"),
             })
             .collect();
         self.absorb(outs);
@@ -2999,4 +3046,86 @@ fn a_pattern_with_a_module_name_that_its_node_does_not_have_is_refused() {
         }
     }
     assert!(wrong.is_empty(), "not refused: {wrong:?}");
+}
+
+/// How much of the time of an edit is the codec (docs/hub-threads-design.md)?
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_codec_share() {
+    let entries: Vec<String> = (0..1000)
+        .map(|i| format!("p{i}: {{speed: 1000, state: up}}"))
+        .collect();
+    let large = format!("{{{}}}", entries.join(", "));
+    for (label, path, yaml, rounds, subscribers) in [
+        ("small edit", "/a/k", "1".to_owned(), 20_000u32, 0u64),
+        (
+            "small edit, 4 subscribers",
+            "/a/k",
+            "1".to_owned(),
+            20_000,
+            4,
+        ),
+        ("31 KB edit", "/a/ports", large.clone(), 200, 0),
+        ("31 KB edit, 4 subscribers", "/a/ports", large, 200, 4),
+    ] {
+        let mut s = Sim::new();
+        let (p, _) = s.provider("p");
+        s.claim(p, 1, "/a", 0, OnLost::Stale);
+        for i in 0..subscribers {
+            let (ui, _) = s.consumer("ui");
+            s.subscribe(ui, 100 + i, "/**");
+        }
+        s.inbox.clear();
+        let request = Message::Request {
+            id: Some(7),
+            from: None,
+            op: edit("main", vec![merge(path, &yaml)], false),
+        };
+        let bytes = request.to_bytes();
+        let text = std::str::from_utf8(&bytes).unwrap().to_owned();
+        let limits = Limits::default();
+        // the whole work of the hub for the message
+        let start = Instant::now();
+        let mut outs = Vec::new();
+        for _ in 0..rounds {
+            outs = s.hub.message(p, &bytes, s.now);
+        }
+        let whole = start.elapsed() / rounds;
+        // the codec alone: read the request, and write each message that goes out
+        let sent: Vec<Message> = outs
+            .iter()
+            .filter_map(|o| match o {
+                Out::Send(_, b) => {
+                    let text = std::str::from_utf8(b).unwrap();
+                    Message::from_text(text, &Limits::default().with_tags()).ok()
+                }
+                _ => None,
+            })
+            .collect();
+        let start = Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(Message::from_text(&text, &limits).unwrap());
+        }
+        let read = start.elapsed() / rounds;
+        // one notification goes to each subscriber with the same bytes
+        let mut kinds: Vec<&Message> = Vec::new();
+        for m in &sent {
+            if !kinds.iter().any(|k| **k == *m) {
+                kinds.push(m);
+            }
+        }
+        let start = Instant::now();
+        for _ in 0..rounds {
+            for m in &kinds {
+                std::hint::black_box(m.to_bytes());
+            }
+        }
+        let write = start.elapsed() / rounds;
+        let share = (read + write).as_secs_f64() / whole.as_secs_f64() * 100.0;
+        println!(
+            "{label:<28} whole {whole:>10.2?}  read {read:>10.2?}  write {write:>10.2?} ({} messages, {} kinds)  codec {share:.0}%",
+            sent.len(),
+            kinds.len()
+        );
+    }
 }

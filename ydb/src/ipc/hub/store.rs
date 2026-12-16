@@ -14,7 +14,7 @@ use super::config::{
 };
 use super::operation::{self, Part};
 use super::path::{parse_path, starts_with, to_string};
-use super::persist::{Record, Saved};
+use super::persist::{Later, Record, Saved};
 use super::undo::Undo;
 use crate::error::{ErrorDetail, Layer};
 use crate::ipc::message::Fault;
@@ -179,11 +179,30 @@ pub(crate) trait Backend: Send {
         payload: Option<&Value>,
     ) -> Result<Option<Value>, Fault>;
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>>;
+    /// From now on, another thread writes the files of a saved datastore
+    /// (docs/hub-threads-design.md). An edit is then done before it is on the disk.
+    fn save_later(&mut self, later: Later);
+    /// The writes with a ticket up to `ticket` are on the disk.
+    fn saved_upto(&mut self, ticket: u64);
+    /// A write failed. Take back each edit that is not on the disk, and take no more
+    /// edits. The result has the tickets of these edits.
+    fn save_failed(&mut self) -> Vec<u64>;
+    /// The files of a saved datastore, for tests that make them fail.
+    #[cfg(test)]
+    fn files(&mut self) -> &mut Saved;
     /// `value`, which is at `path`, with the tags of the lists of the tree.
     fn tagged(&self, path: &[String], value: &Value) -> Value;
     /// Is `path` at or below a stale mark?
     #[cfg(test)]
     fn is_stale(&self, path: &[String]) -> bool;
+}
+
+/// The way back from an edit.
+struct Back {
+    /// The whole tree of before, or a note for each place that the edit can change.
+    tree: Result<Node, Vec<Undo>>,
+    stale: BTreeSet<Vec<String>>,
+    version: u64,
 }
 
 /// The backend of a schemaless datastore.
@@ -193,6 +212,8 @@ pub(crate) struct TreeStore {
     checks: Checks,
     /// Where the data is saved, if it is.
     saved: Option<Saved>,
+    /// The edits that are not on the disk, each with its ticket and the way back.
+    unsaved: Vec<(u64, Back)>,
     /// Save only the `config true` nodes.
     config_only: bool,
     /// Hold only the `config true` nodes (`content=config`).
@@ -308,17 +329,12 @@ impl TreeStore {
             stale: BTreeSet::new(),
             checks: Checks::None,
             saved: None,
+            unsaved: Vec::new(),
             config_only: false,
             no_state: false,
             add_defaults: false,
             version: 0,
         }
-    }
-
-    /// The files of a saved datastore, for tests that make them fail.
-    #[cfg(test)]
-    pub(super) fn files(&mut self) -> &mut Saved {
-        self.saved.as_mut().expect("a saved datastore")
     }
 
     #[cfg(test)]
@@ -429,13 +445,29 @@ impl TreeStore {
         }
     }
 
-    /// Put the records on the disk.
-    fn save(&mut self, records: Vec<Record>) -> Result<(), EditError> {
+    /// Go back to the tree of before an edit.
+    fn go_back(&mut self, back: Back) {
+        match back.tree {
+            Ok(root) => *self.db.root_mut() = root,
+            // the latest first: an earlier note saw the tree before the later entries
+            Err(notes) => {
+                for u in notes.into_iter().rev() {
+                    u.restore(self.db.root_mut());
+                }
+            }
+        }
+        self.stale = back.stale;
+        self.version = back.version;
+    }
+
+    /// Put the records on the disk. With another thread for the files, the result is the
+    /// ticket of the write, and the records are not on the disk yet.
+    fn save(&mut self, records: Vec<Record>) -> Result<Option<u64>, EditError> {
         if records.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let Some(saved) = self.saved.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         saved
             .append(&records)
@@ -718,6 +750,7 @@ impl TreeStore {
             stale: BTreeSet::new(),
             checks: Checks::None,
             saved: None,
+            unsaved: Vec::new(),
             config_only: false,
             no_state: false,
             add_defaults: false,
@@ -865,6 +898,7 @@ impl Backend for TreeStore {
         }
         // on the disk before anybody hears of it
         let mut changed = false;
+        let mut ticket = None;
         r = r.and_then(|done| {
             let config = places
                 .as_deref()
@@ -878,21 +912,21 @@ impl Backend for TreeStore {
                     Some(records) => records,
                     None => self.records(&done),
                 };
-                self.save(records)?;
+                ticket = self.save(records)?;
             }
             Ok(done)
         });
-        if let (Err(_), Some(stale)) = (&r, stale) {
-            match copy {
-                Some(root) => *self.db.root_mut() = root,
-                // the latest first: an earlier note saw the tree before the later entries
-                None => {
-                    for u in undo.into_iter().rev() {
-                        u.restore(self.db.root_mut());
-                    }
-                }
-            }
-            self.stale = stale;
+        let back = stale.map(|stale| Back {
+            tree: copy.ok_or(undo),
+            stale,
+            version: self.version,
+        });
+        match (&r, back, ticket) {
+            (Err(_), Some(back), _) => self.go_back(back),
+            // the hub tells nobody of the edit before it is on the disk, and takes it back
+            // if the write fails
+            (Ok(_), Some(back), Some(ticket)) => self.unsaved.push((ticket, back)),
+            _ => {}
         }
         if r.is_ok() {
             self.version += u64::from(changed);
@@ -1026,9 +1060,38 @@ impl Backend for TreeStore {
             }
         };
         match self.save(records) {
-            Ok(()) => self.compact(),
+            Ok(_) => self.compact(),
             Err(e) => log::error!("ydb hub: {e:?}"),
         }
+    }
+
+    fn save_later(&mut self, later: Later) {
+        if let Some(saved) = &mut self.saved {
+            saved.save_later(later);
+        }
+    }
+
+    fn saved_upto(&mut self, ticket: u64) {
+        self.unsaved.retain(|(t, _)| *t > ticket);
+    }
+
+    fn save_failed(&mut self) -> Vec<u64> {
+        if let Some(saved) = &mut self.saved {
+            saved.broken = true;
+        }
+        let mut tickets = Vec::new();
+        // the latest first: the way back of an edit is from the tree after the edit before it
+        while let Some((ticket, back)) = self.unsaved.pop() {
+            self.go_back(back);
+            tickets.push(ticket);
+        }
+        tickets.reverse();
+        tickets
+    }
+
+    #[cfg(test)]
+    fn files(&mut self) -> &mut Saved {
+        self.saved.as_mut().expect("a saved datastore")
     }
 
     fn tagged(&self, path: &[String], value: &Value) -> Value {

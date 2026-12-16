@@ -2,14 +2,19 @@
 //! feeding [`Hub`] and carrying out what it returns.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mio::{Events, Interest, Poll, Token};
+use mio::{Events, Interest, Poll, Token, Waker};
 
+use super::io::{Cmd, Event, Io};
+use super::persist::{write_batch, Job, Written};
 use super::schemas::{SaveSpec, Schemas};
 use super::{Hub, Out};
 use crate::error::Result;
@@ -26,23 +31,106 @@ pub(crate) struct Server {
     chans: HashMap<Token, (Box<dyn Channel>, bool)>,
     next: usize,
     limits: Limits,
+    /// The thread that saves. It is after `hub`, which has the sender of its jobs: the
+    /// thread ends when the sender is gone.
+    saver: Option<Saver>,
+    /// The threads for the sockets. With them, `chans` is empty.
+    io: Option<Io>,
+    /// Wakes this thread when another thread has something for it.
+    waker: Arc<Waker>,
+    /// The threads that are not started yet: the jobs of the thread that saves, and the
+    /// number of threads for the sockets. The first [`Server::run_once`] starts them, so
+    /// that a program can make the hub, fork, and then run the hub.
+    later: Option<(Option<Receiver<Job>>, usize)>,
+}
+
+/// The events of the threads for the sockets that the hub does before it looks at its
+/// timers.
+const EVENTS: usize = 1024;
+
+/// The token of the waker of the other threads. The connections start at 1.
+const WAKE: Token = Token(0);
+
+/// The thread that writes the files of the saved datastores (docs/hub-threads-design.md).
+struct Saver {
+    written: Receiver<Vec<Written>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Saver {
+    /// Start the thread. It does the jobs that wait as one batch, and wakes `waker` after
+    /// each batch.
+    fn start(jobs: Receiver<Job>, waker: Arc<Waker>) -> io::Result<Saver> {
+        let (results, written) = channel();
+        let work = move || {
+            let mut broken = HashSet::new();
+            while let Ok(first) = jobs.recv() {
+                let batch: Vec<Job> = std::iter::once(first).chain(jobs.try_iter()).collect();
+                let done = write_batch(&mut broken, batch);
+                if results.send(done).is_err() {
+                    return;
+                }
+                let _ = waker.wake();
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name("ydb-hub-save".into())
+            .spawn(work)?;
+        Ok(Saver {
+            written,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Saver {
+    /// Wait until the records that wait are on the disk.
+    fn drop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 impl Server {
-    pub(crate) fn new(cfg: HubConfig, schemas: &Schemas) -> Result<Server> {
+    /// With `persist`, another thread writes the files of the saved datastores. With
+    /// `io_threads` above 0, so many threads have the sockets and the YAML.
+    pub(crate) fn new(
+        cfg: HubConfig,
+        schemas: &Schemas,
+        persist: PersistThread,
+        io_threads: usize,
+    ) -> Result<Server> {
         let limits = Limits {
             max_frame: cfg.max_frame,
             send_queue: cfg.max_frame.saturating_mul(8),
         };
-        let hub = Hub::with_schemas(cfg, schemas).map_err(crate::Error::InvalidValue)?;
+        let mut hub = Hub::with_schemas(cfg, schemas).map_err(crate::Error::InvalidValue)?;
+        let poll = Poll::new()?;
+        let jobs = match persist {
+            PersistThread::Off => None,
+            PersistThread::Wait | PersistThread::NoWait => {
+                let (jobs, waiting) = channel();
+                hub.save_later(jobs, persist == PersistThread::Wait);
+                Some(waiting)
+            }
+        };
+        if io_threads > 0 {
+            hub.make_later();
+        }
+        let waker = Arc::new(Waker::new(poll.registry(), WAKE)?);
         Ok(Server {
-            poll: Poll::new()?,
+            poll,
             events: Events::with_capacity(256),
             hub,
             listeners: HashMap::new(),
             chans: HashMap::new(),
             next: 1,
             limits,
+            saver: None,
+            io: None,
+            waker,
+            later: Some((jobs, io_threads)),
         })
     }
 
@@ -73,6 +161,14 @@ impl Server {
 
     /// Wait up to `max` for activity, handle it and the timers.
     pub(crate) fn run_once(&mut self, max: Option<Duration>) -> Result<()> {
+        if let Some((jobs, io_threads)) = self.later.take() {
+            if let Some(jobs) = jobs {
+                self.saver = Some(Saver::start(jobs, self.waker.clone())?);
+            }
+            if io_threads > 0 {
+                self.io = Some(Io::start(io_threads, self.waker.clone())?);
+            }
+        }
         let now = Instant::now();
         let wait = self.hub.next_tick(now);
         let wait = max.map_or(wait, |m| m.min(wait));
@@ -95,6 +191,27 @@ impl Server {
         let mut outs: Vec<Out> = Vec::new();
         let mut dead: Vec<u64> = Vec::new();
         let now = Instant::now();
+        // first the messages that waited for the disk: they are older than the new ones
+        if let Some(saver) = &self.saver {
+            for written in saver.written.try_iter() {
+                outs.extend(self.hub.saved(&written, now));
+            }
+        }
+        if let Some(io) = &self.io {
+            let mut count = 0;
+            while let Some(event) = io.event() {
+                match event {
+                    Event::Arrived(conn, m) => outs.extend(self.hub.arrived(conn, m, now)),
+                    Event::Dead(conn) => dead.push(conn),
+                }
+                count += 1;
+                // the timers of the hub get their turn, and then the events that are left
+                if count == EVENTS {
+                    let _ = self.waker.wake();
+                    break;
+                }
+            }
+        }
         for (t, readable, writable) in ready {
             if self.listeners.contains_key(&t) {
                 self.accept(t, now);
@@ -122,15 +239,25 @@ impl Server {
                 Ok(Some(mut chan)) => {
                     let ct = Token(self.next);
                     self.next += 1;
-                    if let Err(e) =
-                        self.poll
-                            .registry()
-                            .register(chan.source(), ct, Interest::READABLE)
-                    {
+                    // with threads for the sockets, the thread of the connection does this
+                    let added = match &self.io {
+                        Some(_) => Ok(()),
+                        None => {
+                            let r = self.poll.registry();
+                            r.register(chan.source(), ct, Interest::READABLE)
+                        }
+                    };
+                    if let Err(e) = added {
                         log::warn!("ydb hub: registering a connection on {addr}: {e}");
                         continue;
                     }
-                    self.hub.connected(ct.0 as u64, chan.remote().clone(), now);
+                    let conn = ct.0 as u64;
+                    self.hub.connected(conn, chan.remote().clone(), now);
+                    if let Some(io) = &self.io {
+                        io.tell(conn, Cmd::Add(conn, chan));
+                        io.wake();
+                        continue;
+                    }
                     self.chans.insert(ct, (chan, false));
                 }
                 Ok(None) => return,
@@ -203,47 +330,63 @@ impl Server {
     fn finish(&mut self, mut outs: Vec<Out>, mut dead: Vec<u64>, now: Instant) {
         loop {
             for o in std::mem::take(&mut outs) {
-                match o {
-                    Out::Send(c, bytes) => {
-                        let t = Token(c as usize);
-                        let Some((chan, _)) = self.chans.get_mut(&t) else {
-                            continue;
-                        };
-                        // A peer cannot read more than the `max_frame` of its connection.
-                        let max = self.hub.frame_limit(c);
-                        let sent = if bytes.len() > max {
-                            Err(io::Error::other(format!(
-                                "message of {} bytes is larger than {max}",
-                                bytes.len()
-                            )))
-                        } else {
-                            chan.send(bytes)
-                        };
-                        match sent {
-                            Ok(Queued::Ok) => {
-                                if !self.flush(t) {
-                                    dead.push(c);
-                                }
-                            }
-                            Ok(Queued::Full) => {
-                                log::warn!("ydb hub: closing connection {c}: it does not read");
-                                dead.push(c);
-                            }
-                            // A message that is dropped leaves the peer with wrong content.
-                            Err(e) => {
-                                log::warn!("ydb hub: closing connection {c}: {e}");
-                                // Drop it now, so that no later message goes out.
-                                self.drop_chan(t);
-                                dead.push(c);
-                            }
+                match (o, &self.io) {
+                    (Out::Send(c, bytes), Some(io)) => io.tell(c, Cmd::Send(c, bytes)),
+                    (Out::Make(c, make), Some(io)) => io.tell(c, Cmd::Make(c, make)),
+                    (Out::Active(c, max), Some(io)) => io.tell(c, Cmd::Active(c, max)),
+                    (Out::Close(c), Some(io)) => io.tell(c, Cmd::Close(c)),
+                    (Out::Send(c, bytes), None) => self.send(c, bytes, &mut dead),
+                    (Out::Make(c, make), None) => {
+                        for bytes in make() {
+                            self.send(c, bytes, &mut dead);
                         }
                     }
-                    Out::Close(c) => self.drop_chan(Token(c as usize)),
+                    (Out::Active(..), None) => {}
+                    (Out::Close(c), None) => self.drop_chan(Token(c as usize)),
                 }
             }
             let Some(c) = dead.pop() else { break };
             self.drop_chan(Token(c as usize));
             outs.extend(self.hub.closed(c, now));
+        }
+        if let Some(io) = &self.io {
+            io.wake();
+        }
+    }
+
+    /// Queue `bytes` on the connection `c`, which this thread has.
+    fn send(&mut self, c: u64, bytes: Arc<[u8]>, dead: &mut Vec<u64>) {
+        let t = Token(c as usize);
+        let Some((chan, _)) = self.chans.get_mut(&t) else {
+            return;
+        };
+        // A peer cannot read more than the `max_frame` of its connection.
+        let max = self.hub.frame_limit(c);
+        let sent = if bytes.len() > max {
+            Err(io::Error::other(format!(
+                "message of {} bytes is larger than {max}",
+                bytes.len()
+            )))
+        } else {
+            chan.send(bytes)
+        };
+        match sent {
+            Ok(Queued::Ok) => {
+                if !self.flush(t) {
+                    dead.push(c);
+                }
+            }
+            Ok(Queued::Full) => {
+                log::warn!("ydb hub: closing connection {c}: it does not read");
+                dead.push(c);
+            }
+            // A message that is dropped leaves the peer with wrong content.
+            Err(e) => {
+                log::warn!("ydb hub: closing connection {c}: {e}");
+                // Drop it now, so that no later message goes out.
+                self.drop_chan(t);
+                dead.push(c);
+            }
         }
     }
 
@@ -364,6 +507,25 @@ pub struct HubOptions {
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
     /// uses the smaller of this value and the value of the peer.
     pub max_frame: usize,
+    /// If another thread writes the files of the saved datastores.
+    pub persist_thread: PersistThread,
+    /// The number of threads that read and write the sockets and the YAML of the
+    /// messages, 64 at the most. 0: the thread of the hub does this.
+    pub io_threads: usize,
+}
+
+/// How a hub writes the files of its saved datastores (`HubOptions::persist_thread`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PersistThread {
+    /// The hub writes each record itself, before it does the next message.
+    #[default]
+    Off,
+    /// Another thread writes the records. The hub does other work in this time, and it
+    /// sends no message before the records before it are on the disk.
+    Wait,
+    /// Another thread writes the records, and the hub sends each message at once. A peer
+    /// can get "ok" for an edit that is lost when the hub or the machine stops.
+    NoWait,
 }
 
 impl Default for HubOptions {
@@ -379,6 +541,8 @@ impl Default for HubOptions {
             heartbeat_ms: d.heartbeat_ms,
             preempt_grace_ms: d.preempt_grace_ms,
             max_frame: d.max_frame,
+            persist_thread: PersistThread::Off,
+            io_threads: 0,
         }
     }
 }
@@ -408,6 +572,24 @@ impl HubServer {
             ));
         }
         crate::ipc::session::check_max_frame(opts.max_frame)?;
+        let mut opts = opts;
+        // for a trial and for the tests: the environment sets the options that are off
+        if opts.io_threads == 0 {
+            let n = std::env::var("YDB_HUB_IO_THREADS").ok();
+            opts.io_threads = n.and_then(|n| n.parse().ok()).unwrap_or(0);
+        }
+        if opts.persist_thread == PersistThread::Off {
+            opts.persist_thread = match std::env::var("YDB_HUB_PERSIST_THREAD").as_deref() {
+                Ok("1" | "wait") => PersistThread::Wait,
+                Ok("nowait") => PersistThread::NoWait,
+                _ => PersistThread::Off,
+            };
+        }
+        if opts.io_threads > 64 {
+            return Err(crate::Error::InvalidValue(
+                "io_threads must not be above 64".into(),
+            ));
+        }
         let mut schemas = Schemas::default();
         for s in &opts.schemas {
             if schemas
@@ -462,7 +644,7 @@ impl HubServer {
             ..HubConfig::default()
         };
         Ok(HubServer {
-            inner: Server::new(cfg, &schemas)?,
+            inner: Server::new(cfg, &schemas, opts.persist_thread, opts.io_threads)?,
         })
     }
 

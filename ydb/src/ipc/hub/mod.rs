@@ -10,6 +10,8 @@ mod canon;
 pub(crate) mod claims;
 mod config;
 mod delivery;
+mod hold;
+mod io;
 mod lock;
 mod operation;
 mod ownership;
@@ -48,9 +50,13 @@ use super::session::{
 use super::transport::Remote;
 use super::wire::{Limits, Value};
 use claims::Claims;
+use hold::Hold;
 use lock::Permission;
+use persist::{Job, Later, Written};
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
 use schemas::Schemas;
+use std::sync::atomic::AtomicU64;
+use std::sync::mpsc::Sender;
 use store::{Backend, EditError};
 use subs::{Sub, Subs};
 
@@ -58,13 +64,67 @@ use subs::{Sub, Subs};
 pub(crate) const HELLO_WAIT: Duration = Duration::from_secs(5);
 
 /// What the caller must do after telling the hub something.
-#[derive(Debug)]
 pub(crate) enum Out {
     /// Queue these bytes on the connection.
     Send(u64, Arc<[u8]>),
+    /// Make the messages and queue them on the connection, in their order. A hub with
+    /// threads for the sockets gives this, so that such a thread writes the YAML
+    /// (docs/hub-threads-design.md).
+    Make(u64, Make),
+    /// The handshake of the connection is done. From now on, its largest message has this
+    /// size. Only a hub with threads for the sockets gives this.
+    Active(u64, usize),
     /// Close the connection after sending what is queued. The hub has
     /// already forgotten it.
     Close(u64),
+}
+
+/// Makes the bytes of some messages.
+pub(crate) type Make = Box<dyn FnOnce() -> Vec<Arc<[u8]>> + Send>;
+
+impl Out {
+    /// The connection.
+    pub(crate) fn conn(&self) -> u64 {
+        match self {
+            Out::Send(c, _) | Out::Make(c, _) | Out::Active(c, _) | Out::Close(c) => *c,
+        }
+    }
+}
+
+impl std::fmt::Debug for Out {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Out::Send(c, b) => write!(f, "Send({c}, {} bytes)", b.len()),
+            Out::Make(c, _) => write!(f, "Make({c})"),
+            Out::Active(c, max) => write!(f, "Active({c}, {max})"),
+            Out::Close(c) => write!(f, "Close({c})"),
+        }
+    }
+}
+
+/// A message that arrived, as the caller gives it to the hub.
+pub(crate) enum Arrived {
+    /// The bytes of the message.
+    Bytes(Vec<u8>),
+    /// A message after the handshake that [`read_message`] read.
+    Read(Result<Message, (ErrorCode, String)>),
+}
+
+/// Read a message after the handshake. `max_frame` is the limit of its connection.
+pub(crate) fn read_message(bytes: &[u8], max_frame: usize) -> Result<Message, (ErrorCode, String)> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err((ErrorCode::BadRequest, "the message is not UTF-8".into()));
+    };
+    // only an edit can have the tag of a list
+    let limits = Limits::frame(max_frame).with_tags();
+    match Message::from_text(text, &limits) {
+        Ok(m) if m.has_tag_outside_edit() => Err((
+            ErrorCode::BadRequest,
+            crate::ipc::wire::Rejected::Tag.to_string(),
+        )),
+        Ok(m) => Ok(m),
+        Err(e) => Err((e.code, e.message)),
+    }
 }
 
 enum State {
@@ -101,6 +161,12 @@ pub(crate) struct Hub {
     run: String,
     /// When the hub started.
     started: Instant,
+    /// The messages that wait for the disk, with a thread that saves.
+    hold: Option<Hold>,
+    /// The connection and the id of the request of this step.
+    asked: Option<(u64, u64)>,
+    /// Give [`Out::Make`] for the messages of the common operations, and not their bytes.
+    lazy: bool,
 }
 
 /// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
@@ -237,6 +303,9 @@ impl Hub {
             dirty: HashSet::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
             started: Instant::now(),
+            hold: None,
+            asked: None,
+            lazy: false,
         };
         hub.fill_candidates()?;
         Ok(hub)
@@ -275,11 +344,40 @@ impl Hub {
         }
     }
 
+    /// From now on, the caller has threads that write the YAML: see [`Out::Make`].
+    pub(crate) fn make_later(&mut self) {
+        self.lazy = true;
+    }
+
     fn send(&mut self, out: &mut Vec<Out>, conn: u64, msg: &Message, now: Instant) {
+        if self.lazy {
+            let msg = msg.clone();
+            return self.send_made(out, conn, move || vec![msg.to_bytes()], now);
+        }
         self.send_bytes(out, conn, msg.to_bytes(), now);
     }
 
-    fn send_bytes(&mut self, out: &mut Vec<Out>, conn: u64, bytes: Arc<[u8]>, now: Instant) {
+    /// Send the messages that `make` gives. A hub with threads for the sockets does not
+    /// call `make` itself.
+    fn send_made(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        make: impl FnOnce() -> Vec<Arc<[u8]>> + Send + 'static,
+        now: Instant,
+    ) {
+        if !self.lazy {
+            for bytes in make() {
+                self.send_bytes(out, conn, bytes, now);
+            }
+            return;
+        }
+        self.touch(conn, now);
+        out.push(Out::Make(conn, Box::new(make)));
+    }
+
+    /// The hub sends something on `conn` now.
+    fn touch(&mut self, conn: u64, now: Instant) {
         if let Some(Conn {
             state: State::Active { last_sent, .. },
             ..
@@ -287,6 +385,10 @@ impl Hub {
         {
             *last_sent = now;
         }
+    }
+
+    fn send_bytes(&mut self, out: &mut Vec<Out>, conn: u64, bytes: Arc<[u8]>, now: Instant) {
+        self.touch(conn, now);
         out.push(Out::Send(conn, bytes));
     }
 
@@ -297,8 +399,104 @@ impl Hub {
         }
     }
 
+    /// From now on, the thread that reads `jobs` writes the files of the saved datastores
+    /// (docs/hub-threads-design.md). The hub holds its messages until [`Hub::saved`] tells
+    /// that the records before them are on the disk.
+    ///
+    /// Without `wait`, the hub holds nothing: a peer can get a message before its data is
+    /// on the disk, and the hub does not take an edit back if its write fails.
+    pub(crate) fn save_later(&mut self, jobs: Sender<Job>, wait: bool) {
+        let tickets = Arc::new(AtomicU64::new(0));
+        for (name, store) in &mut self.stores {
+            store.save_later(Later {
+                jobs: jobs.clone(),
+                tickets: tickets.clone(),
+                name: name.as_str().into(),
+                wait,
+            });
+        }
+        self.hold = wait.then(|| Hold::new(tickets));
+    }
+
+    /// The output of one step: the part that can go now.
+    fn pass(&mut self, out: Vec<Out>) -> Vec<Out> {
+        let from = self.asked.take();
+        match &mut self.hold {
+            Some(hold) => hold.pass(out, from),
+            None => out,
+        }
+    }
+
+    /// The thread that saves did these writes. The result has the messages that waited for
+    /// them. If a write failed, the edits of its datastore that are not on the disk are
+    /// taken back, and each gets the error `storage_failed`.
+    pub(crate) fn saved(&mut self, written: &[Written], now: Instant) -> Vec<Out> {
+        let mut out = Vec::new();
+        for w in written {
+            let Some(store) = self.stores.get_mut(&*w.name) else {
+                continue;
+            };
+            let Some(error) = &w.error else {
+                store.saved_upto(w.ticket);
+                if let Some(hold) = &mut self.hold {
+                    out.extend(hold.release(w.ticket));
+                }
+                continue;
+            };
+            let tickets = store.save_failed();
+            if !tickets.is_empty() {
+                log::error!("ydb hub: cannot save the datastore `{}`: {error}", w.name);
+            }
+            let failed = match &mut self.hold {
+                Some(hold) => hold.fail(&tickets),
+                None => continue,
+            };
+            for (conn, id) in failed.requests {
+                let fault = Fault::from((
+                    Code::StorageFailed,
+                    format!("cannot save the change: {error}"),
+                ));
+                self.send(&mut out, conn, &reply_to(id, Err(fault)), now);
+            }
+            // a connection that lost a message cannot go on
+            for conn in failed.lost {
+                let told = self.closed_now(conn, now);
+                out.extend(self.pass(told));
+                out.push(Out::Close(conn));
+            }
+            if let Some(hold) = &mut self.hold {
+                out.extend(hold.release(w.ticket));
+            }
+        }
+        out
+    }
+
     /// One message arrived on `conn`.
     pub(crate) fn message(&mut self, conn: u64, bytes: &[u8], now: Instant) -> Vec<Out> {
+        self.asked = None;
+        let out = self.message_now(conn, bytes, None, now);
+        self.pass(out)
+    }
+
+    /// One message arrived on `conn`. Another thread can read a message after the
+    /// handshake with [`read_message`] and give the result.
+    pub(crate) fn arrived(&mut self, conn: u64, message: Arrived, now: Instant) -> Vec<Out> {
+        self.asked = None;
+        let out = match message {
+            Arrived::Bytes(bytes) => self.message_now(conn, &bytes, None, now),
+            Arrived::Read(read) => self.message_now(conn, &[], Some(read), now),
+        };
+        self.pass(out)
+    }
+
+    /// `read` is the message of `bytes` after the handshake, if the caller read it.
+    fn message_now(
+        &mut self,
+        conn: u64,
+        bytes: &[u8],
+        read: Option<Result<Message, (ErrorCode, String)>>,
+        now: Instant,
+    ) -> Vec<Out> {
         let mut out = Vec::new();
         let Some(c) = self.conns.get_mut(&conn) else {
             return out;
@@ -317,6 +515,9 @@ impl Hub {
                             max_frame: welcome.max_frame,
                         };
                         self.by_peer.insert(welcome.peer_id, conn);
+                        if self.lazy {
+                            out.push(Out::Active(conn, welcome.max_frame));
+                        }
                         out.push(Out::Send(conn, reply.into_bytes().into()));
                     }
                     Accepted::Refused { reply, .. } => {
@@ -331,7 +532,8 @@ impl Hub {
             } => {
                 *last_seen = now;
                 let peer = peer.clone();
-                self.active_message(&mut out, conn, &peer, bytes, now);
+                let read = read.unwrap_or_else(|| read_message(bytes, self.frame_limit(conn)));
+                self.active_message(&mut out, conn, &peer, read, now);
             }
         }
         out
@@ -354,30 +556,13 @@ impl Hub {
         out: &mut Vec<Out>,
         conn: u64,
         peer: &str,
-        bytes: &[u8],
+        read: Result<Message, (ErrorCode, String)>,
         now: Instant,
     ) {
-        let Ok(text) = std::str::from_utf8(bytes) else {
-            self.protocol_error(
-                out,
-                conn,
-                ErrorCode::BadRequest,
-                "the message is not UTF-8",
-                now,
-            );
-            return;
-        };
-        // only an edit can have the tag of a list
-        let limits = Limits::frame(self.frame_limit(conn)).with_tags();
-        let msg = match Message::from_text(text, &limits) {
-            Ok(m) if m.has_tag_outside_edit() => {
-                let refused = crate::ipc::wire::Rejected::Tag.to_string();
-                self.protocol_error(out, conn, ErrorCode::BadRequest, &refused, now);
-                return;
-            }
+        let msg = match read {
             Ok(m) => m,
-            Err(e) => {
-                self.protocol_error(out, conn, e.code, &e.message, now);
+            Err((code, message)) => {
+                self.protocol_error(out, conn, code, &message, now);
                 return;
             }
         };
@@ -391,7 +576,10 @@ impl Hub {
                 now,
             ),
             // `from` is written by the hub only, so the one of a peer is ignored
-            Message::Request { id, op, .. } => self.operation(out, conn, peer, id, op, now),
+            Message::Request { id, op, .. } => {
+                self.asked = id.map(|id| (conn, id));
+                self.operation(out, conn, peer, id, op, now)
+            }
             Message::Reply {
                 to: Some(to),
                 reply,
@@ -571,6 +759,12 @@ impl Hub {
 
     /// A connection closed (or the transport failed).
     pub(crate) fn closed(&mut self, conn: u64, now: Instant) -> Vec<Out> {
+        self.asked = None;
+        let out = self.closed_now(conn, now);
+        self.pass(out)
+    }
+
+    fn closed_now(&mut self, conn: u64, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         let Some(c) = self.conns.remove(&conn) else {
             return out;
@@ -607,6 +801,12 @@ impl Hub {
     /// Time passed: expire requests, silent peers and slow handshakes, and
     /// ping peers that have heard nothing for `heartbeat_ms`.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Out> {
+        self.asked = None;
+        let out = self.tick_now(now);
+        self.pass(out)
+    }
+
+    fn tick_now(&mut self, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         for p in self.reqs.expired(now) {
             let m = reply_to(
