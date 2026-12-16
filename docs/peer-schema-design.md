@@ -105,7 +105,10 @@ type. A level is a list of pairs.
 - A subset that is larger than 1 MiB, or than `max_frame` of the connection, comes in parts.
   Each part is one `notify` of the kind `schema` with the digest of the whole subset. Each
   part but the last has the field `more: true`. The hub sends the parts one after the other,
-  before the content of now.
+  before the content of now. The parts go into the send queue of the connection in one step.
+  If they are more than half of the queue (4 times `max_frame` of the hub), the hub sends no
+  subset and the subscription works without one. So a large subset does not close the
+  connection.
 - The hub splits the subset between the children of a node. A part has each node above its
   children again, with the fields of that node. So each part is a subset that is right. A
   node without children is not split. If such a node is larger than `max_frame`, the hub
@@ -138,8 +141,8 @@ type. A level is a list of pairs.
   sends. The hub refuses a `subscribe` with a wrong module name before it makes the subset
   ([ipc-design.md](ipc-design.md)).
 - A write with a connection goes to the hub. The peer does not check it.
-- Without a subset (no schema, a subset with a node that is too large, or a subset that the peer
-  cannot read),
+- Without a subset (no schema, a subset with a node that is too large, a subset that is too
+  large for the send queue, or a subset that the peer cannot read),
   the values of a write are not checked. The peer does the write with the code of the hub
   for a datastore without a schema. So `exists`, `missing` and a wrong path get the code,
   the tag and the path of such a hub.

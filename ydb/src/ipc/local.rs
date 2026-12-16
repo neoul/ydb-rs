@@ -201,6 +201,9 @@ impl Tree {
             .filter(|m| !relevant(&kept.pattern, m))
             .collect();
         kept.again = false;
+        // The data is not that of the hub until the last part and `synced`
+        // (docs/reconnect-design.md).
+        kept.synced = false;
         self.kept.insert(at, kept);
     }
 

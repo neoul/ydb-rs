@@ -110,6 +110,10 @@ pub(crate) enum Arrived {
     Read(Result<Message, (ErrorCode, String)>),
 }
 
+/// The send queue of a connection holds this number of messages of the `max_frame` of the
+/// hub. A connection whose queue is full is closed.
+pub(crate) const SEND_QUEUE_FRAMES: usize = 8;
+
 /// Read a message after the handshake. `max_frame` is the limit of its connection.
 pub(crate) fn read_message(bytes: &[u8], max_frame: usize) -> Result<Message, (ErrorCode, String)> {
     let Ok(text) = std::str::from_utf8(bytes) else {

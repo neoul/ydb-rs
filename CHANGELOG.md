@@ -286,7 +286,17 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **A `refine` whose target an `if-feature` left out is not an error** (RFC 7950 §7.13.2: the
   target is a node of the grouping). Before, a module with such a refine failed to load after
   `set_features` with "refine target not found".
-
+- A subset of a schema in parts that was larger than the send queue of the connection closed
+  the connection, again at each restore. Now the hub sends no subset if its parts are more
+  than half of the queue (4 times `max_frame` of the hub). The subscription works without
+  it (docs/peer-schema-design.md).
+- A `change` in parts with a value that is larger than `max_frame` after the first parts sent
+  those parts, then the hub closed the connection. The peer merged a part of the content.
+  Now the hub checks each part first and sends none of them (docs/ipc-design.md).
+- A peer that lost its connection between two parts of the content of now (`more`) wrote
+  that part back to the hub at the next restore, with `replace`. The hub then lost the rest
+  of the data of the claim. Now the peer does not hold the data of a local subscription from
+  its first new part until `synced` (docs/reconnect-design.md).
 - A peer without a connection and without the subset of a schema gave `missing`, `exists` and
   the refusal of a wrong path without a tag and a path. It now gives what a hub without a
   schema gives.
