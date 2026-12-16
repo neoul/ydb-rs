@@ -1058,7 +1058,8 @@ specifications (which are not in `docs/standards/`):
   does not wait for the peer to read. The subset of a schema comes in parts in its own way
   ([peer-schema-design.md](peer-schema-design.md)). The size of a part (1 MiB) is not
   measured. If the connection ends between two parts, a local subscription has a part of the
-  new content until the peer subscribes again. The hub makes the whole payload before it
+  new content until the peer subscribes again. The peer does not write that part back to
+  the hub at a restore ([reconnect-design.md](reconnect-design.md)). The hub makes the whole payload before it
   splits it, so its memory use is not smaller. A local subscription with a wildcard before
   its end cuts off the rest of its data after each part. The time for this is not measured.
 

@@ -241,6 +241,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A peer that lost its connection between two parts of the content of now (`more`) wrote
+  that part back to the hub at the next restore, with `replace`. The hub then lost the rest
+  of the data of the claim. Now the peer does not hold the data of a local subscription from
+  its first new part until `synced` (docs/reconnect-design.md).
 - A peer without a connection and without the subset of a schema gave `missing`, `exists` and
   the refusal of a wrong path without a tag and a path. It now gives what a hub without a
   schema gives.
