@@ -1062,6 +1062,12 @@ specifications (which are not in `docs/standards/`):
   the hub at a restore ([reconnect-design.md](reconnect-design.md)). The hub makes the whole payload before it
   splits it, so its memory use is not smaller. A local subscription with a wildcard before
   its end cuts off the rest of its data after each part. The time for this is not measured.
+- **Cost of the parts (to consider):** the hub writes a large `change` about three times as
+  YAML. It writes the whole message one time, to see if it fits. Then `split::fit` writes
+  each part one time to measure it, and `change_messages` writes it again as the message
+  that goes. The check of the size of each part before the hub sends one only compares the
+  lengths of the messages that exist. The second text of each part can go: `fit` can keep
+  the message that it measured. The cost is not measured.
 
 Everything else below is open.
 
