@@ -25,6 +25,57 @@ here without warnings.
 | `iana-if-type@2026-10-23.yang` | IANA (`standard/iana/` of the same repository and commit; not an RFC) | The interface type identities (`ethernetCsmacd` and others) that the `type` leaf of `ietf-interfaces` uses. This is the newest revision at the commit; the revision that RFC 7224 names is older |
 | `ietf-inet-types@2013-07-15.yang`, `ietf-yang-types@2013-07-15.yang` | RFC 6991 | Imported by `ietf-netconf` and `ietf-yang-library`; RFC 6991 is not downloaded or read |
 
+### Modules for the Broadband Forum modules
+
+The modules below are here because a module of `bbf/` imports them, directly or through
+another module of this table. They come from the same repository and commit as the modules
+above (`standard/ietf/RFC/`, `standard/iana/` and `standard/ieee/published/`), retrieved
+2026-12-16. The IEEE files of that repository have no revision in their names. Here they
+have the name `module@revision.yang` of the newest `revision` statement. The RFCs are not
+downloaded or read.
+
+| File | From |
+|---|---|
+| `iana-crypt-hash@2014-08-06.yang`, `ietf-system@2014-08-06.yang` | RFC 7317 |
+| `iana-hardware@2018-03-13.yang`, `ietf-hardware@2018-03-13.yang`, `ietf-hardware-state@2018-03-13.yang` | RFC 8348 |
+| `ietf-alarms@2022-06-06.yang` | RFC 8632, with RFC Errata 6866 (the newest revision at the commit) |
+| `ietf-crypto-types@2024-10-10.yang` | RFC 9640 |
+| `ietf-truststore@2024-10-10.yang` | RFC 9641 |
+| `ietf-keystore@2024-10-10.yang` | RFC 9642 |
+| `ietf-tcp-client@2024-10-10.yang`, `ietf-tcp-server@2024-10-10.yang`, `ietf-tcp-common@2024-10-10.yang` | RFC 9643 |
+| `ietf-tls-client@2024-10-10.yang`, `ietf-tls-server@2024-10-10.yang`, `ietf-tls-common@2024-10-10.yang` | RFC 9645 |
+| `iana-tls-cipher-suite-algs@2024-10-16.yang` | IANA (`standard/iana/`), registry of RFC 9645 |
+| `ietf-ethertypes@2019-03-04.yang`, `ietf-packet-fields@2019-03-04.yang` | RFC 8519 |
+| `ietf-netconf-acm@2018-02-14.yang` | RFC 8341 |
+| `ietf-network@2018-02-26.yang`, `ietf-network-topology@2018-02-26.yang` | RFC 8345 |
+| `ietf-yang-schema-mount@2019-01-14.yang` | RFC 8528 |
+| `ieee802-types@2023-10-22.yang`, `ieee802-dot1q-types@2023-10-26.yang` | IEEE Std 802 and 802.1Q (`standard/ieee/published/`) |
+| `ieee802-dot1q-cfm@2022-01-19.yang`, `ieee802-dot1q-cfm-types@2022-10-29.yang` | IEEE Std 802.1Q-2022, connectivity fault management |
+| `ieee802-dot1x@2020-02-18.yang`, `ieee802-dot1x-types@2020-02-18.yang` | IEEE Std 802.1X (the files give no reference) |
+
+## Broadband Forum modules (`bbf/`)
+
+The YANG modules of the Broadband Forum, from `https://github.com/BroadbandForum/yang`
+(directory `standard/`), commit `0b77ca6a9d90` (2026-11-25, "TR-474 Issue 1"), retrieved
+2026-12-16. The owner asked for them. There are 411 modules and submodules. They cover xPON
+(G-PON, XGS-PON, NG-PON2), vOMCI, DSL, G.fast, G.hn, Ethernet, QoS and hardware.
+
+The repository keeps the files in five directories (`application`, `common`, `equipment`,
+`interface`, `networking`) and names them without a revision. Here they are in one directory,
+with the name `module@revision.yang` of the newest `revision` statement. The text of each
+file is not changed. `bbf/LICENSE` is the license of the repository (BSD 3-Clause). Each file
+also has its own copyright notice.
+
+`ydb/tests/standard_modules.rs` loads each module with `docs/yang/` and `docs/yang/bbf/` on
+the search path, and validates data of a G-PON channel termination. 56 modules give the
+warning `RefineIfFeatureIgnored` (a known gap, see "미완료 항목" in the README).
+
+## Missing modules
+
+- `itut-eth-oam` (ITU-T G.8052.1) is not in the YangModels or the Broadband Forum
+  repositories. The ITU-T pages give the text of the Recommendation, not the module. Thus
+  `bbf/bbf-eth-oam-interfaces@2024-11-11.yang`, which imports it, does not load.
+
 ## Updating
 
 Download into an empty directory first. Check that the `module` statement and the newest

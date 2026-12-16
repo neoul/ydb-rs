@@ -1,11 +1,16 @@
 //! The YANG modules kept in `docs/yang/` (unmodified copies of the standards'
 //! own modules) must load without warnings, and loading needs their imports.
+//! The Broadband Forum modules in `docs/yang/bbf/` load too (docs/yang/README.md).
 
 use std::path::{Path, PathBuf};
 use ydb::{Error, SchemaSet, Ydb};
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/yang")
+}
+
+fn bbf_dir() -> PathBuf {
+    dir().join("bbf")
 }
 
 fn file(name: &str) -> PathBuf {
@@ -31,12 +36,15 @@ fn every_kept_module_loads_without_warnings() {
             n += 1;
         }
     }
-    assert_eq!(n, 11, "the kept modules (docs/yang/README.md)");
+    assert_eq!(n, 39, "the kept modules (docs/yang/README.md)");
 }
 
 #[test]
 fn file_names_match_the_module_and_its_latest_revision() {
-    for e in std::fs::read_dir(dir()).unwrap().flatten() {
+    let files = std::fs::read_dir(dir())
+        .unwrap()
+        .chain(std::fs::read_dir(bbf_dir()).unwrap());
+    for e in files.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let Some(stem) = name.strip_suffix(".yang") else {
             continue;
@@ -52,6 +60,7 @@ fn file_names_match_the_module_and_its_latest_revision() {
             .lines()
             .find_map(|l| l.trim_start().strip_prefix("revision "))
             .and_then(|t| t.split_whitespace().next())
+            .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == ';' || c == '{'))
             .unwrap();
         assert_eq!(first, rev, "{name}: revision");
     }
@@ -194,4 +203,98 @@ fn the_subset_of_the_interfaces_refuses_what_the_modules_refuse() {
     }
     assert!(check(&peer, "/interfaces/interface[name=eth0]/ipv4/mtu", "67").is_err());
     assert!(check(&peer, "/interfaces/interface[name=eth0]/ipv4/mtu", "1500").is_ok());
+}
+
+/// Loads a module of `docs/yang/bbf/` with the standard modules on the search path.
+fn bbf(name: &str) -> Result<SchemaSet, Error> {
+    let mut s = SchemaSet::new();
+    s.add_search_path(dir());
+    s.add_search_path(bbf_dir());
+    s.load_file(bbf_dir().join(name)).map(|_| s)
+}
+
+/// Each BBF module loads. `refine` with `if-feature` gives only a warning (README.md).
+#[test]
+fn each_bbf_module_loads_with_only_the_refine_warning() {
+    let (mut ok, mut failed) = (0, Vec::new());
+    for e in std::fs::read_dir(bbf_dir()).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".yang") {
+            continue;
+        }
+        match bbf(&name) {
+            Ok(s) => {
+                for w in s.warnings() {
+                    assert!(
+                        matches!(w.kind, ydb::WarningKind::RefineIfFeatureIgnored),
+                        "{name}: {w}"
+                    );
+                }
+                ok += 1;
+            }
+            Err(_) => failed.push(name),
+        }
+    }
+    assert_eq!(ok, 410);
+    assert_eq!(failed, ["bbf-eth-oam-interfaces@2024-11-11.yang"]);
+}
+
+/// `itut-eth-oam` (ITU-T G.8052.1) is not in a public repository, so the one module
+/// that imports it is refused (docs/yang/README.md).
+#[test]
+fn the_bbf_module_that_imports_itut_eth_oam_is_refused() {
+    let e = bbf("bbf-eth-oam-interfaces@2024-11-11.yang").unwrap_err();
+    assert!(
+        matches!(&e, Error::ModuleNotFound { name, .. } if name == "itut-eth-oam"),
+        "{e}"
+    );
+}
+
+fn xpon_db() -> Ydb {
+    let mut db = Ydb::new("t");
+    db.add_yang_path(dir());
+    db.add_yang_path(bbf_dir());
+    for m in ["iana-if-type", "ietf-interfaces", "bbf-xpon"] {
+        db.load_yang_module(m).unwrap();
+    }
+    db
+}
+
+#[test]
+fn a_gpon_channel_termination_is_valid_data() {
+    let mut db = xpon_db();
+    db.write(
+        "interfaces:\n  interface:\n    - name: ct1\n      type: bbf-xpon-if-type:channel-termination\n      bbf-xpon:channel-termination:\n        channel-termination-type: bbf-xpon-types:gpon\n",
+    )
+    .unwrap();
+    let issues = db.validate();
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
+fn a_channel_termination_without_its_type_or_on_another_interface_is_refused() {
+    let mut db = xpon_db();
+    db.write(
+        "interfaces:\n  interface:\n    - name: ct1\n      type: bbf-xpon-if-type:channel-termination\n      bbf-xpon:channel-termination:\n        meant-for-type-b-primary-role: true\n",
+    )
+    .unwrap();
+    let issues = db.validate();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.to_string().contains("channel-termination-type")),
+        "the mandatory leaf is missing: {issues:?}"
+    );
+    let mut db = xpon_db();
+    db.write(
+        "interfaces:\n  interface:\n    - name: eth0\n      type: iana-if-type:ethernetCsmacd\n      bbf-xpon:channel-termination:\n        channel-termination-type: bbf-xpon-types:gpon\n",
+    )
+    .unwrap();
+    let issues = db.validate();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.message.contains("`when derived-from-or-self(if:type")),
+        "the `when` of the augment is false: {issues:?}"
+    );
 }
