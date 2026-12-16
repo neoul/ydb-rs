@@ -199,6 +199,8 @@ RFC 8342 (NMDA):
     (no gNMI paths, no encodings argument; use `Ydb::encode_json` etc. on a store's `Ydb`,
     which `Yangdb` does not hand out yet).
 - **Open decisions (owner):** where encodings live (`ydb` crate or separate);
-  module revisions and namespace-aware `leafref` together with the attach design.
+  imports of several revisions of a module, and `parent-reference` of RFC 8528 §4 (a
+  leafref in a mounted schema to the data of the parent), together with the attach design.
+  Namespace-aware `leafref` is done ([xpath-design.md](xpath-design.md)).
 - **XPath work that remains** is in `xpath-design.md` "Remaining work".
 - **Policy:** "remaining work is always written down" is in AGENTS.md.

@@ -333,5 +333,4 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 - **XPath 노출**: `SchemaSet::xpath`는 Rust API뿐입니다. CLI는 아직 없습니다.
 - **`if-feature`**: 평가하지만 `refine`의 `if-feature`는 적용하지 않고 경고(`RefineIfFeatureIgnored`)만 냅니다. feature 선택은 Rust API(`set_features`)로만 합니다. CLI 옵션은 아직 없습니다.
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import해도 먼저 로드된 것을 씁니다.
-- **leafref namespace**: typedef 안의 leafref 경로에서 접두사를 무시하고 로컬 이름만 비교합니다.
 - **leaf-list 중복**: config false leaf-list에서도 중복 값을 허용하지 않습니다(YANG 1.1은 허용).

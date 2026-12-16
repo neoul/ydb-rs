@@ -48,7 +48,7 @@ Letters follow the order in RFC 7950 §1.1. Section numbers are the ones the RFC
 | r | New XPath functions (§10) | Supported (`SchemaSet::xpath`) |
 | s | XPath context tree clarified (§6.4.1) | Supported ([xpath-design.md](xpath-design.md)) |
 | t | String value of identityref in XPath (§9.10) | Supported ([xpath-design.md](xpath-design.md)) |
-| u | Unprefixed names in leafrefs in typedefs (§6.4.1, §9.9.2) | Approximate. Prefixes are dropped and local names are compared, so two modules with the same local name can be confused (from the code, not reproduced). |
+| u | Unprefixed names in leafrefs in typedefs (§6.4.1, §9.9.2) | Supported. An unprefixed name is in the module of the leaf. A prefix names a module through the imports of the module that the typedef is in (`ydb/tests/leafref_paths.rs`). |
 | v | Identities from multiple bases (§7.18, §9.10) | Supported |
 | w | Enumerations and bits can be subtyped (§9.6, §9.7) | Partial. A derived `enum` or `bit` list must be a subset of the base. The check compares names, not `value`. |
 | x | Leaf-lists can have defaults (§7.7.2) | Supported |
@@ -87,6 +87,6 @@ excuse change p, which is about import by revision.
 
 - p: import of multiple revisions of a module. A module that imports a revision gets the
   revision that was loaded first.
-- u, j, w: see the table.
+- j, w: see the table.
 - y: non-unique values in non-configuration leaf-lists.
 - How RFC 8528 (schema mount) fits the one-revision rule of §5.6.5 was not read in detail.

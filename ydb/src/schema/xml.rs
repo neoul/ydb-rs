@@ -494,10 +494,9 @@ impl SchemaSet {
                 text.to_owned()
             }
             LeafType::Leafref => {
-                let Some(path) = ty.path.as_deref() else {
+                let Some(names) = leafref_names(ty, leaf) else {
                     return text.to_owned();
                 };
-                let names = leafref_names(path, leaf);
                 match self.find_names(&names).map(|n| &n.kind) {
                     Some(SKind::Leaf { ty: t, .. } | SKind::LeafList { ty: t, .. }) => {
                         self.x_text(t, text, module, &names, decls, depth + 1)
@@ -509,7 +508,6 @@ impl SchemaSet {
                 let env = super::data::Env {
                     set: self,
                     leaf: leaf.to_vec(),
-                    data: None,
                 };
                 match ty.union.iter().find(|m| m.check(text, &env).is_ok()) {
                     Some(m) => self.x_text(m, text, module, leaf, decls, depth + 1),

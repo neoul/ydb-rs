@@ -122,6 +122,10 @@ pub struct Type {
     pub bases: Vec<QName>,
     /// leafref `path`.
     pub path: Option<String>,
+    /// leafref `path`, parsed as XPath, with the module it is written in and that
+    /// module's prefixes (RFC 7950 §9.9.2, §6.4.1). `None` if it does not parse, and
+    /// for a type from the subset of a schema.
+    pub(crate) path_expr: Option<std::sync::Arc<super::Condition>>,
     /// leafref / instance-identifier `require-instance`.
     pub require_instance: bool,
     /// Reject Unicode noncharacters in a `string` value (YANG 1.1, RFC 7950 §9.4).
@@ -154,6 +158,7 @@ impl Type {
             union: Vec::new(),
             bases: Vec::new(),
             path: None,
+            path_expr: None,
             require_instance: true,
             reject_noncharacters: false,
             allowed: None,
@@ -290,7 +295,7 @@ impl Type {
                 return match (&self.target, &self.path) {
                     // the app-tag of the other leaf is not that of this one
                     (Some(t), _) => t.check(v, env).map_err(|e| TypeError::from(e.message)),
-                    (None, Some(p)) => env.leafref(p, v).map_err(TypeError::from),
+                    (None, Some(_)) => env.leafref(self, v).map_err(TypeError::from),
                     (None, None) => Ok(()),
                 };
             }
@@ -500,8 +505,8 @@ fn base64_len(v: &str) -> Option<u64> {
 pub trait TypeEnv {
     /// `value` is an identity derived from every one of `bases`.
     fn identity(&self, value: &str, bases: &[QName], module: &str) -> Result<(), String>;
-    /// `value` is valid for the leaf that leafref `path` points to.
-    fn leafref(&self, path: &str, value: &str) -> Result<(), String>;
+    /// `value` is valid for the leaf that the `path` of the leafref type `ty` points to.
+    fn leafref(&self, ty: &Type, value: &str) -> Result<(), String>;
 }
 
 /// No schema: identityref and leafref values are accepted.
@@ -511,7 +516,7 @@ impl TypeEnv for NoEnv {
     fn identity(&self, _: &str, _: &[QName], _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn leafref(&self, _: &str, _: &str) -> Result<(), String> {
+    fn leafref(&self, _: &Type, _: &str) -> Result<(), String> {
         Ok(())
     }
 }

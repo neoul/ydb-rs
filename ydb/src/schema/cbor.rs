@@ -575,7 +575,7 @@ impl SchemaSet {
         }
         match ty.base {
             LeafType::Leafref => {
-                let Some(names) = ty.path.as_deref().map(|p| leafref_names(p, leaf)) else {
+                let Some(names) = leafref_names(ty, leaf) else {
                     return fail();
                 };
                 match self.find_names(&names).map(|n| &n.kind) {
@@ -589,7 +589,6 @@ impl SchemaSet {
                 let env = super::data::Env {
                     set: self,
                     leaf: leaf.to_vec(),
-                    data: None,
                 };
                 for m in &ty.union {
                     if let Some(t) = self.text_of(m, v, leaf, depth + 1) {
@@ -771,7 +770,7 @@ impl SchemaSet {
         };
         match ty.base {
             LeafType::Leafref => {
-                let Some(names) = ty.path.as_deref().map(|p| leafref_names(p, leaf)) else {
+                let Some(names) = leafref_names(ty, leaf) else {
                     return fail();
                 };
                 match self.find_names(&names).map(|n| &n.kind) {
@@ -785,7 +784,6 @@ impl SchemaSet {
                 let env = super::data::Env {
                     set: self,
                     leaf: leaf.to_vec(),
-                    data: None,
                 };
                 for m in &ty.union {
                     if let Ok(j) = self.val_from_cbor(m, v, leaf, true, depth + 1, at) {

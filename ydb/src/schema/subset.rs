@@ -392,7 +392,6 @@ impl Subsetter<'_> {
         let env = Env {
             set: self.set,
             leaf: names.to_vec(),
-            data: None,
         };
         let mut out = Vec::new();
         for (module, name) in self.set.identities.keys() {
@@ -416,7 +415,7 @@ impl Subsetter<'_> {
         if let Some(target) = &ty.target {
             return Some(self.ty(target, names, leafrefs));
         }
-        let to = leafref_names(ty.path.as_deref()?, names);
+        let to = leafref_names(ty, names)?;
         if to == names || leafrefs >= MAX_LEAFREFS {
             return None;
         }
