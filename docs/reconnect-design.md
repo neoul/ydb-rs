@@ -118,7 +118,9 @@ of now of a subscription can come before `Connected` or after it.
   it. The local tree then shows the data of the hub.
 - A local subscription gets the content of now again. Before the peer merges the first
   `change`, it removes the data that this subscription holds. A `synced` without a
-  `change` removes it too. The data of other subscriptions stays. So the local tree is
+  `change` removes it too. From then until `synced`, the subscription does not hold its
+  data: a restore does not write it, and a write without a connection is refused. A
+  connection that ends between two parts leaves only a part of the content. The data of other subscriptions stays. So the local tree is
   equal to the hub again, also after a refusal.
 - A subscription with the content of now gives that content to the program again, then
   `Synced`. A subscription without it gives nothing. It missed the changes of the time

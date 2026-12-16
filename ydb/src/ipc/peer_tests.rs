@@ -211,6 +211,69 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
 }
 
 #[test]
+fn a_local_subscription_with_a_part_of_its_new_content_does_not_restore_data() {
+    let (l, addr) = listen("part-content");
+    let change = |yaml: &str, more: bool| Message::Notify {
+        sub: 2,
+        notice: Notice::Change {
+            datastore: "main".into(),
+            path: "/x".into(),
+            delete: false,
+            payload: Some(wire::parse(yaml, &wire::Limits::default()).unwrap()),
+            more,
+        },
+    };
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), 2);
+        c.send(&change("{a: 1, b: 2}", false));
+        c.send(&Message::Notify {
+            sub: 2,
+            notice: Notice::Synced,
+        });
+        drop(c);
+        // the content of now comes again, and the connection ends after its first part
+        let mut c = accept(&l);
+        c.welcome();
+        let restored = c.accept_requests(SHORT);
+        c.send(&change("{a: 1}", true));
+        drop(c);
+        let mut c = accept(&l);
+        c.welcome();
+        (restored, c.accept_requests(SHORT))
+    });
+    let mut p = again(&addr);
+    p.claim("main", "/x", 0, "stale").unwrap();
+    assert_eq!(
+        p.subscribe("main", "/x/**", SubOptions::local()).unwrap(),
+        2
+    );
+    until(&mut p, &Incoming::Synced { sub: 2 });
+    until(&mut p, &Incoming::Lost);
+    let seen = until(&mut p, &Incoming::Lost);
+    assert!(
+        seen.iter()
+            .any(|i| matches!(i, Incoming::Change { more: true, .. })),
+        "{seen:?}"
+    );
+    // the local data has only `a`: it is not the data of the hub
+    assert!(matches!(
+        p.merge("main", "/x/a", "2", false),
+        Err(Error::NotConnected(_))
+    ));
+    until(&mut p, &Incoming::Connected);
+    let (second, third) = hub.join().unwrap();
+    let edits = |ops: &[Operation]| {
+        ops.iter()
+            .filter(|o| matches!(o, Operation::Edit { .. }))
+            .count()
+    };
+    assert_eq!(edits(&second), 1, "{second:?}");
+    assert_eq!((third.len(), edits(&third)), (2, 0), "{third:?}");
+}
+
+#[test]
 fn a_connection_that_ends_at_the_restore_is_not_told_as_connected() {
     let (l, addr) = listen("restore-ends");
     let (told, closed) = std::sync::mpsc::channel();

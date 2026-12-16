@@ -212,6 +212,17 @@ impl Hub {
                 .map(|(i, group)| message(Some(Value::List(group)), i < last))
                 .collect();
             if parts.iter().all(|part| part.len() <= limit) {
+                // The parts go into the send queue in one step, before the content of now.
+                // A subset that takes more than half of the queue is not sent, so that it
+                // does not close the connection. The subscription works without it.
+                let total: usize = parts.iter().map(|part| part.len()).sum();
+                let half = self.cfg.max_frame.saturating_mul(super::SEND_QUEUE_FRAMES) / 2;
+                if total > half {
+                    log::debug!(
+                        "ydb hub: the subset of `{pattern}` is too large for the send queue"
+                    );
+                    return;
+                }
                 for part in parts {
                     self.send_bytes(out, conn, part, now);
                 }
@@ -404,9 +415,15 @@ fn change_messages(
     split::fit(&payload, budget, &fits, &mut parts);
     let last = parts.len().saturating_sub(1);
     // each part but the last tells that the next one comes
-    parts
+    let messages: Vec<Arc<[u8]>> = parts
         .into_iter()
         .enumerate()
         .map(|(i, part)| message(Some(part), i < last))
-        .collect()
+        .collect();
+    // A value that no part can hold ends the connection. No part goes before it, so the
+    // peer does not merge a part of the content.
+    if messages.iter().any(|m| m.len() > limit) {
+        return vec![whole];
+    }
+    messages
 }

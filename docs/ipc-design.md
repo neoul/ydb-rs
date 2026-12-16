@@ -1051,16 +1051,23 @@ specifications (which are not in `docs/standards/`):
 - **Large messages:** a message larger than `max_frame` of the connection is not sent. A large
   call or answer gets `bad_value`: the reply of `get`, an `edit`, a `call` and an `event` are
   not split. A `change` goes in parts ("Content in parts"). If one value of it is larger than
-  `max_frame`, the hub closes the connection. The memory that a message of many small nodes
+  `max_frame`, the hub closes the connection before it sends a part of that change. The memory that a message of many small nodes
   needs is not measured.
 - **Content in parts:** the hub puts all parts into the send queue in one step. So a content
   larger than the send queue (8 times `max_frame` of the hub) closes the connection. The hub
   does not wait for the peer to read. The subset of a schema comes in parts in its own way
   ([peer-schema-design.md](peer-schema-design.md)). The size of a part (1 MiB) is not
   measured. If the connection ends between two parts, a local subscription has a part of the
-  new content until the peer subscribes again. The hub makes the whole payload before it
+  new content until the peer subscribes again. The peer does not write that part back to
+  the hub at a restore ([reconnect-design.md](reconnect-design.md)). The hub makes the whole payload before it
   splits it, so its memory use is not smaller. A local subscription with a wildcard before
   its end cuts off the rest of its data after each part. The time for this is not measured.
+- **Cost of the parts (to consider):** the hub writes a large `change` about three times as
+  YAML. It writes the whole message one time, to see if it fits. Then `split::fit` writes
+  each part one time to measure it, and `change_messages` writes it again as the message
+  that goes. The check of the size of each part before the hub sends one only compares the
+  lengths of the messages that exist. The second text of each part can go: `fit` can keep
+  the message that it measured. The cost is not measured.
 
 Everything else below is open.
 

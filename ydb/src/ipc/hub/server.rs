@@ -103,7 +103,7 @@ impl Server {
     ) -> Result<Server> {
         let limits = Limits {
             max_frame: cfg.max_frame,
-            send_queue: cfg.max_frame.saturating_mul(8),
+            send_queue: cfg.max_frame.saturating_mul(super::SEND_QUEUE_FRAMES),
         };
         let mut hub = Hub::with_schemas(cfg, schemas).map_err(crate::Error::InvalidValue)?;
         let poll = Poll::new()?;
