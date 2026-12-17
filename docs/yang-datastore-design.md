@@ -185,6 +185,14 @@ RFC 8342 (NMDA):
   refuses data with `@` keys); there is no way to remove one annotation; without a YANG
   schema, an `@` key is data; the `origin` of `operational` is not set by the system.
 
+- **Who writes an annotation in the hub: not decided.** RFC 7952 does not name a writer. The
+  definition of each annotation gives its semantics and use (§3). A client adds only an
+  annotation that the server advertises (§4). An annotation has the same or stricter access
+  control as the node that it annotates (§9, SHOULD). The `origin` of RFC 8342 §5.3.4 is set
+  by the server when configuration goes into `operational`. Open decision: can only the owner
+  of a path (docs/write-ownership-design.md) write the annotations of its nodes, or also
+  another peer, for example for `origin`?
+
 - **`status`** (RFC 7950 §7.21.2, `ydb/src/schema/status.rs`, `ydb/tests/schema_status.rs`).
   An obsolete node stays in the schema and accepts data. RFC 7950 says that it "SHOULD NOT
   be implemented". There is no option to leave obsolete nodes out. The rule on references
