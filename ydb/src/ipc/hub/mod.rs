@@ -21,6 +21,7 @@ mod persist;
 mod persist_tests;
 mod read;
 pub(crate) use read::digest_of;
+mod refresh;
 pub(crate) mod requests;
 #[cfg(test)]
 mod schema_tests;
@@ -171,6 +172,8 @@ pub(crate) struct Hub {
     asked: Option<(u64, u64)>,
     /// Give [`Out::Make`] for the messages of the common operations, and not their bytes.
     lazy: bool,
+    /// The refreshes in flight and the `get`s that wait for them (docs/pull-read-design.md).
+    refreshes: refresh::Refreshes,
 }
 
 /// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
@@ -248,6 +251,7 @@ fn reply_to(id: u64, result: Result<Option<Value>, Fault>) -> Message {
             stale: Vec::new(),
             version: None,
             detail,
+            unrefreshed: Vec::new(),
         },
     }
 }
@@ -310,6 +314,7 @@ impl Hub {
             hold: None,
             asked: None,
             lazy: false,
+            refreshes: refresh::Refreshes::default(),
         };
         hub.fill_candidates()?;
         Ok(hub)
@@ -618,6 +623,7 @@ impl Hub {
                 on_lost,
                 preempt,
                 restore,
+                refresh_ms,
             } => {
                 // A hub that started a short time ago has no claims from before. Each peer
                 // connects again then, and the first one is not the owner from before. So
@@ -625,7 +631,9 @@ impl Hub {
                 let grace = Duration::from_millis(self.cfg.preempt_grace_ms);
                 let young = now.saturating_duration_since(self.started) < grace;
                 let yields = restore && !preempt && !young;
-                let r = self.claim(peer, &datastore, &path, priority, on_lost, yields);
+                let r = self.claim(
+                    peer, &datastore, &path, priority, on_lost, refresh_ms, yields,
+                );
                 // The state of the claim comes before the reply. So a peer that makes its
                 // claims again knows the state when all the replies are there.
                 let reply = r.as_ref().map(|_| None).map_err(Clone::clone);
@@ -696,8 +704,14 @@ impl Hub {
             } => self.call(
                 out, conn, peer, asked, &datastore, &path, timeout_ms, payload, now,
             ),
-            Operation::Get { datastore, path } => {
-                self.get(out, conn, asked, &datastore, &path, now)
+            Operation::Get {
+                datastore,
+                path,
+                timeout_ms,
+            } => self.get(out, conn, asked, &datastore, &path, timeout_ms, now),
+            Operation::Refresh { .. } => {
+                let e = (Code::BadRequest, "only the hub sends `refresh`".to_owned());
+                self.reply(out, conn, id, Err(e), now);
             }
             Operation::Cancel { target } => self.cancel(out, peer, target, now),
             Operation::Peers { name } => self.list_peers(out, conn, asked, name, now),
@@ -795,6 +809,7 @@ impl Hub {
             );
             self.send(&mut out, p.requester_conn, &m, now);
         }
+        self.refresh_peer_closed(&mut out, conn, &peer, now);
         let before = self.holders_of(&peer);
         let claims = self.claims.remove_peer(&peer);
         self.released(&mut out, claims, now);
@@ -821,6 +836,7 @@ impl Hub {
             let c = cancel_of(p.id, &p.from);
             self.send(&mut out, p.owner_conn, &c, now);
         }
+        self.refresh_tick(&mut out, now);
         let heartbeat = Duration::from_millis(self.cfg.heartbeat_ms);
         let mut slow = Vec::new();
         let mut silent = Vec::new();
@@ -873,7 +889,11 @@ impl Hub {
     /// How long the caller may sleep before the next [`Hub::tick`] matters.
     pub(crate) fn next_tick(&self, now: Instant) -> Duration {
         let mut wait = Duration::from_millis(500);
-        for p in self.reqs_deadlines() {
+        for p in self
+            .reqs_deadlines()
+            .into_iter()
+            .chain(self.refreshes.deadlines())
+        {
             wait = wait.min(p.saturating_duration_since(now));
         }
         wait.max(Duration::from_millis(1))

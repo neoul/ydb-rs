@@ -9,6 +9,9 @@ use std::collections::VecDeque;
 #[path = "later_tests.rs"]
 mod later;
 
+#[path = "refresh_tests.rs"]
+mod refresh;
+
 struct Sim {
     hub: Hub,
     now: Instant,
@@ -248,6 +251,7 @@ impl Sim {
             on_lost,
             preempt: true,
             restore: false,
+            refresh_ms: None,
         };
         self.ask(c, Some(id), op);
     }
@@ -261,6 +265,7 @@ impl Sim {
             on_lost: OnLost::Stale,
             preempt,
             restore: true,
+            refresh_ms: None,
         };
         self.ask(c, Some(1), op);
         self.ack_claim(c, 1);
@@ -275,6 +280,7 @@ impl Sim {
             on_lost: OnLost::Stale,
             preempt,
             restore: false,
+            refresh_ms: None,
         };
         self.ask(c, Some(1), op);
         self.ack_claim(c, 1);
@@ -481,6 +487,7 @@ fn answer(to: Option<&str>, id: u64, payload: Option<Value>) -> Message {
             id,
             result: Ok(payload),
             stale: Vec::new(),
+            unrefreshed: Vec::new(),
         },
     }
 }
@@ -637,6 +644,7 @@ fn only_providers_may_claim_and_paths_must_be_valid() {
             on_lost: OnLost::Stale,
             preempt: true,
             restore: false,
+            refresh_ms: None,
         },
     );
     assert_eq!(s.ack_err(p, 3), Code::BadValue);
@@ -795,6 +803,7 @@ fn get(s: &mut Sim, c: u64, id: u64, datastore: &str, path: &str) {
     let op = Operation::Get {
         datastore: datastore.into(),
         path: path.into(),
+        timeout_ms: None,
     };
     s.ask(c, Some(id), op);
 }
@@ -1558,6 +1567,7 @@ fn read(s: &mut Sim, c: u64, path: &str) -> Option<Value> {
     let op = Operation::Get {
         datastore: "running".into(),
         path: path.into(),
+        timeout_ms: None,
     };
     s.ask(c, Some(99), op);
     match s.take(c) {
@@ -1601,6 +1611,7 @@ fn claim_event_and_call_are_only_for_owner_datastores() {
         on_lost: OnLost::Stale,
         preempt: true,
         restore: false,
+        refresh_ms: None,
     };
     let unclaim = Operation::Unclaim {
         datastore: "running".into(),
@@ -1762,6 +1773,7 @@ impl Sim {
             id,
             result: Ok((!payload.is_empty()).then(|| v(payload))),
             stale: Vec::new(),
+            unrefreshed: Vec::new(),
         };
         self.send(
             c,
@@ -1858,6 +1870,7 @@ fn the_output_of_a_call_is_checked() {
         id: 5,
         result: Err((Code::Denied, "no".into())),
         stale: Vec::new(),
+        unrefreshed: Vec::new(),
     };
     s.send(
         fan,
@@ -2578,6 +2591,7 @@ fn the_first_claim_made_again_at_a_hub_without_claims_is_the_owner() {
             on_lost: OnLost::Stale,
             preempt: false,
             restore: true,
+            refresh_ms: None,
         },
     );
     s.ack_ok(primary, 3);

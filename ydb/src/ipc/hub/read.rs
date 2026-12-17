@@ -314,6 +314,9 @@ impl Hub {
 
     /// Answer `get`: the content that the hub holds at `path`, and the stale paths that
     /// touch it. Any peer may read; no owner is asked.
+    /// Answer `get`. The hub first asks the owners for fresh data, if their claims
+    /// want it (docs/pull-read-design.md).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn get(
         &mut self,
         out: &mut Vec<Out>,
@@ -321,12 +324,21 @@ impl Hub {
         id: u64,
         datastore: &str,
         path_text: &str,
+        timeout_ms: Option<u64>,
         now: Instant,
     ) {
+        let timeout = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         let r = self
             .known(datastore)
             .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadValue, e)))
-            .and_then(|p| self.path_in_schema(datastore, &p).map(|_| p));
+            .and_then(|p| self.path_in_schema(datastore, &p).map(|_| p))
+            .and_then(|p| match timeout {
+                1..=MAX_TIMEOUT_MS => Ok(p),
+                _ => Err((
+                    Code::BadValue,
+                    format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}"),
+                )),
+            });
         let p = match r {
             Ok(p) => p,
             Err((c, m)) => {
@@ -334,6 +346,26 @@ impl Hub {
                 return;
             }
         };
+        let deadline = now + Duration::from_millis(timeout);
+        if self.ask_refresh(out, conn, id, datastore, &p, deadline, now) {
+            return;
+        }
+        self.send_content(out, conn, id, datastore, &p, Vec::new(), now);
+    }
+
+    /// The reply to `get` `id`: the content of the datastore at `p` now.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn send_content(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        id: u64,
+        datastore: &str,
+        p: &[String],
+        unrefreshed: Vec<String>,
+        now: Instant,
+    ) {
+        let p = p.to_vec();
         let stale = s_marks(&self.stores, datastore, &p)
             .iter()
             .map(|m| self.shown(datastore, m))
@@ -346,6 +378,7 @@ impl Hub {
             stale,
             version,
             detail: None,
+            unrefreshed,
         };
         let m = Message::Reply { to: None, reply };
         let max = self.frame_limit(conn);

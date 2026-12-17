@@ -134,6 +134,9 @@ impl Hub {
         reply: Reply,
         now: Instant,
     ) {
+        if to == self.cfg.hub_id && self.refreshes.has(reply.id) {
+            return self.refresh_answered(out, conn, reply, now);
+        }
         match self.reqs.get(&to, reply.id) {
             Some(p) if p.owner_conn == conn => {}
             _ => {
@@ -167,6 +170,7 @@ impl Hub {
                 result,
                 stale: Vec::new(),
                 detail: error.map(|code| complete(code, detail)),
+                unrefreshed: Vec::new(),
             },
         };
         let bytes = m.to_bytes();

@@ -18,6 +18,7 @@ Rules for entries:
 ## Contents
 
 1. Delivery confirmation of IPC messages (2026-12-11)
+2. Read hooks and sync before a read (2026-12-17)
 
 ## 1. Delivery confirmation of IPC messages (2026-12-11)
 
@@ -69,10 +70,57 @@ connection is reopened (`yconn_reopen_or_close`), the whisper path (`yconn_whisp
 
 `sync` is deleted. Scatter-gather is open ([ipc-design.md](ipc-design.md)).
 
+## 2. Read hooks and sync before a read (2026-12-17)
+
+Read (same commit): `ydb_read_hook_add`, `ydb_read_hook_delete`, `struct readhook`,
+`ydb_update`, `ydb_update_sub`, `ydb_update_rhook_exec`, `ydb_sync`, `ydb_path_sync`, the start
+of `yconn_sync`, the receive side of a sync request (the code that calls
+`ydb_update(req_conn, ...)`), the use of `synccount` in the read functions, and the comments of
+`ydb.h` for these functions. Not read: the rest of `yconn_sync` (how it picks the connections and
+sends), `yconn_serve_blocking`, `ydb_fprintf_sub`, and the examples
+`examples/ydb/ydb-ipc-read-hook.c` and `ydb-hook-example.c`.
+
+### What the original does
+
+- **Read hook.** `ydb_read_hook_add(datablock, path, func, ...)` puts a function on a path, in
+  a trie (`updater`). One path has one hook: a new hook replaces the old one.
+- **When a hook runs.** `ydb_read` and the other read functions, `ydb_sync`, and a received
+  sync request call `ydb_update` for the paths that they read. `ydb_update` runs each hook at or
+  below a read path (`ytrie_search_range`), or else the hook of the nearest path above it
+  (`ytrie_best_match`).
+- **What a hook gives.** The hook writes YAML into a stream. `ydb_update_rhook_exec` parses it,
+  merges it into the data block, and publishes the change to the other connections. The read
+  then reads the merged data.
+- **Sync before a read.** A connection that has the flag `sync-before-read` (`s`, `YCONN_SYNC`)
+  counts in `synccount`. While `synccount > 0`, each read sends a sync request for its paths to
+  those connections (`yconn_sync(..., forced = false, ...)`) and waits for the answer, up to
+  `timeout` (`yconn_serve_blocking`). `ydb_sync` and `ydb_path_sync` send it to each
+  connection (`forced = true`).
+- **The other side of a sync.** The receiver runs its read hooks for the paths of the request
+  (`ydb_update`), then answers with its data at those paths.
+- **Time out.** `ydb_sync` returns `YDB_W_TIMEOUT`. The read functions go on with the data that
+  they have.
+- **No guard.** Each read runs the hooks and sends the sync again. Nothing keeps the time of
+  the last update, and two reads at the same time do not share one update.
+
+### Compared with ydb-rs
+
+| | original | ydb-rs today |
+|---|---|---|
+| Who asks for fresh data | each reader, with `sync-before-read` | nobody: the provider pushes, and `get` reads the store of the hub |
+| Who makes the data | a read hook in the provider | the provider writes when it wants |
+| How the data comes back | the answer of the sync, merged and published | an `edit` |
+| Repeated reads | each read runs the hooks again | not applicable |
+| Waiting | the reader blocks up to `timeout` | not applicable |
+
+The design for ydb-rs is in [pull-read-design.md](pull-read-design.md).
+
 ## Remaining work
 
+- Read what was not read in section 2: the rest of `yconn_sync`, `yconn_serve_blocking`, and the
+  read hook examples.
 - Read what was not read in section 1: closing of a silent connection, `yconn_reopen_or_close`,
   `yconn_whisper_process`.
 - Not yet analyzed: the wire format of the original (`YMSG_START_DELIMITER`,
-  `YMSG_HEAD_DELIMITER`, how messages are delimited), the flags and connection states, hooks,
+  `YMSG_HEAD_DELIMITER`, how messages are delimited), the flags and connection states, write hooks,
   the Go binding (`go/ydb`), and the tests under `test/`.

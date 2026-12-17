@@ -196,6 +196,9 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.path = a.text(&c.path);
                 e.yaml = a.opt(c.payload.as_deref());
             }
+            // A claim of the C API has no `refresh_ms`, so the hub sends no refresh to it
+            // (docs/pull-read-design.md).
+            Incoming::Refresh(_) => continue,
             Incoming::Cancelled { from, id } => {
                 e.kind = YDBX_EVENT_CANCELLED;
                 e.id = *id;

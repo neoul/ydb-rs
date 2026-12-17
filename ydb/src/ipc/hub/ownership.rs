@@ -12,6 +12,7 @@ pub(super) struct Held {
 }
 
 impl Hub {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn claim(
         &mut self,
         peer: &str,
@@ -19,9 +20,13 @@ impl Hub {
         path: &str,
         priority: i64,
         on_lost: OnLost,
+        refresh_ms: Option<u64>,
         yields: bool,
     ) -> Result<Vec<Held>, (Code, String)> {
         self.owner_only(datastore)?;
+        if refresh_ms == Some(0) {
+            return Err((Code::BadValue, "`refresh_ms` must be 1 or more".into()));
+        }
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         let is_provider = self
             .dir
@@ -39,7 +44,7 @@ impl Hub {
         };
         if self
             .claims
-            .add(peer, datastore, p, priority, on_lost, yields)
+            .add(peer, datastore, p, priority, on_lost, refresh_ms, yields)
         {
             held.new = Some(peer.to_owned());
         }

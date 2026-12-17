@@ -1,0 +1,325 @@
+//! Fresh data for a `get` (docs/pull-read-design.md): the hub asks the owners whose claims
+//! have `refresh_ms`, waits for their answers, then reads its datastore.
+
+use std::collections::HashMap;
+
+use super::*;
+
+/// A refresh that an owner did not answer yet.
+struct Flight {
+    owner: String,
+    owner_conn: u64,
+    datastore: String,
+    path: Vec<String>,
+    deadline: Instant,
+}
+
+/// A `get` that waits for refreshes.
+struct Waiting {
+    conn: u64,
+    id: u64,
+    datastore: String,
+    path: Vec<String>,
+    deadline: Instant,
+    /// The refreshes that did not end yet.
+    left: Vec<u64>,
+    /// The paths whose refresh failed.
+    failed: Vec<Vec<String>>,
+}
+
+/// The refreshes in flight, the `get`s that wait for them, and when each refresh ended.
+#[derive(Default)]
+pub(crate) struct Refreshes {
+    next: u64,
+    flights: HashMap<u64, Flight>,
+    waiting: Vec<Waiting>,
+    /// (owner, datastore, path): when the last refresh of the path ended.
+    ended: HashMap<(String, String, Vec<String>), Instant>,
+}
+
+/// The path that a failed refresh at `refreshed` leaves without fresh data, in a `get`
+/// at `read`: the deeper of the two (one is above the other).
+fn deeper(refreshed: &[String], read: &[String]) -> Vec<String> {
+    if read.starts_with(refreshed) {
+        read.to_vec()
+    } else {
+        refreshed.to_vec()
+    }
+}
+
+/// A claim to ask: the owner, its connection, the path to refresh and the interval.
+struct Target {
+    owner: String,
+    owner_conn: u64,
+    path: Vec<String>,
+    interval: Duration,
+}
+
+impl Refreshes {
+    pub(crate) fn has(&self, id: u64) -> bool {
+        self.flights.contains_key(&id)
+    }
+
+    pub(crate) fn deadlines(&self) -> Vec<Instant> {
+        let f = self.flights.values().map(|f| f.deadline);
+        f.chain(self.waiting.iter().map(|w| w.deadline)).collect()
+    }
+
+    /// The refresh in flight of `owner` at `path` or above it.
+    fn in_flight(&self, owner: &str, datastore: &str, path: &[String]) -> Option<u64> {
+        self.flights
+            .iter()
+            .find(|(_, f)| {
+                f.owner == owner && f.datastore == datastore && path.starts_with(&f.path)
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// A refresh of `owner` at `path` or above it ended less than `interval` ago.
+    fn fresh(
+        &self,
+        owner: &str,
+        datastore: &str,
+        path: &[String],
+        interval: Duration,
+        now: Instant,
+    ) -> bool {
+        self.ended.iter().any(|((o, d, p), at)| {
+            o == owner
+                && d == datastore
+                && path.starts_with(p)
+                && now.saturating_duration_since(*at) < interval
+        })
+    }
+}
+
+impl Hub {
+    /// The claims to ask for a `get` at `p`: the owner of `p`, and each owner of a path
+    /// below it. Only a claim with `refresh_ms` that owns its path counts.
+    fn refresh_targets(&self, datastore: &str, p: &[String]) -> Vec<Target> {
+        let min = self.cfg.refresh_min_ms;
+        let mut claims = Vec::new();
+        if let Some(c) = self.claims.owner(datastore, p) {
+            claims.push((c, p.to_vec()));
+        }
+        for c in self.claims.below(datastore, p) {
+            let owns = self
+                .claims
+                .owner(datastore, &c.path)
+                .is_some_and(|o| o.peer == c.peer && o.path == c.path);
+            if owns {
+                claims.push((c, c.path.clone()));
+            }
+        }
+        claims
+            .into_iter()
+            .filter_map(|(c, path)| {
+                let ms = c.refresh_ms?;
+                Some(Target {
+                    owner: c.peer.clone(),
+                    owner_conn: *self.by_peer.get(&c.peer)?,
+                    path,
+                    interval: Duration::from_millis(ms.max(min)),
+                })
+            })
+            .collect()
+    }
+
+    /// Ask the owners for fresh data for `get` `id`. False: nobody is asked, and the hub
+    /// answers at once.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn ask_refresh(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        id: u64,
+        datastore: &str,
+        p: &[String],
+        deadline: Instant,
+        now: Instant,
+    ) -> bool {
+        let mut left = Vec::new();
+        // the peer that reads cannot answer while it waits for the reply
+        let reader = self.peer_of(conn);
+        let targets = self.refresh_targets(datastore, p);
+        for t in targets
+            .into_iter()
+            .filter(|t| Some(&t.owner) != reader.as_ref())
+        {
+            let r = &self.refreshes;
+            let flight = match r.in_flight(&t.owner, datastore, &t.path) {
+                Some(f) => f,
+                None if r.fresh(&t.owner, datastore, &t.path, t.interval, now) => continue,
+                None => self.start_refresh(out, t, datastore, deadline, now),
+            };
+            if !left.contains(&flight) {
+                left.push(flight);
+            }
+        }
+        if left.is_empty() {
+            return false;
+        }
+        self.refreshes.waiting.push(Waiting {
+            conn,
+            id,
+            datastore: datastore.to_owned(),
+            path: p.to_vec(),
+            deadline,
+            left,
+            failed: Vec::new(),
+        });
+        true
+    }
+
+    fn start_refresh(
+        &mut self,
+        out: &mut Vec<Out>,
+        t: Target,
+        datastore: &str,
+        deadline: Instant,
+        now: Instant,
+    ) -> u64 {
+        self.refreshes.next += 1;
+        let id = self.refreshes.next;
+        let timeout_ms = deadline.saturating_duration_since(now).as_millis();
+        let m = Message::Request {
+            id: Some(id),
+            from: Some(self.cfg.hub_id.clone()),
+            op: Operation::Refresh {
+                datastore: datastore.to_owned(),
+                path: self.shown(datastore, &t.path),
+                timeout_ms: u64::try_from(timeout_ms).unwrap_or(u64::MAX),
+            },
+        };
+        self.send(out, t.owner_conn, &m, now);
+        let flight = Flight {
+            owner: t.owner,
+            owner_conn: t.owner_conn,
+            datastore: datastore.to_owned(),
+            path: t.path,
+            deadline,
+        };
+        self.refreshes.flights.insert(id, flight);
+        id
+    }
+
+    /// The owner answered the refresh `reply.id`. Its edit came before the answer, so the
+    /// datastore has the fresh data.
+    pub(super) fn refresh_answered(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        reply: Reply,
+        now: Instant,
+    ) {
+        if self.refreshes.flights[&reply.id].owner_conn != conn {
+            log::debug!("ydb hub: refresh {} answered by another peer", reply.id);
+            return;
+        }
+        if let Err((code, message)) = &reply.result {
+            log::info!("ydb hub: refresh {} failed: {code:?} {message}", reply.id);
+        }
+        self.refresh_ended(out, reply.id, reply.result.is_ok(), now);
+    }
+
+    /// The refresh `id` ended. Answer each `get` that waited only for it.
+    fn refresh_ended(&mut self, out: &mut Vec<Out>, id: u64, ok: bool, now: Instant) {
+        let Some(f) = self.refreshes.flights.remove(&id) else {
+            return;
+        };
+        let interval = |c: &claims::Claim| {
+            Duration::from_millis(c.refresh_ms.unwrap_or(0).max(self.cfg.refresh_min_ms))
+        };
+        let longest = self
+            .claims
+            .of(&f.owner)
+            .filter(|c| c.datastore == f.datastore)
+            .map(interval)
+            .max()
+            .unwrap_or_default();
+        // forget what no interval covers now
+        self.refreshes
+            .ended
+            .retain(|_, at| now.saturating_duration_since(*at) < longest);
+        let key = (f.owner.clone(), f.datastore.clone(), f.path.clone());
+        self.refreshes.ended.insert(key, now);
+        for w in &mut self.refreshes.waiting {
+            if let Some(i) = w.left.iter().position(|l| *l == id) {
+                w.left.remove(i);
+                if !ok {
+                    w.failed.push(deeper(&f.path, &w.path));
+                }
+            }
+        }
+        let (done, wait) = std::mem::take(&mut self.refreshes.waiting)
+            .into_iter()
+            .partition(|w| w.left.is_empty());
+        self.refreshes.waiting = wait;
+        for w in done {
+            self.answer_waiting(out, w, now);
+        }
+    }
+
+    fn answer_waiting(&mut self, out: &mut Vec<Out>, w: Waiting, now: Instant) {
+        let mut paths: Vec<String> = w
+            .failed
+            .iter()
+            .map(|p| self.shown(&w.datastore, p))
+            .collect();
+        paths.dedup();
+        self.send_content(out, w.conn, w.id, &w.datastore, &w.path, paths, now);
+    }
+
+    /// Time passed: end the refreshes and the `get`s whose time is over.
+    pub(super) fn refresh_tick(&mut self, out: &mut Vec<Out>, now: Instant) {
+        let late: Vec<u64> = self
+            .refreshes
+            .flights
+            .iter()
+            .filter(|(_, f)| f.deadline <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            let f = &self.refreshes.flights[&id];
+            let c = cancel_of(id, &self.cfg.hub_id);
+            let owner_conn = f.owner_conn;
+            self.send(out, owner_conn, &c, now);
+            self.refresh_ended(out, id, false, now);
+        }
+        let (late, wait): (Vec<Waiting>, _) = std::mem::take(&mut self.refreshes.waiting)
+            .into_iter()
+            .partition(|w| w.deadline <= now);
+        self.refreshes.waiting = wait;
+        for mut w in late {
+            for id in std::mem::take(&mut w.left) {
+                if let Some(f) = self.refreshes.flights.get(&id) {
+                    w.failed.push(deeper(&f.path, &w.path));
+                }
+            }
+            self.answer_waiting(out, w, now);
+        }
+    }
+
+    /// The connection `conn` of `peer` closed: its refreshes fail, and its `get`s wait no
+    /// more.
+    pub(super) fn refresh_peer_closed(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        peer: &str,
+        now: Instant,
+    ) {
+        self.refreshes.waiting.retain(|w| w.conn != conn);
+        self.refreshes.ended.retain(|(o, _, _), _| o != peer);
+        let gone: Vec<u64> = self
+            .refreshes
+            .flights
+            .iter()
+            .filter(|(_, f)| f.owner == peer)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.refresh_ended(out, id, false, now);
+        }
+    }
+}

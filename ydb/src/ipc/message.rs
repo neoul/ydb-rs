@@ -154,6 +154,9 @@ pub(crate) struct Reply {
     pub stale: Vec<String>,
     /// In the answer to `get`: the version of the datastore.
     pub version: Option<String>,
+    /// In the answer to `get`: the paths whose owner did not give fresh data
+    /// (docs/pull-read-design.md).
+    pub unrefreshed: Vec<String>,
 }
 
 /// What the hub tells a subscriber.
@@ -271,12 +274,26 @@ fn reply_from(v: &Value) -> Result<Reply, String> {
             })
             .collect::<Result<_, _>>()?,
     };
+    let unrefreshed = match v.get("unrefreshed") {
+        None => Vec::new(),
+        Some(l) => l
+            .as_list()
+            .ok_or("`unrefreshed` must be a list of paths")?
+            .iter()
+            .map(|p| {
+                p.as_str()
+                    .map(str::to_owned)
+                    .ok_or("`unrefreshed` must be a list of paths")
+            })
+            .collect::<Result<_, _>>()?,
+    };
     Ok(Reply {
         id,
         result,
         stale,
         version: opt_text(v, "version")?,
         detail,
+        unrefreshed,
     })
 }
 
@@ -415,6 +432,10 @@ impl Message {
                 if !reply.stale.is_empty() {
                     let l = reply.stale.iter().map(|p| Value::Scalar(p.clone()));
                     m.push(("stale".into(), Value::List(l.collect())));
+                }
+                if !reply.unrefreshed.is_empty() {
+                    let l = reply.unrefreshed.iter().map(|p| Value::Scalar(p.clone()));
+                    m.push(("unrefreshed".into(), Value::List(l.collect())));
                 }
             }
             Message::Notify { sub, notice } => {
@@ -571,6 +592,7 @@ mod tests {
                 result,
                 stale,
                 detail: None,
+                unrefreshed: Vec::new(),
             },
         };
         let notify = |notice| Message::Notify { sub: 4, notice };
@@ -584,6 +606,7 @@ mod tests {
                     on_lost: OnLost::Remove,
                     preempt: false,
                     restore: true,
+                    refresh_ms: None,
                 },
             ),
             request(
@@ -630,6 +653,7 @@ mod tests {
                 Operation::Get {
                     datastore: ds(),
                     path: p("/system"),
+                    timeout_ms: None,
                 },
             ),
             request(
@@ -651,6 +675,46 @@ mod tests {
                 },
             },
             request(None, Operation::Cancel { target: 7 }),
+            request(
+                Some(10),
+                Operation::Claim {
+                    datastore: ds(),
+                    path: p("/if"),
+                    priority: 0,
+                    on_lost: OnLost::Stale,
+                    preempt: true,
+                    restore: false,
+                    refresh_ms: Some(1000),
+                },
+            ),
+            request(
+                Some(11),
+                Operation::Get {
+                    datastore: ds(),
+                    path: p("/if"),
+                    timeout_ms: Some(200),
+                },
+            ),
+            Message::Request {
+                id: Some(12),
+                from: Some(p("hub.1")),
+                op: Operation::Refresh {
+                    datastore: ds(),
+                    path: p("/if/eth0"),
+                    timeout_ms: 200,
+                },
+            },
+            Message::Reply {
+                to: None,
+                reply: Reply {
+                    version: Some(p("v1")),
+                    id: 11,
+                    result: Ok(None),
+                    stale: Vec::new(),
+                    detail: None,
+                    unrefreshed: vec![p("/if/eth0"), p("/if/eth1")],
+                },
+            },
             reply(Some("a.1234"), 7, Ok(Some(doc())), Vec::new()),
             reply(
                 None,
@@ -786,6 +850,12 @@ mod tests {
             "type: request\nop: claim\ndatastore: main\npath: /a\non_lost: forget\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\npreempt: maybe\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\nrestore: 1\n",
+            "type: request\nop: claim\ndatastore: main\npath: /a\nrefresh_ms: soon\n",
+            "type: request\nid: 1\nop: get\ndatastore: main\npath: /a\ntimeout_ms: -1\n",
+            "type: request\nop: refresh\ndatastore: main\npath: /a\ntimeout_ms: 5\n",
+            "type: request\nid: 1\nop: refresh\ndatastore: main\npath: /a\n",
+            "type: reply\nid: 1\nstatus: ok\nunrefreshed: /a\n",
+            "type: reply\nid: 1\nstatus: ok\nunrefreshed: [[/a]]\n",
             "type: notify\nsub: 0\nkind: owner\ndatastore: main\npath: /a\n",
             "type: notify\nsub: 1\nkind: schema\ndigest: d1\nmore: true\n",
             "type: notify\nsub: 1\nkind: change\nedit: delete\ndatastore: main\npath: /a\nmore: true\n",
@@ -891,6 +961,7 @@ mod tests {
                 result: Err((Code::Invalid, "no".into())),
                 stale: Vec::new(),
                 detail: Some(Box::new(detail)),
+                unrefreshed: Vec::new(),
             },
         };
         let back = Message::from_text(
