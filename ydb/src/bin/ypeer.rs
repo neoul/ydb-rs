@@ -20,6 +20,8 @@ commands:
   watch PATTERN              print changes under PATTERN (* one segment, ** any);
                              `(more)` marks a part of a change that is not the last
   serve PATH [REPLY_YAML]    claim PATH and answer its calls (default: echo)
+  provide PATH COMMAND       claim PATH. When a peer reads it, run COMMAND with `sh -c`
+                             and write its output (YAML) at PATH
   lock                       lock the `any` datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
@@ -33,8 +35,10 @@ options:
                              what happens to the data when this peer is lost
                              (merge: default keep; serve: default stale)
       --no-initial           watch: do not print the current content first
-  -c, --count N              watch, serve: stop after N messages
-  -T, --timeout MS           call: time out (default 5000)
+  -c, --count N              watch, serve, provide: stop after N messages
+  -T, --timeout MS           call, get: time out (default 5000). get: the longest
+                             time that the hub waits for fresh data
+      --refresh MS           provide: run COMMAND at most once in this time (default 1000)
       --max-frame BYTES      largest message (default 16777216, at most 33554432)
   -h, --help";
 
@@ -76,6 +80,7 @@ struct Opts {
     initial: bool,
     count: Option<usize>,
     timeout: u64,
+    refresh: u64,
     max_frame: Option<usize>,
 }
 
@@ -110,6 +115,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         initial: true,
         count: None,
         timeout: 5000,
+        refresh: 1000,
         max_frame: None,
     };
     let mut rest = Vec::new();
@@ -134,6 +140,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "-T" | "--timeout" => {
                 o.timeout = val()?.parse().map_err(|_| "timeout must be a number")?
             }
+            "--refresh" => o.refresh = val()?.parse().map_err(|_| "refresh must be a number")?,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -211,9 +218,12 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "get" => {
-            let c = p.get(&inst, arg(0, "PATH")?)?;
+            let c = p.get_within(&inst, arg(0, "PATH")?, Duration::from_millis(o.timeout))?;
             for path in &c.stale {
                 eprintln!("ypeer: stale: {path}");
+            }
+            for path in &c.unrefreshed {
+                eprintln!("ypeer: unrefreshed: {path}");
             }
             match c.yaml {
                 Some(y) => print!("{y}"),
@@ -322,6 +332,26 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        "provide" => {
+            let (path, command) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
+            p.claim_refresh(
+                &inst,
+                path,
+                o.priority,
+                o.on_lost.as_deref().unwrap_or("stale"),
+                Duration::from_millis(o.refresh),
+            )?;
+            let mut n = 0usize;
+            while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
+                for i in p.poll(Duration::from_millis(200))? {
+                    if let Incoming::Refresh(r) = i {
+                        n += 1;
+                        println!("refresh {}", r.path);
+                        provide_once(&mut p, &inst, path, command, &r)?;
+                    }
+                }
+            }
+        }
         "call" => {
             let a = p.call(
                 &inst,
@@ -336,6 +366,40 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         other => return Err(format!("unknown command {other}\n{USAGE}").into()),
     }
     Ok(())
+}
+
+/// Run `command` for the refresh `r`, write its output at `path`, then answer.
+fn provide_once(
+    p: &mut Peer,
+    datastore: &str,
+    path: &str,
+    command: &str,
+    r: &ydb::IncomingCall,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let run = std::process::Command::new("sh")
+        .args(["-c", command])
+        .stderr(std::process::Stdio::inherit())
+        .output();
+    let output = match run {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) => {
+            let m = format!("the command failed: {}", o.status);
+            eprintln!("ypeer: {m}");
+            return Ok(p.respond_error(r, "denied", &m)?);
+        }
+        Err(e) => {
+            let m = format!("the command did not start: {e}");
+            eprintln!("ypeer: {m}");
+            return Ok(p.respond_error(r, "denied", &m)?);
+        }
+    };
+    if !output.trim().is_empty() {
+        if let Err(e) = p.merge(datastore, path, &output, false) {
+            eprintln!("ypeer: {e}");
+            return Ok(p.respond_error(r, "invalid", &e.to_string())?);
+        }
+    }
+    Ok(p.respond(r, None)?)
 }
 
 #[cfg(test)]

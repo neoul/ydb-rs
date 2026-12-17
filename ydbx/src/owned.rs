@@ -59,16 +59,22 @@ pub(crate) unsafe fn free<H, K>(p: *mut H) {
     }
 }
 
+/// What a [`ydbx_content`] keeps: the lists of `stale` and `unrefreshed`.
+pub(crate) type ContentLists = (Vec<*const c_char>, Vec<*const c_char>);
+
 pub(crate) fn content(c: &Content) -> *mut ydbx_content {
     let mut a = Arena::default();
     let stale: Vec<_> = c.stale.iter().map(|s| a.text(s)).collect();
+    let unrefreshed: Vec<_> = c.unrefreshed.iter().map(|s| a.text(s)).collect();
     let head = ydbx_content {
         yaml: a.opt(c.yaml.as_deref()),
         stale: stale.as_ptr(),
         stale_count: stale.len(),
         version: a.text(&c.version),
+        unrefreshed: unrefreshed.as_ptr(),
+        unrefreshed_count: unrefreshed.len(),
     };
-    Owned::new(head, a, stale).give()
+    Owned::new(head, a, (stale, unrefreshed)).give()
 }
 
 /// What the replies of one list of events point into.
@@ -86,7 +92,7 @@ impl Drop for Replies {
     fn drop(&mut self) {
         for c in self.contents.drain(..) {
             // SAFETY: `content` made it, and only this list has it.
-            unsafe { free::<_, Vec<*const c_char>>(c) }
+            unsafe { free::<_, ContentLists>(c) }
         }
         for p in self.peers.drain(..) {
             // SAFETY: `peers` made it, and only this list has it.
@@ -196,9 +202,14 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.path = a.text(&c.path);
                 e.yaml = a.opt(c.payload.as_deref());
             }
-            // A claim of the C API has no `refresh_ms`, so the hub sends no refresh to it
-            // (docs/pull-read-design.md).
-            Incoming::Refresh(_) => continue,
+            Incoming::Refresh(c) => {
+                e.kind = YDBX_EVENT_REFRESH;
+                e.id = c.id;
+                e.timeout_ms = c.timeout_ms;
+                e.from = a.text(&c.from);
+                e.datastore = a.text(&c.datastore);
+                e.path = a.text(&c.path);
+            }
             Incoming::Cancelled { from, id } => {
                 e.kind = YDBX_EVENT_CANCELLED;
                 e.id = *id;

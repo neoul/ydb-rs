@@ -129,7 +129,8 @@ A setting follows the datastore name of `yhub`, for example `-D NAME:schema=dev`
 options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore` (default
 `main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--io-threads` and `--persist-thread`
 ([hub-threads-design.md](hub-threads-design.md)), `--daemon`, `--pid-file`,
-`--log-file`, `--verbose`, `--preempt-grace` and the lease and heartbeat options. `yhub --help` shows all of them.
+`--log-file`, `--verbose`, `--preempt-grace`, `--refresh-min`
+([pull-read-design.md](pull-read-design.md)) and the lease and heartbeat options. `yhub --help` shows all of them.
 
 ### Operations
 
@@ -420,7 +421,8 @@ or below the path has `refresh_ms`, the hub first asks its owner for fresh data
 - `unrefreshed` in the `reply` lists the paths whose owner did not give fresh data: it refused,
   it did not answer in time, or it was lost. The content at these paths is from before.
 - `refresh_ms` of a `claim` (1 or more, else `bad_value`) is the shortest time between two
-  refreshes of the claim. The hub uses at least its own setting `refresh_min_ms` (100).
+  refreshes of the claim. The hub uses at least its own setting `refresh_min_ms` (100,
+  `yhub --refresh-min`).
 - The hub sends `refresh` to the owner with the path and the time that is left. The owner
   writes the data with `edit`, then answers with a `reply` to the hub. A peer that sends
   `refresh` to the hub gets `bad_request`. The hub sends `cancel` when the time is over.

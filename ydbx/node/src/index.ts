@@ -215,13 +215,19 @@ export class Peer {
   // With `preempt: false`, the claim that the peer makes again after a loss does not take
   // the path from an owner that is alive. An event of the kind "owner" tells the state.
   // A hub that started a short time ago follows the priority (YDBX_NO_PREEMPT of ydbx.h).
+  // With `refreshMs` (1 or more), a get of the data asks this peer for fresh data first, at
+  // most once in this time. An event of the kind "refresh" asks: write the data, then
+  // respond (docs/pull-read-design.md).
   claim(
     datastore: string,
     path: string,
-    options: { priority?: number; onLost?: OnLost; preempt?: boolean } = {},
+    options: { priority?: number; onLost?: OnLost; preempt?: boolean; refreshMs?: number } = {},
   ): Promise<void> {
-    const { priority = 0, onLost = "stale", preempt = true } = options;
-    return this.#do("claim", [datastore, path, priority, onLost, preempt]);
+    const { priority = 0, onLost = "stale", preempt = true, refreshMs } = options;
+    if (refreshMs !== undefined && !(refreshMs >= 1)) {
+      return Promise.reject(refuse("invalid", "refreshMs must be 1 or more"));
+    }
+    return this.#do("claim", [datastore, path, priority, onLost, preempt, refreshMs ?? 0]);
   }
   unclaim(datastore: string, path: string): Promise<void> {
     return this.#do("unclaim", [datastore, path]);
@@ -256,8 +262,14 @@ export class Peer {
     return this.#do("edit", [datastore, changes, options]);
   }
 
-  get(datastore: string, path: string): Promise<Content> {
-    return this.#do("get", [datastore, path]);
+  // The hub waits up to `timeoutMs` (1 or more, default 5000) for fresh data from the
+  // owners. `unrefreshed` of the content names the paths without it.
+  get(datastore: string, path: string, options: { timeoutMs?: number } = {}): Promise<Content> {
+    const { timeoutMs } = options;
+    if (timeoutMs !== undefined && !(timeoutMs >= 1)) {
+      return Promise.reject(refuse("invalid", "timeoutMs must be 1 or more"));
+    }
+    return this.#do("get", [datastore, path, timeoutMs ?? 0]);
   }
   datastores(): Promise<Datastore[]> {
     return this.#do("datastores", []);
@@ -297,11 +309,15 @@ export class Peer {
     return this.#do("call", [datastore, path, yaml, options.timeoutMs ?? 5000], options.signal);
   }
   respond(call: Event, yaml: string | null = null): Promise<void> {
-    if (call.kind !== "call") return Promise.reject(refuse("invalid", "the event is not a call"));
+    if (call.kind !== "call" && call.kind !== "refresh") {
+      return Promise.reject(refuse("invalid", "the event is not a call or a refresh"));
+    }
     return this.#do("respond", [call.from, call.id, yaml]);
   }
   respondError(call: Event, code: string, message: string): Promise<void> {
-    if (call.kind !== "call") return Promise.reject(refuse("invalid", "the event is not a call"));
+    if (call.kind !== "call" && call.kind !== "refresh") {
+      return Promise.reject(refuse("invalid", "the event is not a call or a refresh"));
+    }
     return this.#do("respondError", [call.from, call.id, code, message]);
   }
 }

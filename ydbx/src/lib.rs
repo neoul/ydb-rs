@@ -344,6 +344,29 @@ pub unsafe extern "C" fn ydbx_claim(
     })
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_claim_refresh(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    path: *const c_char,
+    priority: i64,
+    on_lost: c_int,
+    flags: c_uint,
+    refresh_ms: u64,
+) -> ydbx_status {
+    with(peer, |p| {
+        p.claim_refresh_with(
+            text(datastore, "datastore")?,
+            text(path, "path")?,
+            priority,
+            on_lost_name(on_lost)?,
+            flags & YDBX_NO_PREEMPT == 0,
+            Duration::from_millis(refresh_ms),
+        )?;
+        Ok(())
+    })
+}
+
 /// A function with a datastore and a path.
 macro_rules! on_path {
     ($name:ident, $method:ident) => {
@@ -474,7 +497,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             priority: r.priority,
             on_lost: on_lost_name(r.on_lost)?.into(),
             preempt: r.flags & YDBX_NO_PREEMPT == 0,
-            refresh: None,
+            refresh: (r.refresh_ms > 0).then(|| Duration::from_millis(r.refresh_ms)),
         },
         YDBX_REQ_UNCLAIM => Request::Unclaim {
             datastore: datastore()?,
@@ -516,7 +539,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         YDBX_REQ_GET => Request::Get {
             datastore: datastore()?,
             path: path()?,
-            timeout: None,
+            timeout: (r.timeout_ms > 0).then(|| Duration::from_millis(r.timeout_ms)),
         },
         YDBX_REQ_CALL => Request::Call {
             datastore: datastore()?,
@@ -547,6 +570,7 @@ pub unsafe extern "C" fn ydbx_request_init(r: *mut ydbx_request, kind: c_int) {
             flags: 0,
             sub: 0,
             timeout_ms: 5000,
+            refresh_ms: 0,
         };
     }
 }
@@ -613,7 +637,27 @@ pub unsafe extern "C" fn ydbx_get(
 
 #[no_mangle]
 pub unsafe extern "C" fn ydbx_content_free(content: *mut ydbx_content) {
-    owned::free::<_, Vec<*const c_char>>(content)
+    owned::free::<_, owned::ContentLists>(content)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_get_within(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    path: *const c_char,
+    timeout_ms: u64,
+    content: *mut *mut ydbx_content,
+) -> ydbx_status {
+    with(peer, |p| {
+        let slot = out(content, std::ptr::null_mut())?;
+        let c = p.get_within(
+            text(datastore, "datastore")?,
+            text(path, "path")?,
+            Duration::from_millis(timeout_ms),
+        )?;
+        *slot = owned::content(&c);
+        Ok(())
+    })
 }
 
 #[no_mangle]

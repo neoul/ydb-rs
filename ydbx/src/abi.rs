@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_int, c_uint};
 
-pub const YDBX_ABI_VERSION: u32 = 6;
+pub const YDBX_ABI_VERSION: u32 = 7;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_LOCAL: u32 = 2;
 pub const YDBX_NO_INITIAL: u32 = 4;
@@ -34,6 +34,7 @@ pub enum ydbx_event_kind {
     YDBX_EVENT_LOST,
     YDBX_EVENT_CONNECTED,
     YDBX_EVENT_OWNER,
+    YDBX_EVENT_REFRESH,
 }
 
 #[repr(C)]
@@ -79,6 +80,7 @@ pub struct ydbx_request {
     pub flags: c_uint,
     pub sub: u64,
     pub timeout_ms: u64,
+    pub refresh_ms: u64,
 }
 
 #[repr(C)]
@@ -125,6 +127,8 @@ pub struct ydbx_content {
     pub stale: *const *const c_char,
     pub stale_count: usize,
     pub version: *const c_char,
+    pub unrefreshed: *const *const c_char,
+    pub unrefreshed_count: usize,
 }
 
 #[repr(C)]

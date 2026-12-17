@@ -148,6 +148,9 @@ type Content struct {
 	Found   bool // false: nothing at the path
 	Stale   []string
 	Version string
+	// Unrefreshed names the paths whose owner gave no fresh data for this get
+	// (docs/pull-read-design.md).
+	Unrefreshed []string
 }
 
 // Kind of an Event. It says which fields are set (ydbx_event_kind of ydbx.h).
@@ -166,6 +169,9 @@ const (
 	Connected Kind = C.YDBX_EVENT_CONNECTED
 	// Owner tells the state of a claim of the peer: Event.Owner, Datastore and Path.
 	Owner Kind = C.YDBX_EVENT_OWNER
+	// Refresh asks for fresh data at Path, because a peer reads it. Write the data, then
+	// answer with Respond or RespondError. Only a claim with ClaimOptions.Refresh gets it.
+	Refresh Kind = C.YDBX_EVENT_REFRESH
 )
 
 // Event is what arrived without a call.
@@ -219,7 +225,8 @@ type Request struct {
 	NoInitial             bool // ReqSubscribe: no data of now
 	Local                 bool // ReqSubscribe: keep the data in the peer, for Read
 	Sub                   uint64
-	Timeout               time.Duration // ReqCall, 0: 5 s
+	Timeout               time.Duration // ReqCall and ReqGet, 0: 5 s
+	Refresh               time.Duration // ReqClaim: see ClaimOptions
 }
 
 // Reply is the reply to a Request. Err is nil when the request did what it says.
@@ -245,16 +252,16 @@ type PeerSummary struct {
 
 // Peer is a connection to the hub. Close it after use.
 type Peer struct {
-	mu       sync.Mutex
+	mu        sync.Mutex
 	id, hubID string
 	lease     time.Duration
 	offline   bool
-	requests []*request
-	closed   bool
-	err      error
-	inbox    []Event
-	lost     bool
-	wake     [2]int
+	requests  []*request
+	closed    bool
+	err       error
+	inbox     []Event
+	lost      bool
+	wake      [2]int
 
 	// only the goroutine that owns the peer uses it
 	pending map[uint64]chan Reply
@@ -446,6 +453,7 @@ func contentOf(c *C.ydbx_content) Content {
 	return Content{
 		YAML: C.GoString(c.yaml), Found: c.yaml != nil,
 		Stale: texts(c.stale, c.stale_count), Version: C.GoString(c.version),
+		Unrefreshed: texts(c.unrefreshed, c.unrefreshed_count),
 	}
 }
 
@@ -515,6 +523,7 @@ func (p *Peer) start(ctx context.Context, r Request,
 	}
 	request.sub = C.uint64_t(r.Sub)
 	request.timeout_ms = C.uint64_t(r.Timeout.Milliseconds())
+	request.refresh_ms = C.uint64_t(r.Refresh.Milliseconds())
 	if s.bad {
 		return 0, nil, s.err()
 	}
@@ -671,11 +680,14 @@ func (p *Peer) Claim(datastore, path string, priority int64, onLost OnLost) erro
 
 // ClaimOptions are the options of ClaimWith. With NoPreempt, the claim that the peer makes
 // again after a loss does not take the path from an owner that is alive. A hub that started
-// a short time ago follows the priority (YDBX_NO_PREEMPT of ydbx.h).
+// a short time ago follows the priority (YDBX_NO_PREEMPT of ydbx.h). With Refresh, a get of
+// the data asks this peer for fresh data first, at most once in this time: an event of the
+// kind Refresh asks (docs/pull-read-design.md). 0: no refresh.
 type ClaimOptions struct {
 	Priority  int64
 	OnLost    OnLost // the zero value is OnLostStale
 	NoPreempt bool
+	Refresh   time.Duration
 }
 
 // ClaimWith is Claim with options.
@@ -685,6 +697,10 @@ func (p *Peer) ClaimWith(datastore, path string, o ClaimOptions) error {
 		flags = C.YDBX_NO_PREEMPT
 	}
 	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
+		if o.Refresh > 0 {
+			return C.ydbx_claim_refresh(peer, d, at, C.int64_t(o.Priority), o.OnLost.c(),
+				flags, C.uint64_t(o.Refresh.Milliseconds()))
+		}
 		return C.ydbx_claim(peer, d, at, C.int64_t(o.Priority), o.OnLost.c(), flags)
 	})
 }
@@ -776,12 +792,18 @@ func (p *Peer) Edit(datastore string, changes []Change, opts ...EditOption) erro
 	})
 }
 
-// Get reads the data at path.
+// Get reads the data at path. The hub waits up to 5 s for fresh data from the owners.
 func (p *Peer) Get(datastore, path string) (Content, error) {
+	return p.GetWithin(datastore, path, callTimeout)
+}
+
+// GetWithin is Get that waits up to timeout for fresh data from the owners.
+// Content.Unrefreshed names the paths that got none.
+func (p *Peer) GetWithin(datastore, path string, timeout time.Duration) (Content, error) {
 	var content Content
 	err := p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
 		var out *C.ydbx_content
-		status := C.ydbx_get(peer, d, at, &out)
+		status := C.ydbx_get_within(peer, d, at, C.uint64_t(timeout.Milliseconds()), &out)
 		if status == C.YDBX_OK {
 			content = contentOf(out)
 			C.ydbx_content_free(out)
@@ -959,8 +981,8 @@ func (p *Peer) call(ctx context.Context, datastore, path, yaml string,
 
 // Respond answers a Called event. An empty yaml is a reply without data.
 func (p *Peer) Respond(call Event, yaml string) error {
-	if call.Kind != Called {
-		return invalid("the event is not a call")
+	if call.Kind != Called && call.Kind != Refresh {
+		return invalid("the event is not a call or a refresh")
 	}
 	var s cstrings
 	defer s.free()
@@ -975,8 +997,8 @@ func (p *Peer) Respond(call Event, yaml string) error {
 
 // RespondError answers a Called event with a failure.
 func (p *Peer) RespondError(call Event, code, message string) error {
-	if call.Kind != Called {
-		return invalid("the event is not a call")
+	if call.Kind != Called && call.Kind != Refresh {
+		return invalid("the event is not a call or a refresh")
 	}
 	var s cstrings
 	defer s.free()

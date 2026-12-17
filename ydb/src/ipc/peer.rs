@@ -1556,12 +1556,25 @@ impl Peer {
         on_lost: &str,
         every: Duration,
     ) -> Result<()> {
+        self.claim_refresh_with(datastore, path, priority, on_lost, true, every)
+    }
+
+    /// [`Peer::claim_refresh`] with `preempt`, as [`Peer::claim_with`] has it.
+    pub fn claim_refresh_with(
+        &mut self,
+        datastore: &str,
+        path: &str,
+        priority: i64,
+        on_lost: &str,
+        preempt: bool,
+        every: Duration,
+    ) -> Result<()> {
         self.run(Request::Claim {
             datastore: datastore.into(),
             path: path.into(),
             priority,
             on_lost: on_lost.into(),
-            preempt: true,
+            preempt,
             refresh: Some(every),
         })
     }

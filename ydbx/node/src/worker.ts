@@ -104,6 +104,7 @@ function fields(op: string, args: any[]): Record<string, unknown> {
         priority,
         on_lost: position(ON_LOST, onLost),
         flags: preempt === false ? 8 : 0,
+        refresh_ms: count(args[5] ?? 0),
       };
     }
     case "lock":
@@ -113,8 +114,9 @@ function fields(op: string, args: any[]): Record<string, unknown> {
     case "validate":
       return { datastore: text(datastore) };
     case "unclaim":
-    case "get":
       return { datastore: text(datastore), path: text(path) };
+    case "get":
+      return { datastore: text(datastore), path: text(path), timeout_ms: count(args[2] ?? 0) };
     case "edit": {
       const [, changes, options] = args as [string, Change[], EditOptions];
       const list = changes.map((change) => ({
@@ -162,12 +164,18 @@ function request(op: string, args: unknown[]): Record<string, unknown> {
     flags: 0,
     sub: 0,
     timeout_ms: 0,
+    refresh_ms: 0,
     ...fields(op, args),
   };
 }
 
 function contentOf(found: any) {
-  return { yaml: found.yaml, stale: array(found.stale, "str", found.stale_count), version: found.version ?? "" };
+  return {
+    yaml: found.yaml,
+    stale: array(found.stale, "str", found.stale_count),
+    version: found.version ?? "",
+    unrefreshed: array(found.unrefreshed, "str", found.unrefreshed_count),
+  };
 }
 
 function content(pointer: unknown) {

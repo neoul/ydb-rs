@@ -628,3 +628,86 @@ fn ypeer_takes_a_max_frame_up_to_32_mib() {
         assert!(err(&o).contains("max"), "{bad}: {}", err(&o));
     }
 }
+
+/// `ypeer provide` in the background, with `args` after the address.
+fn provide(d: &Dir, args: &[&str]) -> Child {
+    let c = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "provide"])
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    c
+}
+
+#[test]
+fn ypeer_provide_writes_the_output_of_its_command_on_each_get() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let count = d.path("count");
+    let cmd = format!(
+        "echo x >> {0}; echo \"rx: $(wc -l < {0})\"",
+        count.display()
+    );
+    let s = provide(&d, &["/stats", &cmd, "--refresh", "1", "-c", "2"]);
+    let o = peer(&d, &["get", "/stats"]);
+    assert_eq!(out(&o).trim(), "rx: 1", "{}", err(&o));
+    std::thread::sleep(Duration::from_millis(150));
+    let o = peer(&d, &["get", "/stats/rx"]);
+    assert_eq!(out(&o).trim(), "2", "{}", err(&o));
+    let o = s.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "refresh /stats\nrefresh /stats/rx\n");
+}
+
+#[test]
+fn ypeer_get_names_the_paths_that_are_not_refreshed() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let mut s = provide(&d, &["/stats", "exit 3", "--refresh", "1"]);
+    let o = peer(&d, &["get", "/stats"]);
+    assert!(
+        err(&o).contains("ypeer: unrefreshed: /stats"),
+        "{}",
+        err(&o)
+    );
+    let _ = s.kill();
+    let _ = s.wait();
+}
+
+#[test]
+fn ypeer_provide_needs_a_command() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let o = peer(&d, &["provide", "/stats"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("COMMAND"), "{}", err(&o));
+    let o = peer(&d, &["provide", "/stats", "true", "--refresh", "soon"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("refresh"), "{}", err(&o));
+}
+
+#[test]
+fn yhub_refresh_min_keeps_the_provider_from_being_asked_again() {
+    let d = Dir::new();
+    let _h = hub(&d, &["--refresh-min", "60000"]);
+    let count = d.path("count");
+    let cmd = format!(
+        "echo x >> {0}; echo \"rx: $(wc -l < {0})\"",
+        count.display()
+    );
+    let mut s = provide(&d, &["/stats", &cmd, "--refresh", "1"]);
+    peer(&d, &["get", "/stats"]);
+    std::thread::sleep(Duration::from_millis(150));
+    let o = peer(&d, &["get", "/stats/rx"]);
+    assert_eq!(out(&o).trim(), "1", "{}", err(&o));
+    let _ = s.kill();
+    let _ = s.wait();
+    let bad = Command::new(env!("CARGO_BIN_EXE_yhub"))
+        .args(["--refresh-min", "soon"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+}

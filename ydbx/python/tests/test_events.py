@@ -75,6 +75,36 @@ class EventTest(HubTest):
         with self.assertRaises(ValueError):
             p.poll(-1)
 
+    def test_a_get_asks_the_provider_for_fresh_data(self):
+        p, ui = self.peer("p"), self.peer("ui")
+        with self.assertRaises(ydbx.Remote):
+            p.claim_refresh("main", "/stats", every=0)
+        p.claim_refresh("main", "/stats", every=0.001)
+
+        def provide():
+            for answer in ("fresh", "refuse"):
+                e = self.next(p, "refresh")
+                self.assertEqual((e.datastore, e.path, e.yaml), ("main", "/stats", None))
+                if answer == "fresh":
+                    p.merge("main", "/stats", "rx: 5")
+                    p.respond(e)
+                else:
+                    p.respond_error(e, "denied", "no counters")
+
+        t = threading.Thread(target=provide)
+        t.start()
+        c = ui.get("main", "/stats")
+        self.assertEqual((c.yaml.strip(), c.unrefreshed), ("rx: 5", []))
+        time.sleep(0.15)
+        c = ui.get("main", "/stats", timeout=2.0)
+        self.assertEqual((c.yaml.strip(), c.unrefreshed), ("rx: 5", ["/stats"]))
+        t.join()
+        with self.assertRaises(ydbx.Remote):
+            ui.get("main", "/stats", timeout=0)
+        id = p.start("claim", "main", "/other", refresh=1.0)
+        reply = self.next(p, "reply")
+        self.assertEqual((reply.id, reply.reply.error), (id, None))
+
     def test_call(self):
         p, ui = self.peer("p"), self.peer("ui")
         p.claim("main", "/x")
