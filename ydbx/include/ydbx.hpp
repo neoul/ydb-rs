@@ -2,16 +2,23 @@
 //
 // A failure is an exception. Objects free what they hold. One thread uses a Peer at a
 // time. A Peer that was moved from refuses each call with Invalid.
+//
+// Two ways to get events: poll() gives a list, or serve() calls a Callback for each event
+// (docs/callback-design.md). A Callback cannot call a function that waits for the hub: it
+// gets InCallback. It can call start(), respond() and the other functions that do not wait.
 #ifndef YDBX_HPP
 #define YDBX_HPP
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -206,6 +213,12 @@ struct Event {
     bool more = false;
 };
 
+class Peer;
+
+// A function that serve() calls for an event: the Peer that serves it, and the event. An
+// exception of it comes out of serve().
+using Callback = std::function<void(Peer &, const Event &)>;
+
 namespace detail {
 
 inline Content content(const ydbx_content &c) {
@@ -237,6 +250,165 @@ inline Reply reply(const ydbx_reply &r) {
     return out;
 }
 
+inline Event event(const ydbx_event &e) {
+    Event out{static_cast<Kind>(e.kind), e.sub, e.id, std::chrono::milliseconds(e.timeout_ms),
+              text(e.from), text(e.datastore), text(e.path), optional(e.yaml), text(e.code),
+              text(e.message), std::nullopt, e.owner != 0, e.more != 0};
+    if (e.reply)
+        out.reply = reply(*e.reply);
+    return out;
+}
+
+struct Callbacks;
+
+// A Callback, as the C library has it: its address is the `arg` of the C function.
+struct Slot : std::enable_shared_from_this<Slot> {
+    Callbacks *state = nullptr;
+    Callback f; // empty: the Callback of the peer gets the event
+    bool of_peer = false;
+};
+
+// `path` is `at` or below it.
+inline bool below(const std::string &path, const std::string &at) {
+    return at == "/" || path == at ||
+           (path.size() > at.size() && path.compare(0, at.size(), at) == 0 &&
+            path[at.size()] == '/');
+}
+
+// The Callbacks of one Peer. It keeps a Callback while the C library can call it, so it
+// follows the routes of the C library (ydbx/src/serve.rs).
+struct Callbacks {
+    Peer *owner = nullptr;
+    bool serving = false;
+    bool closed = false; // a Callback destroyed the Peer
+    std::exception_ptr error;
+    std::shared_ptr<Slot> peer;
+    struct Started {
+        std::shared_ptr<Slot> slot;
+        RequestKind kind;
+        std::uint64_t sub;
+        std::string datastore, path;
+    };
+    std::map<std::uint64_t, Started> started;
+    std::map<std::uint64_t, std::shared_ptr<Slot>> subs;
+    std::vector<std::tuple<std::string, std::string, std::shared_ptr<Slot>>> claims;
+    std::map<std::pair<std::string, std::uint64_t>, std::shared_ptr<Slot>> calls;
+    // The C library finds the routes of all events before the first Callback. So a route
+    // that a Callback removes stays until serve() returns.
+    std::vector<std::shared_ptr<Slot>> dropped;
+
+    std::shared_ptr<Slot> slot(Callback f, bool of_peer = false) {
+        auto s = std::make_shared<Slot>();
+        s->state = this;
+        s->f = std::move(f);
+        s->of_peer = of_peer;
+        return s;
+    }
+    void drop(std::shared_ptr<Slot> s) {
+        if (s && serving)
+            dropped.push_back(std::move(s));
+    }
+    void forget_sub(std::uint64_t sub) {
+        auto it = subs.find(sub);
+        if (it != subs.end()) {
+            drop(std::move(it->second));
+            subs.erase(it);
+        }
+    }
+    void forget_claim(const std::string &datastore, const std::string &path) {
+        for (auto it = claims.begin(); it != claims.end();) {
+            if (std::get<0>(*it) == datastore && std::get<1>(*it) == path) {
+                drop(std::move(std::get<2>(*it)));
+                it = claims.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    // An answer to a call or a refresh was sent, or the call was cancelled.
+    void answered(const std::string &from, std::uint64_t id) {
+        auto it = calls.find({from, id});
+        if (it != calls.end()) {
+            drop(std::move(it->second));
+            calls.erase(it);
+        }
+    }
+    // The claim with the longest path that contains `path`.
+    std::shared_ptr<Slot> claim_of(const std::string &datastore, const std::string &path) const {
+        const std::tuple<std::string, std::string, std::shared_ptr<Slot>> *found = nullptr;
+        for (const auto &c : claims)
+            if (std::get<0>(c) == datastore && below(path, std::get<1>(c)) &&
+                (!found || std::get<1>(c).size() > std::get<1>(*found).size()))
+                found = &c;
+        return found ? std::get<2>(*found) : nullptr;
+    }
+    void start(std::uint64_t id, const Request &r, std::shared_ptr<Slot> s) {
+        if (r.kind == RequestKind::Subscribe && s)
+            subs[id] = s;
+        if (r.kind == RequestKind::Claim) {
+            forget_claim(r.datastore, r.path);
+            if (s)
+                claims.emplace_back(r.datastore, r.path, s);
+        }
+        if (s)
+            started[id] = {std::move(s), r.kind, r.sub, r.datastore, r.path};
+    }
+    // Keep the routes as the C library does. `to` is the Slot that the C library called,
+    // or null for an event of poll().
+    void route(const Event &e, Slot *to) {
+        switch (e.kind) {
+        case Kind::Call:
+            if (to) {
+                if (!to->of_peer)
+                    calls[{e.from, e.id}] = to->shared_from_this();
+            } else if (auto c = claim_of(e.datastore, e.path)) {
+                calls[{e.from, e.id}] = c;
+            }
+            break;
+        case Kind::Cancelled: answered(e.from, e.id); break;
+        case Kind::Reply: {
+            auto it = started.find(e.id);
+            if (it == started.end())
+                break;
+            Started s = std::move(it->second);
+            started.erase(it);
+            const bool ok = e.reply && e.reply->ok();
+            if (s.kind == RequestKind::Subscribe && !ok)
+                forget_sub(e.id);
+            else if (s.kind == RequestKind::Claim && !ok)
+                forget_claim(s.datastore, s.path);
+            else if (s.kind == RequestKind::Unsubscribe && ok)
+                forget_sub(s.sub);
+            else if (s.kind == RequestKind::Unclaim && ok)
+                forget_claim(s.datastore, s.path);
+            drop(std::move(s.slot));
+            break;
+        }
+        default: break;
+        }
+    }
+};
+
+// The C function of each Slot. No exception goes into the C library: serve() throws the
+// first one again, and the other events of that serve() get no Callback.
+inline void serve_event(ydbx_peer *, const ydbx_event *raw, void *arg) noexcept {
+    Slot *to = static_cast<Slot *>(arg);
+    Callbacks *s = to->state;
+    try {
+        const Event e = event(*raw);
+        s->route(e, to);
+        if (s->error || s->closed)
+            return;
+        if (to->f)
+            to->f(*s->owner, e);
+        else if (s->peer && s->peer->f)
+            s->peer->f(*s->owner, e);
+    } catch (...) {
+        if (!s->error)
+            s->error = std::current_exception();
+    }
+}
+
 inline std::vector<ydbx_change> changes(const std::vector<Change> &from) {
     std::vector<ydbx_change> list;
     list.reserve(from.size());
@@ -250,7 +422,9 @@ inline std::vector<ydbx_change> changes(const std::vector<Change> &from) {
 // A connection to the hub.
 class Peer {
 public:
-    Peer(const std::string &addr, const std::string &name, const Options &options = {}) {
+    Peer(const std::string &addr, const std::string &name, const Options &options = {})
+        : state_(new detail::Callbacks) {
+        state_->owner = this;
         ydbx_options o;
         ydbx_options_init(&o, detail::c(name));
         o.provider = options.provider;
@@ -264,6 +438,23 @@ public:
         detail::check(ydbx_connect(detail::c(addr), &o, &peer));
         peer_.reset(peer);
     }
+    Peer(Peer &&other) noexcept
+        : state_(std::move(other.state_)), peer_(std::move(other.peer_)) {
+        if (state_)
+            state_->owner = this;
+    }
+    Peer &operator=(Peer &&other) noexcept {
+        if (this != &other) {
+            release();
+            state_ = std::move(other.state_);
+            peer_ = std::move(other.peer_);
+            if (state_)
+                state_->owner = this;
+        }
+        return *this;
+    }
+    // A Callback can destroy its Peer. The peer closes when serve() returns.
+    ~Peer() { release(); }
 
     // The fd for an event loop. When it is readable, call poll().
     int fd() const { return ydbx_fd(open()); }
@@ -296,6 +487,7 @@ public:
     }
     void unclaim(const std::string &datastore, const std::string &path) {
         detail::check(ydbx_unclaim(peer_.get(), detail::c(datastore), detail::c(path)));
+        state_->forget_claim(datastore, path);
     }
     void lock(const std::string &datastore) {
         detail::check(ydbx_lock(peer_.get(), detail::c(datastore)));
@@ -388,7 +580,10 @@ public:
         detail::Owned<ydbx_content, ydbx_content_free> found(out);
         return detail::content(*found);
     }
-    void unsubscribe(std::uint64_t sub) { detail::check(ydbx_unsubscribe(peer_.get(), sub)); }
+    void unsubscribe(std::uint64_t sub) {
+        detail::check(ydbx_unsubscribe(peer_.get(), sub));
+        state_->forget_sub(sub);
+    }
 
     // Ask the owner of `path`. The reply is YAML text, or none.
     std::optional<std::string> call(
@@ -404,15 +599,23 @@ public:
     }
     void respond(const Event &call, const std::optional<std::string> &yaml = std::nullopt) {
         detail::check(ydbx_respond(peer_.get(), caller(call), call.id, detail::c(yaml)));
+        state_->answered(call.from, call.id);
     }
     void respond_error(const Event &call, const std::string &code, const std::string &message) {
         detail::check(ydbx_respond_error(peer_.get(), caller(call), call.id,
                                          detail::c(code), detail::c(message)));
+        state_->answered(call.from, call.id);
     }
 
     // Send a request and return its id at once. The reply is an event of Kind::Reply
     // from poll(). The id of a Subscribe request is the number of the subscription.
-    std::uint64_t start(const Request &request) {
+    std::uint64_t start(const Request &request) { return start(request, Callback()); }
+    // start(), and serve() calls `callback` for the events of the request: the reply, the
+    // events of a subscription, and the calls, refreshes and owner events of a claim at its
+    // path or below (the claim with the longest path gets them). An empty `callback` is
+    // none: the Callback of the peer gets the events. The Peer keeps `callback` while the
+    // request can get events.
+    std::uint64_t start(const Request &request, Callback callback) {
         const std::vector<ydbx_change> list = detail::changes(request.changes);
         ydbx_request r;
         ydbx_request_init(&r, static_cast<int>(request.kind));
@@ -430,8 +633,18 @@ public:
         r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());
         if (request.refresh)
             r.refresh_ms = static_cast<std::uint64_t>(request.refresh->count());
+        std::shared_ptr<detail::Slot> slot;
+        if (callback)
+            slot = state_->slot(std::move(callback));
+        else if (request.kind == RequestKind::Unsubscribe || request.kind == RequestKind::Unclaim)
+            slot = state_->slot({}); // the Peer sees the reply, so it can drop the old route
+        if (slot) {
+            r.callback = detail::serve_event;
+            r.arg = slot.get();
+        }
         std::uint64_t id = 0;
-        detail::check(ydbx_start(peer_.get(), &r, &id));
+        detail::check(ydbx_start(open(), &r, &id));
+        state_->start(id, request, std::move(slot));
         return id;
     }
     // Drop a call that waits for its reply, and tell the hub.
@@ -445,17 +658,48 @@ public:
         detail::Owned<ydbx_events, ydbx_events_free> found(out);
         std::vector<Event> list;
         for (std::size_t i = 0; i < found->count; i++) {
-            const ydbx_event &e = found->items[i];
-            list.push_back({static_cast<Kind>(e.kind), e.sub, e.id,
-                            std::chrono::milliseconds(e.timeout_ms), detail::text(e.from),
-                            detail::text(e.datastore), detail::text(e.path),
-                            detail::optional(e.yaml), detail::text(e.code),
-                            detail::text(e.message), std::nullopt, e.owner != 0,
-                            e.more != 0});
-            if (e.reply)
-                list.back().reply = detail::reply(*e.reply);
+            list.push_back(detail::event(found->items[i]));
+            state_->route(list.back(), nullptr);
         }
         return list;
+    }
+
+    // The Callback of the events that no request gets. An empty one is none: serve() drops
+    // those events, and answers a call or a refresh with the error no_handler.
+    void set_callback(Callback callback) {
+        ydbx_peer *peer = open();
+        std::shared_ptr<detail::Slot> slot;
+        if (callback) {
+            slot = state_->slot(std::move(callback), true);
+            detail::check(ydbx_set_callback(peer, detail::serve_event, slot.get()));
+        } else {
+            detail::check(ydbx_set_callback(peer, nullptr, nullptr));
+        }
+        state_->drop(std::exchange(state_->peer, std::move(slot)));
+    }
+
+    // Call the Callbacks for at most `max` events that arrived (0: all). It does not wait.
+    // It returns the number of events. Call it when fd() is readable.
+    std::size_t serve(std::size_t max = 0) {
+        ydbx_peer *peer = open();
+        detail::Callbacks *s = state_.get();
+        std::size_t served = 0;
+        if (s->serving) { // in a Callback: InCallback
+            detail::check(ydbx_serve(peer, max, &served));
+            return served;
+        }
+        s->serving = true;
+        const ydbx_status status = ydbx_serve(peer, max, &served);
+        // a Callback can destroy this Peer: use only `s` from here
+        s->serving = false;
+        s->dropped.clear();
+        std::exception_ptr error = std::exchange(s->error, nullptr);
+        if (s->closed)
+            delete s;
+        if (error)
+            std::rethrow_exception(error);
+        detail::check(status);
+        return served;
     }
 
 private:
@@ -472,7 +716,18 @@ private:
             throw Invalid(YDBX_INVALID, "the peer was moved from");
         return peer_.get();
     }
+    // Close the peer, then free the Callbacks. In serve(), serve() frees them.
+    void release() noexcept {
+        if (state_ && state_->serving) {
+            state_->closed = true;
+            (void)state_.release();
+        }
+        peer_.reset();
+        state_.reset();
+    }
 
+    // state_ is first, so the peer closes before its Callbacks go
+    std::unique_ptr<detail::Callbacks> state_;
     detail::Owned<ydbx_peer, ydbx_close> peer_;
 };
 

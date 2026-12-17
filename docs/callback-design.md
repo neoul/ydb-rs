@@ -141,6 +141,40 @@ static int on_ydb(struct thread *t)
 The fd of the peer already contains the write to the socket and the timers, so the program
 adds no write and no timer for the peer.
 
+## C++
+
+`ydbx.hpp` wraps the functions above. A `ydbx::Callback` is
+`std::function<void(Peer &, const Event &)>`, so a lambda with its captured values takes the
+place of `arg`:
+
+```cpp
+peer.start(request, [this](ydbx::Peer &peer, const ydbx::Event &e) { on_reply(e); });
+peer.set_callback([](ydbx::Peer &, const ydbx::Event &e) { /* the other events */ });
+peer.serve(32); // when peer.fd() is readable
+```
+
+- The `Peer` keeps a `Callback` while the C library can call it. Then it frees the
+  `Callback` and the values that it captured. The `Peer` follows the routes of
+  `ydbx/src/serve.rs` for this:
+  - a request: until its reply;
+  - a subscription: until a failed reply, or an `unsubscribe` that succeeds;
+  - a claim: until a failed reply, an `unclaim` that succeeds, or a new claim of the same path;
+  - a call to a claim: until the answer or the cancelled event;
+  - the `Callback` of the peer: until `set_callback` replaces it.
+
+  The owner chose this way on 2026-12-17. The C library tells no end of a route, and the ABI
+  stays the same. A route that a `Callback` removes stays until `serve()` returns, because
+  `ydbx_serve` finds the routes of all its events first. `poll()` also follows the routes.
+- A request without a `Callback` of the kind `Unsubscribe` or `Unclaim` gets one that gives
+  the events to the `Callback` of the peer. So the `Peer` sees the reply and drops the old
+  route.
+- The `Callback` gets the `Peer` that serves. After a move, it is the new `Peer`.
+- No exception goes into the C library. `serve()` throws the first exception of a `Callback`
+  again when `ydbx_serve` returns. The other events of that `serve()` get no `Callback`.
+- A `Callback` can destroy its `Peer`. The peer closes when `ydbx_serve` returns, as with
+  `ydbx_close`.
+- In a `Callback`, a blocking function, `serve()` and `poll()` throw `ydbx::InCallback`.
+
 ## The sample and the tests
 
 - `ydbx/examples/thread_loop.c` has a small loop of the same kind as the thread library of
@@ -151,11 +185,13 @@ adds no write and no timer for the peer.
   and reads with `get`. All of it is done with callbacks. `ydbx/tests/c_api.rs` builds and
   runs it with a real `yhub`.
 - `ydbx/tests/c/callbacks.c` tests each rule above, with a success case and a failure case.
+  `ydbx/cpp/tests/callbacks.cpp` tests the same rules in C++. It also tests when a `Callback`
+  goes, the exception, the move and the destroy in a `Callback`.
 - `ydbx.h` has the parts of "Blocking and non-blocking functions".
 - `docs/event-loop.md` has a part about callbacks.
 
 ## Remaining work
 
-- The packages of the other languages get no callbacks. Go and Node already give the events of
-  a request to its channel or `Promise`. Python and C++ can wrap `ydbx_serve` later.
+- The Python package gets no callbacks. Go and Node already give the events of a request to
+  its channel or `Promise`. Python can wrap `ydbx_serve` later.
 - `ydbx_subscribe` and `ydbx_claim` take no callback. A program uses `ydbx_start` for this.

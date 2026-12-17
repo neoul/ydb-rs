@@ -19,6 +19,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - The error code `no_handler`: the owner has no handler for a call or a refresh. Its
   `error_tag` is `operation-not-supported` (RFC 6241 Appendix A). `Peer::respond_error`
   accepts it (docs/errors.md).
+- **Callbacks in the C++ header** (docs/callback-design.md): `ydbx::Callback`,
+  `Peer::start(request, callback)`, `Peer::set_callback` and `Peer::serve(max)`. The `Peer`
+  keeps a callback while it can get events, and frees it after. An exception of a callback
+  comes out of `serve()`. `Peer` has its own move constructor and move assignment now.
 - The status `YDBX_QUEUE_FULL` and `send_queue` in `ydbx_options`: a request that does not
   fit in the send queue of the peer. The packages have it too: Python `QueueFull` and
   `send_queue=`, C++ `QueueFull` and `Options::send_queue`, Go `ErrQueueFull` and

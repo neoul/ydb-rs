@@ -90,11 +90,11 @@ Instead of `ydbx_poll`, a program can give a function with each request and call
 `ydbx_serve` when the fd is readable. `ydbx_serve` calls the function of a request for each
 event of the request ([callback-design.md](callback-design.md)):
 
-| Step | C |
-|---|---|
-| 1. A function for the other events, one time (optional) | `ydbx_set_callback(peer, on_other, arg)` |
-| 2. Send a request with its function | `r.callback = on_reply; r.arg = arg; ydbx_start(peer, &r, NULL)` |
-| 3. When the fd is readable | `ydbx_serve(peer, max, NULL)` |
+| Step | C | C++ |
+|---|---|---|
+| 1. A function for the other events, one time (optional) | `ydbx_set_callback(peer, on_other, arg)` | `peer.set_callback(lambda)` |
+| 2. Send a request with its function | `r.callback = on_reply; r.arg = arg; ydbx_start(peer, &r, NULL)` | `peer.start(request, lambda)` |
+| 3. When the fd is readable | `ydbx_serve(peer, max, NULL)` | `peer.serve(max)` |
 
 - The function of a subscription also gets its changes, events, stale and synced. The
   function of a claim also gets the owner, call, refresh and cancelled events at its path.
@@ -154,7 +154,7 @@ Other loops take the same fd. These calls are not built or tested in this reposi
 
 | Language | What the application does |
 |---|---|
-| C++ | the same as C: `peer.fd()`, `peer.start(request)`, `peer.poll()`. A reply is an event of `Kind::Reply` |
+| C++ | the same as C: `peer.fd()`, `peer.start(request)`, `peer.poll()`. A reply is an event of `Kind::Reply`. Or callbacks: `peer.start(request, lambda)` and `peer.serve()` (see "Callbacks") |
 | Python | `loop.add_reader(peer.fileno(), ...)`, `peer.start(...)`, `peer.poll()`. An example that makes `await` from it is [`asyncio_consumer.py`](../ydbx/python/examples/asyncio_consumer.py) |
 | Rust | `Peer::fd`, `Peer::start`, `Peer::poll` of the `ydb` crate. A runtime (mio, tokio) is not tested |
 | Go | no fd. A goroutine of the package has the loop. `Start` gives a channel for the reply, and `Events` gives the rest. Use them in `select` |
