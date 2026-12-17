@@ -43,7 +43,9 @@ ydbx_status ydbx_serve(ydbx_peer *peer, size_t max, size_t *served);
 ```
 
 `ydbx_request_init` sets `callback` and `arg` to `NULL`. The struct `ydbx_request` becomes
-larger, so the ABI version is 8.
+larger, so the ABI version is 8. `ydbx_start` accepts a NULL `id` for a request with a
+callback, because each event of the request has the id. Without a callback a NULL `id` is
+`YDBX_INVALID`, as before.
 
 ## Which events go to which function
 
@@ -140,18 +142,18 @@ adds no write and no timer for the peer.
 ## The sample and the tests
 
 - `ydbx/examples/thread_loop.c` has a small loop of the same kind as the thread library of
-  Zebra: functions for one time on a read fd, `fetch` and `call`. It contains no code of Zebra,
-  Quagga or ZebOS. The top comment maps its functions to `thread_add_read`, `thread_fetch` and
-  `thread_call`. It claims a path and answers a call, subscribes, and reads with `get`, all with
-  callbacks. `ydbx/tests/c_api.rs` builds and runs it with a real `yhub`.
+  Zebra: functions for one time on a read fd, timers, `fetch` and `call`. It contains no code
+  of Zebra, Quagga or ZebOS. The top comment maps its functions to `thread_add_read`,
+  `thread_add_timer_msec`, `thread_fetch` and `thread_call`. Two peers are in the loop. One
+  claims a path, answers a call and gives fresh data on a refresh. The other subscribes, calls
+  and reads with `get`. All of it is done with callbacks. `ydbx/tests/c_api.rs` builds and
+  runs it with a real `yhub`.
 - `ydbx/tests/c/callbacks.c` tests each rule above, with a success case and a failure case.
-- `ydbx.h` is put in the parts of "Blocking and non-blocking functions".
-- `docs/event-loop.md` gets a part about callbacks.
+- `ydbx.h` has the parts of "Blocking and non-blocking functions".
+- `docs/event-loop.md` has a part about callbacks.
 
 ## Remaining work
 
-- Not built yet: the sample `ydbx/examples/thread_loop.c` and the part of
-  `docs/event-loop.md` about callbacks.
 - The packages of the other languages get no callbacks. Go and Node already give the events of
   a request to its channel or `Promise`. Python and C++ can wrap `ydbx_serve` later.
 - `ydbx_subscribe` and `ydbx_claim` take no callback. A program uses `ydbx_start` for this.

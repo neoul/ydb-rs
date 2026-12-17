@@ -286,6 +286,26 @@ fn the_examples_work_together() {
 }
 
 #[test]
+fn the_thread_loop_example_serves_two_peers_with_callbacks() {
+    let program = compile("examples", "thread_loop", false);
+    let hub = Hub::start();
+    let done = Command::new(&program).arg(&hub.addr).output().unwrap();
+    drop(hub);
+    // without a hub it fails, and does not wait
+    let alone = Command::new(&program)
+        .arg("unix-abstract://ydbx-no-hub")
+        .output()
+        .unwrap();
+    std::fs::remove_file(program).unwrap();
+    assert!(done.status.success(), "{:?}: {done:?}", done.status);
+    assert_eq!(
+        String::from_utf8_lossy(&done.stdout),
+        "change: /demo/level = 5\nreply: done\nstats: rx: 42\n"
+    );
+    assert_eq!(alone.status.code(), Some(1));
+}
+
+#[test]
 fn the_epoll_example_works_with_the_provider() {
     let provider = compile("examples", "provider", false);
     let consumer = compile("examples", "event_loop", false);

@@ -49,7 +49,7 @@ Three functions are sufficient:
 
 | Function | Waits for the hub |
 |---|---|
-| `ydbx_start`, `ydbx_cancel` | no |
+| `ydbx_start`, `ydbx_cancel`, `ydbx_serve`, `ydbx_set_callback` | no |
 | `ydbx_poll` with the timeout 0 | no |
 | `ydbx_respond`, `ydbx_respond_error` | no |
 | `ydbx_fd`, `ydbx_get_datastores` | no |
@@ -59,6 +59,8 @@ Three functions are sufficient:
 
 A function that waits is safe in a loop, but it stops the loop until the reply arrives.
 The events that arrive during that time are not lost: the fd becomes readable for them.
+`ydbx.h` puts the blocking and the non-blocking functions in separate parts. A callback of
+`ydbx_serve` cannot call a function that waits: it gets `YDBX_INVALID`.
 
 ## Requests
 
@@ -81,6 +83,37 @@ If the owner of a call does not answer in `timeout_ms`, the hub ends the call: t
 `YDBX_REMOTE` with the code `timeout`. A request that gets no reply from the hub gets
 `YDBX_TIMEOUT`. To drop a call before that, use `ydbx_cancel`. A cancelled call gets no reply. Only a call can be
 cancelled.
+
+## Callbacks
+
+Instead of `ydbx_poll`, a program can give a function with each request and call
+`ydbx_serve` when the fd is readable. `ydbx_serve` calls the function of a request for each
+event of the request ([callback-design.md](callback-design.md)):
+
+| Step | C |
+|---|---|
+| 1. A function for the other events, one time (optional) | `ydbx_set_callback(peer, on_other, arg)` |
+| 2. Send a request with its function | `r.callback = on_reply; r.arg = arg; ydbx_start(peer, &r, NULL)` |
+| 3. When the fd is readable | `ydbx_serve(peer, max, NULL)` |
+
+- The function of a subscription also gets its changes, events, stale and synced. The
+  function of a claim also gets the owner, call, refresh and cancelled events at its path.
+- `max` is the most events in one call (0: all). The fd stays readable for the rest.
+- A call or a refresh that no function gets is answered with `no_handler`
+  ([errors.md](errors.md)).
+- A program uses `ydbx_serve` or `ydbx_poll`, not both.
+
+[`ydbx/examples/thread_loop.c`](../ydbx/examples/thread_loop.c) serves two peers in a loop of
+the kind of the thread library of GNU Zebra. A function on a read fd runs one time, so the
+function adds itself again:
+
+```c
+static void on_readable(struct task *t) {
+    ydbx_peer *peer = t->arg;
+    check(ydbx_serve(peer, 16, NULL), "serve");
+    loop_add_read(on_readable, peer, ydbx_fd(peer));   /* thread_add_read in Zebra */
+}
+```
 
 ## When the connection is lost
 

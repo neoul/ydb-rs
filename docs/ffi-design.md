@@ -127,8 +127,10 @@ a C program calls `libc::signal(libc::SIGPIPE, libc::SIG_DFL)`, as the test of t
 `ydbx/include/ydbx.h`. With the static library it also links `-lpthread -ldl -lm`. The tests
 need a C compiler (`cc`, or the one of `CC`).
 
-Two examples are in `ydbx/examples/`: `provider.c` owns data and answers a call, with its
-own event loop. `consumer.c` reads, subscribes and calls. The top comment of each file has
+The examples are in `ydbx/examples/`: `provider.c` owns data and answers a call, with its
+own event loop. `consumer.c` reads, subscribes and calls. `event_loop.c` is the consumer in an
+`epoll` loop, and `thread_loop.c` serves two peers with callbacks
+([callback-design.md](callback-design.md)). The top comment of each file has
 the commands to build and run it. `cargo test` runs them together.
 
 ## Memory check
