@@ -66,8 +66,9 @@ The code is in `ydb/src/ipc/hub/refresh.rs`.
 
 - **Interval.** The hub keeps the time when the last refresh of a path ended, for each
   provider. A `get` does not ask again before `refresh_ms` passed. A refresh of a path above
-  covers the paths below it. A `refresh_ms` below the setting `refresh_min_ms` of the hub
-  counts as `refresh_min_ms`.
+  covers the paths below it. The hub compares the nodes that the paths name, not their text
+  ([ipc-design.md](ipc-design.md), "Paths"). A `refresh_ms` below the setting `refresh_min_ms`
+  of the hub counts as `refresh_min_ms`.
 - **Failures count too.** A refresh that failed also starts the interval. So a provider that
   does not answer is not asked again at each `get`.
 - **One refresh at a time.** A `get` that needs a refresh which is in flight, for the same

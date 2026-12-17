@@ -332,6 +332,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- The refresh guard of the hub (docs/pull-read-design.md): the end of a refresh with a short
+  interval made the hub forget the refreshes of the other claims with a longer interval, so it
+  asked them again too early. Each refresh now keeps the interval of its claim.
+- The refresh guard compared the text of paths, so `eth[name=e0]` and `eth/e0` were two paths,
+  and a `get` sent a second refresh. It now compares the nodes, as the other rules of the hub
+  do (docs/ipc-design.md).
+
 - The C library gave `YDBX_NOT_CONNECTED` when the send queue of the peer was full, so a
   program closed a peer that was connected. It is now `YDBX_QUEUE_FULL`.
 

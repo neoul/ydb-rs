@@ -12,6 +12,8 @@ struct Flight {
     datastore: String,
     path: Vec<String>,
     deadline: Instant,
+    /// The interval of the claim.
+    interval: Duration,
 }
 
 /// A `get` that waits for refreshes.
@@ -33,14 +35,15 @@ pub(crate) struct Refreshes {
     next: u64,
     flights: HashMap<u64, Flight>,
     waiting: Vec<Waiting>,
-    /// (owner, datastore, path): when the last refresh of the path ended.
-    ended: HashMap<(String, String, Vec<String>), Instant>,
+    /// (owner, datastore, path): when the last refresh of the path ended, and the interval
+    /// of its claim.
+    ended: HashMap<(String, String, Vec<String>), (Instant, Duration)>,
 }
 
 /// The path that a failed refresh at `refreshed` leaves without fresh data, in a `get`
 /// at `read`: the deeper of the two (one is above the other).
 fn deeper(refreshed: &[String], read: &[String]) -> Vec<String> {
-    if read.starts_with(refreshed) {
+    if path::starts_with(read, refreshed) {
         read.to_vec()
     } else {
         refreshed.to_vec()
@@ -70,7 +73,7 @@ impl Refreshes {
         self.flights
             .iter()
             .find(|(_, f)| {
-                f.owner == owner && f.datastore == datastore && path.starts_with(&f.path)
+                f.owner == owner && f.datastore == datastore && path::starts_with(path, &f.path)
             })
             .map(|(id, _)| *id)
     }
@@ -84,10 +87,10 @@ impl Refreshes {
         interval: Duration,
         now: Instant,
     ) -> bool {
-        self.ended.iter().any(|((o, d, p), at)| {
+        self.ended.iter().any(|((o, d, p), (at, _))| {
             o == owner
                 && d == datastore
-                && path.starts_with(p)
+                && path::starts_with(path, p)
                 && now.saturating_duration_since(*at) < interval
         })
     }
@@ -198,6 +201,7 @@ impl Hub {
             datastore: datastore.to_owned(),
             path: t.path,
             deadline,
+            interval: t.interval,
         };
         self.refreshes.flights.insert(id, flight);
         id
@@ -227,22 +231,12 @@ impl Hub {
         let Some(f) = self.refreshes.flights.remove(&id) else {
             return;
         };
-        let interval = |c: &claims::Claim| {
-            Duration::from_millis(c.refresh_ms.unwrap_or(0).max(self.cfg.refresh_min_ms))
-        };
-        let longest = self
-            .claims
-            .of(&f.owner)
-            .filter(|c| c.datastore == f.datastore)
-            .map(interval)
-            .max()
-            .unwrap_or_default();
-        // forget what no interval covers now
+        // forget what its interval does not cover now
         self.refreshes
             .ended
-            .retain(|_, at| now.saturating_duration_since(*at) < longest);
+            .retain(|_, (at, every)| now.saturating_duration_since(*at) < *every);
         let key = (f.owner.clone(), f.datastore.clone(), f.path.clone());
-        self.refreshes.ended.insert(key, now);
+        self.refreshes.ended.insert(key, (now, f.interval));
         for w in &mut self.refreshes.waiting {
             if let Some(i) = w.left.iter().position(|l| *l == id) {
                 w.left.remove(i);
