@@ -24,8 +24,16 @@ pub(crate) fn version_of(stmt: &Stmt) -> YangVersion {
         .unwrap_or(YangVersion::V1)
 }
 
-/// Statements whose argument is an identifier (YANG 1.0 forbids an `xml` prefix).
+/// Statements whose argument is an identifier (YANG 1.0 forbids an `xml` prefix): the
+/// rules with `identifier-arg-str` and `prefix-arg-str` of RFC 6020 section 12. `module`
+/// and `submodule` are the top statements: `check` checks them.
 const NAMED: &[&str] = &[
+    "import",
+    "include",
+    "belongs-to",
+    "prefix",
+    "argument",
+    "bit",
     "container",
     "leaf",
     "leaf-list",
@@ -51,8 +59,11 @@ pub(crate) fn check(sources: &BTreeMap<String, Source>) -> Vec<Warning> {
             version: v,
             out: &mut out,
         };
+        if v == YangVersion::V1 {
+            w.reserved(&src.stmt);
+        }
         for s in &src.stmt.subs {
-            w.walk(s, &src.stmt);
+            w.walk(s, &src.stmt, &src.stmt);
         }
         if v == YangVersion::V11 {
             lexical(name, src, &mut out);
@@ -116,14 +127,27 @@ impl Walker<'_> {
         );
     }
 
-    fn walk(&mut self, s: &Stmt, parent: &Stmt) {
+    fn walk(&mut self, s: &Stmt, parent: &Stmt, root: &Stmt) {
         if self.version == YangVersion::V1 {
             self.v10_rules(s, parent);
         } else {
-            self.v11_rules(s);
+            self.v11_rules(s, root);
         }
         for c in &s.subs {
-            self.walk(c, s);
+            self.walk(c, s, root);
+        }
+    }
+
+    fn reserved(&mut self, s: &Stmt) {
+        if has_xml_prefix(s.arg()) {
+            self.add(
+                WarningKind::ReservedName,
+                s.line,
+                format!(
+                    "`{}` starts with `xml`; YANG 1.0 forbids this (YANG 1.1 allows it)",
+                    s.arg()
+                ),
+            );
         }
     }
 
@@ -146,6 +170,9 @@ impl Walker<'_> {
             "identity" if s.subs_of("base").count() > 1 => {
                 self.new_in_11(s, "an identity with several `base` statements")
             }
+            "type" if s.subs_of("base").count() > 1 => {
+                self.new_in_11(s, "an `identityref` with several `base` statements")
+            }
             "must" if matches!(p, "input" | "output" | "notification") => {
                 self.new_in_11(s, &format!("`must` in `{p}`"))
             }
@@ -159,41 +186,90 @@ impl Walker<'_> {
             "default" if p == "leaf-list" => self.new_in_11(s, "`default` in `leaf-list`"),
             _ => {}
         }
-        if NAMED.contains(&s.keyword.as_str()) && has_xml_prefix(s.arg()) {
-            self.add(
-                WarningKind::ReservedName,
-                s.line,
-                format!(
-                    "`{}` starts with `xml`; YANG 1.0 forbids this (YANG 1.1 allows it)",
-                    s.arg()
-                ),
-            );
+        if NAMED.contains(&s.keyword.as_str()) {
+            self.reserved(s);
         }
     }
 
-    fn v11_rules(&mut self, s: &Stmt) {
+    /// RFC 7950 7.20.2 and 7.21.5: no `when` and no `if-feature` on a key leaf, and no
+    /// `when` on the `uses` that brings a key leaf. RFC 7950 7.8.2: a key leaf is in the list
+    /// or in a grouping that the list uses.
+    fn v11_rules(&mut self, s: &Stmt, root: &Stmt) {
         if s.keyword != "list" {
             return;
         }
         let Some(key) = s.sub_arg("key") else { return };
         for k in key.split_whitespace() {
-            let leaf = s.subs_of("leaf").find(|l| l.arg() == k);
-            if let Some(l) = leaf {
-                for bad in ["when", "if-feature"] {
-                    if let Some(b) = l.sub(bad) {
-                        self.add(
-                            WarningKind::ConditionOnKey,
-                            b.line,
-                            format!(
-                                "`{bad}` on key leaf `{k}` of list `{}` is illegal in YANG 1.1",
-                                s.arg()
-                            ),
-                        );
-                    }
-                }
+            let mut uses = Vec::new();
+            let Some(l) = key_leaf(s, k, root, &mut uses, 0) else {
+                continue;
+            };
+            let mut bad: Vec<(&str, &Stmt)> = ["when", "if-feature"]
+                .into_iter()
+                .filter_map(|kw| l.sub(kw).map(|b| (kw, b)))
+                .collect();
+            bad.extend(
+                uses.iter()
+                    .filter_map(|u| u.sub("when").map(|b| ("when", b))),
+            );
+            for (kw, b) in bad {
+                self.add(
+                    WarningKind::ConditionOnKey,
+                    b.line,
+                    format!(
+                        "`{kw}` on key leaf `{k}` of list `{}` is illegal in YANG 1.1",
+                        s.arg()
+                    ),
+                );
             }
         }
     }
+}
+
+/// The leaf `name` in `node` or in the groupings that it uses, and in `uses` the `uses`
+/// statements on the way. Only groupings of this module are followed: one of another module
+/// is not checked.
+fn key_leaf<'s>(
+    node: &'s Stmt,
+    name: &str,
+    root: &'s Stmt,
+    uses: &mut Vec<&'s Stmt>,
+    depth: usize,
+) -> Option<&'s Stmt> {
+    if let Some(l) = node.subs_of("leaf").find(|l| l.arg() == name) {
+        return Some(l);
+    }
+    if depth > 32 {
+        return None; // a loop of groupings: the compiler reports it
+    }
+    for u in node.subs_of("uses") {
+        let Some(g) = grouping(root, u.arg()) else {
+            continue;
+        };
+        uses.push(u);
+        if let Some(l) = key_leaf(g, name, root, uses, depth + 1) {
+            return Some(l);
+        }
+        uses.pop();
+    }
+    None
+}
+
+/// The grouping `name` of the module `root`, at any level. A name with a prefix other than
+/// the prefix of the module is in another module.
+fn grouping<'s>(root: &'s Stmt, name: &str) -> Option<&'s Stmt> {
+    let name = match name.split_once(':') {
+        Some((p, n)) if root.sub_arg("prefix") == Some(p) => n,
+        Some(_) => return None,
+        None => name,
+    };
+    fn find<'s>(s: &'s Stmt, name: &str) -> Option<&'s Stmt> {
+        s.subs
+            .iter()
+            .find(|c| c.keyword == "grouping" && c.arg() == name)
+            .or_else(|| s.subs.iter().find_map(|c| find(c, name)))
+    }
+    find(root, name)
 }
 
 /// RFC 7950 §6 and §6.1.3: what the lexer noted, reported for YANG 1.1 sources.

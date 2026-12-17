@@ -404,6 +404,53 @@ rule_1_1_only!(
     "  container thing { leaf x { type string; } }"
 );
 
+// RFC 6020 section 12: each statement whose argument is an identifier, also `bit` and
+// `argument`.
+rule_1_1_only!(
+    xml_prefixed_bit,
+    WarningKind::ReservedName,
+    5,
+    "  leaf l { type bits { bit xmlFlag; } }",
+    "  leaf l { type bits { bit flag; } }"
+);
+rule_1_1_only!(
+    xml_prefixed_argument,
+    WarningKind::ReservedName,
+    5,
+    "  extension e { argument xmlArg; }",
+    "  extension e { argument arg; }"
+);
+// The module name and its prefix are identifiers too.
+#[test]
+fn an_xml_module_name_and_prefix_are_reported_in_a_1_0_module_only() {
+    for (version, expect) in [("1", vec![1usize, 4]), ("1.1", vec![])] {
+        let text = format!(
+            "module xmlm {{\n  yang-version {version};\n  namespace \"urn:x\";\n  prefix xmlp;\n}}\n"
+        );
+        let f = write(&format!("xml-module-{version}"), "xmlm", &text);
+        let mut s = SchemaSet::new();
+        s.set_lenient_schema(true);
+        s.load_file(&f).unwrap();
+        let lines: Vec<usize> = s
+            .warnings()
+            .iter()
+            .filter(|w| w.kind == WarningKind::ReservedName)
+            .map(|w| w.line)
+            .collect();
+        assert_eq!(lines, expect, "yang-version {version}");
+    }
+}
+
+// RFC 6020 section 9.10.2: one `base` in an identityref of YANG 1.0. RFC 7950 9.10.2: at
+// least one.
+rule_1_1_only!(
+    identityref_with_two_bases,
+    WarningKind::Yang11InYang10,
+    5,
+    "  identity b1; identity b2; leaf l { type identityref { base b1; base b2; } }",
+    "  identity b1; identity b2; leaf l { type identityref { base b1; } }"
+);
+
 // `description` in `import`/`include` needs a second module.
 #[test]
 fn description_in_import_is_reported_in_a_1_0_module_only() {
@@ -446,6 +493,38 @@ fn if_feature_on_a_list_key_is_reported_in_a_1_1_module() {
     let body = "  feature f; list l { key k; leaf k { type string; if-feature f; } }";
     let got = kinds_of("key-iff-11", &versioned("1.1", body));
     assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+// RFC 7950 7.8.2: a key leaf can come from a grouping. 7.20.2 and 7.21.5 apply to it too.
+#[test]
+fn when_on_a_list_key_from_a_grouping_is_reported_in_a_1_1_module() {
+    let body =
+        "  grouping g { leaf k { type string; when \"true()\"; } } list l { key k; uses g; }";
+    let got = kinds_of("key-grp-when-11", &versioned("1.1", body));
+    assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+#[test]
+fn if_feature_on_a_list_key_from_a_nested_grouping_is_reported_in_a_1_1_module() {
+    let body = "  feature f; grouping h { leaf k { type string; if-feature f; } } \
+                grouping g { uses h; } list l { key k; uses g; }";
+    let got = kinds_of("key-grp-iff-11", &versioned("1.1", body));
+    assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+#[test]
+fn when_on_the_uses_of_a_list_key_is_reported_in_a_1_1_module() {
+    let body =
+        "  grouping g { leaf k { type string; } } list l { key k; uses g { when \"true()\"; } }";
+    let got = kinds_of("key-uses-when-11", &versioned("1.1", body));
+    assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+#[test]
+fn a_list_key_from_a_grouping_without_conditions_is_accepted_in_a_1_1_module() {
+    let body = "  grouping g { leaf k { type string; } leaf v { type string; when \"true()\"; } } \
+                list l { key k; uses g; }";
+    assert_eq!(kinds_of("key-grp-ok-11", &versioned("1.1", body)), []);
 }
 
 #[test]
@@ -726,6 +805,83 @@ fn nested_include_that_is_missing_fails_the_load() {
         "submodule s1 { belongs-to t { prefix t; } include nope; leaf one { type string; } }",
     );
     assert!(Ydb::new("sub-missing").load_yang(&f).is_err());
+}
+
+// RFC 7950 7.1.4: the prefix of an import is scoped to the module or submodule that
+// imports. Two submodules can use one prefix for two modules.
+#[test]
+fn each_submodule_has_its_own_prefixes() {
+    let f = write(
+        "sub-prefix",
+        "t",
+        &versioned("1.1", "  include s1; include s2;"),
+    );
+    write_sub(
+        &f,
+        "a",
+        "module a { yang-version 1.1; namespace \"urn:a\"; prefix a; \
+         typedef ta { type int8; } grouping ga { leaf from-a { type string; } } }",
+    );
+    write_sub(
+        &f,
+        "b",
+        "module b { yang-version 1.1; namespace \"urn:b\"; prefix b; \
+         typedef tb { type boolean; } grouping gb { leaf from-b { type string; } } }",
+    );
+    write_sub(
+        &f,
+        "s1",
+        "submodule s1 { yang-version 1.1; belongs-to t { prefix t; } import a { prefix x; } \
+         leaf la { type x:ta; } container ca { uses x:ga; } }",
+    );
+    write_sub(
+        &f,
+        "s2",
+        "submodule s2 { yang-version 1.1; belongs-to t { prefix t; } import b { prefix x; } \
+         leaf lb { type x:tb; } container cb { uses x:gb; } }",
+    );
+    let mut s = SchemaSet::new();
+    s.load_file(&f).unwrap_or_else(|e| panic!("{e}"));
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    let child = |c: &str| {
+        let n = s.roots().iter().find(|n| n.name == c).unwrap();
+        n.children
+            .iter()
+            .map(|n| n.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(child("ca"), ["from-a"]);
+    assert_eq!(child("cb"), ["from-b"]);
+}
+
+#[test]
+fn a_prefix_of_another_submodule_is_unknown() {
+    let f = write(
+        "sub-prefix-bad",
+        "t",
+        &versioned("1.1", "  include s1; include s2;"),
+    );
+    write_sub(
+        &f,
+        "a",
+        "module a { yang-version 1.1; namespace \"urn:a\"; prefix a; typedef ta { type int8; } }",
+    );
+    write_sub(
+        &f,
+        "s1",
+        "submodule s1 { yang-version 1.1; belongs-to t { prefix t; } import a { prefix x; } }",
+    );
+    // s2 has no import with the prefix x
+    write_sub(
+        &f,
+        "s2",
+        "submodule s2 { yang-version 1.1; belongs-to t { prefix t; } leaf lb { type x:ta; } }",
+    );
+    let mut s = SchemaSet::new();
+    s.set_lenient_schema(true);
+    s.load_file(&f).unwrap();
+    let kinds: Vec<WarningKind> = s.warnings().iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, [WarningKind::UnknownType], "{:?}", s.warnings());
 }
 
 #[test]
