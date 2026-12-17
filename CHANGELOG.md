@@ -19,6 +19,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - The error code `no_handler`: the owner has no handler for a call or a refresh. Its
   `error_tag` is `operation-not-supported` (RFC 6241 Appendix A). `Peer::respond_error`
   accepts it (docs/errors.md).
+- **Callbacks in the C++ header** (docs/callback-design.md): `ydbx::Callback`,
+  `Peer::start(request, callback)`, `Peer::set_callback` and `Peer::serve(max)`. The `Peer`
+  keeps a callback while it can get events, and frees it after. An exception of a callback
+  comes out of `serve()`. `Peer` has its own move constructor and move assignment now.
 - The status `YDBX_QUEUE_FULL` and `send_queue` in `ydbx_options`: a request that does not
   fit in the send queue of the peer. The packages have it too: Python `QueueFull` and
   `send_queue=`, C++ `QueueFull` and `Options::send_queue`, Go `ErrQueueFull` and
@@ -331,6 +335,19 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+
+- Two submodules that import two modules with one prefix: the compiler used one prefix table
+  for the module and all its submodules, so the last import won, and valid YANG failed with
+  `UnknownType`. Each module and submodule now has its own prefixes (RFC 7950 §7.1.4), also in
+  `when`, `must` and leafref paths.
+
+- YANG version rules (docs/yang-1.0-vs-1.1.md):
+  - `ReservedName` was missing for an `xml` name in `module`, `prefix`, `bit`, `argument`,
+    `import`, `include` and `belongs-to` of a 1.0 module (RFC 6020 §12).
+  - `Yang11InYang10` was missing for several `base` statements in an `identityref` of a 1.0
+    module (RFC 6020 §9.10.2).
+  - `ConditionOnKey` was missing for a key leaf from a grouping, and for `when` on its `uses`,
+    in a 1.1 module (RFC 7950 §7.8.2, §7.20.2, §7.21.5).
 
 - A negative refresh time made a claim without refresh in Go, and a very long refresh in C++.
   Python `start(refresh=0)` made a refresh of 1 ms. Now they are `invalid`
