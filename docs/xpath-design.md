@@ -139,7 +139,7 @@ at least one success and one failure case (AGENTS.md).
   form of the value (rule `instance-identifier` of §14). If `require-instance` is true,
   `validate()` evaluates the value with the root as the context node and reports a value
   that names no node. A prefix is a module name, and a step without a prefix is in the
-  module of the first step (RFC 7951 §6.11). Limits: the rule that a configuration leaf
+  module of its parent step (RFC 7951 §6.11). Limits: the rule that a configuration leaf
   names a configuration node (§9.13) is not checked; a member of a `union` is not checked;
   a key predicate is not compared with the keys of the list, so a value that gives only a
   part of the keys can name more than one entry (`ydb/tests/instance_identifier.rs`).

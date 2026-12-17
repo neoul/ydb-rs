@@ -53,8 +53,12 @@ pub struct SNode {
     pub module: String,
     /// What the node is.
     pub kind: SKind,
-    /// `config true` (configuration) or `false` (state data).
+    /// `config true` (configuration) or `false` (state data), as it applies
+    /// to this node: its own `config` statement, or the one it inherits.
     pub config: bool,
+    /// The `config` statement of this node itself, if it has one. A child
+    /// without one follows its parent when a deviation changes the parent.
+    pub own_config: Option<bool>,
     /// Child schema nodes (data nodes, cases, input/output).
     pub children: Vec<SNode>,
     /// Has a `when` condition (own, or inherited from `uses`/`augment`).

@@ -129,3 +129,35 @@ fn a_value_with_a_prefix_that_is_not_a_module_name_is_an_issue() {
         issues[0].message
     );
 }
+
+#[test]
+fn an_unprefixed_step_is_in_the_module_of_its_parent() {
+    // RFC 7951 §6.11: a member name is qualified only where its module
+    // differs from the module of the parent, so `grandchild` below is in
+    // module `b`, the module of `child`, not in module `a` of the first step.
+    let dir = std::env::temp_dir().join(format!("ydb-iid-{}-parent", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.yang"),
+        "module a { yang-version 1.1; namespace \"urn:a\"; prefix a;\n\
+         container root { leaf r { type instance-identifier; } } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.yang"),
+        "module b { yang-version 1.1; namespace \"urn:b\"; prefix b;\n\
+         import a { prefix a; }\n\
+         augment /a:root { container child { leaf grandchild { type string; } } } }\n",
+    )
+    .unwrap();
+    let mut d = Ydb::new("t");
+    d.load_yang(dir.join("b.yang")).unwrap();
+    d.write("root:\n  r: /a:root/b:child/grandchild\n  \"b:child\": {grandchild: x}\n")
+        .unwrap();
+    let issues = d.validate();
+    assert!(issues.is_empty(), "{issues:?}");
+    // The same name in the module of the first step does not exist.
+    d.write("root:\n  r: /a:root/b:child/a:grandchild\n")
+        .unwrap();
+    assert_eq!(d.validate().len(), 1, "{:?}", d.validate());
+}

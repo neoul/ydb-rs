@@ -635,6 +635,32 @@ impl Node {
             .insert(name.into(), value.into());
     }
 
+    /// The `@name` value beside this node, if it is a scalar or a sequence
+    /// of scalars with annotations (RFC 7952 §5.2.3, §5.2.4).
+    pub(crate) fn metadata_beside(&self) -> Option<Node> {
+        fn object(m: &Metadata) -> Node {
+            Node::from_iter_map(m.iter().map(|(k, v)| (k.clone(), Node::scalar(v.clone()))))
+        }
+        match &self.value {
+            Value::Scalar(_) => self.meta.as_deref().map(object),
+            Value::Seq(items) if items.iter().all(Node::is_scalar) => {
+                let mut out: Vec<Node> = items
+                    .iter()
+                    .map(|i| i.meta.as_deref().map_or_else(Node::null, object))
+                    .collect();
+                while out.last().is_some_and(|n| n.meta_free_null()) {
+                    out.pop();
+                }
+                (!out.is_empty()).then(|| Node {
+                    value: Value::Seq(out.into()),
+                    tag: None,
+                    meta: None,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// A copy of the node whose metadata annotations are keys again, as in the JSON
     /// encoding (RFC 7952 §5.2): `@` in a mapping (a container or list entry), and
     /// `@name` beside a scalar or a sequence of scalars (a leaf or leaf-list). A
@@ -644,26 +670,8 @@ impl Node {
         fn object(m: &Metadata) -> Node {
             Node::from_iter_map(m.iter().map(|(k, v)| (k.clone(), Node::scalar(v.clone()))))
         }
-        // The `@name` value for the child `c`, if it has annotations.
         fn beside(c: &Node) -> Option<Node> {
-            match &c.value {
-                Value::Scalar(_) => c.meta.as_deref().map(object),
-                Value::Seq(items) if items.iter().all(Node::is_scalar) => {
-                    let mut out: Vec<Node> = items
-                        .iter()
-                        .map(|i| i.meta.as_deref().map_or_else(Node::null, object))
-                        .collect();
-                    while out.last().is_some_and(|n| n.meta_free_null()) {
-                        out.pop();
-                    }
-                    (!out.is_empty()).then(|| Node {
-                        value: Value::Seq(out.into()),
-                        tag: None,
-                        meta: None,
-                    })
-                }
-                _ => None,
-            }
+            c.metadata_beside()
         }
         let list = matches!(self.schema(), Some(Schema::List { .. }));
         let value = match &self.value {

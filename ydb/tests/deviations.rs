@@ -261,3 +261,56 @@ fn a_deviate_of_a_target_that_does_not_exist_is_reported() {
         s.warnings()
     );
 }
+
+#[test]
+fn a_deviate_combination_the_grammar_forbids_is_invalid() {
+    // RFC 7950 §14: `replace` has no `must` or `unique`, and `delete` has no
+    // `mandatory`, `min-elements`, `max-elements`, `config` or `type`.
+    for (test, body) in [
+        (
+            "rep-must",
+            "  deviation /b:sys { deviate replace { must \"true()\"; } }",
+        ),
+        (
+            "rep-unique",
+            "  deviation /b:sys/b:user { deviate replace { unique phone; } }",
+        ),
+        (
+            "del-mandatory",
+            "  deviation /b:sys/b:mode { deviate delete { mandatory true; } }",
+        ),
+        (
+            "del-max",
+            "  deviation /b:sys/b:dns { deviate delete { max-elements 8; } }",
+        ),
+        (
+            "del-config",
+            "  deviation /b:sys/b:stats { deviate delete { config true; } }",
+        ),
+        (
+            "add-type",
+            "  deviation /b:sys/b:port { deviate add { type uint8; } }",
+        ),
+    ] {
+        let w = invalid(test, body);
+        assert_eq!(w.len(), 1, "{body}: {w:?}");
+    }
+}
+
+#[test]
+fn replace_config_true_restores_the_children() {
+    let body = "  deviation /b:sys { deviate replace { config false; } }\n  \
+                deviation /b:sys/b:stats { deviate replace { config true; } }";
+    let s = db("config-true", body);
+    let schema = s.schema().unwrap();
+    let sys = schema.roots().iter().find(|n| n.name == "sys").unwrap();
+    assert!(!sys.config);
+    let stats = sys.children.iter().find(|n| n.name == "stats").unwrap();
+    assert!(stats.config);
+    assert!(
+        stats.children.iter().all(|c| c.config),
+        "a child with no `config` of its own follows its parent again"
+    );
+    let port = sys.children.iter().find(|n| n.name == "port").unwrap();
+    assert!(!port.config, "the rest of the subtree stays state data");
+}

@@ -70,10 +70,15 @@ impl SchemaSet {
             Some(Found::Node(s)) => {
                 let parent_mod = self.parent_module(&at.parent());
                 let mut m = Map::new();
-                m.insert(
-                    member(s, parent_mod.as_deref()),
-                    self.enc_node(node, s, at, cx)?,
-                );
+                let name = member(s, parent_mod.as_deref());
+                // A leaf or leaf-list at the path carries its `@name`
+                // member beside it, as in its parent (RFC 7952 §5.2).
+                if cx.meta {
+                    if let Some(b) = self.enc_beside(node, s) {
+                        m.insert(format!("@{name}"), b);
+                    }
+                }
+                m.insert(name, self.enc_node(node, s, at, cx)?);
                 Ok(J::Object(m))
             }
             Some(Found::Entry(l)) => {
@@ -312,17 +317,62 @@ impl SchemaSet {
             Some(Found::Root) => self.dec_children(obj, &self.roots, None, at, mounts),
             Some(Found::Node(s)) | Some(Found::Entry(s)) => {
                 let parent_mod = self.parent_module(&at.parent());
-                let mut it = obj.iter();
-                let (Some((name, v)), None) = (it.next(), it.next()) else {
+                // The member of the node, and the `@name` member beside a
+                // leaf or leaf-list at the path (RFC 7952 §5.2).
+                let mut found = None;
+                let mut beside = None;
+                for (name, v) in obj {
+                    if name.starts_with('@') {
+                        if beside.replace((name, v)).is_some() {
+                            return bad(at, "one metadata member is expected");
+                        }
+                    } else if found.replace((name, v)).is_some() {
+                        return bad(at, "an object with exactly one member is expected");
+                    }
+                }
+                let Some((name, v)) = found else {
                     return bad(at, "an object with exactly one member is expected");
                 };
                 let got = self.resolve(name, std::slice::from_ref(s), parent_mod.as_deref(), at)?;
-                match (&s.kind, v) {
+                let mut node = match (&s.kind, v) {
                     (SKind::List { .. }, J::Array(a)) if a.len() == 1 => {
-                        self.dec_entry(&a[0], got, at, mounts)
+                        self.dec_entry(&a[0], got, at, mounts)?
                     }
-                    _ => self.dec_node(v, got, at, mounts),
+                    _ => self.dec_node(v, got, at, mounts)?,
+                };
+                if let Some((at_name, meta)) = beside {
+                    let want = format!("@{}", member(got, parent_mod.as_deref()));
+                    if *at_name != want
+                        || !matches!(got.kind, SKind::Leaf { .. } | SKind::LeafList { .. })
+                    {
+                        return bad(at, format!("`{at_name}` does not annotate this node"));
+                    }
+                    // Checked as a write checks them, then carried by the
+                    // node itself: a leaf, or each entry of a leaf-list.
+                    let meta = self.dec_metadata(meta, at)?;
+                    match &mut node.value {
+                        crate::node::Value::Seq(items) => {
+                            let crate::node::Value::Seq(objects) = meta.value else {
+                                return bad(at, "a sequence of metadata objects is expected");
+                            };
+                            if objects.len() > items.len() {
+                                return bad(at, "more metadata objects than entries");
+                            }
+                            for (item, o) in items.iter_mut().zip(objects.iter()) {
+                                if !matches!(&o.value, crate::node::Value::Scalar(t) if crate::de::is_null(t))
+                                {
+                                    let m = self.metadata_object(o, at)?;
+                                    item.merge_metadata(Some(Box::new(m)));
+                                }
+                            }
+                        }
+                        _ => {
+                            let m = self.metadata_object(&meta, at)?;
+                            node.merge_metadata(Some(Box::new(m)));
+                        }
+                    }
                 }
+                Ok(node)
             }
             _ => bad(
                 at,

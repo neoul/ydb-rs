@@ -53,6 +53,119 @@ impl Scope {
     }
 }
 
+/// An `instance-identifier` value with each name qualified by its module
+/// (RFC 7951 §6.11): a prefix is a module name, and a name without a prefix
+/// is in the module of its parent step. The first step without a prefix is
+/// in `leaf_module`, the module of the leaf that holds the value. A key name
+/// in a predicate without a prefix is in the module of its list step.
+pub(crate) fn qualify_instance_id(value: &str, leaf_module: &str) -> String {
+    // Split into steps at each `/` that is not in a predicate or a string.
+    let mut steps: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut depth = 0usize;
+    for c in value.chars() {
+        match quote {
+            Some(q) => {
+                cur.push(c);
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    cur.push(c);
+                }
+                '[' => {
+                    depth += 1;
+                    cur.push(c);
+                }
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    cur.push(c);
+                }
+                '/' if depth == 0 => {
+                    steps.push(std::mem::take(&mut cur));
+                }
+                _ => cur.push(c),
+            },
+        }
+    }
+    steps.push(cur);
+    let mut parent = leaf_module.to_owned();
+    let mut out = String::new();
+    for step in steps.iter().filter(|s| !s.is_empty()) {
+        let (name, preds) = match step.find('[') {
+            Some(i) => (&step[..i], &step[i..]),
+            None => (step.as_str(), ""),
+        };
+        let name = name.trim();
+        let (module, local) = match name.split_once(':') {
+            Some((m, l)) => (m.to_owned(), l),
+            None => (parent.clone(), name),
+        };
+        out.push('/');
+        out.push_str(&module);
+        out.push(':');
+        out.push_str(local);
+        // Qualify a key name in each predicate: `[name = 'v']`.
+        let mut rest = preds;
+        while let Some(open) = rest.find('[') {
+            out.push_str(&rest[..=open]);
+            rest = &rest[open + 1..];
+            // The end of this predicate, past any quoted string.
+            let mut quote: Option<char> = None;
+            let mut close = rest.len();
+            for (i, c) in rest.char_indices() {
+                match quote {
+                    Some(q) if c == q => quote = None,
+                    Some(_) => {}
+                    None if c == '\'' || c == '"' => quote = Some(c),
+                    None if c == ']' => {
+                        close = i;
+                        break;
+                    }
+                    None => {}
+                }
+            }
+            let (inner, tail) = rest.split_at(close);
+            match inner.split_once('=') {
+                Some((key, val))
+                    if {
+                        let key = key.trim();
+                        !key.is_empty()
+                            && key != "."
+                            && key
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || "-_.:".contains(c))
+                    } =>
+                {
+                    let key = key.trim();
+                    if key.contains(':') {
+                        out.push_str(key);
+                    } else {
+                        out.push_str(&module);
+                        out.push(':');
+                        out.push_str(key);
+                    }
+                    out.push('=');
+                    out.push_str(val);
+                }
+                _ => out.push_str(inner),
+            }
+            rest = tail;
+        }
+        out.push_str(rest);
+        parent = module;
+    }
+    if out.is_empty() {
+        value.to_owned()
+    } else {
+        out
+    }
+}
+
 /// Everything a node needs to know about its surroundings.
 pub(crate) struct Tree<'a> {
     pub set: &'a SchemaSet,
@@ -726,7 +839,8 @@ impl<'a> YangLib<'a, '_> {
                 let by_module = |p: &str| Some(p.to_owned());
                 let mut cx = Context::new(DNode::root(n.0.tree), &by_module);
                 cx.library = ctx.library;
-                match Xpath::parse(&value).and_then(|x| x.evaluate(&cx)) {
+                let qualified = qualify_instance_id(&value, n.module().unwrap_or_default());
+                match Xpath::parse(&qualified).and_then(|x| x.evaluate(&cx)) {
                     Ok(Value::NodeSet(ns)) => Ok(ns),
                     _ => Ok(Vec::new()),
                 }
@@ -1031,23 +1145,17 @@ impl SchemaSet {
 
     /// The number of nodes that the instance-identifier `value` of `leaf` names. The
     /// context node is the root (RFC 7950 §9.13). A prefix is a module name, and a
-    /// step without a prefix is in the module of the first step (RFC 7951 §6.11).
+    /// step without a prefix is in the module of its parent step (RFC 7951 §6.11).
     fn instance_targets<'a>(
         &'a self,
         tree: &Tree<'a>,
         leaf: &DNode<'a>,
         value: &str,
     ) -> Result<usize, String> {
-        let x = Xpath::parse(value).map_err(|e| e.to_string())?;
-        let first = value
-            .trim_start_matches('/')
-            .split(['/', '['])
-            .next()
-            .and_then(|s| s.split_once(':'))
-            .map(|(p, _)| p.to_owned());
-        let module = first
-            .or_else(|| leaf.module().map(str::to_owned))
-            .unwrap_or_default();
+        let module = leaf.module().unwrap_or_default();
+        let qualified = qualify_instance_id(value, module);
+        let x = Xpath::parse(&qualified).map_err(|e| e.to_string())?;
+        let module = module.to_owned();
         let names = self
             .modules()
             .iter()

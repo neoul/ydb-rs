@@ -349,6 +349,21 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - The refresh guard compared the text of paths, so `eth[name=e0]` and `eth/e0` were two paths,
   and a `get` sent a second refresh. It now compares the nodes, as the other rules of the hub
   do (docs/ipc-design.md).
+- An unprefixed step of an `instance-identifier` value is in the module of its parent
+  step (RFC 7951 §6.11), not in the module of the first step. A value such as
+  `/a:root/b:child/grandchild` names the `grandchild` of module `b`.
+- A `deviate` combination that the grammar does not give is `InvalidDeviate` and
+  changes nothing (RFC 7950 §14): `replace` of `must` or `unique`, `delete` of
+  `mandatory`, `min-elements`, `max-elements`, `config` or `type`, and `add` of `type`.
+- `deviate replace { config true; }` gives the children their `config` back. A child
+  with no `config` statement of its own follows its parent again, and a child with
+  `config false` of its own stays state data (RFC 7950 §7.21.1).
+- A leaf or leaf-list at the path of a call keeps its metadata annotations
+  (RFC 7952 §5.1, §5.2): in JSON as the `@name` member beside it, in XML as
+  attributes that `decode_xml` reads back, and in `dump_with_metadata` in a mapping
+  that wraps it.
+- `sx:augment-structure` of an `rc:yang-data` is `InvalidStructure` (RFC 8791 §4).
+  It is not a structure, and the augment does not add nodes to it.
 
 - The C library gave `YDBX_NOT_CONNECTED` when the send queue of the peer was full, so a
   program closed a peer that was connected. It is now `YDBX_QUEUE_FULL`.
