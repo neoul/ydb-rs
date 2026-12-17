@@ -332,6 +332,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A negative refresh time made a claim without refresh in Go, and a very long refresh in C++.
+  Python `start(refresh=0)` made a refresh of 1 ms. Now they are `invalid`
+  (docs/pull-read-design.md).
+
 - `ypeer provide` did not serve its connection while its command ran, so a command longer
   than the lease lost the connection, and SIGTERM did not stop it. Now it serves the
   connection, and stops the command at the time-out of the refresh, at its cancel and at

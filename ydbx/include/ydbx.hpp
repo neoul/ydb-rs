@@ -289,6 +289,8 @@ public:
     void claim_refresh(const std::string &datastore, const std::string &path,
                        std::chrono::milliseconds every, std::int64_t priority = 0,
                        OnLost on_lost = OnLost::Stale, bool preempt = true) {
+        if (every.count() < 0)
+            throw Invalid(YDBX_INVALID, "`every` must be 0 or more");
         detail::check(ydbx_claim_refresh(peer_.get(), detail::c(datastore), detail::c(path),
                                          priority, static_cast<int>(on_lost),
                                          preempt ? 0u : YDBX_NO_PREEMPT,
@@ -428,8 +430,11 @@ public:
         r.flags = flags(request.ignore_not_owner) | SubOptions{request.initial, request.local}.flags();
         r.sub = request.sub;
         r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());
-        if (request.refresh)
+        if (request.refresh) {
+            if (request.refresh->count() <= 0)
+                throw Invalid(YDBX_INVALID, "`refresh` must be 1 ms or more, or none");
             r.refresh_ms = static_cast<std::uint64_t>(request.refresh->count());
+        }
         std::uint64_t id = 0;
         detail::check(ydbx_start(peer_.get(), &r, &id));
         return id;

@@ -52,8 +52,10 @@ The C API has `ydbx_claim_refresh`, `ydbx_get_within`, the event `YDBX_EVENT_REF
 `unrefreshed` in `ydbx_content`. A request of `ydbx_start` has `refresh_ms` for a claim and
 `timeout_ms` for a `get` (0: none). Each binding has the same: Python `claim_refresh` and
 `get(timeout=)`, C++ `claim_refresh` and `get(.., timeout)`, Go `ClaimOptions.Refresh` and
-`GetWithin`, Node `claim(.., {refreshMs})` and `get(.., {timeoutMs})`. Node refuses 0 itself
-with `invalid`, because its requests use `ydbx_start`, where 0 means none.
+`GetWithin`, Node `claim(.., {refreshMs})` and `get(.., {timeoutMs})`. In `ydbx_start` 0 means
+none, so a binding refuses an explicit 0 with `invalid`: Node `refreshMs`, Python
+`start(refresh=)` and C++ `Request::refresh`. In Go, 0 is none. Each binding refuses a negative
+time with `invalid`. Go and Python make a time below 1 ms 1 ms.
 
 From the command line, `ypeer provide PATH COMMAND --refresh MS` is a provider that runs the
 command for each refresh. The output is all the data of the path: it replaces the data, and

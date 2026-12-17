@@ -96,6 +96,15 @@ int main() {
     THROWS(stats.claim_refresh("main", "/stats", std::chrono::milliseconds(0)), ydbx::Remote,
            "bad_value");
     stats.claim_refresh("main", "/stats", std::chrono::milliseconds(1));
+    // a negative time is refused, not a very long one
+    THROWS(stats.claim_refresh("main", "/neg", std::chrono::milliseconds(-1)), ydbx::Invalid, "");
+    ydbx::Request neg{ydbx::RequestKind::Claim};
+    neg.datastore = "main";
+    neg.path = "/neg";
+    for (int ms : {0, -5}) {
+        neg.refresh = std::chrono::milliseconds(ms);
+        THROWS(stats.start(neg), ydbx::Invalid, "");
+    }
     std::thread provide([&stats] {
         for (int n = 0; n < 2; n++) {
             auto r = next(stats, ydbx::Kind::Refresh);
