@@ -66,10 +66,10 @@ larger, so the ABI version is 8.
 
 ## When a callback runs
 
-- **Only in `ydbx_serve`.** A function that waits for the hub (for example `ydbx_get`) runs no
-  callback. The events that arrive during the wait stay for the next `ydbx_serve`. So a
-  callback never starts inside another function of ydbx. The original libydb ran hooks inside
-  its functions that wait (`yconn_serve_blocking`). ydbx does not do that.
+- **Only in `ydbx_serve`.** A blocking function (see below) runs no callback. The events that
+  arrive during its wait stay for the next `ydbx_serve`. So a callback never starts inside
+  another function of ydbx. The original libydb ran hooks inside its functions that wait
+  (`yconn_serve_blocking`). ydbx does not do that.
 - **`ydbx_poll` stays as it is.** It gives all events as a list and calls no callback. A
   program uses one of the two. If it uses both, it gets each event from one of them only.
 - **`max` keeps the loop fair.** When events stay after `ydbx_serve`, the fd stays readable. So
@@ -82,12 +82,41 @@ larger, so the ABI version is 8.
 
 | Function | In a callback |
 |---|---|
-| `ydbx_start`, `ydbx_cancel`, `ydbx_respond`, `ydbx_respond_error`, `ydbx_set_callback` | yes |
-| the functions that wait (`ydbx_get`, `ydbx_merge`, ...) | yes, but they stop the loop until the reply |
+| the non-blocking functions (see below), for example `ydbx_start` and `ydbx_respond` | yes |
+| the blocking functions, for example `ydbx_get` and `ydbx_merge` | no: `YDBX_INVALID`, and nothing goes to the hub |
 | `ydbx_serve`, `ydbx_poll` | no: `YDBX_INVALID` |
 | `ydbx_close` | yes: the peer closes when `ydbx_serve` returns, and `ydbx_serve` calls no more callbacks |
 
+`ydbx_serve` sets a mark in the peer while it calls the callbacks. Each blocking function and
+`ydbx_poll` look at the mark first. The message of the error names the function and tells the
+program to use `ydbx_start`. The mark is for one peer: a callback of peer A that calls
+`ydbx_get` of peer B is not refused. The mark cannot find a wait outside ydbx, for example
+`sleep`, and a test finds a refused call only when the callback runs.
+
 One thread uses a peer at a time, as today.
+
+## Blocking and non-blocking functions
+
+A function is **blocking** if it sends a message to the hub and waits for the reply. All
+other functions are **non-blocking**. Blocking functions are for the start of a program and
+for tools. In a loop, a program uses `ydbx_start` with a callback.
+
+| Kind | Functions |
+|---|---|
+| connect and close | `ydbx_connect` waits up to the connect timeout. `ydbx_close` writes what is not sent yet, up to 10 s. |
+| blocking | `ydbx_claim`, `ydbx_claim_refresh`, `ydbx_unclaim`, `ydbx_lock`, `ydbx_unlock`, `ydbx_commit`, `ydbx_discard`, `ydbx_validate`, `ydbx_merge`, `ydbx_delete`, `ydbx_remove`, `ydbx_edit`, `ydbx_get`, `ydbx_get_within`, `ydbx_event_send`, `ydbx_subscribe`, `ydbx_unsubscribe`, `ydbx_call`, `ydbx_list_peers` |
+| non-blocking | `ydbx_start`, `ydbx_cancel`, `ydbx_serve`, `ydbx_set_callback`, `ydbx_poll` with the timeout 0, `ydbx_respond`, `ydbx_respond_error`, `ydbx_read`, `ydbx_fd`, `ydbx_connected`, `ydbx_id`, `ydbx_hub_id`, `ydbx_lease_ms`, `ydbx_get_datastores`, `ydbx_request_init`, `ydbx_options_init`, `ydbx_last_error`, and the `_free` functions |
+
+The code keeps this split:
+
+- `ydbx.h` has one part for each kind, with a title comment. Each blocking function is in the
+  blocking part, and its comment says that it waits for the hub.
+- In `ydbx/src/lib.rs`, each blocking function goes through one wrapper (`blocking`). The
+  wrapper refuses the call in a callback. The non-blocking functions use the wrapper of today
+  (`with`).
+- `ydbx/tests/c/callbacks.c` calls each blocking function in a callback and expects
+  `YDBX_INVALID`. So a blocking function that does not use the wrapper fails the test.
+- `docs/event-loop.md` keeps its table "What waits and what does not" in step with this list.
 
 ## In the loop of the thread library
 
@@ -113,6 +142,7 @@ adds no write and no timer for the peer.
   `thread_call`. It claims a path and answers a call, subscribes, and reads with `get`, all with
   callbacks. `ydbx/tests/c_api.rs` builds and runs it with a real `yhub`.
 - `ydbx/tests/c/callbacks.c` tests each rule above, with a success case and a failure case.
+- `ydbx.h` is put in the parts of "Blocking and non-blocking functions".
 - `docs/event-loop.md` gets a part about callbacks.
 
 ## Remaining work
