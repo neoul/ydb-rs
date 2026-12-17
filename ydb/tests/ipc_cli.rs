@@ -711,3 +711,92 @@ fn yhub_refresh_min_keeps_the_provider_from_being_asked_again() {
         .unwrap();
     assert!(!bad.status.success());
 }
+
+#[test]
+fn ypeer_provide_keeps_its_lease_while_its_command_runs() {
+    let d = Dir::new();
+    let _h = hub(&d, &["--lease-default", "1000"]);
+    let mut s = provide(&d, &["/stats", "sleep 2.5; echo 'rx: 7'", "--refresh", "1"]);
+    let o = peer(&d, &["-T", "8000", "get", "/stats/rx"]);
+    assert_eq!(out(&o).trim(), "7", "{}", err(&o));
+    assert!(!err(&o).contains("unrefreshed"), "{}", err(&o));
+    assert!(s.try_wait().unwrap().is_none(), "the provider ended");
+    let _ = s.kill();
+    let _ = s.wait();
+}
+
+#[test]
+fn ypeer_provide_stops_a_command_that_runs_past_the_get() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let first = d.path("first");
+    let cmd = format!(
+        "if [ ! -e {0} ]; then touch {0}; sleep 30; fi; echo 'rx: 9'",
+        first.display()
+    );
+    let mut s = provide(&d, &["/stats", &cmd, "--refresh", "1"]);
+    let o = peer(&d, &["-T", "300", "get", "/stats"]);
+    assert!(err(&o).contains("unrefreshed"), "{}", err(&o));
+    std::thread::sleep(Duration::from_millis(500));
+    let begin = std::time::Instant::now();
+    let o = peer(&d, &["-T", "3000", "get", "/stats/rx"]);
+    assert_eq!(out(&o).trim(), "9", "{}", err(&o));
+    assert!(begin.elapsed() < Duration::from_secs(3));
+    let _ = s.kill();
+    let _ = s.wait();
+}
+
+#[test]
+fn ypeer_provide_ends_at_sigterm_while_its_command_runs() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let mut s = provide(&d, &["/stats", "sleep 30", "--refresh", "1"]);
+    let addr = d.sock();
+    let reader = std::thread::spawn(move || {
+        Command::new(env!("CARGO_BIN_EXE_ypeer"))
+            .args(["--addr", &addr, "-T", "20000", "get", "/stats"])
+            .output()
+            .unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    unsafe { libc::kill(s.id() as libc::pid_t, libc::SIGTERM) };
+    let begin = std::time::Instant::now();
+    while s.try_wait().unwrap().is_none() {
+        assert!(
+            begin.elapsed() < Duration::from_secs(3),
+            "no end at SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = reader.join();
+}
+
+#[test]
+fn ypeer_provide_replaces_the_data_with_the_output() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let count = d.path("count");
+    // the first output has rx and tx, the second only rx, the third nothing
+    let cmd = format!(
+        "echo x >> {0}; n=$(wc -l < {0}); \
+         if [ $n = 1 ]; then printf 'rx: 1\\ntx: 1\\n'; elif [ $n = 2 ]; then echo 'rx: 2'; fi",
+        count.display()
+    );
+    let mut s = provide(&d, &["/stats", &cmd, "--refresh", "1"]);
+    let o = peer(&d, &["get", "/stats"]);
+    assert!(out(&o).contains("tx: 1"), "{}", err(&o));
+    std::thread::sleep(Duration::from_millis(150));
+    let o = peer(&d, &["get", "/stats"]);
+    assert!(out(&o).contains("rx: 2"), "{}", out(&o));
+    assert!(!out(&o).contains("tx"), "{}", out(&o));
+    std::thread::sleep(Duration::from_millis(150));
+    let o = peer(&d, &["get", "/stats/rx"]);
+    assert!(
+        out(&o).trim().is_empty() || out(&o).contains("null"),
+        "{}",
+        out(&o)
+    );
+    assert!(!err(&o).contains("unrefreshed"), "{}", err(&o));
+    let _ = s.kill();
+    let _ = s.wait();
+}

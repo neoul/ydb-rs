@@ -332,6 +332,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- `ypeer provide` did not serve its connection while its command ran, so a command longer
+  than the lease lost the connection, and SIGTERM did not stop it. Now it serves the
+  connection, and stops the command at the time-out of the refresh, at its cancel and at
+  SIGTERM (docs/pull-read-design.md).
+- `ypeer provide` merged the output, so a value that the command no longer printed stayed as
+  fresh data. The output now replaces the data at the path, and no output removes it.
+
 - The refresh guard of the hub (docs/pull-read-design.md): the end of a refresh with a short
   interval made the hub forget the refreshes of the other claims with a longer interval, so it
   asked them again too early. Each refresh now keeps the interval of its claim.

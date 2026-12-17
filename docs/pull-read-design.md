@@ -56,7 +56,9 @@ The C API has `ydbx_claim_refresh`, `ydbx_get_within`, the event `YDBX_EVENT_REF
 with `invalid`, because its requests use `ydbx_start`, where 0 means none.
 
 From the command line, `ypeer provide PATH COMMAND --refresh MS` is a provider that runs the
-command for each refresh and writes its output. `ypeer get` names the paths without fresh data
+command for each refresh. The output is all the data of the path: it replaces the data, and
+no output removes it. While the command runs, `ypeer` serves its connection, so it keeps its
+lease. The command stops at the time-out of the refresh, at its cancel and at SIGTERM. `ypeer get` names the paths without fresh data
 on stderr (`ypeer: unrefreshed: PATH`). `yhub --refresh-min MS` sets `refresh_min_ms`.
 
 The wire fields and their limits are in [ipc-design.md](ipc-design.md) ("Reading once: `get`").
