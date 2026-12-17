@@ -10,6 +10,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `Peer::poll_max` returns at most a number of events. The rest stays in the peer, and its
+  fd stays readable (docs/callback-design.md).
+
 - **Fresh data on `get` in the C API and the bindings** (docs/pull-read-design.md):
   `ydbx_claim_refresh`, `ydbx_get_within`, the event `YDBX_EVENT_REFRESH`, `unrefreshed` in
   `ydbx_content`, and `refresh_ms` in `ydbx_request`. Python `claim_refresh` and

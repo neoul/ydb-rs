@@ -454,3 +454,35 @@ fn a_reply_is_not_lost_when_the_peer_is_dropped_at_once() {
     };
     assert!(y.len() > 4 * 1024 * 1024);
 }
+
+#[test]
+fn poll_max_gives_at_most_max_and_the_fd_tells_of_the_rest() {
+    let hub = Hub::start();
+    let mut p = hub.peer("p");
+    let ids: Vec<u64> = (0..3).map(|_| p.start(get("/x")).unwrap()).collect();
+    assert!(readable(p.fd(), 5000));
+    // let the three replies arrive in the socket
+    std::thread::sleep(Duration::from_millis(200));
+    let first = p.poll_max(Duration::ZERO, 1).unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(readable(p.fd(), 0), "the fd tells that events wait");
+    let rest = p.poll_max(Duration::from_secs(5), 10).unwrap();
+    assert_eq!(rest.len(), 2);
+    let got: Vec<u64> = first
+        .iter()
+        .chain(&rest)
+        .map(|e| match e {
+            Incoming::Reply { id, .. } => *id,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(got, ids);
+}
+
+#[test]
+fn poll_max_refuses_zero() {
+    let hub = Hub::start();
+    let mut p = hub.peer("p");
+    let e = p.poll_max(Duration::ZERO, 0).unwrap_err();
+    assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
+}

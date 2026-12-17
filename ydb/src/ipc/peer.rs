@@ -1852,22 +1852,36 @@ impl Peer {
     /// Serve the connection for up to `timeout` and return what arrived that
     /// no call was waiting for. Returns early when something arrived.
     pub fn poll(&mut self, timeout: Duration) -> Result<Vec<Incoming>> {
-        let got = self.serve(timeout);
+        let got = self.serve(timeout, usize::MAX);
         self.arm();
         got
     }
 
-    fn serve(&mut self, timeout: Duration) -> Result<Vec<Incoming>> {
+    /// [`Peer::poll`] that returns at most `max` (1 or more) of what arrived. The rest stays
+    /// in the peer, and [`Peer::fd`] stays readable for it. So an event loop that runs one
+    /// ready function at a time can serve the other fds first.
+    pub fn poll_max(&mut self, timeout: Duration, max: usize) -> Result<Vec<Incoming>> {
+        if max == 0 {
+            return Err(Error::InvalidValue("`max` must be 1 or more".into()));
+        }
+        let got = self.serve(timeout, max);
+        self.arm();
+        got
+    }
+
+    fn serve(&mut self, timeout: Duration, max: usize) -> Result<Vec<Incoming>> {
         let deadline = Instant::now() + timeout;
         loop {
-            if !self.inbox.is_empty() {
-                return Ok(self.inbox.drain(..).collect());
+            let n = self.inbox.len().min(max);
+            if n > 0 {
+                return Ok(self.inbox.drain(..n).collect());
             }
             if let Err(e) = self.pump(deadline) {
-                return if self.inbox.is_empty() {
+                let n = self.inbox.len().min(max);
+                return if n == 0 {
                     Err(e)
                 } else {
-                    Ok(self.inbox.drain(..).collect())
+                    Ok(self.inbox.drain(..n).collect())
                 };
             }
             if Instant::now() >= deadline && self.inbox.is_empty() {
