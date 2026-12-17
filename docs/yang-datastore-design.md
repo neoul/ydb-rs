@@ -136,9 +136,10 @@ RFC 8342 (NMDA):
   `Ydb::decode_json` reads `@` members and checks them as a write does.
 - **XML** (§5.1): `Ydb::encode_xml_with_metadata` gives each annotation as an attribute in
   the namespace of its module, with the prefix of that module. `Ydb::decode_xml` reads an
-  attribute in a namespace as an annotation and checks it as a write does. It refuses an
-  attribute that the result cannot carry: on a leaf or leaf-list at the path of the call
-  (its `@name` is a member of the parent), on a mount point, and on `anydata`.
+  attribute in a namespace as an annotation and checks it as a write does. A leaf or
+  leaf-list at the path of the call carries its annotations as attributes, in JSON as
+  the `@name` member beside it, and in a dump in a mapping that wraps it. It refuses an
+  attribute that the result cannot carry: on a mount point, and on `anydata`.
 
 ## YANG data structures (RFC 8791, RFC 8040 §8)
 
@@ -162,7 +163,8 @@ RFC 8342 (NMDA):
 - **Names** (RFC 8791 §2): the name of a structure is in the identifier namespace of the
   top-level nodes of its module (`InvalidStructure`).
 - **`sx:augment-structure`**: the first step of the path names the structure, and the
-  rest a node in it. A missing target is `AugmentTargetNotFound`.
+  rest a node in it. A missing target is `AugmentTargetNotFound`. A target that is an
+  `rc:yang-data` is `InvalidStructure`: it is not a structure.
 - Tests: `ydb/tests/structures.rs`, and `ydb/tests/standard_modules.rs` for the
   `yang-data` templates of `ietf-restconf`.
 

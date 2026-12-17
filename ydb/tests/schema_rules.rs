@@ -1018,3 +1018,30 @@ fn noncharacter_in_string_data_is_accepted_for_a_1_0_leaf() {
     db.write("s: \"a\\uFFFFb\"\n").unwrap();
     assert_eq!(issues(&db), Vec::<String>::new());
 }
+
+// RFC 7950 7.21.1: a refine of `config` follows the rule of each `config`.
+fn refined_config(test: &str, body: &str) -> (bool, bool, bool) {
+    let f = write(test, "t", &versioned("1.1", body));
+    let mut s = SchemaSet::new();
+    s.load_file(&f).unwrap_or_else(|e| panic!("{e}"));
+    let top = s.roots().iter().find(|n| n.name == "s").unwrap();
+    let c = top.children.iter().find(|n| n.name == "c").unwrap();
+    (top.config, c.config, c.children[0].config)
+}
+
+#[test]
+fn refine_config_false_makes_the_subtree_state_data() {
+    let body = "  grouping g { container c { leaf x { type string; } } } \
+                container s { uses g { refine c { config false; } } }";
+    assert_eq!(refined_config("refine-false", body), (true, false, false));
+}
+
+#[test]
+fn refine_config_true_below_state_data_stays_state_data() {
+    let body = "  grouping g { container c { leaf x { type string; } } } \
+                container s { config false; uses g { refine c { config true; } } }";
+    assert_eq!(
+        refined_config("refine-true-state", body),
+        (false, false, false)
+    );
+}

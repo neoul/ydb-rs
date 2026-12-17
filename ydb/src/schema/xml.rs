@@ -595,14 +595,27 @@ impl SchemaSet {
                     return xml_err(format!("{at}: exactly one element is expected"));
                 };
                 self.xd_check_name(e, s, at)?;
+                let mut node = match &s.kind {
+                    SKind::List { .. } => self.xd_entry(e, s, at, mounts)?,
+                    _ => self.xd_node(&[e], s, at, mounts)?,
+                };
+                // A leaf or leaf-list at the path carries its annotations
+                // as attributes (RFC 7952 §5.1), as the encoder writes
+                // them. The write checks them.
                 if matches!(s.kind, SKind::Leaf { .. } | SKind::LeafList { .. }) {
-                    // The `@name` of a leaf is a member of its parent (RFC 7952 §5.2).
-                    self.xd_no_meta(e, at, "give the element of its parent")?;
+                    if let Some(m) = self.xd_meta(e, at)? {
+                        let m = self.metadata_object(&m, at)?;
+                        match &mut node.value {
+                            crate::node::Value::Seq(items) => {
+                                if let Some(item) = items.front_mut() {
+                                    item.merge_metadata(Some(Box::new(m)));
+                                }
+                            }
+                            _ => node.merge_metadata(Some(Box::new(m))),
+                        }
+                    }
                 }
-                match &s.kind {
-                    SKind::List { .. } => self.xd_entry(e, s, at, mounts),
-                    _ => self.xd_node(&[e], s, at, mounts),
-                }
+                Ok(node)
             }
             _ => xml_err(format!("{at}: not a container, list, list entry or leaf")),
         }

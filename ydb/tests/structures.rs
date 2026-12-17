@@ -294,3 +294,21 @@ fn a_status_reference_in_a_structure_is_checked() {
     let ok = "  typedef old { type string; status obsolete; }\n  sx:structure s { status obsolete; leaf a { type old; } }";
     load("status-ok", &[("m", module("m", SX, ok))]);
 }
+
+#[test]
+fn augment_structure_of_a_yang_data_is_refused() {
+    // RFC 8791 §4: `sx:augment-structure` names a structure, not an
+    // `rc:yang-data` (RFC 8040 §8).
+    let foo = module(
+        "foo",
+        RC,
+        "  rc:yang-data foo-data { container foo-con { leaf a { type string; } } }",
+    );
+    let bar = module(
+        "bar",
+        &format!("{SX}\n  import foo {{ prefix foo; }}"),
+        "  sx:augment-structure /foo:foo-data { container extra; }",
+    );
+    let e = try_load("augment-yang-data", &[("bar", bar), ("foo", foo)]).unwrap_err();
+    assert!(e.contains("yang-data"), "{e}");
+}

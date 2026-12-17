@@ -279,7 +279,7 @@ fn xml_with_a_wrong_attribute_is_refused() {
 }
 
 #[test]
-fn xml_of_one_node_keeps_or_refuses_its_attributes() {
+fn xml_of_one_node_keeps_its_attributes() {
     let mut db = db("xml-node");
     db.write("c: {x: one}").unwrap();
     // A container at the path takes its annotations.
@@ -292,13 +292,79 @@ fn xml_of_one_node_keeps_or_refuses_its_attributes() {
         meta(&mut db, ".c", "ann:last-modified").as_deref(),
         Some("t5")
     );
-    // A leaf at the path has no parent in the input to carry `@x`: refused, not dropped.
-    let e = db
-        .decode_xml(
-            "/c/x",
-            r#"<x xmlns="urn:d" xmlns:a="urn:ann" a:count="1">three</x>"#,
-        )
-        .unwrap_err();
-    assert!(e.to_string().contains("annotation"), "{e}");
-    assert_eq!(db.dump(".c.x").unwrap().trim(), "two");
+    // A leaf at the path carries its annotations as attributes, as the
+    // encoder writes them.
+    db.decode_xml(
+        "/c/x",
+        r#"<x xmlns="urn:d" xmlns:a="urn:ann" a:count="1">three</x>"#,
+    )
+    .unwrap();
+    assert_eq!(meta(&mut db, ".c.x", "ann:count").as_deref(), Some("1"));
+    assert_eq!(db.dump(".c.x").unwrap().trim(), "three");
+}
+
+#[test]
+fn a_leaf_at_the_path_keeps_its_annotations_in_json_xml_and_dump() {
+    let mut db = db("leaf-path");
+    db.write(WRITTEN).unwrap();
+    let j = db.encode_json_with_metadata("/c/x").unwrap();
+    assert_eq!(j["x"], "one", "{j}");
+    assert_eq!(j["@x"]["ann:count"], 3, "{j}");
+    let mut again = self::db("leaf-path-json");
+    again.decode_json("/c/x", &j).unwrap();
+    assert_eq!(meta(&mut again, "/c/x", "ann:count").as_deref(), Some("3"));
+
+    let x = db.encode_xml_with_metadata("/c/x").unwrap();
+    assert!(x.contains(r#"a:count="3""#), "{x}");
+    let mut again = self::db("leaf-path-xml");
+    again.decode_xml("/c/x", &x).unwrap();
+    assert_eq!(meta(&mut again, "/c/x", "ann:count").as_deref(), Some("3"));
+
+    let dump = db.dump_with_metadata("/c/x").unwrap();
+    assert!(dump.contains("ann:count"), "{dump}");
+
+    let j = db.encode_json_with_metadata("/c/ll").unwrap();
+    assert_eq!(j["@ll"][1]["ann:count"], 7, "{j}");
+    let mut again = self::db("leaf-list-path-json");
+    again.decode_json("/c/ll", &j).unwrap();
+    assert_eq!(
+        meta(&mut again, ".c.ll[1]", "ann:count").as_deref(),
+        Some("7")
+    );
+    let dump = db.dump_with_metadata("/c/ll").unwrap();
+    assert!(dump.contains("ann:count"), "{dump}");
+}
+
+#[test]
+fn a_list_entry_annotation_survives_a_dump_round_trip() {
+    let mut db = db("entry-dump");
+    db.write(WRITTEN).unwrap();
+    let with = db.dump_with_metadata("/").unwrap();
+    assert!(
+        with.contains("t2"),
+        "the entry annotation is in the dump: {with}"
+    );
+    let mut again = self::db("entry-dump-again");
+    again.write(&with).unwrap();
+    assert_eq!(
+        meta(&mut again, ".c.l[k=a]", "ann:last-modified").as_deref(),
+        Some("t2")
+    );
+    // A leaf annotation inside the entry, compared with the original.
+    let mut db = self::db("entry-leaf-dump");
+    db.write(
+        "c:\n  l:\n    - {\"@\": {ann:last-modified: t2}, k: a, v: b, \"@v\": {ann:count: 9}}\n",
+    )
+    .unwrap();
+    let with = db.dump_with_metadata("/").unwrap();
+    let mut again = self::db("entry-leaf-dump-again");
+    again.write(&with).unwrap();
+    assert_eq!(
+        meta(&mut again, ".c.l[k=a].v", "ann:count").as_deref(),
+        Some("9")
+    );
+    assert_eq!(
+        meta(&mut again, ".c.l[k=a]", "ann:last-modified").as_deref(),
+        Some("t2")
+    );
 }

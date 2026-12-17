@@ -659,6 +659,7 @@ fn node_from(n: &Node, parent: Option<&str>) -> Result<SNode> {
             Some("false") => false,
             Some(o) => return Err(bad(format!("`config: {o}` is not `true` or `false`"))),
         },
+        own_config: None,
         when: flag(n, "when")?,
         module,
         kind,

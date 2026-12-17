@@ -284,7 +284,7 @@ impl SchemaSet {
 
     /// The annotations of the metadata object `v` (RFC 7952 §5.2.1): names
     /// `module:name` that the schema defines, values of their types.
-    fn metadata_object(&self, v: &Node, path: &Path) -> Result<crate::node::Metadata> {
+    pub(crate) fn metadata_object(&self, v: &Node, path: &Path) -> Result<crate::node::Metadata> {
         let entries: Vec<(&String, &Node)> = match &v.value {
             Value::Map(m) => m.iter().collect(),
             Value::OMap(m) => m.iter().collect(),

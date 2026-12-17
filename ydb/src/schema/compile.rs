@@ -118,6 +118,7 @@ fn local(name: &str) -> &str {
 fn config_true(nodes: &mut [SNode]) {
     for n in nodes {
         n.config = true;
+        n.own_config = Some(true);
         config_true(&mut n.children);
     }
 }
@@ -145,13 +146,19 @@ pub(crate) fn find_schema_mut<'n>(
 }
 
 /// Set `config` of `t`. `config false` makes the whole subtree state data (RFC 7950
-/// §7.21.1).
+/// §7.21.1). `config true` gives the subtree back the `config` of each node: a
+/// child with no `config` statement of its own follows its parent again, and a
+/// child with `config false` of its own stays state data.
 fn set_config(t: &mut SNode, config: bool) {
-    t.config = config;
-    if !config {
-        for c in &mut t.children {
-            set_config(c, false);
-        }
+    t.own_config = Some(config);
+    apply_config(t, true);
+}
+
+/// The `config` that applies to `t` under a parent with `parent`, and below it.
+fn apply_config(t: &mut SNode, parent: bool) {
+    t.config = parent && t.own_config != Some(false);
+    for c in &mut t.children {
+        apply_config(c, t.config);
     }
 }
 
@@ -642,6 +649,43 @@ impl<'a> Compiler<'a> {
         let mut cleared: Vec<&str> = Vec::new();
         for (s, i) in dv.subs.iter().zip(0..) {
             let (kw, arg) = (s.keyword.as_str(), s.arg());
+            // The grammar of RFC 7950 §14 gives each form its own
+            // substatements: `add` has no `type`, `replace` has no `must` or
+            // `unique`, and `delete` has only `units`, `must`, `unique` and
+            // `default`. A combination outside it changes nothing.
+            let allowed = match how {
+                "add" => matches!(
+                    kw,
+                    "units"
+                        | "must"
+                        | "unique"
+                        | "default"
+                        | "config"
+                        | "mandatory"
+                        | "min-elements"
+                        | "max-elements"
+                ),
+                "replace" => matches!(
+                    kw,
+                    "type"
+                        | "units"
+                        | "default"
+                        | "config"
+                        | "mandatory"
+                        | "min-elements"
+                        | "max-elements"
+                ),
+                _ => matches!(kw, "units" | "must" | "unique" | "default"),
+            };
+            if !allowed && !kw.contains(':') {
+                let m = format!(
+                    "`deviate {how} {{ {kw} {arg}; }}` of `{}`: \
+                     `{kw}` is not a substatement of `deviate {how}`",
+                    t.name
+                );
+                self.warn(WarningKind::InvalidDeviate, module, s.line, m);
+                continue;
+            }
             let r = match kw {
                 "config" => match how {
                     "delete" => Err("`config` cannot be deleted".to_owned()),
@@ -829,6 +873,35 @@ impl<'a> Compiler<'a> {
             let mut left = Vec::new();
             for (a, frame, ns) in augments {
                 let steps: Vec<&str> = a.arg().split('/').filter(|s| !s.is_empty()).collect();
+                // RFC 8791 §4: the target is a structure. An `rc:yang-data`
+                // (RFC 8040 §8) of the same name is not one, and augmenting
+                // it could give it a second top-level container.
+                let yang_data = steps.split_first().is_some_and(|(first, _)| {
+                    let (px, name) = split_prefix(first.trim());
+                    let module = match px {
+                        Some(px) => self.module_of_prefix(frame, px),
+                        None => Some(ns.clone()),
+                    };
+                    module.is_some_and(|module| {
+                        let named = |kind| {
+                            structures
+                                .iter()
+                                .any(|t| t.module == module && t.name == name && t.kind == kind)
+                        };
+                        named(super::StructureKind::YangData)
+                            && !named(super::StructureKind::Structure)
+                    })
+                });
+                if yang_data {
+                    let m = format!(
+                        "augment-structure target `{}` is an `rc:yang-data`, \
+                         not a structure (RFC 8791 §4)",
+                        a.arg()
+                    );
+                    self.warn(WarningKind::InvalidStructure, &ns, a.line, m);
+                    progress = true;
+                    continue;
+                }
                 let target = steps.split_first().and_then(|(first, rest)| {
                     let (px, name) = split_prefix(first.trim());
                     let module = match px {
@@ -1103,16 +1176,18 @@ impl<'a> Compiler<'a> {
     }
 
     fn base_node(&self, s: &Stmt, ns: &str, kind: SKind, config: bool) -> SNode {
-        let config = match s.sub_arg("config") {
-            Some("false") => false,
-            Some("true") => config,
-            _ => config,
+        let own_config = match s.sub_arg("config") {
+            Some("false") => Some(false),
+            Some("true") => Some(true),
+            _ => None,
         };
+        let config = config && own_config != Some(false);
         SNode {
             name: s.arg().to_owned(),
             module: ns.to_owned(),
             kind,
             config,
+            own_config,
             children: Vec::new(),
             when: s.sub("when").is_some(),
             must: s.subs_of("must").count(),
@@ -1403,6 +1478,7 @@ impl<'a> Compiler<'a> {
                     module: ns.to_owned(),
                     kind: SKind::Case,
                     config,
+                    own_config: None,
                     children: vec![],
                     when: false,
                     must: 0,
@@ -1550,7 +1626,7 @@ impl<'a> Compiler<'a> {
 
 fn refine(t: &mut SNode, r: &Stmt) {
     if let Some(c) = r.sub_arg("config") {
-        t.config = c != "false";
+        set_config(t, c != "false");
     }
     if let Some(d) = r.sub_arg("description") {
         t.description = Some(d.to_owned());
@@ -1860,6 +1936,12 @@ pub(crate) fn compile(
                 ),
             }
         }
+    }
+
+    // RFC 7950 7.21.1: no node below a node with `config false` has `config true`. A
+    // `refine` or a deviation can give `config true` below it: the parent wins.
+    for r in &mut roots {
+        apply_config(r, true);
     }
 
     let mut features = Vec::new();

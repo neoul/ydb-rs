@@ -850,9 +850,34 @@ impl Ydb {
     }
 
     /// The node at `path` as YAML, as `dump`, with its metadata annotations as keys
-    /// (RFC 7952 §5.2, see [`Node::with_metadata_keys`]). A write takes them back.
+    /// (RFC 7952 §5.2, see [`Node::with_metadata_keys`]). A write takes them back. A leaf
+    /// or leaf-list at `path` with annotations comes in a mapping with its name and its
+    /// `@name`, as in its parent: write it at the path of the parent.
     pub fn dump_with_metadata(&mut self, path: &str) -> Option<String> {
-        self.node(path).map(|n| n.with_metadata_keys().to_yaml())
+        let n = self.node(path)?.clone();
+        // A leaf or leaf-list at the path has no parent mapping to carry
+        // its `@name` member, so it is wrapped in one, as in the JSON
+        // encoding. Without annotations the dump is the plain value.
+        if let Some(beside) = n.metadata_beside() {
+            if let Ok(expr) = Expr::parse(path) {
+                if let Some(name) = expr
+                    .concrete_prefix()
+                    .segments()
+                    .iter()
+                    .rev()
+                    .find_map(|seg| match seg {
+                        Seg::Key(k) => Some(k.clone()),
+                        _ => None,
+                    })
+                {
+                    let mut out = Node::map();
+                    out.insert(name.clone(), n.with_metadata_keys());
+                    out.insert(format!("@{name}"), beside);
+                    return Some(out.to_yaml());
+                }
+            }
+        }
+        Some(n.with_metadata_keys().to_yaml())
     }
 
     /// JSON of the subtree at `path`.
