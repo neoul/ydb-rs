@@ -363,3 +363,44 @@ fn the_hub_does_not_ask_the_peer_that_reads() {
     assert_eq!(payload, Some(v("rx: 1")));
     assert!(unrefreshed.is_empty());
 }
+
+#[test]
+fn the_end_of_a_short_interval_keeps_the_time_of_a_long_one() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    s.claim_refresh(a, "/a", 0, 60_000);
+    let (b, _) = s.provider("b");
+    s.claim_refresh(b, "/b", 0, 100);
+    let (c, _) = s.consumer("reader");
+    s.get(c, 7, "/a", None);
+    let qa = s.refresh(a);
+    s.refreshed(a, &qa);
+    s.content_of(c, 7);
+    s.advance(200);
+    s.get(c, 8, "/b", None);
+    let qb = s.refresh(b);
+    s.refreshed(b, &qb);
+    s.content_of(c, 8);
+    // 200 ms of the 60 s of `a` passed
+    s.get(c, 9, "/a", None);
+    s.content_of(c, 9);
+    s.none(a);
+}
+
+#[test]
+fn a_list_entry_in_another_spelling_is_the_same_path() {
+    let (mut s, p, c) = setup();
+    let (c2, _) = s.consumer("other");
+    s.get(c, 7, "/if/eth[name=e0]", None);
+    // in flight: the other spelling waits for it
+    s.get(c2, 3, "/if/eth/e0", None);
+    let asked = s.refresh(p);
+    s.none(p);
+    s.refreshed(p, &asked);
+    s.content_of(c, 7);
+    s.content_of(c2, 3);
+    // ended: the other spelling is in the interval
+    s.get(c, 8, "/if/eth[name='e0']/rx", None);
+    s.content_of(c, 8);
+    s.none(p);
+}

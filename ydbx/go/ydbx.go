@@ -498,6 +498,9 @@ func (p *Peer) Start(r Request) (uint64, <-chan Reply, error) {
 // start is Start. With a timeout function, the timeout is asked when the turn comes.
 func (p *Peer) start(ctx context.Context, r Request,
 	timeout func() time.Duration) (uint64, <-chan Reply, error) {
+	if r.Refresh < 0 {
+		return 0, nil, invalid("Refresh must be 0 or more")
+	}
 	var s cstrings
 	defer s.free()
 	// in C memory, because the request points at them
@@ -536,7 +539,7 @@ func (p *Peer) start(ctx context.Context, r Request,
 	}
 	request.sub = C.uint64_t(r.Sub)
 	request.timeout_ms = C.uint64_t(r.Timeout.Milliseconds())
-	request.refresh_ms = C.uint64_t(r.Refresh.Milliseconds())
+	request.refresh_ms = C.uint64_t(refreshMs(r.Refresh))
 	if s.bad {
 		return 0, nil, s.err()
 	}
@@ -703,8 +706,19 @@ type ClaimOptions struct {
 	Refresh   time.Duration
 }
 
+// refreshMs is a Refresh in milliseconds: 0 is none, and a time below 1 ms is 1 ms.
+func refreshMs(d time.Duration) uint64 {
+	if d > 0 && d < time.Millisecond {
+		return 1
+	}
+	return uint64(d.Milliseconds())
+}
+
 // ClaimWith is Claim with options.
 func (p *Peer) ClaimWith(datastore, path string, o ClaimOptions) error {
+	if o.Refresh < 0 {
+		return invalid("Refresh must be 0 or more")
+	}
 	var flags C.uint32_t
 	if o.NoPreempt {
 		flags = C.YDBX_NO_PREEMPT
@@ -712,7 +726,7 @@ func (p *Peer) ClaimWith(datastore, path string, o ClaimOptions) error {
 	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
 		if o.Refresh > 0 {
 			return C.ydbx_claim_refresh(peer, d, at, C.int64_t(o.Priority), o.OnLost.c(),
-				flags, C.uint64_t(o.Refresh.Milliseconds()))
+				flags, C.uint64_t(refreshMs(o.Refresh)))
 		}
 		return C.ydbx_claim(peer, d, at, C.int64_t(o.Priority), o.OnLost.c(), flags)
 	})

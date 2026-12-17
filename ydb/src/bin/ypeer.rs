@@ -1,10 +1,13 @@
 //! `ypeer`: use a hub from the command line.
 
-use std::process::ExitCode;
+use std::collections::VecDeque;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ydb::{DatastoreInfo, Incoming, Peer, PeerOptions};
+use ydb::{DatastoreInfo, Edit, Incoming, IncomingCall, Peer, PeerOptions};
 
 const USAGE: &str = "\
 usage: ypeer [options] COMMAND [ARGS]
@@ -20,8 +23,9 @@ commands:
   watch PATTERN              print changes under PATTERN (* one segment, ** any);
                              `(more)` marks a part of a change that is not the last
   serve PATH [REPLY_YAML]    claim PATH and answer its calls (default: echo)
-  provide PATH COMMAND       claim PATH. When a peer reads it, run COMMAND with `sh -c`
-                             and write its output (YAML) at PATH
+  provide PATH COMMAND       claim PATH. When a peer reads it, run COMMAND with `sh -c`.
+                             Its output (YAML) replaces the data at PATH. No output
+                             removes the data
   lock                       lock the `any` datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
@@ -342,13 +346,20 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 Duration::from_millis(o.refresh),
             )?;
             let mut n = 0usize;
+            // the refreshes that arrived while a command ran
+            let mut queue = VecDeque::new();
             while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
-                for i in p.poll(Duration::from_millis(200))? {
-                    if let Incoming::Refresh(r) = i {
-                        n += 1;
-                        println!("refresh {}", r.path);
-                        provide_once(&mut p, &inst, path, command, &r)?;
+                if queue.is_empty() {
+                    for i in p.poll(Duration::from_millis(200))? {
+                        if let Incoming::Refresh(r) = i {
+                            queue.push_back(r);
+                        }
                     }
+                }
+                if let Some(r) = queue.pop_front() {
+                    n += 1;
+                    println!("refresh {}", r.path);
+                    provide_once(&mut p, &inst, path, command, &r, &mut queue)?;
                 }
             }
         }
@@ -368,36 +379,86 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Run `command` for the refresh `r`, write its output at `path`, then answer.
+/// Run `command` for the refresh `r`, put its output at `path`, then answer. While the
+/// command runs, the peer serves its connection, so it keeps its lease. The command stops
+/// at the time-out of the refresh, at its cancel and at SIGTERM. Refreshes that arrive go to
+/// `queue`.
 fn provide_once(
     p: &mut Peer,
     datastore: &str,
     path: &str,
     command: &str,
-    r: &ydb::IncomingCall,
+    r: &IncomingCall,
+    queue: &mut VecDeque<IncomingCall>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let run = std::process::Command::new("sh")
+    let spawned = Command::new("sh")
         .args(["-c", command])
-        .stderr(std::process::Stdio::inherit())
-        .output();
-    let output = match run {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Ok(o) => {
-            let m = format!("the command failed: {}", o.status);
-            eprintln!("ypeer: {m}");
-            return Ok(p.respond_error(r, "denied", &m)?);
-        }
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .process_group(0) // to stop the command with its children
+        .spawn();
+    let mut child = match spawned {
+        Ok(c) => c,
         Err(e) => {
             let m = format!("the command did not start: {e}");
             eprintln!("ypeer: {m}");
             return Ok(p.respond_error(r, "denied", &m)?);
         }
     };
-    if !output.trim().is_empty() {
-        if let Err(e) = p.merge(datastore, path, &output, false) {
-            eprintln!("ypeer: {e}");
-            return Ok(p.respond_error(r, "invalid", &e.to_string())?);
+    // a thread reads the output, so a large output does not stop the command
+    let mut stdout = child.stdout.take().ok_or("no output of the command")?;
+    let reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = stdout.read_to_end(&mut b);
+        b
+    });
+    let deadline = Instant::now() + Duration::from_millis(r.timeout_ms);
+    let mut cancelled = false;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break Some(s);
         }
+        if cancelled || STOP.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            break None;
+        }
+        for i in p.poll(Duration::from_millis(20))? {
+            match i {
+                Incoming::Refresh(x) => queue.push_back(x),
+                Incoming::Cancelled { from, id } if from == r.from && id == r.id => {
+                    cancelled = true
+                }
+                _ => {}
+            }
+        }
+    };
+    let Some(status) = status else {
+        let pid = libc::pid_t::try_from(child.id())?;
+        // SAFETY: the process group of the command, which `process_group(0)` made
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        let _ = child.wait();
+        if !STOP.load(Ordering::SeqCst) && !cancelled {
+            let m = "the command did not end in the time of the refresh";
+            eprintln!("ypeer: {m}");
+            p.respond_error(r, "timeout", m)?;
+        }
+        return Ok(());
+    };
+    let output = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    if !status.success() {
+        let m = format!("the command failed: {status}");
+        eprintln!("ypeer: {m}");
+        return Ok(p.respond_error(r, "denied", &m)?);
+    }
+    // the output is all the data of the path: what it does not name goes
+    let written = if output.trim().is_empty() {
+        p.remove(datastore, path)
+    } else {
+        p.edit(datastore, &[Edit::replace(path, &output)], false)
+    };
+    if let Err(e) = written {
+        eprintln!("ypeer: {e}");
+        return Ok(p.respond_error(r, "invalid", &e.to_string())?);
     }
     Ok(p.respond(r, None)?)
 }

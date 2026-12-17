@@ -332,6 +332,24 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- A negative refresh time made a claim without refresh in Go, and a very long refresh in C++.
+  Python `start(refresh=0)` made a refresh of 1 ms. Now they are `invalid`
+  (docs/pull-read-design.md).
+
+- `ypeer provide` did not serve its connection while its command ran, so a command longer
+  than the lease lost the connection, and SIGTERM did not stop it. Now it serves the
+  connection, and stops the command at the time-out of the refresh, at its cancel and at
+  SIGTERM (docs/pull-read-design.md).
+- `ypeer provide` merged the output, so a value that the command no longer printed stayed as
+  fresh data. The output now replaces the data at the path, and no output removes it.
+
+- The refresh guard of the hub (docs/pull-read-design.md): the end of a refresh with a short
+  interval made the hub forget the refreshes of the other claims with a longer interval, so it
+  asked them again too early. Each refresh now keeps the interval of its claim.
+- The refresh guard compared the text of paths, so `eth[name=e0]` and `eth/e0` were two paths,
+  and a `get` sent a second refresh. It now compares the nodes, as the other rules of the hub
+  do (docs/ipc-design.md).
+
 - The C library gave `YDBX_NOT_CONNECTED` when the send queue of the peer was full, so a
   program closed a peer that was connected. It is now `YDBX_QUEUE_FULL`.
 

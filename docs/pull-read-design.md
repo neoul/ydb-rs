@@ -52,11 +52,15 @@ The C API has `ydbx_claim_refresh`, `ydbx_get_within`, the event `YDBX_EVENT_REF
 `unrefreshed` in `ydbx_content`. A request of `ydbx_start` has `refresh_ms` for a claim and
 `timeout_ms` for a `get` (0: none). Each binding has the same: Python `claim_refresh` and
 `get(timeout=)`, C++ `claim_refresh` and `get(.., timeout)`, Go `ClaimOptions.Refresh` and
-`GetWithin`, Node `claim(.., {refreshMs})` and `get(.., {timeoutMs})`. Node refuses 0 itself
-with `invalid`, because its requests use `ydbx_start`, where 0 means none.
+`GetWithin`, Node `claim(.., {refreshMs})` and `get(.., {timeoutMs})`. In `ydbx_start` 0 means
+none, so a binding refuses an explicit 0 with `invalid`: Node `refreshMs`, Python
+`start(refresh=)` and C++ `Request::refresh`. In Go, 0 is none. Each binding refuses a negative
+time with `invalid`. Go and Python make a time below 1 ms 1 ms.
 
 From the command line, `ypeer provide PATH COMMAND --refresh MS` is a provider that runs the
-command for each refresh and writes its output. `ypeer get` names the paths without fresh data
+command for each refresh. The output is all the data of the path: it replaces the data, and
+no output removes it. While the command runs, `ypeer` serves its connection, so it keeps its
+lease. The command stops at the time-out of the refresh, at its cancel and at SIGTERM. `ypeer get` names the paths without fresh data
 on stderr (`ypeer: unrefreshed: PATH`). `yhub --refresh-min MS` sets `refresh_min_ms`.
 
 The wire fields and their limits are in [ipc-design.md](ipc-design.md) ("Reading once: `get`").
@@ -66,8 +70,9 @@ The code is in `ydb/src/ipc/hub/refresh.rs`.
 
 - **Interval.** The hub keeps the time when the last refresh of a path ended, for each
   provider. A `get` does not ask again before `refresh_ms` passed. A refresh of a path above
-  covers the paths below it. A `refresh_ms` below the setting `refresh_min_ms` of the hub
-  counts as `refresh_min_ms`.
+  covers the paths below it. The hub compares the nodes that the paths name, not their text
+  ([ipc-design.md](ipc-design.md), "Paths"). A `refresh_ms` below the setting `refresh_min_ms`
+  of the hub counts as `refresh_min_ms`.
 - **Failures count too.** A refresh that failed also starts the interval. So a provider that
   does not answer is not asked again at each `get`.
 - **One refresh at a time.** A `get` that needs a refresh which is in flight, for the same
