@@ -387,8 +387,8 @@ Everything below is open.
   and the next hub for a peer that connects again. `Peer` claims and subscribes again
   at one address ([reconnect-design.md](reconnect-design.md)).
 - O9: standards not read: gNMI §3.5 (Subscribe), the gNMI extensions document, RFC 8526,
-  RFC 8527, RFC 6241 except the sections that the design documents name, RFC 8342 §5.3.4 and
-  §7 (origin annotation).
+  RFC 8527, RFC 6241 except the sections that the design documents name, RFC 8342 §7 except
+  the `origin` annotation.
 - O10: `netconfd`, `gnmid` and `restconfd` do not exist. The language, the protocol libraries
   and the session handling are not chosen.
 - O11: the older files in `docs/` are not yet in Simplified Technical English (AGENTS.md
