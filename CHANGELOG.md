@@ -336,6 +336,37 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- Two submodules that import two modules with one prefix: the compiler used one prefix table
+  for the module and all its submodules, so the last import won, and valid YANG failed with
+  `UnknownType`. Each module and submodule now has its own prefixes (RFC 7950 §7.1.4), also in
+  `when`, `must` and leafref paths.
+
+- YANG version rules (docs/yang-1.0-vs-1.1.md):
+  - `ReservedName` was missing for an `xml` name in `module`, `prefix`, `bit`, `argument`,
+    `import`, `include` and `belongs-to` of a 1.0 module (RFC 6020 §12).
+  - `Yang11InYang10` was missing for several `base` statements in an `identityref` of a 1.0
+    module (RFC 6020 §9.10.2).
+  - `ConditionOnKey` was missing for a key leaf from a grouping, and for `when` on its `uses`,
+    in a 1.1 module (RFC 7950 §7.8.2, §7.20.2, §7.21.5).
+
+- A negative refresh time made a claim without refresh in Go, and a very long refresh in C++.
+  Python `start(refresh=0)` made a refresh of 1 ms. Now they are `invalid`
+  (docs/pull-read-design.md).
+
+- `ypeer provide` did not serve its connection while its command ran, so a command longer
+  than the lease lost the connection, and SIGTERM did not stop it. Now it serves the
+  connection, and stops the command at the time-out of the refresh, at its cancel and at
+  SIGTERM (docs/pull-read-design.md).
+- `ypeer provide` merged the output, so a value that the command no longer printed stayed as
+  fresh data. The output now replaces the data at the path, and no output removes it.
+
+- The refresh guard of the hub (docs/pull-read-design.md): the end of a refresh with a short
+  interval made the hub forget the refreshes of the other claims with a longer interval, so it
+  asked them again too early. Each refresh now keeps the interval of its claim.
+- The refresh guard compared the text of paths, so `eth[name=e0]` and `eth/e0` were two paths,
+  and a `get` sent a second refresh. It now compares the nodes, as the other rules of the hub
+  do (docs/ipc-design.md).
+
 - The C library gave `YDBX_NOT_CONNECTED` when the send queue of the peer was full, so a
   program closed a peer that was connected. It is now `YDBX_QUEUE_FULL`.
 

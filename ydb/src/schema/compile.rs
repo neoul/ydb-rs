@@ -23,6 +23,8 @@ type DefId = usize;
 
 struct Frame {
     module: String,
+    /// The module or submodule whose text the frame is in: its prefixes apply.
+    source: String,
     typedefs: HashMap<String, DefId>,
     groupings: HashMap<String, DefId>,
     parent: Option<FrameId>,
@@ -36,9 +38,15 @@ struct Def<'a> {
 }
 
 struct ModCtx {
-    /// prefix → module name (own prefix included).
+    /// prefix → module name (own prefix included), of the module and all its submodules.
     imports: HashMap<String, String>,
+    /// The prefixes of each source (module or submodule): RFC 7950 7.1.4 scopes a prefix
+    /// to the module or submodule that imports.
+    scopes: HashMap<String, HashMap<String, String>>,
+    /// The frame of the module.
     top: FrameId,
+    /// The frame of each source. Each has the typedefs and groupings of all sources.
+    tops: HashMap<String, FrameId>,
 }
 
 pub(crate) struct Output {
@@ -285,8 +293,13 @@ impl<'a> Compiler<'a> {
 
     fn new_frame(&mut self, module: &str, parent: Option<FrameId>, stmts: &[&'a Stmt]) -> FrameId {
         let id = self.frames.len();
+        let source = match parent {
+            Some(p) => self.frames[p].source.clone(),
+            None => stmts.first().map_or(module, |s| s.arg()).to_owned(),
+        };
         self.frames.push(Frame {
             module: module.to_owned(),
+            source,
             typedefs: HashMap::new(),
             groupings: HashMap::new(),
             parent,
@@ -325,10 +338,22 @@ impl<'a> Compiler<'a> {
     }
 
     fn module_of_prefix(&self, frame: FrameId, prefix: &str) -> Option<String> {
-        let m = &self.frames[frame].module;
+        self.prefixes_of(frame).get(prefix).cloned()
+    }
+
+    /// The prefixes of the source of `frame`.
+    fn prefixes_of(&self, frame: FrameId) -> HashMap<String, String> {
+        let f = &self.frames[frame];
         self.mods
-            .get(m)
-            .and_then(|c| c.imports.get(prefix).cloned())
+            .get(&f.module)
+            .map(|c| c.scopes.get(&f.source).unwrap_or(&c.imports).clone())
+            .unwrap_or_default()
+    }
+
+    /// The frame of the top level of `source`, a module or a submodule of `module`.
+    fn top_of(&self, module: &str, source: &str) -> FrameId {
+        let c = &self.mods[module];
+        c.tops.get(source).copied().unwrap_or(c.top)
     }
 
     fn lookup(&self, frame: FrameId, name: &str, typedef: bool) -> Option<DefId> {
@@ -495,7 +520,7 @@ impl<'a> Compiler<'a> {
                 }
                 "path" => {
                     ty.path = Some(s.arg().to_owned());
-                    ty.path_expr = self.path_expr(s, &module);
+                    ty.path_expr = self.path_expr(s, frame, &module);
                     Ok(())
                 }
                 "require-instance" => {
@@ -1040,13 +1065,16 @@ impl<'a> Compiler<'a> {
             return Some(m.unwrap_or(false)); // a feature that needs itself is off
         }
         let stmts = self.module_stmts(module);
-        let f = stmts
+        let (st, f) = stmts
             .iter()
-            .flat_map(|st| st.subs_of("feature"))
-            .find(|f| f.arg() == name)?;
+            .flat_map(|st| st.subs_of("feature").map(move |f| (*st, f)))
+            .find(|(_, f)| f.arg() == name)?;
         self.feature_memo.insert(key.clone(), None);
         let chosen = self.chosen.get(module).is_none_or(|set| set.contains(name));
-        let top = self.mods.get(module).map(|m| m.top);
+        let top = self
+            .mods
+            .contains_key(module)
+            .then(|| self.top_of(module, st.arg()));
         let holds = match top {
             Some(top) => self.conditions_hold(f, top),
             None => true,
@@ -1107,17 +1135,12 @@ impl<'a> Compiler<'a> {
     /// The leafref `path` statement `s` of a type written in `module`, parsed as XPath
     /// with the prefixes of `module` (RFC 7950 §9.9.2, §6.4.1). One that does not parse
     /// is reported, and its instances are not checked.
-    fn path_expr(&mut self, s: &Stmt, module: &str) -> Option<Arc<Condition>> {
+    fn path_expr(&mut self, s: &Stmt, frame: FrameId, module: &str) -> Option<Arc<Condition>> {
         match crate::xpath::Xpath::parse(s.arg()) {
             Ok(expr) => Some(Arc::new(Condition {
                 source: s.arg().to_owned(),
                 module: module.to_owned(),
-                prefixes: Arc::new(
-                    self.mods
-                        .get(module)
-                        .map(|c| c.imports.clone())
-                        .unwrap_or_default(),
-                ),
+                prefixes: Arc::new(self.prefixes_of(frame)),
                 on_parent: false,
                 message: None,
                 app_tag: None,
@@ -1140,12 +1163,7 @@ impl<'a> Compiler<'a> {
     /// parse is reported and dropped.
     fn conds(&mut self, s: &Stmt, frame: FrameId, kw: &str, on_parent: bool) -> Vec<Condition> {
         let module = self.frames[frame].module.clone();
-        let prefixes = Arc::new(
-            self.mods
-                .get(&module)
-                .map(|c| c.imports.clone())
-                .unwrap_or_default(),
-        );
+        let prefixes = Arc::new(self.prefixes_of(frame));
         let mut out = Vec::new();
         for w in s.subs_of(kw) {
             match crate::xpath::Xpath::parse(w.arg()) {
@@ -1623,23 +1641,47 @@ pub(crate) fn compile(
         let m = stmts[0];
         let prefix = m.sub_arg("prefix").unwrap_or(name).to_owned();
         let mut imports = HashMap::new();
-        imports.insert(prefix.clone(), name.clone());
+        let mut scopes = HashMap::new();
         for st in &stmts {
+            let own = match st.sub("belongs-to") {
+                Some(b) => b.sub_arg("prefix").unwrap_or(&prefix),
+                None => prefix.as_str(),
+            };
+            let mut scope = HashMap::from([(own.to_owned(), name.clone())]);
             for i in st.subs_of("import") {
-                imports.insert(
+                scope.insert(
                     i.sub_arg("prefix").unwrap_or(i.arg()).to_owned(),
                     i.arg().to_owned(),
                 );
             }
-            if let Some(b) = st.sub("belongs-to") {
-                imports.insert(
-                    b.sub_arg("prefix").unwrap_or(&prefix).to_owned(),
-                    name.clone(),
-                );
-            }
+            imports.extend(scope.clone());
+            scopes.insert(st.arg().to_owned(), scope);
         }
-        let top = c.new_frame(name, None, &stmts);
-        c.mods.insert(name.clone(), ModCtx { imports, top });
+        // a frame for each source, and each sees the typedefs and groupings of all
+        let tops: HashMap<String, FrameId> = stmts
+            .iter()
+            .map(|st| (st.arg().to_owned(), c.new_frame(name, None, &[*st])))
+            .collect();
+        let (mut typedefs, mut groupings) = (HashMap::new(), HashMap::new());
+        for st in stmts.iter().rev() {
+            let f = &c.frames[tops[st.arg()]];
+            typedefs.extend(f.typedefs.clone());
+            groupings.extend(f.groupings.clone());
+        }
+        for f in tops.values() {
+            c.frames[*f].typedefs = typedefs.clone();
+            c.frames[*f].groupings = groupings.clone();
+        }
+        let top = tops[m.arg()];
+        c.mods.insert(
+            name.clone(),
+            ModCtx {
+                imports,
+                scopes,
+                top,
+                tops,
+            },
+        );
         prefixes.insert(prefix.clone(), name.clone());
         let src = &sources[name];
         let mut version = YangVersion::V1;
@@ -1680,8 +1722,8 @@ pub(crate) fn compile(
     // Identities.
     let mut identities: HashMap<QName, Vec<QName>> = HashMap::new();
     for name in &names {
-        let top = c.mods[name].top;
         for st in c.module_stmts(name) {
+            let top = c.top_of(name, st.arg());
             for i in st.subs_of("identity") {
                 if !c.conditions_hold(i, top) {
                     continue;
@@ -1701,8 +1743,8 @@ pub(crate) fn compile(
     let mut structures = Vec::new();
     let mut sx_augments = Vec::new();
     for name in &names {
-        let top = c.mods[name].top;
         for st in c.module_stmts(name) {
+            let top = c.top_of(name, st.arg());
             for s in &st.subs {
                 if let Some((px, kw)) = s.keyword.split_once(':') {
                     use super::StructureKind as K;
@@ -1735,7 +1777,7 @@ pub(crate) fn compile(
                             augments.push((s, top, name.clone()))
                         }
                     }
-                    "deviation" => deviations.push((s, name.clone())),
+                    "deviation" => deviations.push((s, top, name.clone())),
                     k if DATA_DEFS.contains(&k) => c.node(s, top, name, true, &mut roots),
                     _ => {}
                 }
@@ -1780,10 +1822,9 @@ pub(crate) fn compile(
     }
 
     // Deviations (RFC 7950 §7.20.3.2).
-    for (d, ns) in deviations {
+    for (d, frame, ns) in deviations {
         let path = schema_path(d.arg());
         if !d.subs_of("deviate").any(|x| x.arg() == "not-supported") {
-            let frame = c.mods[&ns].top;
             let target = match find_schema_mut(&mut roots, &path) {
                 Some(t) => Some(t),
                 None => find_schema_mut(&mut ops, &path),

@@ -198,6 +198,12 @@ func TestAGetAsksTheProviderForFreshData(t *testing.T) {
 	}
 	_, err = ui.GetWithin("main", "/stats", time.Microsecond)
 	refused(t, err, ydbx.ErrRemote, "bad_value")
+	// a negative Refresh is refused, not a claim without refresh
+	refused(t, p.ClaimWith("main", "/neg", ydbx.ClaimOptions{Refresh: -time.Second}), ydbx.ErrInvalid, "")
+	_, _, err = p.Start(ydbx.Request{
+		Kind: ydbx.ReqClaim, Datastore: "main", Path: "/neg", Refresh: -time.Second,
+	})
+	refused(t, err, ydbx.ErrInvalid, "")
 	_, reply, err := p.Start(ydbx.Request{
 		Kind: ydbx.ReqClaim, Datastore: "main", Path: "/other", Refresh: time.Second,
 	})

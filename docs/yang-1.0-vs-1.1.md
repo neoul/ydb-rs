@@ -25,7 +25,7 @@ Letters follow the order in RFC 7950 §1.1. Section numbers are the ones the RFC
 |---|---|---|---|
 | a | Escape rules in double-quoted strings changed; sequences now illegal must be rewritten (§6.1.3) | A `Conformance` warning in a 1.1 module. A 1.0 module keeps the two characters of an unknown escape. |
 | b | An unquoted string cannot contain `'` or `"` (§6.1.3) | A `Conformance` warning in a 1.1 module |
-| c | `when` and `if-feature` are illegal on list keys | Checked |
+| c | `when` and `if-feature` are illegal on list keys | Checked, also on a key leaf of a grouping that the list uses, and `when` on that `uses` (§7.8.2, §7.20.2, §7.21.5). Only the groupings of the same module are followed. |
 | d | Legal characters in a module defined (§6) | A `Conformance` warning in a 1.1 module |
 | e | Noncharacters are illegal in type `string` | A 1.1 `string` leaf refuses noncharacters in data |
 
@@ -49,7 +49,7 @@ Letters follow the order in RFC 7950 §1.1. Section numbers are the ones the RFC
 | s | XPath context tree clarified (§6.4.1) | Supported ([xpath-design.md](xpath-design.md)) |
 | t | String value of identityref in XPath (§9.10) | Supported ([xpath-design.md](xpath-design.md)) |
 | u | Unprefixed names in leafrefs in typedefs (§6.4.1, §9.9.2) | Supported. An unprefixed name is in the module of the leaf. A prefix names a module through the imports of the module that the typedef is in (`ydb/tests/leafref_paths.rs`). |
-| v | Identities from multiple bases (§7.18, §9.10) | Supported |
+| v | Identities from multiple bases (§7.18, §9.10) | Supported. Several `base` statements in an `identity` or an `identityref` are reported in a 1.0 module (RFC 6020 §9.10.2). |
 | w | Enumerations and bits can be subtyped (§9.6, §9.7) | Partial. A derived `enum` or `bit` list must be a subset of the base. The check compares names, not `value`. |
 | x | Leaf-lists can have defaults (§7.7.2) | Supported |
 | y | Non-unique values allowed in non-configuration leaf-lists (§7.7) | Not implemented. A leaf-list is stored as a set without duplicates. |
@@ -61,7 +61,7 @@ Letters follow the order in RFC 7950 §1.1. Section numbers are the ones the RFC
 | ee | New statement `anydata` (§7.10) | Supported |
 | ff | `empty` and `leafref` allowed in unions | Reported in a 1.0 module |
 | gg | `empty` allowed in a key | Reported in a 1.0 module |
-| hh | Identifiers may start with `xml` | Supported. The `xml` prefix is illegal in 1.0. |
+| hh | Identifiers may start with `xml` | Supported. The `xml` prefix is illegal in 1.0, in each argument that RFC 6020 §12 calls an identifier or a prefix: also `module`, `prefix`, `bit` and `argument`. |
 
 ### NETCONF mapping
 
@@ -90,5 +90,6 @@ excuse change p, which is about import by revision.
   allows one implemented revision, but more than one revision of a module that is only
   imported (RFC 8525 `import-only-module`).
 - j, w: see the table.
+- c: a key leaf in a grouping of another module (`uses p:g`) is not checked.
 - y: non-unique values in non-configuration leaf-lists.
 - How RFC 8528 (schema mount) fits the one-revision rule of §5.6.5 was not read in detail.

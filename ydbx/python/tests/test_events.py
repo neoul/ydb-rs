@@ -80,6 +80,10 @@ class EventTest(HubTest):
         with self.assertRaises(ydbx.Remote):
             p.claim_refresh("main", "/stats", every=0)
         p.claim_refresh("main", "/stats", every=0.001)
+        # in start, None is no refresh. 0 and less are refused, not a refresh of 1 ms.
+        for bad in (0, -1):
+            with self.assertRaises(ydbx.Invalid):
+                p.start("claim", "main", "/neg", refresh=bad)
 
         def provide():
             for answer in ("fresh", "refuse"):

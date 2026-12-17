@@ -427,6 +427,8 @@ class Peer:
                          | (0 if preempt else _abi.NO_PREEMPT))
         request.sub = sub
         request.timeout_ms = _milliseconds(timeout)
+        if refresh is not None and refresh <= 0:
+            raise Invalid("refresh must be more than 0, or None for no refresh")
         request.refresh_ms = 0 if refresh is None else max(1, _milliseconds(refresh))
         id = ctypes.c_uint64()
         self._call(lib.ydbx_start, ctypes.byref(request), ctypes.byref(id))
