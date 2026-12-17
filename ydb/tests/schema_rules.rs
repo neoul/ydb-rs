@@ -807,6 +807,83 @@ fn nested_include_that_is_missing_fails_the_load() {
     assert!(Ydb::new("sub-missing").load_yang(&f).is_err());
 }
 
+// RFC 7950 7.1.4: the prefix of an import is scoped to the module or submodule that
+// imports. Two submodules can use one prefix for two modules.
+#[test]
+fn each_submodule_has_its_own_prefixes() {
+    let f = write(
+        "sub-prefix",
+        "t",
+        &versioned("1.1", "  include s1; include s2;"),
+    );
+    write_sub(
+        &f,
+        "a",
+        "module a { yang-version 1.1; namespace \"urn:a\"; prefix a; \
+         typedef ta { type int8; } grouping ga { leaf from-a { type string; } } }",
+    );
+    write_sub(
+        &f,
+        "b",
+        "module b { yang-version 1.1; namespace \"urn:b\"; prefix b; \
+         typedef tb { type boolean; } grouping gb { leaf from-b { type string; } } }",
+    );
+    write_sub(
+        &f,
+        "s1",
+        "submodule s1 { yang-version 1.1; belongs-to t { prefix t; } import a { prefix x; } \
+         leaf la { type x:ta; } container ca { uses x:ga; } }",
+    );
+    write_sub(
+        &f,
+        "s2",
+        "submodule s2 { yang-version 1.1; belongs-to t { prefix t; } import b { prefix x; } \
+         leaf lb { type x:tb; } container cb { uses x:gb; } }",
+    );
+    let mut s = SchemaSet::new();
+    s.load_file(&f).unwrap_or_else(|e| panic!("{e}"));
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    let child = |c: &str| {
+        let n = s.roots().iter().find(|n| n.name == c).unwrap();
+        n.children
+            .iter()
+            .map(|n| n.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(child("ca"), ["from-a"]);
+    assert_eq!(child("cb"), ["from-b"]);
+}
+
+#[test]
+fn a_prefix_of_another_submodule_is_unknown() {
+    let f = write(
+        "sub-prefix-bad",
+        "t",
+        &versioned("1.1", "  include s1; include s2;"),
+    );
+    write_sub(
+        &f,
+        "a",
+        "module a { yang-version 1.1; namespace \"urn:a\"; prefix a; typedef ta { type int8; } }",
+    );
+    write_sub(
+        &f,
+        "s1",
+        "submodule s1 { yang-version 1.1; belongs-to t { prefix t; } import a { prefix x; } }",
+    );
+    // s2 has no import with the prefix x
+    write_sub(
+        &f,
+        "s2",
+        "submodule s2 { yang-version 1.1; belongs-to t { prefix t; } leaf lb { type x:ta; } }",
+    );
+    let mut s = SchemaSet::new();
+    s.set_lenient_schema(true);
+    s.load_file(&f).unwrap();
+    let kinds: Vec<WarningKind> = s.warnings().iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, [WarningKind::UnknownType], "{:?}", s.warnings());
+}
+
 #[test]
 fn submodule_uses_a_grouping_of_a_sibling_submodule_without_include() {
     let f = write(

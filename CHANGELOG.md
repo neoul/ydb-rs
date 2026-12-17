@@ -332,6 +332,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- Two submodules that import two modules with one prefix: the compiler used one prefix table
+  for the module and all its submodules, so the last import won, and valid YANG failed with
+  `UnknownType`. Each module and submodule now has its own prefixes (RFC 7950 §7.1.4), also in
+  `when`, `must` and leafref paths.
+
 - YANG version rules (docs/yang-1.0-vs-1.1.md):
   - `ReservedName` was missing for an `xml` name in `module`, `prefix`, `bit`, `argument`,
     `import`, `include` and `belongs-to` of a 1.0 module (RFC 6020 §12).
