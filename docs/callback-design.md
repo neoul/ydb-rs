@@ -60,7 +60,10 @@ larger, so the ABI version is 8.
   a request without a callback. A subscription or a claim of a function that waits
   (`ydbx_subscribe`, `ydbx_claim`) has no callback, so its events also go there.
 - If no function gets an event, `ydbx_serve` drops it. A `CALL` or a `REFRESH` that is dropped
-  gets an error answer with the code `denied`, so the caller does not wait for the time-out.
+  gets an error answer with the code `no_handler` ([errors.md](errors.md)), so the caller
+  does not wait for the time-out. The owner chose a new code on 2026-12-17, because `denied`
+  tells of a permission. A claim without a callback is not an error. A provider that only
+  writes its data gets no call, and a program with `ydbx_poll` gets the call in its list.
 - After a reconnect, the subscriptions keep their numbers and the claims come back
   ([reconnect-design.md](reconnect-design.md)). So the callbacks stay.
 
@@ -151,5 +154,3 @@ adds no write and no timer for the peer.
 - The packages of the other languages get no callbacks. Go and Node already give the events of
   a request to its channel or `Promise`. Python and C++ can wrap `ydbx_serve` later.
 - `ydbx_subscribe` and `ydbx_claim` take no callback. A program uses `ydbx_start` for this.
-- The decision to answer a dropped `CALL` with `denied` is the proposal of this document. The
-  owner has not confirmed it.
