@@ -31,6 +31,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its claims, subscriptions and data |
 | [preempt-design.md](preempt-design.md) | a claim that does not take the ownership back after its peer connected again |
 | [pull-read-design.md](pull-read-design.md) | a `get` that asks the provider for fresh data first, with a guard against repeated requests |
+| [callback-design.md](callback-design.md) | a function of the program that a peer calls for each event of a request, for loops such as the thread library of Zebra |
 | [hub-threads-design.md](hub-threads-design.md) | options that move the sockets, the YAML and the saving of the hub to other threads (in work), and the measurements of the hub |
 | [peer-schema-design.md](peer-schema-design.md) | the part of a schema that the hub sends to a peer for its local data |
 | [event-loop.md](event-loop.md) | how an application connects a peer to its event loop, with requests that do not block |

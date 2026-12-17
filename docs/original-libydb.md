@@ -163,7 +163,7 @@ without `WRITEV_SEND`), the start of `yconn_reopen_or_close`, the cases of `ycon
 | Lost connection | a `timerfd` in the fd opens it again | the option `reconnect` |
 | Functions that wait | run the hooks during the wait | keep the events for the next `poll` |
 
-There is no design for callbacks in ydbx yet.
+The design for callbacks in ydbx is in [callback-design.md](callback-design.md).
 
 ## Remaining work
 
