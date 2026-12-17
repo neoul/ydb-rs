@@ -6,7 +6,11 @@ export type Op = "merge" | "replace" | "create" | "delete" | "remove";
 export type Kind =
   | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
   | "owner" | "refresh";
-export type ErrorKind = "remote" | "timeout" | "not_connected" | "invalid" | "failed" | "panic";
+// "in_callback" comes only from the C library: the package does not use callbacks.
+// "queue_full": the send queue of the peer is full. The connection is there: try again later.
+export type ErrorKind =
+  | "remote" | "timeout" | "not_connected" | "invalid" | "failed" | "panic" | "in_callback"
+  | "queue_full";
 
 // The values of ydbx.h are the positions in these lists.
 export const ON_LOST: readonly OnLost[] = ["remove", "stale", "keep"];
@@ -21,7 +25,9 @@ export const REQUESTS: readonly string[] = [
   "claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit", "sendEvent",
   "subscribe", "unsubscribe", "get", "call", "peers",
 ];
-export const ERROR_KINDS: readonly ErrorKind[] = ["remote", "timeout", "not_connected", "invalid", "failed", "panic"];
+export const ERROR_KINDS: readonly ErrorKind[] = [
+  "remote", "timeout", "not_connected", "invalid", "failed", "panic", "in_callback", "queue_full",
+];
 
 export interface Options {
   provider?: boolean; // default true
@@ -33,6 +39,9 @@ export interface Options {
   // and writes the data of its claims again from its local data. The events "lost" and
   // "connected" tell it.
   reconnect?: boolean;
+  // The most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit is
+  // refused with "queue_full".
+  sendQueue?: number;
 }
 
 export interface EditOptions {

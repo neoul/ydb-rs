@@ -71,7 +71,7 @@ static void refused(ydbx_peer *p, ydbx_request r, const char *code) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 7);
+    CHECK(ydbx_abi_version() == 8);
     ydbx_peer *p = join(argv[1], "p");
     ydbx_peer *ui = join(argv[1], "ui");
     uint64_t id = 0;
@@ -183,6 +183,28 @@ int main(int argc, char **argv) {
     r = on(YDBX_REQ_EDIT, "main", NULL);
     r.change_count = 1; /* with no changes */
     FAILS(ydbx_start(p, &r, &id), YDBX_INVALID, NULL);
+
+    /* a request that does not fit in the send queue: YDBX_QUEUE_FULL, and the peer stays
+     * connected */
+    ydbx_options small;
+    ydbx_options_init(&small, "c-small");
+    CHECK(small.send_queue == 0);
+    small.send_queue = 4096;
+    ydbx_peer *q = NULL;
+    OK(ydbx_connect(argv[1], &small, &q));
+    OK(ydbx_claim(q, "main", "/q", 0, YDBX_ON_LOST_STALE, 0));
+    static char big[8192];
+    memset(big, 'v', sizeof big - 1);
+    FAILS(ydbx_merge(q, "main", "/q/v", big, 0), YDBX_QUEUE_FULL, NULL);
+    CHECK(strstr(ydbx_last_error()->message, "full"));
+    r = on(YDBX_REQ_EDIT, "main", NULL);
+    ydbx_change change = {YDBX_EDIT_MERGE, "/q/v", big};
+    r.changes = &change;
+    r.change_count = 1;
+    FAILS(ydbx_start(q, &r, &id), YDBX_QUEUE_FULL, NULL);
+    CHECK(ydbx_connected(q));
+    OK(ydbx_merge(q, "main", "/q/v", "small", 0));
+    ydbx_close(q);
 
     for (size_t h = 0; h < held_count; h++)
         ydbx_events_free(held[h]);

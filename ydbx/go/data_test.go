@@ -28,6 +28,19 @@ func refused(t *testing.T, err error, kind error, code string) *ydbx.Error {
 	return e
 }
 
+func TestAFullSendQueue(t *testing.T) {
+	h := startHub(t)
+	p, err := ydbx.Connect(h.addr, "go-small", &ydbx.Options{SendQueue: 4096})
+	ok(t, err)
+	defer p.Close()
+	ok(t, p.Claim("main", "/q", 0, ydbx.OnLostStale))
+	refused(t, p.Merge("main", "/q/v", strings.Repeat("v", 8192)), ydbx.ErrQueueFull, "")
+	ok(t, p.Merge("main", "/q/v", "small"))
+	if ydbx.ErrInCallback == nil {
+		t.Fatal("no ErrInCallback")
+	}
+}
+
 func TestConnect(t *testing.T) {
 	h := startHub(t)
 	p, err := ydbx.Connect(h.addr, "go", &ydbx.Options{Lease: 2 * time.Second})

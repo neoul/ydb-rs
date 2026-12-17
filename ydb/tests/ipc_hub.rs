@@ -2122,3 +2122,28 @@ fn a_hub_refuses_too_many_threads_for_the_sockets() {
     });
     assert!(e.is_err_and(|e| e.to_string().contains("io_threads")));
 }
+
+#[test]
+fn an_owner_without_a_handler_answers_no_handler() {
+    let hub = Hub::start(HubOptions::default());
+    let mut fan = hub.peer("fan");
+    let mut ui = hub.peer("ui");
+    fan.claim("main", "/fan", 0, "stale").unwrap();
+    let t = std::thread::spawn(move || {
+        let Incoming::Call(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Call(_))) else {
+            unreachable!()
+        };
+        let e = fan.respond_error(&r, "no_handlr", "typo").unwrap_err();
+        assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
+        fan.respond_error(&r, "no_handler", "the peer has no callback for this call")
+            .unwrap();
+        fan
+    });
+    let e = ui
+        .call("main", "/fan/reset", None, Duration::from_secs(5))
+        .unwrap_err();
+    assert_eq!(e.error_tag(), "operation-not-supported");
+    assert_eq!(e.layer(), ydb::Layer::Protocol);
+    assert_eq!(code(e), "no_handler");
+    t.join().unwrap();
+}

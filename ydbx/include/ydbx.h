@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 7
+#define YDBX_ABI_VERSION 8
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -43,7 +43,9 @@ typedef enum {
     YDBX_NOT_CONNECTED, /* the connection is lost, or there is none */
     YDBX_INVALID,       /* an argument is not usable */
     YDBX_FAILED,        /* another failure */
-    YDBX_PANIC          /* an error in the library; the peer is not usable */
+    YDBX_PANIC,         /* an error in the library; the peer is not usable */
+    YDBX_IN_CALLBACK,   /* a callback of ydbx_serve cannot call this function */
+    YDBX_QUEUE_FULL     /* the send queue is full. The connection is there: try again later */
 } ydbx_status;
 
 typedef enum { YDBX_ON_LOST_REMOVE = 0, YDBX_ON_LOST_STALE, YDBX_ON_LOST_KEEP } ydbx_on_lost;
@@ -74,6 +76,9 @@ typedef struct {
      * (docs/reconnect-design.md). ydbx_poll gives YDBX_EVENT_LOST and
      * YDBX_EVENT_CONNECTED, and does not fail for the lost connection. */
     int reconnect;
+    /* The most bytes that wait to go to the hub. 0: 128 MiB. A request that does not fit
+     * is YDBX_QUEUE_FULL. */
+    size_t send_queue;
 } ydbx_options;
 
 /* The detail of a failure. A field that is not known is NULL. */
@@ -175,15 +180,23 @@ typedef struct {
     size_t count;
 } ydbx_peers;
 
+/* ===== Setup and errors. These functions do not block. ===== */
+
 uint32_t ydbx_abi_version(void);
 /* The last failure of this thread, or NULL. Valid until the next call with a status. */
 const ydbx_error *ydbx_last_error(void);
 
 /* Set the defaults: a provider and consumer called `name`. */
 void ydbx_options_init(ydbx_options *opts, const char *name);
+
+/* ===== Connect and close. ydbx_connect waits up to the connect timeout. ydbx_close writes
+ * what is not sent yet, up to 10 s. ===== */
+
 /* `opts` can be NULL: the name is then "ydbx". */
 ydbx_status ydbx_connect(const char *addr, const ydbx_options *opts, ydbx_peer **out);
 void ydbx_close(ydbx_peer *peer);
+
+/* ===== NON-BLOCKING: the state of the peer. No message goes to the hub. ===== */
 
 /* 1 if the peer has a connection and its state is there, else 0. With `reconnect` it is 0
  * between YDBX_EVENT_LOST and YDBX_EVENT_CONNECTED. */
@@ -194,10 +207,17 @@ const char *ydbx_id(const ydbx_peer *peer);
 const char *ydbx_hub_id(const ydbx_peer *peer);
 uint64_t ydbx_lease_ms(const ydbx_peer *peer);
 ydbx_status ydbx_get_datastores(ydbx_peer *peer, ydbx_datastores **out);
-void ydbx_datastores_free(ydbx_datastores *list);
-ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydbx_peers **out);
-void ydbx_peers_free(ydbx_peers *list);
+/* Read the data that the peer keeps at `path` (see YDBX_LOCAL). No message goes to the
+ * hub. It is YDBX_INVALID if no local subscription has the path. `version` is empty. Free
+ * `*out` with ydbx_content_free. */
+ydbx_status ydbx_read(ydbx_peer *peer, const char *datastore, const char *path,
+                      ydbx_content **out);
 
+/* ===== BLOCKING. Each function sends a request to the hub and waits for its reply. Use
+ * them at the start of a program and in tools. In an event loop, use ydbx_start
+ * (docs/event-loop.md). ===== */
+
+ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydbx_peers **out);
 ydbx_status ydbx_claim(ydbx_peer *peer, const char *datastore, const char *path,
                        int64_t priority, int on_lost /* ydbx_on_lost */, uint32_t flags);
 /* ydbx_claim, and a get of the data asks this peer for fresh data first, at most once in
@@ -225,7 +245,6 @@ ydbx_status ydbx_get(ydbx_peer *peer, const char *datastore, const char *path,
  * ydbx_get waits up to 5000. */
 ydbx_status ydbx_get_within(ydbx_peer *peer, const char *datastore, const char *path,
                             uint64_t timeout_ms, ydbx_content **out);
-void ydbx_content_free(ydbx_content *content);
 
 ydbx_status ydbx_event_send(ydbx_peer *peer, const char *datastore, const char *path,
                             const char *yaml);
@@ -236,29 +255,37 @@ ydbx_status ydbx_subscribe(ydbx_peer *peer, const char *datastore, const char *p
                            unsigned flags, uint64_t *sub);
 ydbx_status ydbx_unsubscribe(ydbx_peer *peer, uint64_t sub);
 
-/* Read the data that the peer keeps at `path` (see YDBX_LOCAL). No message goes to the
- * hub. It is YDBX_INVALID if no local subscription has the path. `version` is empty. Free
- * `*out` with ydbx_content_free. */
-ydbx_status ydbx_read(ydbx_peer *peer, const char *datastore, const char *path,
-                      ydbx_content **out);
-
 /* `yaml` can be NULL. `*reply` is NULL for a reply without data; free it with
  * ydbx_string_free. */
 ydbx_status ydbx_call(ydbx_peer *peer, const char *datastore, const char *path,
                       const char *yaml, uint64_t timeout_ms, char **reply);
+
+/* ===== Free the results. These functions do not block. ===== */
+
+void ydbx_datastores_free(ydbx_datastores *list);
+void ydbx_peers_free(ydbx_peers *list);
+void ydbx_content_free(ydbx_content *content);
 void ydbx_string_free(char *text);
+void ydbx_events_free(ydbx_events *events);
+
+/* ===== NON-BLOCKING: the event loop. ===== */
+
+/* Watch this fd. When it is readable, call ydbx_poll(peer, 0, &events). */
+int ydbx_fd(const ydbx_peer *peer);
+/* Give what arrived that no call was waiting for. With `timeout_ms` 0 it does not wait.
+ * Else it waits up to `timeout_ms` for something to arrive. */
+ydbx_status ydbx_poll(ydbx_peer *peer, uint32_t timeout_ms, ydbx_events **out);
 ydbx_status ydbx_respond(ydbx_peer *peer, const char *from, uint64_t id,
                          const char *yaml /* or NULL */);
 ydbx_status ydbx_respond_error(ydbx_peer *peer, const char *from, uint64_t id,
                                const char *code, const char *message);
 
-/* Watch this fd. When it is readable, call ydbx_poll(peer, 0, &events). */
-int ydbx_fd(const ydbx_peer *peer);
-/* Wait up to `timeout_ms` for what arrived that no call was waiting for. */
-ydbx_status ydbx_poll(ydbx_peer *peer, uint32_t timeout_ms, ydbx_events **out);
-void ydbx_events_free(ydbx_events *events);
+/* A function that ydbx_serve calls for an event. `event` is valid until the function
+ * returns. `arg` is the arg of the request or of ydbx_set_callback
+ * (docs/callback-design.md). */
+typedef void (*ydbx_callback)(ydbx_peer *peer, const ydbx_event *event, void *arg);
 
-/* Requests that do not block (docs/event-loop.md). */
+/* Requests that do not block. ydbx_start sends one and returns at once (docs/event-loop.md). */
 typedef enum {
     YDBX_REQ_CLAIM = 0,   /* datastore, path, priority, on_lost, flags, refresh_ms */
     YDBX_REQ_UNCLAIM,     /* datastore, path */
@@ -291,6 +318,11 @@ typedef struct {
     uint64_t sub;
     uint64_t timeout_ms;
     uint64_t refresh_ms; /* YDBX_REQ_CLAIM: 0 for no refresh (see ydbx_claim_refresh) */
+    /* ydbx_serve calls `callback` with `arg` for each event of the request: its reply, the
+     * events of a subscription, and the owner, call, refresh and cancelled events at the
+     * path of a claim. NULL: the events go to the callback of ydbx_set_callback. */
+    ydbx_callback callback;
+    void *arg;
 } ydbx_request;
 
 typedef enum {
@@ -312,14 +344,25 @@ typedef struct ydbx_reply {
 } ydbx_reply;
 
 /* Set the defaults of a request of `kind`: on_lost stale, flags 0, timeout_ms 5000,
- * refresh_ms 0. */
+ * refresh_ms 0, callback and arg NULL. */
 void ydbx_request_init(ydbx_request *request, int kind);
 /* Send a request and return at once. `*id` names it. The reply arrives from ydbx_poll as
- * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription. */
+ * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription.
+ * `id` can be NULL if the request has a callback. */
 ydbx_status ydbx_start(ydbx_peer *peer, const ydbx_request *request, uint64_t *id);
 /* Drop a call that waits for its reply, and tell the hub. Only a call can be cancelled.
  * An id that does not wait does nothing. */
 ydbx_status ydbx_cancel(ydbx_peer *peer, uint64_t id);
+
+/* The function for the events that belong to no request with a callback: lost,
+ * connected, error, and the events of a request without a callback. NULL removes it. */
+ydbx_status ydbx_set_callback(ydbx_peer *peer, ydbx_callback callback, void *arg);
+/* Call the callbacks for at most `max` events that arrived (0: all). It does not wait.
+ * `*served` (if not NULL) is the number of events. An event that no function gets is
+ * dropped. A dropped call or refresh gets the error answer `no_handler`. In a callback,
+ * the blocking functions, ydbx_serve and ydbx_poll are YDBX_IN_CALLBACK. ydbx_close in a
+ * callback closes the peer when ydbx_serve returns. */
+ydbx_status ydbx_serve(ydbx_peer *peer, size_t max, size_t *served);
 
 #ifdef __cplusplus
 }

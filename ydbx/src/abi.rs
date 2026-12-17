@@ -1,8 +1,8 @@
 //! The types of `include/ydbx.h`, in the order of the header.
 
-use std::ffi::{c_char, c_int, c_uint};
+use std::ffi::{c_char, c_int, c_uint, c_void};
 
-pub const YDBX_ABI_VERSION: u32 = 7;
+pub const YDBX_ABI_VERSION: u32 = 8;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_LOCAL: u32 = 2;
 pub const YDBX_NO_INITIAL: u32 = 4;
@@ -18,6 +18,8 @@ pub enum ydbx_status {
     YDBX_INVALID,
     YDBX_FAILED,
     YDBX_PANIC,
+    YDBX_IN_CALLBACK,
+    YDBX_QUEUE_FULL,
 }
 
 #[repr(C)]
@@ -81,7 +83,13 @@ pub struct ydbx_request {
     pub sub: u64,
     pub timeout_ms: u64,
     pub refresh_ms: u64,
+    pub callback: ydbx_callback,
+    pub arg: *mut c_void,
 }
+
+/// A function of the program that `ydbx_serve` calls for an event.
+pub type ydbx_callback =
+    Option<unsafe extern "C" fn(*mut crate::ydbx_peer, *const ydbx_event, *mut c_void)>;
 
 #[repr(C)]
 pub struct ydbx_reply {
@@ -109,6 +117,7 @@ pub struct ydbx_options {
     pub connect_timeout_ms: u32,
     pub max_frame: usize,
     pub reconnect: c_int,
+    pub send_queue: usize,
 }
 
 #[repr(C)]

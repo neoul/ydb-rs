@@ -169,6 +169,11 @@ fn a_c_program_provides_fresh_data_on_get() {
 }
 
 #[test]
+fn a_c_program_gets_its_events_in_callbacks() {
+    run("callbacks");
+}
+
+#[test]
 fn a_c_program_keeps_and_reads_local_data() {
     run("local");
 }
@@ -278,6 +283,26 @@ fn the_examples_work_together() {
         assert!(out.lines().any(|l| l == line), "no `{line}` in {out}");
     }
     assert_eq!(ended.code(), Some(1));
+}
+
+#[test]
+fn the_thread_loop_example_serves_two_peers_with_callbacks() {
+    let program = compile("examples", "thread_loop", false);
+    let hub = Hub::start();
+    let done = Command::new(&program).arg(&hub.addr).output().unwrap();
+    drop(hub);
+    // without a hub it fails, and does not wait
+    let alone = Command::new(&program)
+        .arg("unix-abstract://ydbx-no-hub")
+        .output()
+        .unwrap();
+    std::fs::remove_file(program).unwrap();
+    assert!(done.status.success(), "{:?}: {done:?}", done.status);
+    assert_eq!(
+        String::from_utf8_lossy(&done.stdout),
+        "change: /demo/level = 5\nreply: done\nstats: rx: 42\n"
+    );
+    assert_eq!(alone.status.code(), Some(1));
 }
 
 #[test]

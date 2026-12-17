@@ -80,5 +80,15 @@ int main() {
     CHECK(!moved.id().empty());
     THROWS(q.lock("shared"), ydbx::Invalid, "");
     THROWS(q.id(), ydbx::Invalid, "");
+    // a request that does not fit in the send queue: QueueFull, and the peer stays connected
+    ydbx::Options small;
+    small.send_queue = 4096;
+    ydbx::Peer full(hub.addr, "cpp-small", small);
+    full.claim("main", "/q");
+    THROWS(full.merge("main", "/q/v", std::string(8192, 'v')), ydbx::QueueFull, "");
+    CHECK(full.connected());
+    full.merge("main", "/q/v", "small");
+    static_assert(std::is_base_of_v<ydbx::Error, ydbx::InCallback>);
+
     return 0;
 }

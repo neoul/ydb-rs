@@ -90,6 +90,11 @@ A function returns a status:
 | `YDBX_INVALID` | an argument is not usable: a null pointer, text that is not UTF-8, bad YAML |
 | `YDBX_FAILED` | another failure |
 | `YDBX_PANIC` | an error in the library. The peer is not usable after it. |
+| `YDBX_IN_CALLBACK` | a callback of `ydbx_serve` cannot call the function ([callback-design.md](callback-design.md)) |
+| `YDBX_QUEUE_FULL` | the send queue of the peer is full (`send_queue` of `ydbx_options`). The connection is there: try again after the peer serves the connection. |
+
+Each package has a kind of failure for each status: an exception class in Python and C++, an
+`Err` value in Go, and a `kind` in Node. `code` is set only for `YDBX_REMOTE`.
 
 `ydbx_last_error()` gives the detail of the last failure of the thread: `code`, `message`,
 `error_tag`, `error_app_tag` and `error_path`. It is valid until the next function of the
@@ -98,7 +103,8 @@ thread that returns a status.
 ### Event loop
 
 `ydbx_fd`, `ydbx_start` and `ydbx_poll(peer, 0, &events)` are `Peer::fd`, `Peer::start` and
-`Peer::poll`. There are no callbacks. [event-loop.md](event-loop.md) tells how a program in
+`Peer::poll`. `ydbx_serve` calls a callback of the program for each event instead
+([callback-design.md](callback-design.md)). [event-loop.md](event-loop.md) tells how a program in
 each language uses them.
 
 ### Rules of the library
@@ -127,8 +133,10 @@ a C program calls `libc::signal(libc::SIGPIPE, libc::SIG_DFL)`, as the test of t
 `ydbx/include/ydbx.h`. With the static library it also links `-lpthread -ldl -lm`. The tests
 need a C compiler (`cc`, or the one of `CC`).
 
-Two examples are in `ydbx/examples/`: `provider.c` owns data and answers a call, with its
-own event loop. `consumer.c` reads, subscribes and calls. The top comment of each file has
+The examples are in `ydbx/examples/`: `provider.c` owns data and answers a call, with its
+own event loop. `consumer.c` reads, subscribes and calls. `event_loop.c` is the consumer in an
+`epoll` loop, and `thread_loop.c` serves two peers with callbacks
+([callback-design.md](callback-design.md)). The top comment of each file has
 the commands to build and run it. `cargo test` runs them together.
 
 ## Memory check

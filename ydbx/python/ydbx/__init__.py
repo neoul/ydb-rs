@@ -18,7 +18,8 @@ from . import _abi
 from ._abi import lib
 
 __all__ = ["Peer", "Change", "Content", "Event", "Reply", "Datastore", "PeerSummary", "YdbxError",
-           "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic"]
+           "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic", "InCallback",
+           "QueueFull"]
 
 
 class YdbxError(Exception):
@@ -58,8 +59,17 @@ class Panic(YdbxError):
     """An error in the library. The peer is not usable after it."""
 
 
+class InCallback(YdbxError):
+    """A callback of `ydbx_serve` cannot call the function. The package does not use
+    callbacks, so it gets this only from the C library."""
+
+
+class QueueFull(YdbxError):
+    """The send queue of the peer is full. The connection is there: try again later."""
+
+
 # in the order of `ydbx_status`, from 1
-_ERRORS = [Remote, Timeout, NotConnected, Invalid, Failed, Panic]
+_ERRORS = [Remote, Timeout, NotConnected, Invalid, Failed, Panic, InCallback, QueueFull]
 
 
 def _text(pointer):
@@ -209,15 +219,17 @@ class Peer:
     """A connection to the hub. Close it, or use it as a context manager."""
 
     def __init__(self, addr, name="python", *, provider=True, consumer=True, lease_ms=0,
-                 connect_timeout=5.0, max_frame=0, reconnect=False):
+                 connect_timeout=5.0, max_frame=0, reconnect=False, send_queue=0):
         """With `reconnect`, the peer connects again after the connection is lost. It
         claims and subscribes again, and writes the data of its claims again from its
-        local data. `poll` gives the events "lost" and "connected"."""
+        local data. `poll` gives the events "lost" and "connected". `send_queue` is the
+        most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit
+        raises `QueueFull`."""
         self._peer = None
         name_bytes = _bytes(name)  # alive until the call returns
         options = _abi.ydbx_options(
             name_bytes, provider, consumer, lease_ms, _milliseconds(connect_timeout),
-            max_frame, reconnect)
+            max_frame, reconnect, send_queue)
         peer = ctypes.c_void_p()
         _check(lib.ydbx_connect(_bytes(addr), ctypes.byref(options), ctypes.byref(peer)))
         self._peer = peer

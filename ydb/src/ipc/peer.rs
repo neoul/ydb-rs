@@ -50,6 +50,9 @@ pub struct PeerOptions {
     /// writes its data again (docs/reconnect-design.md). Without it, the peer ends with
     /// the connection.
     pub reconnect: bool,
+    /// The most bytes that wait to go to the hub: 128 MiB by default, 1 or more. A request
+    /// that does not fit is [`Error::QueueFull`].
+    pub send_queue: usize,
 }
 
 impl PeerOptions {
@@ -63,6 +66,7 @@ impl PeerOptions {
             connect_timeout: Duration::from_secs(5),
             max_frame: STANDARD_MAX_FRAME,
             reconnect: false,
+            send_queue: transport::DEFAULT_SEND_QUEUE,
         }
     }
 }
@@ -601,12 +605,23 @@ fn edit_value_of(yaml: &str) -> Result<Value> {
     wire::parse(text, &limits).map_err(|e| Error::Yaml(e.to_string()))
 }
 
+/// The limits of the channel of a peer.
+fn limits(opts: &PeerOptions) -> Limits {
+    Limits {
+        send_queue: opts.send_queue,
+        ..Limits::default()
+    }
+}
+
 impl Peer {
     /// Connect to the hub at `addr` and say hello.
     pub fn connect(addr: &str, opts: PeerOptions) -> Result<Peer> {
         let a: Address = addr.parse()?;
         check_max_frame(opts.max_frame)?;
-        let mut chan = transport::transport_for(&a).connect(&a, Limits::default())?;
+        if opts.send_queue == 0 {
+            return Err(Error::InvalidValue("`send_queue` must be 1 or more".into()));
+        }
+        let mut chan = transport::transport_for(&a).connect(&a, limits(&opts))?;
         let poll = Poll::new()?;
         poll.registry()
             .register(chan.source(), Token(0), Interest::READABLE)?;
@@ -748,7 +763,7 @@ impl Peer {
 
     /// Connect and send `hello`. `welcome` comes later.
     fn retry(&mut self) {
-        let made = transport::transport_for(&self.addr).connect(&self.addr, Limits::default());
+        let made = transport::transport_for(&self.addr).connect(&self.addr, limits(&self.opts));
         let Ok(chan) = made else {
             return self.lose();
         };
@@ -994,7 +1009,12 @@ impl Peer {
         }
         match self.chan.send(bytes)? {
             Queued::Ok => {}
-            Queued::Full => return Err(Error::Io(io::Error::other("send queue is full"))),
+            Queued::Full => {
+                return Err(Error::QueueFull(format!(
+                    "the send queue of {} bytes is full",
+                    self.opts.send_queue
+                )))
+            }
         }
         self.last_sent = Instant::now();
         self.push()?;
@@ -1852,22 +1872,36 @@ impl Peer {
     /// Serve the connection for up to `timeout` and return what arrived that
     /// no call was waiting for. Returns early when something arrived.
     pub fn poll(&mut self, timeout: Duration) -> Result<Vec<Incoming>> {
-        let got = self.serve(timeout);
+        let got = self.serve(timeout, usize::MAX);
         self.arm();
         got
     }
 
-    fn serve(&mut self, timeout: Duration) -> Result<Vec<Incoming>> {
+    /// [`Peer::poll`] that returns at most `max` (1 or more) of what arrived. The rest stays
+    /// in the peer, and [`Peer::fd`] stays readable for it. So an event loop that runs one
+    /// ready function at a time can serve the other fds first.
+    pub fn poll_max(&mut self, timeout: Duration, max: usize) -> Result<Vec<Incoming>> {
+        if max == 0 {
+            return Err(Error::InvalidValue("`max` must be 1 or more".into()));
+        }
+        let got = self.serve(timeout, max);
+        self.arm();
+        got
+    }
+
+    fn serve(&mut self, timeout: Duration, max: usize) -> Result<Vec<Incoming>> {
         let deadline = Instant::now() + timeout;
         loop {
-            if !self.inbox.is_empty() {
-                return Ok(self.inbox.drain(..).collect());
+            let n = self.inbox.len().min(max);
+            if n > 0 {
+                return Ok(self.inbox.drain(..n).collect());
             }
             if let Err(e) = self.pump(deadline) {
-                return if self.inbox.is_empty() {
+                let n = self.inbox.len().min(max);
+                return if n == 0 {
                     Err(e)
                 } else {
-                    Ok(self.inbox.drain(..).collect())
+                    Ok(self.inbox.drain(..n).collect())
                 };
             }
             if Instant::now() >= deadline && self.inbox.is_empty() {

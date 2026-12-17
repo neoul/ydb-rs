@@ -89,6 +89,9 @@ pub enum Error {
     NotConnected(String),
     /// The address is already in use by this instance.
     AlreadyConnected(String),
+    /// The send queue of the peer is full. The connection is there: try again after the
+    /// peer serves the connection (`PeerOptions::send_queue`).
+    QueueFull(String),
     /// A synchronous IPC request did not complete in time.
     Timeout,
     /// The hub or another peer answered with an error (docs/errors.md): `code` is
@@ -226,6 +229,7 @@ impl Error {
             | Error::InvalidFlags(_)
             | Error::NotConnected(_)
             | Error::AlreadyConnected(_)
+            | Error::QueueFull(_)
             | Error::Protocol(_)
             | Error::Io(_) => Layer::Transport,
             Error::Timeout
@@ -260,6 +264,7 @@ impl Error {
             Error::Yaml(_) | Error::Protocol(_) => "bad_request",
             Error::NotConnected(_) => "connection_lost",
             Error::Io(_) => "io_error",
+            Error::QueueFull(_) => "queue_full",
             Error::InvalidAddress(_) | Error::InvalidFlags(_) | Error::AlreadyConnected(_) => {
                 "bad_address"
             }
@@ -286,6 +291,8 @@ impl Error {
     pub fn error_tag(&self) -> &str {
         match self {
             Error::Yaml(_) | Error::Protocol(_) => "malformed-message",
+            // RFC 6241 Appendix A: insufficient resources
+            Error::QueueFull(_) => "resource-denied",
             Error::InvalidAddress(_)
             | Error::InvalidFlags(_)
             | Error::NotConnected(_)
@@ -329,6 +336,7 @@ impl Error {
             Error::InvalidFlags(m) => format!("invalid connect flags: {m}"),
             Error::NotConnected(m) => format!("not connected: {m}"),
             Error::AlreadyConnected(m) => format!("already connected: {m}"),
+            Error::QueueFull(m) => m.clone(),
             Error::Timeout => "timed out".into(),
             Error::LockDenied { owner, message } => {
                 format!("{message} (held by session `{owner}`)")
@@ -401,6 +409,9 @@ pub(crate) fn of_code(code: &str) -> (Layer, &'static str) {
             (Layer::Transport, "operation-not-supported")
         }
         "connection_lost" => (Layer::Transport, "operation-failed"),
+        "queue_full" => (Layer::Transport, "resource-denied"),
+        // RFC 6241 Appendix A: the requested operation is not supported
+        "no_handler" => (Layer::Protocol, "operation-not-supported"),
         "bad_value" => (Layer::Protocol, "invalid-value"),
         "exists" => (Layer::Data, "data-exists"),
         "missing" => (Layer::Data, "data-missing"),

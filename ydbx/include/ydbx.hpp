@@ -46,6 +46,10 @@ struct NotConnected : Error { using Error::Error; };
 struct Invalid : Error { using Error::Error; };
 struct Failed : Error { using Error::Error; };
 struct Panic : Error { using Error::Error; };
+// A callback of ydbx_serve cannot call the function. The header does not use callbacks.
+struct InCallback : Error { using Error::Error; };
+// The send queue of the peer is full. The connection is there: try again later.
+struct QueueFull : Error { using Error::Error; };
 
 namespace detail {
 
@@ -59,6 +63,8 @@ inline void check(ydbx_status status) {
     case YDBX_NOT_CONNECTED: throw NotConnected(e);
     case YDBX_INVALID: throw Invalid(e);
     case YDBX_PANIC: throw Panic(e);
+    case YDBX_IN_CALLBACK: throw InCallback(e);
+    case YDBX_QUEUE_FULL: throw QueueFull(e);
     default: throw Failed(e);
     }
 }
@@ -108,6 +114,9 @@ struct Options {
     // again, and writes the data of its claims again from its local data. poll() gives
     // the events Kind::Lost and Kind::Connected.
     bool reconnect = false;
+    // The most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit
+    // throws QueueFull.
+    std::size_t send_queue = 0;
 };
 
 struct Change {
@@ -250,6 +259,7 @@ public:
         o.connect_timeout_ms = static_cast<std::uint32_t>(options.connect_timeout.count());
         o.max_frame = options.max_frame;
         o.reconnect = options.reconnect;
+        o.send_queue = options.send_queue;
         ydbx_peer *peer = nullptr;
         detail::check(ydbx_connect(detail::c(addr), &o, &peer));
         peer_.reset(peer);

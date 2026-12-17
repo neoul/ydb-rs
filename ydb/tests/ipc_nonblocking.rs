@@ -454,3 +454,67 @@ fn a_reply_is_not_lost_when_the_peer_is_dropped_at_once() {
     };
     assert!(y.len() > 4 * 1024 * 1024);
 }
+
+#[test]
+fn poll_max_gives_at_most_max_and_the_fd_tells_of_the_rest() {
+    let hub = Hub::start();
+    let mut p = hub.peer("p");
+    let ids: Vec<u64> = (0..3).map(|_| p.start(get("/x")).unwrap()).collect();
+    assert!(readable(p.fd(), 5000));
+    // let the three replies arrive in the socket
+    std::thread::sleep(Duration::from_millis(200));
+    let first = p.poll_max(Duration::ZERO, 1).unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(readable(p.fd(), 0), "the fd tells that events wait");
+    let rest = p.poll_max(Duration::from_secs(5), 10).unwrap();
+    assert_eq!(rest.len(), 2);
+    let got: Vec<u64> = first
+        .iter()
+        .chain(&rest)
+        .map(|e| match e {
+            Incoming::Reply { id, .. } => *id,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(got, ids);
+}
+
+#[test]
+fn poll_max_refuses_zero() {
+    let hub = Hub::start();
+    let mut p = hub.peer("p");
+    let e = p.poll_max(Duration::ZERO, 0).unwrap_err();
+    assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
+}
+
+#[test]
+fn a_full_send_queue_is_queue_full_and_the_peer_stays_connected() {
+    let hub = Hub::start();
+    let mut o = PeerOptions::new("p");
+    o.send_queue = 4096;
+    let mut p = Peer::connect(&hub.addr, o).unwrap();
+    p.claim("main", "/big", 0, "stale").unwrap();
+    // a request that is larger than the queue does not fit, whatever the socket takes
+    let value = "v".repeat(8192);
+    for e in [
+        p.start(merge("/big/v", &value)).unwrap_err(),
+        p.merge("main", "/big/v", &value, false).unwrap_err(),
+    ] {
+        assert!(matches!(e, Error::QueueFull(_)), "{e:?}");
+        assert_eq!(e.code(), "queue_full");
+        assert_eq!(e.error_tag(), "resource-denied");
+    }
+    // the connection is there
+    p.merge("main", "/big/v", "small", false).unwrap();
+    let id = p.start(get("/big")).unwrap();
+    assert!(reply(&mut p, id).is_ok());
+}
+
+#[test]
+fn a_send_queue_of_zero_is_refused() {
+    let hub = Hub::start();
+    let mut o = PeerOptions::new("p");
+    o.send_queue = 0;
+    let e = Peer::connect(&hub.addr, o).err().expect("refused");
+    assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
+}

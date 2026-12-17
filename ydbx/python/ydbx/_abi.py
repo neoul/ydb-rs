@@ -5,7 +5,7 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 7
+ABI_VERSION = 8
 IGNORE_NOT_OWNER = 1
 LOCAL = 2
 NO_INITIAL = 4
@@ -19,7 +19,8 @@ class ydbx_change(ctypes.Structure):
 class ydbx_options(ctypes.Structure):
     _fields_ = [("name", c_char_p), ("provider", c_int), ("consumer", c_int),
                 ("lease_ms", c_uint64), ("connect_timeout_ms", c_uint32),
-                ("max_frame", c_size_t), ("reconnect", c_int)]
+                ("max_frame", c_size_t), ("reconnect", c_int),
+                ("send_queue", c_size_t)]
 
 
 class ydbx_error(ctypes.Structure):
@@ -47,7 +48,9 @@ class ydbx_request(ctypes.Structure):
                 ("yaml", c_char_p), ("name", c_char_p), ("priority", ctypes.c_int64),
                 ("on_lost", c_int), ("changes", POINTER(ydbx_change)),
                 ("change_count", c_size_t), ("if_version", c_char_p), ("flags", c_uint),
-                ("sub", c_uint64), ("timeout_ms", c_uint64), ("refresh_ms", c_uint64)]
+                ("sub", c_uint64), ("timeout_ms", c_uint64), ("refresh_ms", c_uint64),
+                # the callback of ydbx_serve: the package does not use it
+                ("callback", c_void_p), ("arg", c_void_p)]
 
 
 class ydbx_events(ctypes.Structure):
