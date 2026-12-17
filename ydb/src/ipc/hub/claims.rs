@@ -15,6 +15,9 @@ pub(crate) struct Claim {
     pub path: Vec<String>,
     pub priority: i64,
     pub on_lost: OnLost,
+    /// A `get` asks the owner for fresh data, at most once in this time
+    /// (docs/pull-read-design.md).
+    pub refresh_ms: Option<u64>,
     /// The claim is behind each claim on its path that does not wait
     /// (docs/preempt-design.md).
     waits: bool,
@@ -102,8 +105,9 @@ pub(crate) struct Claims {
 
 impl Claims {
     /// Add a claim. A peer that claims the same path again changes its
-    /// priority and `on_lost` and keeps its place in the queue. With `yields`, the claim
-    /// waits if another peer has a claim on the path. True if the claim is new.
+    /// priority, `on_lost` and `refresh_ms` and keeps its place in the queue. With `yields`,
+    /// the claim waits if another peer has a claim on the path. True if the claim is new.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn add(
         &mut self,
         peer: &str,
@@ -111,6 +115,7 @@ impl Claims {
         path: Vec<String>,
         priority: i64,
         on_lost: OnLost,
+        refresh_ms: Option<u64>,
         yields: bool,
     ) -> bool {
         if let Some(c) = self
@@ -120,6 +125,7 @@ impl Claims {
         {
             c.priority = priority;
             c.on_lost = on_lost;
+            c.refresh_ms = refresh_ms;
             return false;
         }
         self.next += 1;
@@ -130,6 +136,7 @@ impl Claims {
             path,
             priority,
             on_lost,
+            refresh_ms,
             waits,
             seq: self.next,
         });
@@ -304,7 +311,7 @@ mod tests {
     }
 
     fn add(c: &mut Claims, peer: &str, path: &str, prio: i64) {
-        c.add(peer, "main", p(path), prio, OnLost::Stale, false);
+        c.add(peer, "main", p(path), prio, OnLost::Stale, None, false);
     }
 
     fn owner<'a>(c: &'a Claims, path: &str) -> Option<&'a str> {

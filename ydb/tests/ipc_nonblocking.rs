@@ -142,6 +142,7 @@ fn get(path: &str) -> Request {
     Request::Get {
         datastore: "main".into(),
         path: path.into(),
+        timeout: None,
     }
 }
 
@@ -161,6 +162,7 @@ fn claim(path: &str) -> Request {
         priority: 0,
         on_lost: "stale".into(),
         preempt: true,
+        refresh: None,
     }
 }
 
@@ -224,6 +226,7 @@ fn each_request_gets_its_answer() {
         .start(Request::Get {
             datastore: "nothing".into(),
             path: "/x".into(),
+            timeout: None,
         })
         .unwrap();
     assert_eq!(refused(reply(&mut p, id)), "bad_value");
@@ -240,6 +243,7 @@ fn a_request_that_cannot_be_made_is_refused_at_once() {
         priority: 0,
         on_lost: "other".into(),
         preempt: true,
+        refresh: None,
     };
     assert!(matches!(p.start(bad), Err(Error::InvalidValue(_))));
     assert!(p.poll(Duration::from_millis(100)).unwrap().is_empty());

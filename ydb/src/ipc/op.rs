@@ -88,6 +88,9 @@ pub(crate) enum Operation {
     Get {
         datastore: String,
         path: String,
+        /// How long the hub waits for the owners that it asks for fresh data
+        /// (docs/pull-read-design.md).
+        timeout_ms: Option<u64>,
     },
     Subscribe {
         datastore: String,
@@ -129,6 +132,9 @@ pub(crate) enum Operation {
         preempt: bool,
         /// The peer makes this claim again after it lost its connection.
         restore: bool,
+        /// A `get` asks the owner for fresh data, at most once in this time
+        /// (docs/pull-read-design.md). `None`: the hub does not ask.
+        refresh_ms: Option<u64>,
     },
     Unclaim {
         datastore: String,
@@ -146,6 +152,13 @@ pub(crate) enum Operation {
         path: String,
         timeout_ms: Option<u64>,
         payload: Option<Value>,
+    },
+    /// The hub asks the owner of a path to write fresh data, then to answer
+    /// (docs/pull-read-design.md). Only the hub sends it.
+    Refresh {
+        datastore: String,
+        path: String,
+        timeout_ms: u64,
     },
     /// Give up the call with the id `target`.
     Cancel {
@@ -258,6 +271,7 @@ impl Operation {
             Operation::Unclaim { .. } => "unclaim",
             Operation::Event { .. } => "event",
             Operation::Call { .. } => "call",
+            Operation::Refresh { .. } => "refresh",
             Operation::Cancel { .. } => "cancel",
             Operation::Lock { .. } => "lock",
             Operation::Unlock { .. } => "unlock",
@@ -276,6 +290,7 @@ impl Operation {
                 | Operation::Subscribe { .. }
                 | Operation::Peers { .. }
                 | Operation::Call { .. }
+                | Operation::Refresh { .. }
                 | Operation::Lock { .. }
                 | Operation::Unlock { .. }
                 | Operation::Commit { .. }
@@ -294,6 +309,7 @@ impl Operation {
             "get" => Operation::Get {
                 datastore: datastore()?,
                 path: path()?,
+                timeout_ms: opt_num(v, "timeout_ms")?,
             },
             "subscribe" => Operation::Subscribe {
                 datastore: datastore()?,
@@ -345,6 +361,7 @@ impl Operation {
                 },
                 preempt: flag(v, "preempt")?.unwrap_or(true),
                 restore: flag(v, "restore")?.unwrap_or(false),
+                refresh_ms: opt_num(v, "refresh_ms")?,
             },
             "unclaim" => Operation::Unclaim {
                 datastore: datastore()?,
@@ -360,6 +377,11 @@ impl Operation {
                 path: path()?,
                 timeout_ms: opt_num(v, "timeout_ms")?,
                 payload: payload(),
+            },
+            "refresh" => Operation::Refresh {
+                datastore: datastore()?,
+                path: path()?,
+                timeout_ms: num(v, "timeout_ms")?,
             },
             "cancel" => Operation::Cancel {
                 target: num(v, "target")?,
@@ -399,8 +421,24 @@ impl Operation {
             }
         };
         match self {
-            Operation::Get { datastore, path } | Operation::Unclaim { datastore, path } => {
-                at(m, datastore, path)
+            Operation::Get {
+                datastore,
+                path,
+                timeout_ms,
+            } => {
+                at(m, datastore, path);
+                if let Some(t) = timeout_ms {
+                    m.push(s("timeout_ms", t));
+                }
+            }
+            Operation::Unclaim { datastore, path } => at(m, datastore, path),
+            Operation::Refresh {
+                datastore,
+                path,
+                timeout_ms,
+            } => {
+                at(m, datastore, path);
+                m.push(s("timeout_ms", timeout_ms));
             }
             Operation::Subscribe {
                 datastore,
@@ -460,9 +498,13 @@ impl Operation {
                 on_lost,
                 preempt,
                 restore,
+                refresh_ms,
             } => {
                 at(m, datastore, path);
                 m.push(s("priority", priority));
+                if let Some(r) = refresh_ms {
+                    m.push(s("refresh_ms", r));
+                }
                 m.push(s("on_lost", on_lost.as_str()));
                 // the defaults are not written
                 if !preempt {

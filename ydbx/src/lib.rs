@@ -474,6 +474,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             priority: r.priority,
             on_lost: on_lost_name(r.on_lost)?.into(),
             preempt: r.flags & YDBX_NO_PREEMPT == 0,
+            refresh: None,
         },
         YDBX_REQ_UNCLAIM => Request::Unclaim {
             datastore: datastore()?,
@@ -515,6 +516,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         YDBX_REQ_GET => Request::Get {
             datastore: datastore()?,
             path: path()?,
+            timeout: None,
         },
         YDBX_REQ_CALL => Request::Call {
             datastore: datastore()?,

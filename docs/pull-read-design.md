@@ -1,0 +1,86 @@
+# Pull on read: a provider makes data when a peer reads it
+
+Some data, such as interface statistics, changes all the time. If a provider writes it to the
+hub each time it changes, it sends many writes that nobody reads. The owner decided on
+2026-12-17: the hub asks the provider for fresh data when a peer reads it, and a guard keeps
+the hub from asking too often. When the guard stops a request, the hub answers from its
+datastore.
+
+The original libydb did a similar thing with read hooks and `sync-before-read`, without a
+guard ([original-libydb.md](original-libydb.md), section 2).
+
+## Approaches
+
+| Approach | Advantage | Disadvantage |
+|---|---|---|
+| **The hub asks the provider at a `get`**, chosen | Consumers, NETCONF and gNMI do not change. The guard is in one place. | The hub must answer a `get` later, and ask more than one provider for one `get`. |
+| A consumer calls the provider, then reads | It works today, without a change of the hub. | Each consumer must know the provider. Each consumer has its own guard. |
+| The provider writes on a timer while a peer reads | Simple for the provider. | A `get` still reads data from some time before. |
+
+## How it works
+
+```
+consumer ── get /if/eth0/statistics ──► hub
+                                          │ the owner claim has refresh_ms, and the guard lets it
+                                          ├── refresh (path, timeout) ──► provider
+                                          │        provider: reads its counters, edit, answer
+                                          │ ◄── edit (the store changes, subscribers are told)
+                                          │ ◄── answer
+consumer ◄── reply (the store after the edit) ─┘
+```
+
+1. **The claim.** A provider makes its claim with `refresh_ms` (`Peer::claim_refresh`). A
+   claim without it is not asked, as before. A peer that connects again makes the claim again
+   with the same `refresh_ms`.
+2. **The `get`.** The hub finds the claims to ask: the owner of the path of the `get`, and
+   each claim below the path that is the owner of its own path. It asks only a claim that has
+   `refresh_ms`. It does not ask the peer that sent the `get`, because that peer waits for the
+   reply and cannot answer. If there is none to ask, the hub answers at once, as before.
+3. **The request.** The hub sends `refresh` to each provider to ask, with a path and the time
+   that is left. The path is the path of the `get` if the claim is at or above it, or else the
+   path of the claim. The provider gets `Incoming::Refresh`.
+4. **The answer.** The provider writes the data with an `edit`, then answers with
+   `Peer::respond` or `Peer::respond_error`. A peer sends its messages in order, so the hub has
+   applied the edit when the answer comes. The edit is a usual edit: the hub checks the owner
+   and the schema, and tells the subscribers.
+5. **The reply to the `get`.** When each provider answered, or at the time-out of the `get`,
+   the hub reads its datastore and answers. `unrefreshed` (`Content::unrefreshed` in `Peer`)
+   lists the paths whose refresh failed for this `get`: an error, no answer in time, or a lost
+   provider. Of the path of the refresh and the path of the `get`, it names the deeper one.
+
+The wire fields and their limits are in [ipc-design.md](ipc-design.md) ("Reading once: `get`").
+The code is in `ydb/src/ipc/hub/refresh.rs`.
+
+## The guard
+
+- **Interval.** The hub keeps the time when the last refresh of a path ended, for each
+  provider. A `get` does not ask again before `refresh_ms` passed. A refresh of a path above
+  covers the paths below it. A `refresh_ms` below the setting `refresh_min_ms` of the hub
+  counts as `refresh_min_ms`.
+- **Failures count too.** A refresh that failed also starts the interval. So a provider that
+  does not answer is not asked again at each `get`.
+- **One refresh at a time.** A `get` that needs a refresh which is in flight, for the same
+  path or a path above, waits for it. It does not send a second request.
+- **Time.** A refresh has the time-out of the `get` that started it. A `get` that waits for a
+  refresh that another `get` started answers at its own time-out at the latest.
+- **Loss.** A provider that is lost fails its refreshes. A `get` whose peer is lost is
+  dropped, and its refreshes go on for the other `get`s.
+
+## What it does not do
+
+- **Subscriptions do not cause a refresh** (owner, 2026-12-17). A subscriber gets the change
+  of a refresh that a `get` caused, as each other change.
+- **The local data of a peer** (`Peer::read`) does not cause a refresh. Its reads do not go
+  to the hub.
+- An `any` datastore has no claims, so it has no refresh.
+
+## Remaining work
+
+- The content of now at the start of a subscription does not cause a refresh. It could, as a
+  `get` does.
+- The C API and the bindings (`ydbx`) cannot make a claim with `refresh_ms` or give a `get`
+  a time-out. They get no refresh event and do not show `unrefreshed`.
+- `ypeer` cannot make a claim with `refresh_ms`, and `ypeer get` does not show
+  `unrefreshed`.
+- `yhub` has no option for `refresh_min_ms`. It is 100 ms.
+- The hub forgets the times of the guard when it starts again.

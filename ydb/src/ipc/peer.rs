@@ -149,6 +149,10 @@ pub enum Incoming {
     },
     /// A call to answer with [`Peer::respond`] or [`Peer::respond_error`].
     Call(IncomingCall),
+    /// The hub asks for fresh data at `path`, because a peer reads it. Write the data, then
+    /// answer with [`Peer::respond`] (no payload) or [`Peer::respond_error`]. Only a claim
+    /// of [`Peer::claim_refresh`] gets it (docs/pull-read-design.md).
+    Refresh(IncomingCall),
     /// The caller gave up (or is gone).
     Cancelled {
         /// The requester's peer id.
@@ -235,6 +239,9 @@ pub enum Request {
         /// from an owner that is alive. A hub that started a short time ago follows the
         /// priority (docs/preempt-design.md).
         preempt: bool,
+        /// A `get` asks the peer for fresh data, at most once in this time
+        /// (docs/pull-read-design.md). `None`: the hub does not ask.
+        refresh: Option<Duration>,
     },
     /// [`Peer::unclaim`].
     Unclaim {
@@ -311,6 +318,8 @@ pub enum Request {
         datastore: String,
         /// The path to read.
         path: String,
+        /// How long the hub waits for fresh data from the owners. `None`: 5 s.
+        timeout: Option<Duration>,
     },
     /// [`Peer::call`]. Only this request can be cancelled.
     Call {
@@ -406,6 +415,7 @@ struct ClaimRecord {
     priority: i64,
     on_lost: OnLost,
     preempt: bool,
+    refresh_ms: Option<u64>,
 }
 
 /// A subscription that the peer makes again, with the same number.
@@ -475,6 +485,9 @@ pub struct Content {
     /// The version of the datastore. It changes when the configuration changes. Give it
     /// to [`Peer::edit_if`]. Compare it only for equality.
     pub version: String,
+    /// The paths whose owner did not give fresh data for this read: it refused, it did
+    /// not answer in time, or it was lost (docs/pull-read-design.md).
+    pub unrefreshed: Vec<String>,
 }
 
 /// A datastore of the hub, as the hub lists it in its welcome message.
@@ -781,6 +794,7 @@ impl Peer {
                 on_lost: c.on_lost,
                 preempt: c.preempt,
                 restore: true,
+                refresh_ms: c.refresh_ms,
             };
             let part = Restored::Claim {
                 datastore: c.datastore,
@@ -1131,6 +1145,26 @@ impl Peer {
                 payload: yaml_of(&payload),
             }),
             Message::Request {
+                id: Some(id),
+                from,
+                op:
+                    Operation::Refresh {
+                        datastore,
+                        path,
+                        timeout_ms,
+                    },
+            } => Incoming::Refresh(IncomingCall {
+                from: {
+                    self.calls.push((from.clone().unwrap_or_default(), id));
+                    from.unwrap_or_default()
+                },
+                id,
+                datastore,
+                path,
+                timeout_ms,
+                payload: None,
+            }),
+            Message::Request {
                 from,
                 op: Operation::Cancel { target },
                 ..
@@ -1361,6 +1395,7 @@ impl Peer {
                 priority,
                 on_lost,
                 preempt,
+                refresh_ms,
                 ..
             } => Note::Claim(ClaimRecord {
                 datastore: datastore.clone(),
@@ -1368,6 +1403,7 @@ impl Peer {
                 priority: *priority,
                 on_lost: *on_lost,
                 preempt: *preempt,
+                refresh_ms: *refresh_ms,
             }),
             Operation::Unclaim { datastore, path } => Note::Unclaim {
                 datastore: datastore.clone(),
@@ -1504,6 +1540,29 @@ impl Peer {
             priority,
             on_lost: on_lost.into(),
             preempt,
+            refresh: None,
+        })
+    }
+
+    /// [`Peer::claim`], and a `get` of the data asks this peer for fresh data first, at
+    /// most once in `every` (docs/pull-read-design.md). The peer gets
+    /// [`Incoming::Refresh`]: it writes the data, then answers. The hub keeps a shortest
+    /// time of its own (100 ms).
+    pub fn claim_refresh(
+        &mut self,
+        datastore: &str,
+        path: &str,
+        priority: i64,
+        on_lost: &str,
+        every: Duration,
+    ) -> Result<()> {
+        self.run(Request::Claim {
+            datastore: datastore.into(),
+            path: path.into(),
+            priority,
+            on_lost: on_lost.into(),
+            preempt: true,
+            refresh: Some(every),
         })
     }
 
@@ -1659,13 +1718,15 @@ impl Peer {
     /// The data that the peer keeps at `path`, a path without a wildcard. No message goes
     /// to the hub. It is an error if no local subscription has the path. The data changes
     /// when a function of the peer reads the messages of the hub. After the connection is
-    /// lost, the data stays and all of it is stale. The `version` is empty.
+    /// lost, the data stays and all of it is stale. The `version` is empty. The read does
+    /// not ask the owners for fresh data (docs/pull-read-design.md).
     pub fn read(&mut self, datastore: &str, path: &str) -> Result<Content> {
         let found = self.local.read(datastore, path, !self.connected())?;
         Ok(Content {
             yaml: found.yaml,
             stale: found.stale,
             version: String::new(),
+            unrefreshed: Vec::new(),
         })
     }
 
@@ -1675,11 +1736,33 @@ impl Peer {
     }
 
     /// The content at `path` now, read once with the operation `get`. The answer also
-    /// names the stale paths that touch it.
+    /// names the stale paths that touch it. If an owner wants it, the hub first asks it for
+    /// fresh data and waits up to 5 s ([`Peer::claim_refresh`]).
     pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
+        self.get_request(datastore, path, None)
+    }
+
+    /// [`Peer::get`] that waits up to `timeout` for fresh data from the owners (1 ms to
+    /// 60 s). [`Content::unrefreshed`] names the paths that got none.
+    pub fn get_within(
+        &mut self,
+        datastore: &str,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<Content> {
+        self.get_request(datastore, path, Some(timeout))
+    }
+
+    fn get_request(
+        &mut self,
+        datastore: &str,
+        path: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Content> {
         let request = Request::Get {
             datastore: datastore.into(),
             path: path.into(),
+            timeout,
         };
         match self.ask(request)?.1 {
             Answer::Content(content) => Ok(content),
@@ -1724,6 +1807,7 @@ impl Peer {
                 result,
                 stale: Vec::new(),
                 detail: None,
+                unrefreshed: Vec::new(),
             },
         })
     }
@@ -1801,6 +1885,7 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             priority,
             on_lost,
             preempt,
+            refresh,
         } => {
             let on_lost = match on_lost.as_str() {
                 "remove" => OnLost::Remove,
@@ -1819,6 +1904,7 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
                 on_lost,
                 preempt,
                 restore: false,
+                refresh_ms: refresh.map(millis),
             })
         }
         Request::Unclaim { datastore, path } => done(Operation::Unclaim { datastore, path }),
@@ -1862,10 +1948,18 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             schema: local.then(|| "true".to_owned()),
         }),
         Request::Unsubscribe { sub } => done(Operation::Unsubscribe { sub }),
-        Request::Get { datastore, path } => Ok((
-            Operation::Get { datastore, path },
+        Request::Get {
+            datastore,
+            path,
+            timeout,
+        } => Ok((
+            Operation::Get {
+                datastore,
+                path,
+                timeout_ms: timeout.map(millis),
+            },
             Kind::Content,
-            REPLY_TIMEOUT,
+            timeout.map_or(REPLY_TIMEOUT, |t| t.saturating_add(CALL_MARGIN)),
         )),
         Request::Call {
             datastore,
@@ -1876,13 +1970,18 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             let op = Operation::Call {
                 datastore,
                 path,
-                timeout_ms: Some(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
+                timeout_ms: Some(millis(timeout)),
                 payload: yaml.as_deref().map(value_of).transpose()?,
             };
             Ok((op, Kind::Call, timeout.saturating_add(CALL_MARGIN)))
         }
         Request::Peers { name } => Ok((Operation::Peers { name }, Kind::Peers, REPLY_TIMEOUT)),
     }
+}
+
+/// `d` in whole milliseconds, as the wire has it.
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn changes(edits: &[Edit]) -> Result<Vec<Change>> {
@@ -1928,6 +2027,7 @@ fn answer(kind: Kind, r: Reply) -> std::result::Result<Answer, ReplyError> {
             yaml: yaml_of(&payload),
             stale: r.stale,
             version: r.version.unwrap_or_default(),
+            unrefreshed: r.unrefreshed,
         }),
         Kind::Call => Answer::Call(payload.map(|v| wire::emit(&v))),
         Kind::Peers => Answer::Peers(summaries(payload)?),

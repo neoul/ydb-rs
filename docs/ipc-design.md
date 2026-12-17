@@ -143,20 +143,22 @@ a lock or a claim ends.
 | candidate | `commit`, `discard`, `validate` | apply or drop the candidate, or check a datastore |
 | lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
 | ownership | `claim`, `unclaim` | tell who takes care of a path. No content changes, but `unclaim` follows `on_lost`. |
+| refresh | `refresh` | the hub asks an owner for fresh data before it answers a `get` ([pull-read-design.md](pull-read-design.md)). Only the hub sends it. |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
 
 | `op` | Parameters | `id` | Answer from | `write_permission` |
 |---|---|---|---|---|
-| `get` | `datastore`, `path` | needed | hub | both |
+| `get` | `datastore`, `path`, `timeout_ms` | needed | hub | both |
 | `subscribe` | `datastore`, `path`, `initial`, `tags`, `schema` | needed, it becomes `sub` | hub | both |
 | `unsubscribe` | `sub` | optional | hub | both |
 | `peers` | `name` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version` | optional | hub | both |
-| `claim` | `datastore`, `path`, `priority`, `on_lost`, `preempt`, `restore` | optional | hub | `owner` |
+| `claim` | `datastore`, `path`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms` | optional | hub | `owner` |
 | `unclaim` | `datastore`, `path` | optional | hub | `owner` |
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms` | needed | owner of the path | `owner` |
 | `cancel` | `target` (the `id` of the call) | not used | none | `owner` |
+| `refresh` | `datastore`, `path`, `timeout_ms` | needed | owner of the path, to the hub | `owner` |
 | `lock`, `unlock` | `datastore` | needed | hub | `any` |
 | `commit`, `discard` | `datastore` | needed | hub | `any` (a candidate) |
 | `validate` | `datastore` | needed | hub | both, with a schema |
@@ -408,9 +410,20 @@ A path of the hub is `/` and the levels of the data tree. A list entry is `eth[n
 ## Reading once: `get`
 
 (Owner's direction, 2026-12-12.) The operation `get` reads the content at one path without a
-subscription. The hub answers itself. It does not ask the owner, and any peer may read.
+subscription. The hub answers from its datastore, and any peer may read. If a claim at, above
+or below the path has `refresh_ms`, the hub first asks its owner for fresh data
+([pull-read-design.md](pull-read-design.md)).
 
 - The path has no wildcard (`bad_value`). An unknown datastore is `bad_value`.
+- `timeout_ms` (default 5000, 1 to 60000, else `bad_value`) is the longest time that the hub
+  waits for the owners.
+- `unrefreshed` in the `reply` lists the paths whose owner did not give fresh data: it refused,
+  it did not answer in time, or it was lost. The content at these paths is from before.
+- `refresh_ms` of a `claim` (1 or more, else `bad_value`) is the shortest time between two
+  refreshes of the claim. The hub uses at least its own setting `refresh_min_ms` (100).
+- The hub sends `refresh` to the owner with the path and the time that is left. The owner
+  writes the data with `edit`, then answers with a `reply` to the hub. A peer that sends
+  `refresh` to the hub gets `bad_request`. The hub sends `cancel` when the time is over.
 - The hub runs on one thread, so the answer is the content of one moment.
 - The `reply` has no `payload` if there is nothing at the path (`status` is still `ok`).
 - `stale` in the `reply` lists the stale marks at, below or above the path. A mark means the
@@ -1096,7 +1109,9 @@ Everything else below is open.
 - **Equal priorities:** the rule above (first claim wins) is my call; compare with DDS after reading its text.
 - **Requests:** `mid` length limit and duplicate detection by `mid`;
   whether `accepted` exists;
-  scatter-gather (one request to many owners, answers gathered) as its own message type;
+  scatter-gather (one request to many owners, answers gathered) as its own message type.
+  A `get` already asks many owners for fresh data, but it gathers no payload
+  ([pull-read-design.md](pull-read-design.md));
   what an owner does with `cancel`; duplicate detection (none now); how `id` values are chosen
   and reused (unique per connection, wrap-around is not specified).
 - **Events:** delivery guarantee (at most once is assumed), ordering across subscribers, and

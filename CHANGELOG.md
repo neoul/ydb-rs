@@ -10,6 +10,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Fresh data on `get`** (docs/pull-read-design.md): a claim with `refresh_ms`
+  (`Peer::claim_refresh`) makes the hub ask its owner for fresh data before it answers a
+  `get` at, above or below the path. The owner gets `Incoming::Refresh`, writes the data,
+  and answers. The hub asks a path at most once in `refresh_ms` (at least 100 ms), and a
+  `get` joins a refresh that is in flight. `get` has `timeout_ms` (`Peer::get_within`), and
+  `Content::unrefreshed` names the paths that got no fresh data. `Request::Claim` has the
+  new field `refresh`, and `Request::Get` the new field `timeout`.
+
 - **The command `yyang`**: `yyang check PATH...` loads each YANG module alone and gives a
   line for each file, the totals and the kinds of warnings. `yyang tree FILE...` shows the
   modules as a tree, with `--features` to choose features. The exit code is 1 if a module

@@ -112,6 +112,7 @@ impl Conn {
                     result: Ok(None),
                     stale: Vec::new(),
                     detail: None,
+                    unrefreshed: Vec::new(),
                 },
             });
         }
@@ -769,5 +770,47 @@ fn a_peer_that_does_not_connect_again_does_not_ask_for_the_subset() {
     assert!(
         matches!(&seen[..], [Operation::Subscribe { schema: None, .. }]),
         "{seen:?}"
+    );
+}
+
+#[test]
+fn a_claim_made_again_keeps_its_refresh() {
+    let (l, addr) = listen("restore-refresh");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        let first = c.accept_requests(SHORT);
+        drop(c);
+        let mut c = accept(&l);
+        c.welcome();
+        (first, c.accept_requests(SHORT))
+    });
+    let mut p = again(&addr);
+    let every = Duration::from_millis(500);
+    p.claim_refresh("main", "/x", 0, "stale", every).unwrap();
+    until(&mut p, &Incoming::Lost);
+    until(&mut p, &Incoming::Connected);
+    let (first, restored) = hub.join().unwrap();
+    assert!(
+        matches!(
+            &first[..],
+            [Operation::Claim {
+                refresh_ms: Some(500),
+                restore: false,
+                ..
+            }]
+        ),
+        "{first:?}"
+    );
+    assert!(
+        matches!(
+            &restored[..],
+            [Operation::Claim {
+                refresh_ms: Some(500),
+                restore: true,
+                ..
+            }]
+        ),
+        "{restored:?}"
     );
 }
