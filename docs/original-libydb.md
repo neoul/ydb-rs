@@ -19,6 +19,7 @@ Rules for entries:
 
 1. Delivery confirmation of IPC messages (2026-12-11)
 2. Read hooks and sync before a read (2026-12-17)
+3. The fd, `ydb_serve` and the write hooks (2026-12-17)
 
 ## 1. Delivery confirmation of IPC messages (2026-12-11)
 
@@ -114,6 +115,55 @@ sends), `yconn_serve_blocking`, `ydb_fprintf_sub`, and the examples
 | Waiting | the reader blocks up to `timeout` | not applicable |
 
 The design for ydb-rs is in [pull-read-design.md](pull-read-design.md).
+
+## 3. The fd, `ydb_serve` and the write hooks (2026-12-17)
+
+Read (same commit): `ydb_fd`, `ydb_serve`, `yconn_serve`, `yconn_serve_blocking`,
+`ydb_epoll_create`, `ydb_epoll_attach`, `ydb_epoll_timer`, `yconn_default_send` (the part
+without `WRITEV_SEND`), the start of `yconn_reopen_or_close`, the cases of `yconn_recv` that call
+`yconn_merge`, `yconn_merge`, the start of `ydb_write_hook_add`, `ydb_onchange_hook_add`, and in
+`ynode.c` `yhook_func_exec`, `yhook_pre_run` and `yhook_post_run`. Also the example
+`examples/ydb/ydb-ipc-select.c`. Not read: `ytimer_serve`, `yconn_accept`, the rest of
+`yconn_recv`, the `WRITEV_SEND` path, the calls of the `onchange` hook, and the other examples.
+
+### What the original does
+
+- **One fd.** `ydb_fd` returns an `epoll` fd. It holds the fd of each connection and the fd of a
+  timer (`ytimer`). A lost connection puts its own `timerfd` in it for the retry.
+- **The loop.** The program watches the fd with `select` or another loop. When the fd is
+  readable, the program calls `ydb_serve(datablock, 0)` (`ydb-ipc-select.c`). `ydb_serve`
+  calls `epoll_wait` with the timeout. For each ready fd it runs the timer, accepts a
+  connection, opens a lost connection again, or reads messages until no full message is left.
+- **Callbacks, not a list.** `ydb_serve` gives no events to the program. It merges a received
+  change into the local data block (`yconn_merge`). The merge runs the write hooks. Then the
+  change goes to the other connections.
+- **Write hook.** `ydb_write_hook_add(datablock, path, suppressed, func, num, ...)` puts one
+  function on the node at `path`. The function gets up to four user pointers. If the node does
+  not exist, the call makes it. For a change, `yhook_pre_run` runs the hook of the new node, or
+  else the hook of the nearest node above it. A `suppressed` hook runs one time for each base
+  node at the end of an edit. It gets the operation and the base node only (`yhook_post_run`).
+- **Local and remote changes run the same hooks.** A write of the program and a change from a
+  remote both run them.
+- **Send.** `yconn_default_send` calls `write` on the socket. The socket has no `O_NONBLOCK`, so
+  a send waits until the kernel takes the bytes. No fd is watched for write.
+- **Functions that wait.** `ydb_sync` and a read with `sync-before-read` run their own
+  `epoll_wait` loop on the same fd (`yconn_serve_blocking`) until the answer or the timeout.
+  Hooks also run in that loop, inside the call of the program.
+- **Lock.** `yconn_serve` holds the lock of the data block during all its work.
+
+### Compared with ydb-rs
+
+| | original | ydb-rs today |
+|---|---|---|
+| fd | one `epoll` fd for all connections and timers | one `epoll` fd for the socket and a `timerfd` ([event-loop.md](event-loop.md)) |
+| Call when the fd is readable | `ydb_serve(db, 0)` | `ydbx_poll(peer, 0, &events)` |
+| How a change reaches the program | a write hook runs during `ydb_serve` | an event in the list of `ydbx_poll` |
+| Reply of a request | none, except the answer of `sync` | an event with the id of `ydbx_start` |
+| Send | `write` that waits | a queue. The peer watches the socket for write inside its fd |
+| Lost connection | a `timerfd` in the fd opens it again | the option `reconnect` |
+| Functions that wait | run the hooks during the wait | keep the events for the next `poll` |
+
+There is no design for callbacks in ydbx yet.
 
 ## Remaining work
 
