@@ -4,7 +4,7 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 7;
+export const ABI_VERSION = 8;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
@@ -62,6 +62,9 @@ const ydbx_request = koffi.struct("ydbx_request", {
   sub: "uint64_t",
   timeout_ms: "uint64_t",
   refresh_ms: "uint64_t",
+  // the callback of ydbx_serve: the package does not use it
+  callback: "void *",
+  arg: "void *",
 });
 const ydbx_reply = koffi.struct("ydbx_reply", {
   status: "int",

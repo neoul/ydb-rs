@@ -10,6 +10,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Callbacks in the C API** (docs/callback-design.md): `ydbx_request` has `callback` and
+  `arg`, `ydbx_set_callback` sets the function of the peer, and `ydbx_serve` calls the
+  functions for at most `max` events. A call or a refresh that no function gets is answered
+  with `no_handler`. In a callback, a blocking function, `ydbx_serve` and `ydbx_poll` give
+  `YDBX_INVALID`. `ydbx_start` accepts a NULL `id` for a request with a callback. The ABI
+  version is 8.
 - The error code `no_handler`: the owner has no handler for a call or a refresh. Its
   `error_tag` is `operation-not-supported` (RFC 6241 Appendix A). `Peer::respond_error`
   accepts it (docs/errors.md).

@@ -165,6 +165,8 @@ function request(op: string, args: unknown[]): Record<string, unknown> {
     sub: 0,
     timeout_ms: 0,
     refresh_ms: 0,
+    callback: null,
+    arg: null,
     ...fields(op, args),
   };
 }

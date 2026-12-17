@@ -150,7 +150,8 @@ adds no write and no timer for the peer.
 
 ## Remaining work
 
-- Not built yet: all of this design.
+- Not built yet: the sample `ydbx/examples/thread_loop.c` and the part of
+  `docs/event-loop.md` about callbacks.
 - The packages of the other languages get no callbacks. Go and Node already give the events of
   a request to its channel or `Promise`. Python and C++ can wrap `ydbx_serve` later.
 - `ydbx_subscribe` and `ydbx_claim` take no callback. A program uses `ydbx_start` for this.

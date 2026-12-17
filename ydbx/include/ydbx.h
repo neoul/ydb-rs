@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 7
+#define YDBX_ABI_VERSION 8
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -275,6 +275,11 @@ ydbx_status ydbx_respond(ydbx_peer *peer, const char *from, uint64_t id,
 ydbx_status ydbx_respond_error(ydbx_peer *peer, const char *from, uint64_t id,
                                const char *code, const char *message);
 
+/* A function that ydbx_serve calls for an event. `event` is valid until the function
+ * returns. `arg` is the arg of the request or of ydbx_set_callback
+ * (docs/callback-design.md). */
+typedef void (*ydbx_callback)(ydbx_peer *peer, const ydbx_event *event, void *arg);
+
 /* Requests that do not block. ydbx_start sends one and returns at once (docs/event-loop.md). */
 typedef enum {
     YDBX_REQ_CLAIM = 0,   /* datastore, path, priority, on_lost, flags, refresh_ms */
@@ -308,6 +313,11 @@ typedef struct {
     uint64_t sub;
     uint64_t timeout_ms;
     uint64_t refresh_ms; /* YDBX_REQ_CLAIM: 0 for no refresh (see ydbx_claim_refresh) */
+    /* ydbx_serve calls `callback` with `arg` for each event of the request: its reply, the
+     * events of a subscription, and the owner, call, refresh and cancelled events at the
+     * path of a claim. NULL: the events go to the callback of ydbx_set_callback. */
+    ydbx_callback callback;
+    void *arg;
 } ydbx_request;
 
 typedef enum {
@@ -329,14 +339,25 @@ typedef struct ydbx_reply {
 } ydbx_reply;
 
 /* Set the defaults of a request of `kind`: on_lost stale, flags 0, timeout_ms 5000,
- * refresh_ms 0. */
+ * refresh_ms 0, callback and arg NULL. */
 void ydbx_request_init(ydbx_request *request, int kind);
 /* Send a request and return at once. `*id` names it. The reply arrives from ydbx_poll as
- * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription. */
+ * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription.
+ * `id` can be NULL if the request has a callback. */
 ydbx_status ydbx_start(ydbx_peer *peer, const ydbx_request *request, uint64_t *id);
 /* Drop a call that waits for its reply, and tell the hub. Only a call can be cancelled.
  * An id that does not wait does nothing. */
 ydbx_status ydbx_cancel(ydbx_peer *peer, uint64_t id);
+
+/* The function for the events that belong to no request with a callback: lost,
+ * connected, error, and the events of a request without a callback. NULL removes it. */
+ydbx_status ydbx_set_callback(ydbx_peer *peer, ydbx_callback callback, void *arg);
+/* Call the callbacks for at most `max` events that arrived (0: all). It does not wait.
+ * `*served` (if not NULL) is the number of events. An event that no function gets is
+ * dropped. A dropped call or refresh gets the error answer `no_handler`. In a callback,
+ * the blocking functions, ydbx_serve and ydbx_poll are YDBX_INVALID. ydbx_close in a
+ * callback closes the peer when ydbx_serve returns. */
+ydbx_status ydbx_serve(ydbx_peer *peer, size_t max, size_t *served);
 
 #ifdef __cplusplus
 }
