@@ -69,6 +69,20 @@ wait
 kill "$(cat /tmp/demo-hub.pid)"
 ```
 
+A provider can make its data when a peer reads it ([pull-read-design.md](../pull-read-design.md)).
+`ypeer provide` runs a command for each `get`, at most once in `--refresh` milliseconds, and
+writes the output of the command:
+
+```sh
+yhub -l unix-abstract://demo -d --pid-file /tmp/demo-hub.pid
+export YDB_HUB=unix-abstract://demo
+ypeer provide /stats 'echo "uptime: $(cut -d. -f1 /proc/uptime)"' --refresh 1000 &
+sleep 0.5
+ypeer get /stats                                      # the output of the command now
+kill %1; wait
+kill "$(cat /tmp/demo-hub.pid)"
+```
+
 ## yyang
 
 `yyang check` loads each module alone and gives one line for each file (`ok`, `warn` or

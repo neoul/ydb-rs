@@ -48,6 +48,10 @@ consumer ◄── reply (the store after the edit) ─┘
    lists the paths whose refresh failed for this `get`: an error, no answer in time, or a lost
    provider. Of the path of the refresh and the path of the `get`, it names the deeper one.
 
+From the command line, `ypeer provide PATH COMMAND --refresh MS` is a provider that runs the
+command for each refresh and writes its output. `ypeer get` names the paths without fresh data
+on stderr (`ypeer: unrefreshed: PATH`). `yhub --refresh-min MS` sets `refresh_min_ms`.
+
 The wire fields and their limits are in [ipc-design.md](ipc-design.md) ("Reading once: `get`").
 The code is in `ydb/src/ipc/hub/refresh.rs`.
 
@@ -80,7 +84,4 @@ The code is in `ydb/src/ipc/hub/refresh.rs`.
   `get` does.
 - The C API and the bindings (`ydbx`) cannot make a claim with `refresh_ms` or give a `get`
   a time-out. They get no refresh event and do not show `unrefreshed`.
-- `ypeer` cannot make a claim with `refresh_ms`, and `ypeer get` does not show
-  `unrefreshed`.
-- `yhub` has no option for `refresh_min_ms`. It is 100 ms.
 - The hub forgets the times of the guard when it starts again.

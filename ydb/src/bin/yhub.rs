@@ -32,6 +32,8 @@ usage: yhub [options]
       --heartbeat MS      ping a peer that heard nothing for this long (default 3000)
       --preempt-grace MS  after the start, follow the priority of each claim for this
                           long: a claim with preempt false does not wait (default 10000)
+      --refresh-min MS    a get asks the owner of a path for fresh data at most once in
+                          this time, also if its claim asks for less (default 100)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
       --io-threads N      threads for the sockets and the YAML of the messages (default 0:
                           the thread of the hub does this; at most 64)
@@ -202,6 +204,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--lease-max" => o.lease_max_ms = num(val()?)?,
             "--heartbeat" => o.heartbeat_ms = num(val()?)?,
             "--preempt-grace" => o.preempt_grace_ms = num(val()?)?,
+            "--refresh-min" => o.refresh_min_ms = num(val()?)?,
             "--max-frame" => o.max_frame = num(val()?)? as usize,
             "--io-threads" => o.io_threads = num(val()?)? as usize,
             "--persist-thread" => o.persist_thread = PersistThread::Wait,
