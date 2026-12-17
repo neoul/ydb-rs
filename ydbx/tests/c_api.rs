@@ -164,6 +164,11 @@ fn a_c_program_sends_requests_that_do_not_block() {
 }
 
 #[test]
+fn a_c_program_provides_fresh_data_on_get() {
+    run("refresh");
+}
+
+#[test]
 fn a_c_program_keeps_and_reads_local_data() {
     run("local");
 }

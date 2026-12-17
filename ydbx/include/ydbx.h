@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 6
+#define YDBX_ABI_VERSION 7
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -91,6 +91,9 @@ typedef struct {
     const char *const *stale;
     size_t stale_count;
     const char *version;
+    /* The paths whose owner gave no fresh data for this get (docs/pull-read-design.md). */
+    const char *const *unrefreshed;
+    size_t unrefreshed_count;
 } ydbx_content;
 
 typedef enum {
@@ -104,7 +107,11 @@ typedef enum {
     YDBX_EVENT_REPLY,      /* id, reply: the reply to a request of ydbx_start */
     YDBX_EVENT_LOST,       /* the connection is lost, and the peer connects again */
     YDBX_EVENT_CONNECTED,  /* the connection is there again, with the state of the peer */
-    YDBX_EVENT_OWNER       /* datastore, path, owner: the state of a claim of the peer */
+    YDBX_EVENT_OWNER,      /* datastore, path, owner: the state of a claim of the peer */
+    /* from, id, datastore, path, timeout_ms: a get wants fresh data at path. Write it, then
+     * answer with ydbx_respond (yaml NULL) or ydbx_respond_error
+     * (docs/pull-read-design.md). Only a claim of ydbx_claim_refresh gets it. */
+    YDBX_EVENT_REFRESH
 } ydbx_event_kind;
 
 struct ydbx_reply;
@@ -193,6 +200,11 @@ void ydbx_peers_free(ydbx_peers *list);
 
 ydbx_status ydbx_claim(ydbx_peer *peer, const char *datastore, const char *path,
                        int64_t priority, int on_lost /* ydbx_on_lost */, uint32_t flags);
+/* ydbx_claim, and a get of the data asks this peer for fresh data first, at most once in
+ * `refresh_ms` (YDBX_EVENT_REFRESH, docs/pull-read-design.md). */
+ydbx_status ydbx_claim_refresh(ydbx_peer *peer, const char *datastore, const char *path,
+                               int64_t priority, int on_lost /* ydbx_on_lost */,
+                               uint32_t flags, uint64_t refresh_ms);
 ydbx_status ydbx_unclaim(ydbx_peer *peer, const char *datastore, const char *path);
 ydbx_status ydbx_lock(ydbx_peer *peer, const char *datastore);
 ydbx_status ydbx_unlock(ydbx_peer *peer, const char *datastore);
@@ -209,6 +221,10 @@ ydbx_status ydbx_edit(ydbx_peer *peer, const char *datastore, const ydbx_change 
                       size_t count, const char *if_version, unsigned flags);
 ydbx_status ydbx_get(ydbx_peer *peer, const char *datastore, const char *path,
                      ydbx_content **out);
+/* ydbx_get that waits up to `timeout_ms` (1 to 60000) for fresh data from the owners.
+ * ydbx_get waits up to 5000. */
+ydbx_status ydbx_get_within(ydbx_peer *peer, const char *datastore, const char *path,
+                            uint64_t timeout_ms, ydbx_content **out);
 void ydbx_content_free(ydbx_content *content);
 
 ydbx_status ydbx_event_send(ydbx_peer *peer, const char *datastore, const char *path,
@@ -244,7 +260,7 @@ void ydbx_events_free(ydbx_events *events);
 
 /* Requests that do not block (docs/event-loop.md). */
 typedef enum {
-    YDBX_REQ_CLAIM = 0,   /* datastore, path, priority, on_lost */
+    YDBX_REQ_CLAIM = 0,   /* datastore, path, priority, on_lost, flags, refresh_ms */
     YDBX_REQ_UNCLAIM,     /* datastore, path */
     YDBX_REQ_LOCK,        /* datastore */
     YDBX_REQ_UNLOCK,      /* datastore */
@@ -255,7 +271,7 @@ typedef enum {
     YDBX_REQ_EVENT,       /* datastore, path, yaml */
     YDBX_REQ_SUBSCRIBE,   /* datastore, path (the pattern), flags */
     YDBX_REQ_UNSUBSCRIBE, /* sub */
-    YDBX_REQ_GET,         /* datastore, path */
+    YDBX_REQ_GET,         /* datastore, path, timeout_ms */
     YDBX_REQ_CALL,        /* datastore, path, yaml or NULL, timeout_ms */
     YDBX_REQ_PEERS        /* name or NULL */
 } ydbx_request_kind;
@@ -274,6 +290,7 @@ typedef struct {
     unsigned flags;
     uint64_t sub;
     uint64_t timeout_ms;
+    uint64_t refresh_ms; /* YDBX_REQ_CLAIM: 0 for no refresh (see ydbx_claim_refresh) */
 } ydbx_request;
 
 typedef enum {
@@ -294,7 +311,8 @@ typedef struct ydbx_reply {
     const ydbx_peers *peers;
 } ydbx_reply;
 
-/* Set the defaults of a request of `kind`: on_lost stale, flags 0, timeout_ms 5000. */
+/* Set the defaults of a request of `kind`: on_lost stale, flags 0, timeout_ms 5000,
+ * refresh_ms 0. */
 void ydbx_request_init(ydbx_request *request, int kind);
 /* Send a request and return at once. `*id` names it. The reply arrives from ydbx_poll as
  * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription. */

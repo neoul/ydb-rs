@@ -167,6 +167,44 @@ func TestCall(t *testing.T) {
 	refused(t, p.Respond(ydbx.Event{}, ""), ydbx.ErrInvalid, "")
 }
 
+func TestAGetAsksTheProviderForFreshData(t *testing.T) {
+	h := startHub(t)
+	p, ui := h.peer(t, "p"), h.peer(t, "ui")
+	ok(t, p.ClaimWith("main", "/stats", ydbx.ClaimOptions{Refresh: time.Millisecond}))
+	go func() {
+		for n := range 2 {
+			r := next(t, p, ydbx.Refresh)
+			if r.Path != "/stats" || r.Datastore != "main" || r.HasYAML {
+				t.Errorf("%+v", r)
+			}
+			if n == 0 {
+				ok(t, p.Merge("main", "/stats", "rx: 5"))
+				ok(t, p.Respond(r, ""))
+			} else {
+				ok(t, p.RespondError(r, "denied", "no counters"))
+			}
+		}
+	}()
+	c, err := ui.Get("main", "/stats")
+	ok(t, err)
+	if !strings.Contains(c.YAML, "rx: 5") || len(c.Unrefreshed) != 0 {
+		t.Fatalf("%+v", c)
+	}
+	time.Sleep(150 * time.Millisecond)
+	c, err = ui.GetWithin("main", "/stats", 2*time.Second)
+	ok(t, err)
+	if !strings.Contains(c.YAML, "rx: 5") || len(c.Unrefreshed) != 1 || c.Unrefreshed[0] != "/stats" {
+		t.Fatalf("%+v", c)
+	}
+	_, err = ui.GetWithin("main", "/stats", time.Microsecond)
+	refused(t, err, ydbx.ErrRemote, "bad_value")
+	_, reply, err := p.Start(ydbx.Request{
+		Kind: ydbx.ReqClaim, Datastore: "main", Path: "/other", Refresh: time.Second,
+	})
+	ok(t, err)
+	ok(t, wait(t, reply).Err)
+}
+
 // owner makes a provider of /x and a caller.
 func owner(t *testing.T) (p, ui *ydbx.Peer) {
 	t.Helper()

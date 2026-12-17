@@ -91,6 +91,39 @@ int main() {
     ui.unsubscribe(sub);
     THROWS(ui.unsubscribe(sub), ydbx::Remote, "bad_value");
 
+    // a get asks the provider for fresh data first (docs/pull-read-design.md)
+    ydbx::Peer stats(hub.addr, "stats");
+    THROWS(stats.claim_refresh("main", "/stats", std::chrono::milliseconds(0)), ydbx::Remote,
+           "bad_value");
+    stats.claim_refresh("main", "/stats", std::chrono::milliseconds(1));
+    std::thread provide([&stats] {
+        for (int n = 0; n < 2; n++) {
+            auto r = next(stats, ydbx::Kind::Refresh);
+            CHECK(r.path == "/stats" && r.datastore == "main" && !r.yaml);
+            if (n == 0) {
+                stats.merge("main", "/stats", "rx: 5");
+                stats.respond(r);
+            } else {
+                stats.respond_error(r, "denied", "no counters");
+            }
+        }
+    });
+    auto fresh = ui.get("main", "/stats");
+    CHECK(fresh.yaml && fresh.yaml->find("rx: 5") != std::string::npos);
+    CHECK(fresh.unrefreshed.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    auto old = ui.get("main", "/stats", std::chrono::milliseconds(2000));
+    CHECK(old.unrefreshed == std::vector<std::string>{"/stats"});
+    provide.join();
+    THROWS(ui.get("main", "/stats", std::chrono::milliseconds(0)), ydbx::Remote, "bad_value");
+    ydbx::Request claim{ydbx::RequestKind::Claim};
+    claim.datastore = "main";
+    claim.path = "/other";
+    claim.refresh = std::chrono::milliseconds(1000);
+    const auto id = stats.start(claim);
+    auto done = next(stats, ydbx::Kind::Reply);
+    CHECK(done.id == id && done.reply && done.reply->ok());
+
     hub.stop();
     THROWS(ui.merge("main", "/x", "1"), ydbx::NotConnected, "");
     THROWS(ui.poll(), ydbx::NotConnected, "");

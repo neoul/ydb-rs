@@ -65,7 +65,7 @@ void        ydbx_events_free(ydbx_events *);
 
 The other methods of `Peer` have a function of the same name. `event` is `ydbx_event_send`,
 `peers` is `ydbx_list_peers` and `datastores` is `ydbx_get_datastores`, because a type has the
-shorter name. `ydbx_respond` takes `from` and `id` of the call. `ydbx_start` takes one struct
+shorter name. `ydbx_claim_refresh` is `claim_refresh_with`: its `flags` carry `preempt`. `ydbx_respond` takes `from` and `id` of the call. `ydbx_start` takes one struct
 for all requests, and the reply is an event ([nonblocking-design.md](nonblocking-design.md)).
 
 ### Data and memory

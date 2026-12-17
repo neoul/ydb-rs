@@ -1,10 +1,11 @@
 export type OnLost = "remove" | "stale" | "keep";
 export type Op = "merge" | "replace" | "create" | "delete" | "remove";
 // "lost" and "connected" come only with the option `reconnect`. "owner" tells the state of
-// a claim of the peer.
+// a claim of the peer. "refresh" asks for fresh data: write it, then respond
+// (docs/pull-read-design.md).
 export type Kind =
   | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
-  | "owner";
+  | "owner" | "refresh";
 export type ErrorKind = "remote" | "timeout" | "not_connected" | "invalid" | "failed" | "panic";
 
 // The values of ydbx.h are the positions in these lists.
@@ -13,7 +14,7 @@ export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remo
 // null: the reply to a request, which is no event
 export const KINDS: readonly (Kind | null)[] = [
   "change", "event", "stale", "synced", "call", "cancelled", "error", null, "lost", "connected",
-  "owner",
+  "owner", "refresh",
 ];
 // ydbx_request_kind
 export const REQUESTS: readonly string[] = [
@@ -49,6 +50,8 @@ export interface Content {
   yaml: string | null; // null: nothing at the path
   stale: string[];
   version: string;
+  // the paths whose owner gave no fresh data for this get (docs/pull-read-design.md)
+  unrefreshed: string[];
 }
 
 // What arrived without a call. `kind` says which members are set (ydbx_event_kind of

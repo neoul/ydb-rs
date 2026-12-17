@@ -108,6 +108,29 @@ test("call and respond", async (t) => {
   await refused(p.respond({ kind: "synced", sub: 1 } as never), "invalid");
 });
 
+test("a get asks the provider for fresh data", async (t) => {
+  const hub = await Hub.start(t);
+  const p = await hub.peer(t, "p");
+  const ui = await hub.peer(t, "ui");
+  await refused(p.claim("main", "/stats", { refreshMs: 0 }), "invalid");
+  await p.claim("main", "/stats", { refreshMs: 1 });
+  const fresh = ui.get("main", "/stats");
+  const asked = await next(p, "refresh");
+  assert.equal(asked.path, "/stats");
+  assert.equal(asked.datastore, "main");
+  assert.equal(asked.yaml, null);
+  await p.merge("main", "/stats", "rx: 5");
+  await p.respond(asked);
+  const got = await fresh;
+  assert.match(got.yaml!, /rx: 5/);
+  assert.deepEqual(got.unrefreshed, []);
+  await sleep(150);
+  const old = ui.get("main", "/stats", { timeoutMs: 2000 });
+  await p.respondError(await next(p, "refresh"), "denied", "no counters");
+  assert.deepEqual((await old).unrefreshed, ["/stats"]);
+  await refused(ui.get("main", "/stats", { timeoutMs: 0 }), "invalid");
+});
+
 test("the event loop runs while a call waits", async (t) => {
   const { ui } = await owner(t);
   let ticks = 0;

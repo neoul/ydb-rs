@@ -5,7 +5,7 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 6
+ABI_VERSION = 7
 IGNORE_NOT_OWNER = 1
 LOCAL = 2
 NO_INITIAL = 4
@@ -30,7 +30,8 @@ class ydbx_error(ctypes.Structure):
 
 class ydbx_content(ctypes.Structure):
     _fields_ = [("yaml", c_char_p), ("stale", POINTER(c_char_p)),
-                ("stale_count", c_size_t), ("version", c_char_p)]
+                ("stale_count", c_size_t), ("version", c_char_p),
+                ("unrefreshed", POINTER(c_char_p)), ("unrefreshed_count", c_size_t)]
 
 
 class ydbx_event(ctypes.Structure):
@@ -46,7 +47,7 @@ class ydbx_request(ctypes.Structure):
                 ("yaml", c_char_p), ("name", c_char_p), ("priority", ctypes.c_int64),
                 ("on_lost", c_int), ("changes", POINTER(ydbx_change)),
                 ("change_count", c_size_t), ("if_version", c_char_p), ("flags", c_uint),
-                ("sub", c_uint64), ("timeout_ms", c_uint64)]
+                ("sub", c_uint64), ("timeout_ms", c_uint64), ("refresh_ms", c_uint64)]
 
 
 class ydbx_events(ctypes.Structure):
@@ -116,6 +117,7 @@ for _name, _args in {
     "ydbx_get_datastores": (_P, _OUT(POINTER(ydbx_datastores))),
     "ydbx_list_peers": (_P, _S, _OUT(POINTER(ydbx_peers))),
     "ydbx_claim": (_P, _S, _S, ctypes.c_int64, c_int, c_uint),
+    "ydbx_claim_refresh": (_P, _S, _S, ctypes.c_int64, c_int, c_uint, c_uint64),
     "ydbx_unclaim": (_P, _S, _S),
     "ydbx_lock": (_P, _S),
     "ydbx_unlock": (_P, _S),
@@ -127,6 +129,7 @@ for _name, _args in {
     "ydbx_remove": (_P, _S, _S),
     "ydbx_edit": (_P, _S, POINTER(ydbx_change), c_size_t, _S, c_uint),
     "ydbx_get": (_P, _S, _S, _OUT(POINTER(ydbx_content))),
+    "ydbx_get_within": (_P, _S, _S, c_uint64, _OUT(POINTER(ydbx_content))),
     "ydbx_event_send": (_P, _S, _S, _S),
     "ydbx_subscribe": (_P, _S, _S, c_uint, _OUT(c_uint64)),
     "ydbx_read": (_P, _S, _S, _OUT(POINTER(ydbx_content))),

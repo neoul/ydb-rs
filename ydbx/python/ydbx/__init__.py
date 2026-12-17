@@ -119,11 +119,14 @@ class Content:
     yaml: Optional[str]
     stale: List[str]
     version: str
+    # the paths whose owner gave no fresh data for this get (docs/pull-read-design.md)
+    unrefreshed: List[str]
 
 
 def _content(found):
     return Content(_text(found.yaml), [_text(s) for s in found.stale[:found.stale_count]],
-                   _text(found.version))
+                   _text(found.version),
+                   [_text(s) for s in found.unrefreshed[:found.unrefreshed_count]])
 
 
 def _peers(found):
@@ -138,7 +141,7 @@ def _peers(found):
 
 # in the order of `ydbx_event_kind`
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
-          "lost", "connected", "owner"]
+          "lost", "connected", "owner", "refresh"]
 # in the order of `ydbx_request_kind`
 _REQUESTS = ["claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit",
              "event", "subscribe", "unsubscribe", "get", "call", "peers"]
@@ -291,6 +294,15 @@ class Peer:
         self._call(lib.ydbx_claim, _bytes(datastore), _bytes(path), priority,
                    _index(_ON_LOST, on_lost, "on_lost"), 0 if preempt else _abi.NO_PREEMPT)
 
+    def claim_refresh(self, datastore, path, priority=0, on_lost="stale", preempt=True,
+                      every=1.0):
+        """`claim`, and a get of the data asks this peer for fresh data first, at most
+        once in `every` seconds. An event of kind `"refresh"` asks: write the data, then
+        answer with `respond(event)` or `respond_error` (docs/pull-read-design.md)."""
+        self._call(lib.ydbx_claim_refresh, _bytes(datastore), _bytes(path), priority,
+                   _index(_ON_LOST, on_lost, "on_lost"), 0 if preempt else _abi.NO_PREEMPT,
+                   _milliseconds(every))
+
     def unclaim(self, datastore, path):
         self._call(lib.ydbx_unclaim, _bytes(datastore), _bytes(path))
 
@@ -326,9 +338,15 @@ class Peer:
                    _bytes(if_version),
                    _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0)
 
-    def get(self, datastore, path):
-        return self._result(lib.ydbx_get, _abi.ydbx_content, lib.ydbx_content_free,
-                            _content, _bytes(datastore), _bytes(path))
+    def get(self, datastore, path, timeout=None):
+        """The content at `path`. The hub waits up to `timeout` seconds (default 5) for
+        fresh data from the owners. `Content.unrefreshed` names the paths without it."""
+        if timeout is None:
+            return self._result(lib.ydbx_get, _abi.ydbx_content, lib.ydbx_content_free,
+                                _content, _bytes(datastore), _bytes(path))
+        return self._result(lib.ydbx_get_within, _abi.ydbx_content, lib.ydbx_content_free,
+                            _content, _bytes(datastore), _bytes(path),
+                            _milliseconds(timeout))
 
     def event(self, datastore, path, yaml):
         self._call(lib.ydbx_event_send, _bytes(datastore), _bytes(path), _bytes(yaml))
@@ -374,7 +392,7 @@ class Peer:
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               priority=0, on_lost="stale", changes=(), if_version=None,
               ignore_not_owner=False, initial=True, local=False, sub=0, timeout=5.0,
-              preempt=True):
+              preempt=True, refresh=None):
         """Send a request and return its id at once. `kind` is the name of a method
         (`"get"`, `"call"`, ...), and `path` is the pattern of `"subscribe"`. The reply
         is an event of kind `"reply"` from `poll()`."""
@@ -397,6 +415,7 @@ class Peer:
                          | (0 if preempt else _abi.NO_PREEMPT))
         request.sub = sub
         request.timeout_ms = _milliseconds(timeout)
+        request.refresh_ms = 0 if refresh is None else max(1, _milliseconds(refresh))
         id = ctypes.c_uint64()
         self._call(lib.ydbx_start, ctypes.byref(request), ctypes.byref(id))
         return id.value

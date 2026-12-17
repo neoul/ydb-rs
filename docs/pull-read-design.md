@@ -48,6 +48,13 @@ consumer ◄── reply (the store after the edit) ─┘
    lists the paths whose refresh failed for this `get`: an error, no answer in time, or a lost
    provider. Of the path of the refresh and the path of the `get`, it names the deeper one.
 
+The C API has `ydbx_claim_refresh`, `ydbx_get_within`, the event `YDBX_EVENT_REFRESH` and
+`unrefreshed` in `ydbx_content`. A request of `ydbx_start` has `refresh_ms` for a claim and
+`timeout_ms` for a `get` (0: none). Each binding has the same: Python `claim_refresh` and
+`get(timeout=)`, C++ `claim_refresh` and `get(.., timeout)`, Go `ClaimOptions.Refresh` and
+`GetWithin`, Node `claim(.., {refreshMs})` and `get(.., {timeoutMs})`. Node refuses 0 itself
+with `invalid`, because its requests use `ydbx_start`, where 0 means none.
+
 From the command line, `ypeer provide PATH COMMAND --refresh MS` is a provider that runs the
 command for each refresh and writes its output. `ypeer get` names the paths without fresh data
 on stderr (`ypeer: unrefreshed: PATH`). `yhub --refresh-min MS` sets `refresh_min_ms`.
@@ -82,6 +89,4 @@ The code is in `ydb/src/ipc/hub/refresh.rs`.
 
 - The content of now at the start of a subscription does not cause a refresh. It could, as a
   `get` does.
-- The C API and the bindings (`ydbx`) cannot make a claim with `refresh_ms` or give a `get`
-  a time-out. They get no refresh event and do not show `unrefreshed`.
 - The hub forgets the times of the guard when it starts again.

@@ -90,7 +90,8 @@ template <class T, void (*Free)(T *)> using Owned = std::unique_ptr<T, Deleter<T
 enum class OnLost { Remove, Stale, Keep };
 enum class Op { Merge, Replace, Create, Delete, Remove };
 enum class Kind {
-    Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected, Owner
+    Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected, Owner,
+    Refresh // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
 };
 enum class RequestKind {
     Claim, Unclaim, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Subscribe,
@@ -119,6 +120,8 @@ struct Content {
     std::optional<std::string> yaml; // none: nothing at the path
     std::vector<std::string> stale;
     std::string version;
+    // The paths whose owner gave no fresh data for this get (docs/pull-read-design.md).
+    std::vector<std::string> unrefreshed;
 };
 
 struct Datastore {
@@ -164,6 +167,8 @@ struct Request {
     bool local = false; // Subscribe: keep the data in the peer, for read()
     std::uint64_t sub = 0;
     std::chrono::milliseconds timeout{5000};
+    // Claim: a get asks this peer for fresh data, at most once in this time.
+    std::optional<std::chrono::milliseconds> refresh{};
 };
 
 // The reply to a Request.
@@ -195,7 +200,8 @@ struct Event {
 namespace detail {
 
 inline Content content(const ydbx_content &c) {
-    return {optional(c.yaml), {c.stale, c.stale + c.stale_count}, text(c.version)};
+    return {optional(c.yaml), {c.stale, c.stale + c.stale_count}, text(c.version),
+            {c.unrefreshed, c.unrefreshed + c.unrefreshed_count}};
 }
 
 inline std::vector<PeerSummary> peers(const ydbx_peers &found) {
@@ -268,6 +274,16 @@ public:
         detail::check(ydbx_claim(peer_.get(), detail::c(datastore), detail::c(path), priority,
                                  static_cast<int>(on_lost), preempt ? 0u : YDBX_NO_PREEMPT));
     }
+    // claim(), and a get of the data asks this peer for fresh data first, at most once in
+    // `every`. An event of Kind::Refresh asks: write the data, then respond().
+    void claim_refresh(const std::string &datastore, const std::string &path,
+                       std::chrono::milliseconds every, std::int64_t priority = 0,
+                       OnLost on_lost = OnLost::Stale, bool preempt = true) {
+        detail::check(ydbx_claim_refresh(peer_.get(), detail::c(datastore), detail::c(path),
+                                         priority, static_cast<int>(on_lost),
+                                         preempt ? 0u : YDBX_NO_PREEMPT,
+                                         static_cast<std::uint64_t>(every.count())));
+    }
     void unclaim(const std::string &datastore, const std::string &path) {
         detail::check(ydbx_unclaim(peer_.get(), detail::c(datastore), detail::c(path)));
     }
@@ -308,9 +324,15 @@ public:
                                 detail::c(if_version), flags(ignore_not_owner)));
     }
 
-    Content get(const std::string &datastore, const std::string &path) {
+    // The hub waits up to `timeout` (default 5 s) for fresh data from the owners.
+    Content get(const std::string &datastore, const std::string &path,
+                std::optional<std::chrono::milliseconds> timeout = std::nullopt) {
         ydbx_content *out = nullptr;
-        detail::check(ydbx_get(peer_.get(), detail::c(datastore), detail::c(path), &out));
+        if (timeout)
+            detail::check(ydbx_get_within(peer_.get(), detail::c(datastore), detail::c(path),
+                                          static_cast<std::uint64_t>(timeout->count()), &out));
+        else
+            detail::check(ydbx_get(peer_.get(), detail::c(datastore), detail::c(path), &out));
         detail::Owned<ydbx_content, ydbx_content_free> found(out);
         return detail::content(*found);
     }
@@ -396,6 +418,8 @@ public:
         r.flags = flags(request.ignore_not_owner) | SubOptions{request.initial, request.local}.flags();
         r.sub = request.sub;
         r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());
+        if (request.refresh)
+            r.refresh_ms = static_cast<std::uint64_t>(request.refresh->count());
         std::uint64_t id = 0;
         detail::check(ydbx_start(peer_.get(), &r, &id));
         return id;
@@ -426,8 +450,8 @@ public:
 
 private:
     static const char *caller(const Event &call) {
-        if (call.kind != Kind::Call)
-            throw Invalid(YDBX_INVALID, "the event is not a call");
+        if (call.kind != Kind::Call && call.kind != Kind::Refresh)
+            throw Invalid(YDBX_INVALID, "the event is not a call or a refresh");
         return detail::c(call.from);
     }
     static unsigned flags(bool ignore_not_owner) {

@@ -4,7 +4,7 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 6;
+export const ABI_VERSION = 7;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
@@ -29,6 +29,8 @@ const ydbx_content = koffi.struct("ydbx_content", {
   stale: "void *",
   stale_count: "size_t",
   version: "str",
+  unrefreshed: "void *",
+  unrefreshed_count: "size_t",
 });
 const ydbx_event = koffi.struct("ydbx_event", {
   kind: "int",
@@ -59,6 +61,7 @@ const ydbx_request = koffi.struct("ydbx_request", {
   flags: "uint",
   sub: "uint64_t",
   timeout_ms: "uint64_t",
+  refresh_ms: "uint64_t",
 });
 const ydbx_reply = koffi.struct("ydbx_reply", {
   status: "int",

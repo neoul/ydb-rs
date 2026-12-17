@@ -10,6 +10,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Fresh data on `get` in the C API and the bindings** (docs/pull-read-design.md):
+  `ydbx_claim_refresh`, `ydbx_get_within`, the event `YDBX_EVENT_REFRESH`, `unrefreshed` in
+  `ydbx_content`, and `refresh_ms` in `ydbx_request`. Python `claim_refresh` and
+  `get(timeout=)`, C++ `claim_refresh` and `get(.., timeout)`, Go `ClaimOptions.Refresh`,
+  `GetWithin` and the kind `Refresh`, Node `claim(.., {refreshMs})`, `get(.., {timeoutMs})`
+  and the kind `"refresh"`. `Peer::claim_refresh_with` gives `preempt`. The ABI version is 7.
+
 - **`ypeer provide PATH COMMAND`** (docs/pull-read-design.md): claims PATH with `--refresh MS`
   (default 1000). For each refresh, it runs the command with `sh -c` and writes its output
   at PATH. `ypeer get` uses `-T` as the time that the hub waits for fresh data, and prints
