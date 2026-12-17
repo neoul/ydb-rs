@@ -19,6 +19,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - The error code `no_handler`: the owner has no handler for a call or a refresh. Its
   `error_tag` is `operation-not-supported` (RFC 6241 Appendix A). `Peer::respond_error`
   accepts it (docs/errors.md).
+- `PeerOptions::send_queue` sets the most bytes that wait to go to the hub (128 MiB by
+  default). A request that does not fit is the new `Error::QueueFull`, with the code
+  `queue_full` and the `error_tag` `resource-denied` (RFC 6241 Appendix A). Before, it was
+  `Error::Io` (docs/errors.md).
 - `Peer::poll_max` returns at most a number of events. The rest stays in the peer, and its
   fd stays readable (docs/callback-design.md).
 

@@ -44,6 +44,7 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | transport | `bad_request` | the message or the YAML cannot be read | `malformed-message` |
 | transport | `unknown_op` | the hub does not know the `op` | `operation-not-supported` |
 | transport | `connection_lost` | there is no connection to the hub | `operation-failed` |
+| transport | `queue_full` | the send queue of the peer is full. The connection is there. Try again after the peer serves the connection | `resource-denied` |
 | transport | `io_error` | an I/O error of the operating system | `operation-failed` |
 | transport | `bad_address` | an address or a connection option is not usable | `operation-failed` |
 | protocol | `bad_value` | a value does not fit (`timeout_ms`, pattern, path, datastore name, an `id` in use), or the datastore does not have the operation | `invalid-value` |
