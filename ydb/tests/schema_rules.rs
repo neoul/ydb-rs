@@ -404,6 +404,53 @@ rule_1_1_only!(
     "  container thing { leaf x { type string; } }"
 );
 
+// RFC 6020 section 12: each statement whose argument is an identifier, also `bit` and
+// `argument`.
+rule_1_1_only!(
+    xml_prefixed_bit,
+    WarningKind::ReservedName,
+    5,
+    "  leaf l { type bits { bit xmlFlag; } }",
+    "  leaf l { type bits { bit flag; } }"
+);
+rule_1_1_only!(
+    xml_prefixed_argument,
+    WarningKind::ReservedName,
+    5,
+    "  extension e { argument xmlArg; }",
+    "  extension e { argument arg; }"
+);
+// The module name and its prefix are identifiers too.
+#[test]
+fn an_xml_module_name_and_prefix_are_reported_in_a_1_0_module_only() {
+    for (version, expect) in [("1", vec![1usize, 4]), ("1.1", vec![])] {
+        let text = format!(
+            "module xmlm {{\n  yang-version {version};\n  namespace \"urn:x\";\n  prefix xmlp;\n}}\n"
+        );
+        let f = write(&format!("xml-module-{version}"), "xmlm", &text);
+        let mut s = SchemaSet::new();
+        s.set_lenient_schema(true);
+        s.load_file(&f).unwrap();
+        let lines: Vec<usize> = s
+            .warnings()
+            .iter()
+            .filter(|w| w.kind == WarningKind::ReservedName)
+            .map(|w| w.line)
+            .collect();
+        assert_eq!(lines, expect, "yang-version {version}");
+    }
+}
+
+// RFC 6020 section 9.10.2: one `base` in an identityref of YANG 1.0. RFC 7950 9.10.2: at
+// least one.
+rule_1_1_only!(
+    identityref_with_two_bases,
+    WarningKind::Yang11InYang10,
+    5,
+    "  identity b1; identity b2; leaf l { type identityref { base b1; base b2; } }",
+    "  identity b1; identity b2; leaf l { type identityref { base b1; } }"
+);
+
 // `description` in `import`/`include` needs a second module.
 #[test]
 fn description_in_import_is_reported_in_a_1_0_module_only() {
@@ -446,6 +493,38 @@ fn if_feature_on_a_list_key_is_reported_in_a_1_1_module() {
     let body = "  feature f; list l { key k; leaf k { type string; if-feature f; } }";
     let got = kinds_of("key-iff-11", &versioned("1.1", body));
     assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+// RFC 7950 7.8.2: a key leaf can come from a grouping. 7.20.2 and 7.21.5 apply to it too.
+#[test]
+fn when_on_a_list_key_from_a_grouping_is_reported_in_a_1_1_module() {
+    let body =
+        "  grouping g { leaf k { type string; when \"true()\"; } } list l { key k; uses g; }";
+    let got = kinds_of("key-grp-when-11", &versioned("1.1", body));
+    assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+#[test]
+fn if_feature_on_a_list_key_from_a_nested_grouping_is_reported_in_a_1_1_module() {
+    let body = "  feature f; grouping h { leaf k { type string; if-feature f; } } \
+                grouping g { uses h; } list l { key k; uses g; }";
+    let got = kinds_of("key-grp-iff-11", &versioned("1.1", body));
+    assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+#[test]
+fn when_on_the_uses_of_a_list_key_is_reported_in_a_1_1_module() {
+    let body =
+        "  grouping g { leaf k { type string; } } list l { key k; uses g { when \"true()\"; } }";
+    let got = kinds_of("key-uses-when-11", &versioned("1.1", body));
+    assert_eq!(got, [(WarningKind::ConditionOnKey, 5)]);
+}
+
+#[test]
+fn a_list_key_from_a_grouping_without_conditions_is_accepted_in_a_1_1_module() {
+    let body = "  grouping g { leaf k { type string; } leaf v { type string; when \"true()\"; } } \
+                list l { key k; uses g; }";
+    assert_eq!(kinds_of("key-grp-ok-11", &versioned("1.1", body)), []);
 }
 
 #[test]
