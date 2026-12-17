@@ -50,6 +50,12 @@ var (
 	ErrInvalid      = errors.New("ydbx: an argument is not usable")
 	ErrFailed       = errors.New("ydbx: failed")
 	ErrPanic        = errors.New("ydbx: an error in the library")
+	// ErrInCallback: a callback of ydbx_serve cannot call the function. The package does
+	// not use callbacks, so it gets this only from the C library.
+	ErrInCallback = errors.New("ydbx: not permitted in a callback")
+	// ErrQueueFull: the send queue of the peer is full. The connection is there: try
+	// again later.
+	ErrQueueFull = errors.New("ydbx: the send queue is full")
 )
 
 // Error is a failure. Code and the error fields are set for what the hub refused.
@@ -80,6 +86,9 @@ type Options struct {
 	// subscribes again, and writes the data of its claims again from its local data.
 	// Events gives Lost and Connected, and stays open.
 	Reconnect bool
+	// SendQueue is the most bytes that wait to go to the hub (0: 128 MiB). A request that
+	// does not fit is ErrQueueFull.
+	SendQueue int
 }
 
 // OnLost tells what happens to claimed data when the peer is lost. The zero value is
@@ -317,6 +326,10 @@ func connect(addr, name string, opts Options) (*C.ydbx_peer, error) {
 	o.connect_timeout_ms = C.uint32_t(opts.ConnectTimeout.Milliseconds())
 	o.max_frame = C.size_t(opts.MaxFrame)
 	o.reconnect = cbool(opts.Reconnect)
+	if opts.SendQueue < 0 {
+		return nil, invalid("SendQueue must be 0 or more")
+	}
+	o.send_queue = C.size_t(opts.SendQueue)
 	address := s.add(addr)
 	if s.bad {
 		return nil, s.err()
@@ -1052,6 +1065,10 @@ func errorOf(status C.ydbx_status, e *C.ydbx_error) error {
 		kind = ErrInvalid
 	case C.YDBX_PANIC:
 		kind = ErrPanic
+	case C.YDBX_IN_CALLBACK:
+		kind = ErrInCallback
+	case C.YDBX_QUEUE_FULL:
+		kind = ErrQueueFull
 	}
 	return &Error{
 		Kind: kind, Message: C.GoString(e.message), Code: C.GoString(e.code),

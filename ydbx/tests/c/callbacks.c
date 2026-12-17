@@ -125,13 +125,14 @@ static void blocking_in_callback(ydbx_peer *peer, const ydbx_event *e, void *arg
         ydbx_poll(peer, 0, &ev),
     };
     for (size_t k = 0; k < sizeof got / sizeof got[0]; k++) {
-        if (got[k] != YDBX_INVALID) {
+        if (got[k] != YDBX_IN_CALLBACK) {
             fprintf(stderr, "function %zu of the list was not refused\n", k);
             exit(1);
         }
     }
     /* the order of the list is not fixed in C, so check one message alone */
-    CHECK(ydbx_get(peer, "main", "/a", &c) == YDBX_INVALID);
+    CHECK(ydbx_get(peer, "main", "/a", &c) == YDBX_IN_CALLBACK);
+    CHECK(ydbx_last_error()->status == YDBX_IN_CALLBACK && ydbx_last_error()->code == NULL);
     CHECK(strstr(ydbx_last_error()->message, "ydbx_get"));
     CHECK(strstr(ydbx_last_error()->message, "ydbx_start"));
     /* the non-blocking functions work */

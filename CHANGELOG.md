@@ -14,11 +14,16 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `arg`, `ydbx_set_callback` sets the function of the peer, and `ydbx_serve` calls the
   functions for at most `max` events. A call or a refresh that no function gets is answered
   with `no_handler`. In a callback, a blocking function, `ydbx_serve` and `ydbx_poll` give
-  `YDBX_INVALID`. `ydbx_start` accepts a NULL `id` for a request with a callback. The ABI
+  the new status `YDBX_IN_CALLBACK`. `ydbx_start` accepts a NULL `id` for a request with a callback. The ABI
   version is 8.
 - The error code `no_handler`: the owner has no handler for a call or a refresh. Its
   `error_tag` is `operation-not-supported` (RFC 6241 Appendix A). `Peer::respond_error`
   accepts it (docs/errors.md).
+- The status `YDBX_QUEUE_FULL` and `send_queue` in `ydbx_options`: a request that does not
+  fit in the send queue of the peer. The packages have it too: Python `QueueFull` and
+  `send_queue=`, C++ `QueueFull` and `Options::send_queue`, Go `ErrQueueFull` and
+  `Options.SendQueue`, Node `"queue_full"` and `sendQueue`. They also have a kind for
+  `YDBX_IN_CALLBACK` (docs/ffi-design.md).
 - `PeerOptions::send_queue` sets the most bytes that wait to go to the hub (128 MiB by
   default). A request that does not fit is the new `Error::QueueFull`, with the code
   `queue_full` and the `error_tag` `resource-denied` (RFC 6241 Appendix A). Before, it was
@@ -326,6 +331,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+
+- The C library gave `YDBX_NOT_CONNECTED` when the send queue of the peer was full, so a
+  program closed a peer that was connected. It is now `YDBX_QUEUE_FULL`.
 
 - **The command `ydb` without `-y` refused all data** with "not defined in the loaded YANG
   modules". It made an empty schema, and a strict write then refused each node. Now it makes

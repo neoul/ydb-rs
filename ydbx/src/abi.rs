@@ -18,6 +18,8 @@ pub enum ydbx_status {
     YDBX_INVALID,
     YDBX_FAILED,
     YDBX_PANIC,
+    YDBX_IN_CALLBACK,
+    YDBX_QUEUE_FULL,
 }
 
 #[repr(C)]
@@ -115,6 +117,7 @@ pub struct ydbx_options {
     pub connect_timeout_ms: u32,
     pub max_frame: usize,
     pub reconnect: c_int,
+    pub send_queue: usize,
 }
 
 #[repr(C)]

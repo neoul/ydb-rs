@@ -86,6 +86,7 @@ function connect(): unknown {
     connect_timeout_ms: count(options.connectTimeoutMs ?? 0),
     max_frame: count(options.maxFrame ?? 0),
     reconnect: options.reconnect ? 1 : 0,
+    send_queue: count(options.sendQueue ?? 0),
   };
   check(c.connect(text(addr), settings, out));
   return out[0];

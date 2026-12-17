@@ -88,11 +88,13 @@ callback, because each event of the request has the id. Without a callback a NUL
 | Function | In a callback |
 |---|---|
 | the non-blocking functions (see below), for example `ydbx_start` and `ydbx_respond` | yes |
-| the blocking functions, for example `ydbx_get` and `ydbx_merge` | no: `YDBX_INVALID`, and nothing goes to the hub |
-| `ydbx_serve`, `ydbx_poll` | no: `YDBX_INVALID` |
+| the blocking functions, for example `ydbx_get` and `ydbx_merge` | no: `YDBX_IN_CALLBACK`, and nothing goes to the hub |
+| `ydbx_serve`, `ydbx_poll` | no: `YDBX_IN_CALLBACK` |
 | `ydbx_close` | yes: the peer closes when `ydbx_serve` returns, and `ydbx_serve` calls no more callbacks |
 
-`ydbx_serve` sets a mark in the peer while it calls the callbacks. Each blocking function and
+The status is `YDBX_IN_CALLBACK`, not `YDBX_INVALID`, because the arguments are good: the
+place of the call is wrong. The owner chose this on 2026-12-17. `ydbx_serve` sets a mark in
+the peer while it calls the callbacks. Each blocking function and
 `ydbx_poll` look at the mark first. The message of the error names the function and tells the
 program to use `ydbx_start`. The mark is for one peer: a callback of peer A that calls
 `ydbx_get` of peer B is not refused. The mark cannot find a wait outside ydbx, for example
@@ -120,7 +122,7 @@ The code keeps this split:
   wrapper refuses the call in a callback. The non-blocking functions use the wrapper of today
   (`with`).
 - `ydbx/tests/c/callbacks.c` calls each blocking function in a callback and expects
-  `YDBX_INVALID`. So a blocking function that does not use the wrapper fails the test.
+  `YDBX_IN_CALLBACK`. So a blocking function that does not use the wrapper fails the test.
 - `docs/event-loop.md` keeps its table "What waits and what does not" in step with this list.
 
 ## In the loop of the thread library

@@ -60,7 +60,7 @@ Three functions are sufficient:
 A function that waits is safe in a loop, but it stops the loop until the reply arrives.
 The events that arrive during that time are not lost: the fd becomes readable for them.
 `ydbx.h` puts the blocking and the non-blocking functions in separate parts. A callback of
-`ydbx_serve` cannot call a function that waits: it gets `YDBX_INVALID`.
+`ydbx_serve` cannot call a function that waits: it gets `YDBX_IN_CALLBACK`.
 
 ## Requests
 
@@ -116,6 +116,9 @@ static void on_readable(struct task *t) {
 ```
 
 ## When the connection is lost
+
+`YDBX_QUEUE_FULL` is not a lost connection. The send queue of the peer is full: serve the
+peer, then send again.
 
 1. Each request that waits gets a reply with `YDBX_NOT_CONNECTED`.
 2. A later `ydbx_poll` fails with `YDBX_NOT_CONNECTED`.

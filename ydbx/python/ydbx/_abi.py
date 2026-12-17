@@ -19,7 +19,8 @@ class ydbx_change(ctypes.Structure):
 class ydbx_options(ctypes.Structure):
     _fields_ = [("name", c_char_p), ("provider", c_int), ("consumer", c_int),
                 ("lease_ms", c_uint64), ("connect_timeout_ms", c_uint32),
-                ("max_frame", c_size_t), ("reconnect", c_int)]
+                ("max_frame", c_size_t), ("reconnect", c_int),
+                ("send_queue", c_size_t)]
 
 
 class ydbx_error(ctypes.Structure):

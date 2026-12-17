@@ -14,6 +14,7 @@ const ydbx_options = koffi.struct("ydbx_options", {
   connect_timeout_ms: "uint32_t",
   max_frame: "size_t",
   reconnect: "int",
+  send_queue: "size_t",
 });
 const ydbx_error = koffi.struct("ydbx_error", {
   status: "int",

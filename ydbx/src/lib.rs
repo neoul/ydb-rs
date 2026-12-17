@@ -54,6 +54,7 @@ impl From<Error> for Fail {
         let status = match &e {
             Error::Remote { .. } => YDBX_REMOTE,
             Error::Timeout => YDBX_TIMEOUT,
+            Error::QueueFull(_) => YDBX_QUEUE_FULL,
             // a message that is too large for the connection
             Error::Io(io) if io.kind() == std::io::ErrorKind::InvalidInput => YDBX_INVALID,
             Error::Io(_) | Error::NotConnected(_) => YDBX_NOT_CONNECTED,
@@ -160,9 +161,10 @@ unsafe fn blocking(
 ) -> ydbx_status {
     if peer.as_ref().is_some_and(|h| h.in_callback) {
         return guard(|| {
-            Err(invalid(format!(
-                "{name} waits for the hub, so a callback cannot call it. Use ydbx_start"
-            )))
+            Err(fail(
+                ydbx_status::YDBX_IN_CALLBACK,
+                format!("{name} waits for the hub, so a callback cannot call it. Use ydbx_start"),
+            ))
         });
     }
     with(peer, body)
@@ -245,6 +247,7 @@ pub unsafe extern "C" fn ydbx_options_init(opts: *mut ydbx_options, name: *const
             connect_timeout_ms: 0,
             max_frame: 0,
             reconnect: 0,
+            send_queue: 0,
         };
     }
 }
@@ -271,6 +274,9 @@ pub unsafe extern "C" fn ydbx_connect(
                 o.max_frame = c.max_frame;
             }
             o.reconnect = c.reconnect != 0;
+            if c.send_queue != 0 {
+                o.send_queue = c.send_queue;
+            }
         }
         let p = Peer::connect(addr, o)?;
         *slot = Box::into_raw(Box::new(ydbx_peer {
@@ -879,7 +885,7 @@ pub unsafe extern "C" fn ydbx_poll(
     events: *mut *mut ydbx_events,
 ) -> ydbx_status {
     if peer.as_ref().is_some_and(|h| h.in_callback) {
-        return guard(|| Err(invalid(IN_CALLBACK)));
+        return guard(|| Err(fail(ydbx_status::YDBX_IN_CALLBACK, IN_CALLBACK)));
     }
     with_handle(peer, |h| {
         let slot = out(events, std::ptr::null_mut())?;
@@ -917,7 +923,7 @@ pub unsafe extern "C" fn ydbx_serve(
         *n = 0;
     }
     if peer.as_ref().is_some_and(|h| h.in_callback) {
-        return guard(|| Err(invalid(IN_CALLBACK)));
+        return guard(|| Err(fail(ydbx_status::YDBX_IN_CALLBACK, IN_CALLBACK)));
     }
     let mut got = Vec::new();
     let mut routes = Vec::new();

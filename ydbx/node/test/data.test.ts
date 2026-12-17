@@ -29,6 +29,16 @@ test("connect", async (t) => {
   await refused(Peer.connect(hub.addr, "node", { leaseMs: -1 }), "invalid");
 });
 
+test("a full send queue", async (t) => {
+  const hub = await Hub.start(t);
+  const p = await Peer.connect(hub.addr, "node-small", { sendQueue: 4096 });
+  t.after(() => p.close());
+  await p.claim("main", "/q");
+  await refused(p.merge("main", "/q/v", "v".repeat(8192)), "queue_full");
+  await p.merge("main", "/q/v", "small");
+  await refused(Peer.connect(hub.addr, "node", { sendQueue: -1 }), "invalid");
+});
+
 test("a closed peer refuses", async (t) => {
   const p = await (await Hub.start(t)).peer(t, "node");
   await p.close();

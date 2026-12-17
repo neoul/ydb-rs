@@ -43,7 +43,9 @@ typedef enum {
     YDBX_NOT_CONNECTED, /* the connection is lost, or there is none */
     YDBX_INVALID,       /* an argument is not usable */
     YDBX_FAILED,        /* another failure */
-    YDBX_PANIC          /* an error in the library; the peer is not usable */
+    YDBX_PANIC,         /* an error in the library; the peer is not usable */
+    YDBX_IN_CALLBACK,   /* a callback of ydbx_serve cannot call this function */
+    YDBX_QUEUE_FULL     /* the send queue is full. The connection is there: try again later */
 } ydbx_status;
 
 typedef enum { YDBX_ON_LOST_REMOVE = 0, YDBX_ON_LOST_STALE, YDBX_ON_LOST_KEEP } ydbx_on_lost;
@@ -74,6 +76,9 @@ typedef struct {
      * (docs/reconnect-design.md). ydbx_poll gives YDBX_EVENT_LOST and
      * YDBX_EVENT_CONNECTED, and does not fail for the lost connection. */
     int reconnect;
+    /* The most bytes that wait to go to the hub. 0: 128 MiB. A request that does not fit
+     * is YDBX_QUEUE_FULL. */
+    size_t send_queue;
 } ydbx_options;
 
 /* The detail of a failure. A field that is not known is NULL. */
@@ -355,7 +360,7 @@ ydbx_status ydbx_set_callback(ydbx_peer *peer, ydbx_callback callback, void *arg
 /* Call the callbacks for at most `max` events that arrived (0: all). It does not wait.
  * `*served` (if not NULL) is the number of events. An event that no function gets is
  * dropped. A dropped call or refresh gets the error answer `no_handler`. In a callback,
- * the blocking functions, ydbx_serve and ydbx_poll are YDBX_INVALID. ydbx_close in a
+ * the blocking functions, ydbx_serve and ydbx_poll are YDBX_IN_CALLBACK. ydbx_close in a
  * callback closes the peer when ydbx_serve returns. */
 ydbx_status ydbx_serve(ydbx_peer *peer, size_t max, size_t *served);
 

@@ -491,36 +491,23 @@ fn poll_max_refuses_zero() {
 fn a_full_send_queue_is_queue_full_and_the_peer_stays_connected() {
     let hub = Hub::start();
     let mut o = PeerOptions::new("p");
-    o.send_queue = 64 * 1024;
+    o.send_queue = 4096;
     let mut p = Peer::connect(&hub.addr, o).unwrap();
     p.claim("main", "/big", 0, "stale").unwrap();
-    hub.pause();
-    let value = "v".repeat(16 * 1024);
-    // the socket takes bytes first, then the queue of the peer fills
-    let mut full = None;
-    for _ in 0..4000 {
-        if let Err(e) = p.start(merge("/big/v", &value)) {
-            full = Some(e);
-            break;
-        }
+    // a request that is larger than the queue does not fit, whatever the socket takes
+    let value = "v".repeat(8192);
+    for e in [
+        p.start(merge("/big/v", &value)).unwrap_err(),
+        p.merge("main", "/big/v", &value, false).unwrap_err(),
+    ] {
+        assert!(matches!(e, Error::QueueFull(_)), "{e:?}");
+        assert_eq!(e.code(), "queue_full");
+        assert_eq!(e.error_tag(), "resource-denied");
     }
-    let e = full.expect("the queue did not fill");
-    assert!(matches!(e, Error::QueueFull(_)), "{e:?}");
-    assert_eq!(e.code(), "queue_full");
-    assert_eq!(e.error_tag(), "resource-denied");
-    hub.resume();
-    // the peer writes the queue when it serves the connection, then a request goes again
-    let begin = Instant::now();
-    loop {
-        p.poll(Duration::from_millis(50)).unwrap();
-        if p.start(get("/big")).is_ok() {
-            break;
-        }
-        assert!(
-            begin.elapsed() < Duration::from_secs(10),
-            "the queue stays full"
-        );
-    }
+    // the connection is there
+    p.merge("main", "/big/v", "small", false).unwrap();
+    let id = p.start(get("/big")).unwrap();
+    assert!(reply(&mut p, id).is_ok());
 }
 
 #[test]

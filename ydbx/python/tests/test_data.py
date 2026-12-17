@@ -24,6 +24,15 @@ class DataTest(HubTest):
         with self.assertRaises(ydbx.YdbxError):
             ydbx.Peer(self.addr, max_frame=1 << 40)
 
+    def test_a_full_send_queue(self):
+        p = self.peer("py-small", send_queue=4096)
+        p.claim("main", "/q")
+        with self.assertRaises(ydbx.QueueFull):
+            p.merge("main", "/q/v", "v" * 8192)
+        self.assertTrue(p.connected)
+        p.merge("main", "/q/v", "small")
+        self.assertTrue(issubclass(ydbx.InCallback, ydbx.YdbxError))
+
     def test_a_closed_peer_refuses(self):
         with ydbx.Peer(self.addr, "py") as p:
             pass
