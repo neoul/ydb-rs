@@ -1938,6 +1938,12 @@ pub(crate) fn compile(
         }
     }
 
+    // RFC 7950 7.21.1: no node below a node with `config false` has `config true`. A
+    // `refine` or a deviation can give `config true` below it: the parent wins.
+    for r in &mut roots {
+        apply_config(r, true);
+    }
+
     let mut features = Vec::new();
     for name in &names {
         let stmts = c.module_stmts(name);

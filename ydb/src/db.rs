@@ -850,7 +850,9 @@ impl Ydb {
     }
 
     /// The node at `path` as YAML, as `dump`, with its metadata annotations as keys
-    /// (RFC 7952 §5.2, see [`Node::with_metadata_keys`]). A write takes them back.
+    /// (RFC 7952 §5.2, see [`Node::with_metadata_keys`]). A write takes them back. A leaf
+    /// or leaf-list at `path` with annotations comes in a mapping with its name and its
+    /// `@name`, as in its parent: write it at the path of the parent.
     pub fn dump_with_metadata(&mut self, path: &str) -> Option<String> {
         let n = self.node(path)?.clone();
         // A leaf or leaf-list at the path has no parent mapping to carry

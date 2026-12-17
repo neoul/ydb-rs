@@ -374,7 +374,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `mandatory`, `min-elements`, `max-elements`, `config` or `type`, and `add` of `type`.
 - `deviate replace { config true; }` gives the children their `config` back. A child
   with no `config` statement of its own follows its parent again, and a child with
-  `config false` of its own stays state data (RFC 7950 §7.21.1).
+  `config false` of its own stays state data (RFC 7950 §7.21.1). A `config true` below a
+  node with `config false`, from a `refine` or a deviation, stays state data (§7.21.1).
 - A leaf or leaf-list at the path of a call keeps its metadata annotations
   (RFC 7952 §5.1, §5.2): in JSON as the `@name` member beside it, in XML as
   attributes that `decode_xml` reads back, and in `dump_with_metadata` in a mapping
