@@ -10,6 +10,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- The error code `no_handler`: the owner has no handler for a call or a refresh. Its
+  `error_tag` is `operation-not-supported` (RFC 6241 Appendix A). `Peer::respond_error`
+  accepts it (docs/errors.md).
 - `Peer::poll_max` returns at most a number of events. The rest stays in the peer, and its
   fd stays readable (docs/callback-design.md).
 

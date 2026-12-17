@@ -52,6 +52,7 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | protocol | `busy` | the peer has 1024 pending requests. Nothing was forwarded. Try again later | `resource-denied` |
 | protocol | `timeout` | no answer in `timeout_ms` | `operation-failed` |
 | protocol | `no_owner` | nobody owns the path | `operation-failed` |
+| protocol | `no_handler` | the owner has no callback for the call or the refresh ([callback-design.md](callback-design.md)) | `operation-not-supported` |
 | protocol | `owner_lost` | the owner was lost while the request was pending | `operation-failed` |
 | protocol | `storage_failed` | the hub could not save the change | `operation-failed` |
 | protocol | `lock_denied` | the lock is not free, the peer does not hold it, or the candidate has changes | `lock-denied` |

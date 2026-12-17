@@ -38,6 +38,8 @@ pub(crate) enum Code {
     StorageFailed,
     /// The datastore changed since the version that an `edit` names.
     VersionMismatch,
+    /// The owner has no handler for the call or the refresh (docs/callback-design.md).
+    NoHandler,
 }
 
 impl Code {
@@ -61,6 +63,7 @@ impl Code {
             Code::InUse => "in_use",
             Code::StorageFailed => "storage_failed",
             Code::VersionMismatch => "version_mismatch",
+            Code::NoHandler => "no_handler",
         }
     }
 
@@ -84,6 +87,7 @@ impl Code {
             Code::InUse,
             Code::StorageFailed,
             Code::VersionMismatch,
+            Code::NoHandler,
         ]
         .into_iter()
         .find(|c| c.as_str() == s)
@@ -938,6 +942,7 @@ mod tests {
             Code::InUse,
             Code::StorageFailed,
             Code::VersionMismatch,
+            Code::NoHandler,
         ] {
             assert_eq!(Code::parse(c.as_str()), Some(c));
         }

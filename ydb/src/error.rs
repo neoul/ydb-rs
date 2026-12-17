@@ -401,6 +401,8 @@ pub(crate) fn of_code(code: &str) -> (Layer, &'static str) {
             (Layer::Transport, "operation-not-supported")
         }
         "connection_lost" => (Layer::Transport, "operation-failed"),
+        // RFC 6241 Appendix A: the requested operation is not supported
+        "no_handler" => (Layer::Protocol, "operation-not-supported"),
         "bad_value" => (Layer::Protocol, "invalid-value"),
         "exists" => (Layer::Data, "data-exists"),
         "missing" => (Layer::Data, "data-missing"),
