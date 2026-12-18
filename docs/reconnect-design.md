@@ -210,8 +210,9 @@ package has a test of the call that is cancelled at the loss.
 - Not tested: a real network. The TCP tests use the loopback address, where a try to
   connect fails at once. A loss while the peer reads the content of now again.
 - The CLI `ypeer` has no option for it.
-- One address only. A second hub to connect to is not planned here
-  ([architecture.md](architecture.md), O8).
+- One address only. On one host, the redundancy proposal keeps one address
+  ([redundancy-design.md](redundancy-design.md)). It needs a random delay before each
+  reconnect, which is not built.
 - While the connection is lost, the peer checks a write with the subset of the schema
   ([peer-schema-design.md](peer-schema-design.md)): the types and the unknown nodes. It
   does not check `must`, `when`, `mandatory` and `unique`, and it does not add
