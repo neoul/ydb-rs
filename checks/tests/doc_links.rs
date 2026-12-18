@@ -48,6 +48,22 @@ fn the_introduction_is_the_same_in_the_three_repositories() {
     );
 }
 
+#[test]
+fn the_copies_of_the_standards_are_the_same() {
+    let report = repo_checks::stack::standard_problems(&root());
+    if report.skipped {
+        eprintln!("SKIPPED: not inside ydb-stack, the copies of the standards are not compared");
+    }
+    for name in &report.not_checked {
+        eprintln!("NOT CHECKED: the submodule {name} is not initialized");
+    }
+    assert!(
+        report.problems.is_empty(),
+        "\n{}",
+        report.problems.join("\n")
+    );
+}
+
 struct Repo(PathBuf);
 
 impl Repo {

@@ -3,6 +3,10 @@
 Unmodified copies of YANG modules that the project uses or tests with. `ydb/tests/standard_modules.rs`
 loads them. The RFCs and other standards are in [../standards/README.md](../standards/README.md).
 
+Some files are copied in ydb-netconf, because it implements the same standard. The copies are
+byte-for-byte the same, and the checks of ydb-stack compare them. Keep them the same when you
+change a file here.
+
 ## Standard modules
 
 Unmodified copies of the standards' own YANG modules, taken from the community repository

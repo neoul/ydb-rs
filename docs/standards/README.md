@@ -6,6 +6,10 @@ Each file is the unmodified text from the RFC Editor (the W3C page for XPath), r
 are on the first and last pages of each document. For the full list of
 YANG-related standards see [../yang-standards.md](../yang-standards.md).
 
+Some files are copied in ydb-netconf, because it implements the same standard. The copies are
+byte-for-byte the same, and the checks of ydb-stack compare them. Keep them the same when you
+change a file here.
+
 | File | Title | Why it is here |
 |---|---|---|
 | `rfc6020.txt` | YANG 1.0, a Data Modeling Language for NETCONF | YANG version 1 |

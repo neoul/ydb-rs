@@ -36,7 +36,10 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
     its own part.
   - A link inside this repository is a relative link. A link to a different repository is a
     GitHub link of `main`: `https://github.com/neoul/<repository>/blob/main/<path>`.
-  - A standard stays in the repository that keeps it. A different repository links to that copy.
+  - A standard is in `docs/standards/` or `docs/yang/` of each repository that implements it
+    (owner, 2026-12-18). Copies in two repositories are byte-for-byte the same, and the checks
+    compare them. Each repository writes its own `README.md` there, with the sections that it
+    read. A repository that does not implement a standard links to a copy.
   - `docs/introduction.ko.md` is the Korean introduction of the whole stack. ydb-stack, ydb-rs and
     ydb-netconf have the same copy (owner, 2026-12-18). It is an exception to "one place". Change
     the three copies together, in branches with the same name. The checks compare the copies.

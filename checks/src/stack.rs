@@ -158,6 +158,48 @@ pub fn introduction_problems(repo_root: &Path) -> Report {
     Report::done(problems, &stack)
 }
 
+/// The directories of the standards. A file with the same name in two repositories is a
+/// copy, and the copies must be equal. The `README.md` of each directory is not compared,
+/// because each repository writes its own sections read.
+const STANDARD_DIRS: [&str; 2] = ["docs/standards", "docs/yang"];
+
+/// The files of `docs/standards/` and `docs/yang/` of the repository at `repo_root` that
+/// differ from the file with the same name in a different repository of the stack.
+pub fn standard_problems(repo_root: &Path) -> Report {
+    let Some(stack) = Stack::find(repo_root) else {
+        return Report::skipped();
+    };
+    let Some(own) = stack.name_of(repo_root) else {
+        return Report::skipped();
+    };
+    let mut problems = Vec::new();
+    for dir in STANDARD_DIRS {
+        for entry in std::fs::read_dir(repo_root.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !path.is_file() || name == "README.md" {
+                continue;
+            }
+            let Ok(mine) = std::fs::read(&path) else {
+                continue;
+            };
+            for (repo, root) in stack.repos.iter().filter(|r| r.0 != own) {
+                match std::fs::read(root.join(dir).join(&name)) {
+                    Ok(other) if other != mine => {
+                        problems.push(format!("{dir}/{name}: differs from {repo}/{dir}/{name}"))
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Report::done(problems, &stack)
+}
+
 /// A link to a file of a repository of the stack.
 struct Link {
     repo: String,
