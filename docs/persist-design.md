@@ -167,7 +167,7 @@ A dump of values only is not enough: it loses the `!ydb!` tags of the lists.
   ([hub-threads-design.md](hub-threads-design.md)). The `full` check is on the thread of
   the hub ([schema-datastore-design.md](schema-datastore-design.md)).
 - backup, compression, encryption, the permissions of the files
-- the copy to a standby hub (O8)
+- the copy to a standby hub ([redundancy-design.md](redundancy-design.md))
 - `persist_content=config`: a write of state at a whole `ordered-by user` list, or a `replace`
   or `create` of a whole list, compares the whole list (cost grows with the list)
 - `restore=stale`: a large list gets one mark for each entry after a write in it. A `get` of

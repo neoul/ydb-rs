@@ -603,17 +603,8 @@ requests in flight); it is my call and not backed by DDS.
 
 ### Redundancy
 
-The hub can run as two or more processes. **Open:** the design is not decided. What is known:
-
-- Soft state: for `owner` datastores the providers own the data, so a new hub can be refilled
-  when providers reconnect and publish their claims and state again.
-- Hard state: an `any` datastore holds data no provider owns (configuration), which is
-  persisted (snapshot and log) and must be copied to the standby.
-- Candidate design (not chosen): active/standby. One hub is active; a standby follows it as a
-  consumer of everything (`**`) over the same protocol; peers are given a list of hub
-  addresses and reconnect to the next one; who is active is decided by a lock, for example a
-  file lock or a lease. Consensus (Raft and similar) is not planned: it is needed only if
-  there must be no data loss and no split brain across machines.
+The hub can run as two or more processes. The design is a proposal and is not built:
+[redundancy-design.md](redundancy-design.md).
 
 ## Transport and codec
 
@@ -1091,8 +1082,8 @@ Everything else below is open.
 - **Events in an `any` datastore:** not decided. No replay: a subscriber that comes later does
   not get an event. Decide this with `netconfd`, after RFC 5277 and RFC 8639 are read.
 - **`mid` and `re`** belong to the message layer. Only `ping` has `mid`.
-- **Redundancy:** choose the design (active/standby as candidate); replication of `yangdb`
-  state to the standby; how peers pick a hub; how the active hub is decided.
+- **Redundancy:** not built. The open decisions are in "Remaining work" of
+  [redundancy-design.md](redundancy-design.md).
 - **Framing and codec:** the meaning of the frame flags (fragment, compressed; none defined);
   the frame size limit as a hub setting; priority so that large replies do not delay
   heartbeats and acks. These are inferred from the structure, not tested or

@@ -314,43 +314,19 @@ A datastore without a schema stays for data that has no YANG model.
 
 ## 6. Redundancy
 
-The goal is one active hub and one or more standby hubs. A peer knows a list of hub
-addresses. If the active hub fails, the peer connects to another one. The hub can run as
-`yhub`, or inside `netconfd`, `gnmid` or `restconfd`, because it is a library. Which of these
-a device uses is open.
+The goal is one active hub and one or more standby hubs. The hub is a library, so
+`netconfd`, `gnmid` and `restconfd` can each contain one. The proposal is in
+[redundancy-design.md](redundancy-design.md): one daemon runs the active hub, the others are
+its peers, and a lock on the directory of the saved data decides which hub is active. A
+standby daemon is a peer, so it sends the requests of its clients to the active hub as each
+peer does.
 
 - An `owner` datastore is soft state. Providers connect again, claim again and write again.
-- `running` is hard state. No provider can write it again, so the standby needs a copy.
+- `running` is hard state. No provider can write it again. On one host, the new hub reads
+  it from the directory of the saved data.
 - A request in flight when the hub fails ends with `connection_lost`.
 
 The open items are in O8.
-
-One arrangement is that `netconfd`, `gnmid` and `restconfd` each contain a hub:
-
-```text
-      NETCONF client             gNMI client            RESTCONF client
-             │                        │                        │
-             ▼                        ▼                        ▼
-   ┌───────────────────┐    ┌───────────────────┐    ┌───────────────────┐
-   │     netconfd      │    │       gnmid       │    │     restconfd     │
-   │ ┌───────────────┐ │    │ ┌───────────────┐ │    │ ┌───────────────┐ │
-   │ │ yhub (active) │ │    │ │ yhub(standby) │ │    │ │ yhub(standby) │ │
-   │ └──┬─────▲──────┘ │    │ └──▲─────▲──────┘ │    │ └──▲─────▲──────┘ │
-   └────┼─────┼────────┘    └────┼─────┼────────┘    └────┼─────┼────────┘
-        │     │                  │     ┆                  │     ┆
-        └─────┼──────────────────┴─────┼──────────────────┘
-              │     copy (running)     ┆                        ┆
-              │ connected              ┆ after failover         ┆
-        ┌─────┴────────────────────────┴────────────────────────┴───┐
-        │ peers: protocol daemons, executor, CLI                    │
-        └─────────────────────────────┬─────────────────────────────┘
-                                      ▼
-                                     HAL
-```
-
-The active hub copies `running` to each standby hub. A provider writes `operational` again
-after a failover. How a daemon with a standby hub sends the requests of its clients to the
-active hub is not decided.
 
 ## 7. Decisions
 
@@ -383,9 +359,8 @@ Everything below is open.
 - O6: authorization. We must decide who can claim which path, who can write `running`, and
   who can send which call. The error `unauthorized` exists, but nothing sends it.
 - O7: a text form for a datastore and a path (for example `running:/interfaces`).
-- O8: redundancy. The way to choose the active hub, the copy of saved data to the standby,
-  and the next hub for a peer that connects again. `Peer` claims and subscribes again
-  at one address ([reconnect-design.md](reconnect-design.md)).
+- O8: redundancy. The design is a proposal and is not built. Its open decisions are in
+  "Remaining work" of [redundancy-design.md](redundancy-design.md).
 - O9: standards not read: gNMI §3.5 (Subscribe), the gNMI extensions document, RFC 8526,
   RFC 8527, RFC 6241 except the sections that the design documents name, RFC 8342 §7 except
   the `origin` annotation.

@@ -106,35 +106,31 @@ hub에 연결하는 프로그램은 모두 **peer**입니다. peer끼리는 직�
 
 ## software redundancy 구조
 
-hub는 library이므로 `netconfd`, `gnmid`, `restconfd`가 `yhub`를 안에 가질 수 있습니다.
-hub 하나가 active, 나머지가 standby입니다.
+hub는 library이므로 `netconfd`, `gnmid`, `restconfd`가 hub를 안에 가질 수 있습니다.
+그중 하나의 hub가 active이고, 나머지 daemon은 그 hub의 peer(standby)입니다.
 
 ```text
-      NETCONF client             gNMI client            RESTCONF client
-             │                        │                        │
-             ▼                        ▼                        ▼
-   ┌───────────────────┐    ┌───────────────────┐    ┌───────────────────┐
-   │     netconfd      │    │       gnmid       │    │     restconfd     │
-   │ ┌───────────────┐ │    │ ┌───────────────┐ │    │ ┌───────────────┐ │
-   │ │ yhub (active) │ │    │ │ yhub(standby) │ │    │ │ yhub(standby) │ │
-   │ └──┬─────▲──────┘ │    │ └──▲─────▲──────┘ │    │ └──▲─────▲──────┘ │
-   └────┼─────┼────────┘    └────┼─────┼────────┘    └────┼─────┼────────┘
-        │     │                  │     ┆                  │     ┆
-        └─────┼──────────────────┴─────┼──────────────────┘
-              │     copy (running)     ┆                        ┆
-              │ connected              ┆ after failover         ┆
-        ┌─────┴────────────────────────┴────────────────────────┴───┐
-        │ peers: protocol daemons, executor, CLI                    │
-        └─────────────────────────────┬─────────────────────────────┘
-                                      ▼
-                                     HAL
+   NETCONF client          gNMI client
+         │                      │
+┌────────▼─────────┐   ┌────────▼─────────┐
+│ netconfd         │   │ gnmid            │
+│  frontend ─Peer──┼─┐ │  frontend ─Peer──┼─┐
+│  hub (active) ◄──┼─┤ │  hub (off)       │ │
+└──────────────────┘ │ └──────────────────┘ │
+         ▲           └──────────┬───────────┘
+         │      one address     │
+         └──────────────────────┘
+         ▲
+         │ 다른 peer: HAL daemon, executor, CLI
 ```
 
-- active hub가 `running`을 각 standby hub에 복사합니다.
-- active hub가 멈추면 peer는 알고 있는 다른 주소의 hub에 다시 연결합니다.
+- frontend는 active일 때도 `Peer`로 hub에 접속합니다. 그래서 standby daemon은 client 요청을
+  다른 peer와 같은 방법으로 active hub에 보냅니다.
+- active는 saved data 디렉터리의 lock(`flock`)으로 정합니다. active가 멈추면 standby 하나가
+  lock을 얻고, 디렉터리에서 `running`을 읽어 hub를 시작합니다.
 - `operational`은 복사하지 않습니다. provider가 다시 연결해 claim하고 다시 씁니다.
-- 아직 설계 방향이며 만들지 않았습니다. active를 정하는 방법과, standby 쪽 daemon이 받은
-  client 요청을 active hub로 보내는 방법은 정하지 않았습니다.
+- 아직 제안이며 만들지 않았습니다. 자세한 내용과 열린 항목은
+  [redundancy-design.md](redundancy-design.md)에 있습니다.
 
 ## 정보의 흐름
 
