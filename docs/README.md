@@ -72,3 +72,5 @@ The documents about the whole stack are in ydb-stack: see its
 
 - O1: the older files in `docs/` are not yet in Simplified Technical English (AGENTS.md
   rule). Convert each file when someone next edits it.
+- O2: `Peer` gives `fd` as a `RawFd` and does not implement `AsFd`. tokio needs `unsafe` code for
+  it ([event-loop.md](event-loop.md)).
