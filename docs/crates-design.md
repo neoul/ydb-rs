@@ -39,7 +39,8 @@ code.
 | `ydb-ipc` | wire YAML, session, transport, hub, peer | `ydb-core`, `ydb-schema` |
 | `ydb` | `Ydb`, `Yangdb`, the `ydb` command. It re-exports the crates above, so the public paths stay the same. | all |
 | `yhub`, `ypeer` | the hub and the peer commands | `ydb-ipc` |
-| `netconfd`, `gnmid`, `restconfd` | protocol daemons (design only) | `ydb-ipc`, `ydb-schema` |
+| `netconfd` | the NETCONF server. It is in the repository [ydb-netconf](https://github.com/neoul/ydb-netconf), not in this workspace. | `ydb` until the split |
+| `gnmid`, `restconfd` | protocol daemons (design only) | `ydb-ipc`, `ydb-schema` |
 
 ## 4. Steps
 
