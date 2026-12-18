@@ -156,7 +156,7 @@ Other loops take the same fd. These calls are not built or tested in this reposi
 |---|---|
 | C++ | the same as C: `peer.fd()`, `peer.start(request)`, `peer.poll()`. A reply is an event of `Kind::Reply`. Or callbacks: `peer.start(request, lambda)` and `peer.serve()` (see "Callbacks") |
 | Python | `loop.add_reader(peer.fileno(), ...)`, `peer.start(...)`, `peer.poll()`. An example that makes `await` from it is [`asyncio_consumer.py`](../ydbx/python/examples/asyncio_consumer.py) |
-| Rust | `Peer::fd`, `Peer::start`, `Peer::poll` of the `ydb` crate. A runtime (mio, tokio) is not tested |
+| Rust | `Peer::fd`, `Peer::start`, `Peer::poll` of the `ydb` crate. ydb-netconf tests the peer in a tokio loop with `AsyncFd` ([peer_tokio.rs](https://github.com/neoul/ydb-netconf/blob/main/server/tests/peer_tokio.rs)). `Peer` has no `AsFd`, so that test needs `unsafe` code. mio is not tested |
 | Go | no fd. A goroutine of the package has the loop. `Start` gives a channel for the reply, and `Events` gives the rest. Use them in `select` |
 | Node | no fd. A thread of the package has the loop. Each method gives a `Promise`, `events()` gives the rest, and an `AbortSignal` cancels a call |
 
