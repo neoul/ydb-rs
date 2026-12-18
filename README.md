@@ -1,6 +1,6 @@
 # ydb-rs — YAML DataBlock (Rust)
 
-[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 동기화는 hub와 peer)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust** interface를 제공합니다. 이 프로젝트가 하려는 일은 [docs/introduction.ko.md](docs/introduction.ko.md)에 있습니다.
+[libydb](https://github.com/neoul/libydb)의 개념(YAML로 만드는 계층형 data tree, path 기반 접근, hook, 프로세스 간 동기화는 hub와 peer)을 유지하면서 Rust로 새로 작성한 구현입니다. 하나의 Rust core 위에 **Rust** interface를 제공합니다. ydb stack 전체의 구조와 그 안에서 이 저장소가 맡은 부분은 [docs/introduction.ko.md](docs/introduction.ko.md)에 있습니다.
 
 ```
 ydb-rs/

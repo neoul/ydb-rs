@@ -1006,7 +1006,7 @@ specifications (which are not in `docs/standards/`):
   `module:name` key, a missing identifier without a module is still compared with every key.
   An index of local names would remove this cost. Do it if such a mapping is large.
 - **Undo of an edit:** a sequence, a root `edit` and a path that the walk cannot follow are
-  noted as a whole. Review this when a schema gives lists an order (O1).
+  noted as a whole. Review this when a schema gives lists an order (O1 of [datastores.md](datastores.md)).
 - **Claims:** one concrete path (no wildcards), providers only (`denied` otherwise); a claim
   without an `id` gets no answer. An edit at `P` is refused (`not_owner`) if `P` has no owner or
   another peer owns it. With `on_not_owner: ignore` it is dropped and acknowledged. Data
