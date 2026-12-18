@@ -118,4 +118,4 @@ The daemons change the form of their protocol into this form:
 - The daemons and their conversions are not built.
 - A datastore without a schema does not change the form of a path.
 - A list without keys: only XPath has a form, a position.
-- `restconfd` of [architecture.md](architecture.md) is not built.
+- `restconfd` of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) (ydb-stack) is not built.

@@ -1,6 +1,6 @@
 # Protocol mapping: NETCONF messages and hub messages
 
-Status: proposal (2026-12-11). Part of [architecture.md](architecture.md).
+Status: proposal (2026-12-11). Part of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack.
 
 This document shows what `netconfd` receives from a NETCONF client, what it sends to the hub,
 and what it returns. The NETCONF examples follow RFC 6241. The hub messages are those of [ipc-design.md](ipc-design.md) ("Structure"). The hub has the
@@ -27,7 +27,7 @@ The leaves `enabled` and `oper-status` are direct children of `interface`. The m
 that the samples of this document are valid data (`ydb/tests/standard_modules.rs`).
 
 The samples use the datastores `running` and `operational`
-([architecture.md](architecture.md), section 5.2).
+([datastores.md](datastores.md), section 2).
 
 ## 2. `<get-config>`: read the running configuration
 
@@ -149,7 +149,7 @@ status: ok
 ```
 
 `<ok/>` means that `running` has the new value. It does not mean that the system applied it
-([architecture.md](architecture.md), O3).
+([architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack, O2).
 
 ## 5. Errors
 
@@ -212,8 +212,8 @@ of at most 32 MiB. For `<get>`, it merges `running` and `operational` first (sec
 - O3: gNMI samples (`Get`, `Set`, `Subscribe`) are not written. The gNMI specification sections
   3.5 (Subscribe) and the extensions are not read.
 - O4: `<lock>`, `<unlock>`, `<commit>`, `<discard-changes>`, `<validate>` and `<copy-config>`
-  have no samples. The session id of the lock owner is open ([architecture.md](architecture.md),
-  O5).
+  have no samples. The session id of the lock owner is open ([datastores.md](datastores.md),
+  O3).
 - O5: the subtree filter. The samples show a content match on a key. The other filter forms
   (selection nodes, several subtrees, RFC 6241 §6.2 to §6.4) are not mapped to paths.
 - O6: `netconfd` must define what `<get>` returns for stale data.

@@ -7,7 +7,7 @@ modules (approach A). The other points are a proposal.
 
 Some protocol daemons take their configuration from a CLI or a shell only. The executor is a
 peer that makes commands from the changes of `running`, runs them and records each result
-([architecture.md](architecture.md)). The executor does configuration only. Each daemon sends
+([architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack). The executor does configuration only. Each daemon sends
 its own state and notifications (owner, 2026-12-13).
 
 ## Approaches for the rules
@@ -64,7 +64,7 @@ rules:
   executor does not remove what the device has and `running` does not have.
 - **Failure.** When the output of a command matches `error`, the executor stops the batch. It
   records the failure. It does not undo the commands that ran, and `running` does not change
-  ([architecture.md](architecture.md), O3).
+  ([architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack, O2).
 
 ## Values in a command line
 
@@ -134,7 +134,7 @@ use `--print` or a program that records its input, through a real hub.
 
 ## Remaining work
 
-- A `call` with CLI text from `gnmid` ([architecture.md](architecture.md)). This design does
+- A `call` with CLI text from `gnmid` ([datastores.md](datastores.md), section 3). This design does
   not say what the executor claims or how it answers.
 - All of the design above.
 - Undo of commands, and what the client gets when a command fails (O3 of the architecture).

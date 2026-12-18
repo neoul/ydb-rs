@@ -5,7 +5,7 @@ Status: built on 2026-12-13. The owner chose approach A and approved the design.
 ## Intent
 
 A hub datastore with a schema refuses data that the YANG modules do not permit. It is the next
-part of O1 in [architecture.md](architecture.md). `candidate`, `commit` and saved data come
+part of O1 in [datastores.md](datastores.md). `candidate`, `commit` and saved data come
 later, on the same datastores.
 
 ## Approaches

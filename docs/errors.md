@@ -190,7 +190,7 @@ let xml = e.to_xml();
   `error_tag` from the `code`. `error_app_tag`, `error_path` and `error_info` stay empty. The
   wire has these keys and the hub passes them on. `Peer` needs a way to set them. Do this
   before `netconfd`, because a `call` to a daemon or to the configuration executor
-  ([architecture.md](architecture.md)) can fail.
+  ([architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack) can fail.
 - `bad_value` also covers an answer that is larger than the frame limit. RFC 6241 has
   `too-big` for it.
 - `rpc-error`: `session-id` is the session string, not a NETCONF number. The path in a

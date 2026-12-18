@@ -1,7 +1,7 @@
 # Redundancy: an active hub and standby hubs in the protocol daemons
 
 Status: proposal. Nothing is built. This document is the one place for the design of hub
-redundancy. [architecture.md](architecture.md) (section 6, O8) and [ipc-design.md](ipc-design.md) ("Redundancy")
+redundancy. [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack (section 5, O4) and [ipc-design.md](ipc-design.md) ("Redundancy")
 link here.
 
 ## Purpose
@@ -17,7 +17,7 @@ link here.
 
 With this design, a standby daemon does not need a way to send the requests of its clients
 to the active hub. It is a peer, so it uses the hub as each peer does. This was an open
-question of [architecture.md](architecture.md).
+question of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack.
 
 ## Approaches
 

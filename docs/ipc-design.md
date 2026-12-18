@@ -34,7 +34,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Peer** | One connection to the hub, whatever its roles. |
 | **Provider** | A peer role: declares claims and changes the data they cover. It is the **owner** of that data. |
 | **Consumer** | A peer role: subscribes, reads, calls owners. A peer may be provider and consumer at once. |
-| **Datastore** | A named store of data that the hub owns. It has a write permission (`owner` or `any`) and an optional schema. Requests address a datastore and a path. See [architecture.md](architecture.md). |
+| **Datastore** | A named store of data that the hub owns. It has a write permission (`owner` or `any`) and an optional schema. Requests address a datastore and a path. See [datastores.md](datastores.md). |
 | **Claim** | A provider's declaration `(datastore, path, priority, on_lost)`. |
 | **Provider ID** | The id of the peer that made a claim. |
 | **Priority** | Number that ranks claims on the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS. |
@@ -599,7 +599,7 @@ requests in flight); it is my call and not backed by DDS.
   schema.
 - The write permission and the other settings are in "Datastore settings".
 - Requests carry the datastore name in the field `datastore`. The path is the plain path of
-  the data. Decision D1 of architecture.md.
+  the data. Decision D1 of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack.
 
 ### Redundancy
 
@@ -1121,5 +1121,5 @@ Everything else below is open.
   Zenoh specification,
   the gNMI specification, RFC 7047, RFC 8641 and RFC 8639. Download and read them
   (`docs/standards/`) before the corresponding part is built.
-- **Locks:** the holder is a peer, not a NETCONF session (O5 of
-  [architecture.md](architecture.md)).
+- **Locks:** the holder is a peer, not a NETCONF session (O3 of
+  [datastores.md](datastores.md)).

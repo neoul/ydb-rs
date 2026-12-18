@@ -7,7 +7,7 @@ Status: built on 2026-12-13. The owner chose the scope (approach B) and approved
 A datastore with `write_permission: any` holds data that no program owns, for example
 configuration. Each peer can change it. A lock lets one peer make several changes while no
 other peer changes the datastore. It is step 4 of [ipc-layers-design.md](ipc-layers-design.md),
-part of O1 in [architecture.md](architecture.md).
+part of O1 in [datastores.md](datastores.md).
 
 ## Approaches
 

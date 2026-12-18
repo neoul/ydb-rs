@@ -14,7 +14,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | Document | Content |
 |---|---|
 | [introduction.ko.md](introduction.ko.md) | what the project is for, in Korean: a summary of `architecture.md` |
-| [architecture.md](architecture.md) | the target structure: the hub, the protocol daemons, the configuration executor, open decisions |
+| [datastores.md](datastores.md) | the datastores of the hub, their settings, and the map of the protocol operations |
 | [crates-design.md](crates-design.md) | the layers inside the `ydb` crate and the steps to split it |
 | [errors.md](errors.md) | **the one source for errors:** layers, fields, codes, tags, `rpc-error` |
 
@@ -64,3 +64,11 @@ This is the index. Each topic has one document. The rules for documents are in
 | [original-libydb.md](original-libydb.md) | what the code of the original libydb does |
 | [standards/README.md](standards/README.md) | the copies of the RFCs and other standards |
 | [yang/README.md](yang/README.md) | the copies of YANG modules |
+
+The documents about the whole stack are in ydb-stack: see its
+[index](https://github.com/neoul/ydb-stack/blob/main/docs/README.md).
+
+## Remaining work
+
+- O1: the older files in `docs/` are not yet in Simplified Technical English (AGENTS.md
+  rule). Convert each file when someone next edits it.

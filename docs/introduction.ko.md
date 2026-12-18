@@ -184,6 +184,6 @@ hub는 library이므로 `netconfd`, `gnmid`, `restconfd`가 hub를 안에 가질
 
 ## 더 읽기
 
-- 구조와 열린 결정: [architecture.md](architecture.md)
+- 구조와 열린 결정: [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md)
 - 사용법: [README.md](../README.md)
 - 문서 목록: [README.md](README.md)

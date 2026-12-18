@@ -13,7 +13,7 @@ Not in the first version:
 - the data tree (`Ydb`), the store (`Yangdb`) and the schema functions,
 - a hub inside the program (`HubServer`),
 - a program in a web browser. It cannot open a Unix socket. It uses a server such as
-  `restconfd` ([architecture.md](architecture.md)).
+  `restconfd` ([architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack).
 
 ## Approaches
 

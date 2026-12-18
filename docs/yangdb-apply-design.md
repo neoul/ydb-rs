@@ -5,7 +5,7 @@ Status: built (2026-12-12): `Yangdb::apply`, `Edit`, `EditOp`, the errors `DataE
 `Yangdb::edit` merges one YAML text at one path, and `Yangdb::remove` does not fail when the
 node is missing. NETCONF `<edit-config>` and gNMI `Set` need more. This document defines one
 function, `Yangdb::apply`, for both protocols. In the hub, the protocol daemons send `edit`
-([architecture.md](architecture.md)).
+([architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack).
 
 ## What the standards say
 
@@ -135,7 +135,7 @@ rollback of §5.2.2 (`INTERNAL`) is the rollback of the transaction.
 
 ## The protocols
 
-The mapping of the protocols is in [architecture.md](architecture.md), section 5.3.
+The mapping of the protocols is in [datastores.md](datastores.md), section 3.
 
 ## New errors
 

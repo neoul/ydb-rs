@@ -63,7 +63,7 @@ The owner approved the design and this order (2026-12-12).
 
 ## Remaining work
 
-- `copy` and `union_replace` are not built (O1 in [architecture.md](architecture.md)).
+- `copy` and `union_replace` are not built (O1 in [datastores.md](datastores.md)).
 - The other open points are in "Remaining work" of [ipc-design.md](ipc-design.md).
 - Not read: RFC 6241 §4.4, RFC 5277,
   RFC 8639 and RFC 8641 (notifications and subscriptions), gNMI §3.5.
