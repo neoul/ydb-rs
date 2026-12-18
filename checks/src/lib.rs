@@ -17,6 +17,7 @@ pub fn document_problems(root: &Path) -> Vec<String> {
     let mut markdown = files(root, "md", false);
     markdown.extend(docs.iter().cloned());
     markdown.push(root.join("docs/standards/README.md"));
+    markdown.push(root.join("docs/yang/README.md"));
     let mut problems = Vec::new();
     for file in markdown.iter().filter(|f| f.is_file()) {
         let dir = file.parent().unwrap_or(root);

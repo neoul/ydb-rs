@@ -83,6 +83,7 @@ impl Report {
 
     fn done(mut problems: Vec<String>, stack: &Stack) -> Report {
         problems.sort();
+        problems.dedup();
         Report {
             problems,
             skipped: false,
@@ -165,16 +166,25 @@ struct Link {
 }
 
 /// The links of the form `https://github.com/neoul/<repo>/(blob|tree)/main/<path>`, outside
-/// fenced code blocks. The anchors are not read. A path with `<` is a pattern, not a link.
+/// fenced code blocks. The anchors and the queries are not read. A path with `<` is a
+/// pattern, not a link. `path` has the percent codes decoded, `url` keeps them.
 fn links(markdown: &str) -> Vec<Link> {
     let mut out = Vec::new();
-    let mut fenced = false;
+    // The character and the length of the fence that opened the current code block.
+    let mut fence: Option<(char, usize)> = None;
     for line in markdown.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
+        if let Some((c, n)) = fence_of(line) {
+            match fence {
+                None => fence = Some((c, n)),
+                // A closing fence has the same character, at least as many, and no info text.
+                Some((open, len)) if open == c && n >= len && line.trim().len() == n => {
+                    fence = None
+                }
+                Some(_) => {}
+            }
             continue;
         }
-        if fenced {
+        if fence.is_some() {
             continue;
         }
         for (start, _) in line.match_indices(PREFIX) {
@@ -192,7 +202,7 @@ fn links(markdown: &str) -> Vec<Link> {
                 continue;
             };
             let end = path
-                .find(|c: char| c.is_whitespace() || ")]>`#\"'".contains(c))
+                .find(|c: char| c.is_whitespace() || ")]>`#?\"'".contains(c))
                 .unwrap_or(path.len());
             let path = path[..end].trim_end_matches(['.', ',', ';', ':']);
             // `<file>` and the like are patterns in the text, not links
@@ -202,7 +212,7 @@ fn links(markdown: &str) -> Vec<Link> {
             let url_len = PREFIX.len() + repo.len() + 1 + "blob/main/".len() + path.len();
             out.push(Link {
                 repo: repo.to_owned(),
-                path: path.to_owned(),
+                path: percent_decoded(path),
                 url: line[start..start + url_len].to_owned(),
             });
         }
@@ -210,8 +220,8 @@ fn links(markdown: &str) -> Vec<Link> {
     out
 }
 
-/// The Markdown files that the checks read: the top-level ones, those of `docs/`, and
-/// `docs/standards/README.md`.
+/// The Markdown files that the checks read: the top-level ones, those of `docs/`,
+/// `docs/standards/README.md` and `docs/yang/README.md`.
 fn markdown_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for dir in [root.to_path_buf(), root.join("docs")] {
@@ -222,11 +232,49 @@ fn markdown_files(root: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    let standards = root.join("docs/standards/README.md");
-    if standards.is_file() {
-        out.push(standards);
+    for index in ["docs/standards/README.md", "docs/yang/README.md"] {
+        let index = root.join(index);
+        if index.is_file() {
+            out.push(index);
+        }
     }
     out
+}
+
+/// The character and the length of a code fence (three or more of ` or ~) at the start of
+/// `line`, after at most three spaces.
+fn fence_of(line: &str) -> Option<(char, usize)> {
+    let rest = line
+        .strip_prefix("   ")
+        .or_else(|| line.strip_prefix("  "))
+        .or_else(|| line.strip_prefix(' '))
+        .unwrap_or(line);
+    let c = rest.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = rest.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
+/// `text` with each `%XX` changed to its byte.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The `path` values of the `.gitmodules` in `root`, in their order.

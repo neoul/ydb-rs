@@ -102,3 +102,22 @@ fn each_broken_reference_is_reported() {
         ]
     );
 }
+
+#[test]
+fn a_broken_link_in_the_index_of_the_yang_modules_is_reported() {
+    let repo = Repo::new(
+        "yang-index",
+        &[
+            ("docs/README.md", "\n"),
+            ("docs/yang/a@2020-01-01.yang", "module a;\n"),
+            (
+                "docs/yang/README.md",
+                "[a](a@2020-01-01.yang) [g](gone.yang)\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        document_problems(&repo.0),
+        ["docs/yang/README.md: broken link `gone.yang`"]
+    );
+}
