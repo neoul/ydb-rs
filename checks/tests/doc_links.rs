@@ -30,7 +30,6 @@ fn the_links_to_the_other_repositories_are_good() {
 }
 
 #[test]
-#[ignore = "until the introduction is in the three repositories (docs/documents-plan.md of ydb-stack, Task 5)"]
 fn the_introduction_is_the_same_in_the_three_repositories() {
     let report = repo_checks::stack::introduction_problems(&root());
     if report.skipped {

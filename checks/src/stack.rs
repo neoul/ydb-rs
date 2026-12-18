@@ -76,7 +76,8 @@ impl Report {
 
 /// The bad GitHub links of the repository at `repo_root`:
 ///
-/// - a link in its own Markdown files to its own repository (use a relative link),
+/// - a link in its own Markdown files to its own repository (use a relative link). The
+///   introduction is the exception, because its three copies are the same text,
 /// - a link in its own Markdown files to a missing file of a different repository,
 /// - a link in the Markdown files of a different repository to a missing file of this one.
 pub fn url_problems(repo_root: &Path) -> Report {
@@ -95,7 +96,9 @@ pub fn url_problems(repo_root: &Path) -> Report {
                     continue;
                 };
                 if name == own {
-                    if link.repo == own {
+                    // The introduction is the same text in the three repositories, so it
+                    // links to its own repository with GitHub links too.
+                    if link.repo == own && shown != INTRODUCTION {
                         problems.push(format!(
                             "{shown}: link to own repository, use a relative path `{}`",
                             link.url

@@ -1,8 +1,16 @@
-# ydb-rs는 무엇을 하는 프로젝트인가
+# ydb stack은 무엇을 하는 프로젝트인가
 
-ydb-rs는 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, management client와 장비의 프로그램을
-이어 주는 중심(hub)** 을 만드는 프로젝트입니다. [libydb](https://github.com/neoul/libydb)의
+ydb stack은 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, management client와 장비의 프로그램을
+이어 주는 중심(hub)** 과 그 주변 프로그램을 만드는 프로젝트입니다. [libydb](https://github.com/neoul/libydb)의
 개념(YAML로 다루는 계층형 data tree)을 바탕으로 Rust로 새로 작성합니다.
+
+이 문서는 세 저장소에 같은 내용으로 있습니다. 고칠 때는 세 곳을 함께 고칩니다.
+
+| 저장소 | 맡은 부분 |
+|---|---|
+| [ydb-stack](https://github.com/neoul/ydb-stack) | 전체 구조, 하위 저장소(git submodule) 묶음 |
+| [ydb-rs](https://github.com/neoul/ydb-rs) | hub(`yhub`), peer library, `ydb`·`ypeer`·`yyang` 명령 |
+| [ydb-netconf](https://github.com/neoul/ydb-netconf) | NETCONF server(`netconfd`)와 client(`netconfc`) |
 
 ## 풀려는 문제
 
@@ -11,7 +19,7 @@ ydb-rs는 **네트워크 장비의 설정과 상태를 한곳에 모아 두고, 
 적용하고 상태를 만듭니다. 이들이 서로 직접 연결되면 protocol마다, daemon마다 같은 일을 다시
 해야 합니다.
 
-ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
+ydb stack은 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 
 ## 용어
 
@@ -19,7 +27,7 @@ ydb-rs는 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 
 | 용어 | 뜻 |
 |---|---|
-| data tree | 이름을 따라 내려가며 값을 찾는 계층형 데이터입니다. ydb-rs는 YAML로 읽고 씁니다. |
+| data tree | 이름을 따라 내려가며 값을 찾는 계층형 데이터입니다. hub는 YAML로 읽고 씁니다. |
 | path | data tree에서 한 위치를 가리키는 문자열입니다. 예: `/interfaces/interface[name=eth0]/enabled` |
 | YANG | 데이터의 이름, 타입, 제약을 정의하는 모델 언어입니다(RFC 7950). |
 | schema | YANG module의 묶음입니다. datastore의 데이터를 검사하는 데 씁니다. |
@@ -130,7 +138,7 @@ hub는 library이므로 `netconfd`, `gnmid`, `restconfd`가 hub를 안에 가질
   lock을 얻고, 디렉터리에서 `running`을 읽어 hub를 시작합니다.
 - `operational`은 복사하지 않습니다. provider가 다시 연결해 claim하고 다시 씁니다.
 - 아직 제안이며 만들지 않았습니다. 자세한 내용과 열린 항목은
-  [redundancy-design.md](redundancy-design.md)에 있습니다.
+  [redundancy-design.md](https://github.com/neoul/ydb-rs/blob/main/docs/redundancy-design.md)에 있습니다.
 
 ## 정보의 흐름
 
@@ -176,14 +184,16 @@ hub는 library이므로 `netconfd`, `gnmid`, `restconfd`가 hub를 안에 가질
 
 ## 지금 상태
 
-| 구분 | 내용 |
-|---|---|
-| 만든 것 | YAML data tree library, YANG parser와 검증, XPath(`when`, `must`), JSON·XML·CBOR 입출력, hub(`yhub`)와 peer(`ypeer`): datastore, 구독, lock, `candidate`/`commit`, 저장 |
-| 설계만 한 것 | configuration executor |
-| 만들지 않은 것 | `netconfd`, `gnmid`, `restconfd`, hub 이중화, authentication과 authorization |
+| 저장소 | 만든 것 | 설계만 한 것 | 만들지 않은 것 |
+|---|---|---|---|
+| ydb-rs | YAML data tree library, YANG parser와 검증, XPath(`when`, `must`), JSON·XML·CBOR 입출력, hub(`yhub`)와 peer(`ypeer`): datastore, 구독, lock, `candidate`/`commit`, 저장 | configuration executor, hub 이중화 | authentication과 authorization |
+| ydb-netconf | Cargo workspace와 빈 crate(`netconfd`, `netconfc` 등) | 구조, SSH 처리, YANG을 받는 방법 | NETCONF protocol 처리 |
+| (없음) | | | `gnmid`, `restconfd` |
 
 ## 더 읽기
 
 - 구조와 열린 결정: [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md)
-- 사용법: [README.md](../README.md)
-- 문서 목록: [README.md](README.md)
+- 사용법: [ydb-rs README.md](https://github.com/neoul/ydb-rs/blob/main/README.md)
+- 문서 목록: [ydb-stack](https://github.com/neoul/ydb-stack/blob/main/docs/README.md),
+  [ydb-rs](https://github.com/neoul/ydb-rs/blob/main/docs/README.md),
+  [ydb-netconf](https://github.com/neoul/ydb-netconf/blob/main/docs/README.md)

@@ -147,3 +147,20 @@ fn a_different_or_missing_introduction_is_reported() {
         ]
     );
 }
+
+#[test]
+fn the_introduction_may_link_to_its_own_repository() {
+    // The three copies are the same text, so their links are GitHub links everywhere.
+    let tree = Tree::stack(
+        "intro-own",
+        &[(
+            "ydb-netconf/docs/introduction.ko.md",
+            "[r](https://github.com/neoul/ydb-netconf/blob/main/docs/README.md)\n\
+             [g](https://github.com/neoul/ydb-netconf/blob/main/docs/gone.md)\n",
+        )],
+    );
+    assert_eq!(
+        url_problems(&tree.join("ydb-netconf")).problems,
+        ["docs/introduction.ko.md: no file `https://github.com/neoul/ydb-netconf/blob/main/docs/gone.md`"]
+    );
+}

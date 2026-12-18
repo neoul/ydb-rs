@@ -13,7 +13,7 @@ This is the index. Each topic has one document. The rules for documents are in
 
 | Document | Content |
 |---|---|
-| [introduction.ko.md](introduction.ko.md) | what the project is for, in Korean: a summary of `architecture.md` |
+| [introduction.ko.md](introduction.ko.md) | the Korean introduction of the whole stack, the same in the three repositories |
 | [datastores.md](datastores.md) | the datastores of the hub, their settings, and the map of the protocol operations |
 | [crates-design.md](crates-design.md) | the layers inside the `ydb` crate and the steps to split it |
 | [errors.md](errors.md) | **the one source for errors:** layers, fields, codes, tags, `rpc-error` |
