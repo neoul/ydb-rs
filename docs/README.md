@@ -52,7 +52,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [yangdb-apply-design.md](yangdb-apply-design.md) | the edit operations for NETCONF and gNMI |
 | [xpath-design.md](xpath-design.md) | XPath for `when` and `must`, and its cost |
 | [path-expressions.md](path-expressions.md) | how NETCONF, RESTCONF, gNMI and ydb-rs name a node |
-| [protocol-mapping.md](protocol-mapping.md) | NETCONF messages and the hub messages for them |
+| [protocol-mapping.md](https://github.com/neoul/ydb-netconf/blob/main/docs/protocol-mapping.md) (in ydb-netconf) | NETCONF messages and the hub messages for them |
 | [yyang-design.md](yyang-design.md) | the command `yyang`: check YANG modules and show them as a tree |
 
 ## Background
