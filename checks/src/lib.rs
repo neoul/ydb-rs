@@ -1,5 +1,7 @@
 //! Checks of the repository itself. The tests of the product are in `ydb/`.
 
+pub mod stack;
+
 use std::path::{Path, PathBuf};
 
 /// The index of the documents, in `docs/`.

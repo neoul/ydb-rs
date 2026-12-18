@@ -22,7 +22,7 @@ here without warnings.
 | `ietf-netconf@2011-06-01.yang` | RFC 6241 | NETCONF operations and error types (`lock`, `commit`, ...) |
 | `ietf-netconf-partial-lock@2009-10-19.yang` | RFC 5717 | `partial-lock`, `partial-unlock`, `lock-id` (`uint32`). RFC 5717 gives the protocol as XML Schema; this YANG form was written for the repository, its text says "published as RFC 5717" |
 | `ietf-yang-library@2019-01-04.yang` | RFC 8525 | YANG library (schema mount, `../yang-datastore-design.md`) |
-| `ietf-interfaces@2018-02-20.yang` | RFC 8343 §5 | `/interfaces/interface`: `name`, `type`, `enabled`, `oper-status`, counters. The samples of `../protocol-mapping.md` use it |
+| `ietf-interfaces@2018-02-20.yang` | RFC 8343 §5 | `/interfaces/interface`: `name`, `type`, `enabled`, `oper-status`, counters. The samples of `https://github.com/neoul/ydb-netconf/blob/main/docs/protocol-mapping.md` use it |
 | `ietf-ip@2018-02-22.yang` | RFC 8344 §4 | Augments `interface` with `ipv4` and `ipv6` (`mtu`, `address`, `neighbor`). Imports `ietf-interfaces` |
 | `iana-if-type@2026-10-23.yang` | IANA (`standard/iana/` of the same repository and commit; not an RFC) | The interface type identities (`ethernetCsmacd` and others) that the `type` leaf of `ietf-interfaces` uses. This is the newest revision at the commit; the revision that RFC 7224 names is older |
 | `ietf-inet-types@2013-07-15.yang`, `ietf-yang-types@2013-07-15.yang` | RFC 6991 | Imported by `ietf-netconf` and `ietf-yang-library`; RFC 6991 is not downloaded or read |

@@ -1,7 +1,7 @@
 # Requests that do not block
 
 Status: built in `ydb`, `libydbx` and the language packages (steps 1 to 4). How an
-application uses it is in [event-loop.md](event-loop.md). This design answers item O16 of [architecture.md](architecture.md): can `ydb` and
+application uses it is in [event-loop.md](event-loop.md). This design answers the question: can `ydb` and
 `ydbx` support calls that do not block, and use by many threads?
 
 ## Goal

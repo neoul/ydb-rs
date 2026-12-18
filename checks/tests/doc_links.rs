@@ -4,11 +4,48 @@ use std::path::{Path, PathBuf};
 
 use repo_checks::document_problems;
 
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
 #[test]
 fn the_documents_of_the_repository_are_consistent() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let problems = document_problems(&root);
+    let problems = document_problems(&root());
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+#[test]
+fn the_links_to_the_other_repositories_are_good() {
+    let report = repo_checks::stack::url_problems(&root());
+    if report.skipped {
+        eprintln!(
+            "SKIPPED: not inside ydb-stack, the links to the other repositories are not checked"
+        );
+    }
+    for name in &report.not_checked {
+        eprintln!("NOT CHECKED: the submodule {name} is not initialized");
+    }
+    assert!(
+        report.problems.is_empty(),
+        "\n{}",
+        report.problems.join("\n")
+    );
+}
+
+#[test]
+fn the_introduction_is_the_same_in_the_three_repositories() {
+    let report = repo_checks::stack::introduction_problems(&root());
+    if report.skipped {
+        eprintln!("SKIPPED: not inside ydb-stack, the copies of the introduction are not compared");
+    }
+    for name in &report.not_checked {
+        eprintln!("NOT CHECKED: the submodule {name} is not initialized");
+    }
+    assert!(
+        report.problems.is_empty(),
+        "\n{}",
+        report.problems.join("\n")
+    );
 }
 
 struct Repo(PathBuf);

@@ -32,9 +32,17 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
   - In a code comment, name a project document by its path, without a section number. Section
     numbers of a standard stay (see "Standards" below).
   - A document tells how the system is now. Git keeps the history.
-  - `docs/introduction.ko.md` is the Korean introduction of the project (owner, 2026-12-13).
-    It is a summary, so it is the one exception to "one place". When the purpose or the
-    structure in `docs/architecture.md` changes, change the introduction in the same commit.
+  - The documents about more than one repository are in ydb-stack. A submodule documents only
+    its own part.
+  - A link inside this repository is a relative link. A link to a different repository is a
+    GitHub link of `main`: `https://github.com/neoul/<repository>/blob/main/<path>`.
+  - A standard stays in the repository that keeps it. A different repository links to that copy.
+  - `docs/introduction.ko.md` is the Korean introduction of the whole stack. ydb-stack, ydb-rs and
+    ydb-netconf have the same copy (owner, 2026-12-18). It is an exception to "one place". Change
+    the three copies together, in branches with the same name. The checks compare the copies.
+  - When the purpose or the structure in ydb-stack `docs/architecture.md` changes, change the
+    README of ydb-stack and the three copies of `docs/introduction.ko.md` in the same change.
+  - The reasons and the checks are in [documents-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/documents-design.md) of ydb-stack.
   - If a program can check a rule, add the check to `checks/`. `checks/tests/doc_links.rs`
     checks the links, the index and the document paths in the source code.
 
@@ -69,7 +77,7 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
   ASD-STE100 tool and does not certify compliance. It does not apply to the Korean text of
   `README.md`, to the `.ko.md` documents, to chat replies, to quoted standards, or to code, identifiers and quoted errors.
   Existing text is converted when it is edited, not all at once (see "Remaining work" of
-  `docs/architecture.md`).
+  `docs/README.md`).
 
 - **Keep technical terms in English in Korean documents** (owner, 2026-12-13). The readers are
   engineers. Write `management client`, not `관리 client`. This applies to `README.md` and to
