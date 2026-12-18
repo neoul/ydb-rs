@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use repo_checks::stack::{introduction_problems, url_problems, Stack};
+use repo_checks::stack::{introduction_problems, standard_problems, url_problems, Stack};
 
 struct Tree(PathBuf);
 
@@ -293,4 +293,52 @@ fn a_directory_url_with_a_trailing_slash_is_good() {
         url_problems(&tree.join("ydb-netconf")).problems,
         ["docs/a.md: no file `https://github.com/neoul/ydb-rs/tree/main/gone/`"]
     );
+}
+
+#[test]
+fn equal_copies_of_a_standard_have_no_problem() {
+    let tree = Tree::stack(
+        "std-good",
+        &[
+            ("ydb-rs/docs/standards/rfc1.txt", "RFC 1\n"),
+            ("ydb-netconf/docs/standards/rfc1.txt", "RFC 1\n"),
+            ("ydb-netconf/docs/standards/rfc2.txt", "only here\n"),
+            ("ydb-rs/docs/yang/m@2020-01-01.yang", "module m;\n"),
+            ("ydb-netconf/docs/yang/m@2020-01-01.yang", "module m;\n"),
+            ("ydb-rs/docs/standards/README.md", "rows of ydb-rs\n"),
+            (
+                "ydb-netconf/docs/standards/README.md",
+                "rows of ydb-netconf\n",
+            ),
+        ],
+    );
+    let report = standard_problems(&tree.join("ydb-netconf"));
+    assert!(!report.skipped);
+    assert_eq!(report.problems, Vec::<String>::new());
+}
+
+#[test]
+fn a_different_copy_of_a_standard_is_reported() {
+    let tree = Tree::stack(
+        "std-bad",
+        &[
+            ("ydb-rs/docs/standards/rfc1.txt", "RFC 1\n"),
+            ("ydb-netconf/docs/standards/rfc1.txt", "RFC 1, changed\n"),
+            ("docs/yang/m@2020-01-01.yang", "module m;\n"),
+            ("ydb-netconf/docs/yang/m@2020-01-01.yang", "module m { }\n"),
+        ],
+    );
+    assert_eq!(
+        standard_problems(&tree.join("ydb-netconf")).problems,
+        [
+            "docs/standards/rfc1.txt: differs from ydb-rs/docs/standards/rfc1.txt",
+            "docs/yang/m@2020-01-01.yang: differs from ydb-stack/docs/yang/m@2020-01-01.yang",
+        ]
+    );
+}
+
+#[test]
+fn alone_the_copies_of_the_standards_are_not_compared() {
+    let tree = Tree::new("std-alone", &[("docs/standards/rfc1.txt", "RFC 1\n")]);
+    assert!(standard_problems(&tree.0).skipped);
 }
