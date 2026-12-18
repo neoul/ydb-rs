@@ -44,7 +44,9 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
     README of ydb-stack and the three copies of `docs/introduction.ko.md` in the same change.
   - The reasons and the checks are in [documents-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/documents-design.md) of ydb-stack.
   - If a program can check a rule, add the check to `checks/`. `checks/tests/doc_links.rs`
-    checks the links, the index and the document paths in the source code.
+    checks the links, the index and the document paths in the source code. Inside ydb-stack,
+    it also checks the GitHub links between the repositories and compares the three copies of
+    `docs/introduction.ko.md`.
 
 <!-- Add the owner's instructions below, one per bullet. -->
 

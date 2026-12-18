@@ -191,3 +191,106 @@ fn a_submodule_that_is_not_initialized_is_not_checked() {
     assert_eq!(intro.problems, Vec::<String>::new());
     assert_eq!(intro.not_checked, ["ydb-rs"]);
 }
+
+#[test]
+fn a_url_in_a_tilde_or_long_fence_is_not_read() {
+    let text = "~~~\nhttps://github.com/neoul/ydb-rs/blob/main/docs/gone1.md\n~~~\n\
+                ````\n```\nhttps://github.com/neoul/ydb-rs/blob/main/docs/gone2.md\n```\n````\n\
+                [after](https://github.com/neoul/ydb-rs/blob/main/docs/gone3.md)\n";
+    let tree = Tree::stack("fences", &[("ydb-netconf/docs/a.md", text)]);
+    assert_eq!(
+        url_problems(&tree.join("ydb-netconf")).problems,
+        ["docs/a.md: no file `https://github.com/neoul/ydb-rs/blob/main/docs/gone3.md`"]
+    );
+}
+
+#[test]
+fn a_query_and_a_percent_code_are_read_as_parts_of_a_url() {
+    let good = "[q](https://github.com/neoul/ydb-rs/blob/main/docs/x.md?plain=1)\n\
+                [s](https://github.com/neoul/ydb-rs/blob/main/docs/a%20b.md)\n";
+    let bad = "[s](https://github.com/neoul/ydb-rs/blob/main/docs/c%20d.md?plain=1)\n";
+    let tree = Tree::stack(
+        "query",
+        &[
+            ("ydb-netconf/docs/good.md", good),
+            ("ydb-netconf/docs/bad.md", bad),
+            ("ydb-rs/docs/x.md", "x\n"),
+            ("ydb-rs/docs/a b.md", "x\n"),
+        ],
+    );
+    assert_eq!(
+        url_problems(&tree.join("ydb-netconf")).problems,
+        ["docs/bad.md: no file `https://github.com/neoul/ydb-rs/blob/main/docs/c%20d.md`"]
+    );
+}
+
+#[test]
+fn the_same_problem_is_reported_once() {
+    let text = format!("[a]({RS_X}) and [b]({RS_X})\n[c]({RS_X})\n");
+    let tree = Tree::stack("dup", &[("ydb-netconf/docs/a.md", &text)]);
+    assert_eq!(
+        url_problems(&tree.join("ydb-netconf")).problems,
+        [format!("docs/a.md: no file `{RS_X}`")]
+    );
+}
+
+#[test]
+fn the_index_of_the_yang_modules_is_read() {
+    let tree = Tree::stack(
+        "yang",
+        &[(
+            "ydb-rs/docs/yang/README.md",
+            "[p](https://github.com/neoul/ydb-netconf/blob/main/docs/gone.md)\n",
+        )],
+    );
+    assert_eq!(
+        url_problems(&tree.join("ydb-netconf")).problems,
+        ["ydb-rs/docs/yang/README.md: no file `https://github.com/neoul/ydb-netconf/blob/main/docs/gone.md`"]
+    );
+}
+
+#[test]
+fn a_url_to_a_repository_outside_the_stack_is_not_read() {
+    let tree = Tree::stack(
+        "outside",
+        &[(
+            "ydb-netconf/docs/a.md",
+            "[l](https://github.com/neoul/libydb/blob/main/docs/none.md)\n",
+        )],
+    );
+    assert_eq!(
+        url_problems(&tree.join("ydb-netconf")).problems,
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_url_from_the_root_to_the_root_is_reported() {
+    let tree = Tree::stack(
+        "root-own",
+        &[(
+            "docs/a.md",
+            "[r](https://github.com/neoul/ydb-stack/blob/main/docs/README.md)\n",
+        )],
+    );
+    assert_eq!(
+        url_problems(&tree.0).problems,
+        ["docs/a.md: link to own repository, use a relative path `https://github.com/neoul/ydb-stack/blob/main/docs/README.md`"]
+    );
+}
+
+#[test]
+fn a_directory_url_with_a_trailing_slash_is_good() {
+    let tree = Tree::stack(
+        "slash",
+        &[(
+            "ydb-netconf/docs/a.md",
+            "[d](https://github.com/neoul/ydb-rs/tree/main/docs/)\n\
+                 [g](https://github.com/neoul/ydb-rs/tree/main/gone/)\n",
+        )],
+    );
+    assert_eq!(
+        url_problems(&tree.join("ydb-netconf")).problems,
+        ["docs/a.md: no file `https://github.com/neoul/ydb-rs/tree/main/gone/`"]
+    );
+}
