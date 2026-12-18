@@ -14,8 +14,11 @@ const INTRODUCTION: &str = "docs/introduction.ko.md";
 pub struct Stack {
     /// The directory of ydb-stack.
     pub root: PathBuf,
-    /// The name and the directory of each repository, `ydb-stack` first.
+    /// The name and the directory of each repository, `ydb-stack` first. A submodule that is
+    /// not initialized (its directory has no `.git`) is not in this list.
     pub repos: Vec<(String, PathBuf)>,
+    /// The submodules that are not initialized.
+    pub not_initialized: Vec<String>,
 }
 
 impl Stack {
@@ -34,10 +37,20 @@ impl Stack {
             parent.to_path_buf()
         };
         let mut repos = vec![("ydb-stack".to_owned(), root.clone())];
+        let mut not_initialized = Vec::new();
         for path in submodule_paths(&root) {
-            repos.push((path.clone(), root.join(&path)));
+            let dir = root.join(&path);
+            if dir.join(".git").exists() {
+                repos.push((path, dir));
+            } else {
+                not_initialized.push(path);
+            }
         }
-        Some(Stack { root, repos })
+        Some(Stack {
+            root,
+            repos,
+            not_initialized,
+        })
     }
 
     fn name_of(&self, repo_root: &Path) -> Option<&str> {
@@ -55,6 +68,8 @@ pub struct Report {
     pub problems: Vec<String>,
     /// The check did not run.
     pub skipped: bool,
+    /// The submodules that the check did not read, because they are not initialized.
+    pub not_checked: Vec<String>,
 }
 
 impl Report {
@@ -62,14 +77,16 @@ impl Report {
         Report {
             problems: Vec::new(),
             skipped: true,
+            not_checked: Vec::new(),
         }
     }
 
-    fn done(mut problems: Vec<String>) -> Report {
+    fn done(mut problems: Vec<String>, stack: &Stack) -> Report {
         problems.sort();
         Report {
             problems,
             skipped: false,
+            not_checked: stack.not_initialized.clone(),
         }
     }
 }
@@ -112,7 +129,7 @@ pub fn url_problems(repo_root: &Path) -> Report {
             }
         }
     }
-    Report::done(problems)
+    Report::done(problems, &stack)
 }
 
 /// The copies of `docs/introduction.ko.md` in the other repositories that differ from the
@@ -125,7 +142,7 @@ pub fn introduction_problems(repo_root: &Path) -> Report {
         return Report::skipped();
     };
     let Ok(mine) = std::fs::read(repo_root.join(INTRODUCTION)) else {
-        return Report::done(vec![format!("{INTRODUCTION} is missing")]);
+        return Report::done(vec![format!("{INTRODUCTION} is missing")], &stack);
     };
     let mut problems = Vec::new();
     for (name, dir) in stack.repos.iter().filter(|r| r.0 != own) {
@@ -137,7 +154,7 @@ pub fn introduction_problems(repo_root: &Path) -> Report {
             Ok(_) => {}
         }
     }
-    Report::done(problems)
+    Report::done(problems, &stack)
 }
 
 /// A link to a file of a repository of the stack.

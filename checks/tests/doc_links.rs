@@ -22,6 +22,9 @@ fn the_links_to_the_other_repositories_are_good() {
             "SKIPPED: not inside ydb-stack, the links to the other repositories are not checked"
         );
     }
+    for name in &report.not_checked {
+        eprintln!("NOT CHECKED: the submodule {name} is not initialized");
+    }
     assert!(
         report.problems.is_empty(),
         "\n{}",
@@ -34,6 +37,9 @@ fn the_introduction_is_the_same_in_the_three_repositories() {
     let report = repo_checks::stack::introduction_problems(&root());
     if report.skipped {
         eprintln!("SKIPPED: not inside ydb-stack, the copies of the introduction are not compared");
+    }
+    for name in &report.not_checked {
+        eprintln!("NOT CHECKED: the submodule {name} is not initialized");
     }
     assert!(
         report.problems.is_empty(),

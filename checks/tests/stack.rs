@@ -27,7 +27,9 @@ impl Tree {
                  [submodule \"ydb-netconf\"]\n\tpath = ydb-netconf\n\turl = ../ydb-netconf.git\n",
             ),
             ("docs/README.md", "\n"),
+            ("ydb-rs/.git", "gitdir: ../.git/modules/ydb-rs\n"),
             ("ydb-rs/docs/README.md", "\n"),
+            ("ydb-netconf/.git", "gitdir: ../.git/modules/ydb-netconf\n"),
             ("ydb-netconf/docs/README.md", "\n"),
         ];
         all.extend_from_slice(files);
@@ -163,4 +165,29 @@ fn the_introduction_may_link_to_its_own_repository() {
         url_problems(&tree.join("ydb-netconf")).problems,
         ["docs/introduction.ko.md: no file `https://github.com/neoul/ydb-netconf/blob/main/docs/gone.md`"]
     );
+}
+
+#[test]
+fn a_submodule_that_is_not_initialized_is_not_checked() {
+    // ydb-rs is an empty directory: `git submodule update --init` did not run for it.
+    let tree = Tree::new(
+        "no-init",
+        &[
+            (".gitmodules", "[submodule \"ydb-rs\"]\n\tpath = ydb-rs\n[submodule \"ydb-netconf\"]\n\tpath = ydb-netconf\n"),
+            ("docs/introduction.ko.md", "소개\n"),
+            ("ydb-netconf/.git", "gitdir: ../.git/modules/ydb-netconf\n"),
+            ("ydb-netconf/docs/introduction.ko.md", "소개\n"),
+            (
+                "ydb-netconf/docs/a.md",
+                "[x](https://github.com/neoul/ydb-rs/blob/main/docs/x.md)\n",
+            ),
+        ],
+    );
+    std::fs::create_dir_all(tree.join("ydb-rs")).unwrap();
+    let urls = url_problems(&tree.join("ydb-netconf"));
+    assert_eq!(urls.problems, Vec::<String>::new());
+    assert_eq!(urls.not_checked, ["ydb-rs"]);
+    let intro = introduction_problems(&tree.join("ydb-netconf"));
+    assert_eq!(intro.problems, Vec::<String>::new());
+    assert_eq!(intro.not_checked, ["ydb-rs"]);
 }
