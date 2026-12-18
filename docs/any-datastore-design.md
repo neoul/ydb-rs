@@ -61,7 +61,7 @@ ends with the connection.
 
 ## Differences from RFC 6241
 
-- The holder is a peer, not a NETCONF session (O5). Until that changes, a daemon with several
+- The holder is a peer, not a NETCONF session (O3 of [datastores.md](datastores.md)). Until that changes, a daemon with several
   sessions must keep them apart itself.
 - The rules for the lock of a candidate are in [candidate-design.md](candidate-design.md).
 - There is no `kill-session`. No peer can break the lock of another peer.
@@ -75,7 +75,7 @@ Each row of the two tables gets a test on the hub, with success and failure. `Pe
 
 Not built:
 
-- partial lock (RFC 5717), a time limit for a lock, permission to write (O6)
-- a session id for the lock holder (O5)
+- partial lock (RFC 5717), a time limit for a lock, permission to write (O3 of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack)
+- a session id for the lock holder (O3 of [datastores.md](datastores.md))
 - `copy` (see [candidate-design.md](candidate-design.md))
 - events in an `any` datastore
