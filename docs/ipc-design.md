@@ -1088,6 +1088,12 @@ Everything else below is open.
   the frame size limit as a hub setting; priority so that large replies do not delay
   heartbeats and acks. These are inferred from the structure, not tested or
   compared with other systems.
+- **Framing of NETCONF** (owner, 2026-12-18, deferred): later, consider the chunked framing of
+  NETCONF for the stream transports, in place of the 6-byte frame header. The rules are in
+  section 4.2 of [RFC 6242](https://github.com/neoul/ydb-netconf/blob/main/docs/standards/rfc6242.txt).
+  ydb-netconf builds this framing in `ync-proto`. Not decided: one framing code for the two
+  repositories, the place of the flags of the frame header, and the change of the wire format.
+  Do this after `ync-proto` has its framing.
 - **Wire YAML payloads:** the subset is implemented in `ydb/src/ipc/wire.rs` (`parse`, `emit`)
   with tests, and the session messages use it. The hub refuses **every tag** that it
   reads. A payload of a request with `!ydb!` types is not done. The scalar reading is
