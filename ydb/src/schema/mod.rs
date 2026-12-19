@@ -251,8 +251,10 @@ pub struct FeatureInfo {
     pub enabled: bool,
 }
 
-/// Facts about a loaded module.
+/// Facts about a loaded module. Only the crate makes it, so a new field does not break
+/// other code.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ModuleInfo {
     /// Module name.
     pub name: String,
@@ -264,7 +266,8 @@ pub struct ModuleInfo {
     pub revision: Option<String>,
     /// Language version from `yang-version` (1.0 when absent or not understood).
     pub version: YangVersion,
-    /// File it was loaded from.
+    /// The file it was loaded from. For a text of [`SchemaSet::add_text`], the name that a
+    /// file of the text would have (`name.yang` or `name@revision.yang`), without a directory.
     pub file: PathBuf,
     /// The submodules that it includes, with their newest revision, sorted by name.
     pub submodules: Vec<(String, Option<String>)>,

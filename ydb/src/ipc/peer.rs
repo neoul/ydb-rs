@@ -2283,7 +2283,7 @@ fn module_text(payload: Option<Value>) -> std::result::Result<ModuleText, ReplyE
 }
 
 fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, ReplyError> {
-    let none = || ReplyError::Protocol("`peers` answered without a list".into());
+    let none = || ReplyError::Protocol("`list_peers` answered without a list".into());
     let Some(Value::Map(m)) = payload else {
         return Err(none());
     };

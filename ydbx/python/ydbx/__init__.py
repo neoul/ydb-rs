@@ -167,7 +167,7 @@ def _changes(changes):
 @dataclass
 class Reply:
     """The reply to a request of `Peer.start`. `error` is `None` when it did what it
-    says. `content` is of `get`, `yaml` of `call`, `peers` of `peers`."""
+    says. `content` is of `get`, `yaml` of `call`, `peers` of `list_peers`."""
 
     error: Optional[YdbxError] = None
     content: Optional["Content"] = None

@@ -238,6 +238,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- `ModuleInfo` is `#[non_exhaustive]`. Code outside the crate cannot make it with a struct expression. It reads the fields as before.
+
 - The hub operation `peers` is `list_peers`. An operation is a verb. The old name gets `unknown_op`. `Peer::peers` is `Peer::list_peers` and `Request::Peers` is `Request::ListPeers`. In `ydbx`, `YDBX_REQ_PEERS` is `YDBX_REQ_LIST_PEERS`. The method is `list_peers` in Python and C++, `listPeers` in Node and `ListPeers` in Go. No RFC governs it (docs/ipc-design.md).
 
 - **`if-feature` in `refine` is applied** (RFC 7950 §7.13.2). It adds to the `if-feature`

@@ -299,3 +299,18 @@ fn a_module_that_fails_to_compile_is_not_marked_implemented() {
     assert!(!module(&s, "q").implemented);
     assert!(module(&s, "r").implemented);
 }
+
+#[test]
+fn a_deviation_in_a_submodule_is_listed_under_its_module() {
+    let dev2 = "module dev2 { namespace urn:dev2; prefix e; include dev2-sub; }";
+    let dev2_sub = "submodule dev2-sub {
+  belongs-to dev2 { prefix e; }
+  import a { prefix y; }
+  deviation /y:top/y:y { deviate not-supported; }
+}";
+    let mut s = given(&[A, A_SUB, B, dev2, dev2_sub]);
+    s.load_module("a").unwrap();
+    s.load_module("dev2").unwrap();
+    assert_eq!(module(&s, "a").deviations, vec!["dev2".to_owned()]);
+    assert!(module(&s, "dev2").deviations.is_empty());
+}
