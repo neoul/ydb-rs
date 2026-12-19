@@ -25,6 +25,10 @@ ydb-netconf. `gnmid` and `restconfd` can use the same operations later.
 | A | from its own files, with the same options as `yhub` | no change of ydb-rs | The files of the daemon and of the hub can differ, and nothing finds it. |
 | **B (owner)** | from the hub, with the operations `get_library` and `get_module` | one source. The same list serves NETCONF, gNMI and RESTCONF. | two operations in the hub and in `Peer` |
 | C | from the schema subset, with a namespace added ([peer-schema-design.md](peer-schema-design.md)) | a small change | Only a subscription gets a subset. No text, so `<get-schema>` still needs A or B. |
+| D (deferred, owner 2026-12-20) | as a compiled `SchemaSet`, sent with serde | The daemon does not compile. | The internal types of ydb-rs become the wire format, so the hub and the daemon need the same ydb-rs. A compiled `Regex` has no serde. A shared part (`Arc`) arrives as separate copies. No text, so `<get-schema>` still needs B. |
+
+B sends the text and each daemon compiles its own `SchemaSet`. The text is the standard form
+of YANG, so it does not depend on the version of ydb-rs, and it also answers `<get-schema>`.
 
 [peer-schema-design.md](peer-schema-design.md) does not give YANG to each daemon, because a
 daemon that only writes data does not need it. A protocol daemon is different. It must give
