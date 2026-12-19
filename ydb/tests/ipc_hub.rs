@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use ydb::{
     DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Layer,
-    Peer, PeerOptions, PersistThread, SchemaSpec, SubOptions,
+    Library, LibraryDatastore, LibraryModule, LibrarySchema, ModuleText, Node, Path, Peer,
+    PeerOptions, PersistThread, SchemaSet, SchemaSpec, SubOptions,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -286,7 +287,7 @@ fn peers_are_found_by_name_with_what_the_transport_knows() {
     let mut a = hub.peer("fan");
     let b = hub.peer("fan");
     let _c = hub.peer("led");
-    let found = a.peers(Some("fan")).unwrap();
+    let found = a.list_peers(Some("fan")).unwrap();
     assert_eq!(found.len(), 2);
     assert!(found.iter().any(|p| p.id == b.id()));
     let me = found.iter().find(|p| p.id == a.id()).unwrap();
@@ -296,8 +297,8 @@ fn peers_are_found_by_name_with_what_the_transport_knows() {
         .info
         .iter()
         .any(|(k, v)| k == "pid" && *v == std::process::id().to_string()));
-    assert_eq!(a.peers(None).unwrap().len(), 3);
-    assert!(a.peers(Some("nobody")).unwrap().is_empty());
+    assert_eq!(a.list_peers(None).unwrap().len(), 3);
+    assert!(a.list_peers(Some("nobody")).unwrap().is_empty());
 }
 
 #[test]
@@ -314,7 +315,7 @@ fn a_peer_that_is_silent_is_dropped_after_its_lease() {
     // `watcher` keeps polling (so it pings); `quiet` does not
     let mut gone = false;
     for _ in 0..30 {
-        let peers = watcher.peers(None).unwrap();
+        let peers = watcher.list_peers(None).unwrap();
         if peers.iter().all(|p| p.id != quiet.id()) {
             gone = true;
             break;
@@ -338,7 +339,7 @@ fn a_polling_peer_stays_connected_beyond_its_lease() {
     for _ in 0..8 {
         p.poll(Duration::from_millis(100)).unwrap();
     }
-    assert_eq!(p.peers(None).unwrap().len(), 1);
+    assert_eq!(p.list_peers(None).unwrap().len(), 1);
 }
 
 #[test]
@@ -382,7 +383,7 @@ fn a_hub_listens_on_tcp_too() {
     let s2 = stop.clone();
     let t = std::thread::spawn(move || server.run(&s2).unwrap());
     let mut p = Peer::connect(&addr, PeerOptions::new("remote")).unwrap();
-    let me = &p.peers(None).unwrap()[0];
+    let me = &p.list_peers(None).unwrap()[0];
     assert_eq!(me.transport, "tcp");
     assert!(
         me.info.iter().all(|(k, _)| k != "pid"),
@@ -2146,4 +2147,182 @@ fn an_owner_without_a_handler_answers_no_handler() {
     assert_eq!(e.layer(), ydb::Layer::Protocol);
     assert_eq!(code(e), "no_handler");
     t.join().unwrap();
+}
+
+// The YANG library of the hub (docs/yang-library-design.md).
+
+const LIB_A: &str = "module a {
+  yang-version 1.1;
+  namespace urn:a;
+  prefix a;
+  import b { prefix b; }
+  include a-sub;
+  revision 2024-02-01;
+  feature f;
+  container top { uses extra; leaf y { type b:small; } }
+}
+";
+const LIB_A_SUB: &str = "submodule a-sub {
+  yang-version 1.1;
+  belongs-to a { prefix a; }
+  revision 2024-01-01;
+  grouping extra { leaf x { type uint8; } }
+}
+";
+const LIB_B: &str = "module b {
+  namespace urn:b;
+  prefix b;
+  revision 2020-01-01;
+  typedef small { type uint8 { range 0..9; } }
+}
+";
+const LIB_DEV: &str = "module dev {
+  namespace urn:dev;
+  prefix d;
+  import a { prefix x; }
+  deviation /x:top/x:x { deviate not-supported; }
+}
+";
+
+/// A directory with the modules of the library tests.
+fn library_dir(test: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ydb-hub-library-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in [
+        ("a.yang", LIB_A),
+        ("a-sub.yang", LIB_A_SUB),
+        ("b.yang", LIB_B),
+        ("dev.yang", LIB_DEV),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    dir
+}
+
+/// A hub with the schema `device` (`a` and `dev`), the datastore `running` with it and the
+/// datastore `scratch` without a schema.
+fn library_hub(dir: &std::path::Path) -> Hub {
+    Hub::start(HubOptions {
+        schemas: vec![SchemaSpec {
+            name: "device".into(),
+            files: vec![dir.join("a.yang"), dir.join("dev.yang")],
+            search: vec![dir.to_path_buf()],
+        }],
+        datastores: vec![
+            DatastoreSpec {
+                schema: Some("device".into()),
+                ..DatastoreSpec::owner("running")
+            },
+            DatastoreSpec::owner("scratch"),
+        ],
+        ..HubOptions::default()
+    })
+}
+
+fn library_module(name: &str, revision: Option<&str>, namespace: &str) -> LibraryModule {
+    LibraryModule {
+        name: name.into(),
+        revision: revision.map(str::to_owned),
+        namespace: namespace.into(),
+        submodules: Vec::new(),
+        features: Vec::new(),
+        deviations: Vec::new(),
+    }
+}
+
+#[test]
+fn a_peer_gets_the_library_of_the_hub() {
+    let dir = library_dir("library");
+    let hub = library_hub(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut p = hub.peer("p");
+    let library = p.get_library().unwrap();
+    assert_eq!(library.content_id.len(), 16);
+    let want = Library {
+        content_id: library.content_id.clone(),
+        schemas: vec![LibrarySchema {
+            name: "device".into(),
+            modules: vec![
+                LibraryModule {
+                    submodules: vec![("a-sub".into(), Some("2024-01-01".into()))],
+                    features: vec!["f".into()],
+                    deviations: vec!["dev".into()],
+                    ..library_module("a", Some("2024-02-01"), "urn:a")
+                },
+                library_module("dev", None, "urn:dev"),
+            ],
+            import_only: vec![library_module("b", Some("2020-01-01"), "urn:b")],
+        }],
+        datastores: vec![
+            LibraryDatastore {
+                name: "running".into(),
+                schema: Some("device".into()),
+            },
+            LibraryDatastore {
+                name: "scratch".into(),
+                schema: None,
+            },
+        ],
+    };
+    assert_eq!(library, want);
+}
+
+#[test]
+fn a_peer_gets_the_text_of_a_module() {
+    let dir = library_dir("module");
+    let hub = library_hub(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut p = hub.peer("p");
+    assert_eq!(
+        p.get_module("a", None).unwrap(),
+        ModuleText {
+            name: "a".into(),
+            revision: Some("2024-02-01".into()),
+            text: LIB_A.into(),
+        }
+    );
+    let sub = p.get_module("a-sub", Some("2024-01-01")).unwrap();
+    assert_eq!(sub.text, LIB_A_SUB);
+    assert_eq!(code(p.get_module("none", None).unwrap_err()), "bad_value");
+    assert_eq!(
+        code(p.get_module("a", Some("1999-01-01")).unwrap_err()),
+        "bad_value"
+    );
+}
+
+#[test]
+fn a_peer_compiles_the_schema_of_the_hub_from_the_texts() {
+    let dir = library_dir("compile");
+    let hub = library_hub(&dir);
+    let other = library_hub(&dir);
+    let mut files = SchemaSet::new();
+    files.load_file(dir.join("a.yang")).unwrap();
+    files.load_file(dir.join("dev.yang")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut p = hub.peer("p");
+    let library = p.get_library().unwrap();
+    assert_eq!(
+        library.content_id,
+        other.peer("q").get_library().unwrap().content_id
+    );
+    let mut given = SchemaSet::new();
+    let schema = &library.schemas[0];
+    for m in schema.modules.iter().chain(&schema.import_only) {
+        let t = p.get_module(&m.name, m.revision.as_deref()).unwrap();
+        given.add_text(&t.text).unwrap();
+        for (sub, revision) in &m.submodules {
+            let t = p.get_module(sub, revision.as_deref()).unwrap();
+            given.add_text(&t.text).unwrap();
+        }
+    }
+    for m in &schema.modules {
+        given.load_module(&m.name).unwrap();
+    }
+    let data = Node::from_yaml("top: {y: 2}").unwrap();
+    let root = Path::parse("/").unwrap();
+    assert_eq!(
+        given.to_xml(&data, &root).unwrap(),
+        files.to_xml(&data, &root).unwrap()
+    );
 }

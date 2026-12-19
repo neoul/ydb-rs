@@ -210,11 +210,24 @@ fn each_request_gets_its_answer() {
         panic!("no content");
     };
     assert!(c.yaml.unwrap().starts_with('1'));
-    let id = p.start(Request::Peers { name: None }).unwrap();
+    let id = p.start(Request::ListPeers { name: None }).unwrap();
     let Ok(Answer::Peers(peers)) = reply(&mut p, id) else {
         panic!("no peers");
     };
     assert_eq!(peers[0].id, p.id());
+    // the YANG library (docs/yang-library-design.md): this hub has no schema
+    let id = p.start(Request::GetLibrary).unwrap();
+    let Ok(Answer::Library(library)) = reply(&mut p, id) else {
+        panic!("no library");
+    };
+    assert!(library.schemas.is_empty());
+    assert_eq!(library.datastores[0].name, "main");
+    let module = Request::GetModule {
+        name: "none".into(),
+        revision: None,
+    };
+    let id = p.start(module).unwrap();
+    assert_eq!(refused(reply(&mut p, id)), "bad_value");
 
     let id = p
         .start(Request::Commit {

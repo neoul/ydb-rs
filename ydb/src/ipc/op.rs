@@ -107,8 +107,15 @@ pub(crate) enum Operation {
         sub: u64,
     },
     /// Ask the hub for the peers (all, or those called `name`).
-    Peers {
+    ListPeers {
         name: Option<String>,
+    },
+    /// Ask the hub for its YANG library (docs/yang-library-design.md).
+    GetLibrary,
+    /// Ask the hub for the text of a module or a submodule (docs/yang-library-design.md).
+    GetModule {
+        name: String,
+        revision: Option<String>,
     },
     /// Change the content: all entries apply, or none.
     Edit {
@@ -265,7 +272,9 @@ impl Operation {
             Operation::Get { .. } => "get",
             Operation::Subscribe { .. } => "subscribe",
             Operation::Unsubscribe { .. } => "unsubscribe",
-            Operation::Peers { .. } => "peers",
+            Operation::ListPeers { .. } => "list_peers",
+            Operation::GetLibrary => "get_library",
+            Operation::GetModule { .. } => "get_module",
             Operation::Edit { .. } => "edit",
             Operation::Claim { .. } => "claim",
             Operation::Unclaim { .. } => "unclaim",
@@ -288,7 +297,9 @@ impl Operation {
             self,
             Operation::Get { .. }
                 | Operation::Subscribe { .. }
-                | Operation::Peers { .. }
+                | Operation::ListPeers { .. }
+                | Operation::GetLibrary
+                | Operation::GetModule { .. }
                 | Operation::Call { .. }
                 | Operation::Refresh { .. }
                 | Operation::Lock { .. }
@@ -321,8 +332,13 @@ impl Operation {
             "unsubscribe" => Operation::Unsubscribe {
                 sub: num(v, "sub")?,
             },
-            "peers" => Operation::Peers {
+            "list_peers" => Operation::ListPeers {
                 name: opt_text(v, "name")?,
+            },
+            "get_library" => Operation::GetLibrary,
+            "get_module" => Operation::GetModule {
+                name: text(v, "name")?,
+                revision: opt_text(v, "revision")?,
             },
             "edit" => Operation::Edit {
                 datastore: datastore()?,
@@ -459,9 +475,16 @@ impl Operation {
                 }
             }
             Operation::Unsubscribe { sub } => m.push(s("sub", sub)),
-            Operation::Peers { name } => {
+            Operation::ListPeers { name } => {
                 if let Some(n) = name {
                     m.push(s("name", n));
+                }
+            }
+            Operation::GetLibrary => {}
+            Operation::GetModule { name, revision } => {
+                m.push(s("name", name));
+                if let Some(r) = revision {
+                    m.push(s("revision", r));
                 }
             }
             Operation::Edit {

@@ -1792,7 +1792,54 @@ pub(crate) fn compile(
                 .map(|r| r.arg().to_owned())
                 .max(),
             file: src.file.clone(),
+            submodules: {
+                let mut subs: Vec<(String, Option<String>)> = stmts[1..]
+                    .iter()
+                    .map(|st| {
+                        let rev = st.subs_of("revision").map(Stmt::arg).max();
+                        (st.arg().to_owned(), rev.map(str::to_owned))
+                    })
+                    .collect();
+                subs.sort();
+                subs
+            },
+            deviations: Vec::new(),
+            implemented: false,
         });
+    }
+
+    // The modules that deviate each module (RFC 8525 §3): the module of the first node of
+    // the target, by the prefixes of the source that has the `deviation`.
+    let mut deviators: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for name in &names {
+        for st in c.module_stmts(name) {
+            for d in st.subs_of("deviation") {
+                let first = d
+                    .arg()
+                    .trim_start_matches('/')
+                    .split('/')
+                    .next()
+                    .unwrap_or("");
+                let Some((prefix, _)) = first.split_once(':') else {
+                    continue;
+                };
+                let target = c.mods[name]
+                    .scopes
+                    .get(st.arg())
+                    .and_then(|scope| scope.get(prefix));
+                if let Some(target) = target.filter(|t| *t != name) {
+                    deviators
+                        .entry(target.clone())
+                        .or_default()
+                        .insert(name.clone());
+                }
+            }
+        }
+    }
+    for m in &mut modules {
+        if let Some(by) = deviators.remove(&m.name) {
+            m.deviations = by.into_iter().collect();
+        }
     }
 
     // Identities.

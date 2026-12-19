@@ -55,7 +55,7 @@ pub enum ydbx_request_kind {
     YDBX_REQ_UNSUBSCRIBE,
     YDBX_REQ_GET,
     YDBX_REQ_CALL,
-    YDBX_REQ_PEERS,
+    YDBX_REQ_LIST_PEERS,
 }
 
 #[repr(C)]

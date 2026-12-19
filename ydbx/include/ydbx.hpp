@@ -108,7 +108,7 @@ enum class Kind {
 };
 enum class RequestKind {
     Claim, Unclaim, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Subscribe,
-    Unsubscribe, Get, Call, Peers
+    Unsubscribe, Get, Call, ListPeers
 };
 
 struct Options {
@@ -192,7 +192,7 @@ struct Reply {
     std::optional<Error> error;     // none: the request did what it says
     std::optional<Content> content; // of Get
     std::optional<std::string> yaml; // of Call
-    std::vector<PeerSummary> peers; // of Peers
+    std::vector<PeerSummary> peers; // of ListPeers
     bool ok() const { return !error; }
 };
 
@@ -555,7 +555,7 @@ public:
         return list;
     }
 
-    std::vector<PeerSummary> peers(const std::optional<std::string> &name = std::nullopt) {
+    std::vector<PeerSummary> list_peers(const std::optional<std::string> &name = std::nullopt) {
         ydbx_peers *out = nullptr;
         detail::check(ydbx_list_peers(peer_.get(), detail::c(name), &out));
         detail::Owned<ydbx_peers, ydbx_peers_free> found(out);

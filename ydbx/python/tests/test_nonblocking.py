@@ -45,7 +45,7 @@ class NonblockingTest(HubTest):
         done("commit", "candidate")
         done("discard", "candidate")
         self.assertEqual(done("get", "main", "/x/y").content.yaml.strip(), "1")
-        self.assertEqual([s.id for s in done("peers", name="ui").peers], [ui.id])
+        self.assertEqual([s.id for s in done("list_peers", name="ui").peers], [ui.id])
         sub = ui.start("subscribe", "main", "/x/**")
         self.assertIsNone(self.reply(ui, sub).error)
         self.assertEqual(self.next(ui, "synced").sub, sub)

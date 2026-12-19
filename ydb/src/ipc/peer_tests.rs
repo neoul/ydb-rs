@@ -814,3 +814,68 @@ fn a_claim_made_again_keeps_its_refresh() {
         "{restored:?}"
     );
 }
+
+// The payloads of `get_library` and `get_module` (docs/yang-library-design.md).
+
+fn payload(yaml: &str) -> Option<Value> {
+    Some(crate::ipc::wire::parse(yaml, &crate::ipc::wire::Limits::default()).unwrap())
+}
+
+const GOOD_LIBRARY: &str = "content_id: 0123456789abcdef
+schemas:
+  - name: device
+    modules:
+      - {name: a, revision: 2024-02-01, namespace: urn:a, submodules: [{name: s}], features: [f]}
+    import_only: []
+datastores:
+  - {name: running, schema: device}
+";
+
+#[test]
+fn a_library_payload_is_read() {
+    let l = library(payload(GOOD_LIBRARY)).unwrap();
+    assert_eq!(l.content_id, "0123456789abcdef");
+    let a = &l.schemas[0].modules[0];
+    assert_eq!(a.submodules, vec![("s".to_owned(), None)]);
+    assert_eq!(a.features, vec!["f".to_owned()]);
+    assert!(a.deviations.is_empty());
+    assert_eq!(l.datastores[0].schema.as_deref(), Some("device"));
+}
+
+#[test]
+fn a_bad_library_payload_is_a_protocol_error() {
+    let bad = [
+        GOOD_LIBRARY.replace("content_id: 0123456789abcdef\n", ""),
+        GOOD_LIBRARY.replace(", namespace: urn:a", ""),
+        GOOD_LIBRARY.replace("{name: s}", "{revision: x}"),
+        GOOD_LIBRARY.replace("features: [f]", "features: f"),
+        GOOD_LIBRARY.replace("features: [f]", "features: [[f]]"),
+        GOOD_LIBRARY.replace("    import_only: []\n", "    import_only: x\n"),
+        GOOD_LIBRARY.replace("datastores:\n  - {name: running, schema: device}\n", ""),
+        "schemas: []\ndatastores: []\n".to_owned(),
+        "content_id: 1\ndatastores: []\n".to_owned(),
+    ];
+    for b in &bad {
+        assert!(
+            matches!(library(payload(b)), Err(ReplyError::Protocol(_))),
+            "{b}"
+        );
+    }
+    assert!(matches!(library(None), Err(ReplyError::Protocol(_))));
+}
+
+#[test]
+fn a_module_payload_is_read_and_a_bad_one_is_a_protocol_error() {
+    let t = module_text(payload("{name: a, text: \"module a {}\"}")).unwrap();
+    assert_eq!(
+        (t.name.as_str(), t.revision, t.text.as_str()),
+        ("a", None, "module a {}")
+    );
+    for b in ["{name: a}", "{text: x}", "{name: a, text: [x]}"] {
+        assert!(
+            matches!(module_text(payload(b)), Err(ReplyError::Protocol(_))),
+            "{b}"
+        );
+    }
+    assert!(matches!(module_text(None), Err(ReplyError::Protocol(_))));
+}

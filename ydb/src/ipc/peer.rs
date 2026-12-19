@@ -71,6 +71,65 @@ impl PeerOptions {
     }
 }
 
+/// The YANG library of the hub (RFC 8525 §3, docs/yang-library-design.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Library {
+    /// Changes when the library changes: 16 hexadecimal digits.
+    pub content_id: String,
+    /// The schemas, sorted by name.
+    pub schemas: Vec<LibrarySchema>,
+    /// The datastores of the hub.
+    pub datastores: Vec<LibraryDatastore>,
+}
+
+/// A schema of the hub: a set of modules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibrarySchema {
+    /// The name that a datastore uses (`--schema NAME`).
+    pub name: String,
+    /// The modules that the schema implements (RFC 7950 §5.6.5), sorted by name.
+    pub modules: Vec<LibraryModule>,
+    /// The modules that the schema only imports, sorted by name.
+    pub import_only: Vec<LibraryModule>,
+}
+
+/// A module of a schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryModule {
+    /// The name.
+    pub name: String,
+    /// The newest revision, if the module has one.
+    pub revision: Option<String>,
+    /// The XML namespace.
+    pub namespace: String,
+    /// The submodules with their revisions.
+    pub submodules: Vec<(String, Option<String>)>,
+    /// The features that are on.
+    pub features: Vec<String>,
+    /// The modules that deviate this module.
+    pub deviations: Vec<String>,
+}
+
+/// A datastore of the hub, with the name of its schema if it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryDatastore {
+    /// The name.
+    pub name: String,
+    /// The schema of the datastore.
+    pub schema: Option<String>,
+}
+
+/// The text of a module or a submodule, as the hub loaded it (RFC 6022 §3.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleText {
+    /// The name.
+    pub name: String,
+    /// The newest revision, if it has one.
+    pub revision: Option<String>,
+    /// The text.
+    pub text: String,
+}
+
 /// A peer as the hub describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerSummary {
@@ -336,10 +395,19 @@ pub enum Request {
         /// The time for the owner to answer.
         timeout: Duration,
     },
-    /// [`Peer::peers`].
-    Peers {
+    /// [`Peer::list_peers`].
+    ListPeers {
         /// Only the peers with this name.
         name: Option<String>,
+    },
+    /// [`Peer::get_library`].
+    GetLibrary,
+    /// [`Peer::get_module`].
+    GetModule {
+        /// The name of the module or the submodule.
+        name: String,
+        /// The revision. Without it, the name must have one revision only.
+        revision: Option<String>,
     },
 }
 
@@ -352,8 +420,12 @@ pub enum Answer {
     Content(Content),
     /// The answer to [`Request::Call`]: the payload of the owner as YAML.
     Call(Option<String>),
-    /// The answer to [`Request::Peers`].
+    /// The answer to [`Request::ListPeers`].
     Peers(Vec<PeerSummary>),
+    /// The answer to [`Request::GetLibrary`].
+    Library(Library),
+    /// The answer to [`Request::GetModule`].
+    Module(ModuleText),
 }
 
 /// Why a request of [`Peer::start`] has no answer.
@@ -402,6 +474,8 @@ enum Kind {
     Content,
     Call,
     Peers,
+    Library,
+    Module,
 }
 
 /// A request without a reply yet.
@@ -1858,14 +1932,42 @@ impl Peer {
         self.answer_call(call, Err((code, message.to_owned())))
     }
 
+    /// The YANG library of the hub: its schemas, their modules and its datastores
+    /// (docs/yang-library-design.md).
+    pub fn get_library(&mut self) -> Result<Library> {
+        match self.ask(Request::GetLibrary)?.1 {
+            Answer::Library(library) => Ok(library),
+            _ => Err(Error::Protocol(
+                "`get_library` answered without a library".into(),
+            )),
+        }
+    }
+
+    /// The text of the module or the submodule `name`, of the revision `revision` if it is
+    /// given. Without `revision`, the name must have one revision only.
+    pub fn get_module(&mut self, name: &str, revision: Option<&str>) -> Result<ModuleText> {
+        let request = Request::GetModule {
+            name: name.to_owned(),
+            revision: revision.map(str::to_owned),
+        };
+        match self.ask(request)?.1 {
+            Answer::Module(text) => Ok(text),
+            _ => Err(Error::Protocol(
+                "`get_module` answered without a text".into(),
+            )),
+        }
+    }
+
     /// The peers the hub knows, all or those called `name`.
-    pub fn peers(&mut self, name: Option<&str>) -> Result<Vec<PeerSummary>> {
-        let request = Request::Peers {
+    pub fn list_peers(&mut self, name: Option<&str>) -> Result<Vec<PeerSummary>> {
+        let request = Request::ListPeers {
             name: name.map(str::to_owned),
         };
         match self.ask(request)?.1 {
             Answer::Peers(peers) => Ok(peers),
-            _ => Err(Error::Protocol("`peers` answered without a list".into())),
+            _ => Err(Error::Protocol(
+                "`list_peers` answered without a list".into(),
+            )),
         }
     }
 
@@ -2022,7 +2124,15 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             };
             Ok((op, Kind::Call, timeout.saturating_add(CALL_MARGIN)))
         }
-        Request::Peers { name } => Ok((Operation::Peers { name }, Kind::Peers, REPLY_TIMEOUT)),
+        Request::ListPeers { name } => {
+            Ok((Operation::ListPeers { name }, Kind::Peers, REPLY_TIMEOUT))
+        }
+        Request::GetLibrary => Ok((Operation::GetLibrary, Kind::Library, REPLY_TIMEOUT)),
+        Request::GetModule { name, revision } => Ok((
+            Operation::GetModule { name, revision },
+            Kind::Module,
+            REPLY_TIMEOUT,
+        )),
     }
 }
 
@@ -2078,6 +2188,97 @@ fn answer(kind: Kind, r: Reply) -> std::result::Result<Answer, ReplyError> {
         }),
         Kind::Call => Answer::Call(payload.map(|v| wire::emit(&v))),
         Kind::Peers => Answer::Peers(summaries(payload)?),
+        Kind::Library => Answer::Library(library(payload)?),
+        Kind::Module => Answer::Module(module_text(payload)?),
+    })
+}
+
+/// The text of the scalar `k` of `v`.
+fn text_of(v: &Value, k: &str) -> Option<String> {
+    v.get(k).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// The list `k` of `v`. A missing list is empty if `optional`. A value that is not a list
+/// is `None`.
+fn list_of<'v>(v: &'v Value, k: &str, optional: bool) -> Option<&'v [Value]> {
+    match v.get(k) {
+        None if optional => Some(&[]),
+        None => None,
+        Some(l) => l.as_list(),
+    }
+}
+
+/// The scalars of the list `k` of `v`. A missing list is empty. A value that is not a list
+/// of scalars is `None`.
+fn texts_of(v: &Value, k: &str) -> Option<Vec<String>> {
+    list_of(v, k, true)?
+        .iter()
+        .map(|x| x.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A module of the payload of `get_library`. The lists that are empty can be left out.
+fn library_module(m: &Value) -> Option<LibraryModule> {
+    Some(LibraryModule {
+        name: text_of(m, "name")?,
+        revision: text_of(m, "revision"),
+        namespace: text_of(m, "namespace")?,
+        submodules: list_of(m, "submodules", true)?
+            .iter()
+            .map(|s| Some((text_of(s, "name")?, text_of(s, "revision"))))
+            .collect::<Option<_>>()?,
+        features: texts_of(m, "features")?,
+        deviations: texts_of(m, "deviations")?,
+    })
+}
+
+/// The payload of `get_library`. Each field that the hub always sends must be there.
+fn library(payload: Option<Value>) -> std::result::Result<Library, ReplyError> {
+    let read = |p: &Value| -> Option<Library> {
+        let modules = |s: &Value, k: &str| {
+            list_of(s, k, false)?
+                .iter()
+                .map(library_module)
+                .collect::<Option<Vec<_>>>()
+        };
+        let schemas = list_of(p, "schemas", false)?
+            .iter()
+            .map(|s| {
+                Some(LibrarySchema {
+                    name: text_of(s, "name")?,
+                    modules: modules(s, "modules")?,
+                    import_only: modules(s, "import_only")?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let datastores = list_of(p, "datastores", false)?
+            .iter()
+            .map(|d| {
+                Some(LibraryDatastore {
+                    name: text_of(d, "name")?,
+                    schema: text_of(d, "schema"),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Library {
+            content_id: text_of(p, "content_id")?,
+            schemas,
+            datastores,
+        })
+    };
+    payload
+        .as_ref()
+        .and_then(read)
+        .ok_or_else(|| ReplyError::Protocol("`get_library` answered without a library".into()))
+}
+
+fn module_text(payload: Option<Value>) -> std::result::Result<ModuleText, ReplyError> {
+    let bad = || ReplyError::Protocol("`get_module` answered without a text".into());
+    let p = payload.ok_or_else(bad)?;
+    Ok(ModuleText {
+        name: text_of(&p, "name").ok_or_else(bad)?,
+        revision: text_of(&p, "revision"),
+        text: text_of(&p, "text").ok_or_else(bad)?,
     })
 }
 
