@@ -63,8 +63,7 @@ ydbx_status ydbx_poll(ydbx_peer *, uint32_t timeout_ms, ydbx_events **out);
 void        ydbx_events_free(ydbx_events *);
 ```
 
-The other methods of `Peer` have a function of the same name. `event` is `ydbx_event_send`,
-`peers` is `ydbx_list_peers` and `datastores` is `ydbx_get_datastores`, because a type has the
+The other methods of `Peer` have a function of the same name. `event` is `ydbx_event_send` and `datastores` is `ydbx_get_datastores`, because a type has the
 shorter name. `ydbx_claim_refresh` is `claim_refresh_with`: its `flags` carry `preempt`. `ydbx_respond` takes `from` and `id` of the call. `ydbx_start` takes one struct
 for all requests, and the reply is an event ([nonblocking-design.md](nonblocking-design.md)).
 

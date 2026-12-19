@@ -274,8 +274,8 @@ export class Peer {
   datastores(): Promise<Datastore[]> {
     return this.#do("datastores", []);
   }
-  peers(name?: string): Promise<PeerSummary[]> {
-    return this.#do("peers", [name]);
+  listPeers(name?: string): Promise<PeerSummary[]> {
+    return this.#do("listPeers", [name]);
   }
 
   sendEvent(datastore: string, path: string, yaml: string): Promise<void> {

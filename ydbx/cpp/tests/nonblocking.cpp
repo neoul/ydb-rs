@@ -51,7 +51,7 @@ int main() {
 
     auto got = reply(p, p.start(request(K::Get, "main", "/x/y")));
     CHECK(got.ok() && got.content && got.content->yaml->rfind("1", 0) == 0);
-    auto find = request(K::Peers);
+    auto find = request(K::ListPeers);
     find.name = "ui";
     auto found = reply(p, p.start(find));
     CHECK(found.ok() && found.peers.size() == 1 && found.peers[0].id == ui.id());

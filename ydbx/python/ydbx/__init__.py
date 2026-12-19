@@ -154,7 +154,7 @@ _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "r
           "lost", "connected", "owner", "refresh"]
 # in the order of `ydbx_request_kind`
 _REQUESTS = ["claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit",
-             "event", "subscribe", "unsubscribe", "get", "call", "peers"]
+             "event", "subscribe", "unsubscribe", "get", "call", "list_peers"]
 
 
 def _changes(changes):
@@ -167,7 +167,7 @@ def _changes(changes):
 @dataclass
 class Reply:
     """The reply to a request of `Peer.start`. `error` is `None` when it did what it
-    says. `content` is of `get`, `yaml` of `call`, `peers` of `peers`."""
+    says. `content` is of `get`, `yaml` of `call`, `peers` of `list_peers`."""
 
     error: Optional[YdbxError] = None
     content: Optional["Content"] = None
@@ -294,7 +294,7 @@ class Peer:
         return self._result(lib.ydbx_get_datastores, _abi.ydbx_datastores,
                             lib.ydbx_datastores_free, convert)
 
-    def peers(self, name=None):
+    def list_peers(self, name=None):
         return self._result(lib.ydbx_list_peers, _abi.ydbx_peers, lib.ydbx_peers_free,
                             _peers, _bytes(name))
 

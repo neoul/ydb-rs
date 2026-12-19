@@ -10,6 +10,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `Peer::get_library` and `Peer::get_module` give the YANG library of the hub and the text of a module, as `Library`, `LibrarySchema`, `LibraryModule`, `LibraryDatastore` and `ModuleText`. `Request::GetLibrary` and `Request::GetModule` do the same for `Peer::start`, with `Answer::Library` and `Answer::Module`. A peer can compile the schema of the hub from the texts with `SchemaSet::add_text` (docs/yang-library-design.md). `ydbx` and the bindings do not have them yet.
+
+- The hub operations `get_library` and `get_module`. `get_library` gives the schemas of the hub with their modules, the modules that are only imported, the datastores and a `content_id` (RFC 8525 §3). `get_module` gives the text of a module or a submodule (RFC 6022 §3.1). An unknown name or revision gets `bad_value`, and so does a name with two revisions without `revision` (docs/yang-library-design.md).
+
+- `ModuleInfo` has `submodules` (each included submodule with its newest revision), `deviations` (the other modules that deviate it, RFC 8525 §3) and `implemented` (`load_file` or `load_module` named it, not only an `import`, RFC 7950 §5.6.5).
+
+- `SchemaSet::add_text` keeps the text of a module or a submodule. A later load finds it before the files: `load_module`, an `import` and an `include`. A peer can then compile the modules that it got from the hub. `SchemaSet::module_texts` gives the text of each loaded module and submodule, as `ydb::schema::ModuleSource` (docs/yang-library-design.md).
+
 - **Callbacks in the C API** (docs/callback-design.md): `ydbx_request` has `callback` and
   `arg`, `ydbx_set_callback` sets the function of the peer, and `ydbx_serve` calls the
   functions for at most `max` events. A call or a refresh that no function gets is answered
@@ -229,6 +237,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+
+- `ModuleInfo` is `#[non_exhaustive]`. Code outside the crate cannot make it with a struct expression. It reads the fields as before.
+
+- The hub operation `peers` is `list_peers`. An operation is a verb. The old name gets `unknown_op`. `Peer::peers` is `Peer::list_peers` and `Request::Peers` is `Request::ListPeers`. In `ydbx`, `YDBX_REQ_PEERS` is `YDBX_REQ_LIST_PEERS`. The method is `list_peers` in Python and C++, `listPeers` in Node and `ListPeers` in Go. No RFC governs it (docs/ipc-design.md).
 
 - **`if-feature` in `refine` is applied** (RFC 7950 §7.13.2). It adds to the `if-feature`
   of the target node. When it is false, the target node is not in the schema. Before, the

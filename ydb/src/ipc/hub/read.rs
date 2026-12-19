@@ -394,7 +394,7 @@ impl Hub {
         self.send_made(out, conn, make, now);
     }
 
-    /// Answer `peers`: all the peers, or those called `name`.
+    /// Answer `list_peers`: all the peers, or those called `name`.
     pub(super) fn list_peers(
         &mut self,
         out: &mut Vec<Out>,

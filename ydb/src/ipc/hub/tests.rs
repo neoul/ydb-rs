@@ -1358,7 +1358,7 @@ fn peers_can_be_listed_and_found_by_name() {
     s.ask(
         a,
         Some(1),
-        Operation::Peers {
+        Operation::ListPeers {
             name: Some("fan".into()),
         },
     );
@@ -1376,7 +1376,7 @@ fn peers_can_be_listed_and_found_by_name() {
         }
         other => panic!("{other:?}"),
     }
-    s.ask(a, Some(2), Operation::Peers { name: None });
+    s.ask(a, Some(2), Operation::ListPeers { name: None });
     match s.take(a) {
         Message::Reply {
             reply:
@@ -1394,7 +1394,7 @@ fn peers_can_be_listed_and_found_by_name() {
     s.ask(
         a,
         Some(3),
-        Operation::Peers {
+        Operation::ListPeers {
             name: Some("nobody".into()),
         },
     );
@@ -3185,4 +3185,314 @@ fn measure_codec_share() {
             kinds.len()
         );
     }
+}
+
+// The YANG library of the hub (docs/yang-library-design.md).
+
+const LIB_A: &str = "module a {
+  yang-version 1.1;
+  namespace urn:a;
+  prefix a;
+  import b { prefix b; }
+  include a-sub;
+  revision 2024-02-01;
+  feature f;
+  container top { uses extra; leaf y { type b:small; } }
+}
+";
+const LIB_A_SUB: &str = "submodule a-sub {
+  yang-version 1.1;
+  belongs-to a { prefix a; }
+  revision 2024-01-01;
+  grouping extra { leaf x { type uint8; } }
+}
+";
+const LIB_B: &str = "module b {
+  namespace urn:b;
+  prefix b;
+  revision 2020-01-01;
+  typedef small { type uint8 { range 0..9; } }
+}
+";
+const LIB_DEV: &str = "module dev {
+  namespace urn:dev;
+  prefix d;
+  import a { prefix x; }
+  deviation /x:top/x:y { deviate not-supported; }
+}
+";
+
+/// A schema of a test hub: its name, the files of its directory, and the files that it
+/// loads. The other files are found by an `import` or an `include`.
+type LibSchema<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
+/// A hub with the schemas, and the datastores `(name, schema)`, and a consumer.
+fn library_sim(schemas: &[LibSchema<'_>], datastores: &[(&str, Option<&str>)]) -> (Sim, u64) {
+    let mut sets = schemas::Schemas::default();
+    for (n, (name, files, load)) in schemas.iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!(
+            "ydb-hub-library-{}-{:?}-{n}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in *files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let mut set = crate::schema::SchemaSet::new();
+        for file in *load {
+            set.load_file(dir.join(file)).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        sets.sets.insert((*name).into(), std::sync::Arc::new(set));
+    }
+    let cfg = HubConfig {
+        datastores: datastores
+            .iter()
+            .map(|(name, schema)| Datastore {
+                name: (*name).into(),
+                write_permission: "owner".into(),
+                schema: schema.map(str::to_owned),
+                content: "all".into(),
+                config_from: None,
+                message_defaults: "keep".into(),
+                commit_to: None,
+            })
+            .collect(),
+        ..HubConfig::default()
+    };
+    let mut s = Sim::with(HubConfig::default());
+    s.hub = Hub::with_schemas(cfg, &sets).unwrap();
+    let (c, _) = s.consumer("ui");
+    (s, c)
+}
+
+const DEVICE: &[(&str, &str)] = &[
+    ("a.yang", LIB_A),
+    ("a-sub.yang", LIB_A_SUB),
+    ("b.yang", LIB_B),
+    ("dev.yang", LIB_DEV),
+];
+
+impl Sim {
+    /// The payload of the reply to `id`.
+    #[track_caller]
+    fn payload(&mut self, c: u64, id: u64) -> Value {
+        match self.take(c) {
+            Message::Reply {
+                reply:
+                    Reply {
+                        id: got,
+                        result: Ok(Some(p)),
+                        ..
+                    },
+                ..
+            } if got == id => p,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn get_library(&mut self, c: u64, id: u64) -> Value {
+        self.ask(c, Some(id), Operation::GetLibrary);
+        self.payload(c, id)
+    }
+
+    fn get_module(&mut self, c: u64, id: u64, name: &str, revision: Option<&str>) {
+        let op = Operation::GetModule {
+            name: name.into(),
+            revision: revision.map(str::to_owned),
+        };
+        self.ask(c, Some(id), op);
+    }
+}
+
+#[test]
+fn get_library_lists_the_schemas_modules_and_datastores() {
+    let (mut s, c) = library_sim(
+        &[("device", DEVICE, &["a.yang", "dev.yang"])],
+        &[("running", Some("device")), ("scratch", None)],
+    );
+    let p = s.get_library(c, 1);
+    let id = p.get("content_id").and_then(Value::as_str).unwrap();
+    assert_eq!(id.len(), 16);
+    assert!(id.chars().all(|ch| ch.is_ascii_hexdigit()), "{id}");
+    let Value::Map(keys) = &p else { panic!() };
+    assert_eq!(keys[0].0, "content_id");
+    let want = v("
+schemas:
+  - name: device
+    modules:
+      - name: a
+        revision: 2024-02-01
+        namespace: urn:a
+        submodules: [{name: a-sub, revision: 2024-01-01}]
+        features: [f]
+        deviations: [dev]
+      - name: dev
+        namespace: urn:dev
+    import_only:
+      - name: b
+        revision: 2020-01-01
+        namespace: urn:b
+datastores:
+  - {name: running, schema: device}
+  - {name: scratch}
+");
+    assert_eq!(p.get("schemas"), want.get("schemas"));
+    assert_eq!(p.get("datastores"), want.get("datastores"));
+}
+
+#[test]
+fn the_content_id_does_not_depend_on_the_order_of_the_schemas() {
+    let id = |schemas: &[LibSchema<'_>]| {
+        let (mut s, c) = library_sim(schemas, &[("running", Some("one"))]);
+        let p = s.get_library(c, 1);
+        p.get("content_id")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned()
+    };
+    let one: LibSchema<'_> = ("one", DEVICE, &["a.yang"]);
+    let two: LibSchema<'_> = ("two", &[("b.yang", LIB_B)], &["b.yang"]);
+    let other: LibSchema<'_> = ("two", DEVICE, &["dev.yang"]);
+    assert_eq!(id(&[one, two]), id(&[two, one]));
+    assert_ne!(id(&[one, two]), id(&[one, other]));
+}
+
+#[test]
+fn get_module_gives_the_text_of_a_module_and_of_a_submodule() {
+    let (mut s, c) = library_sim(
+        &[("device", DEVICE, &["a.yang"])],
+        &[("running", Some("device"))],
+    );
+    s.get_module(c, 1, "a", None);
+    let p = s.payload(c, 1);
+    assert_eq!(p.get("name").and_then(Value::as_str), Some("a"));
+    assert_eq!(
+        p.get("revision").and_then(Value::as_str),
+        Some("2024-02-01")
+    );
+    assert_eq!(p.get("text").and_then(Value::as_str), Some(LIB_A));
+    s.get_module(c, 2, "a-sub", Some("2024-01-01"));
+    let p = s.payload(c, 2);
+    assert_eq!(p.get("text").and_then(Value::as_str), Some(LIB_A_SUB));
+    // an imported module has its text too
+    s.get_module(c, 3, "b", None);
+    assert_eq!(
+        s.payload(c, 3).get("text").and_then(Value::as_str),
+        Some(LIB_B)
+    );
+}
+
+#[test]
+fn get_module_refuses_an_unknown_name_or_revision() {
+    let (mut s, c) = library_sim(
+        &[("device", DEVICE, &["a.yang"])],
+        &[("running", Some("device"))],
+    );
+    s.get_module(c, 1, "none", None);
+    assert_eq!(response_code(s.take(c)), (1, Code::BadValue));
+    s.get_module(c, 2, "a", Some("1999-01-01"));
+    assert_eq!(response_code(s.take(c)), (2, Code::BadValue));
+}
+
+#[test]
+fn get_module_finds_a_module_without_a_revision() {
+    let (mut s, c) = library_sim(
+        &[("device", DEVICE, &["dev.yang"])],
+        &[("running", Some("device"))],
+    );
+    s.get_module(c, 1, "dev", None);
+    let p = s.payload(c, 1);
+    assert_eq!(p.get("text").and_then(Value::as_str), Some(LIB_DEV));
+    assert_eq!(p.get("revision"), None);
+    s.get_module(c, 2, "dev", Some("2020-01-01"));
+    assert_eq!(response_code(s.take(c)), (2, Code::BadValue));
+}
+
+#[test]
+fn the_same_module_in_two_schemas_is_not_ambiguous() {
+    let (mut s, c) = library_sim(
+        &[
+            ("one", DEVICE, &["a.yang"]),
+            ("two", &[("b.yang", LIB_B)], &["b.yang"]),
+        ],
+        &[("running", Some("one"))],
+    );
+    s.get_module(c, 1, "b", None);
+    assert_eq!(
+        s.payload(c, 1).get("text").and_then(Value::as_str),
+        Some(LIB_B)
+    );
+}
+
+#[test]
+fn two_revisions_need_a_revision() {
+    let new_b = LIB_B.replace("2020-01-01", "2021-01-01");
+    let (mut s, c) = library_sim(
+        &[
+            ("one", &[("b.yang", LIB_B)], &["b.yang"]),
+            ("two", &[("b.yang", &new_b)], &["b.yang"]),
+        ],
+        &[("running", Some("one"))],
+    );
+    s.get_module(c, 1, "b", None);
+    assert_eq!(response_code(s.take(c)), (1, Code::BadValue));
+    s.get_module(c, 2, "b", Some("2020-01-01"));
+    assert_eq!(
+        s.payload(c, 2).get("text").and_then(Value::as_str),
+        Some(LIB_B)
+    );
+    s.get_module(c, 3, "b", Some("2021-01-01"));
+    let p = s.payload(c, 3);
+    assert_eq!(p.get("text").and_then(Value::as_str), Some(new_b.as_str()));
+}
+
+#[test]
+fn two_texts_of_one_revision_are_refused() {
+    let other_b = LIB_B.replace("range 0..9", "range 0..8");
+    let (mut s, c) = library_sim(
+        &[
+            ("one", &[("b.yang", LIB_B)], &["b.yang"]),
+            ("two", &[("b.yang", &other_b)], &["b.yang"]),
+        ],
+        &[("running", Some("one"))],
+    );
+    s.get_module(c, 1, "b", None);
+    assert_eq!(response_code(s.take(c)), (1, Code::BadValue));
+    s.get_module(c, 2, "b", Some("2020-01-01"));
+    assert_eq!(response_code(s.take(c)), (2, Code::BadValue));
+}
+
+#[test]
+fn import_only_modules_and_deviations_follow_rfc_8525() {
+    // `b` has a feature and is only imported. `dv` deviates `a` and is only imported, by `z`.
+    let b = LIB_B.replace("revision 2020-01-01;", "revision 2020-01-01;\n  feature g;");
+    let dv = LIB_DEV
+        .replace("module dev", "module dv")
+        .replace("urn:dev", "urn:dv");
+    let z = "module z { namespace urn:z; prefix z; import dv { prefix v; } }";
+    let files = [
+        ("a.yang", LIB_A),
+        ("a-sub.yang", LIB_A_SUB),
+        ("b.yang", b.as_str()),
+        ("dv.yang", dv.as_str()),
+        ("z.yang", z),
+    ];
+    let (mut s, c) = library_sim(
+        &[("device", &files, &["a.yang", "z.yang"])],
+        &[("running", Some("device"))],
+    );
+    let p = s.get_library(c, 1);
+    let schema = &p.get("schemas").and_then(Value::as_list).unwrap()[0];
+    let modules = schema.get("modules").and_then(Value::as_list).unwrap();
+    let a = modules
+        .iter()
+        .find(|m| m.get("name").and_then(Value::as_str) == Some("a"));
+    assert_eq!(a.unwrap().get("deviations"), None);
+    let import_only = schema.get("import_only").and_then(Value::as_list).unwrap();
+    let want =
+        v("[{name: b, revision: 2020-01-01, namespace: urn:b}, {name: dv, namespace: urn:dv}]");
+    assert_eq!(import_only, want.as_list().unwrap());
 }

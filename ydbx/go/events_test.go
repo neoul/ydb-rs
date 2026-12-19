@@ -349,7 +349,7 @@ func TestStartGivesEachRequestItsAnswer(t *testing.T) {
 	if !c.Found || !strings.HasPrefix(c.YAML, "1") {
 		t.Fatalf("%+v", c)
 	}
-	if peers := done(ydbx.Request{Kind: ydbx.ReqPeers, Name: "ui"}).Peers; len(peers) != 1 || peers[0].ID != ui.ID() {
+	if peers := done(ydbx.Request{Kind: ydbx.ReqListPeers, Name: "ui"}).Peers; len(peers) != 1 || peers[0].ID != ui.ID() {
 		t.Fatalf("%+v", peers)
 	}
 	done(ydbx.Request{Kind: ydbx.ReqSubscribe, Datastore: "main", Path: "/x/**"})

@@ -49,13 +49,13 @@ class DataTest(HubTest):
         self.assertEqual(stores[0].write_permission, "owner")
         self.assertIsNone(stores[0].schema)
         self.assertEqual(stores[3].commit_to, "running")
-        (me,) = p.peers("py")
+        (me,) = p.list_peers("py")
         self.assertEqual(me.id, p.id)
         self.assertEqual(sorted(me.roles), ["consumer", "provider"])
         self.assertIn("pid", me.info)
-        self.assertEqual(p.peers("nobody"), [])
+        self.assertEqual(p.list_peers("nobody"), [])
         with self.assertRaises(ydbx.Invalid):
-            p.peers("a\0b")
+            p.list_peers("a\0b")
 
     def test_merge_get_and_claim(self):
         p = self.peer("py")

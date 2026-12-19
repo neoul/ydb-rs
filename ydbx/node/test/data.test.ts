@@ -55,13 +55,13 @@ test("datastores and peers", async (t) => {
   assert.equal(stores[0].name, "main");
   assert.equal(stores[0].schema, null);
   assert.equal(stores[3].commitTo, "running");
-  const peers = await p.peers("node");
+  const peers = await p.listPeers("node");
   assert.equal(peers.length, 1);
   assert.equal(peers[0].id, p.id);
   assert.equal(peers[0].roles.length, 2);
   assert.ok(peers[0].info.pid);
-  assert.deepEqual(await p.peers("nobody"), []);
-  await refused(p.peers("a\0b"), "invalid");
+  assert.deepEqual(await p.listPeers("nobody"), []);
+  await refused(p.listPeers("a\0b"), "invalid");
 });
 
 test("claim, merge and get", async (t) => {

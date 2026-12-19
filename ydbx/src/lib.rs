@@ -358,7 +358,7 @@ pub unsafe extern "C" fn ydbx_list_peers(
 ) -> ydbx_status {
     blocking(peer, "ydbx_list_peers", |p| {
         let slot = out(list, std::ptr::null_mut())?;
-        *slot = owned::peers(&p.peers(optional(name, "name")?)?);
+        *slot = owned::peers(&p.list_peers(optional(name, "name")?)?);
         Ok(())
     })
 }
@@ -543,7 +543,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         YDBX_REQ_UNSUBSCRIBE,
         YDBX_REQ_GET,
         YDBX_REQ_CALL,
-        YDBX_REQ_PEERS,
+        YDBX_REQ_LIST_PEERS,
     ];
     let kind = *usize::try_from(r.kind)
         .ok()
@@ -608,7 +608,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             yaml: optional(r.yaml, "yaml")?.map(str::to_owned),
             timeout: Duration::from_millis(r.timeout_ms),
         },
-        YDBX_REQ_PEERS => Request::Peers {
+        YDBX_REQ_LIST_PEERS => Request::ListPeers {
             name: optional(r.name, "name")?.map(str::to_owned),
         },
     })

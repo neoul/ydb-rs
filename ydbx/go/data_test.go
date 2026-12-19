@@ -79,18 +79,18 @@ func TestDatastoresAndPeers(t *testing.T) {
 		stores[3].CommitTo != "running" {
 		t.Fatalf("%+v", stores)
 	}
-	peers, err := p.Peers("go")
+	peers, err := p.ListPeers("go")
 	ok(t, err)
 	if len(peers) != 1 || peers[0].ID != p.ID() || len(peers[0].Roles) != 2 ||
 		peers[0].Info["pid"] == "" {
 		t.Fatalf("%+v", peers)
 	}
-	none, err := p.Peers("nobody")
+	none, err := p.ListPeers("nobody")
 	ok(t, err)
 	if len(none) != 0 {
 		t.Fatal(none)
 	}
-	_, err = p.Peers("a\x00b")
+	_, err = p.ListPeers("a\x00b")
 	refused(t, err, ydbx.ErrInvalid, "")
 }
 

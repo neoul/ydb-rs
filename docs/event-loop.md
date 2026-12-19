@@ -75,7 +75,7 @@ The reply is an event of the kind `YDBX_EVENT_REPLY`:
 | `id` | the id that `ydbx_start` gave |
 | `reply->status` | `YDBX_OK`, or why there is no answer |
 | `reply->error` | the detail of a failure ([errors.md](errors.md)) |
-| `reply->content`, `reply->yaml`, `reply->peers` | the answer of `get`, `call` and `peers` |
+| `reply->content`, `reply->yaml`, `reply->peers` | the answer of `get`, `call` and `list_peers` |
 
 The reply and its parts are valid until `ydbx_events_free`.
 

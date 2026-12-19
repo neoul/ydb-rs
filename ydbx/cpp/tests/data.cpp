@@ -22,10 +22,10 @@ int main() {
     auto stores = p.datastores();
     CHECK(stores.size() == 4 && stores[0].name == "main" && !stores[0].schema);
     CHECK(stores[3].commit_to == std::optional<std::string>("running"));
-    auto peers = p.peers("cpp");
+    auto peers = p.list_peers("cpp");
     CHECK(peers.size() == 1 && peers[0].id == p.id() && peers[0].roles.size() == 2);
     CHECK(peers[0].info.count("pid") == 1);
-    CHECK(p.peers("nobody").empty());
+    CHECK(p.list_peers("nobody").empty());
 
     THROWS(p.merge("main", "/x", "1"), ydbx::Remote, "not_owner");
     p.merge("main", "/x", "1", true);

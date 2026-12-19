@@ -23,7 +23,7 @@ export const KINDS: readonly (Kind | null)[] = [
 // ydbx_request_kind
 export const REQUESTS: readonly string[] = [
   "claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit", "sendEvent",
-  "subscribe", "unsubscribe", "get", "call", "peers",
+  "subscribe", "unsubscribe", "get", "call", "listPeers",
 ];
 export const ERROR_KINDS: readonly ErrorKind[] = [
   "remote", "timeout", "not_connected", "invalid", "failed", "panic", "in_callback", "queue_full",
