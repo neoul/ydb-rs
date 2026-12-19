@@ -23,7 +23,7 @@ ydb-netconf. `gnmid` and `restconfd` can use the same operations later.
 | | The daemon gets the modules | For | Against |
 |---|---|---|---|
 | A | from its own files, with the same options as `yhub` | no change of ydb-rs | The files of the daemon and of the hub can differ, and nothing finds it. |
-| **B (owner)** | from the hub, with the operations `library` and `module` | one source. The same list serves NETCONF, gNMI and RESTCONF. | two operations in the hub and in `Peer` |
+| **B (owner)** | from the hub, with the operations `get_library` and `get_module` | one source. The same list serves NETCONF, gNMI and RESTCONF. | two operations in the hub and in `Peer` |
 | C | from the schema subset, with a namespace added ([peer-schema-design.md](peer-schema-design.md)) | a small change | Only a subscription gets a subset. No text, so `<get-schema>` still needs A or B. |
 
 [peer-schema-design.md](peer-schema-design.md) does not give YANG to each daemon, because a
@@ -49,17 +49,17 @@ Not read: RFC 8525 §4 (the YANG module) and §5 to §7. RFC 6022 §2.1.1, §2.1
 
 ## Design
 
-### The operation `library`
+### The operation `get_library`
 
 | `op` | Parameters | `id` | Answer from | `write_permission` |
 |---|---|---|---|---|
-| `library` | none | needed | hub | no datastore |
-| `module` | `name`, `revision` | needed | hub | no datastore |
+| `get_library` | none | needed | hub | no datastore |
+| `get_module` | `name`, `revision` | needed | hub | no datastore |
 
 ```yaml
 type: request
 id: 3
-op: library
+op: get_library
 ```
 
 ```yaml
@@ -102,12 +102,12 @@ payload:
   hexadecimal digits), as the digest of a subset. The schemas of the hub do not change while
   it runs. So the `content_id` changes only at a start with other modules.
 
-### The operation `module`
+### The operation `get_module`
 
 ```yaml
 type: request
 id: 4
-op: module
+op: get_module
 name: ietf-interfaces
 revision: 2018-02-20
 ```
@@ -137,9 +137,9 @@ payload:
 
 ### Peer
 
-- `Request::Library` and `Request::Module { name, revision }` for `Peer::start`.
+- `Request::GetLibrary` and `Request::GetModule { name, revision }` for `Peer::start`.
 - `Answer::Library(Library)` and `Answer::Module(ModuleText)`.
-- `Peer::library()` and `Peer::module(name, revision)` block, as the other functions with an
+- `Peer::get_library()` and `Peer::get_module(name, revision)` block, as the other functions with an
   answer.
 - `Library { content_id, schemas: Vec<LibrarySchema>, datastores: Vec<LibraryDatastore> }`.
   `LibrarySchema { name, modules: Vec<LibraryModule>, import_only: Vec<LibraryModule> }`.
@@ -153,9 +153,9 @@ A peer compiles the modules that it got from the hub. It has no files.
 - `SchemaSet::add_text(text)` keeps the text of a module or a submodule. `load_module(name)`
   and an `import` or `include` then find it before the search directories.
 - `SchemaSet::module_texts()` gives the text of each loaded module and submodule. The hub uses
-  it for `module`.
+  it for `get_module`.
 - `ModuleInfo` gets `submodules`, `deviations` and `implemented`. The hub uses them for
-  `library`.
+  `get_library`.
 
 ### The copy of RFC 6022
 
@@ -164,25 +164,25 @@ a row in `docs/standards/README.md`.
 
 ### C library and other languages
 
-No change in this step. `ydbx` and the bindings do not get `library` and `module`.
+No change in this step. `ydbx` and the bindings do not get `get_library` and `get_module`.
 
 ## Tests
 
-- `library`: a hub with two schemas and a datastore without a schema. The answer lists the
+- `get_library`: a hub with two schemas and a datastore without a schema. The answer lists the
   modules, the import-only modules, the features, a submodule and a deviation. The
   `content_id` is the same for the same modules, and changes with other modules.
-- `module`: the text of a module and of a submodule. A wrong name and a wrong revision get
+- `get_module`: the text of a module and of a submodule. A wrong name and a wrong revision get
   `bad_value`. A request without `revision` for a name with two revisions gets `bad_value`.
 - `SchemaSet::add_text`: a schema from texts only compiles as from the files. A missing import
   fails with the error of a missing file.
-- A peer compiles all modules of `library` with `module` and `add_text`. Its `SchemaSet`
+- A peer compiles all modules of `get_library` with `get_module` and `add_text`. Its `SchemaSet`
   writes the same XML as one from the files.
 
 ## Remaining work
 
 - O1: not built.
 - O2: a module larger than `max_frame` cannot be sent. The default `max_frame` is 16 MiB.
-- O3: `ydbx` and the bindings do not get `library` and `module`.
+- O3: `ydbx` and the bindings do not get `get_library` and `get_module`.
 - O4: the `location` of RFC 8525 and RFC 6022 is not given. RFC 6022 §2.1.3 makes it an enum
   or a URI. The values of the enum are in RFC 6022 §5, which is not read.
 - O5: the hub sends no notification when the library changes. It does not change while the hub
