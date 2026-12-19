@@ -1358,7 +1358,7 @@ fn peers_can_be_listed_and_found_by_name() {
     s.ask(
         a,
         Some(1),
-        Operation::Peers {
+        Operation::ListPeers {
             name: Some("fan".into()),
         },
     );
@@ -1376,7 +1376,7 @@ fn peers_can_be_listed_and_found_by_name() {
         }
         other => panic!("{other:?}"),
     }
-    s.ask(a, Some(2), Operation::Peers { name: None });
+    s.ask(a, Some(2), Operation::ListPeers { name: None });
     match s.take(a) {
         Message::Reply {
             reply:
@@ -1394,7 +1394,7 @@ fn peers_can_be_listed_and_found_by_name() {
     s.ask(
         a,
         Some(3),
-        Operation::Peers {
+        Operation::ListPeers {
             name: Some("nobody".into()),
         },
     );

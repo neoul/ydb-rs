@@ -216,7 +216,7 @@ const (
 	ReqUnsubscribe RequestKind = C.YDBX_REQ_UNSUBSCRIBE
 	ReqGet         RequestKind = C.YDBX_REQ_GET
 	ReqCall        RequestKind = C.YDBX_REQ_CALL
-	ReqPeers       RequestKind = C.YDBX_REQ_PEERS
+	ReqListPeers   RequestKind = C.YDBX_REQ_LIST_PEERS
 )
 
 // Request is a request of Start. ydbx.h says which fields each kind uses. An empty YAML,
@@ -243,7 +243,7 @@ type Reply struct {
 	Err     error
 	Content Content       // of ReqGet
 	YAML    string        // of ReqCall
-	Peers   []PeerSummary // of ReqPeers
+	Peers   []PeerSummary // of ReqListPeers
 }
 
 // Datastore is one datastore of the hub. An empty string is a value that is not set.
@@ -862,8 +862,8 @@ func (p *Peer) Datastores() ([]Datastore, error) {
 	return list, err
 }
 
-// Peers lists the peers of the hub. An empty name is every peer.
-func (p *Peer) Peers(name string) ([]PeerSummary, error) {
+// ListPeers lists the peers of the hub. An empty name is every peer.
+func (p *Peer) ListPeers(name string) ([]PeerSummary, error) {
 	var s cstrings
 	defer s.free()
 	filter := s.optional(name)

@@ -648,7 +648,7 @@ mod tests {
             request(Some(6), Operation::Unsubscribe { sub: 5 }),
             request(
                 Some(8),
-                Operation::Peers {
+                Operation::ListPeers {
                     name: Some(p("fan")),
                 },
             ),
@@ -885,8 +885,8 @@ mod tests {
             "type: request\nop: cancel\n",
             "type: request\nop: get\ndatastore: main\npath: /a\n",
             "type: request\nid: 1\nop: get\ndatastore: main\n",
-            "type: request\nop: peers\n",
-            "type: request\nid: 1\nop: peers\nname: [a]\n",
+            "type: request\nop: list_peers\n",
+            "type: request\nid: 1\nop: list_peers\nname: [a]\n",
             "type: reply\nid: 1\nstatus: fine\n",
             "type: reply\nid: 1\nstatus: error\ncode: whoops\n",
             "type: reply\nstatus: ok\n",
@@ -909,6 +909,20 @@ mod tests {
             Message::Request { id: Some(3), op: Operation::Unknown { name }, .. } if name == "dance"
         ));
         assert!(read("type: request\nid: 3\n").is_err());
+    }
+
+    #[test]
+    fn the_peers_are_listed_with_list_peers_and_not_with_peers() {
+        let m = read("type: request\nid: 3\nop: list_peers\nname: fan\n").unwrap();
+        assert!(matches!(
+            m,
+            Message::Request { op: Operation::ListPeers { name: Some(n) }, .. } if n == "fan"
+        ));
+        let m = read("type: request\nid: 3\nop: peers\n").unwrap();
+        assert!(matches!(
+            m,
+            Message::Request { op: Operation::Unknown { name }, .. } if name == "peers"
+        ));
     }
 
     #[test]

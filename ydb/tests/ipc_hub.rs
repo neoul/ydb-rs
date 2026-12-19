@@ -286,7 +286,7 @@ fn peers_are_found_by_name_with_what_the_transport_knows() {
     let mut a = hub.peer("fan");
     let b = hub.peer("fan");
     let _c = hub.peer("led");
-    let found = a.peers(Some("fan")).unwrap();
+    let found = a.list_peers(Some("fan")).unwrap();
     assert_eq!(found.len(), 2);
     assert!(found.iter().any(|p| p.id == b.id()));
     let me = found.iter().find(|p| p.id == a.id()).unwrap();
@@ -296,8 +296,8 @@ fn peers_are_found_by_name_with_what_the_transport_knows() {
         .info
         .iter()
         .any(|(k, v)| k == "pid" && *v == std::process::id().to_string()));
-    assert_eq!(a.peers(None).unwrap().len(), 3);
-    assert!(a.peers(Some("nobody")).unwrap().is_empty());
+    assert_eq!(a.list_peers(None).unwrap().len(), 3);
+    assert!(a.list_peers(Some("nobody")).unwrap().is_empty());
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn a_peer_that_is_silent_is_dropped_after_its_lease() {
     // `watcher` keeps polling (so it pings); `quiet` does not
     let mut gone = false;
     for _ in 0..30 {
-        let peers = watcher.peers(None).unwrap();
+        let peers = watcher.list_peers(None).unwrap();
         if peers.iter().all(|p| p.id != quiet.id()) {
             gone = true;
             break;
@@ -338,7 +338,7 @@ fn a_polling_peer_stays_connected_beyond_its_lease() {
     for _ in 0..8 {
         p.poll(Duration::from_millis(100)).unwrap();
     }
-    assert_eq!(p.peers(None).unwrap().len(), 1);
+    assert_eq!(p.list_peers(None).unwrap().len(), 1);
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn a_hub_listens_on_tcp_too() {
     let s2 = stop.clone();
     let t = std::thread::spawn(move || server.run(&s2).unwrap());
     let mut p = Peer::connect(&addr, PeerOptions::new("remote")).unwrap();
-    let me = &p.peers(None).unwrap()[0];
+    let me = &p.list_peers(None).unwrap()[0];
     assert_eq!(me.transport, "tcp");
     assert!(
         me.info.iter().all(|(k, _)| k != "pid"),

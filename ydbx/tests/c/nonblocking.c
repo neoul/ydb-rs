@@ -102,7 +102,7 @@ int main(int argc, char **argv) {
     CHECK(a->status == YDBX_OK && a->answer == YDBX_ANSWER_CONTENT && a->content);
     CHECK(a->content->yaml && a->content->yaml[0] == '1' && strlen(a->content->version) > 0);
 
-    r = on(YDBX_REQ_PEERS, NULL, NULL);
+    r = on(YDBX_REQ_LIST_PEERS, NULL, NULL);
     r.name = "ui";
     a = reply(p, start(p, &r));
     CHECK(a->answer == YDBX_ANSWER_PEERS && a->peers && a->peers->count == 1);

@@ -107,7 +107,7 @@ pub(crate) enum Operation {
         sub: u64,
     },
     /// Ask the hub for the peers (all, or those called `name`).
-    Peers {
+    ListPeers {
         name: Option<String>,
     },
     /// Change the content: all entries apply, or none.
@@ -265,7 +265,7 @@ impl Operation {
             Operation::Get { .. } => "get",
             Operation::Subscribe { .. } => "subscribe",
             Operation::Unsubscribe { .. } => "unsubscribe",
-            Operation::Peers { .. } => "peers",
+            Operation::ListPeers { .. } => "list_peers",
             Operation::Edit { .. } => "edit",
             Operation::Claim { .. } => "claim",
             Operation::Unclaim { .. } => "unclaim",
@@ -288,7 +288,7 @@ impl Operation {
             self,
             Operation::Get { .. }
                 | Operation::Subscribe { .. }
-                | Operation::Peers { .. }
+                | Operation::ListPeers { .. }
                 | Operation::Call { .. }
                 | Operation::Refresh { .. }
                 | Operation::Lock { .. }
@@ -321,7 +321,7 @@ impl Operation {
             "unsubscribe" => Operation::Unsubscribe {
                 sub: num(v, "sub")?,
             },
-            "peers" => Operation::Peers {
+            "list_peers" => Operation::ListPeers {
                 name: opt_text(v, "name")?,
             },
             "edit" => Operation::Edit {
@@ -459,7 +459,7 @@ impl Operation {
                 }
             }
             Operation::Unsubscribe { sub } => m.push(s("sub", sub)),
-            Operation::Peers { name } => {
+            Operation::ListPeers { name } => {
                 if let Some(n) = name {
                     m.push(s("name", n));
                 }
