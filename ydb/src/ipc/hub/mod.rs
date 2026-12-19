@@ -714,7 +714,7 @@ impl Hub {
                 self.reply(out, conn, id, Err(e), now);
             }
             Operation::Cancel { target } => self.cancel(out, peer, target, now),
-            Operation::Peers { name } => self.list_peers(out, conn, asked, name, now),
+            Operation::ListPeers { name } => self.list_peers(out, conn, asked, name, now),
             Operation::Lock { datastore } => {
                 let r = self.lock(peer, &datastore);
                 self.reply(out, conn, id, r.map(|_| None), now);

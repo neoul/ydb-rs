@@ -336,8 +336,8 @@ pub enum Request {
         /// The time for the owner to answer.
         timeout: Duration,
     },
-    /// [`Peer::peers`].
-    Peers {
+    /// [`Peer::list_peers`].
+    ListPeers {
         /// Only the peers with this name.
         name: Option<String>,
     },
@@ -352,7 +352,7 @@ pub enum Answer {
     Content(Content),
     /// The answer to [`Request::Call`]: the payload of the owner as YAML.
     Call(Option<String>),
-    /// The answer to [`Request::Peers`].
+    /// The answer to [`Request::ListPeers`].
     Peers(Vec<PeerSummary>),
 }
 
@@ -1859,13 +1859,15 @@ impl Peer {
     }
 
     /// The peers the hub knows, all or those called `name`.
-    pub fn peers(&mut self, name: Option<&str>) -> Result<Vec<PeerSummary>> {
-        let request = Request::Peers {
+    pub fn list_peers(&mut self, name: Option<&str>) -> Result<Vec<PeerSummary>> {
+        let request = Request::ListPeers {
             name: name.map(str::to_owned),
         };
         match self.ask(request)?.1 {
             Answer::Peers(peers) => Ok(peers),
-            _ => Err(Error::Protocol("`peers` answered without a list".into())),
+            _ => Err(Error::Protocol(
+                "`list_peers` answered without a list".into(),
+            )),
         }
     }
 
@@ -2022,7 +2024,9 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             };
             Ok((op, Kind::Call, timeout.saturating_add(CALL_MARGIN)))
         }
-        Request::Peers { name } => Ok((Operation::Peers { name }, Kind::Peers, REPLY_TIMEOUT)),
+        Request::ListPeers { name } => {
+            Ok((Operation::ListPeers { name }, Kind::Peers, REPLY_TIMEOUT))
+        }
     }
 }
 

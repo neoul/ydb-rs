@@ -139,7 +139,7 @@ a lock or a claim ends.
 
 | Group | `op` | What it does |
 |---|---|---|
-| read | `get`, `subscribe`, `unsubscribe`, `peers` | read content, or watch it |
+| read | `get`, `subscribe`, `unsubscribe`, `list_peers` | read content, or watch it |
 | write | `edit` | change the stored content |
 | candidate | `commit`, `discard`, `validate` | apply or drop the candidate, or check a datastore |
 | lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
@@ -152,7 +152,7 @@ a lock or a claim ends.
 | `get` | `datastore`, `path`, `timeout_ms` | needed | hub | both |
 | `subscribe` | `datastore`, `path`, `initial`, `tags`, `schema` | needed, it becomes `sub` | hub | both |
 | `unsubscribe` | `sub` | optional | hub | both |
-| `peers` | `name` | needed | hub | no datastore |
+| `list_peers` | `name` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version` | optional | hub | both |
 | `claim` | `datastore`, `path`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms` | optional | hub | `owner` |
 | `unclaim` | `datastore`, `path` | optional | hub | `owner` |
@@ -461,7 +461,7 @@ the details are my calls unless marked.)
 | `op` with an `id` | Who makes the `reply` | Notes |
 |---|---|---|
 | `call` | the owner, or the hub with an error | |
-| `get`, `peers` | the hub | with the content |
+| `get`, `list_peers` | the hub | with the content |
 | `edit`, `event`, `claim`, `unclaim`, `unsubscribe` | the hub | `ok` after the hub applied it |
 | `subscribe` | the hub | the `reply` comes first, then the notifications with `sub: <id>` |
 | `cancel` | none | it tells the hub to drop a pending call (see below) |
@@ -680,7 +680,7 @@ transports are a Unix socket file, a Linux abstract Unix socket and TCP.
   and the file is removed when the listener closes. The mode of the file controls the access.
 - Abstract form: there is no access control.
 - For a Unix socket the channel reads the uid, gid and pid of the other side with
-  `SO_PEERCRED`. The operation `peers` shows these values. TCP gives the remote address only.
+  `SO_PEERCRED`. The operation `list_peers` shows these values. TCP gives the remote address only.
 
 ## Wire YAML
 
@@ -1038,7 +1038,7 @@ specifications (which are not in `docs/standards/`):
 - **Frame limit:** the transport reads up to `max_frame` of the hub's settings (16 MiB by
   default) before the handshake too; the 64 KiB limit before the handshake is checked after the
   frame is read, so it does not yet bound memory.
-- **Peers:** the operation `peers` lists every peer (or those with a name) with transport
+- **Peers:** the operation `list_peers` lists every peer (or those with a name) with transport
   information; there is no addressing of a peer by name or id (`to`) yet.
 - **Daemon:** `--daemon` forks after the sockets are bound (address errors reach the
   terminal), `setsid`, stdio to `/dev/null`, `chdir /`; no second fork, no privilege drop, no

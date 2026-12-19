@@ -209,7 +209,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             println!("lease_ms: {}", p.lease().as_millis());
         }
         "find" => {
-            for s in p.peers(args.first().map(String::as_str))? {
+            for s in p.list_peers(args.first().map(String::as_str))? {
                 let info: Vec<String> = s.info.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 println!(
                     "{}\t{}\t{}\t{}\t{}",

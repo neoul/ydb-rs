@@ -300,7 +300,7 @@ typedef enum {
     YDBX_REQ_UNSUBSCRIBE, /* sub */
     YDBX_REQ_GET,         /* datastore, path, timeout_ms */
     YDBX_REQ_CALL,        /* datastore, path, yaml or NULL, timeout_ms */
-    YDBX_REQ_PEERS        /* name or NULL */
+    YDBX_REQ_LIST_PEERS        /* name or NULL */
 } ydbx_request_kind;
 
 typedef struct {

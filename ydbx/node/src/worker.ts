@@ -141,7 +141,7 @@ function fields(op: string, args: any[]): Record<string, unknown> {
       return { sub: count(args[0]) };
     case "call":
       return { datastore: text(datastore), path: text(path), yaml: optional(args[2]), timeout_ms: count(args[3]) };
-    default: // peers
+    default: // listPeers
       return { name: optional(args[0]) };
   }
 }
@@ -211,7 +211,7 @@ function answer(sent: Sent, id: number, reply: any): void {
   let value: unknown;
   if (op === "get") value = content(reply.content);
   else if (op === "call") value = reply.yaml;
-  else if (op === "peers") value = peers(reply.peers);
+  else if (op === "listPeers") value = peers(reply.peers);
   else if (op === "subscribe") value = id;
   port.postMessage({ type: "result", seq, value });
 }

@@ -210,7 +210,7 @@ fn each_request_gets_its_answer() {
         panic!("no content");
     };
     assert!(c.yaml.unwrap().starts_with('1'));
-    let id = p.start(Request::Peers { name: None }).unwrap();
+    let id = p.start(Request::ListPeers { name: None }).unwrap();
     let Ok(Answer::Peers(peers)) = reply(&mut p, id) else {
         panic!("no peers");
     };
