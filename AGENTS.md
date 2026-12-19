@@ -59,6 +59,19 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
   case. A change is not done until both exist and pass. Put them next to the
   existing tests of that area (`ydb/tests/` or `ydb/src/**` `#[cfg(test)]`).
 
+- **Write the test first (TDD)** (owner, 2026-12-19). Use this order for each new function,
+  each new rule and each bug fix:
+  1. Write a test that calls the new behavior as a user would.
+  2. Run the test. Make sure that it fails because the behavior is missing, not because of a
+     typo or a setup error.
+  3. Write the minimum code that makes the test pass.
+  4. Run the test, then all tests of the repository. Make sure that all of them pass.
+  5. Clean up the code. The tests must pass after each change.
+  If a new test passes before the code exists, it does not test the new behavior. Correct the
+  test. For a bug, the first test shows the bug. A change of the structure that keeps the
+  behavior uses the tests that exist: run them before and after the change. Documents,
+  configuration and a throwaway prototype that the owner accepted need no test first.
+
 - **Nothing goes into `main` directly. `main` changes only when a pull request is merged.**
   Do not merge a pull request into `main` without the owner's say-so. Use this process (the
   owner defined steps 0 to 3; more steps can follow):
