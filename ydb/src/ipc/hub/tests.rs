@@ -3448,3 +3448,51 @@ fn two_revisions_need_a_revision() {
     let p = s.payload(c, 3);
     assert_eq!(p.get("text").and_then(Value::as_str), Some(new_b.as_str()));
 }
+
+#[test]
+fn two_texts_of_one_revision_are_refused() {
+    let other_b = LIB_B.replace("range 0..9", "range 0..8");
+    let (mut s, c) = library_sim(
+        &[
+            ("one", &[("b.yang", LIB_B)], &["b.yang"]),
+            ("two", &[("b.yang", &other_b)], &["b.yang"]),
+        ],
+        &[("running", Some("one"))],
+    );
+    s.get_module(c, 1, "b", None);
+    assert_eq!(response_code(s.take(c)), (1, Code::BadValue));
+    s.get_module(c, 2, "b", Some("2020-01-01"));
+    assert_eq!(response_code(s.take(c)), (2, Code::BadValue));
+}
+
+#[test]
+fn import_only_modules_and_deviations_follow_rfc_8525() {
+    // `b` has a feature and is only imported. `dv` deviates `a` and is only imported, by `z`.
+    let b = LIB_B.replace("revision 2020-01-01;", "revision 2020-01-01;\n  feature g;");
+    let dv = LIB_DEV
+        .replace("module dev", "module dv")
+        .replace("urn:dev", "urn:dv");
+    let z = "module z { namespace urn:z; prefix z; import dv { prefix v; } }";
+    let files = [
+        ("a.yang", LIB_A),
+        ("a-sub.yang", LIB_A_SUB),
+        ("b.yang", b.as_str()),
+        ("dv.yang", dv.as_str()),
+        ("z.yang", z),
+    ];
+    let (mut s, c) = library_sim(
+        &[("device", &files, &["a.yang", "z.yang"])],
+        &[("running", Some("device"))],
+    );
+    let p = s.get_library(c, 1);
+    let schema = &p.get("schemas").and_then(Value::as_list).unwrap()[0];
+    let modules = schema.get("modules").and_then(Value::as_list).unwrap();
+    let a = modules
+        .iter()
+        .find(|m| m.get("name").and_then(Value::as_str) == Some("a"));
+    assert_eq!(a.unwrap().get("deviations"), None);
+    let import_only = schema.get("import_only").and_then(Value::as_list).unwrap();
+    let want =
+        v("[{name: b, revision: 2020-01-01, namespace: urn:b}, {name: dv, namespace: urn:dv}]");
+    assert_eq!(import_only, want.as_list().unwrap());
+}

@@ -310,6 +310,14 @@ enum Origin {
     Text(usize),
 }
 
+/// The revision in the name of a file `name@revision.yang`, or "".
+fn revision_of(file: &FsPath) -> &str {
+    file.file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.split_once('@'))
+        .map_or("", |(_, r)| r)
+}
+
 /// The newest `revision` of a module or a submodule statement.
 fn newest_revision(stmt: &Stmt) -> Option<&str> {
     stmt.subs_of("revision").map(Stmt::arg).max()
@@ -795,26 +803,29 @@ impl SchemaSet {
         }
     }
 
-    /// A given text first, then a file of the search path: `name.yang`, or the latest
-    /// (or requested) `name@revision.yang`. The rule for the revision is the same for both.
-    /// A requested revision that no given text has is looked for in the files.
+    /// The module `name`: a given text, or a file of the search path (`name.yang` or
+    /// `name@revision.yang`). The order: a given text with the revision `rev`, a file with
+    /// it, the newest given text, the newest file. So a module without the asked revision
+    /// loads from texts as it loads from files, and a given text wins over a file.
     fn locate(&self, name: &str, rev: Option<&str>) -> Option<Origin> {
-        let mut best: Option<(&str, usize)> = None;
-        for (i, g) in self.given.iter().enumerate() {
-            if g.name != name {
-                continue;
+        let given = || {
+            self.given
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.name == name)
+        };
+        if let Some(want) = rev {
+            if let Some((i, _)) = given().find(|(_, g)| g.revision == want) {
+                return Some(Origin::Text(i));
             }
-            match rev {
-                Some(want) if g.revision == want => return Some(Origin::Text(i)),
-                Some(_) => {}
-                None => {
-                    if best.is_none_or(|(b, _)| g.revision.as_str() > b) {
-                        best = Some((&g.revision, i));
-                    }
-                }
+            if let Some(f) = self
+                .locate_file(name, Some(want))
+                .filter(|f| revision_of(f) == want)
+            {
+                return Some(Origin::File(f));
             }
         }
-        if let Some((_, i)) = best {
+        if let Some((i, _)) = given().max_by(|(_, a), (_, b)| a.revision.cmp(&b.revision)) {
             return Some(Origin::Text(i));
         }
         self.locate_file(name, rev).map(Origin::File)

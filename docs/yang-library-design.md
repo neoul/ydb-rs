@@ -95,8 +95,9 @@ payload:
 - `import_only` lists the modules that the hub loaded only for an `import`.
 - A module has `revision` if it has a `revision` statement. It has `submodules` (each with
   `name` and `revision`), `features` and `deviations` if they are not empty. `features` lists
-  the features that are on. The hub turns all of them on. `deviations` lists the modules that
-  deviate this module.
+  the features that are on. The hub turns all of them on. `deviations` lists the implemented
+  modules that deviate this module. A module of `import_only` has no `features` and no
+  `deviations`, as in RFC 8525 §3.
 - `datastores` lists each datastore of the hub. A datastore without a schema has no `schema`.
 - `content_id` is the digest of the text of `schemas` and `datastores` (FNV-1a, 64 bits, 16
   hexadecimal digits), as the digest of a subset. The schemas of the hub do not change while
@@ -130,6 +131,8 @@ payload:
 - `text` is the text of the file that the hub loaded, without a change. The hub keeps the
   text in memory when it loads the file. So the text is the text that the hub compiled, also
   if the file changes later. (My call.)
+- If two schemas loaded different texts with the same name and revision, a request for that
+  revision gets `bad_value`. None of the texts is the right one for both schemas.
 - An unknown name or revision gets the code `bad_value` ([errors.md](errors.md)). Its tag is
   `invalid-value`, as RFC 6022 §3.1 asks.
 - The text is a scalar. "Content in parts" ([ipc-design.md](ipc-design.md)) does not split a
@@ -151,7 +154,9 @@ payload:
 A peer compiles the modules that it got from the hub. It has no files.
 
 - `SchemaSet::add_text(text)` keeps the text of a module or a submodule. `load_module(name)`
-  and an `import` or `include` then find it before the search directories.
+  and an `import` or `include` then find it. The order: a given text with the asked revision,
+  a file with it, the newest given text, the newest file. A module without the asked revision
+  then loads from texts as the hub loaded it from files.
 - `SchemaSet::module_texts()` gives the text of each loaded module and submodule. The hub uses
   it for `get_module`.
 - `ModuleInfo` gets `submodules`, `deviations` and `implemented`. The hub uses them for
@@ -187,3 +192,6 @@ No change in this step. `ydbx` and the bindings do not get `get_library` and `ge
 - O5: the hub sends no notification when the library changes. It does not change while the hub
   runs. A new `content_id` comes only after a restart of the hub.
 - O6: the sections of RFC 8525 and RFC 6022 in "The rules of the standards" that are not read.
+- O7: the module that a `deviation` deviates is the module of the first node of its target
+  path. A deviation of a node that an `augment` of another module adds is listed under the
+  module of the first node, not under the module of the augment.

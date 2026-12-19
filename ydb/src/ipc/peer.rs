@@ -2198,62 +2198,78 @@ fn text_of(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::to_owned)
 }
 
-/// The scalars of the list `k` of `v`. A missing list is empty.
-fn texts_of(v: &Value, k: &str) -> Vec<String> {
-    v.get(k)
-        .and_then(Value::as_list)
-        .map(|l| {
-            l.iter()
-                .filter_map(|x| x.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+/// The list `k` of `v`. A missing list is empty if `optional`. A value that is not a list
+/// is `None`.
+fn list_of<'v>(v: &'v Value, k: &str, optional: bool) -> Option<&'v [Value]> {
+    match v.get(k) {
+        None if optional => Some(&[]),
+        None => None,
+        Some(l) => l.as_list(),
+    }
 }
 
+/// The scalars of the list `k` of `v`. A missing list is empty. A value that is not a list
+/// of scalars is `None`.
+fn texts_of(v: &Value, k: &str) -> Option<Vec<String>> {
+    list_of(v, k, true)?
+        .iter()
+        .map(|x| x.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A module of the payload of `get_library`. The lists that are empty can be left out.
+fn library_module(m: &Value) -> Option<LibraryModule> {
+    Some(LibraryModule {
+        name: text_of(m, "name")?,
+        revision: text_of(m, "revision"),
+        namespace: text_of(m, "namespace")?,
+        submodules: list_of(m, "submodules", true)?
+            .iter()
+            .map(|s| Some((text_of(s, "name")?, text_of(s, "revision"))))
+            .collect::<Option<_>>()?,
+        features: texts_of(m, "features")?,
+        deviations: texts_of(m, "deviations")?,
+    })
+}
+
+/// The payload of `get_library`. Each field that the hub always sends must be there.
 fn library(payload: Option<Value>) -> std::result::Result<Library, ReplyError> {
-    let bad = || ReplyError::Protocol("`get_library` answered without a library".into());
-    let p = payload.ok_or_else(bad)?;
-    let list = |v: &Value, k: &str| v.get(k).and_then(Value::as_list).unwrap_or(&[]).to_vec();
-    let module = |m: &Value| -> Option<LibraryModule> {
-        Some(LibraryModule {
-            name: text_of(m, "name")?,
-            revision: text_of(m, "revision"),
-            namespace: text_of(m, "namespace")?,
-            submodules: list(m, "submodules")
+    let read = |p: &Value| -> Option<Library> {
+        let modules = |s: &Value, k: &str| {
+            list_of(s, k, false)?
                 .iter()
-                .map(|s| Some((text_of(s, "name")?, text_of(s, "revision"))))
-                .collect::<Option<_>>()?,
-            features: texts_of(m, "features"),
-            deviations: texts_of(m, "deviations"),
+                .map(library_module)
+                .collect::<Option<Vec<_>>>()
+        };
+        let schemas = list_of(p, "schemas", false)?
+            .iter()
+            .map(|s| {
+                Some(LibrarySchema {
+                    name: text_of(s, "name")?,
+                    modules: modules(s, "modules")?,
+                    import_only: modules(s, "import_only")?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let datastores = list_of(p, "datastores", false)?
+            .iter()
+            .map(|d| {
+                Some(LibraryDatastore {
+                    name: text_of(d, "name")?,
+                    schema: text_of(d, "schema"),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Library {
+            content_id: text_of(p, "content_id")?,
+            schemas,
+            datastores,
         })
     };
-    let modules = |s: &Value, k: &str| list(s, k).iter().map(module).collect::<Option<Vec<_>>>();
-    let schemas = list(&p, "schemas")
-        .iter()
-        .map(|s| {
-            Some(LibrarySchema {
-                name: text_of(s, "name")?,
-                modules: modules(s, "modules")?,
-                import_only: modules(s, "import_only")?,
-            })
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(bad)?;
-    let datastores = list(&p, "datastores")
-        .iter()
-        .map(|d| {
-            Some(LibraryDatastore {
-                name: text_of(d, "name")?,
-                schema: text_of(d, "schema"),
-            })
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(bad)?;
-    Ok(Library {
-        content_id: text_of(&p, "content_id").ok_or_else(bad)?,
-        schemas,
-        datastores,
-    })
+    payload
+        .as_ref()
+        .and_then(read)
+        .ok_or_else(|| ReplyError::Protocol("`get_library` answered without a library".into()))
 }
 
 fn module_text(payload: Option<Value>) -> std::result::Result<ModuleText, ReplyError> {

@@ -264,3 +264,38 @@ fn a_failed_load_marks_no_module_implemented() {
     assert!(!module(&s, "b").implemented);
     assert!(s.modules().iter().all(|m| m.name != "c"));
 }
+
+#[test]
+fn an_import_with_another_revision_takes_the_newest_given_text_as_from_files() {
+    // the hub loads the newest file when no file has the asked revision
+    let c = "module c { namespace urn:c; prefix c; revision 2021-01-01; leaf v { type string; } }";
+    let d =
+        "module d { namespace urn:d; prefix d; import c { prefix c; revision-date 2020-01-01; } }";
+    let dir = dir("other-revision", &[("c@2021-01-01.yang", c), ("d.yang", d)]);
+    let mut files = SchemaSet::new();
+    files.load_file(dir.join("d.yang")).unwrap();
+    // a given text of another revision wins over a file of another revision too
+    let mut s = given(&[c, d]);
+    s.add_search_path(&dir);
+    std::fs::write(dir.join("c@2022-01-01.yang"), c.replace("2021", "2022")).unwrap();
+    s.load_module("d").unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(module(&files, "c").revision.as_deref(), Some("2021-01-01"));
+    assert_eq!(module(&s, "c").revision.as_deref(), Some("2021-01-01"));
+}
+
+#[test]
+fn a_module_that_fails_to_compile_is_not_marked_implemented() {
+    let mut s = SchemaSet::new();
+    // `q` reads, but its type is unknown, so the compile fails
+    s.add_text("module q { namespace urn:q; prefix q; leaf v { type nothing; } }")
+        .unwrap();
+    assert!(s.load_module("q").is_err());
+    s.add_text("module q { namespace urn:q; prefix q; leaf v { type string; } }")
+        .unwrap();
+    s.add_text("module r { namespace urn:r; prefix r; import q { prefix q; } }")
+        .unwrap();
+    s.load_module("r").unwrap();
+    assert!(!module(&s, "q").implemented);
+    assert!(module(&s, "r").implemented);
+}

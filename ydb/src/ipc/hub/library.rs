@@ -32,8 +32,10 @@ fn entry(fields: Vec<(&str, Value)>) -> Value {
     Value::Map(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-/// A module of a schema (RFC 8525 §3). Empty lists are left out.
-fn module(set: &SchemaSet, m: &ModuleInfo) -> Value {
+/// A module of a schema (RFC 8525 §3). Empty lists are left out. `implemented` is `None`
+/// for an import-only module: RFC 8525 gives it no features and no deviations. Otherwise
+/// it holds the implemented modules, because a deviation names one of them.
+fn module(set: &SchemaSet, m: &ModuleInfo, implemented: Option<&[&str]>) -> Value {
     let mut fields = vec![("name", scalar(&m.name))];
     if let Some(r) = &m.revision {
         fields.push(("revision", scalar(r)));
@@ -49,6 +51,9 @@ fn module(set: &SchemaSet, m: &ModuleInfo) -> Value {
         });
         fields.push(("submodules", Value::List(subs.collect())));
     }
+    let Some(implemented) = implemented else {
+        return entry(fields);
+    };
     let mut features: Vec<&str> = set
         .features()
         .iter()
@@ -62,9 +67,14 @@ fn module(set: &SchemaSet, m: &ModuleInfo) -> Value {
             Value::List(features.into_iter().map(scalar).collect()),
         ));
     }
-    if !m.deviations.is_empty() {
-        let list = m.deviations.iter().map(|d| scalar(d)).collect();
-        fields.push(("deviations", Value::List(list)));
+    let deviations: Vec<Value> = m
+        .deviations
+        .iter()
+        .filter(|d| implemented.contains(&d.as_str()))
+        .map(|d| scalar(d))
+        .collect();
+    if !deviations.is_empty() {
+        fields.push(("deviations", Value::List(deviations)));
     }
     entry(fields)
 }
@@ -85,13 +95,14 @@ impl Library {
             modules.sort_by(|a, b| a.name.cmp(&b.name));
             let (implemented, import_only): (Vec<&ModuleInfo>, Vec<&ModuleInfo>) =
                 modules.into_iter().partition(|m| m.implemented);
-            let list = |ms: Vec<&ModuleInfo>| {
-                Value::List(ms.into_iter().map(|m| module(set, m)).collect())
+            let names: Vec<&str> = implemented.iter().map(|m| m.name.as_str()).collect();
+            let list = |ms: Vec<&ModuleInfo>, of: Option<&[&str]>| {
+                Value::List(ms.into_iter().map(|m| module(set, m, of)).collect())
             };
             schemas.push(entry(vec![
                 ("name", scalar(name)),
-                ("modules", list(implemented)),
-                ("import_only", list(import_only)),
+                ("modules", list(implemented, Some(&names))),
+                ("import_only", list(import_only, None)),
             ]));
             for t in set.module_texts() {
                 let known = texts.iter().any(|x| {
@@ -132,7 +143,8 @@ impl Library {
     }
 
     /// The payload of `get_module`: the text of `name`, of the revision `revision` if one
-    /// is given. Without `revision`, the name must have one revision only.
+    /// is given. Without `revision`, the name must have one revision only. Two different
+    /// texts of the revision get `bad_value`, because none of them is the right one.
     pub(crate) fn module(
         &self,
         name: &str,
@@ -157,6 +169,15 @@ impl Library {
                 *first
             }
         };
+        // two schemas loaded different files with this name and revision
+        if found
+            .iter()
+            .any(|o| o.revision == t.revision && o.text != t.text)
+        {
+            return bad(format!(
+                "module `{name}` has two different texts of one revision"
+            ));
+        }
         let mut fields = vec![("name", scalar(&t.name))];
         if let Some(r) = &t.revision {
             fields.push(("revision", scalar(r)));
