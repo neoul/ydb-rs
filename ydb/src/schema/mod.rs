@@ -271,8 +271,56 @@ pub struct ModuleInfo {
 pub(crate) struct Source {
     pub stmt: Stmt,
     pub file: PathBuf,
+    /// The text that was parsed, without a change.
+    pub text: String,
     /// Version-dependent lexical facts (see `parse::LexNote`).
     pub notes: Vec<parse::LexNote>,
+}
+
+/// The text of a loaded module or submodule ([`SchemaSet::module_texts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModuleSource<'a> {
+    /// The name of the module or the submodule.
+    pub name: &'a str,
+    /// Its newest `revision`.
+    pub revision: Option<&'a str>,
+    /// It is a submodule.
+    pub submodule: bool,
+    /// The text that was loaded, without a change.
+    pub text: &'a str,
+}
+
+/// A text that [`SchemaSet::add_text`] got. It is loaded when a load needs it.
+struct Given {
+    name: String,
+    /// The newest revision, or "" (as a file name without `@`).
+    revision: String,
+    text: String,
+}
+
+/// Where a module comes from: a file, or a given text (an index in `given`).
+enum Origin {
+    File(PathBuf),
+    Text(usize),
+}
+
+/// The newest `revision` of a module or a submodule statement.
+fn newest_revision(stmt: &Stmt) -> Option<&str> {
+    stmt.subs_of("revision").map(Stmt::arg).max()
+}
+
+/// The `module` or `submodule` statement of a parsed text, with the lexical notes.
+fn module_stmt(text: &str, origin: &str) -> Result<(Stmt, Vec<parse::LexNote>)> {
+    let (mut stmts, notes) = parse::parse_with_notes(text, origin)?;
+    let idx = stmts
+        .iter()
+        .position(|s| s.keyword == "module" || s.keyword == "submodule")
+        .ok_or_else(|| Error::Schema {
+            file: origin.to_owned(),
+            line: 0,
+            msg: "no module or submodule statement".into(),
+        })?;
+    Ok((stmts.swap_remove(idx), notes))
 }
 
 /// Where a data path lands in the schema.
@@ -481,6 +529,7 @@ pub struct Structure {
 #[derive(Default)]
 pub struct SchemaSet {
     search: Vec<PathBuf>,
+    given: Vec<Given>,
     sources: BTreeMap<String, Source>,
     modules: Vec<ModuleInfo>,
     roots: Vec<SNode>,
@@ -574,6 +623,37 @@ impl SchemaSet {
         }
     }
 
+    /// Keep the text of a module or a submodule, and give its name. A later load finds it
+    /// before the files of the search path: `load_module`, an `import` and an `include`.
+    /// Nothing is compiled now. A text with the name and the revision of an earlier text
+    /// replaces it.
+    pub fn add_text(&mut self, text: &str) -> Result<String> {
+        let (stmt, _) = module_stmt(text, "the given text")?;
+        let name = stmt.arg().to_owned();
+        let revision = newest_revision(&stmt).unwrap_or("").to_owned();
+        self.given
+            .retain(|g| !(g.name == name && g.revision == revision));
+        self.given.push(Given {
+            name: name.clone(),
+            revision,
+            text: text.to_owned(),
+        });
+        Ok(name)
+    }
+
+    /// The text of each loaded module and submodule, sorted by name.
+    pub fn module_texts(&self) -> Vec<ModuleSource<'_>> {
+        self.sources
+            .iter()
+            .map(|(name, src)| ModuleSource {
+                name,
+                revision: newest_revision(&src.stmt),
+                submodule: src.stmt.keyword == "submodule",
+                text: &src.text,
+            })
+            .collect()
+    }
+
     /// Load a `.yang` file and everything it imports or includes, then
     /// recompile. Returns the module name. The file's directory is added to
     /// the search path.
@@ -593,7 +673,7 @@ impl SchemaSet {
                 dir
             });
         }
-        let name = self.read(file)?;
+        let name = self.read(&Origin::File(file.to_path_buf()))?;
         self.resolve_deps()?;
         self.recompile()?;
         Ok(name)
@@ -628,24 +708,28 @@ impl SchemaSet {
         Ok(())
     }
 
-    fn read(&mut self, file: &FsPath) -> Result<String> {
-        let text = std::fs::read_to_string(file)?;
-        let (mut stmts, notes) = parse::parse_with_notes(&text, &file.display().to_string())?;
-        let idx = stmts
-            .iter()
-            .position(|s| s.keyword == "module" || s.keyword == "submodule")
-            .ok_or_else(|| Error::Schema {
-                file: file.display().to_string(),
-                line: 0,
-                msg: "no module or submodule statement".into(),
-            })?;
-        let stmt = stmts.swap_remove(idx);
+    fn read(&mut self, origin: &Origin) -> Result<String> {
+        let (text, file) = match origin {
+            Origin::File(file) => (std::fs::read_to_string(file)?, file.clone()),
+            Origin::Text(i) => {
+                let g = &self.given[*i];
+                // a text has no file: the name that a file of it would have
+                let file = if g.revision.is_empty() {
+                    format!("{}.yang", g.name)
+                } else {
+                    format!("{}@{}.yang", g.name, g.revision)
+                };
+                (g.text.clone(), PathBuf::from(file))
+            }
+        };
+        let (stmt, notes) = module_stmt(&text, &file.display().to_string())?;
         let name = stmt.arg().to_owned();
         let old = self.sources.insert(
             name.clone(),
             Source {
                 stmt,
-                file: file.to_path_buf(),
+                file,
+                text,
                 notes,
             },
         );
@@ -694,8 +778,33 @@ impl SchemaSet {
         }
     }
 
+    /// A given text first, then a file of the search path: `name.yang`, or the latest
+    /// (or requested) `name@revision.yang`. The rule for the revision is the same for both.
+    /// A requested revision that no given text has is looked for in the files.
+    fn locate(&self, name: &str, rev: Option<&str>) -> Option<Origin> {
+        let mut best: Option<(&str, usize)> = None;
+        for (i, g) in self.given.iter().enumerate() {
+            if g.name != name {
+                continue;
+            }
+            match rev {
+                Some(want) if g.revision == want => return Some(Origin::Text(i)),
+                Some(_) => {}
+                None => {
+                    if best.is_none_or(|(b, _)| g.revision.as_str() > b) {
+                        best = Some((&g.revision, i));
+                    }
+                }
+            }
+        }
+        if let Some((_, i)) = best {
+            return Some(Origin::Text(i));
+        }
+        self.locate_file(name, rev).map(Origin::File)
+    }
+
     /// `name.yang`, or the latest (or requested) `name@revision.yang`.
-    fn locate(&self, name: &str, rev: Option<&str>) -> Option<PathBuf> {
+    fn locate_file(&self, name: &str, rev: Option<&str>) -> Option<PathBuf> {
         let mut best: Option<(String, PathBuf)> = None;
         for dir in &self.search {
             let Ok(rd) = std::fs::read_dir(dir) else {
