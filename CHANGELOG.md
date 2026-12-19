@@ -10,6 +10,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `ModuleInfo` has `submodules` (each included submodule with its newest revision), `deviations` (the other modules that deviate it, RFC 8525 §3) and `implemented` (`load_file` or `load_module` named it, not only an `import`, RFC 7950 §5.6.5).
+
 - `SchemaSet::add_text` keeps the text of a module or a submodule. A later load finds it before the files: `load_module`, an `import` and an `include`. A peer can then compile the modules that it got from the hub. `SchemaSet::module_texts` gives the text of each loaded module and submodule, as `ydb::schema::ModuleSource` (docs/yang-library-design.md).
 
 - **Callbacks in the C API** (docs/callback-design.md): `ydbx_request` has `callback` and

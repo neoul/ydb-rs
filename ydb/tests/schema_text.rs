@@ -193,3 +193,74 @@ fn a_failed_load_from_texts_changes_nothing() {
     s.load_module("a").unwrap();
     assert_eq!(s.modules().len(), 3);
 }
+
+const DEV: &str = "module dev {
+  namespace urn:dev;
+  prefix d;
+  import a { prefix x; }
+  deviation /x:top/x:y { deviate not-supported; }
+}
+";
+
+fn module<'a>(s: &'a SchemaSet, name: &str) -> &'a ydb::schema::ModuleInfo {
+    s.modules().iter().find(|m| m.name == name).unwrap()
+}
+
+fn given(texts: &[&str]) -> SchemaSet {
+    let mut s = SchemaSet::new();
+    for t in texts {
+        s.add_text(t).unwrap();
+    }
+    s
+}
+
+#[test]
+fn module_info_lists_the_submodules() {
+    let mut s = given(&[A, A_SUB, B]);
+    s.load_module("a").unwrap();
+    assert_eq!(
+        module(&s, "a").submodules,
+        vec![("a-sub".to_owned(), Some("2024-01-01".to_owned()))]
+    );
+    assert!(module(&s, "b").submodules.is_empty());
+}
+
+#[test]
+fn module_info_lists_the_modules_that_deviate_it() {
+    let mut s = given(&[A, A_SUB, B, DEV]);
+    s.load_module("a").unwrap();
+    assert!(module(&s, "a").deviations.is_empty());
+    s.load_module("dev").unwrap();
+    assert_eq!(module(&s, "a").deviations, vec!["dev".to_owned()]);
+    assert!(module(&s, "b").deviations.is_empty());
+    assert!(module(&s, "dev").deviations.is_empty());
+}
+
+#[test]
+fn only_the_named_modules_are_implemented() {
+    let d = dir(
+        "implemented",
+        &[("a.yang", A), ("a-sub.yang", A_SUB), ("b.yang", B)],
+    );
+    let mut s = from_files(&d);
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(module(&s, "a").implemented);
+    assert!(!module(&s, "b").implemented);
+    s.load_module("b").unwrap();
+    assert!(module(&s, "b").implemented);
+}
+
+#[test]
+fn a_failed_load_marks_no_module_implemented() {
+    let mut s = given(&[A, A_SUB, B]);
+    s.load_module("a").unwrap();
+    // `c` imports `b` and a module that is not there
+    s.add_text(
+        "module c { namespace urn:c; prefix c; import b { prefix b; } import none { prefix n; } }",
+    )
+    .unwrap();
+    assert!(s.load_module("c").is_err());
+    assert!(s.load_module("nothing").is_err());
+    assert!(!module(&s, "b").implemented);
+    assert!(s.modules().iter().all(|m| m.name != "c"));
+}

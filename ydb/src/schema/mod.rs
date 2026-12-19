@@ -266,6 +266,12 @@ pub struct ModuleInfo {
     pub version: YangVersion,
     /// File it was loaded from.
     pub file: PathBuf,
+    /// The submodules that it includes, with their newest revision, sorted by name.
+    pub submodules: Vec<(String, Option<String>)>,
+    /// The other loaded modules that deviate it (RFC 8525 §3), sorted.
+    pub deviations: Vec<String>,
+    /// It was named by `load_file` or `load_module`, not only imported (RFC 7950 §5.6.5).
+    pub implemented: bool,
 }
 
 pub(crate) struct Source {
@@ -530,6 +536,8 @@ pub struct Structure {
 pub struct SchemaSet {
     search: Vec<PathBuf>,
     given: Vec<Given>,
+    /// The modules that `load_file` or `load_module` named.
+    implemented: BTreeSet<String>,
     sources: BTreeMap<String, Source>,
     modules: Vec<ModuleInfo>,
     roots: Vec<SNode>,
@@ -675,7 +683,7 @@ impl SchemaSet {
         }
         let name = self.read(&Origin::File(file.to_path_buf()))?;
         self.resolve_deps()?;
-        self.recompile()?;
+        self.recompile_implementing(&name)?;
         Ok(name)
     }
 
@@ -704,8 +712,17 @@ impl SchemaSet {
             self.read(&f)?;
         }
         self.resolve_deps()?;
-        self.recompile()?;
-        Ok(())
+        self.recompile_implementing(name)
+    }
+
+    /// Recompile with `name` implemented. If that fails, `name` is not marked.
+    fn recompile_implementing(&mut self, name: &str) -> Result<()> {
+        let added = self.implemented.insert(name.to_owned());
+        let r = self.recompile();
+        if r.is_err() && added {
+            self.implemented.remove(name);
+        }
+        r
     }
 
     fn read(&mut self, origin: &Origin) -> Result<String> {
@@ -865,6 +882,9 @@ impl SchemaSet {
             }
         }
         self.modules = out.modules;
+        for m in &mut self.modules {
+            m.implemented = self.implemented.contains(&m.name);
+        }
         self.roots = out.roots;
         self.ops = out.ops;
         self.annotations = out.annotations;
