@@ -129,6 +129,8 @@ impl Replies {
                 r.answer = ydbx_answer::YDBX_ANSWER_PEERS;
                 r.peers = made;
             }
+            // No C request asks for them (docs/yang-library-design.md, "Remaining work")
+            Ok(Answer::Library(_) | Answer::Module(_)) => {}
             Err(e) => {
                 let f = Fail::from(ydb::Error::from(e.clone()));
                 let error = Box::new(f.to_c(a));

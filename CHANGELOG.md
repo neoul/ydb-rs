@@ -10,6 +10,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `Peer::get_library` and `Peer::get_module` give the YANG library of the hub and the text of a module, as `Library`, `LibrarySchema`, `LibraryModule`, `LibraryDatastore` and `ModuleText`. `Request::GetLibrary` and `Request::GetModule` do the same for `Peer::start`, with `Answer::Library` and `Answer::Module`. A peer can compile the schema of the hub from the texts with `SchemaSet::add_text` (docs/yang-library-design.md). `ydbx` and the bindings do not have them yet.
+
 - The hub operations `get_library` and `get_module`. `get_library` gives the schemas of the hub with their modules, the modules that are only imported, the datastores and a `content_id` (RFC 8525 §3). `get_module` gives the text of a module or a submodule (RFC 6022 §3.1). An unknown name or revision gets `bad_value`, and so does a name with two revisions without `revision` (docs/yang-library-design.md).
 
 - `ModuleInfo` has `submodules` (each included submodule with its newest revision), `deviations` (the other modules that deviate it, RFC 8525 §3) and `implemented` (`load_file` or `load_module` named it, not only an `import`, RFC 7950 §5.6.5).
