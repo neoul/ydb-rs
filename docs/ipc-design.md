@@ -145,6 +145,7 @@ a lock or a claim ends.
 | lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
 | ownership | `claim`, `unclaim` | tell who takes care of a path. No content changes, but `unclaim` follows `on_lost`. |
 | refresh | `refresh` | the hub asks an owner for fresh data before it answers a `get` ([pull-read-design.md](pull-read-design.md)). Only the hub sends it. |
+| library | `get_library`, `get_module` | give the YANG modules of the schemas of the hub, and their texts ([yang-library-design.md](yang-library-design.md)) |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
 
 | `op` | Parameters | `id` | Answer from | `write_permission` |
@@ -153,6 +154,8 @@ a lock or a claim ends.
 | `subscribe` | `datastore`, `path`, `initial`, `tags`, `schema` | needed, it becomes `sub` | hub | both |
 | `unsubscribe` | `sub` | optional | hub | both |
 | `list_peers` | `name` | needed | hub | no datastore |
+| `get_library` | none | needed | hub | no datastore |
+| `get_module` | `name`, `revision` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version` | optional | hub | both |
 | `claim` | `datastore`, `path`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms` | optional | hub | `owner` |
 | `unclaim` | `datastore`, `path` | optional | hub | `owner` |
@@ -461,7 +464,7 @@ the details are my calls unless marked.)
 | `op` with an `id` | Who makes the `reply` | Notes |
 |---|---|---|
 | `call` | the owner, or the hub with an error | |
-| `get`, `list_peers` | the hub | with the content |
+| `get`, `list_peers`, `get_library`, `get_module` | the hub | with the content |
 | `edit`, `event`, `claim`, `unclaim`, `unsubscribe` | the hub | `ok` after the hub applied it |
 | `subscribe` | the hub | the `reply` comes first, then the notifications with `sub: <id>` |
 | `cancel` | none | it tells the hub to drop a pending call (see below) |

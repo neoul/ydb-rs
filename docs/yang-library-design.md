@@ -1,6 +1,6 @@
 # The YANG library of the hub
 
-Status: approved (2026-12-19). Not built yet. The owner chose approach B on 2026-12-19.
+Status: built (2026-12-19). The owner chose approach B on 2026-12-19.
 
 ## Intent
 
@@ -180,7 +180,6 @@ No change in this step. `ydbx` and the bindings do not get `get_library` and `ge
 
 ## Remaining work
 
-- O1: not built.
 - O2: a module larger than `max_frame` cannot be sent. The default `max_frame` is 16 MiB.
 - O3: `ydbx` and the bindings do not get `get_library` and `get_module`.
 - O4: the `location` of RFC 8525 and RFC 6022 is not given. RFC 6022 §2.1.3 makes it an enum
