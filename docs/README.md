@@ -23,7 +23,8 @@ This is the index. Each topic has one document. The rules for documents are in
 | Document | Content |
 |---|---|
 | [executor-design.md](executor-design.md) | the configuration executor: rules from data changes to CLI commands (proposal) |
-| [yang-library-design.md](yang-library-design.md) | the operations `library` and `module`: the YANG modules of the hub for a protocol daemon (proposal) |
+| [yang-library-design.md](yang-library-design.md) | the operations `get_library` and `get_module`: the YANG modules of the hub for a protocol daemon |
+| [yang-library-plan.md](yang-library-plan.md) | the tasks that build yang-library-design.md (removed when they are done) |
 | [ipc-design.md](ipc-design.md) | the hub, providers and consumers, the wire messages, the settings of `yhub` |
 | [ipc-layers-design.md](ipc-layers-design.md) | the split into messages and operations |
 | [nonblocking-design.md](nonblocking-design.md) | requests of a peer that do not block, and use by many threads |

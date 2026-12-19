@@ -1,6 +1,6 @@
 # The YANG library of the hub
 
-Status: proposal (2026-12-19). The owner chose approach B on 2026-12-19.
+Status: approved (2026-12-19). Not built yet. The owner chose approach B on 2026-12-19.
 
 ## Intent
 
