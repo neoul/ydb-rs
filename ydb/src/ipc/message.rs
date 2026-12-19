@@ -652,6 +652,21 @@ mod tests {
                     name: Some(p("fan")),
                 },
             ),
+            request(Some(10), Operation::GetLibrary),
+            request(
+                Some(11),
+                Operation::GetModule {
+                    name: p("ietf-interfaces"),
+                    revision: Some(p("2018-02-20")),
+                },
+            ),
+            request(
+                Some(12),
+                Operation::GetModule {
+                    name: p("ietf-interfaces"),
+                    revision: None,
+                },
+            ),
             request(
                 Some(9),
                 Operation::Get {
@@ -887,6 +902,11 @@ mod tests {
             "type: request\nid: 1\nop: get\ndatastore: main\n",
             "type: request\nop: list_peers\n",
             "type: request\nid: 1\nop: list_peers\nname: [a]\n",
+            "type: request\nop: get_library\n",
+            "type: request\nop: get_module\nname: a\n",
+            "type: request\nid: 1\nop: get_module\n",
+            "type: request\nid: 1\nop: get_module\nname: [a]\n",
+            "type: request\nid: 1\nop: get_module\nname: a\nrevision: [b]\n",
             "type: reply\nid: 1\nstatus: fine\n",
             "type: reply\nid: 1\nstatus: error\ncode: whoops\n",
             "type: reply\nstatus: ok\n",

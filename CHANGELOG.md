@@ -10,6 +10,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- The hub operations `get_library` and `get_module`. `get_library` gives the schemas of the hub with their modules, the modules that are only imported, the datastores and a `content_id` (RFC 8525 §3). `get_module` gives the text of a module or a submodule (RFC 6022 §3.1). An unknown name or revision gets `bad_value`, and so does a name with two revisions without `revision` (docs/yang-library-design.md).
+
 - `ModuleInfo` has `submodules` (each included submodule with its newest revision), `deviations` (the other modules that deviate it, RFC 8525 §3) and `implemented` (`load_file` or `load_module` named it, not only an `import`, RFC 7950 §5.6.5).
 
 - `SchemaSet::add_text` keeps the text of a module or a submodule. A later load finds it before the files: `load_module`, an `import` and an `include`. A peer can then compile the modules that it got from the hub. `SchemaSet::module_texts` gives the text of each loaded module and submodule, as `ydb::schema::ModuleSource` (docs/yang-library-design.md).

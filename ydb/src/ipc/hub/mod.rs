@@ -12,6 +12,7 @@ mod config;
 mod delivery;
 mod hold;
 mod io;
+mod library;
 mod lock;
 mod operation;
 mod ownership;
@@ -164,6 +165,8 @@ pub(crate) struct Hub {
     dirty: HashSet<String>,
     /// Makes the versions of this run different from those of each other run.
     run: String,
+    /// The YANG library of the schemas (docs/yang-library-design.md).
+    library: library::Library,
     /// When the hub started.
     started: Instant,
     /// The messages that wait for the disk, with a thread that saves.
@@ -298,7 +301,9 @@ impl Hub {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }
         }
+        let library = library::Library::build(&schemas.sets, &cfg.datastores);
         let mut hub = Hub {
+            library,
             cfg,
             dir: Directory::new(),
             conns: HashMap::new(),
@@ -715,6 +720,15 @@ impl Hub {
             }
             Operation::Cancel { target } => self.cancel(out, peer, target, now),
             Operation::ListPeers { name } => self.list_peers(out, conn, asked, name, now),
+            Operation::GetLibrary => {
+                let payload = self.library.payload().clone();
+                let r: Result<_, (Code, String)> = Ok(Some(payload));
+                self.reply(out, conn, id, r, now);
+            }
+            Operation::GetModule { name, revision } => {
+                let r = self.library.module(&name, revision.as_deref());
+                self.reply(out, conn, id, r.map(Some), now);
+            }
             Operation::Lock { datastore } => {
                 let r = self.lock(peer, &datastore);
                 self.reply(out, conn, id, r.map(|_| None), now);
