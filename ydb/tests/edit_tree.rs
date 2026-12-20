@@ -2,7 +2,7 @@
 //! `Edit` (docs/edit-tree-design.md, RFC 6241 §7.2, RFC 7952 §1).
 
 use std::path::{Path, PathBuf};
-use ydb::{Error, Node, SchemaSet, Ydb};
+use ydb::{EditOp, Error, Node, SchemaSet, Store, Yangdb, Ydb};
 
 const IFS: &str = r#"module ifs {
   yang-version 1.1;
@@ -160,4 +160,219 @@ fn from_xml_and_decode_xml_still_refuse_operation() {
     db.add_yang_path(&d);
     db.load_yang(d.join("ifs.yang")).unwrap();
     assert!(db.decode_xml("/", &xml).is_err());
+}
+
+// --- edits_of -----------------------------------------------------------------
+
+/// An edit with its YAML parsed, so that the comparison does not depend on the text.
+#[derive(Debug, PartialEq)]
+struct E(EditOp, String, Option<Node>);
+
+fn e(op: EditOp, path: &str, yaml: Option<&str>) -> E {
+    E(
+        op,
+        path.to_owned(),
+        yaml.map(|y| Node::from_yaml(y).unwrap()),
+    )
+}
+
+fn edits(s: &SchemaSet, body: &str, default: EditOp) -> Vec<E> {
+    let tree = s.edit_tree_from_xml(&config(body)).unwrap();
+    s.edits_of(&tree, default)
+        .unwrap()
+        .into_iter()
+        .map(|x| {
+            assert!(x.insert.is_none());
+            E(x.op, x.path, x.yaml.map(|y| Node::from_yaml(&y).unwrap()))
+        })
+        .collect()
+}
+
+const EXAMPLE: &str = r#"<interface><name>eth0</name><enabled>false</enabled><description nc:operation="delete"/></interface><interface nc:operation="replace"><name>eth1</name><mtu>9000</mtu></interface>"#;
+
+#[test]
+fn the_example_of_the_design() {
+    let s = schema("example");
+    assert_eq!(
+        edits(&s, EXAMPLE, EditOp::Merge),
+        [
+            e(
+                EditOp::Merge,
+                "/",
+                Some("interfaces: {interface: [{name: eth0, enabled: \"false\"}]}")
+            ),
+            e(
+                EditOp::Delete,
+                "/interfaces/interface[name=eth0]/description",
+                None
+            ),
+            e(
+                EditOp::Replace,
+                "/interfaces/interface[name=eth1]",
+                Some("{name: eth1, mtu: \"9000\"}")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn default_replace_gives_one_replace_at_the_root() {
+    let s = schema("replace");
+    let plain = "<interface><name>eth0</name><mtu>1500</mtu></interface>";
+    assert_eq!(
+        edits(&s, plain, EditOp::Replace),
+        [e(
+            EditOp::Replace,
+            "/",
+            Some("interfaces: {interface: [{name: eth0, mtu: \"1500\"}]}")
+        )]
+    );
+    let got = edits(&s, EXAMPLE, EditOp::Replace);
+    assert_eq!(got[0].0, EditOp::Replace);
+    assert_eq!(got[0].1, "/");
+    assert_eq!(got.len(), 3);
+}
+
+#[test]
+fn an_empty_rest_with_merge_gives_no_root_edit() {
+    let s = schema("empty-rest");
+    let body = r#"<interface nc:operation="replace"><name>eth1</name></interface>"#;
+    assert_eq!(
+        edits(&s, body, EditOp::Merge),
+        [e(
+            EditOp::Replace,
+            "/interfaces/interface[name=eth1]",
+            Some("{name: eth1}")
+        )]
+    );
+}
+
+#[test]
+fn a_point_in_a_nested_list_has_both_keys() {
+    let s = schema("nested");
+    let body = r#"<interface><name>eth0</name><address nc:operation="create"><ip>10.0.0.1</ip><len>24</len></address></interface>"#;
+    let got = edits(&s, body, EditOp::Merge);
+    assert_eq!(
+        got.last().unwrap(),
+        &e(
+            EditOp::Create,
+            "/interfaces/interface[name=eth0]/address[ip=10.0.0.1]",
+            Some("{ip: 10.0.0.1, len: \"24\"}")
+        )
+    );
+}
+
+#[test]
+fn a_point_on_a_leaf_list_value() {
+    let s = schema("leaf-list");
+    let body = r#"<interface><name>eth0</name><alias>a</alias><alias nc:operation="delete">b</alias></interface>"#;
+    assert_eq!(
+        edits(&s, body, EditOp::Merge),
+        [
+            e(
+                EditOp::Merge,
+                "/",
+                Some("interfaces: {interface: [{name: eth0, alias: [a]}]}")
+            ),
+            e(
+                EditOp::Delete,
+                "/interfaces/interface[name=eth0]/alias[.=b]",
+                None
+            ),
+        ]
+    );
+}
+
+#[test]
+fn other_annotations_stay_in_the_payload() {
+    let s = schema("other-ann");
+    let body = r#"<interface nc:operation="merge"><name>eth0</name><description a:last-modified="t1">d</description><mtu>1</mtu></interface>"#;
+    assert_eq!(
+        edits(&s, body, EditOp::Merge),
+        [e(
+            EditOp::Merge,
+            "/interfaces/interface[name=eth0]",
+            Some("{name: eth0, description: d, \"@description\": {ann:last-modified: t1}, mtu: \"1\"}")
+        )]
+    );
+    // a leaf with only `operation` keeps no `@name`
+    let body = r#"<interface><name>eth0</name><description nc:operation="replace">d</description></interface>"#;
+    assert_eq!(
+        edits(&s, body, EditOp::Merge)[1],
+        e(
+            EditOp::Replace,
+            "/interfaces/interface[name=eth0]/description",
+            Some("d")
+        )
+    );
+}
+
+#[test]
+fn an_identityref_key_has_the_module_name() {
+    let s = schema("idref");
+    let body = r#"<typed xmlns:x="urn:ifs" nc:operation="remove"><kind>x:eth</kind></typed>"#;
+    assert_eq!(
+        edits(&s, body, EditOp::Merge),
+        [e(EditOp::Remove, "/interfaces/typed[kind=ifs:eth]", None)]
+    );
+}
+
+#[test]
+fn the_edits_apply_to_a_yangdb() {
+    let d = dir("apply");
+    let mut db = Yangdb::new(move || {
+        let mut s = SchemaSet::new();
+        s.add_search_path(standard());
+        s.load_file(d.join("ifs.yang")).unwrap();
+        s
+    });
+    let start = "interfaces:\n  interface:\n    - {name: eth0, description: old, mtu: 1500}\n    - {name: eth1, mtu: 1500, description: x}\n";
+    db.edit("a", Store::Running, "/", start).unwrap();
+    let s = schema("apply-edits");
+    let tree = s.edit_tree_from_xml(&config(EXAMPLE)).unwrap();
+    let list = s.edits_of(&tree, EditOp::Merge).unwrap();
+    db.apply("a", Store::Running, &list).unwrap();
+    // `Yangdb::get` gives the value of a leaf
+    let leaf = |db: &mut Yangdb, p: &str| db.get(Store::Running, p);
+    let eth0 = "/interfaces/interface[name=eth0]";
+    let eth1 = "/interfaces/interface[name=eth1]";
+    assert_eq!(
+        leaf(&mut db, &format!("{eth0}/enabled")).as_deref(),
+        Some("false")
+    );
+    assert_eq!(leaf(&mut db, &format!("{eth0}/description")), None);
+    assert_eq!(
+        leaf(&mut db, &format!("{eth0}/mtu")).as_deref(),
+        Some("1500")
+    );
+    assert_eq!(
+        leaf(&mut db, &format!("{eth1}/mtu")).as_deref(),
+        Some("9000")
+    );
+    assert_eq!(leaf(&mut db, &format!("{eth1}/description")), None);
+}
+
+#[test]
+fn a_bad_default_is_an_invalid_value() {
+    let s = schema("bad-default");
+    let tree = s.edit_tree_from_xml(&config(EXAMPLE)).unwrap();
+    for op in [EditOp::Delete, EditOp::Create, EditOp::Remove] {
+        assert!(
+            matches!(s.edits_of(&tree, op), Err(Error::InvalidValue(_))),
+            "{op:?}"
+        );
+    }
+}
+
+#[test]
+fn an_annotation_beside_operation_on_a_leaf_is_refused() {
+    let s = schema("leaf-ann");
+    for body in [
+        r#"<interface><name>eth0</name><description nc:operation="merge" a:last-modified="t1">d</description></interface>"#,
+        r#"<interface><name>eth0</name><alias nc:operation="create" a:last-modified="t1">a</alias></interface>"#,
+    ] {
+        let tree = s.edit_tree_from_xml(&config(body)).unwrap();
+        let e = s.edits_of(&tree, EditOp::Merge).unwrap_err();
+        assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
+    }
 }

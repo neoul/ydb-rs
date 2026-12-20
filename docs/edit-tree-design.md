@@ -80,7 +80,9 @@ is made ([crates-design.md](crates-design.md)).
    operation of the annotation.
 2. The payload of `merge`, `replace` and `create` is the subtree of the point. The points
    below it are taken out of the subtree, and so is the annotation `ietf-netconf:operation`.
-   Other annotations stay. The payload is YAML text, as the hub `edit` takes it.
+   Other annotations stay. The payload is YAML text, as the hub `edit` takes it. A point on a
+   leaf or on a leaf-list value has a scalar payload, which cannot carry an annotation. So
+   another annotation beside `operation` there gives `InvalidValue` (my call, O5).
 3. `delete` and `remove` have no payload. A point below a `delete` or a `remove` point gives
    `InvalidValue`, because RFC 6241 §7.2 does not define the result. (My call.)
 4. A point on a key leaf of a list gives `InvalidValue`, because the key names the entry.
@@ -92,10 +94,15 @@ is made ([crates-design.md](crates-design.md)).
    - `None`: the nodes of the rest must exist. Each node of the rest that has no child in the
      rest gives an `Edit` `None` at its path. The keys of a list entry do not count as its
      children. For example, the parent of a `delete` point gives a `None` edit.
-6. The order is the order of the document, the parent first. The `Edit` at `/` or the `None`
-   edits come first.
-7. The path of a list entry has the canonical key values of the entry
-   (`/interfaces/interface[name=eth0]`). The path of a leaf-list value is `[.=value]`.
+6. The parent comes before the points below it. The `Edit` at `/` or the `None` edits come
+   first. The entries of a list and the values of a leaf-list keep the order of the document.
+   The children of a container or an entry are in the order of their names, because `Node`
+   keeps a mapping sorted (my call). The edits of two different nodes do not depend on their
+   order.
+7. The path of a list entry has the key values of the entry
+   (`/interfaces/interface[name=eth0]`). The path of a leaf-list value is `[.=value]`. A
+   value has the form that the decoder gives: the prefix of an identityref or an
+   instance-identifier is the module name (O6).
 
 Example. With `default` `Merge`:
 
@@ -141,3 +148,7 @@ for the hub entry, next to the tests of the hub `edit`.
 - O2: the errors have no `error-info` (`bad-attribute`, `bad-element`, RFC 6241 Appendix A).
 - O3: the JSON form of the edit tree (RFC 7952 §5.2, for RESTCONF) is not built.
 - O4: `ydbx` and the bindings have no `none` entry. Their list of operations ends at `remove`.
+- O5: a point on a leaf or on a leaf-list value cannot have another annotation (rule 2). The
+  hub `edit` has no place for the annotations of a scalar payload.
+- O6: a key value in a path is not made canonical beyond the prefixes. A number with a
+  leading zero (`007`) stays as it is written (RFC 7950 §9.2.2).

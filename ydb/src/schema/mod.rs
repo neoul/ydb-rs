@@ -22,6 +22,7 @@
 mod cbor;
 mod compile;
 mod data;
+mod edit_tree;
 pub(crate) mod json;
 pub mod parse;
 mod status;
