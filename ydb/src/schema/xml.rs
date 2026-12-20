@@ -8,9 +8,10 @@
 //! identityref is written as a qualified name, with a prefix declared on the
 //! element when the identity is in another module.
 //!
-//! An attribute in a namespace is a metadata annotation (RFC 7952 §5.1). Not
-//! supported: other attributes (NETCONF `operation`, the `insert`/`key`/`value`
-//! attributes), `anyxml`, mixed content. An instance
+//! An attribute in a namespace is a metadata annotation (RFC 7952 §5.1). Only
+//! `edit_tree_from_xml` reads the NETCONF attribute `operation`. Not supported:
+//! other attributes (the `insert`/`key`/`value` attributes), `anyxml`, mixed
+//! content. An instance
 //! identifier is written with the prefixes it has in ydb (module names, as in
 //! RFC 7951 §6.11) and those prefixes are declared on its element.
 
@@ -25,6 +26,23 @@ use crate::yang::LeafType;
 /// Pairs of names and values: namespace declarations (prefix, URI) or attributes
 /// (qualified name, value).
 type Pairs = Vec<(String, String)>;
+
+/// The namespace of NETCONF (RFC 6241 §3.1).
+const NETCONF_NS: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
+/// The namespace of the attributes `insert`, `key` and `value` (RFC 7950 §7.8.6).
+const YANG_NS: &str = "urn:ietf:params:xml:ns:yang:1";
+/// The annotation of the NETCONF attribute `operation` in the edit tree.
+pub(crate) const OPERATION: &str = "ietf-netconf:operation";
+/// The values of `operation` (RFC 6241 §7.2).
+const EDIT_OPERATIONS: [&str; 5] = ["merge", "replace", "create", "delete", "remove"];
+
+/// What the decoder needs besides the XML: the mount points, and the edit mode of
+/// `edit_tree_from_xml`.
+#[derive(Clone, Copy)]
+struct Xd<'a> {
+    mounts: MountAt<'a>,
+    edit: bool,
+}
 
 // --- a small XML reader ------------------------------------------------------
 
@@ -575,6 +593,19 @@ impl SchemaSet {
 
     // -- decoding -------------------------------------------------------------
 
+    /// Read the children of the NETCONF `<config>`: the edit tree. An element with
+    /// the attribute `operation` (RFC 6241 §7.2) carries `ietf-netconf:operation` in
+    /// its annotations: `@` of a container or list entry, `@name` beside a leaf or
+    /// leaf-list (docs/edit-tree-design.md).
+    pub fn edit_tree_from_xml(&self, xml: &str) -> Result<Node> {
+        let els = parse_fragment(xml)?;
+        let cx = Xd {
+            mounts: &|_| None,
+            edit: true,
+        };
+        self.xd_children(&els, &self.roots, &Path::root(), cx)
+    }
+
     /// Read XML for the node at `at` (the root: top-level elements, one after
     /// the other; a node: its element) and return the node to write at `at`.
     pub fn from_xml(&self, xml: &str, at: &Path) -> Result<Node> {
@@ -587,23 +618,27 @@ impl SchemaSet {
         at: &Path,
         mounts: MountAt<'_>,
     ) -> Result<Node> {
+        let cx = Xd {
+            mounts,
+            edit: false,
+        };
         let els = parse_fragment(xml)?;
         match self.find(at) {
-            Some(Found::Root) => self.xd_children(&els, &self.roots, at, mounts),
+            Some(Found::Root) => self.xd_children(&els, &self.roots, at, cx),
             Some(Found::Node(s)) | Some(Found::Entry(s)) => {
                 let [e] = els.as_slice() else {
                     return xml_err(format!("{at}: exactly one element is expected"));
                 };
                 self.xd_check_name(e, s, at)?;
                 let mut node = match &s.kind {
-                    SKind::List { .. } => self.xd_entry(e, s, at, mounts)?,
-                    _ => self.xd_node(&[e], s, at, mounts)?,
+                    SKind::List { .. } => self.xd_entry(e, s, at, cx)?,
+                    _ => self.xd_node(&[e], s, at, cx)?,
                 };
                 // A leaf or leaf-list at the path carries its annotations
                 // as attributes (RFC 7952 §5.1), as the encoder writes
                 // them. The write checks them.
                 if matches!(s.kind, SKind::Leaf { .. } | SKind::LeafList { .. }) {
-                    if let Some(m) = self.xd_meta(e, at)? {
+                    if let Some(m) = self.xd_meta(e, at, cx)? {
                         let m = self.metadata_object(&m, at)?;
                         match &mut node.value {
                             crate::node::Value::Seq(items) => {
@@ -632,13 +667,7 @@ impl SchemaSet {
     }
 
     /// Group `els` by schema node, in the order of first appearance.
-    fn xd_children(
-        &self,
-        els: &[Elem],
-        schema: &[SNode],
-        at: &Path,
-        mounts: MountAt<'_>,
-    ) -> Result<Node> {
+    fn xd_children(&self, els: &[Elem], schema: &[SNode], at: &Path, cx: Xd<'_>) -> Result<Node> {
         let mut out = Node::map();
         let mut groups: Vec<(String, &SNode, Vec<&Elem>)> = Vec::new();
         for e in els {
@@ -648,10 +677,10 @@ impl SchemaSet {
             let found = data_child(schema, &format!("{module}:{}", e.local))
                 .or_else(|| data_child(schema, &e.local).filter(|s| s.module == module));
             let Some(s) = found else {
-                if let Some(m) = mounts(&p) {
+                if let Some(m) = (cx.mounts)(&p) {
                     out.insert(
                         e.local.clone(),
-                        m.xd_children(&e.children, &m.roots, &p, mounts)?,
+                        m.xd_children(&e.children, &m.roots, &p, cx)?,
                     );
                     continue;
                 }
@@ -667,8 +696,8 @@ impl SchemaSet {
         }
         for (name, s, group) in groups {
             let p = at.join(Seg::Key(name.clone()));
-            let n = self.xd_node(&group, s, &p, mounts)?;
-            if let Some(m) = self.xd_beside(&group, s, &p)? {
+            let n = self.xd_node(&group, s, &p, cx)?;
+            if let Some(m) = self.xd_beside(&group, s, &p, cx)? {
                 out.insert(format!("@{name}"), m);
             }
             out.insert(name, n);
@@ -676,21 +705,21 @@ impl SchemaSet {
         Ok(out)
     }
 
-    fn xd_node(&self, group: &[&Elem], s: &SNode, at: &Path, mounts: MountAt<'_>) -> Result<Node> {
+    fn xd_node(&self, group: &[&Elem], s: &SNode, at: &Path, cx: Xd<'_>) -> Result<Node> {
         match &s.kind {
             SKind::Container { .. } => {
                 let [e] = group else {
                     return xml_err(format!("{at}: a container occurs once"));
                 };
-                match mounts(at) {
+                match (cx.mounts)(at) {
                     Some(m) => {
                         self.xd_no_meta(e, at, "a mount point has none")?;
-                        m.xd_children(&e.children, &m.roots, at, mounts)
+                        m.xd_children(&e.children, &m.roots, at, cx)
                     }
                     None => {
                         self.xd_text_free(e, at)?;
-                        let mut n = self.xd_children(&e.children, &s.children, at, mounts)?;
-                        if let Some(m) = self.xd_meta(e, at)? {
+                        let mut n = self.xd_children(&e.children, &s.children, at, cx)?;
+                        if let Some(m) = self.xd_meta(e, at, cx)? {
                             n.insert("@".to_owned(), m);
                         }
                         Ok(n)
@@ -700,7 +729,7 @@ impl SchemaSet {
             SKind::List { .. } => {
                 let mut seq = Node::seq();
                 for e in group {
-                    seq.push(self.xd_entry(e, s, at, mounts)?);
+                    seq.push(self.xd_entry(e, s, at, cx)?);
                 }
                 Ok(seq)
             }
@@ -715,9 +744,9 @@ impl SchemaSet {
                 let [e] = group else {
                     return xml_err(format!("{at}: a leaf occurs once"));
                 };
-                if let Some(m) = mounts(at) {
+                if let Some(m) = (cx.mounts)(at) {
                     self.xd_no_meta(e, at, "a mount point has none")?;
-                    return m.xd_children(&e.children, &m.roots, at, mounts);
+                    return m.xd_children(&e.children, &m.roots, at, cx);
                 }
                 Ok(Node::scalar(self.xd_value(ty, e, at)?))
             }
@@ -749,7 +778,7 @@ impl SchemaSet {
         Ok(())
     }
 
-    fn xd_entry(&self, e: &Elem, l: &SNode, at: &Path, mounts: MountAt<'_>) -> Result<Node> {
+    fn xd_entry(&self, e: &Elem, l: &SNode, at: &Path, cx: Xd<'_>) -> Result<Node> {
         self.xd_text_free(e, at)?;
         // Mount points below an entry are found by the entry's concrete path,
         // which its key elements give.
@@ -768,8 +797,8 @@ impl SchemaSet {
                 entry_at = at.join(Seg::Keys(kv));
             }
         }
-        let mut n = self.xd_children(&e.children, &l.children, &entry_at, mounts)?;
-        if let Some(m) = self.xd_meta(e, at)? {
+        let mut n = self.xd_children(&e.children, &l.children, &entry_at, cx)?;
+        if let Some(m) = self.xd_meta(e, at, cx)? {
             n.insert("@".to_owned(), m);
         }
         Ok(n)
@@ -777,12 +806,33 @@ impl SchemaSet {
 
     /// The annotations of `e` (RFC 7952 §5.1) as a metadata object of a write
     /// (`module:name` → value), or `None` if it has none. The write checks them.
-    fn xd_meta(&self, e: &Elem, at: &Path) -> Result<Option<Node>> {
+    /// In the edit mode, the NETCONF attribute `operation` (RFC 6241 §7.2) is the
+    /// annotation `ietf-netconf:operation` (docs/edit-tree-design.md).
+    fn xd_meta(&self, e: &Elem, at: &Path, cx: Xd<'_>) -> Result<Option<Node>> {
         if e.attrs.is_empty() {
             return Ok(None);
         }
         let mut m = Node::map();
         for (ns, local, v) in &e.attrs {
+            if cx.edit && ns == NETCONF_NS {
+                if local != "operation" {
+                    return Err(Error::UnknownAttribute(format!(
+                        "{at}: `{local}` is not a NETCONF attribute of `<edit-config>`"
+                    )));
+                }
+                if !EDIT_OPERATIONS.contains(&v.as_str()) {
+                    return Err(Error::BadAttribute(format!(
+                        "{at}: `operation` is merge, replace, create, delete or remove, not `{v}`"
+                    )));
+                }
+                m.insert(OPERATION.to_owned(), Node::scalar(v.clone()));
+                continue;
+            }
+            if cx.edit && ns == YANG_NS && matches!(local.as_str(), "insert" | "key" | "value") {
+                return Err(Error::UnknownAttribute(format!(
+                    "{at}: `{local}`: `insert` is not supported"
+                )));
+            }
             let Some(module) = self.module_of_ns(ns) else {
                 return xml_err(format!(
                     "{at}: attribute `{local}`: namespace `{ns}` is not of a loaded module"
@@ -801,16 +851,16 @@ impl SchemaSet {
 
     /// The `@name` member beside the leaf or leaf-list elements `group` that have
     /// annotations: a metadata object, or one per entry and null.
-    fn xd_beside(&self, group: &[&Elem], s: &SNode, at: &Path) -> Result<Option<Node>> {
+    fn xd_beside(&self, group: &[&Elem], s: &SNode, at: &Path, cx: Xd<'_>) -> Result<Option<Node>> {
         if group.iter().all(|e| e.attrs.is_empty()) {
             return Ok(None);
         }
         match s.kind {
-            SKind::Leaf { .. } => self.xd_meta(group[0], at),
+            SKind::Leaf { .. } => self.xd_meta(group[0], at, cx),
             SKind::LeafList { .. } => {
                 let mut seq = Node::seq();
                 for e in group {
-                    seq.push(self.xd_meta(e, at)?.unwrap_or_else(Node::null));
+                    seq.push(self.xd_meta(e, at, cx)?.unwrap_or_else(Node::null));
                 }
                 Ok(Some(seq))
             }
