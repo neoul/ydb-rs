@@ -22,6 +22,10 @@ const IFS: &str = r#"module ifs {
     }
     list typed { key kind; leaf kind { type identityref { base kind; } } leaf v { type string; } }
   }
+  container sys {
+    container p { presence "on"; leaf x { type string; } }
+    list l { key k; leaf k { type string; } leaf v { type string; } }
+  }
 }
 "#;
 
@@ -415,14 +419,86 @@ fn default_none_gives_a_none_edit_for_each_deepest_node() {
             ),
         ]
     );
-    // a container whose only child is a point
+    // a non-presence container gives no `none` edit: it is not a stored node
     let xml = format!(
         r#"<interfaces xmlns="urn:ifs" xmlns:nc="{NC}"><interface nc:operation="remove"><name>eth9</name></interface></interfaces>"#
     );
     let tree = s.edit_tree_from_xml(&xml).unwrap();
     let got = s.edits_of(&tree, EditOp::None).unwrap();
-    assert_eq!(got[0].op, EditOp::None);
-    assert_eq!(got[0].path, "/interfaces");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].op, EditOp::Remove);
+    // a presence container gives one
+    let xml =
+        format!(r#"<sys xmlns="urn:ifs" xmlns:nc="{NC}"><p><x nc:operation="delete"/></p></sys>"#);
+    let tree = s.edit_tree_from_xml(&xml).unwrap();
+    let got = s.edits_of(&tree, EditOp::None).unwrap();
+    assert_eq!((got[0].op, got[0].path.as_str()), (EditOp::None, "/sys/p"));
+}
+
+#[test]
+fn default_none_creates_the_first_entry_below_a_container() {
+    let d = dir("none-first");
+    let mut db = Yangdb::new(move || {
+        let mut s = SchemaSet::new();
+        s.add_search_path(standard());
+        s.load_file(d.join("ifs.yang")).unwrap();
+        s
+    });
+    let s = schema("none-first-edits");
+    let xml = format!(
+        r#"<sys xmlns="urn:ifs" xmlns:nc="{NC}"><l nc:operation="create"><k>n</k></l></sys>"#
+    );
+    let list = s
+        .edits_of(&s.edit_tree_from_xml(&xml).unwrap(), EditOp::None)
+        .unwrap();
+    db.apply("a", Store::Running, &list).unwrap();
+    assert_eq!(
+        db.get(Store::Running, "/sys/l[k=n]/k").as_deref(),
+        Some("n")
+    );
+}
+
+#[test]
+fn an_empty_presence_container_stays() {
+    let s = schema("presence");
+    let xml = format!(r#"<sys xmlns="urn:ifs" xmlns:nc="{NC}"><p/></sys>"#);
+    let tree = s.edit_tree_from_xml(&xml).unwrap();
+    let merge: Vec<_> = s.edits_of(&tree, EditOp::Merge).unwrap();
+    assert_eq!(merge.len(), 1);
+    assert_eq!(
+        Node::from_yaml(merge[0].yaml.as_deref().unwrap()).unwrap(),
+        Node::from_yaml("sys: {p: {}}").unwrap()
+    );
+    // in the payload of a point too
+    let xml = format!(r#"<sys xmlns="urn:ifs" xmlns:nc="{NC}" nc:operation="replace"><p/></sys>"#);
+    let tree = s.edit_tree_from_xml(&xml).unwrap();
+    let got = s.edits_of(&tree, EditOp::Merge).unwrap();
+    assert_eq!(
+        Node::from_yaml(got[0].yaml.as_deref().unwrap()).unwrap(),
+        Node::from_yaml("p: {}").unwrap()
+    );
+    // an empty non-presence container gives nothing
+    let xml = r#"<sys xmlns="urn:ifs"/>"#.to_string();
+    let tree = s.edit_tree_from_xml(&xml).unwrap();
+    assert!(s.edits_of(&tree, EditOp::Merge).unwrap().is_empty());
+}
+
+#[test]
+fn an_entry_without_its_key_is_an_invalid_value() {
+    let s = schema("no-key");
+    for default in [EditOp::Merge, EditOp::None] {
+        let body = r#"<interface><description nc:operation="delete"/></interface>"#;
+        let tree = s.edit_tree_from_xml(&config(body)).unwrap();
+        let e = s.edits_of(&tree, default).unwrap_err();
+        assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
+    }
+    let tree = s
+        .edit_tree_from_xml(&config("<interface><mtu>1</mtu></interface>"))
+        .unwrap();
+    assert!(matches!(
+        s.edits_of(&tree, EditOp::Merge),
+        Err(Error::InvalidValue(_))
+    ));
 }
 
 #[test]

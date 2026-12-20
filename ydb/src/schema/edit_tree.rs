@@ -19,11 +19,10 @@ impl SchemaSet {
         let rest = self.et_map(tree, (&self.roots, &[]), &Path::root(), None, &mut points)?;
         let mut out = Vec::new();
         if default == EditOp::None {
-            self.et_none(&rest, (&self.roots, &[]), &Path::root(), &mut out);
+            self.et_none(&rest, (&self.roots, &[]), &Path::root(), false, &mut out);
             out.extend(points);
             return Ok(out);
         }
-        let rest = pruned(rest);
         match default {
             EditOp::Merge => {
                 if !rest.is_empty() {
@@ -74,43 +73,43 @@ impl SchemaSet {
                 continue;
             };
             match &s.kind {
-                SKind::Container { .. } => {
+                SKind::Container { presence } => {
                     let op = operation(child.get("@"))?;
                     refuse_below(under, op, &p)?;
                     let mut below = Points::new();
                     let sub =
                         self.et_map(child, (&s.children, &[]), &p, op.or(under), &mut below)?;
                     match op {
-                        Some(op) => points.push(point(op, &p, Some(pruned(sub)))),
-                        None => {
+                        Some(op) => points.push(point(op, &p, Some(sub))),
+                        // A container that is empty now is not sent, but a presence
+                        // container is data by itself (RFC 7950 §7.5.1).
+                        None if *presence || !sub.is_empty() => {
                             rest.insert((*name).clone(), sub);
                         }
+                        None => {}
                     }
                     points.extend(below);
                 }
                 SKind::List { keys, .. } => {
                     let mut seq = Node::seq();
                     for entry in items(child) {
-                        let kv = keys
-                            .iter()
-                            .map(|k| {
-                                let v = entry.get(k).and_then(Node::as_str).unwrap_or_default();
-                                (k.clone(), v.to_owned())
-                            })
-                            .collect();
-                        let ep = at.join(Seg::Key((*name).clone())).join(Seg::Keys(kv));
+                        let ep = at
+                            .join(Seg::Key((*name).clone()))
+                            .join(Seg::Keys(key_values(entry, keys, &p)?));
                         let op = operation(entry.get("@"))?;
                         refuse_below(under, op, &ep)?;
                         let mut below = Points::new();
                         let sub =
                             self.et_map(entry, (&s.children, keys), &ep, op.or(under), &mut below)?;
                         match op {
-                            Some(op) => points.push(point(op, &ep, Some(pruned(sub)))),
+                            Some(op) => points.push(point(op, &ep, Some(sub))),
                             None => seq.push(sub),
                         }
                         points.extend(below);
                     }
-                    rest.insert((*name).clone(), seq);
+                    if !seq.is_empty() {
+                        rest.insert((*name).clone(), seq);
+                    }
                 }
                 SKind::LeafList { .. } => {
                     let metas: Vec<Option<&Node>> = match beside {
@@ -136,7 +135,9 @@ impl SchemaSet {
                             }
                         }
                     }
-                    rest.insert((*name).clone(), seq);
+                    if !seq.is_empty() {
+                        rest.insert((*name).clone(), seq);
+                    }
                     if annotated {
                         rest.insert(format!("@{name}"), meta);
                     }
@@ -170,11 +171,14 @@ impl SchemaSet {
 
     /// The `None` edits of the rest of the tree: one for each node of the rest that has
     /// no child in the rest. The keys of an entry do not count as its children.
+    /// `stored` tells whether the node at `at` is a node of the datastore: not the
+    /// root and not a non-presence container, which exists only through its children.
     fn et_none(
         &self,
         rest: &Node,
         (schema, keys): (&[SNode], &[String]),
         at: &Path,
+        stored: bool,
         out: &mut Points,
     ) {
         let members: Vec<(&String, &Node)> = match rest.value() {
@@ -184,12 +188,10 @@ impl SchemaSet {
         };
         let children: Vec<(&String, &Node)> = members
             .into_iter()
-            .filter(|(k, v)| {
-                !k.starts_with('@') && !keys.contains(k) && !(v.is_seq() && v.is_empty())
-            })
+            .filter(|(k, _)| !k.starts_with('@') && !keys.contains(k))
             .collect();
         if children.is_empty() {
-            if !at.is_empty() {
+            if stored {
                 out.push(Edit::none(&at.to_slash()));
             }
             return;
@@ -201,18 +203,15 @@ impl SchemaSet {
                 continue;
             };
             match &s.kind {
-                SKind::Container { .. } => self.et_none(child, (&s.children, &[]), &p, out),
+                SKind::Container { presence } => {
+                    self.et_none(child, (&s.children, &[]), &p, *presence, out)
+                }
                 SKind::List { keys, .. } => {
                     for entry in items(child) {
-                        let kv = keys
-                            .iter()
-                            .map(|k| {
-                                let v = entry.get(k).and_then(Node::as_str).unwrap_or_default();
-                                (k.clone(), v.to_owned())
-                            })
-                            .collect();
+                        // `et_map` checked the keys.
+                        let kv = key_values(entry, keys, &p).unwrap_or_default();
                         let ep = p.join(Seg::Keys(kv));
-                        self.et_none(entry, (&s.children, keys), &ep, out);
+                        self.et_none(entry, (&s.children, keys), &ep, true, out);
                     }
                 }
                 SKind::LeafList { .. } => {
@@ -302,31 +301,16 @@ fn items(n: &Node) -> Vec<&Node> {
     (0..n.len()).filter_map(|i| n.get_index(i)).collect()
 }
 
-/// `n` without the mappings and sequences that are empty.
-fn pruned(n: Node) -> Node {
-    match n.value() {
-        Value::Map(_) | Value::OMap(_) => {
-            let mut out = Node::map();
-            let members: Vec<(String, Node)> = match n.value() {
-                Value::Map(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                Value::OMap(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                _ => Vec::new(),
-            };
-            for (k, v) in members {
-                let v = pruned(v);
-                if !(v.is_branch() && v.is_empty()) {
-                    out.insert(k, v);
-                }
-            }
-            out
-        }
-        Value::Seq(_) => {
-            let mut out = Node::seq();
-            for i in items(&n) {
-                out.push(pruned(i.clone()));
-            }
-            out
-        }
-        Value::Scalar(_) => n,
-    }
+/// The key values of a list entry, in the order of `key`. A missing key gives
+/// `InvalidValue` (RFC 6241 Appendix A `missing-element`).
+fn key_values(entry: &Node, keys: &[String], list: &Path) -> Result<Vec<(String, String)>> {
+    keys.iter()
+        .map(|k| match entry.get(k).and_then(Node::as_str) {
+            Some(v) => Ok((k.clone(), v.to_owned())),
+            None => Err(Error::InvalidValue(format!(
+                "{}: an entry without its key `{k}`",
+                list.to_slash()
+            ))),
+        })
+        .collect()
 }

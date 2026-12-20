@@ -92,13 +92,18 @@ is made ([crates-design.md](crates-design.md)).
      rest with `Merge` gives no `Edit`.
    - `None`: the nodes of the rest must exist. Each node of the rest that has no child in the
      rest gives an `Edit` `None` at its path. The keys of a list entry do not count as its
-     children. For example, the parent of a `delete` point gives a `None` edit.
+     children. For example, the parent of a `delete` point gives a `None` edit. A container
+     without `presence` gives no `None` edit, because it is not a stored node. It exists only
+     through its children (RFC 7950 §7.5.1).
+   - A container that is empty after its points are taken out is not sent. A presence
+     container stays, also when it is empty, because it is data by itself.
 6. The parent comes before the points below it. The `Edit` at `/` or the `None` edits come
    first. The entries of a list and the values of a leaf-list keep the order of the document.
    The children of a container or an entry are in the order of their names, because `Node`
    keeps a mapping sorted (my call). The edits of two different nodes do not depend on their
    order.
-7. The path of a list entry has the key values of the entry
+7. A list entry without one of its keys gives `InvalidValue` (RFC 6241 Appendix A
+   `missing-element`). The path of a list entry has the key values of the entry
    (`/interfaces/interface[name=eth0]`). The path of a leaf-list value is `[.=value]`. A
    value has the form that the decoder gives: the prefix of an identityref or an
    instance-identifier is the module name (O6).
@@ -125,7 +130,8 @@ Example. With `default` `Merge`:
 
 The hub `edit` gets the entry `none`. It has no payload. It changes nothing. If the node does
 not exist, the error is `missing` (`data-missing`). `Peer::edit` sends `EditOp::None` as this
-entry (built). The table of entries is in [ipc-design.md](ipc-design.md).
+entry (built). The table of entries is in [ipc-design.md](ipc-design.md). In an `owner`
+datastore, the peer must own the path of a `none` entry, as for the other entries.
 
 ## Tests
 
