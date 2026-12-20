@@ -166,7 +166,7 @@ fn from_xml_and_decode_xml_still_refuse_operation() {
     assert!(db.decode_xml("/", &xml).is_err());
 }
 
-// --- edits_of -----------------------------------------------------------------
+// --- edits_from_tree -----------------------------------------------------------------
 
 /// An edit with its YAML parsed, so that the comparison does not depend on the text.
 #[derive(Debug, PartialEq)]
@@ -182,7 +182,7 @@ fn e(op: EditOp, path: &str, yaml: Option<&str>) -> E {
 
 fn edits(s: &SchemaSet, body: &str, default: EditOp) -> Vec<E> {
     let tree = s.edit_tree_from_xml(&config(body)).unwrap();
-    s.edits_of(&tree, default)
+    s.edits_from_tree(&tree, default)
         .unwrap()
         .into_iter()
         .map(|x| {
@@ -334,7 +334,7 @@ fn the_edits_apply_to_a_yangdb() {
     db.edit("a", Store::Running, "/", start).unwrap();
     let s = schema("apply-edits");
     let tree = s.edit_tree_from_xml(&config(EXAMPLE)).unwrap();
-    let list = s.edits_of(&tree, EditOp::Merge).unwrap();
+    let list = s.edits_from_tree(&tree, EditOp::Merge).unwrap();
     db.apply("a", Store::Running, &list).unwrap();
     // `Yangdb::get` gives the value of a leaf
     let leaf = |db: &mut Yangdb, p: &str| db.get(Store::Running, p);
@@ -362,7 +362,7 @@ fn a_bad_default_is_an_invalid_value() {
     let tree = s.edit_tree_from_xml(&config(EXAMPLE)).unwrap();
     for op in [EditOp::Delete, EditOp::Create, EditOp::Remove] {
         assert!(
-            matches!(s.edits_of(&tree, op), Err(Error::InvalidValue(_))),
+            matches!(s.edits_from_tree(&tree, op), Err(Error::InvalidValue(_))),
             "{op:?}"
         );
     }
@@ -376,7 +376,7 @@ fn an_annotation_beside_operation_on_a_leaf_is_refused() {
         r#"<interface><name>eth0</name><alias nc:operation="create" a:last-modified="t1">a</alias></interface>"#,
     ] {
         let tree = s.edit_tree_from_xml(&config(body)).unwrap();
-        let e = s.edits_of(&tree, EditOp::Merge).unwrap_err();
+        let e = s.edits_from_tree(&tree, EditOp::Merge).unwrap_err();
         assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
     }
 }
@@ -424,14 +424,14 @@ fn default_none_gives_a_none_edit_for_each_deepest_node() {
         r#"<interfaces xmlns="urn:ifs" xmlns:nc="{NC}"><interface nc:operation="remove"><name>eth9</name></interface></interfaces>"#
     );
     let tree = s.edit_tree_from_xml(&xml).unwrap();
-    let got = s.edits_of(&tree, EditOp::None).unwrap();
+    let got = s.edits_from_tree(&tree, EditOp::None).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].op, EditOp::Remove);
     // a presence container gives one
     let xml =
         format!(r#"<sys xmlns="urn:ifs" xmlns:nc="{NC}"><p><x nc:operation="delete"/></p></sys>"#);
     let tree = s.edit_tree_from_xml(&xml).unwrap();
-    let got = s.edits_of(&tree, EditOp::None).unwrap();
+    let got = s.edits_from_tree(&tree, EditOp::None).unwrap();
     assert_eq!((got[0].op, got[0].path.as_str()), (EditOp::None, "/sys/p"));
 }
 
@@ -449,7 +449,7 @@ fn default_none_creates_the_first_entry_below_a_container() {
         r#"<sys xmlns="urn:ifs" xmlns:nc="{NC}"><l nc:operation="create"><k>n</k></l></sys>"#
     );
     let list = s
-        .edits_of(&s.edit_tree_from_xml(&xml).unwrap(), EditOp::None)
+        .edits_from_tree(&s.edit_tree_from_xml(&xml).unwrap(), EditOp::None)
         .unwrap();
     db.apply("a", Store::Running, &list).unwrap();
     assert_eq!(
@@ -463,7 +463,7 @@ fn an_empty_presence_container_stays() {
     let s = schema("presence");
     let xml = format!(r#"<sys xmlns="urn:ifs" xmlns:nc="{NC}"><p/></sys>"#);
     let tree = s.edit_tree_from_xml(&xml).unwrap();
-    let merge: Vec<_> = s.edits_of(&tree, EditOp::Merge).unwrap();
+    let merge: Vec<_> = s.edits_from_tree(&tree, EditOp::Merge).unwrap();
     assert_eq!(merge.len(), 1);
     assert_eq!(
         Node::from_yaml(merge[0].yaml.as_deref().unwrap()).unwrap(),
@@ -472,7 +472,7 @@ fn an_empty_presence_container_stays() {
     // in the payload of a point too
     let xml = format!(r#"<sys xmlns="urn:ifs" xmlns:nc="{NC}" nc:operation="replace"><p/></sys>"#);
     let tree = s.edit_tree_from_xml(&xml).unwrap();
-    let got = s.edits_of(&tree, EditOp::Merge).unwrap();
+    let got = s.edits_from_tree(&tree, EditOp::Merge).unwrap();
     assert_eq!(
         Node::from_yaml(got[0].yaml.as_deref().unwrap()).unwrap(),
         Node::from_yaml("p: {}").unwrap()
@@ -480,7 +480,7 @@ fn an_empty_presence_container_stays() {
     // an empty non-presence container gives nothing
     let xml = r#"<sys xmlns="urn:ifs"/>"#.to_string();
     let tree = s.edit_tree_from_xml(&xml).unwrap();
-    assert!(s.edits_of(&tree, EditOp::Merge).unwrap().is_empty());
+    assert!(s.edits_from_tree(&tree, EditOp::Merge).unwrap().is_empty());
 }
 
 #[test]
@@ -489,14 +489,14 @@ fn an_entry_without_its_key_is_an_invalid_value() {
     for default in [EditOp::Merge, EditOp::None] {
         let body = r#"<interface><description nc:operation="delete"/></interface>"#;
         let tree = s.edit_tree_from_xml(&config(body)).unwrap();
-        let e = s.edits_of(&tree, default).unwrap_err();
+        let e = s.edits_from_tree(&tree, default).unwrap_err();
         assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
     }
     let tree = s
         .edit_tree_from_xml(&config("<interface><mtu>1</mtu></interface>"))
         .unwrap();
     assert!(matches!(
-        s.edits_of(&tree, EditOp::Merge),
+        s.edits_from_tree(&tree, EditOp::Merge),
         Err(Error::InvalidValue(_))
     ));
 }
@@ -509,7 +509,7 @@ fn a_point_below_delete_or_remove_is_an_invalid_value() {
             r#"<interface nc:operation="{op}"><name>eth0</name><mtu nc:operation="merge">1</mtu></interface>"#
         );
         let tree = s.edit_tree_from_xml(&config(&body)).unwrap();
-        let e = s.edits_of(&tree, EditOp::Merge).unwrap_err();
+        let e = s.edits_from_tree(&tree, EditOp::Merge).unwrap_err();
         assert!(matches!(e, Error::InvalidValue(_)), "{op}: {e:?}");
     }
     // a point below merge, replace or create is allowed
@@ -522,7 +522,7 @@ fn a_point_on_a_key_leaf_is_an_invalid_value() {
     let s = schema("key-point");
     let body = r#"<interface><name nc:operation="delete">eth0</name></interface>"#;
     let tree = s.edit_tree_from_xml(&config(body)).unwrap();
-    let e = s.edits_of(&tree, EditOp::Merge).unwrap_err();
+    let e = s.edits_from_tree(&tree, EditOp::Merge).unwrap_err();
     assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
 }
 
@@ -540,7 +540,7 @@ fn a_none_edit_of_a_missing_node_fails() {
     let s = schema("none-missing-edits");
     let ok = config("<interface><name>eth0</name><enabled>false</enabled></interface>");
     let list = s
-        .edits_of(&s.edit_tree_from_xml(&ok).unwrap(), EditOp::None)
+        .edits_from_tree(&s.edit_tree_from_xml(&ok).unwrap(), EditOp::None)
         .unwrap();
     db.apply("a", Store::Running, &list).unwrap();
     // `none` does not write the value
@@ -548,7 +548,7 @@ fn a_none_edit_of_a_missing_node_fails() {
     assert_eq!(db.get(Store::Running, enabled).as_deref(), Some("true"));
     let missing = config("<interface><name>eth1</name><mtu>1</mtu></interface>");
     let list = s
-        .edits_of(&s.edit_tree_from_xml(&missing).unwrap(), EditOp::None)
+        .edits_from_tree(&s.edit_tree_from_xml(&missing).unwrap(), EditOp::None)
         .unwrap();
     let e = db.apply("a", Store::Running, &list).unwrap_err();
     assert!(matches!(e, Error::DataMissing(_)), "{e:?}");

@@ -66,14 +66,14 @@ impl SchemaSet {
 
     /// The edits of an edit tree. `default` is the `default-operation`: `Merge`, `Replace`
     /// or `None`.
-    pub fn edits_of(&self, tree: &Node, default: EditOp) -> Result<Vec<Edit>>;
+    pub fn edits_from_tree(&self, tree: &Node, default: EditOp) -> Result<Vec<Edit>>;
 }
 ```
 
 The code goes into `ydb/src/schema/`. So it moves with `SchemaSet` when the crate `ydb-schema`
 is made ([crates-design.md](crates-design.md)).
 
-### The rules of `edits_of`
+### The rules of `edits_from_tree`
 
 1. A node with the annotation is a point. Each point gives one `Edit` at its path, with the
    operation of the annotation.
@@ -145,11 +145,11 @@ does not give `exists`, and a `merge` point loses the old data below it. This oc
 
 | | Approach | Result |
 |---|---|---|
-| 1 | `edits_of` refuses a `delete`, `create` or `merge` point below `replace` | Little code, but a correct request fails. |
+| 1 | `edits_from_tree` refuses a `delete`, `create` or `merge` point below `replace` | Little code, but a correct request fails. |
 | 2 | `netconfd` reads the datastore with its version, makes the result, and writes one `replace` with `if_version` | The hub does not change. But `netconfd` reads the whole datastore, and it tries again after each change of another peer. |
 | **3 (owner, 2026-12-21)** | The hub `edit` has the option `before`: the hub judges each entry against the datastore before the `edit` | No read and no retry. The hub does it in one message. The hub `edit` gets a new option. |
 
-`netconfd` sends the edits of `edits_of` with `before`. The rules of `before` are in
+`netconfd` sends the edits of `edits_from_tree` with `before`. The rules of `before` are in
 [ipc-design.md](ipc-design.md), "`before`". `Peer::edit_with` sends it.
 
 ## Tests
@@ -159,7 +159,7 @@ for the hub entry, next to the tests of the hub `edit`.
 
 - The decoder: an `operation` on a container, a list entry, a leaf and a leaf-list value. A
   bad value, another NETCONF attribute, and `insert`. `from_xml` still refuses `operation`.
-- `edits_of`: the example above, `default` `Replace`, `default` `None`, a point below a
+- `edits_from_tree`: the example above, `default` `Replace`, `default` `None`, a point below a
   `delete`, a point on a key, the canonical key of an `identityref` key.
 - The hub `none`: an existing node gives no change. A missing node gives `missing`. The whole
   `edit` then changes nothing.

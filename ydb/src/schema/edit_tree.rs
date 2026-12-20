@@ -14,7 +14,7 @@ type Points = Vec<Edit>;
 impl SchemaSet {
     /// The edits of an edit tree. `default` is the `default-operation` of
     /// `<edit-config>`: `Merge`, `Replace` or `None` (RFC 6241 §7.2).
-    pub fn edits_of(&self, tree: &Node, default: EditOp) -> Result<Vec<Edit>> {
+    pub fn edits_from_tree(&self, tree: &Node, default: EditOp) -> Result<Vec<Edit>> {
         let mut points = Points::new();
         let rest = self.et_map(tree, (&self.roots, &[]), &Path::root(), None, &mut points)?;
         let mut out = Vec::new();
