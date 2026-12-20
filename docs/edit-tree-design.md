@@ -1,6 +1,7 @@
 # The edit tree: from the NETCONF `<config>` to a list of `Edit`
 
-Status: design (2026-12-20). Not built.
+Status: design, approved by the owner (2026-12-20). Not built. The tasks are in
+[edit-tree-plan.md](edit-tree-plan.md).
 
 `netconfd` gets `<edit-config>` with a `<config>` element. An element in `<config>` can have
 the NETCONF attribute `operation`. The hub takes an `edit` with a list of entries
