@@ -61,8 +61,8 @@ fn keyed_access_in_both_syntaxes() {
     assert_eq!(
         names,
         [
-            ".interfaces.interface[name=eth2]",
-            ".interfaces.interface[name=eth10]"
+            ".interfaces.interface[name=eth10]",
+            ".interfaces.interface[name=eth2]"
         ]
     );
     let all: Vec<String> = db
@@ -247,7 +247,7 @@ fn output_formats() {
     let yaml = db.dump("/").unwrap();
     assert!(yaml.starts_with("%TAG !ydb! "));
     assert!(
-        yaml.contains("interface: !ydb!list:name\n    - name: eth2\n"),
+        yaml.contains("interface: !ydb!list:name\n    - name: eth10\n"),
         "{yaml}"
     );
     assert!(
@@ -260,9 +260,9 @@ fn output_formats() {
     assert_eq!(copy.root(), db.root());
     // RFC 7951 JSON: lists are arrays, typed leaves have JSON types.
     let j = db.to_json(".interfaces").unwrap();
-    assert_eq!(j["interface"][1]["name"], "eth10");
-    assert_eq!(j["interface"][1]["mtu"], 1500);
-    assert_eq!(j["interface"][1]["enabled"], true);
+    assert_eq!(j["interface"][0]["name"], "eth10");
+    assert_eq!(j["interface"][0]["mtu"], 1500);
+    assert_eq!(j["interface"][0]["enabled"], true);
     assert_eq!(j["dns"][1], "8.8.8.8");
 }
 
@@ -279,7 +279,7 @@ fn serde_and_hooks() {
     let mut db = db();
     let ifs: Vec<Interface> = db.read(".interfaces.interface").unwrap();
     assert_eq!(
-        ifs[1],
+        ifs[0],
         Interface {
             name: "eth10".into(),
             mtu: Some(1500),
@@ -316,7 +316,62 @@ fn serde_and_hooks() {
         .into_iter()
         .map(|i| i.name)
         .collect();
-    assert_eq!(names, ["eth2", "eth5", "eth10"], "natural key order");
+    assert_eq!(names, ["eth10", "eth2", "eth5"], "byte order of the keys");
+}
+
+#[test]
+fn a_list_that_the_system_orders_is_a_sorted_mapping() {
+    // RFC 7950 §7.7.7: the system decides the order. ydb uses the byte order of the keys.
+    let mut db = Ydb::new("s");
+    db.define_list(".interfaces.interface", &["name"], false)
+        .unwrap();
+    for n in ["eth2", "eth10", "eth1"] {
+        db.set(&format!(".interfaces.interface[name={n}].mtu"), "1500")
+            .unwrap();
+    }
+    let list = db.root().at(".interfaces.interface").unwrap();
+    assert_eq!(list.kind(), ydb::Kind::Map);
+    let order: Vec<String> = db
+        .query(".interfaces.interface[].name")
+        .unwrap()
+        .iter()
+        .map(|(_, n)| n.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(order, ["eth1", "eth10", "eth2"]);
+}
+
+#[test]
+fn a_user_ordered_list_is_an_ordered_mapping() {
+    let mut db = Ydb::new("u");
+    db.define_list(".acl.rule", &["seq"], true).unwrap();
+    db.set(".acl.rule[seq=1].action", "permit").unwrap();
+    assert_eq!(db.root().at(".acl.rule").unwrap().kind(), ydb::Kind::OMap);
+}
+
+/// The time of one write of a list of `n` entries that the system orders.
+fn list_write_time(n: usize) -> std::time::Duration {
+    let mut yaml = String::from("interfaces:\n  interface:\n");
+    for i in 0..n {
+        yaml.push_str(&format!("    - name: if{i}\n      mtu: 1500\n"));
+    }
+    let mut db = Ydb::new("big");
+    db.define_list(".interfaces.interface", &["name"], false)
+        .unwrap();
+    let start = std::time::Instant::now();
+    db.write(&yaml).unwrap();
+    start.elapsed()
+}
+
+#[test]
+fn the_write_of_a_list_grows_with_the_number_of_entries_not_with_its_square() {
+    let small = list_write_time(1_000);
+    let large = list_write_time(4_000);
+    // 4 times the entries: about 4 times the time. The square gives about 16 times.
+    let ratio = large.as_secs_f64() / small.as_secs_f64();
+    assert!(
+        ratio < 8.0,
+        "{small:?} for 1,000 entries, {large:?} for 4,000"
+    );
 }
 
 #[test]

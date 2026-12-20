@@ -329,9 +329,14 @@ impl<'de> de::Deserializer<'de> for NodeDe<'de> {
             }
             .deserialize_any(v),
             // A YANG list reads as a sequence of its entries.
-            Value::OMap(m) if crate::yang::list_keys(self.0).is_some() => {
-                v.visit_seq(Items(m.values().collect::<Vec<_>>().into_iter()))
-            }
+            Value::Map(_) | Value::OMap(_) if crate::yang::list_keys(self.0).is_some() => v
+                .visit_seq(Items(
+                    self.0
+                        .children()
+                        .map(|(_, n)| n)
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                )),
             Value::Map(_) | Value::OMap(_) => v.visit_map(Entries {
                 it: entries(self.0).into_iter(),
                 value: None,
@@ -383,9 +388,14 @@ impl<'de> de::Deserializer<'de> for NodeDe<'de> {
         match &self.0.value {
             Value::Scalar(s) => ScalarDe { s, tag: None }.deserialize_seq(v),
             Value::Seq(q) => v.visit_seq(Items(q.iter().collect::<Vec<_>>().into_iter())),
-            Value::OMap(m) if crate::yang::list_keys(self.0).is_some() => {
-                v.visit_seq(Items(m.values().collect::<Vec<_>>().into_iter()))
-            }
+            Value::Map(_) | Value::OMap(_) if crate::yang::list_keys(self.0).is_some() => v
+                .visit_seq(Items(
+                    self.0
+                        .children()
+                        .map(|(_, n)| n)
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                )),
             // A set (or any mapping) read as a list gives its keys.
             Value::Map(_) | Value::OMap(_) => {
                 let keys: Vec<&str> = entries(self.0).into_iter().map(|(k, _)| k).collect();

@@ -270,7 +270,7 @@ mod tests {
         crate::yang::normalize(&mut n).unwrap();
         let out = n.to_yaml();
         assert!(out.starts_with("%TAG !ydb! "));
-        assert!(out.ends_with("e: !ydb!list:k []\nif: !ydb!list:name\n  - name: eth2\n  - name: eth10\n    mtu: 1\n"), "{out}");
+        assert!(out.ends_with("e: !ydb!list:k []\nif: !ydb!list:name\n  - name: eth10\n    mtu: 1\n  - name: eth2\n"), "{out}");
         let mut back = Node::from_yaml(&out).unwrap();
         crate::yang::normalize(&mut back).unwrap();
         assert_eq!(back, n);

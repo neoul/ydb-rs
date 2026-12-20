@@ -578,6 +578,9 @@ impl Node {
             (Some(Schema::List { keys, .. }), Value::OMap(m)) if !keys.is_empty() => {
                 return J::Array(m.values().map(Node::to_json).collect())
             }
+            (Some(Schema::List { keys, .. }), Value::Map(m)) if !keys.is_empty() => {
+                return J::Array(m.values().map(Node::to_json).collect())
+            }
             _ => {}
         }
         match &self.value {

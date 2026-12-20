@@ -174,6 +174,9 @@ pub(super) fn value_of(n: &Node) -> Value {
         node::Value::OMap(m) if matches!(n.schema(), Some(Tag::List { .. })) => {
             Value::List(m.values().map(value_of).collect())
         }
+        node::Value::Map(m) if matches!(n.schema(), Some(Tag::List { .. })) => {
+            Value::List(m.values().map(value_of).collect())
+        }
         node::Value::Map(m) => {
             Value::Map(m.iter().map(|(k, v)| (k.clone(), value_of(v))).collect())
         }

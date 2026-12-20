@@ -36,7 +36,6 @@
 //! or `/interfaces/interface[name=eth0]/mtu`.
 
 use crate::names::Names;
-use std::cmp::Ordering;
 
 use indexmap::IndexMap;
 
@@ -277,6 +276,11 @@ impl Schema {
     /// An empty node of this schema.
     pub fn empty_node(&self) -> Node {
         let n = match self {
+            // RFC 7950 §7.7.7: the system orders the list. ydb uses the byte order of the keys.
+            Schema::List {
+                user_ordered: false,
+                ..
+            } => Node::map(),
             Schema::List { .. } => Node::omap(),
             Schema::LeafList { .. } => Node::seq(),
             Schema::Leaf(_) => Node::null(),
@@ -391,76 +395,6 @@ pub(crate) fn new_entry(kv: &[(String, String)]) -> Node {
     e
 }
 
-/// Compare strings with digit runs compared by value (`eth2` < `eth10`).
-pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
-    loop {
-        match (x.first(), y.first()) {
-            (None, None) => return a.cmp(b),
-            (None, _) => return Ordering::Less,
-            (_, None) => return Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let lx = x.iter().take_while(|b| b.is_ascii_digit()).count();
-                let ly = y.iter().take_while(|b| b.is_ascii_digit()).count();
-                let (nx, ny) = (trim_zeros(&x[..lx]), trim_zeros(&y[..ly]));
-                let o = nx.len().cmp(&ny.len()).then_with(|| nx.cmp(ny));
-                if o != Ordering::Equal {
-                    return o;
-                }
-                x = &x[lx..];
-                y = &y[ly..];
-            }
-            (Some(c), Some(d)) => {
-                if c != d {
-                    return c.cmp(d);
-                }
-                x = &x[1..];
-                y = &y[1..];
-            }
-        }
-    }
-}
-
-fn trim_zeros(d: &[u8]) -> &[u8] {
-    let n = d.iter().take_while(|b| **b == b'0').count();
-    &d[n.min(d.len().saturating_sub(1))..]
-}
-
-/// Order of two internal entry keys (key by key, naturally).
-pub(crate) fn entry_cmp(a: &str, b: &str) -> Ordering {
-    let mut ia = a.split(KEY_SEP);
-    let mut ib = b.split(KEY_SEP);
-    loop {
-        match (ia.next(), ib.next()) {
-            (Some(x), Some(y)) => match natural_cmp(x, y) {
-                Ordering::Equal => continue,
-                o => return o,
-            },
-            (None, None) => return Ordering::Equal,
-            (None, _) => return Ordering::Less,
-            (_, None) => return Ordering::Greater,
-        }
-    }
-}
-
-/// Insert an entry into a list's storage at its place.
-pub(crate) fn insert_entry(
-    entries: &mut Names<IndexMap<String, Node>>,
-    user_ordered: bool,
-    k: String,
-    v: Node,
-) {
-    if user_ordered || entries.contains_key(&k) {
-        entries.insert(k, v);
-        return;
-    }
-    let pos = entries
-        .keys()
-        .position(|e| entry_cmp(e, &k) == Ordering::Greater)
-        .unwrap_or(entries.len());
-    entries.shift_insert(pos, k, v);
-}
-
 /// Bring a node (and its subtree) into the storage form its `!ydb!` tags
 /// call for: lists become entries keyed by key values, leaf-lists drop
 /// duplicates, typed leaves are validated.
@@ -517,10 +451,18 @@ pub(crate) fn normalize(node: &mut Node) -> Result<()> {
                 normalize(&mut e)?;
                 match entries.get_mut(&k) {
                     Some(existing) => merge_plain(existing, e),
-                    None => insert_entry(&mut entries, user_ordered, k, e),
+                    None => {
+                        entries.insert(k, e);
+                    }
                 }
             }
-            node.value = Value::OMap(entries);
+            // A list that the system orders is a sorted mapping: the byte order of the keys
+            // (RFC 7950 §7.7.7). A user-ordered list keeps the order of the entries.
+            node.value = if user_ordered {
+                Value::OMap(entries)
+            } else {
+                Value::Map(entries.into_iter().collect())
+            };
             Ok(())
         }
         Some(Schema::LeafList { .. }) => {
@@ -653,17 +595,6 @@ mod tests {
     }
 
     #[test]
-    fn natural_order() {
-        let mut v = vec!["eth10", "eth2", "eth1", "eth02", "a"];
-        v.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(v, ["a", "eth1", "eth02", "eth2", "eth10"]);
-        assert_eq!(
-            entry_cmp(&entry_key(["1", "b"]), &entry_key(["1", "a"])),
-            Ordering::Greater
-        );
-    }
-
-    #[test]
     fn normalize_list_forms() {
         let mut n = Node::from_yaml(
             "!ydb!list:name\n- {name: eth10, mtu: 1}\n- {name: eth2}\n- {name: eth10, up: true}\n",
@@ -671,7 +602,7 @@ mod tests {
         .unwrap();
         normalize(&mut n).unwrap();
         let keys: Vec<String> = n.children().map(|(k, _)| k.to_string()).collect();
-        assert_eq!(keys, ["eth2", "eth10"]);
+        assert_eq!(keys, ["eth10", "eth2"]); // byte order of the keys
         assert_eq!(n.get("eth10").unwrap().len(), 3); // duplicates merged
         let mut m = Node::from_yaml("!ydb!list:name\neth0: {mtu: 9}\n").unwrap();
         normalize(&mut m).unwrap();

@@ -83,7 +83,7 @@ YANG node type은 `!ydb!` tag로 YAML node에 붙습니다. `!!`는 YAML core sc
 |---|---|---|
 | container | 없음 또는 `!ydb!container` | mapping |
 | presence container | `!ydb!presence` | mapping |
-| list `key "name"` | `!ydb!list:name` | key 값으로 색인된 entry. 같은 key로 쓰면 merge, key 자연 정렬(`eth2` < `eth10`) |
+| list `key "name"` | `!ydb!list:name` | key 값으로 색인된 entry. 같은 key로 쓰면 merge. key의 byte 순서로 정렬(`eth10` < `eth2`, RFC 7950 §7.7.7.1) |
 | list `key "a b"` | `!ydb!list:a;b` | 다중 key |
 | list `ordered-by user` | `!ydb!user-list:name` | 삽입 순서 유지 |
 | leaf-list | `!ydb!leaf-list`, `!ydb!user-leaf-list` | 중복 값 없음, 값으로 삭제 |
