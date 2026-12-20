@@ -52,7 +52,6 @@ This is the index. Each topic has one document. The rules for documents are in
 | [yang-datastore-design.md](yang-datastore-design.md) | the store for YANG data (`Yangdb`) |
 | [yangdb-apply-design.md](yangdb-apply-design.md) | the edit operations for NETCONF and gNMI |
 | [edit-tree-design.md](edit-tree-design.md) | the NETCONF `<config>` with `operation` attributes: the edit tree and its list of `Edit` |
-| [edit-tree-plan.md](edit-tree-plan.md) | the tasks that build edit-tree-design.md (removed when they are done) |
 | [xpath-design.md](xpath-design.md) | XPath for `when` and `must`, and its cost |
 | [path-expressions.md](path-expressions.md) | how NETCONF, RESTCONF, gNMI and ydb-rs name a node |
 | [protocol-mapping.md](https://github.com/neoul/ydb-netconf/blob/main/docs/protocol-mapping.md) (in ydb-netconf) | NETCONF messages and the hub messages for them |
