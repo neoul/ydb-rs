@@ -1,5 +1,6 @@
 export type OnLost = "remove" | "stale" | "keep";
-export type Op = "merge" | "replace" | "create" | "delete" | "remove";
+/** "none" changes nothing, and the node must exist (RFC 6241 §7.2). */
+export type Op = "merge" | "replace" | "create" | "delete" | "remove" | "none";
 // "lost" and "connected" come only with the option `reconnect`. "owner" tells the state of
 // a claim of the peer. "refresh" asks for fresh data: write it, then respond
 // (docs/pull-read-design.md).
@@ -14,7 +15,7 @@ export type ErrorKind =
 
 // The values of ydbx.h are the positions in these lists.
 export const ON_LOST: readonly OnLost[] = ["remove", "stale", "keep"];
-export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remove"];
+export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remove", "none"];
 // null: the reply to a request, which is no event
 export const KINDS: readonly (Kind | null)[] = [
   "change", "event", "stale", "synced", "call", "cancelled", "error", null, "lost", "connected",

@@ -94,6 +94,9 @@ test("edit, delete and remove", async (t) => {
   const error = await refused(p.edit("main", changes, { ifVersion: version }), "remote", "version_mismatch");
   assert.equal(error.errorTag, "operation-failed");
   await refused(p.edit("main", [{ op: "create", path: "/x/a", yaml: "1" }]), "remote", "exists");
+  // "none" changes nothing, and the node must exist (RFC 6241 §7.2)
+  await p.edit("main", [{ op: "none", path: "/x/a" }]);
+  await refused(p.edit("main", [{ op: "none", path: "/x/none" }]), "remote", "missing");
   await refused(p.edit("main", [{ op: "other" as never, path: "/x" }]), "invalid");
   await p.delete("main", "/x/a");
   await refused(p.delete("main", "/x/a"), "remote", "missing");

@@ -51,6 +51,9 @@ int main() {
         CHECK(std::string(e.what()).find("version_mismatch") != std::string::npos);
     }
     THROWS(p.edit("main", {{ydbx::Op::Create, "/x/a", "1"}}), ydbx::Remote, "exists");
+    // `None` changes nothing, and the node must exist (RFC 6241 §7.2)
+    p.edit("main", {{ydbx::Op::None, "/x/a", std::nullopt}});
+    THROWS(p.edit("main", {{ydbx::Op::None, "/x/none", std::nullopt}}), ydbx::Remote, "missing");
     p.erase("main", "/x/a");
     THROWS(p.erase("main", "/x/a"), ydbx::Remote, "missing");
     p.remove("main", "/x/a");

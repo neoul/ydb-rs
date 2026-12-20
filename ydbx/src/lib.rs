@@ -496,6 +496,7 @@ unsafe fn change(c: &ydbx_change) -> Result<Edit, Fail> {
         2 => EditOp::Create,
         3 => EditOp::Delete,
         4 => EditOp::Remove,
+        5 => EditOp::None,
         o => return Err(invalid(format!("unknown edit operation {o}"))),
     };
     let path = text(c.path, "path")?;

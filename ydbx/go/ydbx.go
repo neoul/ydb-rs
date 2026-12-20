@@ -123,9 +123,11 @@ const (
 	OpCreate  Op = C.YDBX_EDIT_CREATE
 	OpDelete  Op = C.YDBX_EDIT_DELETE
 	OpRemove  Op = C.YDBX_EDIT_REMOVE
+	// OpNone changes nothing, and the node must exist (RFC 6241 §7.2).
+	OpNone Op = C.YDBX_EDIT_NONE
 )
 
-// Change is one change of an Edit. OpDelete and OpRemove need no YAML.
+// Change is one change of an Edit. OpDelete, OpRemove and OpNone need no YAML.
 type Change struct {
 	Op   Op
 	Path string
@@ -510,7 +512,7 @@ func (p *Peer) start(ctx context.Context, r Request,
 	for i, c := range r.Changes {
 		to := &unsafe.Slice(changes, len(r.Changes))[i]
 		to.op, to.path = C.int(c.Op), s.add(c.Path)
-		if c.YAML != "" || (c.Op != OpDelete && c.Op != OpRemove) {
+		if c.YAML != "" || (c.Op != OpDelete && c.Op != OpRemove && c.Op != OpNone) {
 			to.yaml = s.add(c.YAML)
 		}
 	}
@@ -805,7 +807,7 @@ func (p *Peer) Edit(datastore string, changes []Change, opts ...EditOption) erro
 	list := make([]C.ydbx_change, len(changes))
 	for i, c := range changes {
 		list[i] = C.ydbx_change{op: C.int(c.Op), path: s.add(c.Path)}
-		if c.YAML != "" || (c.Op != OpDelete && c.Op != OpRemove) {
+		if c.YAML != "" || (c.Op != OpDelete && c.Op != OpRemove && c.Op != OpNone) {
 			list[i].yaml = s.add(c.YAML)
 		}
 	}

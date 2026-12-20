@@ -96,6 +96,10 @@ class DataTest(HubTest):
         self.assertEqual(e.error_tag, "operation-failed")
         self.refused(ydbx.Remote, "exists", p.edit, "main",
                      [ydbx.Change("create", "/x/a", "1")])
+        # `none` changes nothing, and the node must exist (RFC 6241 §7.2)
+        p.edit("main", [ydbx.Change("none", "/x/a")])
+        self.refused(ydbx.Remote, "missing", p.edit, "main",
+                     [ydbx.Change("none", "/x/none")])
         with self.assertRaises(ydbx.Invalid):
             p.edit("main", [ydbx.Change("insert", "/x/a", "1")])
         p.delete("main", "/x/a")

@@ -138,6 +138,10 @@ func TestEditDeleteAndRemove(t *testing.T) {
 	}
 	create := []ydbx.Change{{Op: ydbx.OpCreate, Path: "/x/a", YAML: "1"}}
 	refused(t, p.Edit("main", create), ydbx.ErrRemote, "exists")
+	// OpNone changes nothing, and the node must exist (RFC 6241 §7.2)
+	ok(t, p.Edit("main", []ydbx.Change{{Op: ydbx.OpNone, Path: "/x/a"}}))
+	refused(t, p.Edit("main", []ydbx.Change{{Op: ydbx.OpNone, Path: "/x/none"}}), ydbx.ErrRemote,
+		"missing")
 	refused(t, p.Edit("main", []ydbx.Change{{Op: ydbx.Op(9), Path: "/x"}}), ydbx.ErrInvalid, "")
 	ok(t, p.Delete("main", "/x/a"))
 	refused(t, p.Delete("main", "/x/a"), ydbx.ErrRemote, "missing")
