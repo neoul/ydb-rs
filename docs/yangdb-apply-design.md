@@ -166,3 +166,7 @@ The mapping of the protocols is in [datastores.md](datastores.md), section 3.
   look at the rules about origins (CLI, native, OpenConfig) of the `union_replace` document
   §5.3, because ydb has one data tree.
 - O6: the NETCONF side (`netconfd`) and the gNMI side (`gnmid`) do not exist. 
+- O7: an `insert` (RFC 7950 §7.8.6) copies the whole tree of the datastore for each placed
+  entry (`place` in `ydb/src/yangdb.rs`). Then it moves the entry in the list, which takes
+  time in proportion to the size of the list. With a large datastore, one `insert` costs the
+  size of all the data, not the size of the list. This is not measured.
