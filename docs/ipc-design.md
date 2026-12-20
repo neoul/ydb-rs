@@ -188,6 +188,7 @@ edits:                  # all of them apply, or none
 | `create` | needed | as `merge`, but there must be nothing at the path | `exists` |
 | `delete` | none | delete the node, which must exist | `missing` |
 | `remove` | none | delete the node if it exists | |
+| `none` | none | change nothing. The node must exist ([edit-tree-design.md](edit-tree-design.md)) | `missing` |
 
 In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
 them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.

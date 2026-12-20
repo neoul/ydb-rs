@@ -710,6 +710,8 @@ impl TreeStore {
                 EditKind::Create if there => return Err(EditError::Exists(to_string(path))),
                 EditKind::Delete if !there => return Err(EditError::Missing(to_string(path))),
                 EditKind::Remove if !there => continue,
+                EditKind::None if !there => return Err(EditError::Missing(to_string(path))),
+                EditKind::None => continue,
                 _ => {}
             }
             if let Some(u) = undo.as_deref_mut() {

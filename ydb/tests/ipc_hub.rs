@@ -411,17 +411,18 @@ fn a_peer_makes_several_changes_at_once_or_none() {
     // so does `delete` of what is not there
     assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "missing");
 
-    // a datastore without a schema has no `insert` and the hub has no `none`
+    // a datastore without a schema has no `insert`
     let insert = [Edit::merge("/a/z", "3").with_insert(Insert::First)];
     assert!(matches!(
         p.edit("main", &insert, false),
         Err(Error::InvalidValue(_))
     ));
-    let none = [Edit::none("/a")];
-    assert!(matches!(
-        p.edit("main", &none, false),
-        Err(Error::InvalidValue(_))
-    ));
+    // `none` changes nothing, and the node must exist (RFC 6241 §7.2)
+    p.edit("main", &[Edit::none("/a")], false).unwrap();
+    assert_eq!(p.get("main", "/a").unwrap().yaml.unwrap(), after);
+    let edits = [Edit::merge("/a/z", "3"), Edit::none("/a/nothing")];
+    assert_eq!(code(p.edit("main", &edits, false).unwrap_err()), "missing");
+    assert_eq!(p.get("main", "/a/z").unwrap().yaml, None);
 }
 
 #[test]

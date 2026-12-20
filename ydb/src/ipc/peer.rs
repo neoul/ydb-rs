@@ -2150,7 +2150,7 @@ fn changes(edits: &[Edit]) -> Result<Vec<Change>> {
             EditOp::Create => EditKind::Create,
             EditOp::Delete => EditKind::Delete,
             EditOp::Remove => EditKind::Remove,
-            EditOp::None => return Err(Error::InvalidValue("the hub has no `none` edit".into())),
+            EditOp::None => EditKind::None,
         };
         if e.insert.is_some() {
             return Err(Error::InvalidValue(

@@ -1483,6 +1483,37 @@ fn an_edit_with_one_bad_entry_changes_nothing_and_tells_nobody() {
 }
 
 #[test]
+fn a_none_entry_changes_nothing_and_needs_the_node() {
+    let (mut s, p, ui) = watched();
+    let before = content_of(&mut s, p, "/a");
+    s.ask(
+        p,
+        Some(3),
+        edit("main", vec![change(EditKind::None, "/a/x", None)], false),
+    );
+    s.ack_ok(p, 3);
+    s.none(ui);
+    assert_eq!(content_of(&mut s, p, "/a"), before);
+    // a missing node refuses the whole edit
+    let edits = vec![merge("/a/z", "3"), change(EditKind::None, "/a/none", None)];
+    s.ask(p, Some(4), edit("main", edits, false));
+    assert_eq!(s.ack_err(p, 4), Code::Missing);
+    assert_eq!(content_of(&mut s, p, "/a"), before);
+    s.none(ui);
+    // as `delete`, a `none` entry has no payload
+    s.ask(
+        p,
+        Some(5),
+        edit(
+            "main",
+            vec![change(EditKind::None, "/a/x", Some("1"))],
+            false,
+        ),
+    );
+    assert_eq!(s.ack_err(p, 5), Code::BadValue);
+}
+
+#[test]
 fn an_edit_needs_entries_with_the_right_fields_and_one_owner_for_all_paths() {
     let (mut s, p, ui) = watched();
     for (id, edits) in [

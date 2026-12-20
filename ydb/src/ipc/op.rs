@@ -46,15 +46,18 @@ pub(crate) enum EditKind {
     Delete,
     /// Delete the node at the path if it exists.
     Remove,
+    /// Change nothing. The node at the path must exist (RFC 6241 §7.2).
+    None,
 }
 
 impl EditKind {
-    const ALL: [EditKind; 5] = [
+    const ALL: [EditKind; 6] = [
         EditKind::Merge,
         EditKind::Replace,
         EditKind::Create,
         EditKind::Delete,
         EditKind::Remove,
+        EditKind::None,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -64,6 +67,7 @@ impl EditKind {
             EditKind::Create => "create",
             EditKind::Delete => "delete",
             EditKind::Remove => "remove",
+            EditKind::None => "none",
         }
     }
 
@@ -252,7 +256,7 @@ fn change_from(v: &Value) -> Result<Change, String> {
         .into_iter()
         .find(|k| k.as_str() == edit)
         .ok_or_else(|| {
-            format!("`edit` is merge, replace, create, delete or remove, not `{edit}`")
+            format!("`edit` is merge, replace, create, delete, remove or none, not `{edit}`")
         })?;
     Ok(Change {
         kind,

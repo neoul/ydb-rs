@@ -118,9 +118,8 @@ Example. With `default` `Merge`:
 ### The hub entry `none`
 
 The hub `edit` gets the entry `none`. It has no payload. It changes nothing. If the node does
-not exist, the error is `missing` (`data-missing`). Today `Peer` refuses `EditOp::None` with
-"the hub has no `none` edit". After the change, `Peer` sends it. The table of entries is in
-[ipc-design.md](ipc-design.md).
+not exist, the error is `missing` (`data-missing`). `Peer::edit` sends `EditOp::None` as this
+entry (built). The table of entries is in [ipc-design.md](ipc-design.md).
 
 ## Tests
 
@@ -141,3 +140,4 @@ for the hub entry, next to the tests of the hub `edit`.
   the tree for each `insert`) comes first.
 - O2: the errors have no `error-info` (`bad-attribute`, `bad-element`, RFC 6241 Appendix A).
 - O3: the JSON form of the edit tree (RFC 7952 §5.2, for RESTCONF) is not built.
+- O4: `ydbx` and the bindings have no `none` entry. Their list of operations ends at `remove`.
