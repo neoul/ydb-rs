@@ -10,6 +10,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- The hub `edit` has the option `before`. With it, the hub judges each entry against the datastore before the `edit`: `create` gives `exists` and `delete` or `none` gives `missing` by the data before the `edit`, and a `merge` below an earlier `replace` keeps the old data at its path. So the edits of `<edit-config>` with a `replace` and points below it give the result of RFC 6241 §7.2. `Peer::edit_with` sends it, with `EditOptions` (`ignore`, `if_version`, `before`). `Request::Edit` has the field `before`. A peer without a connection refuses `before` with `NotConnected` (docs/ipc-design.md).
+
 - `SchemaSet::edit_tree_from_xml` reads the children of the NETCONF `<config>`. The attribute `operation` becomes the annotation `ietf-netconf:operation`. A bad value gives `BadAttribute`, and another NETCONF attribute or `insert` gives `UnknownAttribute`. `SchemaSet::edits_of` makes the list of `Edit` of that tree for the `default-operation` `merge`, `replace` or `none`. A point below `delete` or `remove`, and a point on a key, give `InvalidValue` (RFC 6241 §7.2, RFC 7952 §1, docs/edit-tree-design.md).
 
 - The hub `edit` has the entry `none`. It changes nothing, and the node at its path must exist, else the whole `edit` fails with `missing` (RFC 6241 §7.2). `Peer::edit` sends `EditOp::None` and no longer refuses it. `ydbx` and the bindings do not have it yet (docs/edit-tree-design.md).

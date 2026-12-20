@@ -395,6 +395,7 @@ fn merge(path: &str, yaml: &str) -> Change {
 
 fn edit(datastore: &str, edits: Vec<Change>, ignore: bool) -> Operation {
     Operation::Edit {
+        before: false,
         if_version: None,
         datastore: datastore.into(),
         edits,
@@ -3526,4 +3527,127 @@ fn import_only_modules_and_deviations_follow_rfc_8525() {
     let want =
         v("[{name: b, revision: 2020-01-01, namespace: urn:b}, {name: dv, namespace: urn:dv}]");
     assert_eq!(import_only, want.as_list().unwrap());
+}
+
+fn edit_before(edits: Vec<Change>, before: bool) -> Operation {
+    let Operation::Edit {
+        datastore,
+        edits,
+        ack,
+        ignore,
+        if_version,
+        ..
+    } = edit("main", edits, false)
+    else {
+        unreachable!()
+    };
+    Operation::Edit {
+        datastore,
+        edits,
+        ack,
+        ignore,
+        if_version,
+        before,
+    }
+}
+
+/// `/a` is `x: 1, y: 2, b: {c: 1, d: 2}`.
+fn with_b() -> (Sim, u64) {
+    let (mut s, p, _) = watched();
+    s.write(p, Some(2), "/a/b", "c: 1\nd: 2");
+    s.ack_ok(p, 2);
+    (s, p)
+}
+
+#[test]
+fn with_before_a_delete_below_a_replace_finds_the_old_node() {
+    let replace = || change(EditKind::Replace, "/a", Some("z: 3"));
+    let delete = || change(EditKind::Delete, "/a/x", None);
+    let (mut s, p) = with_b();
+    s.ask(p, Some(3), edit_before(vec![replace(), delete()], false));
+    assert_eq!(s.ack_err(p, 3), Code::Missing);
+    s.ask(p, Some(4), edit_before(vec![replace(), delete()], true));
+    s.ack_ok(p, 4);
+    assert_eq!(content_of(&mut s, p, "/a/x"), None);
+    assert_eq!(content_of(&mut s, p, "/a/z"), Some(v("3")));
+    // a node that was not there before the edit is missing, also with `before`
+    let (mut s, p) = with_b();
+    let edits = vec![
+        change(EditKind::Create, "/a/n", Some("1")),
+        change(EditKind::Delete, "/a/n", None),
+    ];
+    s.ask(p, Some(3), edit_before(edits, true));
+    assert_eq!(s.ack_err(p, 3), Code::Missing);
+    assert_eq!(content_of(&mut s, p, "/a/x"), Some(v("1")));
+}
+
+#[test]
+fn with_before_a_create_below_a_replace_finds_the_old_node() {
+    let replace = || change(EditKind::Replace, "/a", Some("z: 3"));
+    let create = |path: &str| change(EditKind::Create, path, Some("9"));
+    let (mut s, p) = with_b();
+    s.ask(
+        p,
+        Some(3),
+        edit_before(vec![replace(), create("/a/x")], false),
+    );
+    s.ack_ok(p, 3);
+    let (mut s, p) = with_b();
+    s.ask(
+        p,
+        Some(3),
+        edit_before(vec![replace(), create("/a/x")], true),
+    );
+    assert_eq!(s.ack_err(p, 3), Code::Exists);
+    assert_eq!(content_of(&mut s, p, "/a/x"), Some(v("1")));
+    s.ask(
+        p,
+        Some(4),
+        edit_before(vec![replace(), create("/a/n")], true),
+    );
+    s.ack_ok(p, 4);
+    assert_eq!(content_of(&mut s, p, "/a/n"), Some(v("9")));
+    assert_eq!(content_of(&mut s, p, "/a/x"), None);
+}
+
+#[test]
+fn with_before_a_none_below_a_replace_finds_the_old_node() {
+    let replace = || change(EditKind::Replace, "/a", Some("z: 3"));
+    let none = |path: &str| change(EditKind::None, path, None);
+    let (mut s, p) = with_b();
+    s.ask(
+        p,
+        Some(3),
+        edit_before(vec![replace(), none("/a/x")], false),
+    );
+    assert_eq!(s.ack_err(p, 3), Code::Missing);
+    s.ask(p, Some(4), edit_before(vec![replace(), none("/a/x")], true));
+    s.ack_ok(p, 4);
+    assert_eq!(content_of(&mut s, p, "/a/z"), Some(v("3")));
+    s.ask(p, Some(5), edit_before(vec![none("/a/n")], true));
+    assert_eq!(s.ack_err(p, 5), Code::Missing);
+}
+
+#[test]
+fn with_before_a_merge_below_a_replace_keeps_the_old_data() {
+    let edits = || {
+        vec![
+            change(EditKind::Replace, "/a", Some("z: 3")),
+            merge("/a/b", "c: 5"),
+        ]
+    };
+    let (mut s, p) = with_b();
+    s.ask(p, Some(3), edit_before(edits(), false));
+    s.ack_ok(p, 3);
+    assert_eq!(content_of(&mut s, p, "/a/b/d"), None);
+    let (mut s, p) = with_b();
+    s.ask(p, Some(3), edit_before(edits(), true));
+    s.ack_ok(p, 3);
+    assert_eq!(content_of(&mut s, p, "/a/b/c"), Some(v("5")));
+    assert_eq!(content_of(&mut s, p, "/a/b/d"), Some(v("2")));
+    assert_eq!(content_of(&mut s, p, "/a/x"), None);
+    // a merge that is not below a replace merges with the data that is there now
+    s.ask(p, Some(4), edit_before(vec![merge("/a/b", "e: 7")], true));
+    s.ack_ok(p, 4);
+    assert_eq!(content_of(&mut s, p, "/a/b/c"), Some(v("5")));
 }

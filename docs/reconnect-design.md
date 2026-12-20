@@ -133,7 +133,7 @@ returns `Ok`, if all of these are true:
 
 - the option `reconnect` is on, and the connection is lost,
 - each path of the edit is in a claim whose data the peer holds,
-- the edit has no `if_version`.
+- the edit has no `if_version` and no `before` ([ipc-design.md](ipc-design.md)).
 
 If not, the function gives `NotConnected`, as do `get`, `call`, `send_event`, `claim`,
 `subscribe` and each other request.
@@ -190,7 +190,7 @@ pointer from `ydbx_id` before the loss stays valid until `ydbx_close`.
 `ydb/tests/ipc_reconnect.rs` has the tests, with a real hub that stops and starts again.
 The main tests compare `read` of the provider with `get` of the hub after a loss, writes
 during the loss, and the restore. They run with a hub that kept its data and with a hub
-that lost it. Failure cases: a write outside a held claim, a write with `if_version`, a new
+that lost it. Failure cases: a write outside a held claim, a write with `if_version` or `before`, a new
 list as a sequence, a value that the schema refuses at the restore, another owner at the
 restore, a datastore that is gone, and a peer without the option. `libydbx` and each
 package have one test of a peer that connects again and one of a peer without the option

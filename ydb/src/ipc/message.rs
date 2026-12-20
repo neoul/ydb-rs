@@ -582,6 +582,7 @@ mod tests {
             payload,
         };
         let edit = |edits, ack, ignore| Operation::Edit {
+            before: ignore,
             if_version: None,
             datastore: "main".into(),
             edits,
@@ -629,6 +630,7 @@ mod tests {
                         change(EditKind::Create, Some(Value::scalar("2"))),
                         change(EditKind::Delete, None),
                         change(EditKind::Remove, None),
+                        change(EditKind::None, None),
                     ],
                     Ack::End2End,
                     true,
@@ -844,6 +846,7 @@ mod tests {
         let request = request(
             Some(1),
             Operation::Edit {
+                before: false,
                 if_version: None,
                 datastore: "main".into(),
                 edits: vec![Change {
@@ -868,6 +871,7 @@ mod tests {
             "type: request\nop: claim\ndatastore: main\npath: /a\npriority: high\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\non_lost: forget\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\npreempt: maybe\n",
+            "type: request\nop: edit\ndatastore: main\nedits: []\nbefore: maybe\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\nrestore: 1\n",
             "type: request\nop: claim\ndatastore: main\npath: /a\nrefresh_ms: soon\n",
             "type: request\nid: 1\nop: get\ndatastore: main\npath: /a\ntimeout_ms: -1\n",

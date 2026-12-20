@@ -172,6 +172,7 @@ fn merge(path: &str, yaml: &str) -> Request {
         edits: vec![Edit::merge(path, yaml)],
         ignore: false,
         if_version: None,
+        before: false,
     }
 }
 

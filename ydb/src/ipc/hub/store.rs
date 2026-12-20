@@ -143,13 +143,16 @@ pub(crate) trait Backend: Send {
     fn get(&mut self, path: &[String]) -> Option<Value>;
     /// Apply all the entries in their order, or none of them.
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
-        self.edit_owned(entries, None)
+        self.edit_owned(entries, None, false)
     }
-    /// As `edit`. With a guard, an entry changes only the data of its owner.
+    /// As `edit`. With a guard, an entry changes only the data of its owner. With
+    /// `before`, each entry is judged against the tree before the edit
+    /// (docs/ipc-design.md).
     fn edit_owned(
         &mut self,
         entries: &[Entry],
         guard: Option<&Guard>,
+        before: bool,
     ) -> Result<Vec<Done>, EditError>;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
@@ -697,25 +700,72 @@ impl TreeStore {
         Ok(())
     }
 
+    /// With `before`, check each entry against the tree before the edit (RFC 6241 §7.2).
+    /// The result has, for each entry, the old data that a `merge` below an earlier
+    /// `replace` writes back first.
+    fn judge_before(&mut self, entries: &[Entry]) -> Result<Vec<Option<Value>>, EditError> {
+        let mut old = Vec::new();
+        for (i, (kind, path, _)) in entries.iter().enumerate() {
+            let replaced = || {
+                entries[..i]
+                    .iter()
+                    .any(|(k, p, _)| *k == EditKind::Replace && starts_with(path, p))
+            };
+            let value = match kind {
+                EditKind::Create | EditKind::Delete | EditKind::None => self.get(path),
+                EditKind::Merge if replaced() => self.get(path),
+                _ => None,
+            };
+            match kind {
+                EditKind::Create if value.is_some() => {
+                    return Err(EditError::Exists(to_string(path)))
+                }
+                EditKind::Delete | EditKind::None if value.is_none() => {
+                    return Err(EditError::Missing(to_string(path)))
+                }
+                _ => {}
+            }
+            old.push(value.filter(|_| *kind == EditKind::Merge));
+        }
+        Ok(old)
+    }
+
     fn apply(
         &mut self,
         entries: &[Entry],
         mut undo: Option<&mut Vec<Undo>>,
         guard: Option<&Guard>,
+        before: bool,
     ) -> Result<Vec<Done>, EditError> {
         let mut done = Vec::new();
-        for (kind, path, value) in entries {
+        let old = if before {
+            self.judge_before(entries)?
+        } else {
+            Vec::new()
+        };
+        for (i, (kind, path, value)) in entries.iter().enumerate() {
             let there = self.get(path).is_some();
             match kind {
-                EditKind::Create if there => return Err(EditError::Exists(to_string(path))),
-                EditKind::Delete if !there => return Err(EditError::Missing(to_string(path))),
-                EditKind::Remove if !there => continue,
-                EditKind::None if !there => return Err(EditError::Missing(to_string(path))),
+                EditKind::Create if there && !before => {
+                    return Err(EditError::Exists(to_string(path)))
+                }
+                EditKind::Delete | EditKind::None if !there && !before => {
+                    return Err(EditError::Missing(to_string(path)))
+                }
+                EditKind::Delete | EditKind::Remove if !there => continue,
                 EditKind::None => continue,
                 _ => {}
             }
             if let Some(u) = undo.as_deref_mut() {
                 u.push(Undo::note(self.db.root(), path));
+            }
+            if let Some(Some(v)) = old.get(i) {
+                self.put(path, v)?;
+                done.push(Done {
+                    path: path.clone(),
+                    delete: false,
+                    payload: Some(v.clone()),
+                });
             }
             if let Some(g) = guard.filter(|g| (g.zone)(path) == Zone::Mixed) {
                 self.apply_owned(&(*kind, path.clone(), value.clone()), there, g, &mut done)?;
@@ -860,6 +910,7 @@ impl Backend for TreeStore {
         &mut self,
         entries: &[Entry],
         guard: Option<&Guard>,
+        before_edit: bool,
     ) -> Result<Vec<Done>, EditError> {
         // One merge, create, delete or remove changes the tree once or not at all.
         // More than that can fail half way, so note what each entry can change.
@@ -891,7 +942,7 @@ impl Backend for TreeStore {
         let before = places
             .as_deref()
             .map_or_else(Vec::new, |p| self.config_at_places(p));
-        let mut r = self.apply(entries, notes, guard);
+        let mut r = self.apply(entries, notes, guard, before_edit);
         if full {
             r = r.and_then(|mut done| {
                 self.check_all(copy.as_ref(), &mut done)?;

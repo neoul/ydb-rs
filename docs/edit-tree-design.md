@@ -133,6 +133,24 @@ not exist, the error is `missing` (`data-missing`). `Peer::edit` sends `EditOp::
 entry (built). The table of entries is in [ipc-design.md](ipc-design.md). In an `owner`
 datastore, the peer must own the path of a `none` entry, as for the other entries.
 
+### Points below `replace`
+
+RFC 6241 §7.2 judges `create` and `delete` against the datastore before the request. A `merge`
+merges with the data at the same level in the datastore. The list of `Edit` has a `replace`
+before the points below it (rule 6). If the hub applies the entries one after the other, the
+`replace` deletes the old data first. Then a `delete` point gives `missing`, a `create` point
+does not give `exists`, and a `merge` point loses the old data below it. This occurs with
+`default` `Replace` and below a `replace` point.
+
+| | Approach | Result |
+|---|---|---|
+| 1 | `edits_of` refuses a `delete`, `create` or `merge` point below `replace` | Little code, but a correct request fails. |
+| 2 | `netconfd` reads the datastore with its version, makes the result, and writes one `replace` with `if_version` | The hub does not change. But `netconfd` reads the whole datastore, and it tries again after each change of another peer. |
+| **3 (owner, 2026-12-21)** | The hub `edit` has the option `before`: the hub judges each entry against the datastore before the `edit` | No read and no retry. The hub does it in one message. The hub `edit` gets a new option. |
+
+`netconfd` sends the edits of `edits_of` with `before`. The rules of `before` are in
+[ipc-design.md](ipc-design.md), "`before`". `Peer::edit_with` sends it.
+
 ## Tests
 
 Each rule gets a success case and a failure case. The tests are in `ydb/tests/edit_tree.rs` and,
@@ -144,6 +162,8 @@ for the hub entry, next to the tests of the hub `edit`.
   `delete`, a point on a key, the canonical key of an `identityref` key.
 - The hub `none`: an existing node gives no change. A missing node gives `missing`. The whole
   `edit` then changes nothing.
+- The hub `before`: a `delete`, a `create`, a `none` and a `merge` below a `replace`, with and
+  without `before`. A peer without a connection refuses `before`.
 
 ## Remaining work
 
@@ -152,8 +172,10 @@ for the hub entry, next to the tests of the hub `edit`.
   the tree for each `insert`) comes first.
 - O2: the errors have no `error-info` (`bad-attribute`, `bad-element`, RFC 6241 Appendix A).
 - O3: the JSON form of the edit tree (RFC 7952 §5.2, for RESTCONF) is not built.
-- O4: `ydbx` and the bindings have no `none` entry. Their list of operations ends at `remove`.
+- O4: `ydbx` and the bindings have no option `before`.
 - O5: a point on a leaf or on a leaf-list value cannot have another annotation (rule 2). The
   hub `edit` has no place for the annotations of a scalar payload.
 - O6: a key value in a path is not made canonical beyond the prefixes. A number with a
   leading zero (`007`) stays as it is written (RFC 7950 §9.2.2).
+- O7: `Yangdb::apply` has no `before`. It applies the edits one after the other. So the edits
+  of a `replace` with points below it give the result of the standard only through the hub.

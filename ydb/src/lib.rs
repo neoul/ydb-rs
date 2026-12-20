@@ -56,7 +56,7 @@ pub use error::{Error, ErrorDetail, Layer, Result};
 pub use ipc::addr::Address;
 pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, PersistThread, SchemaSpec};
 pub use ipc::peer::{
-    Answer, Content, DatastoreInfo, Incoming, IncomingCall, Library, LibraryDatastore,
+    Answer, Content, DatastoreInfo, EditOptions, Incoming, IncomingCall, Library, LibraryDatastore,
     LibraryModule, LibrarySchema, ModuleText, Peer, PeerOptions, PeerSummary, ReplyError, Request,
     SubOptions,
 };

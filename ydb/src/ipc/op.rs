@@ -130,6 +130,8 @@ pub(crate) enum Operation {
         ignore: bool,
         /// Refuse the edit if the datastore does not have this version.
         if_version: Option<String>,
+        /// Judge each entry against the datastore before the edit (RFC 6241 §7.2).
+        before: bool,
     },
     /// Take care of a path (and everything below it).
     Claim {
@@ -345,6 +347,7 @@ impl Operation {
                 revision: opt_text(v, "revision")?,
             },
             "edit" => Operation::Edit {
+                before: flag(v, "before")?.unwrap_or(false),
                 datastore: datastore()?,
                 if_version: opt_text(v, "if_version")?,
                 edits: v
@@ -497,8 +500,12 @@ impl Operation {
                 ack,
                 ignore,
                 if_version,
+                before,
             } => {
                 m.push(s("datastore", datastore));
+                if *before {
+                    m.push(s("before", "true"));
+                }
                 if let Some(v) = if_version {
                     m.push(s("if_version", v));
                 }

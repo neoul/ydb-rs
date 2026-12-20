@@ -338,7 +338,7 @@ pub enum Request {
         /// The datastore of the hub.
         datastore: String,
     },
-    /// [`Peer::edit`], and [`Peer::edit_if`] with `if_version`.
+    /// [`Peer::edit`], [`Peer::edit_if`] and [`Peer::edit_with`].
     Edit {
         /// The datastore of the hub.
         datastore: String,
@@ -348,6 +348,9 @@ pub enum Request {
         ignore: bool,
         /// Apply only if the datastore has this version.
         if_version: Option<String>,
+        /// Judge each change against the datastore before the edit (RFC 6241 §7.2,
+        /// docs/ipc-design.md).
+        before: bool,
     },
     /// [`Peer::event`].
     Event {
@@ -551,6 +554,19 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_MARGIN: Duration = Duration::from_secs(2);
 /// The longest wait of a dropped peer for the bytes that are not yet written.
 const DROP_FLUSH: Duration = Duration::from_secs(10);
+
+/// The options of [`Peer::edit_with`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditOptions {
+    /// Drop the edit silently when this peer does not own one of the paths.
+    pub ignore: bool,
+    /// Apply only if the datastore has this version, as [`Peer::get`] gave it.
+    pub if_version: Option<String>,
+    /// Judge each change against the datastore before the edit, as RFC 6241 §7.2 does
+    /// for `<edit-config>`. For example, a `delete` after a `replace` of its parent finds
+    /// the node that was there (docs/ipc-design.md).
+    pub before: bool,
+}
 
 /// The answer of [`Peer::get`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -912,6 +928,7 @@ impl Peer {
                 // the local data can have the data of another provider below the path
                 ignore: true,
                 if_version: None,
+                before: false,
             };
             let part = Restored::Data {
                 datastore: c.datastore,
@@ -1533,6 +1550,7 @@ impl Peer {
             datastore,
             edits,
             if_version,
+            before,
             ..
         } = request
         else {
@@ -1540,6 +1558,11 @@ impl Peer {
         };
         if if_version.is_some() {
             return Err(lost("the peer does not know the version of the hub".into()));
+        }
+        if before {
+            return Err(lost(
+                "the peer does not know the datastore of the hub before the edit".into(),
+            ));
         }
         let changes = changes(&edits)?;
         for c in &changes {
@@ -1732,6 +1755,7 @@ impl Peer {
             edits,
             ignore,
             if_version: if_version.map(str::to_owned),
+            before: false,
         })
     }
 
@@ -1780,6 +1804,23 @@ impl Peer {
         ignore: bool,
     ) -> Result<()> {
         self.send_edit(datastore, edits.to_vec(), ignore, Some(version))
+    }
+
+    /// Like [`Peer::edit`], with all the options of an edit. A peer without a connection
+    /// refuses `if_version` and `before` with `NotConnected`.
+    pub fn edit_with(
+        &mut self,
+        datastore: &str,
+        edits: &[Edit],
+        options: &EditOptions,
+    ) -> Result<()> {
+        self.run(Request::Edit {
+            datastore: datastore.into(),
+            edits: edits.to_vec(),
+            ignore: options.ignore,
+            if_version: options.if_version.clone(),
+            before: options.before,
+        })
     }
 
     /// Send an event (not stored) under `path`.
@@ -2067,12 +2108,14 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             edits,
             ignore,
             if_version,
+            before,
         } => done(Operation::Edit {
             datastore,
             edits: changes(&edits)?,
             ack: Ack::Back2Back,
             ignore,
             if_version,
+            before,
         }),
         Request::Event {
             datastore,
