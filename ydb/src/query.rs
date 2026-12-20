@@ -307,10 +307,10 @@ mod tests {
         .unwrap();
         assert_eq!(q(&t, ".if[name=eth2].mtu"), vec![".if[name=eth2].mtu"]);
         assert_eq!(q(&t, "/if[name=eth10]/mtu"), vec![".if[name=eth10].mtu"]);
-        assert_eq!(q(&t, ".if[]"), vec![".if[name=eth2]", ".if[name=eth10]"]); // natural key order
+        assert_eq!(q(&t, ".if[]"), vec![".if[name=eth10]", ".if[name=eth2]"]); // byte order of the keys
         assert_eq!(
             q(&t, ".if[name=*].mtu"),
-            vec![".if[name=eth2].mtu", ".if[name=eth10].mtu"]
+            vec![".if[name=eth10].mtu", ".if[name=eth2].mtu"]
         );
         assert_eq!(q(&t, ".r[b=y][a=1].v"), vec![".r[a=1][b=y].v"]); // keys in `key` order
         assert_eq!(q(&t, ".r[a=1]"), vec![".r[a=1][b=x]", ".r[a=1][b=y]"]); // partial key: filter

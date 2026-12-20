@@ -238,6 +238,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- A list that the system orders (`ordered-by system`) keeps its entries in the byte order of
+  their keys, for example `eth10` before `eth2` (RFC 7950 §7.7.7.1). Before, the order was
+  natural (`eth2` before `eth10`). `Node::kind` of such a list is now `Kind::Map`. A write of
+  `n` entries now takes time in proportion to `n`. Before, it grew with the square of `n`:
+  8,000 entries took 1.1 s, and now take 78 ms (release build).
 - `ModuleInfo` is `#[non_exhaustive]`. Code outside the crate cannot make it with a struct expression. It reads the fields as before.
 
 - The hub operation `peers` is `list_peers`. An operation is a verb. The old name gets `unknown_op`. `Peer::peers` is `Peer::list_peers` and `Request::Peers` is `Request::ListPeers`. In `ydbx`, `YDBX_REQ_PEERS` is `YDBX_REQ_LIST_PEERS`. The method is `list_peers` in Python and C++, `listPeers` in Node and `ListPeers` in Go. No RFC governs it (docs/ipc-design.md).

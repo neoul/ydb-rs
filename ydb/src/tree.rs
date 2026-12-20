@@ -36,17 +36,13 @@ fn map_remove(node: &mut Node, k: &str) -> Option<Node> {
 
 /// Insert into a mapping; YANG list entries go to their ordered position.
 fn map_insert(node: &mut Node, k: String, v: Node) {
-    let order = yang::list_keys(node).map(|(_, _, user)| user);
     match &mut node.value {
         Value::Map(m) => {
             m.insert(k, v);
         }
-        Value::OMap(m) => match order {
-            Some(user) => yang::insert_entry(m, user, k, v),
-            None => {
-                m.insert(k, v);
-            }
-        },
+        Value::OMap(m) => {
+            m.insert(k, v);
+        }
         _ => unreachable!("map_insert on non-mapping"),
     }
 }
