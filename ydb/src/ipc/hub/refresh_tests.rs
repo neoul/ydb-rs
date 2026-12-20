@@ -57,7 +57,7 @@ impl Sim {
 
     /// The next message, which must be the content for `get` `id`: (payload, unrefreshed).
     #[track_caller]
-    fn content_of(&mut self, c: u64, id: u64) -> (Option<Value>, Vec<String>) {
+    fn content_for(&mut self, c: u64, id: u64) -> (Option<Value>, Vec<String>) {
         match self.take(c) {
             Message::Reply {
                 reply:
@@ -95,7 +95,7 @@ fn a_get_without_a_refresh_claim_reads_the_store_at_once() {
     s.write(p, None, "/if/eth0", "rx: 1");
     let (c, _) = s.consumer("reader");
     s.get(c, 7, "/if/eth0", None);
-    let (payload, unrefreshed) = s.content_of(c, 7);
+    let (payload, unrefreshed) = s.content_for(c, 7);
     assert_eq!(payload, Some(v("rx: 1")));
     assert!(unrefreshed.is_empty());
     s.none(p);
@@ -111,7 +111,7 @@ fn a_get_asks_the_owner_and_answers_after_its_edit() {
     s.none(c);
     s.write(p, None, "/if/eth0", "rx: 5");
     s.refreshed(p, &asked);
-    let (payload, unrefreshed) = s.content_of(c, 7);
+    let (payload, unrefreshed) = s.content_for(c, 7);
     assert_eq!(payload, Some(v("rx: 5")));
     assert!(unrefreshed.is_empty());
 }
@@ -129,10 +129,10 @@ fn a_get_in_the_interval_reads_the_store_and_one_after_it_asks_again() {
     s.get(c, 7, "/if/eth0", None);
     let asked = s.refresh(p);
     s.refreshed(p, &asked);
-    s.content_of(c, 7);
+    s.content_for(c, 7);
     s.advance(999);
     s.get(c, 8, "/if/eth0", None);
-    s.content_of(c, 8);
+    s.content_for(c, 8);
     s.none(p);
     s.advance(1);
     s.get(c, 9, "/if/eth0", None);
@@ -145,9 +145,9 @@ fn a_refresh_of_a_path_above_covers_the_paths_below_it() {
     s.get(c, 7, "/if", None);
     let asked = s.refresh(p);
     s.refreshed(p, &asked);
-    s.content_of(c, 7);
+    s.content_for(c, 7);
     s.get(c, 8, "/if/eth0", None);
-    s.content_of(c, 8);
+    s.content_for(c, 8);
     s.none(p);
 }
 
@@ -161,8 +161,8 @@ fn a_get_joins_a_refresh_in_flight() {
     s.none(p);
     s.write(p, None, "/if/eth0", "rx: 2");
     s.refreshed(p, &asked);
-    assert_eq!(s.content_of(c, 7).1, Vec::<String>::new());
-    assert_eq!(s.content_of(c2, 3).0, Some(v("rx: 2")));
+    assert_eq!(s.content_for(c, 7).1, Vec::<String>::new());
+    assert_eq!(s.content_for(c2, 3).0, Some(v("rx: 2")));
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn a_refresh_that_ends_in_time_out_marks_the_path() {
     let asked = s.refresh(p);
     assert_eq!(asked.3, 100);
     s.advance(100);
-    let (payload, unrefreshed) = s.content_of(c, 7);
+    let (payload, unrefreshed) = s.content_for(c, 7);
     assert_eq!(payload, Some(v("rx: 1")));
     assert_eq!(unrefreshed, vec!["/if/eth0".to_string()]);
     match s.take(p) {
@@ -185,7 +185,7 @@ fn a_refresh_that_ends_in_time_out_marks_the_path() {
     }
     // a failure starts the interval too
     s.get(c, 8, "/if/eth0", None);
-    s.content_of(c, 8);
+    s.content_for(c, 8);
     s.none(p);
 }
 
@@ -209,7 +209,7 @@ fn a_refresh_that_the_owner_refuses_marks_the_path() {
             reply,
         },
     );
-    assert_eq!(s.content_of(c, 7).1, vec!["/if/eth0".to_string()]);
+    assert_eq!(s.content_for(c, 7).1, vec!["/if/eth0".to_string()]);
 }
 
 #[test]
@@ -219,10 +219,10 @@ fn a_get_that_joins_answers_at_its_own_time_out() {
     let asked = s.refresh(p);
     s.get(c, 8, "/if/eth0", Some(100));
     s.advance(100);
-    assert_eq!(s.content_of(c, 8).1, vec!["/if/eth0".to_string()]);
+    assert_eq!(s.content_for(c, 8).1, vec!["/if/eth0".to_string()]);
     s.none(c);
     s.refreshed(p, &asked);
-    assert!(s.content_of(c, 7).1.is_empty());
+    assert!(s.content_for(c, 7).1.is_empty());
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn a_lost_owner_marks_the_path() {
     s.get(c, 7, "/if/eth0", None);
     s.refresh(p);
     s.closed_conn(p);
-    assert_eq!(s.content_of(c, 7).1, vec!["/if/eth0".to_string()]);
+    assert_eq!(s.content_for(c, 7).1, vec!["/if/eth0".to_string()]);
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn a_get_asks_each_owner_below_it_and_waits_for_all() {
     s.refreshed(a, &qa);
     s.none(c);
     s.refreshed(b, &qb);
-    assert!(s.content_of(c, 7).1.is_empty());
+    assert!(s.content_for(c, 7).1.is_empty());
 }
 
 #[test]
@@ -264,10 +264,10 @@ fn a_claim_that_is_not_the_owner_is_not_asked() {
     s.ack_claim(hi, 1);
     let (lo, _) = s.provider("lo");
     s.claim_refresh(lo, "/if", 1, 1000);
-    s.owner_of(lo, "/if", false);
+    s.owner_notice(lo, "/if", false);
     let (c, _) = s.consumer("reader");
     s.get(c, 7, "/if", None);
-    s.content_of(c, 7);
+    s.content_for(c, 7);
     s.none(lo);
     s.none(hi);
 }
@@ -281,10 +281,10 @@ fn the_hub_keeps_the_shortest_interval() {
     s.get(c, 7, "/if", None);
     let asked = s.refresh(p);
     s.refreshed(p, &asked);
-    s.content_of(c, 7);
+    s.content_for(c, 7);
     s.advance(99);
     s.get(c, 8, "/if", None);
-    s.content_of(c, 8);
+    s.content_for(c, 8);
     s.none(p);
     s.advance(1);
     s.get(c, 9, "/if", None);
@@ -338,7 +338,7 @@ fn an_answer_from_another_connection_is_dropped() {
     s.refreshed(c, &asked);
     s.none(c);
     s.refreshed(p, &asked);
-    s.content_of(c, 7);
+    s.content_for(c, 7);
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn a_requester_that_leaves_does_not_stop_the_refresh() {
     s.get(c2, 3, "/if", None);
     s.none(p);
     s.refreshed(p, &asked);
-    s.content_of(c2, 3);
+    s.content_for(c2, 3);
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn the_hub_does_not_ask_the_peer_that_reads() {
     let (mut s, p, _c) = setup();
     s.write(p, None, "/if/eth0", "rx: 1");
     s.get(p, 7, "/if/eth0", None);
-    let (payload, unrefreshed) = s.content_of(p, 7);
+    let (payload, unrefreshed) = s.content_for(p, 7);
     assert_eq!(payload, Some(v("rx: 1")));
     assert!(unrefreshed.is_empty());
 }
@@ -375,15 +375,15 @@ fn the_end_of_a_short_interval_keeps_the_time_of_a_long_one() {
     s.get(c, 7, "/a", None);
     let qa = s.refresh(a);
     s.refreshed(a, &qa);
-    s.content_of(c, 7);
+    s.content_for(c, 7);
     s.advance(200);
     s.get(c, 8, "/b", None);
     let qb = s.refresh(b);
     s.refreshed(b, &qb);
-    s.content_of(c, 8);
+    s.content_for(c, 8);
     // 200 ms of the 60 s of `a` passed
     s.get(c, 9, "/a", None);
-    s.content_of(c, 9);
+    s.content_for(c, 9);
     s.none(a);
 }
 
@@ -397,10 +397,10 @@ fn a_list_entry_in_another_spelling_is_the_same_path() {
     let asked = s.refresh(p);
     s.none(p);
     s.refreshed(p, &asked);
-    s.content_of(c, 7);
-    s.content_of(c2, 3);
+    s.content_for(c, 7);
+    s.content_for(c2, 3);
     // ended: the other spelling is in the interval
     s.get(c, 8, "/if/eth[name='e0']/rx", None);
-    s.content_of(c, 8);
+    s.content_for(c, 8);
     s.none(p);
 }

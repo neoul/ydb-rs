@@ -180,7 +180,7 @@ impl SchemaSet {
     fn check_value(&self, ty: &Type, v: &str, path: &Path) -> Result<()> {
         let env = Env {
             set: self,
-            leaf: self.names_of(path),
+            leaf: self.names_along(path),
         };
         ty.check(v, &env).map_err(|e| refused(bad_value(path, e)))
     }
@@ -490,7 +490,7 @@ impl SchemaSet {
     }
 
     /// The `default` of the leaf at `path`, if the schema gives one.
-    pub fn default_of(&self, path: &Path) -> Option<&str> {
+    pub fn default_at(&self, path: &Path) -> Option<&str> {
         match self.find(path)? {
             Found::Node(SNode {
                 kind: SKind::Leaf {

@@ -119,7 +119,7 @@ impl Requests {
     }
 
     #[cfg(test)]
-    pub(crate) fn pending_of(&self, from: &str) -> usize {
+    pub(crate) fn pending_from(&self, from: &str) -> usize {
         self.count.get(from).copied().unwrap_or(0)
     }
 }
@@ -157,8 +157,8 @@ mod tests {
         assert!(r.get("a.1", 8).is_none());
         assert!(r.remove("a.1", 7).is_some());
         assert!(r.remove("a.1", 7).is_none());
-        assert_eq!(r.pending_of("a.1"), 0);
-        assert_eq!(r.pending_of("b.1"), 1);
+        assert_eq!(r.pending_from("a.1"), 0);
+        assert_eq!(r.pending_from("b.1"), 1);
     }
 
     #[test]
@@ -205,6 +205,6 @@ mod tests {
         assert_eq!(r.remove_owned_by("p.1").len(), 0);
         assert_eq!(r.remove_from("a.1").len(), 1);
         assert_eq!(r.len(), 0);
-        assert_eq!(r.pending_of("a.1"), 0);
+        assert_eq!(r.pending_from("a.1"), 0);
     }
 }

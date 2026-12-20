@@ -287,7 +287,7 @@ impl<'a> Compiler<'a> {
         while let Some(n) = todo.pop() {
             if let Some(src) = self.sources.get(n) {
                 out.push(&src.stmt);
-                for inc in src.stmt.subs_of("include") {
+                for inc in src.stmt.subs_with("include") {
                     if !seen.contains(&inc.arg()) {
                         seen.push(inc.arg());
                         todo.push(inc.arg());
@@ -345,11 +345,11 @@ impl<'a> Compiler<'a> {
     }
 
     fn module_of_prefix(&self, frame: FrameId, prefix: &str) -> Option<String> {
-        self.prefixes_of(frame).get(prefix).cloned()
+        self.prefixes_for(frame).get(prefix).cloned()
     }
 
     /// The prefixes of the source of `frame`.
-    fn prefixes_of(&self, frame: FrameId) -> HashMap<String, String> {
+    fn prefixes_for(&self, frame: FrameId) -> HashMap<String, String> {
         let f = &self.frames[frame];
         self.mods
             .get(&f.module)
@@ -358,7 +358,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// The frame of the top level of `source`, a module or a submodule of `module`.
-    fn top_of(&self, module: &str, source: &str) -> FrameId {
+    fn top_for(&self, module: &str, source: &str) -> FrameId {
         let c = &self.mods[module];
         c.tops.get(source).copied().unwrap_or(c.top)
     }
@@ -1007,7 +1007,7 @@ impl<'a> Compiler<'a> {
             return true;
         }
         let mut ok = true;
-        for f in s.subs_of("if-feature") {
+        for f in s.subs_with("if-feature") {
             // Evaluate all of them, so every unknown feature is reported.
             ok &= self.eval_if_feature(f, frame);
         }
@@ -1140,14 +1140,14 @@ impl<'a> Compiler<'a> {
         let stmts = self.module_stmts(module);
         let (st, f) = stmts
             .iter()
-            .flat_map(|st| st.subs_of("feature").map(move |f| (*st, f)))
+            .flat_map(|st| st.subs_with("feature").map(move |f| (*st, f)))
             .find(|(_, f)| f.arg() == name)?;
         self.feature_memo.insert(key.clone(), None);
         let chosen = self.chosen.get(module).is_none_or(|set| set.contains(name));
         let top = self
             .mods
             .contains_key(module)
-            .then(|| self.top_of(module, st.arg()));
+            .then(|| self.top_for(module, st.arg()));
         let holds = match top {
             Some(top) => self.conditions_hold(f, top),
             None => true,
@@ -1190,7 +1190,7 @@ impl<'a> Compiler<'a> {
             own_config,
             children: Vec::new(),
             when: s.sub("when").is_some(),
-            must: s.subs_of("must").count(),
+            must: s.subs_with("must").count(),
             whens: Vec::new(),
             musts: Vec::new(),
             description: s.sub_arg("description").map(str::to_owned),
@@ -1215,7 +1215,7 @@ impl<'a> Compiler<'a> {
             Ok(expr) => Some(Arc::new(Condition {
                 source: s.arg().to_owned(),
                 module: module.to_owned(),
-                prefixes: Arc::new(self.prefixes_of(frame)),
+                prefixes: Arc::new(self.prefixes_for(frame)),
                 on_parent: false,
                 message: None,
                 app_tag: None,
@@ -1238,9 +1238,9 @@ impl<'a> Compiler<'a> {
     /// parse is reported and dropped.
     fn conds(&mut self, s: &Stmt, frame: FrameId, kw: &str, on_parent: bool) -> Vec<Condition> {
         let module = self.frames[frame].module.clone();
-        let prefixes = Arc::new(self.prefixes_of(frame));
+        let prefixes = Arc::new(self.prefixes_for(frame));
         let mut out = Vec::new();
-        for w in s.subs_of(kw) {
+        for w in s.subs_with(kw) {
             match crate::xpath::Xpath::parse(w.arg()) {
                 Ok(expr) => out.push(Condition {
                     source: w.arg().to_owned(),
@@ -1311,7 +1311,7 @@ impl<'a> Compiler<'a> {
                     .map(|k| local(k).to_owned())
                     .collect();
                 let unique = s
-                    .subs_of("unique")
+                    .subs_with("unique")
                     .map(|u| {
                         u.arg()
                             .split_whitespace()
@@ -1374,7 +1374,7 @@ impl<'a> Compiler<'a> {
                 } else {
                     let (min, max) = Self::min_max(s);
                     let mut defaults: Vec<String> =
-                        s.subs_of("default").map(|d| d.arg().to_owned()).collect();
+                        s.subs_with("default").map(|d| d.arg().to_owned()).collect();
                     if defaults.is_empty() {
                         defaults.extend(tdefault);
                     }
@@ -1532,7 +1532,7 @@ impl<'a> Compiler<'a> {
         self.children(gstmt, gframe, ns, config, &mut nodes);
         self.expanding.pop();
         self.depth -= 1;
-        for r in s.subs_of("refine") {
+        for r in s.subs_with("refine") {
             let path = schema_path(r.arg());
             let musts = self.conds(r, frame, "must", false);
             match find_schema_mut(&mut nodes, &path) {
@@ -1554,12 +1554,12 @@ impl<'a> Compiler<'a> {
         // An `if-feature` of a refine adds to those of its target (RFC 7950 §7.13.2).
         // This runs after every other refinement, so a refine below a target that
         // goes is not reported as a missing target.
-        for r in s.subs_of("refine") {
+        for r in s.subs_with("refine") {
             if r.sub("if-feature").is_some() && !self.conditions_hold(r, frame) {
                 remove_schema(&mut nodes, &schema_path(r.arg()));
             }
         }
-        for a in s.subs_of("augment") {
+        for a in s.subs_with("augment") {
             if !self.conditions_hold(a, frame) {
                 continue;
             }
@@ -1631,7 +1631,7 @@ fn refine(t: &mut SNode, r: &Stmt) {
     if let Some(d) = r.sub_arg("description") {
         t.description = Some(d.to_owned());
     }
-    t.must += r.subs_of("must").count();
+    t.must += r.subs_with("must").count();
     let (min, max) = Compiler::min_max(r);
     match &mut t.kind {
         SKind::Leaf {
@@ -1677,7 +1677,7 @@ fn refine(t: &mut SNode, r: &Stmt) {
             if r.sub("max-elements").is_some() {
                 *b = max;
             }
-            let d: Vec<String> = r.subs_of("default").map(|d| d.arg().to_owned()).collect();
+            let d: Vec<String> = r.subs_with("default").map(|d| d.arg().to_owned()).collect();
             if !d.is_empty() {
                 *defaults = d;
             }
@@ -1724,7 +1724,7 @@ pub(crate) fn compile(
                 None => prefix.as_str(),
             };
             let mut scope = HashMap::from([(own.to_owned(), name.clone())]);
-            for i in st.subs_of("import") {
+            for i in st.subs_with("import") {
                 scope.insert(
                     i.sub_arg("prefix").unwrap_or(i.arg()).to_owned(),
                     i.arg().to_owned(),
@@ -1788,7 +1788,7 @@ pub(crate) fn compile(
             namespace: m.sub_arg("namespace").unwrap_or("").to_owned(),
             revision: stmts
                 .iter()
-                .flat_map(|s| s.subs_of("revision"))
+                .flat_map(|s| s.subs_with("revision"))
                 .map(|r| r.arg().to_owned())
                 .max(),
             file: src.file.clone(),
@@ -1796,7 +1796,7 @@ pub(crate) fn compile(
                 let mut subs: Vec<(String, Option<String>)> = stmts[1..]
                     .iter()
                     .map(|st| {
-                        let rev = st.subs_of("revision").map(Stmt::arg).max();
+                        let rev = st.subs_with("revision").map(Stmt::arg).max();
                         (st.arg().to_owned(), rev.map(str::to_owned))
                     })
                     .collect();
@@ -1813,7 +1813,7 @@ pub(crate) fn compile(
     let mut deviators: HashMap<String, BTreeSet<String>> = HashMap::new();
     for name in &names {
         for st in c.module_stmts(name) {
-            for d in st.subs_of("deviation") {
+            for d in st.subs_with("deviation") {
                 let first = d
                     .arg()
                     .trim_start_matches('/')
@@ -1846,12 +1846,12 @@ pub(crate) fn compile(
     let mut identities: HashMap<QName, Vec<QName>> = HashMap::new();
     for name in &names {
         for st in c.module_stmts(name) {
-            let top = c.top_of(name, st.arg());
-            for i in st.subs_of("identity") {
+            let top = c.top_for(name, st.arg());
+            for i in st.subs_with("identity") {
                 if !c.conditions_hold(i, top) {
                     continue;
                 }
-                let bases = i.subs_of("base").map(|b| c.qname(top, b.arg())).collect();
+                let bases = i.subs_with("base").map(|b| c.qname(top, b.arg())).collect();
                 identities.insert((name.clone(), i.arg().to_owned()), bases);
             }
         }
@@ -1867,7 +1867,7 @@ pub(crate) fn compile(
     let mut sx_augments = Vec::new();
     for name in &names {
         for st in c.module_stmts(name) {
-            let top = c.top_of(name, st.arg());
+            let top = c.top_for(name, st.arg());
             for s in &st.subs {
                 if let Some((px, kw)) = s.keyword.split_once(':') {
                     use super::StructureKind as K;
@@ -1947,7 +1947,7 @@ pub(crate) fn compile(
     // Deviations (RFC 7950 §7.20.3.2).
     for (d, frame, ns) in deviations {
         let path = schema_path(d.arg());
-        if !d.subs_of("deviate").any(|x| x.arg() == "not-supported") {
+        if !d.subs_with("deviate").any(|x| x.arg() == "not-supported") {
             let target = match find_schema_mut(&mut roots, &path) {
                 Some(t) => Some(t),
                 None => find_schema_mut(&mut ops, &path),
@@ -1961,7 +1961,7 @@ pub(crate) fn compile(
                 );
                 continue;
             };
-            for dv in d.subs_of("deviate") {
+            for dv in d.subs_with("deviate") {
                 c.deviate(t, dv, frame, &ns);
             }
             continue;
@@ -1994,7 +1994,7 @@ pub(crate) fn compile(
     let mut features = Vec::new();
     for name in &names {
         let stmts = c.module_stmts(name);
-        for f in stmts.iter().flat_map(|st| st.subs_of("feature")) {
+        for f in stmts.iter().flat_map(|st| st.subs_with("feature")) {
             let enabled = c.feature_on(name, f.arg()).unwrap_or(false);
             features.push(FeatureInfo {
                 module: name.clone(),

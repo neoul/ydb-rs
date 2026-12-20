@@ -53,7 +53,7 @@ impl Stack {
         })
     }
 
-    fn name_of(&self, repo_root: &Path) -> Option<&str> {
+    fn name_at(&self, repo_root: &Path) -> Option<&str> {
         let repo_root = repo_root.canonicalize().ok()?;
         self.repos
             .iter()
@@ -102,7 +102,7 @@ pub fn url_problems(repo_root: &Path) -> Report {
     let Some(stack) = Stack::find(repo_root) else {
         return Report::skipped();
     };
-    let Some(own) = stack.name_of(repo_root) else {
+    let Some(own) = stack.name_at(repo_root) else {
         return Report::skipped();
     };
     let mut problems = Vec::new();
@@ -139,7 +139,7 @@ pub fn introduction_problems(repo_root: &Path) -> Report {
     let Some(stack) = Stack::find(repo_root) else {
         return Report::skipped();
     };
-    let Some(own) = stack.name_of(repo_root) else {
+    let Some(own) = stack.name_at(repo_root) else {
         return Report::skipped();
     };
     let Ok(mine) = std::fs::read(repo_root.join(INTRODUCTION)) else {
@@ -169,7 +169,7 @@ pub fn standard_problems(repo_root: &Path) -> Report {
     let Some(stack) = Stack::find(repo_root) else {
         return Report::skipped();
     };
-    let Some(own) = stack.name_of(repo_root) else {
+    let Some(own) = stack.name_at(repo_root) else {
         return Report::skipped();
     };
     let mut problems = Vec::new();

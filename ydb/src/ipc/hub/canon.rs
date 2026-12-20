@@ -173,7 +173,7 @@ fn no_node(path: String) -> (Code, String) {
 }
 
 impl Hub {
-    fn schema_of(&self, datastore: &str) -> Option<&SchemaSet> {
+    fn schema_for(&self, datastore: &str) -> Option<&SchemaSet> {
         self.stores.get(datastore).and_then(|s| s.schema())
     }
 
@@ -183,7 +183,7 @@ impl Hub {
         datastore: &str,
         path: &[String],
     ) -> Result<(), (Code, String)> {
-        match self.schema_of(datastore) {
+        match self.schema_for(datastore) {
             Some(s) if one_form(s, path).is_none() => Err(no_node(to_string(path))),
             _ => Ok(()),
         }
@@ -191,7 +191,7 @@ impl Hub {
 
     /// Refuse a subscription pattern that can match nothing.
     pub(super) fn in_schema(&self, datastore: &str, pattern: &[Pat]) -> Result<(), (Code, String)> {
-        match self.schema_of(datastore) {
+        match self.schema_for(datastore) {
             Some(s) if !possible(s, pattern) => {
                 let text: Vec<String> = pattern
                     .iter()
@@ -209,7 +209,7 @@ impl Hub {
 
     /// The text of a path that the hub sends: the one form if there is a schema.
     pub(super) fn shown(&self, datastore: &str, path: &[String]) -> String {
-        let one = self.schema_of(datastore).and_then(|s| one_form(s, path));
+        let one = self.schema_for(datastore).and_then(|s| one_form(s, path));
         match one.map(|p| to_string(&p)) {
             // the predicates of the one form can hold what a path cannot take back
             Some(text) if parse_path(&text).is_ok() => text,

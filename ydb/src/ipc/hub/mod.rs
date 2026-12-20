@@ -406,7 +406,7 @@ impl Hub {
         out.push(Out::Send(conn, bytes));
     }
 
-    fn peer_of(&self, conn: u64) -> Option<String> {
+    fn peer_for(&self, conn: u64) -> Option<String> {
         match &self.conns.get(&conn)?.state {
             State::Active { peer, .. } => Some(peer.clone()),
             _ => None,
@@ -825,7 +825,7 @@ impl Hub {
             self.send(&mut out, p.requester_conn, &m, now);
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
-        let before = self.holders_of(&peer);
+        let before = self.holders_for(&peer);
         let claims = self.claims.remove_peer(&peer);
         self.released(&mut out, claims, now);
         self.tell_owners(&mut out, before, now);
@@ -888,7 +888,7 @@ impl Hub {
         for id in silent {
             log::info!(
                 "ydb hub: peer {:?} was silent for its whole lease",
-                self.peer_of(id)
+                self.peer_for(id)
             );
             let more = self.closed(id, now);
             out.extend(more);
@@ -919,8 +919,8 @@ impl Hub {
     }
 
     #[cfg(test)]
-    pub(crate) fn peer_id_of(&self, conn: u64) -> Option<String> {
-        self.peer_of(conn)
+    pub(crate) fn peer_id_for(&self, conn: u64) -> Option<String> {
+        self.peer_for(conn)
     }
 }
 

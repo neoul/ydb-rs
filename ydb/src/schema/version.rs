@@ -79,11 +79,11 @@ pub(crate) fn check(sources: &BTreeMap<String, Source>) -> Vec<Warning> {
 /// another revision that is loaded is used. Report it.
 fn revisions(name: &str, src: &Source, sources: &BTreeMap<String, Source>, out: &mut Vec<Warning>) {
     for (kw, verb) in [("import", "imports"), ("include", "includes")] {
-        for s in src.stmt.subs_of(kw) {
+        for s in src.stmt.subs_with(kw) {
             let (Some(want), Some(dep)) = (s.sub_arg("revision-date"), sources.get(s.arg())) else {
                 continue;
             };
-            let loaded = dep.stmt.subs_of("revision").map(Stmt::arg).max();
+            let loaded = dep.stmt.subs_with("revision").map(Stmt::arg).max();
             if loaded == Some(want) {
                 continue;
             }
@@ -167,10 +167,10 @@ impl Walker<'_> {
                     self.new_in_11(s, "an `if-feature` expression");
                 }
             }
-            "identity" if s.subs_of("base").count() > 1 => {
+            "identity" if s.subs_with("base").count() > 1 => {
                 self.new_in_11(s, "an identity with several `base` statements")
             }
-            "type" if s.subs_of("base").count() > 1 => {
+            "type" if s.subs_with("base").count() > 1 => {
                 self.new_in_11(s, "an `identityref` with several `base` statements")
             }
             "must" if matches!(p, "input" | "output" | "notification") => {
@@ -236,13 +236,13 @@ fn key_leaf<'s>(
     uses: &mut Vec<&'s Stmt>,
     depth: usize,
 ) -> Option<&'s Stmt> {
-    if let Some(l) = node.subs_of("leaf").find(|l| l.arg() == name) {
+    if let Some(l) = node.subs_with("leaf").find(|l| l.arg() == name) {
         return Some(l);
     }
     if depth > 32 {
         return None; // a loop of groupings: the compiler reports it
     }
-    for u in node.subs_of("uses") {
+    for u in node.subs_with("uses") {
         let Some(g) = grouping(root, u.arg()) else {
             continue;
         };
@@ -315,7 +315,7 @@ fn coexistence(
             message,
         })
     };
-    for inc in src.stmt.subs_of("include") {
+    for inc in src.stmt.subs_with("include") {
         if let Some(sub) = sources.get(inc.arg()) {
             let sv = version_of(&sub.stmt);
             if sv != v {
@@ -333,7 +333,7 @@ fn coexistence(
         }
     }
     if v == YangVersion::V1 {
-        for imp in src.stmt.subs_of("import") {
+        for imp in src.stmt.subs_with("import") {
             if imp.sub("revision-date").is_none() {
                 continue;
             }

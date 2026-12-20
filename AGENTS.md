@@ -139,7 +139,7 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
 - **A name of the form `x_of` is for a free function only** (owner, 2026-12-21). `node_of(value)`
   reads as "the node of `value`". A method has `self` before it, so `schema.edits_of(tree)` reads
   as "the edits of the schema". Name a method by its result and its source: `edits_from_tree`.
-  An existing method changes its name when its code is edited, not all at once.
+  `checks/tests/names.rs` checks it.
 
 - **Analysis of the original libydb goes into `docs/original-libydb.md`.** Every time the
   original C code (<https://github.com/neoul/libydb>) is read to understand a behavior, add a

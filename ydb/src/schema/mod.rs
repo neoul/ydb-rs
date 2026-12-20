@@ -324,7 +324,7 @@ fn revision_of(file: &FsPath) -> &str {
 
 /// The newest `revision` of a module or a submodule statement.
 fn newest_revision(stmt: &Stmt) -> Option<&str> {
-    stmt.subs_of("revision").map(Stmt::arg).max()
+    stmt.subs_with("revision").map(Stmt::arg).max()
 }
 
 /// The `module` or `submodule` statement of a parsed text, with the lexical notes.
@@ -1061,7 +1061,7 @@ impl SchemaSet {
 
     /// The names of the data nodes along a data path. An entry of a list and a value of a
     /// leaf-list have no name, in each form of the path (`if[name=e0]` and `if/e0`).
-    pub(crate) fn names_of(&self, path: &Path) -> Vec<String> {
+    pub(crate) fn names_along(&self, path: &Path) -> Vec<String> {
         let mut names = Vec::new();
         for len in 1..=path.len() {
             let prefix = Path::from_segments(path.segments()[..len].iter().cloned());

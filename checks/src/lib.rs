@@ -111,3 +111,72 @@ fn named_documents(source: &str) -> Vec<String> {
         })
         .collect()
 }
+
+/// The methods of the repository at `root` with a name of the form `x_of`, one line each:
+/// `path:line: name`. AGENTS.md keeps that form for a free function. The directories `target`
+/// and `node_modules`, and those that start with `.`, are not read.
+pub fn x_of_methods(root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for file in rust_files(root) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for (i, line) in text.lines().enumerate() {
+            if let Some(name) = x_of_method(line) {
+                let at = file.strip_prefix(root).unwrap_or(&file).display();
+                problems.push(format!(
+                    "{at}:{}: the method `{name}` has the form `x_of`",
+                    i + 1
+                ));
+            }
+        }
+    }
+    problems.sort();
+    problems
+}
+
+/// The name of the method that `line` declares, if the name has the form `x_of`. A method
+/// has `self` as its first parameter.
+pub fn x_of_method(line: &str) -> Option<&str> {
+    let at = line.find("fn ")?;
+    // a `fn` in a string is not a declaration
+    if line[..at].contains('"') {
+        return None;
+    }
+    let rest = &line[at + 3..];
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    let name = &rest[..end];
+    if !name.ends_with("_of") || name == "_of" {
+        return None;
+    }
+    let mut params = &rest[end..];
+    if params.starts_with('<') {
+        params = &params[params.find('>')? + 1..];
+    }
+    let first = params.strip_prefix('(')?.trim_start();
+    let first = first.strip_prefix('&').unwrap_or(first);
+    let first = match first.strip_prefix('\'') {
+        Some(lifetime) => lifetime.split_once(' ')?.1,
+        None => first,
+    };
+    let first = first.strip_prefix("mut ").unwrap_or(first);
+    let is_self = first.starts_with("self")
+        && !first[4..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    is_self.then_some(name)
+}
+
+/// The `.rs` files below `dir`, without `target`, `node_modules` and the hidden directories.
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if !(name == "target" || name == "node_modules" || name.starts_with('.')) {
+                out.extend(rust_files(&path));
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+    out
+}

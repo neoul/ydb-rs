@@ -221,13 +221,13 @@ fn slot_of(db: &Ydb, e: &Edit, path: &Path) -> Result<Option<Slot>> {
         ))
     };
     let slot = match path.segments().last() {
-        Some(s @ Seg::Keys(_)) if db.order_of(&path.parent()) == Some((true, true)) => {
+        Some(s @ Seg::Keys(_)) if db.order_at(&path.parent()) == Some((true, true)) => {
             Some(Slot::Entry {
                 list: path.parent(),
                 key: s.as_key().into_owned(),
             })
         }
-        _ if db.order_of(path) == Some((false, true)) => Some(Slot::Values(path.clone())),
+        _ if db.order_at(path) == Some((false, true)) => Some(Slot::Values(path.clone())),
         _ => None,
     };
     match (&slot, &e.insert) {

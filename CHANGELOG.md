@@ -244,6 +244,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- `SchemaSet::default_of` is now `SchemaSet::default_at`, and `Stmt::subs_of` is now `Stmt::subs_with`. A method name of the form `x_of` read as a property of `self` (AGENTS.md).
+
 - A list that the system orders (`ordered-by system`) keeps its entries in the byte order of
   their keys, for example `eth10` before `eth2` (RFC 7950 §7.7.7.1). Before, the order was
   natural (`eth2` before `eth10`). `Node::kind` of such a list is now `Kind::Map`. A write of
