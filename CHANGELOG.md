@@ -10,6 +10,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- The hub `edit` has the option `before`. With it, the hub judges each entry against the datastore before the `edit`: `create` gives `exists` and `delete` or `none` gives `missing` by the data before the `edit`, and a `merge` below an earlier `replace` keeps the old data at its path. So the edits of `<edit-config>` with a `replace` and points below it give the result of RFC 6241 §7.2. `Peer::edit_with` sends it, with `EditOptions` (`ignore`, `if_version`, `before`). `Request::Edit` has the field `before`. A peer without a connection refuses `before` with `NotConnected` (docs/ipc-design.md).
+
+- `SchemaSet::edit_tree_from_xml` reads the children of the NETCONF `<config>`. The attribute `operation` becomes the annotation `ietf-netconf:operation`. A bad value gives `BadAttribute`, and another NETCONF attribute or `insert` gives `UnknownAttribute`. `SchemaSet::edits_from_tree` makes the list of `Edit` of that tree for the `default-operation` `merge`, `replace` or `none`. A point below `delete` or `remove`, and a point on a key, give `InvalidValue` (RFC 6241 §7.2, RFC 7952 §1, docs/edit-tree-design.md).
+
+- The hub `edit` has the entry `none`. It changes nothing, and the node at its path must exist, else the whole `edit` fails with `missing` (RFC 6241 §7.2). `Peer::edit` sends `EditOp::None` and no longer refuses it. `ydbx` has `YDBX_EDIT_NONE`, C++ `Op::None`, Python and Node `"none"`, and Go `OpNone` (docs/edit-tree-design.md).
+
 - `Peer::get_library` and `Peer::get_module` give the YANG library of the hub and the text of a module, as `Library`, `LibrarySchema`, `LibraryModule`, `LibraryDatastore` and `ModuleText`. `Request::GetLibrary` and `Request::GetModule` do the same for `Peer::start`, with `Answer::Library` and `Answer::Module`. A peer can compile the schema of the hub from the texts with `SchemaSet::add_text` (docs/yang-library-design.md). `ydbx` and the bindings do not have them yet.
 
 - The hub operations `get_library` and `get_module`. `get_library` gives the schemas of the hub with their modules, the modules that are only imported, the datastores and a `content_id` (RFC 8525 §3). `get_module` gives the text of a module or a submodule (RFC 6022 §3.1). An unknown name or revision gets `bad_value`, and so does a name with two revisions without `revision` (docs/yang-library-design.md).

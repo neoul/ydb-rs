@@ -6,9 +6,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreInfo, DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Insert, Layer,
-    Library, LibraryDatastore, LibraryModule, LibrarySchema, ModuleText, Node, Path, Peer,
-    PeerOptions, PersistThread, SchemaSet, SchemaSpec, SubOptions,
+    DatastoreInfo, DatastoreSpec, Edit, EditOptions, Error, HubOptions, HubServer, Incoming,
+    Insert, Layer, Library, LibraryDatastore, LibraryModule, LibrarySchema, ModuleText, Node, Path,
+    Peer, PeerOptions, PersistThread, SchemaSet, SchemaSpec, SubOptions,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -411,17 +411,70 @@ fn a_peer_makes_several_changes_at_once_or_none() {
     // so does `delete` of what is not there
     assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "missing");
 
-    // a datastore without a schema has no `insert` and the hub has no `none`
+    // a datastore without a schema has no `insert`
     let insert = [Edit::merge("/a/z", "3").with_insert(Insert::First)];
     assert!(matches!(
         p.edit("main", &insert, false),
         Err(Error::InvalidValue(_))
     ));
-    let none = [Edit::none("/a")];
-    assert!(matches!(
-        p.edit("main", &none, false),
-        Err(Error::InvalidValue(_))
-    ));
+    // `none` changes nothing, and the node must exist (RFC 6241 §7.2)
+    p.edit("main", &[Edit::none("/a")], false).unwrap();
+    assert_eq!(p.get("main", "/a").unwrap().yaml.unwrap(), after);
+    let edits = [Edit::merge("/a/z", "3"), Edit::none("/a/nothing")];
+    assert_eq!(code(p.edit("main", &edits, false).unwrap_err()), "missing");
+    assert_eq!(p.get("main", "/a/z").unwrap().yaml, None);
+}
+
+#[test]
+fn a_peer_edits_with_the_datastore_before_the_edit() {
+    let hub = Hub::start(HubOptions::default());
+    let mut p = hub.peer("p");
+    p.claim("main", "/a", 0, "stale").unwrap();
+    p.merge("main", "/a", "x: 1\nb: {c: 1, d: 2}", false)
+        .unwrap();
+    let edits = [
+        Edit::replace("/a", "z: 3"),
+        Edit::delete("/a/x"),
+        Edit::merge("/a/b", "c: 5"),
+    ];
+    // one after the other, the `delete` finds no node
+    let plain = EditOptions::default();
+    assert_eq!(
+        code(p.edit_with("main", &edits, &plain).unwrap_err()),
+        "missing"
+    );
+    // with `before`, each edit sees the datastore before the edit (RFC 6241 §7.2)
+    let before = EditOptions {
+        before: true,
+        ..EditOptions::default()
+    };
+    p.edit_with("main", &edits, &before).unwrap();
+    let after = p.get("main", "/a").unwrap();
+    let yaml = after.yaml.unwrap();
+    assert!(yaml.contains("z: 3") && yaml.contains("d: 2"), "{yaml}");
+    assert!(!yaml.contains("x:"), "{yaml}");
+    // `if_version` and `ignore` work as in `edit_if`
+    let stale = EditOptions {
+        if_version: Some("0-0".into()),
+        ..before.clone()
+    };
+    let edits = [Edit::merge("/a/z", "4")];
+    let error = p.edit_with("main", &edits, &stale).unwrap_err();
+    assert_eq!(code(error), "version_mismatch");
+    let now = EditOptions {
+        if_version: Some(after.version),
+        ..before
+    };
+    p.edit_with("main", &edits, &now).unwrap();
+    let mut other = hub.peer("other");
+    let ignore = EditOptions {
+        ignore: true,
+        ..EditOptions::default()
+    };
+    other
+        .edit_with("main", &[Edit::merge("/a/z", "5")], &ignore)
+        .unwrap();
+    assert_eq!(p.get("main", "/a/z").unwrap().yaml.unwrap().trim(), "4");
 }
 
 #[test]

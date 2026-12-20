@@ -61,6 +61,11 @@ int main(int argc, char **argv) {
     CHECK(strcmp(ydbx_last_error()->error_tag, "operation-failed") == 0);
     changes[0].op = YDBX_EDIT_CREATE;
     FAILS(ydbx_edit(p, "main", changes, 1, NULL, 0), YDBX_REMOTE, "exists");
+    /* `none` changes nothing, and the node must exist (RFC 6241 §7.2) */
+    ydbx_change check = {YDBX_EDIT_NONE, "/x/a", NULL};
+    OK(ydbx_edit(p, "main", &check, 1, NULL, 0));
+    check.path = "/x/none";
+    FAILS(ydbx_edit(p, "main", &check, 1, NULL, 0), YDBX_REMOTE, "missing");
     changes[0].op = 42;
     FAILS(ydbx_edit(p, "main", changes, 1, NULL, 0), YDBX_INVALID, NULL);
     FAILS(ydbx_edit(p, "main", NULL, 1, NULL, 0), YDBX_INVALID, NULL);

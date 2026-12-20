@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreSpec, Edit, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions, ReplyError,
-    Request, SchemaSpec, SubOptions,
+    DatastoreSpec, Edit, EditOptions, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions,
+    ReplyError, Request, SchemaSpec, SubOptions,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -563,6 +563,7 @@ fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
                 edits: vec![Edit::merge("/ifs/new", "tag: !ydb!leaf-list [a]")],
                 ignore: false,
                 if_version: None,
+                before: false,
             })
             .unwrap();
         // the program gets no `change` for its writes
@@ -605,6 +606,12 @@ fn a_write_without_a_connection_that_the_peer_cannot_do_is_an_error() {
     not_connected(p.edit("main", &edits, false));
     // the peer does not know the version of the hub
     not_connected(p.edit_if("main", "v1", &[Edit::merge("/ifs/x", "1")], false));
+    // the peer does not know the datastore of the hub before the edit
+    let before_edit = EditOptions {
+        before: true,
+        ..EditOptions::default()
+    };
+    not_connected(p.edit_with("main", &[Edit::merge("/ifs/x", "1")], &before_edit));
     // the checks that need no schema
     assert_eq!(
         code(p.edit("main", &[Edit::create("/ifs/host", "r9")], false)),

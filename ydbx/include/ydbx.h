@@ -55,7 +55,8 @@ typedef enum {
     YDBX_EDIT_REPLACE,
     YDBX_EDIT_CREATE,
     YDBX_EDIT_DELETE,
-    YDBX_EDIT_REMOVE
+    YDBX_EDIT_REMOVE,
+    YDBX_EDIT_NONE /* change nothing; the node must exist (RFC 6241 §7.2) */
 } ydbx_edit_op;
 
 typedef struct {

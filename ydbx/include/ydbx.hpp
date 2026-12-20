@@ -101,7 +101,8 @@ template <class T, void (*Free)(T *)> using Owned = std::unique_ptr<T, Deleter<T
 } // namespace detail
 
 enum class OnLost { Remove, Stale, Keep };
-enum class Op { Merge, Replace, Create, Delete, Remove };
+// None changes nothing, and the node must exist (RFC 6241 §7.2).
+enum class Op { Merge, Replace, Create, Delete, Remove, None };
 enum class Kind {
     Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected, Owner,
     Refresh // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
@@ -129,7 +130,7 @@ struct Options {
 struct Change {
     Op op;
     std::string path;
-    std::optional<std::string> yaml; // none for Delete and Remove
+    std::optional<std::string> yaml; // none for Delete, Remove and None
 };
 
 struct Content {

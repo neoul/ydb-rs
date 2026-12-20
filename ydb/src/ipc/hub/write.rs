@@ -52,6 +52,7 @@ impl Hub {
         edits: Vec<Change>,
         ignore: bool,
         if_version: Option<&str>,
+        before: bool,
         now: Instant,
     ) -> Result<(), Fault> {
         self.known(datastore)?;
@@ -88,7 +89,7 @@ impl Hub {
             let m = format!("`{datastore}` changed since the version of the edit");
             return Err((Code::VersionMismatch, m).into());
         }
-        if self.apply(out, datastore, &list, owner, now)? {
+        if self.apply(out, datastore, &list, owner, before, now)? {
             self.changed(out, datastore, now);
         }
         Ok(())
@@ -101,6 +102,7 @@ impl Hub {
         datastore: &str,
         list: &[Entry],
         owner: Option<(&str, bool)>,
+        before_edit: bool,
         now: Instant,
     ) -> Result<bool, Fault> {
         let s = self.stores.get_mut(datastore).expect("known datastore");
@@ -109,7 +111,7 @@ impl Hub {
         let owner = owner
             .filter(|(peer, _)| claims.others_below(peer, datastore, list.iter().map(|e| &e.1)));
         let Some((peer, ignore)) = owner else {
-            let done = s.edit(list).map_err(refused)?;
+            let done = s.edit_owned(list, None, before_edit).map_err(refused)?;
             let changed = !done.is_empty();
             for d in done {
                 self.notify(out, datastore, &d.path, d.delete, d.payload, now);
@@ -135,7 +137,9 @@ impl Hub {
             zone: &zone,
             ignore,
         };
-        let done = s.edit_owned(list, Some(&guard)).map_err(refused)?;
+        let done = s
+            .edit_owned(list, Some(&guard), before_edit)
+            .map_err(refused)?;
         // a subscriber clears its marks below a change, so it hears of the marks that stay
         let stay: Vec<Vec<String>> = marked(s)
             .into_iter()

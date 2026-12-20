@@ -665,10 +665,11 @@ impl Hub {
                 edits,
                 ignore,
                 if_version,
+                before,
                 ..
             } => {
                 let want = if_version.as_deref();
-                let r = self.edit(out, peer, &datastore, edits, ignore, want, now);
+                let r = self.edit(out, peer, &datastore, edits, ignore, want, before, now);
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
             Operation::Event {

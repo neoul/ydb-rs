@@ -496,6 +496,7 @@ unsafe fn change(c: &ydbx_change) -> Result<Edit, Fail> {
         2 => EditOp::Create,
         3 => EditOp::Delete,
         4 => EditOp::Remove,
+        5 => EditOp::None,
         o => return Err(invalid(format!("unknown edit operation {o}"))),
     };
     let path = text(c.path, "path")?;
@@ -584,6 +585,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             edits: edits_of(r.changes, r.change_count)?,
             ignore: r.flags & YDBX_IGNORE_NOT_OWNER != 0,
             if_version: optional(r.if_version, "if_version")?.map(str::to_owned),
+            before: false,
         },
         YDBX_REQ_EVENT => Request::Event {
             datastore: datastore()?,

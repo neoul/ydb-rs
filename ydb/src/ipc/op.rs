@@ -46,15 +46,18 @@ pub(crate) enum EditKind {
     Delete,
     /// Delete the node at the path if it exists.
     Remove,
+    /// Change nothing. The node at the path must exist (RFC 6241 §7.2).
+    None,
 }
 
 impl EditKind {
-    const ALL: [EditKind; 5] = [
+    const ALL: [EditKind; 6] = [
         EditKind::Merge,
         EditKind::Replace,
         EditKind::Create,
         EditKind::Delete,
         EditKind::Remove,
+        EditKind::None,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -64,6 +67,7 @@ impl EditKind {
             EditKind::Create => "create",
             EditKind::Delete => "delete",
             EditKind::Remove => "remove",
+            EditKind::None => "none",
         }
     }
 
@@ -126,6 +130,8 @@ pub(crate) enum Operation {
         ignore: bool,
         /// Refuse the edit if the datastore does not have this version.
         if_version: Option<String>,
+        /// Judge each entry against the datastore before the edit (RFC 6241 §7.2).
+        before: bool,
     },
     /// Take care of a path (and everything below it).
     Claim {
@@ -252,7 +258,7 @@ fn change_from(v: &Value) -> Result<Change, String> {
         .into_iter()
         .find(|k| k.as_str() == edit)
         .ok_or_else(|| {
-            format!("`edit` is merge, replace, create, delete or remove, not `{edit}`")
+            format!("`edit` is merge, replace, create, delete, remove or none, not `{edit}`")
         })?;
     Ok(Change {
         kind,
@@ -341,6 +347,7 @@ impl Operation {
                 revision: opt_text(v, "revision")?,
             },
             "edit" => Operation::Edit {
+                before: flag(v, "before")?.unwrap_or(false),
                 datastore: datastore()?,
                 if_version: opt_text(v, "if_version")?,
                 edits: v
@@ -493,8 +500,12 @@ impl Operation {
                 ack,
                 ignore,
                 if_version,
+                before,
             } => {
                 m.push(s("datastore", datastore));
+                if *before {
+                    m.push(s("before", "true"));
+                }
                 if let Some(v) = if_version {
                     m.push(s("if_version", v));
                 }

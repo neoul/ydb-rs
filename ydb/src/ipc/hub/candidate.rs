@@ -67,7 +67,7 @@ impl Hub {
         self.validate(candidate)?;
         let list = self.difference(candidate, &target);
         if !list.is_empty() {
-            self.apply(out, &target, &list, None, now)?;
+            self.apply(out, &target, &list, None, false, now)?;
         }
         self.dirty.remove(candidate);
         // the checks of the target can remove data (RFC 7950 §8.2)
@@ -109,7 +109,7 @@ impl Hub {
         if list.is_empty() {
             return;
         }
-        if let Err(f) = self.apply(out, datastore, &list, None, now) {
+        if let Err(f) = self.apply(out, datastore, &list, None, false, now) {
             log::error!(
                 "ydb hub: `{datastore}` cannot follow `{target}`: {}",
                 f.message

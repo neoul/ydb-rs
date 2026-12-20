@@ -156,7 +156,7 @@ a lock or a claim ends.
 | `list_peers` | `name` | needed | hub | no datastore |
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |
-| `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version` | optional | hub | both |
+| `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version`, `before` | optional | hub | both |
 | `claim` | `datastore`, `path`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms` | optional | hub | `owner` |
 | `unclaim` | `datastore`, `path` | optional | hub | `owner` |
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
@@ -188,12 +188,35 @@ edits:                  # all of them apply, or none
 | `create` | needed | as `merge`, but there must be nothing at the path | `exists` |
 | `delete` | none | delete the node, which must exist | `missing` |
 | `remove` | none | delete the node if it exists | |
+| `none` | none | change nothing. The node must exist ([edit-tree-design.md](edit-tree-design.md)) | `missing` |
 
 In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
 them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
 An entry changes only the data of its owner. The data that another peer owns below the path
 stays ([write-ownership-design.md](write-ownership-design.md)).
 The operations are those of `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-design.md)).
+
+#### `before`
+
+With `before: true`, the hub judges each entry against the datastore before the `edit`, as
+RFC 6241 §7.2 does for `<edit-config>`. The default is `false`: each entry sees the result of
+the entries before it.
+
+| `edit` of an entry | With `before: true` |
+|---|---|
+| `create` | the error is `exists` if the node was there before the `edit` |
+| `delete` | the error is `missing` if the node was not there before the `edit`. If the node is there now, the hub deletes it. |
+| `none` | the error is `missing` if the node was not there before the `edit` |
+| `merge` | below an earlier `replace` entry of the same `edit`: the hub first writes back the data that was at the path before the `edit`, then it merges the payload. In an `owner` datastore, the data of another owner below the path stays as it is now. |
+| `replace`, `remove` | no change |
+
+For example, `/sys/l[k=1]` exists. The entries are `replace /sys` with `{}` and `delete
+/sys/l[k=1]`. Without `before`, the `replace` deletes the entry, and the `delete` gives
+`missing`. With `before`, the `delete` finds the entry in the datastore before the `edit`, and
+the `edit` succeeds. The reason is in [edit-tree-design.md](edit-tree-design.md).
+
+A peer without a connection does not write an `edit` with `before`. The conditions are in
+[reconnect-design.md](reconnect-design.md).
 
 #### All or none
 

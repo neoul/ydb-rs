@@ -136,6 +136,11 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
   found missing, add it there first; also keep the README "미완료 항목" list in step
   for user-visible gaps.
 
+- **A name of the form `x_of` is for a free function only** (owner, 2026-12-21). `node_of(value)`
+  reads as "the node of `value`". A method has `self` before it, so `schema.edits_of(tree)` reads
+  as "the edits of the schema". Name a method by its result and its source: `edits_from_tree`.
+  An existing method changes its name when its code is edited, not all at once.
+
 - **Analysis of the original libydb goes into `docs/original-libydb.md`.** Every time the
   original C code (<https://github.com/neoul/libydb>) is read to understand a behavior, add a
   numbered section there: the commit read, the functions read, what was not read, what the

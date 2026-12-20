@@ -107,14 +107,16 @@ def _milliseconds(seconds):
 
 @dataclass
 class Change:
-    """One change of an `edit`: merge, replace, create, delete or remove."""
+    """One change of an `edit`: merge, replace, create, delete, remove or none.
+
+    `none` changes nothing, and the node must exist (RFC 6241 §7.2)."""
 
     op: str
     path: str
     yaml: Optional[str] = None
 
 
-_OPS = ["merge", "replace", "create", "delete", "remove"]
+_OPS = ["merge", "replace", "create", "delete", "remove", "none"]
 _ON_LOST = ["remove", "stale", "keep"]
 
 
