@@ -10,6 +10,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `SchemaSet::edit_tree_from_xml` reads the children of the NETCONF `<config>`. The attribute `operation` becomes the annotation `ietf-netconf:operation`. A bad value gives `BadAttribute`, and another NETCONF attribute or `insert` gives `UnknownAttribute`. `SchemaSet::edits_of` makes the list of `Edit` of that tree for the `default-operation` `merge`, `replace` or `none`. A point below `delete` or `remove`, and a point on a key, give `InvalidValue` (RFC 6241 §7.2, RFC 7952 §1, docs/edit-tree-design.md).
+
 - The hub `edit` has the entry `none`. It changes nothing, and the node at its path must exist, else the whole `edit` fails with `missing` (RFC 6241 §7.2). `Peer::edit` sends `EditOp::None` and no longer refuses it. `ydbx` and the bindings do not have it yet (docs/edit-tree-design.md).
 
 - `Peer::get_library` and `Peer::get_module` give the YANG library of the hub and the text of a module, as `Library`, `LibrarySchema`, `LibraryModule`, `LibraryDatastore` and `ModuleText`. `Request::GetLibrary` and `Request::GetModule` do the same for `Peer::start`, with `Answer::Library` and `Answer::Module`. A peer can compile the schema of the hub from the texts with `SchemaSet::add_text` (docs/yang-library-design.md). `ydbx` and the bindings do not have them yet.

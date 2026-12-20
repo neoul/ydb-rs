@@ -376,3 +376,104 @@ fn an_annotation_beside_operation_on_a_leaf_is_refused() {
         assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
     }
 }
+
+// --- the rules of `none` and of the refused points ----------------------------
+
+#[test]
+fn default_none_gives_a_none_edit_for_each_deepest_node() {
+    let s = schema("none");
+    assert_eq!(
+        edits(&s, EXAMPLE, EditOp::None),
+        [
+            e(
+                EditOp::None,
+                "/interfaces/interface[name=eth0]/enabled",
+                None
+            ),
+            e(
+                EditOp::Delete,
+                "/interfaces/interface[name=eth0]/description",
+                None
+            ),
+            e(
+                EditOp::Replace,
+                "/interfaces/interface[name=eth1]",
+                Some("{name: eth1, mtu: \"9000\"}")
+            ),
+        ]
+    );
+    // the keys do not count as children
+    let body = r#"<interface><name>eth0</name><description nc:operation="delete"/></interface>"#;
+    assert_eq!(
+        edits(&s, body, EditOp::None),
+        [
+            e(EditOp::None, "/interfaces/interface[name=eth0]", None),
+            e(
+                EditOp::Delete,
+                "/interfaces/interface[name=eth0]/description",
+                None
+            ),
+        ]
+    );
+    // a container whose only child is a point
+    let xml = format!(
+        r#"<interfaces xmlns="urn:ifs" xmlns:nc="{NC}"><interface nc:operation="remove"><name>eth9</name></interface></interfaces>"#
+    );
+    let tree = s.edit_tree_from_xml(&xml).unwrap();
+    let got = s.edits_of(&tree, EditOp::None).unwrap();
+    assert_eq!(got[0].op, EditOp::None);
+    assert_eq!(got[0].path, "/interfaces");
+}
+
+#[test]
+fn a_point_below_delete_or_remove_is_an_invalid_value() {
+    let s = schema("below");
+    for op in ["delete", "remove"] {
+        let body = format!(
+            r#"<interface nc:operation="{op}"><name>eth0</name><mtu nc:operation="merge">1</mtu></interface>"#
+        );
+        let tree = s.edit_tree_from_xml(&config(&body)).unwrap();
+        let e = s.edits_of(&tree, EditOp::Merge).unwrap_err();
+        assert!(matches!(e, Error::InvalidValue(_)), "{op}: {e:?}");
+    }
+    // a point below merge, replace or create is allowed
+    let body = r#"<interface nc:operation="create"><name>eth0</name><mtu nc:operation="merge">1</mtu></interface>"#;
+    assert_eq!(edits(&s, body, EditOp::Merge).len(), 2);
+}
+
+#[test]
+fn a_point_on_a_key_leaf_is_an_invalid_value() {
+    let s = schema("key-point");
+    let body = r#"<interface><name nc:operation="delete">eth0</name></interface>"#;
+    let tree = s.edit_tree_from_xml(&config(body)).unwrap();
+    let e = s.edits_of(&tree, EditOp::Merge).unwrap_err();
+    assert!(matches!(e, Error::InvalidValue(_)), "{e:?}");
+}
+
+#[test]
+fn a_none_edit_of_a_missing_node_fails() {
+    let d = dir("none-missing");
+    let mut db = Yangdb::new(move || {
+        let mut s = SchemaSet::new();
+        s.add_search_path(standard());
+        s.load_file(d.join("ifs.yang")).unwrap();
+        s
+    });
+    let start = "interfaces:\n  interface:\n    - {name: eth0, enabled: true}\n";
+    db.edit("a", Store::Running, "/", start).unwrap();
+    let s = schema("none-missing-edits");
+    let ok = config("<interface><name>eth0</name><enabled>false</enabled></interface>");
+    let list = s
+        .edits_of(&s.edit_tree_from_xml(&ok).unwrap(), EditOp::None)
+        .unwrap();
+    db.apply("a", Store::Running, &list).unwrap();
+    // `none` does not write the value
+    let enabled = "/interfaces/interface[name=eth0]/enabled";
+    assert_eq!(db.get(Store::Running, enabled).as_deref(), Some("true"));
+    let missing = config("<interface><name>eth1</name><mtu>1</mtu></interface>");
+    let list = s
+        .edits_of(&s.edit_tree_from_xml(&missing).unwrap(), EditOp::None)
+        .unwrap();
+    let e = db.apply("a", Store::Running, &list).unwrap_err();
+    assert!(matches!(e, Error::DataMissing(_)), "{e:?}");
+}
