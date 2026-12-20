@@ -33,7 +33,7 @@ impl Stmt {
         self.sub(keyword).map(Stmt::arg)
     }
     /// All sub-statements with `keyword`.
-    pub fn subs_of<'a>(&'a self, keyword: &'a str) -> impl Iterator<Item = &'a Stmt> + 'a {
+    pub fn subs_with<'a>(&'a self, keyword: &'a str) -> impl Iterator<Item = &'a Stmt> + 'a {
         self.subs.iter().filter(move |s| s.keyword == keyword)
     }
 }

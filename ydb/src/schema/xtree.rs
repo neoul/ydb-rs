@@ -939,7 +939,7 @@ impl SchemaSet {
     /// does not exist.
     pub fn xpath(&self, data: &Node, at: &Path, module: &str, expr: &str) -> crate::Result<XValue> {
         let scope = self
-            .scope_of(module)
+            .scope_for(module)
             .ok_or_else(|| crate::Error::NotFound(format!("module `{module}` is not loaded")))?;
         let x = Xpath::parse(expr).map_err(|e| crate::Error::InvalidPath(e.to_string()))?;
         let tree = Tree::new(self, data, scope);
@@ -959,10 +959,10 @@ impl SchemaSet {
     }
 
     /// The prefixes of `module`: its imports and its own prefix.
-    pub(crate) fn scope_of(&self, module: &str) -> Option<Scope> {
+    pub(crate) fn scope_for(&self, module: &str) -> Option<Scope> {
         let src = self.sources.get(module)?;
         let mut prefixes = HashMap::new();
-        for i in src.stmt.subs_of("import") {
+        for i in src.stmt.subs_with("import") {
             if let Some(p) = i.sub_arg("prefix") {
                 prefixes.insert(p.to_owned(), i.arg().to_owned());
             }

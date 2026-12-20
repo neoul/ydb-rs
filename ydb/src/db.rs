@@ -240,7 +240,7 @@ impl Ydb {
         for p in targets {
             let v = node.clone();
             let for_path = self.prepare(v, &p)?;
-            match self.mount_of(&p) {
+            match self.mount_at(&p) {
                 Some((m, rel)) => m.schema.check_path(&rel)?,
                 None => {
                     if let Some(s) = &self.schema {
@@ -255,7 +255,7 @@ impl Ydb {
                     continue;
                 }
                 if let Some(mut shell) = self.shell_for(&prefix, p.segments().get(len)) {
-                    let (s, rel) = self.schema_of(&prefix);
+                    let (s, rel) = self.schema_at(&prefix);
                     if let Some(s) = s {
                         s.annotate(&mut shell, &rel, false)?;
                     }
@@ -356,8 +356,8 @@ impl Ydb {
             return Some(v.to_owned());
         }
         let p = Path::parse(path).ok()?;
-        let (s, rel) = self.schema_of(&p);
-        let d = s?.default_of(&rel)?.to_owned();
+        let (s, rel) = self.schema_at(&p);
+        let d = s?.default_at(&rel)?.to_owned();
         self.implicitly_exists(&p.parent()).then_some(d)
     }
 
@@ -366,7 +366,7 @@ impl Ydb {
         if p.is_empty() || self.root.at_path(p).is_some() {
             return true;
         }
-        let (s, rel) = self.schema_of(p);
+        let (s, rel) = self.schema_at(p);
         match s.and_then(|s| s.find(&rel)) {
             Some(Found::Node(SNode {
                 kind: SKind::Container { presence: false },
@@ -534,10 +534,10 @@ impl Ydb {
 
     fn encode_json_opts(&self, at: &str, meta: bool) -> Result<serde_json::Value> {
         let p = parse_at(at)?;
-        let (Some(s), rel) = self.schema_of(&p) else {
+        let (Some(s), rel) = self.schema_at(&p) else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
         };
-        match self.mount_of(&p) {
+        match self.mount_at(&p) {
             Some((m, rel)) => {
                 let sub = self
                     .root
@@ -573,11 +573,11 @@ impl Ydb {
     /// rejected, and nothing is written.
     pub fn decode_json(&mut self, at: &str, json: &serde_json::Value) -> Result<()> {
         let p = parse_at(at)?;
-        let (s, rel) = self.schema_of(&p);
+        let (s, rel) = self.schema_at(&p);
         let Some(s) = s else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
         };
-        let node = if self.mount_of(&p).is_some() {
+        let node = if self.mount_at(&p).is_some() {
             s.from_json(json, &rel)?
         } else {
             let hook = |abs: &Path| self.mount_point(abs);
@@ -605,10 +605,10 @@ impl Ydb {
 
     fn encode_xml_opts(&self, at: &str, meta: bool) -> Result<String> {
         let p = parse_at(at)?;
-        let (Some(s), rel) = self.schema_of(&p) else {
+        let (Some(s), rel) = self.schema_at(&p) else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
         };
-        match self.mount_of(&p) {
+        match self.mount_at(&p) {
             Some((m, rel)) => {
                 let sub = self
                     .root
@@ -642,11 +642,11 @@ impl Ydb {
     /// like [`Ydb::write`]. Nothing is written when anything is wrong.
     pub fn decode_xml(&mut self, at: &str, xml: &str) -> Result<()> {
         let p = parse_at(at)?;
-        let (s, rel) = self.schema_of(&p);
+        let (s, rel) = self.schema_at(&p);
         let Some(s) = s else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
         };
-        let node = if self.mount_of(&p).is_some() {
+        let node = if self.mount_at(&p).is_some() {
             s.from_xml(xml, &rel)?
         } else {
             let hook = |abs: &Path| self.mount_point(abs);
@@ -664,10 +664,10 @@ impl Ydb {
     /// `empty`, `binary`, enumeration and bits take the CBOR types of RFC 9254 §6.
     pub fn encode_cbor(&self, at: &str) -> Result<Vec<u8>> {
         let p = parse_at(at)?;
-        let (Some(s), rel) = self.schema_of(&p) else {
+        let (Some(s), rel) = self.schema_at(&p) else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
         };
-        match self.mount_of(&p) {
+        match self.mount_at(&p) {
             Some((m, rel)) => {
                 let sub = self
                     .root
@@ -687,11 +687,11 @@ impl Ydb {
     /// written when anything is wrong.
     pub fn decode_cbor(&mut self, at: &str, cbor: &[u8]) -> Result<()> {
         let p = parse_at(at)?;
-        let (s, rel) = self.schema_of(&p);
+        let (s, rel) = self.schema_at(&p);
         let Some(s) = s else {
             return Err(Error::Validation(format!("{p}: no schema applies here")));
         };
-        let node = if self.mount_of(&p).is_some() {
+        let node = if self.mount_at(&p).is_some() {
             s.from_cbor(cbor, &rel)?
         } else {
             let hook = |abs: &Path| self.mount_point(abs);
@@ -751,7 +751,7 @@ impl Ydb {
     }
 
     /// The attached schema that covers `p` and `p` relative to its mount point.
-    fn mount_of(&self, p: &Path) -> Option<(&Mount, Path)> {
+    fn mount_at(&self, p: &Path) -> Option<(&Mount, Path)> {
         self.mounts
             .iter()
             .find_map(|m| m.rel(p).map(|rel| (m, rel)))
@@ -759,8 +759,8 @@ impl Ydb {
 
     /// The schema that applies at `p` and the path relative to where it is
     /// rooted: an attached schema, else the root schema.
-    fn schema_of(&self, p: &Path) -> (Option<&SchemaSet>, Path) {
-        match self.mount_of(p) {
+    fn schema_at(&self, p: &Path) -> (Option<&SchemaSet>, Path) {
+        match self.mount_at(p) {
             Some((m, rel)) => (Some(&*m.schema), rel),
             None => (self.schema.as_deref(), p.clone()),
         }
@@ -768,8 +768,8 @@ impl Ydb {
 
     /// What the list or leaf-list at `p` is: `Some((is_list, user_ordered))`, from the
     /// schema or else from the tag of the node; `None` for any other node.
-    pub(crate) fn order_of(&self, p: &Path) -> Option<(bool, bool)> {
-        let (s, rel) = self.schema_of(p);
+    pub(crate) fn order_at(&self, p: &Path) -> Option<(bool, bool)> {
+        let (s, rel) = self.schema_at(p);
         if let Some(Found::Node(sn)) = s.and_then(|s| s.find(&rel)) {
             return match sn.kind {
                 SKind::List { user_ordered, .. } => Some((true, user_ordered)),
@@ -795,7 +795,7 @@ impl Ydb {
     /// to a path below it needs first: by the schema, or because the next
     /// segment is a list entry on the way to an attached schema.
     fn shell_for(&self, prefix: &Path, next: Option<&Seg>) -> Option<Node> {
-        let (s, rel) = self.schema_of(prefix);
+        let (s, rel) = self.schema_at(prefix);
         if let Some(Found::Node(sn)) = s.and_then(|s| s.find(&rel)) {
             if matches!(sn.kind, SKind::List { .. } | SKind::LeafList { .. }) {
                 return Some(Node::seq());

@@ -18,7 +18,7 @@ impl Hub {
     }
 
     /// The candidate of `datastore`.
-    fn candidate_of(&self, datastore: &str) -> Option<String> {
+    fn candidate_for(&self, datastore: &str) -> Option<String> {
         let mut all = self.cfg.datastores.iter();
         let d = all.find(|d| d.commit_to.as_deref() == Some(datastore))?;
         Some(d.name.clone())
@@ -122,7 +122,7 @@ impl Hub {
     pub(super) fn changed(&mut self, out: &mut Vec<Out>, datastore: &str, now: Instant) {
         if self.target(datastore).is_some() {
             self.dirty.insert(datastore.to_owned());
-        } else if let Some(candidate) = self.candidate_of(datastore) {
+        } else if let Some(candidate) = self.candidate_for(datastore) {
             if !self.dirty.contains(&candidate) {
                 self.drop_changes(out, &candidate, now);
             }

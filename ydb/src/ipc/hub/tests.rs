@@ -303,11 +303,11 @@ impl Sim {
     /// The hub tells `c` that it is, or is not, the owner of `/svc`.
     #[track_caller]
     fn owner(&mut self, c: u64, owner: bool) {
-        self.owner_of(c, "/svc", owner);
+        self.owner_notice(c, "/svc", owner);
     }
 
     #[track_caller]
-    fn owner_of(&mut self, c: u64, path: &str, owner: bool) {
+    fn owner_notice(&mut self, c: u64, path: &str, owner: bool) {
         let notice = Notice::Owner {
             datastore: "main".into(),
             path: path.into(),
@@ -546,7 +546,7 @@ fn hello_gets_welcome_and_the_peer_is_listed() {
     let (c, id) = s.provider("fan");
     assert!(id.starts_with("fan."));
     assert_eq!(s.hub.peers().len(), 1);
-    assert_eq!(s.hub.peer_id_of(c).as_deref(), Some(id.as_str()));
+    assert_eq!(s.hub.peer_id_for(c).as_deref(), Some(id.as_str()));
     assert_eq!(s.hub.frame_limit(c), 1 << 20);
 }
 
@@ -1021,7 +1021,7 @@ fn a_higher_priority_takes_the_path_over_and_the_old_owner_is_refused() {
     s.ack_ok(p1, 1);
     s.claim(p2, 1, "/a", 1, OnLost::Stale);
     s.ack_claim(p2, 1);
-    s.owner_of(p2, "/a", false);
+    s.owner_notice(p2, "/a", false);
     s.write(p2, Some(2), "/a", "x: 1");
     assert_eq!(
         s.ack_err(p2, 2),
@@ -1030,8 +1030,8 @@ fn a_higher_priority_takes_the_path_over_and_the_old_owner_is_refused() {
     );
     s.claim(p2, 3, "/a", 5, OnLost::Stale);
     s.ack_claim(p2, 3);
-    s.owner_of(p1, "/a", false);
-    s.owner_of(p2, "/a", true);
+    s.owner_notice(p1, "/a", false);
+    s.owner_notice(p2, "/a", true);
     s.write(p2, Some(4), "/a", "x: 1");
     s.ack_ok(p2, 4);
     s.write(p1, Some(2), "/a", "x: 2");
@@ -1109,7 +1109,7 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     s.ack_ok(q1, 1);
     s.claim(q2, 1, "/k", 0, OnLost::Remove);
     s.ack_claim(q2, 1);
-    s.owner_of(q2, "/k", false);
+    s.owner_notice(q2, "/k", false);
     let (u2, _) = s.consumer("u2");
     s.subscribe(u2, 1, "/k/**");
     s.ack_ok(u2, 1);
@@ -1118,7 +1118,7 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     s.change(u2);
     s.closed_conn(q1);
     s.none(u2);
-    s.owner_of(q2, "/k", true);
+    s.owner_notice(q2, "/k", true);
 }
 
 #[test]

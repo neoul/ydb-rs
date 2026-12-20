@@ -610,7 +610,7 @@ impl TreeStore {
     }
 
     /// The parts below the path of an entry.
-    fn parts_of(&self, path: &[String], zone: &dyn Fn(&[String]) -> Zone) -> Parts {
+    fn parts_below(&self, path: &[String], zone: &dyn Fn(&[String]) -> Zone) -> Parts {
         let mut found = Parts::default();
         if let Ok(at) = Path::parse(&to_string(path)) {
             self.parts(&at, zone, &mut found);
@@ -629,7 +629,7 @@ impl TreeStore {
         done: &mut Vec<Done>,
     ) -> Result<(), EditError> {
         let (kind, path, value) = entry;
-        let before = self.parts_of(path, guard.zone);
+        let before = self.parts_below(path, guard.zone);
         let marks: Vec<Vec<String>> = self
             .stale
             .iter()
@@ -661,7 +661,7 @@ impl TreeStore {
                 payload: Some(v.clone()),
             });
         }
-        let after = self.parts_of(path, guard.zone);
+        let after = self.parts_below(path, guard.zone);
         let differs = |a: &[(Vec<String>, Node)], b: &[(Vec<String>, Node)]| {
             let there: std::collections::HashMap<&Vec<String>, &Node> =
                 b.iter().map(|(q, m)| (q, m)).collect();

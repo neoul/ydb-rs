@@ -452,7 +452,7 @@ impl Local {
         done
     }
 
-    fn tree_of(&mut self, datastore: &str, sub: u64) -> Option<&mut Tree> {
+    fn tree_for(&mut self, datastore: &str, sub: u64) -> Option<&mut Tree> {
         self.trees
             .get_mut(datastore)
             .filter(|t| t.kept.iter().any(|k| k.sub == sub))
@@ -467,7 +467,7 @@ impl Local {
         delete: bool,
         payload: Option<&Value>,
     ) {
-        let Some(tree) = self.tree_of(datastore, sub) else {
+        let Some(tree) = self.tree_for(datastore, sub) else {
             return;
         };
         let Ok(parts) = parse_path(path) else {
@@ -496,7 +496,7 @@ impl Local {
 
     /// A `stale` message of the local subscription `sub`.
     pub(crate) fn stale(&mut self, datastore: &str, sub: u64, path: &str) {
-        if let (Some(tree), Ok(parts)) = (self.tree_of(datastore, sub), parse_path(path)) {
+        if let (Some(tree), Ok(parts)) = (self.tree_for(datastore, sub), parse_path(path)) {
             tree.stale.insert(parts);
         }
     }

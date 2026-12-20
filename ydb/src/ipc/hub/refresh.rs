@@ -143,7 +143,7 @@ impl Hub {
     ) -> bool {
         let mut left = Vec::new();
         // the peer that reads cannot answer while it waits for the reply
-        let reader = self.peer_of(conn);
+        let reader = self.peer_for(conn);
         let targets = self.refresh_targets(datastore, p);
         for t in targets
             .into_iter()

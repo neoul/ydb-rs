@@ -291,7 +291,7 @@ fn parse_fragment(s: &str) -> Result<Vec<Elem>> {
 // --- encoding ----------------------------------------------------------------
 
 impl SchemaSet {
-    fn ns_of(&self, module: &str) -> &str {
+    fn ns_for(&self, module: &str) -> &str {
         self.modules
             .iter()
             .find(|m| m.name == module)
@@ -305,7 +305,7 @@ impl SchemaSet {
             .map(|m| m.name.as_str())
     }
 
-    fn prefix_of<'a>(&'a self, module: &'a str) -> &'a str {
+    fn prefix_for<'a>(&'a self, module: &'a str) -> &'a str {
         self.modules
             .iter()
             .find(|m| m.name == module)
@@ -404,7 +404,7 @@ impl SchemaSet {
         cx: Enc<'_>,
         out: &mut String,
     ) -> Result<()> {
-        let ns = self.ns_of(&s.module);
+        let ns = self.ns_for(&s.module);
         match &s.kind {
             SKind::Container { .. } => {
                 let (decls, attrs) = self.x_meta(n, cx);
@@ -445,7 +445,7 @@ impl SchemaSet {
         cx: Enc<'_>,
         out: &mut String,
     ) -> Result<()> {
-        let ns = self.ns_of(&l.module);
+        let ns = self.ns_for(&l.module);
         let (decls, attrs) = self.x_meta(e, cx);
         open_with(out, &l.name, parent_ns, ns, &decls, &attrs);
         if let SKind::List { keys, .. } = &l.kind {
@@ -491,7 +491,7 @@ impl SchemaSet {
             out,
             &s.name,
             parent_ns,
-            self.ns_of(&s.module),
+            self.ns_for(&s.module),
             &decls,
             &attrs,
         );
@@ -514,8 +514,8 @@ impl SchemaSet {
             let Some(a) = self.annotation(name) else {
                 continue;
             };
-            let ns = self.ns_of(&a.module).to_owned();
-            let mut p = self.prefix_of(&a.module).to_owned();
+            let ns = self.ns_for(&a.module).to_owned();
+            let mut p = self.prefix_for(&a.module).to_owned();
             if decls.iter().any(|(q, u)| *q == p && *u != ns) {
                 p = a.module.clone();
             }
@@ -546,8 +546,8 @@ impl SchemaSet {
             LeafType::Identityref => match self.identity(text, &ty.module) {
                 Some((m, n)) if m == module => n,
                 Some((m, n)) => {
-                    let p = self.prefix_of(&m).to_owned();
-                    let ns = self.ns_of(&m).to_owned();
+                    let p = self.prefix_for(&m).to_owned();
+                    let ns = self.ns_for(&m).to_owned();
                     if !decls.iter().any(|(q, _)| *q == p) {
                         decls.push((p.clone(), ns));
                     }

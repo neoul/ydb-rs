@@ -93,7 +93,7 @@ impl Routes {
     }
 
     /// The claim with the longest path that contains `path`.
-    fn claim_of(&self, datastore: &str, path: &str) -> Option<Callback> {
+    fn claim_for(&self, datastore: &str, path: &str) -> Option<Callback> {
         self.claims
             .iter()
             .filter(|(d, at, _)| d == datastore && below(path, at))
@@ -111,15 +111,15 @@ impl Routes {
             | Incoming::Synced { sub } => self.subs.get(sub).copied(),
             Incoming::Owner {
                 datastore, path, ..
-            } => self.claim_of(datastore, path),
+            } => self.claim_for(datastore, path),
             Incoming::Call(c) => {
-                let found = self.claim_of(&c.datastore, &c.path);
+                let found = self.claim_for(&c.datastore, &c.path);
                 if let Some(f) = found {
                     self.calls.insert((c.from.clone(), c.id), f);
                 }
                 found
             }
-            Incoming::Refresh(c) => self.claim_of(&c.datastore, &c.path),
+            Incoming::Refresh(c) => self.claim_for(&c.datastore, &c.path),
             Incoming::Cancelled { from, id } => self.calls.remove(&(from.clone(), *id)),
             Incoming::Reply { id, result } => {
                 let (callback, effect) = self.started.remove(id)?;

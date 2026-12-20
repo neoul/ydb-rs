@@ -52,7 +52,7 @@ impl Hub {
     }
 
     /// The owner of the path of each claim of `peer`, before the claims go away.
-    pub(super) fn holders_of(&self, peer: &str) -> Vec<Held> {
+    pub(super) fn holders_for(&self, peer: &str) -> Vec<Held> {
         let of = self.claims.of(peer);
         of.map(|c| Held {
             datastore: c.datastore.clone(),
