@@ -3651,3 +3651,27 @@ fn with_before_a_merge_below_a_replace_keeps_the_old_data() {
     s.ack_ok(p, 4);
     assert_eq!(content_of(&mut s, p, "/a/b/c"), Some(v("5")));
 }
+
+#[test]
+fn with_before_a_merge_below_a_replace_keeps_the_data_of_another_owner() {
+    let mut s = Sim::new();
+    let (p, _) = s.provider("p");
+    let (q, _) = s.provider("q");
+    s.claim(p, 1, "/a", 0, OnLost::Stale);
+    s.ack_ok(p, 1);
+    s.write(p, Some(2), "/a", "x: 1\nc: {m: 1}");
+    s.ack_ok(p, 2);
+    s.claim(q, 1, "/a/c/s", 0, OnLost::Stale);
+    s.ack_ok(q, 1);
+    s.write(q, Some(2), "/a/c/s", "[1, 2]");
+    s.ack_ok(q, 2);
+    let edits = vec![
+        change(EditKind::Replace, "/a", Some("z: 3")),
+        merge("/a/c", "m: 2"),
+    ];
+    s.ask(p, Some(3), edit_before(edits, true));
+    s.ack_ok(p, 3);
+    assert_eq!(content_of(&mut s, p, "/a/c/s"), Some(v("[1, 2]")));
+    assert_eq!(content_of(&mut s, p, "/a/c/m"), Some(v("2")));
+    assert_eq!(content_of(&mut s, p, "/a/x"), None);
+}

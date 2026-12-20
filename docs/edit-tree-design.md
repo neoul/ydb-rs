@@ -180,3 +180,7 @@ for the hub entry, next to the tests of the hub `edit`.
   leading zero (`007`) stays as it is written (RFC 7950 §9.2.2).
 - O7: `Yangdb::apply` has no `before`. It applies the edits one after the other. So the edits
   of a `replace` with points below it give the result of the standard only through the hub.
+- O8: below a `replace`, an entry of an `ordered-by user` list or leaf-list that is a point
+  goes to the end. For example, the entries 1, 2 and 3 with a `merge` point on 2 give 1, 3, 2.
+  The order of the document is lost. O1 (`insert`) and the order of the `replace` payload come
+  together.

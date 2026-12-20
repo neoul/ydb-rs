@@ -760,12 +760,22 @@ impl TreeStore {
                 u.push(Undo::note(self.db.root(), path));
             }
             if let Some(Some(v)) = old.get(i) {
-                self.put(path, v)?;
-                done.push(Done {
-                    path: path.clone(),
-                    delete: false,
-                    payload: Some(v.clone()),
-                });
+                if let Some(g) = guard.filter(|g| (g.zone)(path) == Zone::Mixed) {
+                    // the data of another owner below the path stays as it is now
+                    let keep = Guard {
+                        zone: g.zone,
+                        ignore: true,
+                    };
+                    let back = (EditKind::Merge, path.clone(), Some(v.clone()));
+                    self.apply_owned(&back, true, &keep, &mut done)?;
+                } else {
+                    self.put(path, v)?;
+                    done.push(Done {
+                        path: path.clone(),
+                        delete: false,
+                        payload: Some(v.clone()),
+                    });
+                }
             }
             if let Some(g) = guard.filter(|g| (g.zone)(path) == Zone::Mixed) {
                 self.apply_owned(&(*kind, path.clone(), value.clone()), there, g, &mut done)?;

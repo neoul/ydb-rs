@@ -207,7 +207,7 @@ the entries before it.
 | `create` | the error is `exists` if the node was there before the `edit` |
 | `delete` | the error is `missing` if the node was not there before the `edit`. If the node is there now, the hub deletes it. |
 | `none` | the error is `missing` if the node was not there before the `edit` |
-| `merge` | below an earlier `replace` entry of the same `edit`: the hub first writes back the data that was at the path before the `edit`, then it merges the payload |
+| `merge` | below an earlier `replace` entry of the same `edit`: the hub first writes back the data that was at the path before the `edit`, then it merges the payload. In an `owner` datastore, the data of another owner below the path stays as it is now. |
 | `replace`, `remove` | no change |
 
 For example, `/sys/l[k=1]` exists. The entries are `replace /sys` with `{}` and `delete
