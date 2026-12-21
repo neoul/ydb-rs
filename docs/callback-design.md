@@ -52,9 +52,10 @@ callback, because each event of the request has the id. Without a callback a NUL
 | Request | Events that go to its callback | Until |
 |---|---|---|
 | each request | `YDBX_EVENT_REPLY` of the request | the reply |
-| `YDBX_REQ_REGISTER` | also `CHANGE`, `EVENT`, `STALE`, `SYNCED` and `OWNER` of the registration. For an owner: also `CALL` and `REFRESH` at the path of the owner or below it, and `CANCELLED` of a call that went to this callback | the reply of a successful unregister, or a failed reply of the register |
+| `YDBX_REQ_REGISTER` | also `CHANGE`, `EVENT`, `STALE`, `SYNCED` and `OWNER` of the registration. For an owner: also `CALL` and `REFRESH` that name the registration (`reg`), and `CANCELLED` of a call that went to this callback | the reply of a successful unregister, or a failed reply of the register |
 
-- If two owners of the peer contain the path of a call, the owner with the longer path gets it.
+- The hub writes the registration of the owner in each call and refresh. The library uses that
+  number, and not the path, to find the callback.
 - Two subscriptions that match one change each get the change, because the hub sends it to each
   subscription. The original libydb runs only the nearest hook. ydbx does not do that.
 - These events go to the callback of the peer: `LOST`, `CONNECTED`, `ERROR`, and the events of

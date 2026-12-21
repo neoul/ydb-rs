@@ -265,6 +265,7 @@ fn a_call_goes_only_to_an_owner_that_handles_calls() {
     let (a, _) = s.provider("a");
     let (c, _) = s.consumer("ui");
     let call = |path: &str| Operation::Call {
+        reg: None,
         datastore: "main".into(),
         path: path.into(),
         timeout_ms: None,
@@ -383,4 +384,83 @@ fn the_old_operations_are_unknown() {
     // nothing came of them
     s.write(c, Some(5), "/a/x", "1");
     assert_eq!(s.ack_err(c, 5), Code::NotOwner);
+}
+
+#[test]
+fn a_call_and_a_refresh_carry_the_registration_of_the_owner() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (c, _) = s.consumer("ui");
+    let both = with(reg(7, "/svc", OWNER), |f| {
+        f.handles = vec![Handle::Call, Handle::Refresh];
+        f.refresh_ms = Some(1000);
+    });
+    s.ask(a, Some(1), both);
+    s.ack_ok(a, 1);
+    // the hub does not use a `reg` that the requester writes
+    let call = Operation::Call {
+        reg: Some(99),
+        datastore: "main".into(),
+        path: "/svc/reset".into(),
+        timeout_ms: None,
+        payload: None,
+    };
+    s.ask(c, Some(5), call);
+    assert!(matches!(
+        s.take(a),
+        Message::Request {
+            op: Operation::Call { reg: Some(7), .. },
+            ..
+        }
+    ));
+    let get = Operation::Get {
+        datastore: "main".into(),
+        path: "/svc".into(),
+        timeout_ms: None,
+    };
+    s.ask(c, Some(6), get);
+    assert!(matches!(
+        s.take(a),
+        Message::Request {
+            op: Operation::Refresh { reg: Some(7), .. },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn an_owner_without_call_hides_the_owner_above_it_from_a_call() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (b, _) = s.provider("b");
+    let (c, _) = s.consumer("ui");
+    let call = |path: &str| Operation::Call {
+        reg: None,
+        datastore: "main".into(),
+        path: path.into(),
+        timeout_ms: None,
+        payload: None,
+    };
+    s.ask(
+        a,
+        Some(1),
+        with(reg(1, "/a", OWNER), |f| f.handles = vec![Handle::Call]),
+    );
+    s.ack_ok(a, 1);
+    s.ask(b, Some(1), reg(1, "/a/b", OWNER));
+    s.ack_ok(b, 1);
+    // the owner of the path is the one with the longest path, with `call` or without it
+    s.ask(c, Some(5), call("/a/b/x"));
+    assert_eq!(s.ack_err(c, 5), Code::NoOwner);
+    s.none(a);
+    s.none(b);
+    // a path that is not below `/a/b` has the owner of `/a`
+    s.ask(c, Some(6), call("/a/x"));
+    assert!(matches!(
+        s.take(a),
+        Message::Request {
+            op: Operation::Call { reg: Some(1), .. },
+            ..
+        }
+    ));
 }

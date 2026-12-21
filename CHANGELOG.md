@@ -272,6 +272,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `no_owner` at once. An owner gets `refresh` only with `refresh` in `handles`. `ypeer serve`
   and `ypeer provide` set them. A program that uses `Peer`, `libydbx` or a package gives
   `handles` itself: an owner without `handles` gets no call and no refresh.
+- **A call and a refresh name the registration of the owner.** The hub writes `reg` in the
+  message. `IncomingCall` has the field `reg`, and the events `YDBX_EVENT_CALL` and
+  `YDBX_EVENT_REFRESH` have `reg` in C and in each package. `libydbx` and the C++ header use it
+  to find the callback of the registration, and not the path of the call.
+- Node: `register` with `local` resolves when the local data is complete. Before, it resolved
+  at the reply of the hub.
 - **An owner with `refresh` in `handles` must give `refresh_ms`.** Without it the hub answers
   `bad_value`. In C, `refresh_ms` 0 is no time.
 - **A peer registers as the owner of a path one time.** A second registration of the same peer

@@ -69,7 +69,7 @@ impl Hub {
         }
         // an owner that does not handle a `call` is no owner for it (docs/register-design.md)
         let owner = self.owner_regs.owner(datastore, &p).filter(|c| c.calls);
-        let Some(owner) = owner.map(|c| c.peer.clone()) else {
+        let Some((owner, reg)) = owner.map(|c| (c.peer.clone(), c.reg)) else {
             return refuse(
                 self,
                 out,
@@ -88,6 +88,7 @@ impl Hub {
             id: Some(id),
             from: Some(peer.to_owned()),
             op: Operation::Call {
+                reg: Some(reg),
                 datastore: datastore.to_owned(),
                 path: self.shown(datastore, &p),
                 timeout_ms: Some(timeout),

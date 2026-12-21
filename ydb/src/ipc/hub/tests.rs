@@ -434,6 +434,7 @@ impl Sim {
 
     fn call(&mut self, c: u64, id: u64, path: &str, timeout: Option<u64>) {
         let op = Operation::Call {
+            reg: None,
             datastore: "main".into(),
             path: path.into(),
             timeout_ms: timeout,
@@ -1289,6 +1290,7 @@ fn requests_that_cannot_be_forwarded_get_an_error_response() {
     s.call(ui, 4, "fan", None);
     assert_eq!(response_code(s.take(ui)), (4, Code::BadValue));
     let op = Operation::Call {
+        reg: None,
         datastore: "zzz".into(),
         path: "/fan".into(),
         timeout_ms: None,
@@ -1728,6 +1730,7 @@ fn owner_event_and_call_are_only_for_owner_datastores() {
         payload: None,
     };
     let call = Operation::Call {
+        reg: None,
         datastore: "running".into(),
         path: "/sys".into(),
         timeout_ms: None,
@@ -1863,6 +1866,7 @@ fn ops_with(max_frame: usize) -> (Sim, u64, String, u64) {
 impl Sim {
     fn call_with(&mut self, c: u64, id: u64, path: &str, payload: &str) {
         let op = Operation::Call {
+            reg: None,
             datastore: "main".into(),
             path: path.into(),
             timeout_ms: None,

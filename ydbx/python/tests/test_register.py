@@ -41,10 +41,12 @@ class RegisterTest(HubTest):
         p, ui = self.peer("p"), self.peer("ui")
         p.register("main", "/quiet", owner=True)
         self.refused(ydbx.Remote, "no_owner", ui.call, "main", "/quiet/reset")
-        p.register("main", "/x", owner=True, handles=["call"])
+        own = p.register("main", "/x", owner=True, handles=["call"])
         asked = ui.start("call", "main", "/x/reset")
         call = self.next(p, "call")
         self.assertEqual(call.path, "/x/reset")
+        # the call names the registration of the owner
+        self.assertEqual(call.reg, own)
         p.respond(call, "done: 1")
         done = self.next(ui, "reply")
         self.assertEqual((done.id, done.reply.error), (asked, None))

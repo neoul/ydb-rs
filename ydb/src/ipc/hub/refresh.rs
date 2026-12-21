@@ -55,6 +55,7 @@ fn deeper(refreshed: &[String], read: &[String]) -> Vec<String> {
 struct Target {
     owner: String,
     owner_conn: u64,
+    reg: u64,
     path: Vec<String>,
     interval: Duration,
 }
@@ -123,6 +124,7 @@ impl Hub {
                 Some(Target {
                     owner: c.peer.clone(),
                     owner_conn: *self.by_peer.get(&c.peer)?,
+                    reg: c.reg,
                     path,
                     interval: Duration::from_millis(ms.max(min)),
                 })
@@ -191,6 +193,7 @@ impl Hub {
             id: Some(id),
             from: Some(self.cfg.hub_id.clone()),
             op: Operation::Refresh {
+                reg: Some(t.reg),
                 datastore: datastore.to_owned(),
                 path: self.shown(datastore, &t.path),
                 timeout_ms: u64::try_from(timeout_ms).unwrap_or(u64::MAX),

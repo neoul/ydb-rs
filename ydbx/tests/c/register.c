@@ -93,7 +93,8 @@ int main(int argc, char **argv) {
     uint64_t id = 0;
     OK(ydbx_start(ui, &call, &id));
     e = next(p, YDBX_EVENT_CALL, &keep);
-    CHECK(strcmp(e.path, "/x/reset") == 0);
+    /* the call names the registration of the owner */
+    CHECK(e.reg == own && strcmp(e.path, "/x/reset") == 0);
     OK(ydbx_respond(p, e.from, e.id, "done: 1"));
     ydbx_events_free(keep);
     e = next(ui, YDBX_EVENT_REPLY, &keep);

@@ -56,7 +56,8 @@ int main() {
     call.path = "/x/reset";
     const auto asked = ui.start(call);
     e = next(p, ydbx::Kind::Call);
-    CHECK(e.path == "/x/reset");
+    // the call names the registration of the owner
+    CHECK(e.reg == own && e.path == "/x/reset");
     p.respond(e, "done: 1");
     e = next(ui, ydbx::Kind::Reply);
     CHECK(e.id == asked && e.reply && e.reply->ok());

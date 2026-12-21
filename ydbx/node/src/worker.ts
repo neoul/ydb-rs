@@ -206,7 +206,13 @@ function peers(pointer: unknown) {
 interface Sent {
   seq: number;
   op: string;
+  // A registration with local data: the result waits for the first content.
+  local?: boolean;
 }
+
+// The registrations with local data that wait for `synced`: the number of the main thread
+// by the number of the registration.
+const syncing = new Map<number, number>();
 
 function answer(sent: Sent, id: number, reply: any): void {
   const { seq, op } = sent;
@@ -219,6 +225,10 @@ function answer(sent: Sent, id: number, reply: any): void {
   else if (op === "call") value = reply.yaml;
   else if (op === "listPeers") value = peers(reply.peers);
   else if (op === "register") value = id;
+  if (sent.local) {
+    syncing.set(id, seq);
+    return;
+  }
   port.postMessage({ type: "result", seq, value });
 }
 
@@ -309,11 +319,24 @@ function serve(peer: unknown): void {
       // the peer connected again: the hub gave it a new id
       if (list.some((e) => e.kind === "connected")) port.postMessage({ type: "ids", ...ids() });
       if (list.length > 0) port.postMessage({ type: "events", events: list });
+      // The local data of a registration is complete, so its result goes after the events.
+      // A lost connection ends the wait: the first content comes after the next connection.
+      for (const e of list) {
+        const regs = e.kind === "lost" ? [...syncing.keys()] : e.kind === "synced" ? [e.reg] : [];
+        for (const reg of regs) {
+          const seq = syncing.get(reg);
+          if (seq === undefined) continue;
+          syncing.delete(reg);
+          port.postMessage({ type: "result", seq, value: reg });
+        }
+      }
     } catch (error) {
       fd = -1; // the connection is lost
       const lost = failure(error);
       for (const { seq } of sent.values()) port.postMessage({ type: "error", seq, failure: lost });
       sent.clear();
+      for (const [reg, seq] of syncing) port.postMessage({ type: "result", seq, value: reg });
+      syncing.clear();
       port.postMessage({ type: "lost", failure: lost });
     }
   };
@@ -330,7 +353,9 @@ function serve(peer: unknown): void {
     } else {
       const id = [0];
       check(c.start(peer, request(op, args), id));
-      sent.set(Number(id[0]), { seq, op });
+      const r = op === "register" ? ((args[2] ?? {}) as Registration) : null;
+      const local = Boolean(r?.local && r.subscriber && r.initial !== false);
+      sent.set(Number(id[0]), { seq, op, local });
     }
   };
   port.postMessage({ type: "connected", ...ids() });

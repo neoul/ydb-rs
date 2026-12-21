@@ -39,6 +39,7 @@ impl Sim {
                 from: Some(from),
                 op:
                     Operation::Refresh {
+                        reg: _,
                         datastore,
                         path,
                         timeout_ms,
@@ -322,6 +323,7 @@ fn a_get_with_a_timeout_out_of_range_is_refused() {
 fn a_peer_cannot_send_a_refresh_to_the_hub() {
     let (mut s, _p, c) = setup();
     let op = Operation::Refresh {
+        reg: None,
         datastore: "main".into(),
         path: "/if".into(),
         timeout_ms: 100,

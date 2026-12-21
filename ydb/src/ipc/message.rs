@@ -658,6 +658,7 @@ mod tests {
                 id: Some(7),
                 from: Some(p("a.1234")),
                 op: Operation::Call {
+                    reg: Some(3),
                     datastore: ds(),
                     path: p("/system/fan"),
                     timeout_ms: Some(4990),
@@ -677,6 +678,7 @@ mod tests {
                 id: Some(12),
                 from: Some(p("hub.1")),
                 op: Operation::Refresh {
+                    reg: Some(4),
                     datastore: ds(),
                     path: p("/if/eth0"),
                     timeout_ms: 200,

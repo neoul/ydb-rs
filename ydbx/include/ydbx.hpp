@@ -18,7 +18,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -301,13 +300,6 @@ struct Slot : std::enable_shared_from_this<Slot> {
     bool of_peer = false;
 };
 
-// `path` is `at` or below it.
-inline bool below(const std::string &path, const std::string &at) {
-    return at == "/" || path == at ||
-           (path.size() > at.size() && path.compare(0, at.size(), at) == 0 &&
-            path[at.size()] == '/');
-}
-
 // The Callbacks of one Peer. It keeps a Callback while the C library can call it, so it
 // follows the routes of the C library (ydbx/src/serve.rs).
 struct Callbacks {
@@ -324,8 +316,6 @@ struct Callbacks {
     std::map<std::uint64_t, Started> started;
     // The Callback of each registration that has one.
     std::map<std::uint64_t, std::shared_ptr<Slot>> regs;
-    // Registration, datastore and path of each owner, with a Callback or without one.
-    std::vector<std::tuple<std::uint64_t, std::string, std::string>> owners;
     std::map<std::pair<std::string, std::uint64_t>, std::shared_ptr<Slot>> calls;
     // The C library finds the routes of all events before the first Callback. So a route
     // that a Callback removes stays until serve() returns.
@@ -349,8 +339,6 @@ struct Callbacks {
             drop(std::move(it->second));
             regs.erase(it);
         }
-        for (auto o = owners.begin(); o != owners.end();)
-            o = std::get<0>(*o) == reg ? owners.erase(o) : o + 1;
     }
     // An answer to a call or a refresh was sent, or the call was cancelled.
     void answered(const std::string &from, std::uint64_t id) {
@@ -360,26 +348,9 @@ struct Callbacks {
             calls.erase(it);
         }
     }
-    // The Callback of the owner with the longest path that contains `path`, if that owner
-    // has one.
-    std::shared_ptr<Slot> owner_for(const std::string &datastore, const std::string &path) const {
-        const std::tuple<std::uint64_t, std::string, std::string> *found = nullptr;
-        for (const auto &o : owners)
-            if (std::get<1>(o) == datastore && below(path, std::get<2>(o)) &&
-                (!found || std::get<2>(o).size() > std::get<2>(*found).size()))
-                found = &o;
-        if (!found)
-            return nullptr;
-        auto it = regs.find(std::get<0>(*found));
-        return it == regs.end() ? nullptr : it->second;
-    }
     void start(std::uint64_t id, const Request &r, std::shared_ptr<Slot> s) {
-        if (r.kind == RequestKind::Register) {
-            if (s)
-                regs[id] = s;
-            if (r.registration.owner)
-                owners.emplace_back(id, r.datastore, r.path);
-        }
+        if (r.kind == RequestKind::Register && s)
+            regs[id] = s;
         if (s)
             started[id] = {std::move(s), r.kind, r.reg};
     }
@@ -391,16 +362,13 @@ struct Callbacks {
             if (to) {
                 if (!to->of_peer)
                     calls[{e.from, e.id}] = to->shared_from_this();
-            } else if (auto c = owner_for(e.datastore, e.path)) {
-                calls[{e.from, e.id}] = c;
+            } else if (auto c = regs.find(e.reg); c != regs.end()) {
+                // the hub tells the registration of the owner
+                calls[{e.from, e.id}] = c->second;
             }
             break;
         case Kind::Cancelled: answered(e.from, e.id); break;
         case Kind::Reply: {
-            // the hub refused a registration without a Callback: it owns nothing
-            if (e.reply && !e.reply->ok())
-                for (auto o = owners.begin(); o != owners.end();)
-                    o = std::get<0>(*o) == e.id ? owners.erase(o) : o + 1;
             auto it = started.find(e.id);
             if (it == started.end())
                 break;
@@ -507,8 +475,6 @@ public:
         std::uint64_t reg = 0;
         detail::check(
             ydbx_register(peer_.get(), detail::c(datastore), detail::c(path), &r, &reg));
-        if (registration.owner)
-            state_->owners.emplace_back(reg, datastore, path);
         return reg;
     }
     // End a registration. What happens to the data of an owner is its on_lost.

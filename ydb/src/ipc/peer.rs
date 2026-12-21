@@ -152,6 +152,9 @@ pub struct IncomingCall {
     pub from: String,
     /// The requester's id for the request.
     pub id: u64,
+    /// The registration of the peer that owns the path (the number [`Peer::register`]
+    /// returned).
+    pub reg: u64,
     /// The datastore of the hub.
     pub datastore: String,
     /// The requested path.
@@ -1249,6 +1252,7 @@ impl Peer {
                 from,
                 op:
                     Operation::Call {
+                        reg,
                         datastore,
                         path,
                         timeout_ms,
@@ -1260,6 +1264,7 @@ impl Peer {
                     from.unwrap_or_default()
                 },
                 id,
+                reg: reg.unwrap_or(0),
                 datastore,
                 path,
                 timeout_ms: timeout_ms.unwrap_or(0),
@@ -1270,6 +1275,7 @@ impl Peer {
                 from,
                 op:
                     Operation::Refresh {
+                        reg,
                         datastore,
                         path,
                         timeout_ms,
@@ -1280,6 +1286,7 @@ impl Peer {
                     from.unwrap_or_default()
                 },
                 id,
+                reg: reg.unwrap_or(0),
                 datastore,
                 path,
                 timeout_ms,
@@ -2036,6 +2043,7 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             timeout,
         } => {
             let op = Operation::Call {
+                reg: None,
                 datastore,
                 path,
                 timeout_ms: Some(millis(timeout)),

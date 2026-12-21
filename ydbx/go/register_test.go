@@ -54,11 +54,12 @@ func TestACallGoesOnlyToAnOwnerThatHandlesCalls(t *testing.T) {
 	register(t, p, "/quiet", ydbx.Registration{Owner: true})
 	_, err := ui.Call("main", "/quiet/reset", "", time.Second)
 	refused(t, err, ydbx.ErrRemote, "no_owner")
-	register(t, p, "/x", asOwner())
+	own := register(t, p, "/x", asOwner())
 	_, reply, err := ui.Start(ydbx.Request{Kind: ydbx.ReqCall, Datastore: "main", Path: "/x/reset"})
 	ok(t, err)
 	call := next(t, p, ydbx.Called)
-	if call.Path != "/x/reset" {
+	// the call names the registration of the owner
+	if call.Path != "/x/reset" || call.Reg != own {
 		t.Fatalf("%+v", call)
 	}
 	ok(t, p.Respond(call, "done: 1"))

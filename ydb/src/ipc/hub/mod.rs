@@ -643,6 +643,7 @@ impl Hub {
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
             Operation::Call {
+                reg: _,
                 datastore,
                 path,
                 timeout_ms,
