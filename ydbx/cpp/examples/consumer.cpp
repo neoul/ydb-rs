@@ -16,7 +16,9 @@ int main(int argc, char **argv) try {
     ydbx::Peer peer(argc > 1 ? argv[1] : "unix-abstract://yhub", "consumer");
     if (auto level = peer.get("main", "/demo/level").yaml)
         std::cout << "level before: " << line(*level) << '\n';
-    peer.subscribe("main", "/demo/**", ydbx::SubOptions::without_initial());
+    auto subscriber = ydbx::Registration::as_subscriber();
+    subscriber.initial = false;
+    peer.register_("main", "/demo/**", subscriber);
     if (auto reply = peer.call("main", "/demo", "5"))
         std::cout << "reply: " << line(*reply) << '\n';
     for (const ydbx::Event &event : peer.poll(std::chrono::seconds(5))) {

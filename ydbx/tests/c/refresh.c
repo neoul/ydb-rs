@@ -34,9 +34,10 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     ydbx_peer *p = join(argv[1], "c-stats");
     ydbx_peer *ui = join(argv[1], "c-ui");
-    FAILS(ydbx_claim_refresh(p, "main", "/stats", 0, YDBX_ON_LOST_STALE, 0, 0), YDBX_REMOTE,
+    /* a time is only for an owner that gives fresh data */
+    FAILS(ydbx_register(p, "main", "/stats", OWNER(.refresh_ms = 5), &reg_), YDBX_REMOTE,
           "bad_value");
-    OK(ydbx_claim_refresh(p, "main", "/stats", 0, YDBX_ON_LOST_STALE, 0, 1));
+    OK(ydbx_register(p, "main", "/stats", REFRESHER(1), &reg_));
     pthread_t t;
     CHECK(pthread_create(&t, NULL, provide, p) == 0);
 
@@ -54,11 +55,11 @@ int main(int argc, char **argv) {
 
     /* the same with a request that does not block */
     ydbx_request r;
-    ydbx_request_init(&r, YDBX_REQ_CLAIM);
-    CHECK(r.refresh_ms == 0);
+    ydbx_request_init(&r, YDBX_REQ_REGISTER);
+    CHECK(r.registration == NULL);
     r.datastore = "main";
     r.path = "/other";
-    r.refresh_ms = 1000;
+    r.registration = REFRESHER(1000);
     uint64_t id = 0;
     OK(ydbx_start(p, &r, &id));
 

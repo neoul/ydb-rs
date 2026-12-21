@@ -61,18 +61,18 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     ydbx_peer *p = join(argv[1], "c-provider");
     ydbx_peer *ui = join(argv[1], "c-ui");
-    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_REMOVE, 0));
+    OK(ydbx_register(p, "main", "/x", OWNER(.on_lost = "remove"), &reg_));
     CHECK(ydbx_fd(p) >= 0 && ydbx_fd(NULL) == -1);
 
     uint64_t sub = 0;
-    FAILS(ydbx_subscribe(ui, "main", "bad", 0, &sub), YDBX_REMOTE, "bad_value");
-    FAILS(ydbx_subscribe(ui, "main", "/x/**", 0, NULL), YDBX_INVALID, NULL);
-    OK(ydbx_subscribe(ui, "main", "/x/**", YDBX_NO_INITIAL, &sub));
+    FAILS(ydbx_register(ui, "main", "bad", SUBSCRIBER(), &sub), YDBX_REMOTE, "bad_value");
+    FAILS(ydbx_register(ui, "main", "/x/**", SUBSCRIBER(), NULL), YDBX_INVALID, NULL);
+    OK(ydbx_register(ui, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_NO_INITIAL), &sub));
 
     ydbx_events *keep = NULL;
     OK(ydbx_merge(p, "main", "/x/y", "1", 0));
     ydbx_event e = next(ui, YDBX_EVENT_CHANGE, &keep);
-    CHECK(e.sub == sub && strcmp(e.path, "/x/y") == 0 && e.yaml && e.yaml[0] == '1');
+    CHECK(e.reg == sub && strcmp(e.path, "/x/y") == 0 && e.yaml && e.yaml[0] == '1');
     ydbx_events_free(keep);
     OK(ydbx_delete(p, "main", "/x/y"));
     e = next(ui, YDBX_EVENT_CHANGE, &keep);
@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
         ydbx_peer *small = NULL;
         OK(ydbx_connect(argv[1], &o, &small));
         uint64_t big = 0;
-        OK(ydbx_subscribe(small, "main", "/x/big/**", YDBX_NO_INITIAL, &big));
+        OK(ydbx_register(small, "main", "/x/big/**", SUBSCRIBER(.flags = YDBX_REG_NO_INITIAL), &big));
         char yaml[4096] = "{";
         for (int i = 0; i < 40; i++)
             snprintf(yaml + strlen(yaml), sizeof yaml - strlen(yaml), "k%d: v%040d, ", i, i);
@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
             OK(ydbx_poll(small, 100, &ev));
             for (size_t k = 0; k < ev->count; k++) {
                 /* no event comes after the last part */
-                CHECK(more && ev->items[k].kind == YDBX_EVENT_CHANGE && ev->items[k].sub == big);
+                CHECK(more && ev->items[k].kind == YDBX_EVENT_CHANGE && ev->items[k].reg == big);
                 more = ev->items[k].more;
                 parts++;
             }
@@ -135,19 +135,19 @@ int main(int argc, char **argv) {
     }
 
     /* the data of a provider that is gone */
-    OK(ydbx_claim(p, "main", "/x/s", 0, YDBX_ON_LOST_STALE, 0));
+    OK(ydbx_register(p, "main", "/x/s", OWNER(), &reg_));
     OK(ydbx_merge(p, "main", "/x/s", "1", 0));
     ydbx_close(p);
     e = next(ui, YDBX_EVENT_STALE, &keep);
-    CHECK(e.sub == sub && strstr(e.path, "/x/s"));
+    CHECK(e.reg == sub && strstr(e.path, "/x/s"));
     ydbx_events_free(keep);
     ydbx_content *content = NULL;
     OK(ydbx_get(ui, "main", "/x/s", &content));
     CHECK(content->stale_count == 1 && strstr(content->stale[0], "/x/s"));
     ydbx_content_free(content);
 
-    OK(ydbx_unsubscribe(ui, sub));
-    FAILS(ydbx_unsubscribe(ui, sub), YDBX_REMOTE, "bad_value");
+    OK(ydbx_unregister(ui, sub));
+    FAILS(ydbx_unregister(ui, sub), YDBX_REMOTE, "bad_value");
     ydbx_close(ui);
     return 0;
 }

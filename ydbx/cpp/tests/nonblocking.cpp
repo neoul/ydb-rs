@@ -44,7 +44,9 @@ int main() {
     ydbx::Peer p(hub.addr, "p");
     ydbx::Peer ui(hub.addr, "ui");
 
-    CHECK(reply(p, p.start(request(K::Claim, "main", "/x"))).ok());
+    auto own = request(K::Register, "main", "/x");
+    own.registration = as_owner();
+    CHECK(reply(p, p.start(own)).ok());
     auto edit = request(K::Edit, "main");
     edit.changes = {{ydbx::Op::Merge, "/x/y", "1"}};
     CHECK(reply(p, p.start(edit)).ok());

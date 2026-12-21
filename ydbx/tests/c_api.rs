@@ -154,6 +154,11 @@ fn a_c_program_reads_and_changes_data() {
 }
 
 #[test]
+fn a_c_program_registers_as_a_subscriber_and_as_an_owner() {
+    run("register");
+}
+
+#[test]
 fn a_c_program_gets_events_and_answers_calls() {
     run("events");
 }

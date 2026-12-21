@@ -19,8 +19,9 @@ int main(int argc, char **argv) {
     INVALID(ydbx_get_datastores(NULL, NULL));
     INVALID(ydbx_get_datastores(p, NULL));
     INVALID(ydbx_list_peers(p, NULL, NULL));
-    INVALID(ydbx_claim(none, "main", "/x", 0, YDBX_ON_LOST_KEEP, 0));
-    INVALID(ydbx_unclaim(p, NULL, "/x"));
+    INVALID(ydbx_register(none, "main", "/x", OWNER(.on_lost = "keep"), &reg_));
+    INVALID(ydbx_register(p, NULL, "/x", OWNER(), &reg_));
+    INVALID(ydbx_register(p, "main", "/x", NULL, &reg_));
     INVALID(ydbx_lock(p, NULL));
     INVALID(ydbx_unlock(none, "shared"));
     INVALID(ydbx_commit(p, NULL));
@@ -31,8 +32,8 @@ int main(int argc, char **argv) {
     INVALID(ydbx_edit(p, "main", NULL, 1, NULL, 0));
     INVALID(ydbx_get(p, "main", "/", NULL));
     INVALID(ydbx_event_send(p, "main", "/x", NULL));
-    INVALID(ydbx_unsubscribe(none, 1));
-    INVALID(ydbx_subscribe(none, "main", "/x", 0, &sub));
+    INVALID(ydbx_unregister(none, 1));
+    INVALID(ydbx_register(none, "main", "/x", SUBSCRIBER(), &sub));
     INVALID(ydbx_call(p, "main", "/x", NULL, 100, NULL));
     INVALID(ydbx_call(p, "main", NULL, NULL, 100, &reply));
     INVALID(ydbx_respond(p, NULL, 1, NULL));
@@ -55,7 +56,7 @@ int main(int argc, char **argv) {
     o.provider = 0;
     OK(ydbx_connect(argv[1], &o, &none));
     CHECK(ydbx_lease_ms(none) == 2000);
-    FAILS(ydbx_claim(none, "main", "/x", 0, YDBX_ON_LOST_STALE, 0), YDBX_REMOTE, "denied");
+    FAILS(ydbx_register(none, "main", "/x", OWNER(), &reg_), YDBX_REMOTE, "denied");
     ydbx_close(none);
 
     ydbx_close(p);

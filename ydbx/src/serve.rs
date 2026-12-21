@@ -18,10 +18,9 @@ pub(crate) struct Callback {
 #[derive(Debug)]
 enum Effect {
     None,
-    Subscribe,
-    Claim { datastore: String, path: String },
-    Unsubscribe(u64),
-    Unclaim { datastore: String, path: String },
+    /// The id of the request is the number of the registration.
+    Register,
+    Unregister(u64),
 }
 
 /// The routes of the events of one peer.
@@ -31,12 +30,11 @@ pub(crate) struct Routes {
     pub peer: Option<Callback>,
     /// The requests of `ydbx_start` that wait for their reply.
     started: HashMap<u64, (Option<Callback>, Effect)>,
-    subs: HashMap<u64, Callback>,
-    /// Datastore, path and function of each claim with a callback.
-    claims: Vec<(String, String, Callback)>,
-    /// The number of the registration of each claim, by datastore and path.
-    regs: HashMap<(String, String), u64>,
-    /// The calls that went to a claim and wait for the answer: from and id.
+    /// The function of each registration with a callback.
+    regs: HashMap<u64, Callback>,
+    /// Registration, datastore and path of each owner with a callback.
+    owners: Vec<(u64, String, String)>,
+    /// The calls that went to an owner and wait for the answer: from and id.
     calls: HashMap<(String, u64), Callback>,
 }
 
@@ -57,55 +55,25 @@ impl Routes {
                 datastore,
                 path,
                 registration,
-            } if registration.owner => {
-                self.forget_claim(datastore, path);
-                self.owns(datastore, path, id);
+            } => {
                 if let Some(c) = callback {
-                    self.claims.push((datastore.clone(), path.clone(), c));
+                    self.regs.insert(id, c);
+                    if registration.owner {
+                        self.owners.push((id, datastore.clone(), path.clone()));
+                    }
                 }
-                Effect::Claim {
-                    datastore: datastore.clone(),
-                    path: path.clone(),
-                }
+                Effect::Register
             }
-            Request::Register { .. } => {
-                if let Some(c) = callback {
-                    self.subs.insert(id, c);
-                }
-                Effect::Subscribe
-            }
-            Request::Unregister { reg } => {
-                let claim = self.regs.iter().find(|(_, r)| *r == reg);
-                match claim.map(|(at, _)| at.clone()) {
-                    Some((datastore, path)) => Effect::Unclaim { datastore, path },
-                    None => Effect::Unsubscribe(*reg),
-                }
-            }
+            Request::Unregister { reg } => Effect::Unregister(*reg),
             _ => Effect::None,
         };
         self.started.insert(id, (callback, effect));
     }
 
-    pub fn forget_sub(&mut self, sub: u64) {
-        self.subs.remove(&sub);
-    }
-
-    pub fn forget_claim(&mut self, datastore: &str, path: &str) {
-        self.claims.retain(|(d, p, _)| d != datastore || p != path);
-        self.regs.remove(&(datastore.to_owned(), path.to_owned()));
-    }
-
-    /// The claim of `path` has the registration `reg`.
-    pub fn owns(&mut self, datastore: &str, path: &str, reg: u64) {
-        let at = (datastore.to_owned(), path.to_owned());
-        self.regs.insert(at, reg);
-    }
-
-    /// The registration of the claim of `path`. 0, which no registration has, if the peer
-    /// has no claim there.
-    pub fn reg_for(&self, datastore: &str, path: &str) -> u64 {
-        let at = (datastore.to_owned(), path.to_owned());
-        self.regs.get(&at).copied().unwrap_or(0)
+    /// The registration `reg` ended, or the hub refused it.
+    pub fn forget(&mut self, reg: u64) {
+        self.regs.remove(&reg);
+        self.owners.retain(|(r, _, _)| *r != reg);
     }
 
     /// An answer to a call or a refresh was sent.
@@ -113,13 +81,12 @@ impl Routes {
         self.calls.remove(&(from.to_owned(), id));
     }
 
-    /// The claim with the longest path that contains `path`.
-    fn claim_for(&self, datastore: &str, path: &str) -> Option<Callback> {
-        self.claims
-            .iter()
-            .filter(|(d, at, _)| d == datastore && below(path, at))
-            .max_by_key(|(_, at, _)| at.len())
-            .map(|(_, _, c)| *c)
+    /// The function of the owner with the longest path that contains `path`.
+    fn owner_for(&self, datastore: &str, path: &str) -> Option<Callback> {
+        let on = self.owners.iter();
+        let on = on.filter(|(_, d, at)| d == datastore && below(path, at));
+        let (reg, _, _) = on.max_by_key(|(_, _, at)| at.len())?;
+        self.regs.get(reg).copied()
     }
 
     /// The function of a request that gets `event`, if one does. It also keeps the routes
@@ -129,30 +96,22 @@ impl Routes {
             Incoming::Change { reg, .. }
             | Incoming::Event { reg, .. }
             | Incoming::Stale { reg, .. }
-            | Incoming::Synced { reg } => self.subs.get(reg).copied(),
-            Incoming::Owner {
-                datastore, path, ..
-            } => self.claim_for(datastore, path),
+            | Incoming::Synced { reg }
+            | Incoming::Owner { reg, .. } => self.regs.get(reg).copied(),
             Incoming::Call(c) => {
-                let found = self.claim_for(&c.datastore, &c.path);
+                let found = self.owner_for(&c.datastore, &c.path);
                 if let Some(f) = found {
                     self.calls.insert((c.from.clone(), c.id), f);
                 }
                 found
             }
-            Incoming::Refresh(c) => self.claim_for(&c.datastore, &c.path),
+            Incoming::Refresh(c) => self.owner_for(&c.datastore, &c.path),
             Incoming::Cancelled { from, id } => self.calls.remove(&(from.clone(), *id)),
             Incoming::Reply { id, result } => {
                 let (callback, effect) = self.started.remove(id)?;
                 match (effect, result.is_ok()) {
-                    (Effect::Subscribe, false) => self.forget_sub(*id),
-                    (Effect::Claim { datastore, path }, false) => {
-                        self.forget_claim(&datastore, &path)
-                    }
-                    (Effect::Unsubscribe(sub), true) => self.forget_sub(sub),
-                    (Effect::Unclaim { datastore, path }, true) => {
-                        self.forget_claim(&datastore, &path)
-                    }
+                    (Effect::Register, false) => self.forget(*id),
+                    (Effect::Unregister(reg), true) => self.forget(reg),
                     _ => {}
                 }
                 callback

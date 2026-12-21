@@ -16,6 +16,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   of the registration. `Peer::unregister` ends it. A peer that connects again has each
   registration again with the same number. `OnLost` reads its name with `str::parse`.
 
+- **`ydbx_register` and `ydbx_unregister` in the C API** (docs/register-design.md).
+  `ydbx_registration` has `roles` (`YDBX_ROLE_SUBSCRIBER`, `YDBX_ROLE_OWNER`), `handles`
+  (`YDBX_HANDLE_CALL`, `YDBX_HANDLE_REFRESH`), `priority`, `on_lost` (a name), `flags`
+  (`YDBX_REG_LOCAL`, `YDBX_REG_NO_INITIAL`, `YDBX_REG_NO_PREEMPT`) and `refresh_ms`. The request
+  kinds are `YDBX_REQ_REGISTER` and `YDBX_REQ_UNREGISTER`, and `ydbx_request` has `registration`
+  and `reg`. The C++ header has `ydbx::Registration`, `Peer::register_`, `Peer::unregister`,
+  `RequestKind::Register` and `RequestKind::Unregister`. The ABI version is 9.
+
 - The hub `edit` has the option `before`. With it, the hub judges each entry against the datastore before the `edit`: `create` gives `exists` and `delete` or `none` gives `missing` by the data before the `edit`, and a `merge` below an earlier `replace` keeps the old data at its path. So the edits of `<edit-config>` with a `replace` and points below it give the result of RFC 6241 §7.2. `Peer::edit_with` sends it, with `EditOptions` (`ignore`, `if_version`, `before`). `Request::Edit` has the field `before`. A peer without a connection refuses `before` with `NotConnected` (docs/ipc-design.md).
 
 - `SchemaSet::edit_tree_from_xml` reads the children of the NETCONF `<config>`. The attribute `operation` becomes the annotation `ietf-netconf:operation`. A bad value gives `BadAttribute`, and another NETCONF attribute or `insert` gives `UnknownAttribute`. `SchemaSet::edits_from_tree` makes the list of `Edit` of that tree for the `default-operation` `merge`, `replace` or `none`. A point below `delete` or `remove`, and a point on a key, give `InvalidValue` (RFC 6241 §7.2, RFC 7952 §1, docs/edit-tree-design.md).
@@ -373,6 +381,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `unknown_op`. `register` and `unregister` replace them. Also removed: `Peer::claim`,
   `claim_with`, `claim_refresh`, `claim_refresh_with`, `unclaim`, `subscribe`, `unsubscribe`,
   `SubOptions`, and `Request::Claim`, `Unclaim`, `Subscribe`, `Unsubscribe`.
+- **The C functions `ydbx_claim`, `ydbx_claim_refresh`, `ydbx_unclaim`, `ydbx_subscribe` and
+  `ydbx_unsubscribe`**, the enum `ydbx_on_lost`, the flags `YDBX_LOCAL`, `YDBX_NO_INITIAL` and
+  `YDBX_NO_PREEMPT`, the four request kinds of them, and `priority`, `on_lost`, `sub` and
+  `refresh_ms` of `ydbx_request`. `ydbx_event` has `reg` in place of `sub`, and `state`
+  (`ydbx_owner_state`) in place of `owner`. The C++ header loses `claim`, `claim_refresh`,
+  `unclaim`, `subscribe`, `unsubscribe` and `SubOptions`, and `Event` has `reg` and `state`.
 - The examples `yangcheck` and `yangtree`. `yyang check` and `yyang tree` replace them.
 - **`WarningKind::RefineIfFeatureIgnored`.** `if-feature` in `refine` is now applied, so the warning does not occur.
 - **The origin of data:** `Ydb::id`, `Ydb::set_id`, `Node::origin`. A node does not record which instance wrote it. The hub knows the owner through claims.

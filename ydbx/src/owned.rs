@@ -157,7 +157,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         let null = std::ptr::null();
         let mut e = ydbx_event {
             kind: YDBX_EVENT_SYNCED,
-            sub: 0,
+            reg: 0,
             id: 0,
             timeout_ms: 0,
             from: null,
@@ -167,7 +167,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             code: null,
             message: null,
             reply: std::ptr::null(),
-            owner: 0,
+            state: 0,
             more: 0,
         };
         match i {
@@ -179,22 +179,22 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             } => {
                 e.kind = YDBX_EVENT_CHANGE;
                 e.more = i32::from(*more);
-                e.sub = *reg;
+                e.reg = *reg;
                 e.path = a.text(path);
                 e.yaml = a.opt(yaml.as_deref());
             }
             Incoming::Event { reg, path, yaml } => {
                 e.kind = YDBX_EVENT_EVENT;
-                e.sub = *reg;
+                e.reg = *reg;
                 e.path = a.text(path);
                 e.yaml = a.opt(yaml.as_deref());
             }
             Incoming::Stale { reg, path } => {
                 e.kind = YDBX_EVENT_STALE;
-                e.sub = *reg;
+                e.reg = *reg;
                 e.path = a.text(path);
             }
-            Incoming::Synced { reg } => e.sub = *reg,
+            Incoming::Synced { reg } => e.reg = *reg,
             Incoming::Call(c) => {
                 e.kind = YDBX_EVENT_CALL;
                 e.id = c.id;
@@ -224,14 +224,15 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             }
             Incoming::Owner {
                 datastore,
+                reg,
                 path,
                 state,
-                ..
             } => {
+                e.reg = *reg;
                 e.kind = YDBX_EVENT_OWNER;
                 e.datastore = a.text(datastore);
                 e.path = a.text(path);
-                e.owner = i32::from(*state == ydb::OwnerState::First);
+                e.state = i32::from(*state == ydb::OwnerState::First);
             }
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,

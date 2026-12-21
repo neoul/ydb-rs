@@ -19,20 +19,26 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 8
+#define YDBX_ABI_VERSION 9
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
  * below the path, without an error. */
 #define YDBX_IGNORE_NOT_OWNER 1u
-/* flags of ydbx_subscribe and of a ydbx_request of YDBX_REQ_SUBSCRIBE */
-#define YDBX_LOCAL 2u      /* keep the data in the peer, for ydbx_read */
-#define YDBX_NO_INITIAL 4u /* no content of now, only what changes (not with YDBX_LOCAL) */
-/* Flag of ydbx_claim and of a ydbx_request of kind YDBX_REQ_CLAIM: the claim that the peer
- * makes again after a loss does not take the path from an owner that is alive. The flag
- * is only about a claim that the peer makes again. A hub that started a short time ago
- * (10 s, its option preempt_grace_ms) follows the priority. */
-#define YDBX_NO_PREEMPT 8u
+
+/* What a peer does at the path of a registration (docs/register-design.md). */
+#define YDBX_ROLE_SUBSCRIBER 1u /* it gets what changes at the path, which can be a pattern */
+#define YDBX_ROLE_OWNER 2u      /* it writes the data at the path and below it */
+/* The requests that an owner answers. */
+#define YDBX_HANDLE_CALL 1u    /* YDBX_EVENT_CALL: a call at the path or below it */
+#define YDBX_HANDLE_REFRESH 2u /* YDBX_EVENT_REFRESH: fresh data before a get */
+/* flags of a registration */
+#define YDBX_REG_LOCAL 2u      /* a subscriber keeps the data in the peer, for ydbx_read */
+#define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now (not with YDBX_REG_LOCAL) */
+/* The owner that the peer registers again after a loss does not take the path from an owner
+ * that is alive. The flag is only about a registration that the peer makes again. A hub that
+ * started a short time ago (10 s, its option preempt_grace_ms) follows the priority. */
+#define YDBX_REG_NO_PREEMPT 8u
 
 typedef struct ydbx_peer ydbx_peer;
 
@@ -48,7 +54,22 @@ typedef enum {
     YDBX_QUEUE_FULL     /* the send queue is full. The connection is there: try again later */
 } ydbx_status;
 
-typedef enum { YDBX_ON_LOST_REMOVE = 0, YDBX_ON_LOST_STALE, YDBX_ON_LOST_KEEP } ydbx_on_lost;
+/* The state of an owner at its path. */
+typedef enum { YDBX_OWNER_WAITING = 0, YDBX_OWNER_FIRST } ydbx_owner_state;
+
+/* What a peer does at a path. All fields 0 except `roles` is a usable registration. */
+typedef struct ydbx_registration {
+    uint32_t roles;      /* YDBX_ROLE_SUBSCRIBER | YDBX_ROLE_OWNER, one or the two */
+    uint32_t handles;    /* an owner: YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH */
+    int64_t priority;    /* an owner: the higher priority owns the data */
+    /* An owner: what the hub does with the data when the owner is lost. "stale", "remove",
+     * "keep", or NULL for "stale". */
+    const char *on_lost;
+    uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_LOCAL, YDBX_REG_NO_PREEMPT */
+    /* With YDBX_HANDLE_REFRESH: a get asks the owner for fresh data at most once in this
+     * time. 0: the shortest time of the hub (docs/pull-read-design.md). */
+    uint64_t refresh_ms;
+} ydbx_registration;
 
 typedef enum {
     YDBX_EDIT_MERGE = 0,
@@ -72,8 +93,8 @@ typedef struct {
     uint64_t lease_ms;           /* 0: the hub decides */
     uint32_t connect_timeout_ms; /* 0: 5000 */
     size_t max_frame;            /* 0: 16 MiB */
-    /* Not 0: the peer connects again after the connection is lost. It claims and
-     * subscribes again, and writes the data of its claims again from its local data
+    /* Not 0: the peer connects again after the connection is lost. It registers
+     * again, and writes the data of its owners again from its local data
      * (docs/reconnect-design.md). ydbx_poll gives YDBX_EVENT_LOST and
      * YDBX_EVENT_CONNECTED, and does not fail for the lost connection. */
     int reconnect;
@@ -103,20 +124,20 @@ typedef struct {
 } ydbx_content;
 
 typedef enum {
-    YDBX_EVENT_CHANGE = 0, /* sub, path, yaml (NULL for a delete), more */
-    YDBX_EVENT_EVENT,      /* sub, path, yaml */
-    YDBX_EVENT_STALE,      /* sub, path */
-    YDBX_EVENT_SYNCED,     /* sub */
+    YDBX_EVENT_CHANGE = 0, /* reg, path, yaml (NULL for a delete), more */
+    YDBX_EVENT_EVENT,      /* reg, path, yaml */
+    YDBX_EVENT_STALE,      /* reg, path */
+    YDBX_EVENT_SYNCED,     /* reg */
     YDBX_EVENT_CALL,       /* from, id, datastore, path, timeout_ms, yaml */
     YDBX_EVENT_CANCELLED,  /* from, id */
     YDBX_EVENT_ERROR,      /* code, message */
     YDBX_EVENT_REPLY,      /* id, reply: the reply to a request of ydbx_start */
     YDBX_EVENT_LOST,       /* the connection is lost, and the peer connects again */
     YDBX_EVENT_CONNECTED,  /* the connection is there again, with the state of the peer */
-    YDBX_EVENT_OWNER,      /* datastore, path, owner: the state of a claim of the peer */
+    YDBX_EVENT_OWNER,      /* reg, datastore, path, state: the state of an owner of the peer */
     /* from, id, datastore, path, timeout_ms: a get wants fresh data at path. Write it, then
      * answer with ydbx_respond (yaml NULL) or ydbx_respond_error
-     * (docs/pull-read-design.md). Only a claim of ydbx_claim_refresh gets it. */
+     * (docs/pull-read-design.md). Only an owner with YDBX_HANDLE_REFRESH gets it. */
     YDBX_EVENT_REFRESH
 } ydbx_event_kind;
 
@@ -124,7 +145,7 @@ struct ydbx_reply;
 
 typedef struct {
     ydbx_event_kind kind;
-    uint64_t sub;
+    uint64_t reg; /* the number of the registration */
     uint64_t id;
     uint64_t timeout_ms;
     const char *from;
@@ -134,7 +155,7 @@ typedef struct {
     const char *code;
     const char *message;
     const struct ydbx_reply *reply; /* NULL if the kind is not YDBX_EVENT_REPLY */
-    int owner;                      /* YDBX_EVENT_OWNER: 1 if the peer owns the path, or 0 */
+    int state;                      /* YDBX_EVENT_OWNER: ydbx_owner_state */
     /* YDBX_EVENT_CHANGE: 1 if yaml is a part of a change that is too large for one message,
      * and the next part comes after it. The change is complete with the first event that
      * has 0 here. */
@@ -208,8 +229,8 @@ const char *ydbx_id(const ydbx_peer *peer);
 const char *ydbx_hub_id(const ydbx_peer *peer);
 uint64_t ydbx_lease_ms(const ydbx_peer *peer);
 ydbx_status ydbx_get_datastores(ydbx_peer *peer, ydbx_datastores **out);
-/* Read the data that the peer keeps at `path` (see YDBX_LOCAL). No message goes to the
- * hub. It is YDBX_INVALID if no local subscription has the path. `version` is empty. Free
+/* Read the data that the peer keeps at `path` (see YDBX_REG_LOCAL). No message goes to the
+ * hub. It is YDBX_INVALID if no local registration has the path. `version` is empty. Free
  * `*out` with ydbx_content_free. */
 ydbx_status ydbx_read(ydbx_peer *peer, const char *datastore, const char *path,
                       ydbx_content **out);
@@ -219,14 +240,16 @@ ydbx_status ydbx_read(ydbx_peer *peer, const char *datastore, const char *path,
  * (docs/event-loop.md). ===== */
 
 ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydbx_peers **out);
-ydbx_status ydbx_claim(ydbx_peer *peer, const char *datastore, const char *path,
-                       int64_t priority, int on_lost /* ydbx_on_lost */, uint32_t flags);
-/* ydbx_claim, and a get of the data asks this peer for fresh data first, at most once in
- * `refresh_ms` (YDBX_EVENT_REFRESH, docs/pull-read-design.md). */
-ydbx_status ydbx_claim_refresh(ydbx_peer *peer, const char *datastore, const char *path,
-                               int64_t priority, int on_lost /* ydbx_on_lost */,
-                               uint32_t flags, uint64_t refresh_ms);
-ydbx_status ydbx_unclaim(ydbx_peer *peer, const char *datastore, const char *path);
+/* Register at `path`. `*reg` gets the number of the registration: it tags the events of
+ * the registration, and ydbx_unregister takes it. With YDBX_ROLE_OWNER, the peer writes the
+ * data at `path` and below it. With YDBX_ROLE_SUBSCRIBER and the flags 0, the content of
+ * now comes first, then the event of kind synced. With YDBX_REG_LOCAL, the peer also keeps
+ * the data: it keeps only what the pattern matches, and two local registrations must not be
+ * able to have the same data. */
+ydbx_status ydbx_register(ydbx_peer *peer, const char *datastore, const char *path,
+                          const ydbx_registration *registration, uint64_t *reg);
+/* End a registration. What happens to the data of an owner is its on_lost. */
+ydbx_status ydbx_unregister(ydbx_peer *peer, uint64_t reg);
 ydbx_status ydbx_lock(ydbx_peer *peer, const char *datastore);
 ydbx_status ydbx_unlock(ydbx_peer *peer, const char *datastore);
 ydbx_status ydbx_commit(ydbx_peer *peer, const char *candidate);
@@ -249,12 +272,6 @@ ydbx_status ydbx_get_within(ydbx_peer *peer, const char *datastore, const char *
 
 ydbx_status ydbx_event_send(ydbx_peer *peer, const char *datastore, const char *path,
                             const char *yaml);
-/* Subscribe. With the flags 0, the content of now comes first, then the event of kind
- * synced. With YDBX_LOCAL, the peer also keeps the data: it keeps only what the pattern
- * matches, and two local subscriptions must not be able to have the same data. */
-ydbx_status ydbx_subscribe(ydbx_peer *peer, const char *datastore, const char *pattern,
-                           unsigned flags, uint64_t *sub);
-ydbx_status ydbx_unsubscribe(ydbx_peer *peer, uint64_t sub);
 
 /* `yaml` can be NULL. `*reply` is NULL for a reply without data; free it with
  * ydbx_string_free. */
@@ -288,8 +305,8 @@ typedef void (*ydbx_callback)(ydbx_peer *peer, const ydbx_event *event, void *ar
 
 /* Requests that do not block. ydbx_start sends one and returns at once (docs/event-loop.md). */
 typedef enum {
-    YDBX_REQ_CLAIM = 0,   /* datastore, path, priority, on_lost, flags, refresh_ms */
-    YDBX_REQ_UNCLAIM,     /* datastore, path */
+    YDBX_REQ_REGISTER = 0, /* datastore, path, registration */
+    YDBX_REQ_UNREGISTER,   /* reg */
     YDBX_REQ_LOCK,        /* datastore */
     YDBX_REQ_UNLOCK,      /* datastore */
     YDBX_REQ_COMMIT,      /* datastore */
@@ -297,8 +314,6 @@ typedef enum {
     YDBX_REQ_VALIDATE,    /* datastore */
     YDBX_REQ_EDIT,        /* datastore, changes, change_count, if_version, flags */
     YDBX_REQ_EVENT,       /* datastore, path, yaml */
-    YDBX_REQ_SUBSCRIBE,   /* datastore, path (the pattern), flags */
-    YDBX_REQ_UNSUBSCRIBE, /* sub */
     YDBX_REQ_GET,         /* datastore, path, timeout_ms */
     YDBX_REQ_CALL,        /* datastore, path, yaml or NULL, timeout_ms */
     YDBX_REQ_LIST_PEERS        /* name or NULL */
@@ -310,18 +325,17 @@ typedef struct {
     const char *path;
     const char *yaml;
     const char *name;
-    int64_t priority;
-    int on_lost; /* ydbx_on_lost */
+    const ydbx_registration *registration;
     const ydbx_change *changes;
     size_t change_count;
     const char *if_version;
     unsigned flags;
-    uint64_t sub;
+    uint64_t reg;
     uint64_t timeout_ms;
-    uint64_t refresh_ms; /* YDBX_REQ_CLAIM: 0 for no refresh (see ydbx_claim_refresh) */
-    /* ydbx_serve calls `callback` with `arg` for each event of the request: its reply, the
-     * events of a subscription, and the owner, call, refresh and cancelled events at the
-     * path of a claim. NULL: the events go to the callback of ydbx_set_callback. */
+    /* ydbx_serve calls `callback` with `arg` for each event of the request: its reply, and
+     * for a registration its change, event, stale, synced and owner events, and the call,
+     * refresh and cancelled events at the path of an owner. NULL: the events go to the
+     * callback of ydbx_set_callback. */
     ydbx_callback callback;
     void *arg;
 } ydbx_request;
@@ -344,11 +358,12 @@ typedef struct ydbx_reply {
     const ydbx_peers *peers;
 } ydbx_reply;
 
-/* Set the defaults of a request of `kind`: on_lost stale, flags 0, timeout_ms 5000,
- * refresh_ms 0, callback and arg NULL. */
+/* Set the defaults of a request of `kind`: flags 0, timeout_ms 5000, registration,
+ * callback and arg NULL. */
 void ydbx_request_init(ydbx_request *request, int kind);
 /* Send a request and return at once. `*id` names it. The reply arrives from ydbx_poll as
- * YDBX_EVENT_REPLY. The id of a subscribe request is the number of the subscription.
+ * YDBX_EVENT_REPLY. The id of a request of YDBX_REQ_REGISTER is the number of the
+ * registration.
  * `id` can be NULL if the request has a callback. */
 ydbx_status ydbx_start(ydbx_peer *peer, const ydbx_request *request, uint64_t *id);
 /* Drop a call that waits for its reply, and tell the hub. Only a call can be cancelled.

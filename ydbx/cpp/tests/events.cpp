@@ -20,13 +20,13 @@ int main() {
     Hub hub("events");
     ydbx::Peer ui(hub.addr, "ui");
     std::optional<ydbx::Peer> p(std::in_place, hub.addr, "provider");
-    p->claim("main", "/x", 0, ydbx::OnLost::Remove);
+    p->register_("main", "/x", as_owner(0, ydbx::OnLost::Remove));
 
-    THROWS(ui.subscribe("main", "bad"), ydbx::Remote, "bad_value");
-    const auto sub = ui.subscribe("main", "/x/**", ydbx::SubOptions::without_initial());
+    THROWS(ui.register_("main", "bad", as_subscriber()), ydbx::Remote, "bad_value");
+    const auto sub = ui.register_("main", "/x/**", as_subscriber(false));
     p->merge("main", "/x/y", "1");
     auto e = next(ui, ydbx::Kind::Change);
-    CHECK(e.sub == sub && e.path == "/x/y" && e.yaml && e.yaml->rfind("1", 0) == 0);
+    CHECK(e.reg == sub && e.path == "/x/y" && e.yaml && e.yaml->rfind("1", 0) == 0);
     p->erase("main", "/x/y");
     CHECK(!next(ui, ydbx::Kind::Change).yaml);
     p->event("main", "/x", "alarm");
@@ -60,7 +60,7 @@ int main() {
         ydbx::Options options;
         options.max_frame = 1024;
         ydbx::Peer small(hub.addr, "small", options);
-        const auto big = small.subscribe("main", "/x/big/**", ydbx::SubOptions::without_initial());
+        const auto big = small.register_("main", "/x/big/**", as_subscriber(false));
         std::string yaml = "{";
         for (int i = 0; i < 40; i++)
             yaml += "k" + std::to_string(i) + ": v" + std::string(40, '0') + ", ";
@@ -72,7 +72,7 @@ int main() {
             CHECK(poll(&fd, 1, 100) >= 0);
             for (auto &event : small.poll()) {
                 // no event comes after the last part
-                CHECK(more && event.kind == ydbx::Kind::Change && event.sub == big);
+                CHECK(more && event.kind == ydbx::Kind::Change && event.reg == big);
                 more = event.more;
                 parts++;
             }
@@ -83,28 +83,29 @@ int main() {
         CHECK(!next(small, ydbx::Kind::Change).more);
     }
 
-    p->claim("main", "/x/s", 0, ydbx::OnLost::Stale);
+    p->register_("main", "/x/s", as_owner());
     p->merge("main", "/x/s", "1");
     p.reset();  // closes the peer
     CHECK(next(ui, ydbx::Kind::Stale).path.find("/x/s") != std::string::npos);
     CHECK(ui.get("main", "/x/s").stale.size() == 1);
-    ui.unsubscribe(sub);
-    THROWS(ui.unsubscribe(sub), ydbx::Remote, "bad_value");
+    ui.unregister(sub);
+    THROWS(ui.unregister(sub), ydbx::Remote, "bad_value");
 
     // a get asks the provider for fresh data first (docs/pull-read-design.md)
     ydbx::Peer stats(hub.addr, "stats");
-    THROWS(stats.claim_refresh("main", "/stats", std::chrono::milliseconds(0)), ydbx::Remote,
-           "bad_value");
-    stats.claim_refresh("main", "/stats", std::chrono::milliseconds(1));
+    // a time is only for an owner that gives fresh data
+    auto timed = as_owner();
+    timed.refresh = std::chrono::milliseconds(5);
+    THROWS(stats.register_("main", "/stats", timed), ydbx::Remote, "bad_value");
+    stats.register_("main", "/stats", as_refresher(std::chrono::milliseconds(1)));
     // a negative time is refused, not a very long one
-    THROWS(stats.claim_refresh("main", "/neg", std::chrono::milliseconds(-1)), ydbx::Invalid, "");
-    ydbx::Request neg{ydbx::RequestKind::Claim};
+    THROWS(stats.register_("main", "/neg", as_refresher(std::chrono::milliseconds(-1))),
+           ydbx::Invalid, "");
+    ydbx::Request neg{ydbx::RequestKind::Register};
     neg.datastore = "main";
     neg.path = "/neg";
-    for (int ms : {0, -5}) {
-        neg.refresh = std::chrono::milliseconds(ms);
-        THROWS(stats.start(neg), ydbx::Invalid, "");
-    }
+    neg.registration = as_refresher(std::chrono::milliseconds(-5));
+    THROWS(stats.start(neg), ydbx::Invalid, "");
     std::thread provide([&stats] {
         for (int n = 0; n < 2; n++) {
             auto r = next(stats, ydbx::Kind::Refresh);
@@ -125,10 +126,10 @@ int main() {
     CHECK(old.unrefreshed == std::vector<std::string>{"/stats"});
     provide.join();
     THROWS(ui.get("main", "/stats", std::chrono::milliseconds(0)), ydbx::Remote, "bad_value");
-    ydbx::Request claim{ydbx::RequestKind::Claim};
+    ydbx::Request claim{ydbx::RequestKind::Register};
     claim.datastore = "main";
     claim.path = "/other";
-    claim.refresh = std::chrono::milliseconds(1000);
+    claim.registration = as_refresher(std::chrono::milliseconds(1000));
     const auto id = stats.start(claim);
     auto done = next(stats, ydbx::Kind::Reply);
     CHECK(done.id == id && done.reply && done.reply->ok());
