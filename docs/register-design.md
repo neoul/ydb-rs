@@ -1,7 +1,8 @@
 # `register`: one operation for what a peer does at a path
 
-Status: the owner decided on 2026-12-21 that `register` replaces `claim` and `subscribe`, with
-four roles. Nothing is built. "Fields" and the sections after it are a proposal.
+Status: the owner decided on 2026-12-21 that `register` replaces `claim` and `subscribe`, and on
+2026-12-22 that it has the two roles `subscriber` and `owner`. Nothing is built. "Fields" and the
+sections after it are a proposal.
 
 ## Intent
 
@@ -9,8 +10,8 @@ A peer tells the hub what it does at a path. Until now two operations did this. 
 write this path". `subscribe` said "send me the content and the changes". The delivery of a
 configuration change adds two more tasks: to examine a change and to apply it
 ([change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
-of ydb-stack). A daemon usually does all of them at the same path. So one operation with a list
-of roles replaces the two.
+of ydb-stack). A daemon does all of them at the same path, and for one reason: it is the owner
+of the path. So one operation replaces the two.
 
 The word `claim` also caused doubt: it can mean "to demand". The role `owner` says what is meant.
 
@@ -49,29 +50,41 @@ op: register
 reg: 1                         # chosen by the peer, unique on its connection
 datastore: main
 path: /interfaces
-roles: [subscriber, validator, applier, owner]
+roles: [owner]
+handles: [check, apply, call, refresh]
 priority: 10
 ```
 
 | Role | What the peer does | Was |
 |---|---|---|
-| `subscriber` | gets the content and each change | `subscribe` |
-| `validator` | examines a change of configuration: `check` | new |
-| `applier` | applies a change of configuration: `apply`, `revert` | new |
-| `owner` | writes the state, sends events, answers `call` and `refresh` | `claim` |
+| `subscriber` | reads: it gets the content and each change | `subscribe` |
+| `owner` | is responsible for the path | `claim`, and the new tasks |
 
-- `roles` has one role or more.
+The tasks of an owner follow from the kind of the node
+([datastore-pair-design.md](datastore-pair-design.md)):
+
+| At its path | The owner |
+|---|---|
+| another peer writes configuration | examines it (`check`) and applies it to the device (`apply`, `revert`) |
+| state | writes it, and sends events |
+| a `call` or a `refresh` comes | answers it |
+
+To examine and to apply are not roles of their own. An owner does them because it is the owner
+(owner, 2026-12-22). In a datastore with configuration only, such as `running`, to own a path
+means to apply it.
+
+- `roles` has one role or both.
+- `handles` lists the requests that the owner answers: `check`, `apply`, `call`, `refresh`. The
+  hub sends an owner only these requests, and waits only for them. `revert` comes with `apply`.
 - `unregister` with `reg` ends the registration. It replaces `unclaim` and `unsubscribe`.
 - A notice has `reg` in place of `sub`.
 - A peer can have more than one registration.
 - With `owner`, the path is a fixed path, and the registration is for the path and all below it.
   Without `owner`, the path can be a pattern, as that of a subscription now.
-- `owner` needs a datastore where a provider can write. `validator` and `applier` need a
-  datastore where clients write the configuration, with a schema
-  ([datastore-pair-design.md](datastore-pair-design.md)). A role that the datastore cannot
-  have gets `bad_value`.
-- With `running` and `operational`, a provider sends two registrations: `owner` in `operational`,
-  and the other roles in `running`. With one datastore it sends one.
+- `check` and `apply` need a datastore where clients write the configuration, with a schema. In
+  another datastore they are `bad_value`.
+- With `running` and `operational`, a provider sends two registrations: one in `operational` for
+  its state, and one in `running` with `check` and `apply`. With one datastore it sends one.
 
 Examples:
 
@@ -79,20 +92,36 @@ Examples:
 # ypeer: only reads
 {op: register, reg: 1, datastore: running, path: /interfaces/**, roles: [subscriber]}
 # the executor: applies configuration, writes no state
-{op: register, reg: 1, datastore: running, path: /interfaces/**, roles: [applier], priority: 5}
+{op: register, reg: 1, datastore: running, path: /interfaces, roles: [owner],
+ handles: [apply], priority: 5}
 ```
+
+## More than one owner of a path
+
+More than one peer can own the same path, as in FRR (owner, 2026-12-21).
+
+| Task | With `ifd` (`priority` 10) and `ospfd` (`priority` 5) on `/interfaces` |
+|---|---|
+| `check` | each owner that handles it, at the same time |
+| `apply` | each owner that handles it, in the order of `priority`: `ifd`, then `ospfd` |
+| `revert` | the reverse order |
+| state writes | the owner with the highest `priority`: `ifd` |
+| `call`, `refresh` | the owner with the highest `priority` that handles the request |
+
+- For a change of configuration, each owner of the path of the change or of a path above it
+  takes part. For state, the owner of the deepest path writes, as now.
+- If no owner handles a `call`, the answer is `no_owner`.
 
 ## The library
 
 `Peer::register(datastore, path, options, functions)` is the one function. The library takes
-the roles from the functions that the program gives:
+the roles and `handles` from the functions that the program gives:
 
-| Function | Role |
+| Function | Result |
 |---|---|
-| `on_change` | `subscriber` |
-| `check` | `validator` |
-| `apply` | `applier` |
-| `call`, `refresh`, or the option `own` | `owner` |
+| `on_change` | the role `subscriber` |
+| `check`, `apply`, `call`, `refresh` | the role `owner`, and the entry in `handles` |
+| the option `own` | the role `owner`, for a program that only writes state |
 
 If the datastore has `config_from` and the program gives `check` or `apply`, the library sends
 the second registration to that datastore. So a program has one call for both arrangements.
@@ -105,51 +134,44 @@ only.
 
 | Field | Values | Meaning | Was |
 |---|---|---|---|
-| `priority` | a number, default 0 | the higher value comes first: it is the owner, and it gets `apply` first | `priority` of `claim` |
-| `initial` | `true`, `false` | send the content of now first. An applier gets it as its first `apply`. | `initial` of `subscribe` |
+| `priority` | a number, default 0 | the higher value comes first: it writes the state, and it gets `apply` first | `priority` of `claim` |
+| `initial` | `true`, `false` | send the content of now first. An owner that handles `apply` gets it as its first `apply`. | `initial` of `subscribe` |
 | `tags`, `schema` | as now | the form of the content that the peer gets | `subscribe` |
 | `on_lost` | a list, see "A lost peer" | what the hub does when the peer is lost | `on_lost` of `claim` |
 | `preempt`, `restore` | as now | see "Active and waiting" | `claim` |
 | `refresh_ms` | a number | a `get` asks the owner for fresh data | `claim` |
 
-- A validator or an applier gets the content and the changes, because it needs the data near a
-  change. It needs no `subscriber` role. `subscriber` adds the `change` events for the program.
-- `refresh_ms` is the one field for one role only. Without `owner` it is `bad_value`.
+- An owner that handles `check` or `apply` gets the content and the changes, because it needs the
+  data near a change. It needs no `subscriber` role. `subscriber` adds the `change` events for
+  the program.
+- `handles`, `priority`, `on_lost`, `preempt`, `restore` and `refresh_ms` are for an owner.
+  Without `owner` they are `bad_value`.
 - A registration that gets no content ignores `initial`, `tags` and `schema`.
 
-## Active and waiting
+## Copies of one program
 
-A claim is the owner of its path, or it waits
-([preempt-design.md](preempt-design.md)). The same idea serves the appliers.
+Peers with the same name are copies of one program for redundancy
+([ipc-design.md](ipc-design.md)). Among the owners of a path with the same name, one is active
+and the others wait, by the rules of [preempt-design.md](preempt-design.md) with `priority`,
+`preempt` and `restore`. Owners with different names are all active.
 
-| Role | Who is active |
-|---|---|
-| `owner` | one registration for a path: the highest `priority` of all peers |
-| `validator`, `applier` | one registration for each peer name: the highest `priority` of the peers with that name. Peers with different names are all active. |
-| `subscriber` | each registration |
+- Only an active owner gets `check`, `apply`, `call` and `refresh`, and writes state.
+- The notice `owner` tells a registration its state: `first` (active, and the highest
+  `priority` of the path), `active` or `waiting`.
+- An owner that becomes active applies all of the configuration.
 
-- Peers with the same name are copies of one program ([ipc-design.md](ipc-design.md)). So one
-  copy applies a change, and each program with another name applies it too.
-- Only an active registration gets `check`, `apply`, `call` and `refresh`.
-- `preempt` and `restore` have the meaning that they have now, for each role with one active
-  registration.
-- The notice `active` replaces the notice `owner`. It has `reg`, the role, and `true` or `false`.
-  An applier that gets `active: true` applies all of the configuration.
-
-## A lost peer
+## A lost owner
 
 `on_lost` is a list of marks. Each mark answers one question.
 
-| Mark | Role | When the peer is lost |
-|---|---|---|
-| `stale` (default), `remove`, `keep` | `owner` | the hub marks its state stale, removes it, or keeps it |
-| `refuse` | `validator`, `applier` | the hub refuses each edit of the path, until a peer with the same name registers again. Without the mark, the hub accepts the edit. |
+| Mark | When the owner is lost |
+|---|---|
+| `stale` (default), `remove`, `keep` | the hub marks its state stale, removes it, or keeps it |
+| `refuse` | the hub refuses each edit of configuration at the path, with `owner_lost`, until a peer with the same name registers the path again. Without the mark, the hub accepts the edit. |
 
 ```yaml
 on_lost: [stale, refuse]
 ```
-
-The error code of a refused edit is `applier_lost`, next to `owner_lost`.
 
 ## Requests of the hub to a peer
 
@@ -159,18 +181,19 @@ for the request answers `no_handler`.
 
 ## Tests
 
-Each role, each rule of "The operation" and each row of the tables gets a success and a failure
+Each role, each entry of `handles`, each rule of "The operation" and each row of the tables gets a success and a failure
 test through a real hub. The tests of `claim` and `subscribe` move to `register`.
 
 ## Remaining work
 
 - All of this document. Nothing is built.
-- The owner did not confirm "Fields", "Active and waiting", "A lost peer" and the names `reg`,
-  `active` and `applier_lost`.
+- The owner did not confirm "Fields", "Copies of one program", "A lost owner" and the names
+  `reg` and `handles`.
+- An owner with a pattern as its path, for a program that applies only some leaves.
 - The commands of `ypeer` and the functions of the four bindings for `register`.
 - The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
   registration is not decided.
 - The other documents of ydb-rs name `claim` and `subscribe`. They change when the code changes.
 - The order of the work: `register` comes before `check` and `apply` are built.
-- An applier with `initial` gets all of the configuration as one `apply`. The hub then has no
+- An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
   earlier edit to refuse if it fails. The result goes to `operational`.
