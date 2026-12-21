@@ -24,6 +24,84 @@ impl OnLost {
 }
 
 /// The scope of the reply to an `edit` (docs/ipc-design.md, "Acknowledgement scope").
+/// What a peer does at the path of a registration (docs/register-design.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    Subscriber,
+    Owner,
+}
+
+/// A request that an owner answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Handle {
+    Call,
+    Refresh,
+    Check,
+    Apply,
+}
+
+/// One mark of `on_lost`: what the hub does when the owner is lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LostMark {
+    Remove,
+    Stale,
+    Keep,
+    Refuse,
+}
+
+const ROLES: [(&str, Role); 2] = [("subscriber", Role::Subscriber), ("owner", Role::Owner)];
+const HANDLES: [(&str, Handle); 4] = [
+    ("call", Handle::Call),
+    ("refresh", Handle::Refresh),
+    ("check", Handle::Check),
+    ("apply", Handle::Apply),
+];
+const LOST_MARKS: [(&str, LostMark); 4] = [
+    ("remove", LostMark::Remove),
+    ("stale", LostMark::Stale),
+    ("keep", LostMark::Keep),
+    ("refuse", LostMark::Refuse),
+];
+
+/// The list of names at `k`, each one time. Without the field, the list is empty.
+fn names<T: Copy + PartialEq>(v: &Value, k: &str, known: &[(&str, T)]) -> Result<Vec<T>, String> {
+    let Some(list) = v.get(k) else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_list()
+        .ok_or_else(|| format!("`{k}` must be a list"))?;
+    let mut out = Vec::new();
+    for item in list {
+        let name = item.as_str().unwrap_or_default();
+        let found = known.iter().find(|(n, _)| *n == name);
+        let (_, value) = found.ok_or_else(|| format!("`{k}` has the unknown entry `{name}`"))?;
+        if out.contains(value) {
+            return Err(format!("`{k}` has `{name}` two times"));
+        }
+        out.push(*value);
+    }
+    Ok(out)
+}
+
+fn write_names<T: PartialEq>(
+    m: &mut Vec<(String, Value)>,
+    k: &str,
+    known: &[(&str, T)],
+    list: &[T],
+) {
+    let name = |x: &T| {
+        known
+            .iter()
+            .find(|(_, v)| v == x)
+            .map(|(n, _)| Value::scalar(*n))
+    };
+    m.push((
+        k.into(),
+        Value::List(list.iter().filter_map(name).collect()),
+    ));
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum Ack {
     /// The hub applied the edit.
@@ -120,6 +198,31 @@ pub(crate) enum Operation {
     GetModule {
         name: String,
         revision: Option<String>,
+    },
+    /// Tell the hub what the peer does at a path (docs/register-design.md).
+    Register {
+        /// Chosen by the peer, unique on its connection.
+        reg: u64,
+        datastore: String,
+        path: String,
+        roles: Vec<Role>,
+        /// The requests that the owner answers.
+        handles: Vec<Handle>,
+        priority: i64,
+        on_lost: Vec<LostMark>,
+        preempt: bool,
+        restore: bool,
+        refresh_ms: Option<u64>,
+        /// Send the current content first.
+        initial: bool,
+        /// Send the tags of the lists in each payload (docs/local-data-design.md).
+        tags: bool,
+        /// Send the subset of the schema before the content (docs/peer-schema-design.md).
+        schema: Option<String>,
+    },
+    /// End the registration `reg`.
+    Unregister {
+        reg: u64,
     },
     /// Change the content: all entries apply, or none.
     Edit {
@@ -281,6 +384,8 @@ impl Operation {
             Operation::ListPeers { .. } => "list_peers",
             Operation::GetLibrary => "get_library",
             Operation::GetModule { .. } => "get_module",
+            Operation::Register { .. } => "register",
+            Operation::Unregister { .. } => "unregister",
             Operation::Edit { .. } => "edit",
             Operation::Claim { .. } => "claim",
             Operation::Unclaim { .. } => "unclaim",
@@ -303,6 +408,7 @@ impl Operation {
             self,
             Operation::Get { .. }
                 | Operation::Subscribe { .. }
+                | Operation::Register { .. }
                 | Operation::ListPeers { .. }
                 | Operation::GetLibrary
                 | Operation::GetModule { .. }
@@ -334,6 +440,34 @@ impl Operation {
                 initial: flag(v, "initial")?.unwrap_or(true),
                 tags: flag(v, "tags")?.unwrap_or(true),
                 schema: opt_text(v, "schema")?,
+            },
+            "register" => {
+                let roles = names(v, "roles", &ROLES)?;
+                if roles.is_empty() {
+                    return Err("`roles` needs one role or more".into());
+                }
+                let on_lost = names(v, "on_lost", &LOST_MARKS)?;
+                if on_lost.iter().filter(|m| **m != LostMark::Refuse).count() > 1 {
+                    return Err("`on_lost` has one of remove, stale and keep".into());
+                }
+                Operation::Register {
+                    reg: num(v, "reg")?,
+                    datastore: datastore()?,
+                    path: path()?,
+                    roles,
+                    handles: names(v, "handles", &HANDLES)?,
+                    priority: signed(v, "priority")?.unwrap_or(0),
+                    on_lost,
+                    preempt: flag(v, "preempt")?.unwrap_or(true),
+                    restore: flag(v, "restore")?.unwrap_or(false),
+                    refresh_ms: opt_num(v, "refresh_ms")?,
+                    initial: flag(v, "initial")?.unwrap_or(true),
+                    tags: flag(v, "tags")?.unwrap_or(true),
+                    schema: opt_text(v, "schema")?,
+                }
+            }
+            "unregister" => Operation::Unregister {
+                reg: num(v, "reg")?,
             },
             "unsubscribe" => Operation::Unsubscribe {
                 sub: num(v, "sub")?,
@@ -482,6 +616,54 @@ impl Operation {
                 }
             }
             Operation::Unsubscribe { sub } => m.push(s("sub", sub)),
+            Operation::Unregister { reg } => m.push(s("reg", reg)),
+            Operation::Register {
+                reg,
+                datastore,
+                path,
+                roles,
+                handles,
+                priority,
+                on_lost,
+                preempt,
+                restore,
+                refresh_ms,
+                initial,
+                tags,
+                schema,
+            } => {
+                m.push(s("reg", reg));
+                at(m, datastore, path);
+                write_names(m, "roles", &ROLES, roles);
+                // the defaults are not written
+                if !handles.is_empty() {
+                    write_names(m, "handles", &HANDLES, handles);
+                }
+                if *priority != 0 {
+                    m.push(s("priority", priority));
+                }
+                if !on_lost.is_empty() {
+                    write_names(m, "on_lost", &LOST_MARKS, on_lost);
+                }
+                if !preempt {
+                    m.push(s("preempt", preempt));
+                }
+                if *restore {
+                    m.push(s("restore", restore));
+                }
+                if let Some(r) = refresh_ms {
+                    m.push(s("refresh_ms", r));
+                }
+                if let Some(schema) = schema {
+                    m.push(s("schema", schema));
+                }
+                if !initial {
+                    m.push(s("initial", "false"));
+                }
+                if !tags {
+                    m.push(s("tags", "false"));
+                }
+            }
             Operation::ListPeers { name } => {
                 if let Some(n) = name {
                     m.push(s("name", n));

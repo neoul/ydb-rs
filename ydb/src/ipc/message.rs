@@ -926,6 +926,85 @@ mod tests {
     }
 
     #[test]
+    fn a_register_survives_writing_and_reading() {
+        use crate::ipc::op::{Handle, LostMark, Role};
+        let full = Operation::Register {
+            reg: 7,
+            datastore: "main".into(),
+            path: "/system/fan".into(),
+            roles: vec![Role::Subscriber, Role::Owner],
+            handles: vec![Handle::Call, Handle::Refresh, Handle::Check, Handle::Apply],
+            priority: -3,
+            on_lost: vec![LostMark::Remove, LostMark::Refuse],
+            preempt: false,
+            restore: true,
+            refresh_ms: Some(500),
+            initial: false,
+            tags: false,
+            schema: Some("true".into()),
+        };
+        let small = Operation::Register {
+            reg: 1,
+            datastore: "main".into(),
+            path: "/a/**".into(),
+            roles: vec![Role::Subscriber],
+            handles: vec![],
+            priority: 0,
+            on_lost: vec![],
+            preempt: true,
+            restore: false,
+            refresh_ms: None,
+            initial: true,
+            tags: true,
+            schema: None,
+        };
+        for op in [full, small.clone(), Operation::Unregister { reg: 7 }] {
+            let m = request(Some(3), op);
+            let text = wire::emit(&m.to_value());
+            assert_eq!(read(&text).unwrap(), m, "{text}");
+        }
+        // only the four fields that a registration needs
+        let t = "type: request\nid: 3\nop: register\nreg: 1\ndatastore: main\npath: /a/**\nroles: [subscriber]\n";
+        assert_eq!(read(t).unwrap(), request(Some(3), small));
+        // `on_lost` is a list on the wire
+        let t = "type: request\nid: 3\nop: register\nreg: 1\ndatastore: main\npath: /a\nroles: [owner]\non_lost: [keep]\n";
+        assert!(matches!(
+            read(t).unwrap(),
+            Message::Request { op: Operation::Register { on_lost, .. }, .. } if on_lost == [LostMark::Keep]
+        ));
+    }
+
+    #[test]
+    fn a_bad_register_is_refused_with_bad_request() {
+        let head = "type: request\nid: 3\nop: register\nreg: 1\ndatastore: main\npath: /a\n";
+        for rest in [
+            "",
+            "roles: []\n",
+            "roles: owner\n",
+            "roles: [king]\n",
+            "roles: [owner, owner]\n",
+            "roles: [owner]\nhandles: [dance]\n",
+            "roles: [owner]\nhandles: call\n",
+            "roles: [owner]\non_lost: stale\n",
+            "roles: [owner]\non_lost: [forget]\n",
+            "roles: [owner]\non_lost: [stale, keep]\n",
+            "roles: [owner]\npriority: high\n",
+            "roles: [owner]\nrefresh_ms: soon\n",
+            "roles: [subscriber]\ninitial: maybe\n",
+        ] {
+            let t = format!("{head}{rest}");
+            assert_eq!(read(&t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
+        }
+        for t in [
+            "type: request\nop: register\nreg: 1\ndatastore: main\npath: /a\nroles: [owner]\n",
+            "type: request\nid: 3\nop: register\ndatastore: main\npath: /a\nroles: [owner]\n",
+            "type: request\nid: 3\nop: unregister\n",
+        ] {
+            assert_eq!(read(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
+        }
+    }
+
+    #[test]
     fn an_unknown_operation_is_read_so_that_it_can_be_answered() {
         let m = read("type: request\nid: 3\nop: dance\n").unwrap();
         assert!(matches!(

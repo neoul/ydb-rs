@@ -201,7 +201,7 @@ impl Server {
             let mut count = 0;
             while let Some(event) = io.event() {
                 match event {
-                    Event::Arrived(conn, m) => outs.extend(self.hub.arrived(conn, m, now)),
+                    Event::Arrived(conn, m) => outs.extend(self.hub.arrived(conn, *m, now)),
                     Event::Dead(conn) => dead.push(conn),
                 }
                 count += 1;

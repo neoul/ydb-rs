@@ -754,6 +754,13 @@ impl Hub {
                 let r = self.validate(&datastore);
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
+            op @ (Operation::Register { .. } | Operation::Unregister { .. }) => {
+                let e = (
+                    Code::UnknownOp,
+                    format!("unknown operation `{}`", op.name()),
+                );
+                self.reply(out, conn, id, Err(e), now);
+            }
             Operation::Unknown { name } => {
                 let e = (Code::UnknownOp, format!("unknown operation `{name}`"));
                 self.reply(out, conn, id, Err(e), now);
