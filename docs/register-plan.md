@@ -39,7 +39,7 @@ of ydb-stack):
 - Test first (TDD): each new test fails before its code exists.
 - Each rule gets a success and a failure test through a real hub.
 - Before each commit: `cargo fmt --all`, `cargo clippy --workspace --all-targets`,
-  `make test-rust`. Tasks 5 and 6 also run `make test-bindings`.
+  `make test-rust`. Tasks 4 and 5 also run `make test-bindings`.
 - English text is ASD-STE100 Plain. A `.rs` comment names a project document by its path.
 - A name of the form `x_of` is for a free function only.
 - A change that a user can notice adds a line to `CHANGELOG.md` in the same commit.
@@ -110,9 +110,9 @@ registration has that `reg` as its number.
   `subscribe` and `unsubscribe` use now. The old operations still work.
 - [ ] `make test-rust`, commit.
 
-### Task 3: `Peer::register`
+### Task 3: `Peer::register`, and the end of the old operations
 
-**Files:** `ydb/src/ipc/peer.rs`, `ydb/src/ipc/local.rs`, `ydb/src/ipc/peer_tests.rs`,
+**Files:** `ydb/src/ipc/op.rs`, `ydb/src/ipc/message.rs`, `ydb/src/ipc/hub/`, `ydb/src/ipc/peer.rs`, `ydb/src/ipc/local.rs`, `ydb/src/ipc/peer_tests.rs`,
 `ydb/tests/ipc_*.rs`, `ydb/tests/hub_load.rs`, `ydb/src/bin/ypeer.rs`.
 
 **Produces:**
@@ -143,31 +143,23 @@ Request::Register { .. }, Request::Unregister { reg }
 ```
 
 `Incoming::Change`, `Event`, `Stale` and `Synced` have `reg` in place of `sub`. `Peer` has no
-callbacks, so the program gives `handles`. The callbacks of `libydbx` fill it (Task 5).
+callbacks, so the program gives `handles`. The callbacks of `libydbx` fill it (Task 4).
 
 - [ ] Tests in `ydb/tests/ipc_register.rs`: a subscriber and an owner through a real hub, a
   registration with both roles, `unregister`, a `register` with no role (`Err`), and a
   reconnection that gives each registration back with its `reg`.
 - [ ] Run them. They fail to compile.
+- [ ] Tests (hub): each of `claim`, `unclaim`, `subscribe`, `unsubscribe` gets `unknown_op`. A
+  `notify` has the key `reg` and no key `sub`.
 - [ ] Code: `register`, `unregister`, and one list of registrations for the reconnection in
-  place of the list of claims and the list of subscriptions. Remove `claim`, `claim_with`,
+  place of the list of claims and the list of subscriptions. Remove the four old operations from
+  the wire and the hub, and move the hub tests that use them. Remove `claim`, `claim_with`,
   `claim_refresh`, `claim_refresh_with`, `unclaim`, `subscribe`, `unsubscribe`, `SubOptions`,
   `Request::Claim`, `Request::Unclaim`, `Request::Subscribe` and `Request::Unsubscribe`.
 - [ ] Move each test and `ypeer` to `register`. The commands of `ypeer` keep their names.
-- [ ] `make test-rust`, `CHANGELOG.md` (Changed), commit.
+- [ ] `make test-rust`, `CHANGELOG.md` (Changed, Removed), commit.
 
-### Task 4: Remove the old operations
-
-**Files:** `ydb/src/ipc/op.rs`, `ydb/src/ipc/message.rs`, `ydb/src/ipc/hub/`.
-
-- [ ] Test (hub): each of `claim`, `unclaim`, `subscribe`, `unsubscribe` gets `unknown_op`. A
-  `notify` has the key `reg` and no key `sub`.
-- [ ] Run it. It fails: the hub accepts them.
-- [ ] Code: remove the four variants and their handlers. Move the hub tests that use them to
-  `register`. The wire key of `Notify` is `reg`.
-- [ ] `make test-rust`, `CHANGELOG.md` (Removed), commit.
-
-### Task 5: `libydbx`, C and C++
+### Task 4: `libydbx`, C and C++
 
 **Files:** `ydbx/src/` (`lib.rs`, `serve.rs`), `ydbx/include/ydbx.h`, `ydbx/include/ydbx.hpp`,
 `ydbx/tests/`, `ydbx/cpp/tests/`, `ydbx/examples/`, `ydbx/cpp/examples/`.
@@ -201,7 +193,7 @@ and `unregister` with the same content.
 - [ ] Code, then move each test and each example.
 - [ ] `make test-rust`, `make test-bindings`, `CHANGELOG.md`, commit.
 
-### Task 6: Python, Go and Node
+### Task 5: Python, Go and Node
 
 **Files:** `ydbx/python/`, `ydbx/go/`, `ydbx/node/` (sources, tests, examples).
 
@@ -209,11 +201,11 @@ and `unregister` with the same content.
 the language (keyword arguments, an options struct, an options object) and `unregister`. The
 functions with `claim` or `subscribe` in their names go away.
 
-- [ ] Tests in each package, as in Task 5. Run them. They fail.
+- [ ] Tests in each package, as in Task 4. Run them. They fail.
 - [ ] Code, then move each test and each example.
 - [ ] `make test-bindings`, `CHANGELOG.md`, commit.
 
-### Task 7: Documents
+### Task 6: Documents
 
 - [ ] `docs/ipc-design.md`: the terms, the table of the operations, the notices and the wire
   examples use `register`. Move the facts of [register-design.md](register-design.md) that are
