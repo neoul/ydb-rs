@@ -33,7 +33,7 @@ func TestAFullSendQueue(t *testing.T) {
 	p, err := ydbx.Connect(h.addr, "go-small", &ydbx.Options{SendQueue: 4096})
 	ok(t, err)
 	defer p.Close()
-	ok(t, p.Claim("main", "/q", 0, ydbx.OnLostStale))
+	register(t, p, "/q", asOwner())
 	refused(t, p.Merge("main", "/q/v", strings.Repeat("v", 8192)), ydbx.ErrQueueFull, "")
 	ok(t, p.Merge("main", "/q/v", "small"))
 	if ydbx.ErrInCallback == nil {
@@ -101,8 +101,9 @@ func TestMergeGetAndClaim(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 	ok(t, p.Merge("main", "/x", "1", ydbx.IgnoreNotOwner()))
-	refused(t, p.Claim("main", "/x", 0, ydbx.OnLost(9)), ydbx.ErrInvalid, "")
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	_, err := p.Register("main", "/x", ydbx.Registration{Owner: true, OnLost: ydbx.OnLost(9)})
+	refused(t, err, ydbx.ErrInvalid, "")
+	own := register(t, p, "/x", asOwner())
 	ok(t, p.Merge("main", "/x/y", "text with 한글"))
 	c, err := p.Get("main", "/x/y")
 	ok(t, err)
@@ -118,13 +119,13 @@ func TestMergeGetAndClaim(t *testing.T) {
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	refused(t, p.Merge("main", "/x", "["), ydbx.ErrInvalid, "")
 	refused(t, p.Merge("main", "/x", "a\x00b"), ydbx.ErrInvalid, "")
-	ok(t, p.Unclaim("main", "/x"))
-	refused(t, p.Unclaim("main", "bad"), ydbx.ErrRemote, "bad_value")
+	ok(t, p.Unregister(own))
+	refused(t, p.Unregister(own), ydbx.ErrRemote, "bad_value")
 }
 
 func TestEditDeleteAndRemove(t *testing.T) {
 	p := startHub(t).peer(t, "go")
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	register(t, p, "/x", asOwner())
 	ok(t, p.Merge("main", "/x/y", "1"))
 	c, err := p.Get("main", "/x")
 	ok(t, err)
@@ -178,7 +179,7 @@ func TestLockAndCandidate(t *testing.T) {
 // detail of its own failure.
 func TestGoroutinesShareAPeer(t *testing.T) {
 	p := startHub(t).peer(t, "go")
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	register(t, p, "/x", asOwner())
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var codes []string

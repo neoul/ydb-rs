@@ -15,7 +15,7 @@ def main(addr):
         level = peer.get("main", "/demo/level").yaml
         if level:
             print(f"level before: {level.strip()}")
-        peer.subscribe("main", "/demo/**", initial=False)
+        peer.register("main", "/demo/**", subscriber=True, initial=False)
         reply = peer.call("main", "/demo", "5")
         if reply:
             print(f"reply: {reply.strip()}")

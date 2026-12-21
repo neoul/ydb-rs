@@ -5,8 +5,8 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 
 import { array, koffi, load } from "./abi.ts";
 import {
-  ERROR_KINDS, KINDS, ON_LOST, OPS, REQUESTS,
-  type Change, type EditOptions, type Event, type Failure, type Options,
+  ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS,
+  type Change, type EditOptions, type Event, type Failure, type Options, type Registration,
 } from "./types.ts";
 import { wait, type Pipe } from "./wake.ts";
 
@@ -96,16 +96,28 @@ function connect(): unknown {
 function fields(op: string, args: any[]): Record<string, unknown> {
   const [datastore, path] = args;
   switch (op) {
-    case "claim": {
-      const [, , priority, onLost, preempt] = args;
+    case "register": {
+      const r = (args[2] ?? {}) as Registration;
+      const priority = r.priority ?? 0;
       if (!Number.isSafeInteger(priority)) throw invalid("the priority must be an integer");
+      let handles = 0;
+      for (const handle of r.handles ?? []) {
+        if (!Object.hasOwn(HANDLES, handle)) throw invalid(`"${handle}" is not a handle`);
+        handles |= HANDLES[handle];
+      }
+      const onLost = r.onLost ?? "stale";
+      position(ON_LOST, onLost);
       return {
         datastore: text(datastore),
         path: text(path),
-        priority,
-        on_lost: position(ON_LOST, onLost),
-        flags: preempt === false ? 8 : 0,
-        refresh_ms: count(args[5] ?? 0),
+        registration: {
+          roles: (r.subscriber ? 1 : 0) | (r.owner ? 2 : 0),
+          handles,
+          priority,
+          on_lost: onLost,
+          flags: (r.local ? 2 : 0) | (r.initial === false ? 4 : 0) | (r.preempt === false ? 8 : 0),
+          refresh_ms: count(r.refreshMs ?? 0),
+        },
       };
     }
     case "lock":
@@ -114,8 +126,8 @@ function fields(op: string, args: any[]): Record<string, unknown> {
     case "discard":
     case "validate":
       return { datastore: text(datastore) };
-    case "unclaim":
-      return { datastore: text(datastore), path: text(path) };
+    case "unregister":
+      return { reg: count(args[0]) };
     case "get":
       return { datastore: text(datastore), path: text(path), timeout_ms: count(args[2] ?? 0) };
     case "edit": {
@@ -135,10 +147,6 @@ function fields(op: string, args: any[]): Record<string, unknown> {
     }
     case "sendEvent":
       return { datastore: text(datastore), path: text(path), yaml: text(args[2]) };
-    case "subscribe":
-      return { datastore: text(datastore), path: text(path), flags: (args[2] ? 0 : 4) | (args[3] ? 2 : 0) };
-    case "unsubscribe":
-      return { sub: count(args[0]) };
     case "call":
       return { datastore: text(datastore), path: text(path), yaml: optional(args[2]), timeout_ms: count(args[3]) };
     default: // listPeers
@@ -157,15 +165,13 @@ function request(op: string, args: unknown[]): Record<string, unknown> {
     path: null,
     yaml: null,
     name: null,
-    priority: 0,
-    on_lost: 0,
+    registration: null,
     changes: null,
     change_count: 0,
     if_version: null,
     flags: 0,
-    sub: 0,
+    reg: 0,
     timeout_ms: 0,
-    refresh_ms: 0,
     callback: null,
     arg: null,
     ...fields(op, args),
@@ -212,7 +218,7 @@ function answer(sent: Sent, id: number, reply: any): void {
   if (op === "get") value = content(reply.content);
   else if (op === "call") value = reply.yaml;
   else if (op === "listPeers") value = peers(reply.peers);
-  else if (op === "subscribe") value = id;
+  else if (op === "register") value = id;
   port.postMessage({ type: "result", seq, value });
 }
 
@@ -237,7 +243,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
         }
         list.push({
           kind,
-          sub: Number(e.sub),
+          reg: Number(e.reg),
           id,
           timeoutMs: Number(e.timeout_ms),
           from: e.from ?? "",
@@ -246,7 +252,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           yaml: e.yaml,
           code: e.code ?? "",
           message: e.message ?? "",
-          owner: e.owner !== 0,
+          state: kind === "owner" ? (OWNER_STATES[e.state] ?? null) : null,
           more: e.more !== 0,
         });
       }

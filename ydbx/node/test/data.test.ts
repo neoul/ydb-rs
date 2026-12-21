@@ -33,7 +33,7 @@ test("a full send queue", async (t) => {
   const hub = await Hub.start(t);
   const p = await Peer.connect(hub.addr, "node-small", { sendQueue: 4096 });
   t.after(() => p.close());
-  await p.claim("main", "/q");
+  await p.register("main", "/q", { owner: true, handles: ["call"] });
   await refused(p.merge("main", "/q/v", "v".repeat(8192)), "queue_full");
   await p.merge("main", "/q/v", "small");
   await refused(Peer.connect(hub.addr, "node", { sendQueue: -1 }), "invalid");
@@ -64,13 +64,13 @@ test("datastores and peers", async (t) => {
   await refused(p.listPeers("a\0b"), "invalid");
 });
 
-test("claim, merge and get", async (t) => {
+test("register, merge and get", async (t) => {
   const p = await (await Hub.start(t)).peer(t, "node");
   const error = await refused(p.merge("main", "/x", "1"), "remote", "not_owner");
   assert.equal(error.errorPath, "/x");
   await p.merge("main", "/x", "1", { ignoreNotOwner: true });
-  await refused(p.claim("main", "/x", { onLost: "other" as never }), "invalid");
-  await p.claim("main", "/x");
+  await refused(p.register("main", "/x", { owner: true, onLost: "other" as never }), "invalid");
+  const own = await p.register("main", "/x", { owner: true, handles: ["call"] });
   await p.merge("main", "/x/y", "text with 한글");
   const content = await p.get("main", "/x/y");
   assert.match(content.yaml!, /text with 한글/);
@@ -80,13 +80,13 @@ test("claim, merge and get", async (t) => {
   await refused(p.get("nothing", "/x"), "remote", "bad_value");
   await refused(p.merge("main", "/x", "["), "invalid");
   await refused(p.merge("main", "/x", "a\0b"), "invalid");
-  await p.unclaim("main", "/x");
-  await refused(p.unclaim("main", "bad"), "remote", "bad_value");
+  await p.unregister(own);
+  await refused(p.unregister(own), "remote", "bad_value");
 });
 
 test("edit, delete and remove", async (t) => {
   const p = await (await Hub.start(t)).peer(t, "node");
-  await p.claim("main", "/x");
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
   await p.merge("main", "/x/y", "1");
   const { version } = await p.get("main", "/x");
   const changes: Change[] = [{ op: "merge", path: "/x/a", yaml: "1" }, { op: "remove", path: "/x/y" }];
@@ -127,7 +127,7 @@ test("lock and candidate", async (t) => {
 
 test("calls without await run in order", async (t) => {
   const p = await (await Hub.start(t)).peer(t, "node");
-  await p.claim("main", "/x");
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
   const results = await Promise.allSettled(
     Array.from({ length: 40 }, (_, i) => (i % 2 ? p.delete("main", "/x/none") : p.merge("main", "/x/y", `${i}`))),
   );

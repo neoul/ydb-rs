@@ -15,7 +15,7 @@ import ydbx
 async def serve(addr):
     with ydbx.Peer(addr, "provider") as peer:
         # the data goes when this program goes
-        peer.claim("main", "/demo", on_lost="remove")
+        peer.register("main", "/demo", owner=True, handles=["call"], on_lost="remove")
         peer.merge("main", "/demo", "{level: 1}")
         print("ready", flush=True)
         loop = asyncio.get_running_loop()

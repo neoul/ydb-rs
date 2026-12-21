@@ -24,6 +24,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   and `reg`. The C++ header has `ydbx::Registration`, `Peer::register_`, `Peer::unregister`,
   `RequestKind::Register` and `RequestKind::Unregister`. The ABI version is 9.
 
+- **`register` and `unregister` in the Python, Go and Node packages** (docs/register-design.md).
+  Python: `Peer.register(datastore, path, subscriber=, owner=, handles=, priority=, on_lost=,
+  preempt=, refresh=, initial=, local=)` and `Peer.unregister(reg)`. Go: `Registration`,
+  `Handle`, `OwnerState`, `Peer.Register`, `Peer.Unregister`, `ReqRegister` and `ReqUnregister`.
+  Node: `Registration`, `Handle`, `OwnerState`, `peer.register` and `peer.unregister`. An event
+  has `reg` and, for the kind `owner`, `state` (`first` or `waiting`).
+
 - The hub `edit` has the option `before`. With it, the hub judges each entry against the datastore before the `edit`: `create` gives `exists` and `delete` or `none` gives `missing` by the data before the `edit`, and a `merge` below an earlier `replace` keeps the old data at its path. So the edits of `<edit-config>` with a `replace` and points below it give the result of RFC 6241 §7.2. `Peer::edit_with` sends it, with `EditOptions` (`ignore`, `if_version`, `before`). `Request::Edit` has the field `before`. A peer without a connection refuses `before` with `NotConnected` (docs/ipc-design.md).
 
 - `SchemaSet::edit_tree_from_xml` reads the children of the NETCONF `<config>`. The attribute `operation` becomes the annotation `ietf-netconf:operation`. A bad value gives `BadAttribute`, and another NETCONF attribute or `insert` gives `UnknownAttribute`. `SchemaSet::edits_from_tree` makes the list of `Edit` of that tree for the `default-operation` `merge`, `replace` or `none`. A point below `delete` or `remove`, and a point on a key, give `InvalidValue` (RFC 6241 §7.2, RFC 7952 §1, docs/edit-tree-design.md).
@@ -387,6 +394,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `refresh_ms` of `ydbx_request`. `ydbx_event` has `reg` in place of `sub`, and `state`
   (`ydbx_owner_state`) in place of `owner`. The C++ header loses `claim`, `claim_refresh`,
   `unclaim`, `subscribe`, `unsubscribe` and `SubOptions`, and `Event` has `reg` and `state`.
+- **The functions with `claim` or `subscribe` in the Python, Go and Node packages.** Python:
+  `claim`, `claim_refresh`, `unclaim`, `subscribe`, `unsubscribe`, and `sub` and `owner` of
+  `Event`. Go: `Claim`, `ClaimWith`, `ClaimOptions`, `Unclaim`, `Subscribe`, `SubOptions`,
+  `Unsubscribe`, the four request kinds, and `Sub` and `Owner` of `Event`. Node: `claim`,
+  `unclaim`, `subscribe`, `unsubscribe`, and `sub` and `owner` of an event.
 - The examples `yangcheck` and `yangtree`. `yyang check` and `yyang tree` replace them.
 - **`WarningKind::RefineIfFeatureIgnored`.** `if-feature` in `refine` is now applied, so the warning does not occur.
 - **The origin of data:** `Ydb::id`, `Ydb::set_id`, `Node::origin`. A node does not record which instance wrote it. The hub knows the owner through claims.

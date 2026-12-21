@@ -4,7 +4,7 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 8;
+export const ABI_VERSION = 9;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
@@ -35,7 +35,7 @@ const ydbx_content = koffi.struct("ydbx_content", {
 });
 const ydbx_event = koffi.struct("ydbx_event", {
   kind: "int",
-  sub: "uint64_t",
+  reg: "uint64_t",
   id: "uint64_t",
   timeout_ms: "uint64_t",
   from: "str",
@@ -45,8 +45,16 @@ const ydbx_event = koffi.struct("ydbx_event", {
   code: "str",
   message: "str",
   reply: "void *",
-  owner: "int",
+  state: "int",
   more: "int",
+});
+const ydbx_registration = koffi.struct("ydbx_registration", {
+  roles: "uint32_t",
+  handles: "uint32_t",
+  priority: "int64_t",
+  on_lost: "str",
+  flags: "uint32_t",
+  refresh_ms: "uint64_t",
 });
 const ydbx_request = koffi.struct("ydbx_request", {
   kind: "int",
@@ -54,15 +62,13 @@ const ydbx_request = koffi.struct("ydbx_request", {
   path: "str",
   yaml: "str",
   name: "str",
-  priority: "int64_t",
-  on_lost: "int",
+  registration: "ydbx_registration *",
   changes: "ydbx_change *",
   change_count: "size_t",
   if_version: "str",
   flags: "uint",
-  sub: "uint64_t",
+  reg: "uint64_t",
   timeout_ms: "uint64_t",
-  refresh_ms: "uint64_t",
   // the callback of ydbx_serve: the package does not use it
   callback: "void *",
   arg: "void *",
@@ -98,6 +104,7 @@ const ydbx_peer_summary = koffi.struct("ydbx_peer_summary", {
 });
 
 export const STRUCTS = {
+  ydbx_registration,
   ydbx_request,
   ydbx_reply,
   ydbx_options,

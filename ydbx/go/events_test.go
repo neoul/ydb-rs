@@ -45,18 +45,18 @@ func quiet(t *testing.T, p *ydbx.Peer) {
 func TestSubscribe(t *testing.T) {
 	h := startHub(t)
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
-	_, err := ui.Subscribe("main", "bad", ydbx.SubOptions{})
+	register(t, p, "/x", asOwner())
+	_, err := ui.Register("main", "bad", ydbx.Registration{Subscriber: true})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
-	sub, err := ui.Subscribe("main", "/x/**", ydbx.SubOptions{})
+	sub, err := ui.Register("main", "/x/**", ydbx.Registration{Subscriber: true})
 	ok(t, err)
-	if next(t, ui, ydbx.Synced).Sub != sub {
+	if next(t, ui, ydbx.Synced).Reg != sub {
 		t.Fatal("another subscription")
 	}
 	quiet(t, ui)
 	ok(t, p.Merge("main", "/x/y", "1"))
 	e := next(t, ui, ydbx.Changed)
-	if e.Sub != sub || e.Path != "/x/y" || !e.HasYAML || !strings.HasPrefix(e.YAML, "1") {
+	if e.Reg != sub || e.Path != "/x/y" || !e.HasYAML || !strings.HasPrefix(e.YAML, "1") {
 		t.Fatalf("%+v", e)
 	}
 	ok(t, p.Delete("main", "/x/y"))
@@ -78,8 +78,8 @@ func TestSubscribe(t *testing.T) {
 	if len(c.Stale) == 0 {
 		t.Fatalf("%+v", c)
 	}
-	ok(t, ui.Unsubscribe(sub))
-	refused(t, ui.Unsubscribe(sub), ydbx.ErrRemote, "bad_value")
+	ok(t, ui.Unregister(sub))
+	refused(t, ui.Unregister(sub), ydbx.ErrRemote, "bad_value")
 }
 
 func TestAChangeThatIsLargerThanAMessageComesInParts(t *testing.T) {
@@ -88,8 +88,8 @@ func TestAChangeThatIsLargerThanAMessageComesInParts(t *testing.T) {
 	small, err := ydbx.Connect(h.addr, "small", &ydbx.Options{MaxFrame: 1024})
 	ok(t, err)
 	t.Cleanup(small.Close)
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
-	sub, err := small.Subscribe("main", "/x/**", ydbx.SubOptions{})
+	register(t, p, "/x", asOwner())
+	sub, err := small.Register("main", "/x/**", ydbx.Registration{Subscriber: true})
 	ok(t, err)
 	next(t, small, ydbx.Synced)
 	var members []string
@@ -100,7 +100,7 @@ func TestAChangeThatIsLargerThanAMessageComesInParts(t *testing.T) {
 	parts, values := 0, 0
 	for more := true; more; parts++ {
 		e := next(t, small, ydbx.Changed)
-		if e.Sub != sub {
+		if e.Reg != sub {
 			t.Fatalf("%+v", e)
 		}
 		values += strings.Count(e.YAML, ": v")
@@ -119,8 +119,8 @@ func TestAChangeThatIsLargerThanAMessageComesInParts(t *testing.T) {
 // A reader of the events can call the peer: events that wait do not stop a call.
 func TestACallWhileEventsWait(t *testing.T) {
 	p := startHub(t).peer(t, "p")
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
-	_, err := p.Subscribe("main", "/x/**", ydbx.SubOptions{NoInitial: true})
+	register(t, p, "/x", asOwner())
+	_, err := p.Register("main", "/x/**", ydbx.Registration{Subscriber: true, NoInitial: true})
 	ok(t, err)
 	for range 100 {
 		ok(t, p.Merge("main", "/x/y", "1"))
@@ -133,7 +133,7 @@ func TestACallWhileEventsWait(t *testing.T) {
 func TestCall(t *testing.T) {
 	h := startHub(t)
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	register(t, p, "/x", asOwner())
 	served := make(chan ydbx.Event, 2)
 	go func() {
 		for range 2 {
@@ -170,7 +170,7 @@ func TestCall(t *testing.T) {
 func TestAGetAsksTheProviderForFreshData(t *testing.T) {
 	h := startHub(t)
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
-	ok(t, p.ClaimWith("main", "/stats", ydbx.ClaimOptions{Refresh: time.Millisecond}))
+	register(t, p, "/stats", asRefresher(time.Millisecond))
 	go func() {
 		for n := range 2 {
 			r := next(t, p, ydbx.Refresh)
@@ -198,14 +198,17 @@ func TestAGetAsksTheProviderForFreshData(t *testing.T) {
 	}
 	_, err = ui.GetWithin("main", "/stats", time.Microsecond)
 	refused(t, err, ydbx.ErrRemote, "bad_value")
-	// a negative Refresh is refused, not a claim without refresh
-	refused(t, p.ClaimWith("main", "/neg", ydbx.ClaimOptions{Refresh: -time.Second}), ydbx.ErrInvalid, "")
+	// a negative Refresh is refused, not an owner without refresh
+	_, err = p.Register("main", "/neg", asRefresher(-time.Second))
+	refused(t, err, ydbx.ErrInvalid, "")
 	_, _, err = p.Start(ydbx.Request{
-		Kind: ydbx.ReqClaim, Datastore: "main", Path: "/neg", Refresh: -time.Second,
+		Kind: ydbx.ReqRegister, Datastore: "main", Path: "/neg",
+		Registration: asRefresher(-time.Second),
 	})
 	refused(t, err, ydbx.ErrInvalid, "")
 	_, reply, err := p.Start(ydbx.Request{
-		Kind: ydbx.ReqClaim, Datastore: "main", Path: "/other", Refresh: time.Second,
+		Kind: ydbx.ReqRegister, Datastore: "main", Path: "/other",
+		Registration: asRefresher(time.Second),
 	})
 	ok(t, err)
 	ok(t, wait(t, reply).Err)
@@ -216,7 +219,7 @@ func owner(t *testing.T) (p, ui *ydbx.Peer) {
 	t.Helper()
 	h := startHub(t)
 	p, ui = h.peer(t, "p"), h.peer(t, "ui")
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	register(t, p, "/x", asOwner())
 	return p, ui
 }
 
@@ -335,7 +338,10 @@ func TestStartGivesEachRequestItsAnswer(t *testing.T) {
 		ok(t, got.Err)
 		return got
 	}
-	done(ydbx.Request{Kind: ydbx.ReqClaim, Datastore: "main", Path: "/x", OnLost: ydbx.OnLostStale})
+	own, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqRegister, Datastore: "main", Path: "/x",
+		Registration: asOwner()})
+	ok(t, err)
+	ok(t, wait(t, reply).Err)
 	done(ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "main",
 		Changes: []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/y", YAML: "1"}}})
 	done(ydbx.Request{Kind: ydbx.ReqEvent, Datastore: "main", Path: "/x", YAML: "alarm"})
@@ -352,11 +358,12 @@ func TestStartGivesEachRequestItsAnswer(t *testing.T) {
 	if peers := done(ydbx.Request{Kind: ydbx.ReqListPeers, Name: "ui"}).Peers; len(peers) != 1 || peers[0].ID != ui.ID() {
 		t.Fatalf("%+v", peers)
 	}
-	done(ydbx.Request{Kind: ydbx.ReqSubscribe, Datastore: "main", Path: "/x/**"})
-	synced := next(t, p, ydbx.Synced).Sub
-	done(ydbx.Request{Kind: ydbx.ReqUnsubscribe, Sub: synced})
-	done(ydbx.Request{Kind: ydbx.ReqUnclaim, Datastore: "main", Path: "/x"})
-	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqUnlock, Datastore: "shared"})
+	done(ydbx.Request{Kind: ydbx.ReqRegister, Datastore: "main", Path: "/x/**",
+		Registration: ydbx.Registration{Subscriber: true}})
+	synced := next(t, p, ydbx.Synced).Reg
+	done(ydbx.Request{Kind: ydbx.ReqUnregister, Reg: synced})
+	done(ydbx.Request{Kind: ydbx.ReqUnregister, Reg: own})
+	_, reply, err = p.Start(ydbx.Request{Kind: ydbx.ReqUnlock, Datastore: "shared"})
 	ok(t, err)
 	refused(t, wait(t, reply).Err, ydbx.ErrRemote, "lock_denied")
 }
@@ -405,7 +412,8 @@ func TestAQuietPeerKeepsItsLease(t *testing.T) {
 	p, err := ydbx.Connect(h.addr, "quiet", &ydbx.Options{Lease: time.Second})
 	ok(t, err)
 	defer p.Close()
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostRemove))
+	register(t, p, "/x", ydbx.Registration{Owner: true, Handles: []ydbx.Handle{ydbx.HandleCall},
+		OnLost: ydbx.OnLostRemove})
 	ok(t, p.Merge("main", "/x", "1"))
 	time.Sleep(2500 * time.Millisecond)
 	c, err := h.peer(t, "ui").Get("main", "/x")
@@ -484,9 +492,9 @@ func TestExamples(t *testing.T) {
 	}
 }
 
-// A claim request that does not set OnLost keeps the data as stale, as in the other
+// A register request that does not set OnLost keeps the data as stale, as in the other
 // languages. OnLostRemove removes it.
-func TestOnLostOfAClaimRequest(t *testing.T) {
+func TestOnLostOfARegisterRequest(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		onLost ydbx.OnLost
@@ -495,11 +503,12 @@ func TestOnLostOfAClaimRequest(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			// the peer of `owner` has `/x`: this request is for another path
 			p, ui := owner(t)
-			_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqClaim, Datastore: "main", Path: "/z", OnLost: c.onLost})
+			_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqRegister, Datastore: "main", Path: "/z",
+				Registration: ydbx.Registration{Owner: true, OnLost: c.onLost}})
 			ok(t, err)
 			ok(t, wait(t, reply).Err)
 			ok(t, p.Merge("main", "/z/y", "1"))
-			_, err = ui.Subscribe("main", "/z/**", ydbx.SubOptions{NoInitial: true})
+			_, err = ui.Register("main", "/z/**", ydbx.Registration{Subscriber: true, NoInitial: true})
 			ok(t, err)
 			p.Close()
 			if c.kept {
@@ -519,11 +528,11 @@ func TestOnLostOfAClaimRequest(t *testing.T) {
 // The local data of a peer (docs/local-data-design.md).
 func TestLocalData(t *testing.T) {
 	p := startHub(t).peer(t, "p")
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	register(t, p, "/x", asOwner())
 	ok(t, p.Merge("main", "/x/if[name=e0]/mtu", "1500"))
 	_, err := p.Read("main", "/x")
 	refused(t, err, ydbx.ErrInvalid, "")
-	sub, err := p.Subscribe("main", "/x/**", ydbx.SubOptions{Local: true})
+	sub, err := p.Register("main", "/x/**", ydbx.Registration{Subscriber: true, Local: true})
 	ok(t, err)
 	// the data is there when the edit returns
 	ok(t, p.Merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]"))
@@ -545,22 +554,23 @@ func TestLocalData(t *testing.T) {
 		t.Fatalf("%+v", none)
 	}
 	for _, pattern := range []string{"/x/if", "/x/*/z", "y"} {
-		_, err = p.Subscribe("main", pattern, ydbx.SubOptions{Local: true})
+		_, err = p.Register("main", pattern, ydbx.Registration{Subscriber: true, Local: true})
 		refused(t, err, ydbx.ErrInvalid, "")
 	}
-	_, err = p.Subscribe("nothing", "/y", ydbx.SubOptions{Local: true})
+	_, err = p.Register("nothing", "/y", ydbx.Registration{Subscriber: true, Local: true})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	for _, path := range []string{"/y", "/x/*", "x"} {
 		_, err = p.Read("main", path)
 		refused(t, err, ydbx.ErrInvalid, "")
 	}
 	// a request of Start keeps data too
-	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqSubscribe, Datastore: "main", Path: "/z", Local: true})
+	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqRegister, Datastore: "main", Path: "/z",
+		Registration: ydbx.Registration{Subscriber: true, Local: true}})
 	ok(t, err)
 	ok(t, wait(t, reply).Err)
 	_, err = p.Read("main", "/z")
 	ok(t, err)
-	ok(t, p.Unsubscribe(sub))
+	ok(t, p.Unregister(sub))
 	_, err = p.Read("main", "/x")
 	refused(t, err, ydbx.ErrInvalid, "")
 }

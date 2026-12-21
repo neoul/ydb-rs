@@ -8,7 +8,7 @@ import { Peer } from "../src/index.ts";
 
 const peer = await Peer.connect(process.argv[2] ?? "unix-abstract://yhub", "provider");
 // the data goes when this program goes
-await peer.claim("main", "/demo", { onLost: "remove" });
+await peer.register("main", "/demo", { owner: true, handles: ["call"], onLost: "remove" });
 await peer.merge("main", "/demo", "{level: 1}");
 console.log("ready");
 
