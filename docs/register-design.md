@@ -1,8 +1,9 @@
 # `register`: one operation for what a peer does at a path
 
 Status: the owner decided on 2026-12-21 that `register` replaces `claim` and `subscribe`, and on
-2026-12-22 that it has the two roles `subscriber` and `owner`. Nothing is built. "Fields" and the
-sections after it are a proposal.
+2026-12-22 that it has the two roles `subscriber` and `owner`. The owner accepted the fields and
+the other sections on 2026-12-22. Nothing is built. The plan is in
+[register-plan.md](register-plan.md).
 
 ## Intent
 
@@ -187,13 +188,13 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 ## Remaining work
 
 - All of this document. Nothing is built.
-- The owner did not confirm "Fields", "Copies of one program", "A lost owner" and the names
-  `reg` and `handles`.
 - An owner with a pattern as its path, for a program that applies only some leaves.
 - The commands of `ypeer` and the functions of the four bindings for `register`.
 - The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
   registration is not decided.
 - The other documents of ydb-rs name `claim` and `subscribe`. They change when the code changes.
-- The order of the work: `register` comes before `check` and `apply` are built.
+- The order of the work: [register-plan.md](register-plan.md) first. `check`, `apply`, the mark
+  `refuse`, more than one active owner and the state `active` come with the delivery of a
+  change.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
   earlier edit to refuse if it fails. The result goes to `operational`.
