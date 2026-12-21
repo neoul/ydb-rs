@@ -129,11 +129,11 @@ int main() {
     CHECK(old.unrefreshed == std::vector<std::string>{"/stats"});
     provide.join();
     THROWS(ui.get("main", "/stats", std::chrono::milliseconds(0)), ydbx::Remote, "bad_value");
-    ydbx::Request claim{ydbx::RequestKind::Register};
-    claim.datastore = "main";
-    claim.path = "/other";
-    claim.registration = as_refresher(std::chrono::milliseconds(1000));
-    const auto id = stats.start(claim);
+    ydbx::Request other{ydbx::RequestKind::Register};
+    other.datastore = "main";
+    other.path = "/other";
+    other.registration = as_refresher(std::chrono::milliseconds(1000));
+    const auto id = stats.start(other);
     auto done = next(stats, ydbx::Kind::Reply);
     CHECK(done.id == id && done.reply && done.reply->ok());
 

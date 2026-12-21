@@ -223,7 +223,7 @@ int main(int argc, char **argv) {
     serve_until(&bad.replies, 1);
     CHECK(bad.status == YDBX_REMOTE && strcmp(bad.code, "bad_value") == 0);
 
-    /* a claim gets the calls at its path and below. The longer claim wins. */
+    /* an owner gets the calls at its path and below. The owner with the longer path wins. */
     seen svc = {0}, deep = {0}, call = {0};
     svc.respond = deep.respond = 1;
     start_reg(p, OWNER(), "/svc", &svc);
@@ -251,7 +251,7 @@ int main(int argc, char **argv) {
     serve_until(&call.replies, 3);
     CHECK(svc.calls == 2 && strcmp(call.code, "timeout") == 0);
 
-    /* a claim with a refresh gets the refresh of a get */
+    /* an owner that handles refresh gets the refresh of a get */
     seen stats = {0}, read = {0};
     stats.respond = 1;
     ydbx_request_init(&r, YDBX_REQ_REGISTER);

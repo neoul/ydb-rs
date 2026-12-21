@@ -238,9 +238,8 @@ pub enum Incoming {
     /// The connection is there again, and the hub answered each request that restores
     /// the owner registrations, the data and the subscriptions.
     Connected,
-    /// The hub refused or did not understand a message, or refused to restore an owner
-    /// registration, its
-    /// data or a subscription after the peer connected again.
+    /// The hub refused or did not understand a message, or refused to restore a
+    /// registration or the data of an owner after the peer connected again.
     Error {
         /// The error code.
         code: String,

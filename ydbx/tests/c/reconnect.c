@@ -33,7 +33,7 @@ static uint64_t wait_for(ydbx_peer *p, ydbx_event_kind kind) {
     return wait_before(p, kind, -1);
 }
 
-/* Poll until the hub tells the state of the claim on /y. True if the event of kind
+/* Poll until the hub tells the state of the owner registration on /y. True if the event of kind
  * connected came with it. */
 static int owner_is(ydbx_peer *p, int owner) {
     for (int tries = 0; tries < 400; tries++) {
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     OK(ydbx_register(p, "main", "/x", OWNER(), &reg_));
     OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &sub));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
-    /* two claims on one path: the second one learns that it is not the owner */
+    /* two owner registrations on one path: the second one learns that it is not the owner */
     OK(ydbx_register(p, "main", "/y", OWNER(.priority = 10, .flags = YDBX_REG_NO_PREEMPT), &reg_));
     ydbx_options_init(&o, "c-backup");
     o.reconnect = 1;
@@ -124,7 +124,7 @@ int main(int argc, char **argv) {
     FAILS(ydbx_delete(p, "main", "/x/none"), YDBX_REMOTE, "missing");
 
     step("lost"); /* a new hub is there now */
-    /* the backup connects first, and the claim without preempt does not take /y back */
+    /* the backup connects first, and the owner registration without preempt does not take /y back */
     wait_for(backup, YDBX_EVENT_CONNECTED);
     if (!owner_is(p, 0))
         wait_for(p, YDBX_EVENT_CONNECTED);
