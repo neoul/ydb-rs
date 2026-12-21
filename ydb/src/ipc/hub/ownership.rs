@@ -94,7 +94,8 @@ impl Hub {
                     path: self.shown(datastore, path),
                     owner,
                 };
-                self.send(out, conn, &Message::Notify { sub: 0, notice }, now);
+                let sub = self.claims.reg(&peer, datastore, path);
+                self.send(out, conn, &Message::Notify { sub, notice }, now);
             }
         }
     }

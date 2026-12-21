@@ -12,6 +12,9 @@ mod later;
 #[path = "refresh_tests.rs"]
 mod refresh;
 
+#[path = "register_tests.rs"]
+mod register;
+
 struct Sim {
     hub: Hub,
     now: Instant,

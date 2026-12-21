@@ -23,6 +23,7 @@ mod persist_tests;
 mod read;
 pub(crate) use read::digest_of;
 mod refresh;
+mod register;
 pub(crate) mod requests;
 #[cfg(test)]
 mod schema_tests;
@@ -692,7 +693,7 @@ impl Hub {
                     tags,
                     schema,
                 };
-                self.subscribe(out, conn, asked, &datastore, &path, options, now)
+                self.subscribe(out, conn, asked, asked, &datastore, &path, options, now)
             }
             Operation::Unsubscribe { sub } => {
                 let r = if self.subs.remove(conn, sub) {
@@ -754,12 +755,19 @@ impl Hub {
                 let r = self.validate(&datastore);
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
-            op @ (Operation::Register { .. } | Operation::Unregister { .. }) => {
-                let e = (
-                    Code::UnknownOp,
-                    format!("unknown operation `{}`", op.name()),
+            op @ Operation::Register { .. } => self.register(out, conn, peer, asked, op, now),
+            Operation::Unregister { reg } => {
+                let r = self.unregister(out, conn, peer, reg, now);
+                self.reply(
+                    out,
+                    conn,
+                    id,
+                    r.as_ref().map(|_| None).map_err(Clone::clone),
+                    now,
                 );
-                self.reply(out, conn, id, Err(e), now);
+                if let Ok(told) = r {
+                    self.tell_owners(out, told, now);
+                }
             }
             Operation::Unknown { name } => {
                 let e = (Code::UnknownOp, format!("unknown operation `{name}`"));

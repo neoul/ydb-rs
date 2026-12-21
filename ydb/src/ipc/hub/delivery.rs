@@ -67,7 +67,9 @@ impl Hub {
                 format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}"),
             );
         }
-        let Some(owner) = self.claims.owner(datastore, &p).map(|c| c.peer.clone()) else {
+        // an owner that does not handle a `call` is no owner for it (docs/register-design.md)
+        let owner = self.claims.owner(datastore, &p).filter(|c| c.calls);
+        let Some(owner) = owner.map(|c| c.peer.clone()) else {
             return refuse(
                 self,
                 out,

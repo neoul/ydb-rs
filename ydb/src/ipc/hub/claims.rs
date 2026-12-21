@@ -18,6 +18,11 @@ pub(crate) struct Claim {
     /// A `get` asks the owner for fresh data, at most once in this time
     /// (docs/pull-read-design.md).
     pub refresh_ms: Option<u64>,
+    /// The number of the registration, on the connection of the peer
+    /// (docs/register-design.md). 0 for a claim that was made with `claim`.
+    pub reg: u64,
+    /// The owner answers a `call`.
+    pub calls: bool,
     /// The claim is behind each claim on its path that does not wait
     /// (docs/preempt-design.md).
     waits: bool,
@@ -137,6 +142,8 @@ impl Claims {
             priority,
             on_lost,
             refresh_ms,
+            reg: 0,
+            calls: true,
             waits,
             seq: self.next,
         });
@@ -147,6 +154,31 @@ impl Claims {
     pub(crate) fn holder(&self, datastore: &str, path: &[String]) -> Option<&Claim> {
         let on = |c: &&Claim| c.datastore == datastore && same_path(&c.path, path);
         self.list.iter().filter(on).max_by_key(|c| c.rank())
+    }
+
+    /// The claim of `peer` on exactly this path.
+    pub(crate) fn get_mut(
+        &mut self,
+        peer: &str,
+        datastore: &str,
+        path: &[String],
+    ) -> Option<&mut Claim> {
+        let on = |c: &Claim| c.datastore == datastore && same_path(&c.path, path);
+        self.list.iter_mut().find(|c| c.peer == peer && on(c))
+    }
+
+    /// The number of the registration of the claim of `peer` on exactly this path.
+    pub(crate) fn reg(&self, peer: &str, datastore: &str, path: &[String]) -> u64 {
+        let on = |c: &Claim| c.datastore == datastore && same_path(&c.path, path);
+        let found = self.list.iter().find(|c| c.peer == peer && on(c));
+        found.map_or(0, |c| c.reg)
+    }
+
+    /// The claim of `peer` with the registration `reg`.
+    pub(crate) fn registered(&self, peer: &str, reg: u64) -> Option<&Claim> {
+        self.list
+            .iter()
+            .find(|c| c.peer == peer && c.reg == reg && reg != 0)
     }
 
     /// True if `peer` has a claim on exactly this path.

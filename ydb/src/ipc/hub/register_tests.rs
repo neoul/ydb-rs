@@ -1,0 +1,368 @@
+//! `register` and `unregister` (docs/register-design.md).
+
+use super::*;
+use crate::ipc::op::{Handle, LostMark, Role as RegRole};
+
+/// A registration on `main` with the defaults of the wire.
+fn reg(n: u64, path: &str, roles: &[RegRole]) -> Operation {
+    Operation::Register {
+        reg: n,
+        datastore: "main".into(),
+        path: path.into(),
+        roles: roles.to_vec(),
+        handles: vec![],
+        priority: 0,
+        on_lost: vec![],
+        preempt: true,
+        restore: false,
+        refresh_ms: None,
+        initial: true,
+        tags: true,
+        schema: None,
+    }
+}
+
+/// `op` with the fields that `change` sets.
+fn with(mut op: Operation, change: impl FnOnce(&mut Fields)) -> Operation {
+    if let Operation::Register {
+        handles,
+        priority,
+        on_lost,
+        preempt,
+        restore,
+        refresh_ms,
+        initial,
+        datastore,
+        ..
+    } = &mut op
+    {
+        let mut f = Fields {
+            handles: vec![],
+            priority: 0,
+            on_lost: vec![],
+            preempt: true,
+            restore: false,
+            refresh_ms: None,
+            initial: true,
+            datastore: "main".into(),
+        };
+        change(&mut f);
+        (*handles, *priority, *on_lost) = (f.handles, f.priority, f.on_lost);
+        (*preempt, *restore, *refresh_ms) = (f.preempt, f.restore, f.refresh_ms);
+        (*initial, *datastore) = (f.initial, f.datastore);
+    }
+    op
+}
+
+struct Fields {
+    handles: Vec<Handle>,
+    priority: i64,
+    on_lost: Vec<LostMark>,
+    preempt: bool,
+    restore: bool,
+    refresh_ms: Option<u64>,
+    initial: bool,
+    datastore: String,
+}
+
+const OWNER: &[RegRole] = &[RegRole::Owner];
+const SUBSCRIBER: &[RegRole] = &[RegRole::Subscriber];
+const BOTH: &[RegRole] = &[RegRole::Subscriber, RegRole::Owner];
+
+impl Sim {
+    /// The numbers of the notices that wait for `c`, up to `synced`.
+    fn notices_to_synced(&mut self, c: u64) -> Vec<u64> {
+        let mut subs = Vec::new();
+        loop {
+            match self.take(c) {
+                Message::Notify { sub, notice } => {
+                    subs.push(sub);
+                    if notice == Notice::Synced {
+                        return subs;
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_subscriber_gets_the_content_and_each_change() {
+    let mut s = Sim::new();
+    let (p, _) = s.provider("fan");
+    s.ask(p, Some(1), reg(1, "/fan", OWNER));
+    s.ack_ok(p, 1);
+    s.write(p, Some(2), "/fan/speed", "1");
+    s.ack_ok(p, 2);
+    let (c, _) = s.consumer("ui");
+    s.ask(c, Some(7), reg(5, "/fan/**", SUBSCRIBER));
+    s.ack_ok(c, 7);
+    // the content, then `synced`, with the number of the registration
+    let subs = s.notices_to_synced(c);
+    assert!(subs.len() >= 2 && subs.iter().all(|n| *n == 5), "{subs:?}");
+    s.write(p, Some(3), "/fan/speed", "2");
+    assert!(matches!(
+        s.take(c),
+        Message::Notify { sub: 5, notice: Notice::Change { path, .. } } if path == "/fan/speed"
+    ));
+    // a registration without `initial` gets no content
+    let (d, _) = s.consumer("ui");
+    s.ask(
+        d,
+        Some(1),
+        with(reg(2, "/fan/**", SUBSCRIBER), |f| f.initial = false),
+    );
+    s.ack_ok(d, 1);
+    s.none(d);
+}
+
+#[test]
+fn an_owner_writes_its_path_and_another_peer_does_not() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (b, _) = s.provider("b");
+    s.ask(a, Some(1), reg(1, "/svc", OWNER));
+    s.ack_ok(a, 1);
+    assert!(s.owns(a));
+    s.write(b, Some(9), "/svc/x", "2");
+    assert_eq!(s.ack_err(b, 9), Code::NotOwner);
+    // a consumer cannot be an owner, as with `claim`
+    let (c, _) = s.consumer("ui");
+    s.ask(c, Some(1), reg(1, "/other", OWNER));
+    assert_eq!(s.ack_err(c, 1), Code::Denied);
+}
+
+#[test]
+fn one_registration_with_both_roles_owns_and_gets_the_changes() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    s.ask(a, Some(1), reg(3, "/svc", BOTH));
+    s.ack_ok(a, 1);
+    assert_eq!(s.notices_to_synced(a), [3]);
+    s.write(a, None, "/svc/x", "1");
+    assert!(matches!(
+        s.take(a),
+        Message::Notify {
+            sub: 3,
+            notice: Notice::Change { .. }
+        }
+    ));
+}
+
+#[test]
+fn unregister_ends_the_two_roles() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (w, _) = s.consumer("watch");
+    s.ask(w, Some(1), reg(1, "/svc/**", SUBSCRIBER));
+    s.ack_ok(w, 1);
+    s.notices_to_synced(w);
+    let op = with(reg(3, "/svc", BOTH), |f| f.on_lost = vec![LostMark::Remove]);
+    s.ask(a, Some(1), op);
+    s.ack_ok(a, 1);
+    s.notices_to_synced(a);
+    s.write(a, None, "/svc/x", "1");
+    s.take(a);
+    s.take(w);
+    s.ask(a, Some(2), Operation::Unregister { reg: 3 });
+    // the state follows `on_lost`, as with `unclaim`
+    assert!(matches!(
+        s.take(w),
+        Message::Notify {
+            notice: Notice::Change { delete: true, .. },
+            ..
+        }
+    ));
+    s.ack_ok(a, 2);
+    // no claim and no subscription stay
+    s.none(a);
+    assert!(!s.owns(a));
+    s.none(a);
+    // the registration is gone
+    s.ask(a, Some(4), Operation::Unregister { reg: 3 });
+    assert_eq!(s.ack_err(a, 4), Code::BadValue);
+}
+
+#[test]
+fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
+    let mut s = Sim::with(HubConfig {
+        datastores: vec![
+            Sim::new().hub.cfg.datastores[0].clone(),
+            Datastore {
+                name: "cfg".into(),
+                write_permission: "any".into(),
+                ..Sim::new().hub.cfg.datastores[0].clone()
+            },
+        ],
+        ..Sim::new().hub.cfg.clone()
+    });
+    let (a, _) = s.provider("a");
+    s.ask(a, Some(1), reg(1, "/svc", BOTH));
+    s.ack_ok(a, 1);
+    s.notices_to_synced(a);
+    let bad = [
+        // a number that the connection has, for each role
+        reg(1, "/other", OWNER),
+        reg(1, "/other/**", SUBSCRIBER),
+        // the peer owns the path with another registration
+        reg(2, "/svc", OWNER),
+        // an owner has a fixed path
+        reg(2, "/a/*", OWNER),
+        reg(2, "/a/**", BOTH),
+        // an `any` datastore has no owners
+        with(reg(2, "/a", OWNER), |f| f.datastore = "cfg".into()),
+        reg(2, "/a", OWNER).tap_datastore("nowhere"),
+        // the fields of an owner, without `owner`
+        with(reg(2, "/a", SUBSCRIBER), |f| f.handles = vec![Handle::Call]),
+        with(reg(2, "/a", SUBSCRIBER), |f| f.priority = 1),
+        with(reg(2, "/a", SUBSCRIBER), |f| {
+            f.on_lost = vec![LostMark::Keep]
+        }),
+        with(reg(2, "/a", SUBSCRIBER), |f| f.preempt = false),
+        with(reg(2, "/a", SUBSCRIBER), |f| f.restore = true),
+        with(reg(2, "/a", SUBSCRIBER), |f| f.refresh_ms = Some(5)),
+        // not built yet (docs/register-plan.md)
+        with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Check]),
+        with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Apply]),
+        with(reg(2, "/a", OWNER), |f| f.on_lost = vec![LostMark::Refuse]),
+        // `refresh_ms` is for an owner that handles `refresh`
+        with(reg(2, "/a", OWNER), |f| f.refresh_ms = Some(5)),
+        with(reg(2, "/a", OWNER), |f| {
+            f.handles = vec![Handle::Refresh];
+            f.refresh_ms = Some(0);
+        }),
+    ];
+    for op in bad {
+        let text = format!("{op:?}");
+        s.ask(a, Some(8), op);
+        assert_eq!(s.ack_err(a, 8), Code::BadValue, "{text}");
+        s.none(a);
+    }
+    // the first registration is as it was, and nothing else is there
+    s.write(a, Some(9), "/svc/x", "1");
+    assert!(matches!(s.take(a), Message::Notify { sub: 1, .. }));
+    s.ack_ok(a, 9);
+    s.write(a, Some(9), "/a/x", "1");
+    assert_eq!(s.ack_err(a, 9), Code::NotOwner);
+}
+
+trait Tap {
+    fn tap_datastore(self, name: &str) -> Self;
+}
+
+impl Tap for Operation {
+    fn tap_datastore(self, name: &str) -> Self {
+        with(self, |f| f.datastore = name.into())
+    }
+}
+
+#[test]
+fn a_call_goes_only_to_an_owner_that_handles_calls() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (c, _) = s.consumer("ui");
+    let call = |path: &str| Operation::Call {
+        datastore: "main".into(),
+        path: path.into(),
+        timeout_ms: None,
+        payload: None,
+    };
+    s.ask(
+        a,
+        Some(1),
+        with(reg(1, "/with", OWNER), |f| f.handles = vec![Handle::Call]),
+    );
+    s.ack_ok(a, 1);
+    s.ask(a, Some(2), reg(2, "/without", OWNER));
+    s.ack_ok(a, 2);
+    s.ask(c, Some(5), call("/with/reset"));
+    assert!(matches!(
+        s.take(a),
+        Message::Request { op: Operation::Call { path, .. }, .. } if path == "/with/reset"
+    ));
+    s.none(c);
+    // the answer comes at once, not at the time limit
+    s.ask(c, Some(6), call("/without/reset"));
+    assert_eq!(s.ack_err(c, 6), Code::NoOwner);
+    s.none(a);
+}
+
+#[test]
+fn a_get_asks_only_an_owner_that_handles_refresh() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (c, _) = s.consumer("ui");
+    let get = |path: &str| Operation::Get {
+        datastore: "main".into(),
+        path: path.into(),
+        timeout_ms: None,
+    };
+    let fresh = with(reg(1, "/with", OWNER), |f| {
+        f.handles = vec![Handle::Refresh];
+        f.refresh_ms = Some(1000);
+    });
+    s.ask(a, Some(1), fresh);
+    s.ack_ok(a, 1);
+    // without `refresh_ms`, the shortest time of the hub is the interval
+    s.ask(
+        a,
+        Some(2),
+        with(reg(2, "/short", OWNER), |f| {
+            f.handles = vec![Handle::Refresh]
+        }),
+    );
+    s.ack_ok(a, 2);
+    s.ask(a, Some(3), reg(3, "/without", OWNER));
+    s.ack_ok(a, 3);
+    for path in ["/with", "/short"] {
+        s.ask(c, Some(5), get(path));
+        assert!(matches!(
+            s.take(a),
+            Message::Request { op: Operation::Refresh { path: p, .. }, .. } if p == path
+        ));
+        s.none(c);
+    }
+    s.ask(c, Some(6), get("/without"));
+    s.ack_ok(c, 6);
+    s.none(a);
+}
+
+#[test]
+fn the_notice_owner_has_the_number_of_the_registration() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (b, _) = s.provider("b");
+    s.ask(a, Some(1), with(reg(4, "/svc", OWNER), |f| f.priority = 10));
+    s.ack_ok(a, 1);
+    s.none(a);
+    s.ask(b, Some(1), with(reg(6, "/svc", OWNER), |f| f.priority = 5));
+    let waiting = Notice::Owner {
+        datastore: "main".into(),
+        path: "/svc".into(),
+        owner: false,
+    };
+    assert_eq!(
+        s.take(b),
+        Message::Notify {
+            sub: 6,
+            notice: waiting
+        }
+    );
+    s.ack_ok(b, 1);
+    // the first owner goes: the second one is the owner
+    s.ask(a, Some(2), Operation::Unregister { reg: 4 });
+    s.ack_ok(a, 2);
+    let first = Notice::Owner {
+        datastore: "main".into(),
+        path: "/svc".into(),
+        owner: true,
+    };
+    assert_eq!(
+        s.take(b),
+        Message::Notify {
+            sub: 6,
+            notice: first
+        }
+    );
+}

@@ -244,6 +244,7 @@ impl Hub {
         out: &mut Vec<Out>,
         conn: u64,
         id: u64,
+        sub: u64,
         datastore: &str,
         pattern: &str,
         options: SubOptions,
@@ -257,18 +258,18 @@ impl Hub {
         let r = self.known(datastore).and_then(|_| {
             let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
             self.in_schema(datastore, &pat)?;
-            let sub = Sub {
+            let entry = Sub {
                 conn,
-                id,
+                id: sub,
                 datastore: datastore.to_owned(),
                 pattern: pat,
                 tags,
             };
-            let root = sub.root();
-            if self.subs.add(sub) {
+            let root = entry.root();
+            if self.subs.add(entry) {
                 Ok(root)
             } else {
-                Err((Code::BadValue, format!("subscription {id} exists")))
+                Err((Code::BadValue, format!("subscription {sub} exists")))
             }
         });
         match r {
@@ -276,14 +277,14 @@ impl Hub {
             Ok(root) => {
                 self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
                 if let Some(has) = schema {
-                    self.send_subset(out, conn, id, datastore, pattern, &has, now);
+                    self.send_subset(out, conn, sub, datastore, pattern, &has, now);
                 }
                 if initial {
                     let s = self.stores.get_mut(datastore).expect("known datastore");
                     if let Some(v) = s.get(&root) {
                         let v = if tags { s.tagged(&root, &v) } else { v };
                         let shown = self.shown(datastore, &root);
-                        self.send_change(out, conn, id, datastore, &shown, false, Some(v), now);
+                        self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
                     }
                     // A new subscriber must learn which data is stale (the live
                     // `stale` message reaches only those who subscribed before).
@@ -291,19 +292,19 @@ impl Hub {
                         if self
                             .subs
                             .matching(datastore, &mark)
-                            .any(|s| s.conn == conn && s.id == id)
+                            .any(|s| s.conn == conn && s.id == sub)
                         {
                             let notice = Notice::Stale {
                                 datastore: datastore.to_owned(),
                                 path: self.shown(datastore, &mark),
                             };
-                            let m = Message::Notify { sub: id, notice };
+                            let m = Message::Notify { sub, notice };
                             self.send(out, conn, &m, now);
                         }
                     }
                     // the end of the content of now
                     let synced = Message::Notify {
-                        sub: id,
+                        sub,
                         notice: Notice::Synced,
                     };
                     self.send(out, conn, &synced, now);
