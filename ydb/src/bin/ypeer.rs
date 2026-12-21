@@ -18,14 +18,14 @@ commands:
   info                       print this peer's id, the hub id and the datastores
   find [NAME]                list the peers (all, or those called NAME)
   get PATH                   print the content at PATH
-  merge PATH YAML            merge YAML at PATH (claims PATH in an `owner` datastore)
+  merge PATH YAML            merge YAML at PATH (owns PATH in an `owner` datastore)
   delete PATH                delete what is at PATH; an error if nothing is
   remove PATH                like delete, but no error if nothing is there
-  event PATH YAML            claim PATH and send an event
+  event PATH YAML            own PATH and send an event
   watch PATTERN              print changes under PATTERN (* one segment, ** any);
                              `(more)` marks a part of a change that is not the last
-  serve PATH [REPLY_YAML]    claim PATH and answer its calls (default: echo)
-  provide PATH COMMAND       claim PATH. When a peer reads it, run COMMAND with `sh -c`.
+  serve PATH [REPLY_YAML]    own PATH and answer its calls (default: echo)
+  provide PATH COMMAND       own PATH. When a peer reads it, run COMMAND with `sh -c`.
                              Its output (YAML) replaces the data at PATH. No output
                              removes the data
   lock                       lock the `any` datastore until this program stops
@@ -36,7 +36,7 @@ options:
   -a, --addr ADDR            hub address (default: $YDB_HUB or unix-abstract://yhub)
   -D, --datastore NAME       datastore of the hub (default: the first datastore of the hub)
   -n, --name NAME            name of this peer (default ypeer)
-  -p, --priority N           claim priority (default 0)
+  -p, --priority N           priority of the owner (default 0)
       --on-lost remove|stale|keep
                              what happens to the data when this peer is lost
                              (merge: default keep; serve: default stale)

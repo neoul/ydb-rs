@@ -47,9 +47,9 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | transport | `queue_full` | the send queue of the peer is full. The connection is there. Try again after the peer serves the connection | `resource-denied` |
 | transport | `io_error` | an I/O error of the operating system | `operation-failed` |
 | transport | `bad_address` | an address or a connection option is not usable | `operation-failed` |
-| protocol | `bad_value` | a value does not fit (`timeout_ms`, pattern, path, datastore name, an `id` in use), or the datastore does not have the operation | `invalid-value` |
+| protocol | `bad_value` | a value does not fit (`timeout_ms`, pattern, path, datastore name, an `id` or a `reg` in use, a field of `register` that its role does not have, a second owner registration of a peer at one path), or the datastore does not have the operation | `invalid-value` |
 | protocol | `not_owner` | the peer does not own the node | `access-denied` |
-| protocol | `denied` | the owner or the datastore does not permit it, or a peer that is not a provider sends `claim` | `access-denied` |
+| protocol | `denied` | the owner or the datastore does not permit it, or a peer that is not a provider registers as owner | `access-denied` |
 | protocol | `busy` | the peer has 1024 pending requests. Nothing was forwarded. Try again later | `resource-denied` |
 | protocol | `timeout` | no answer in `timeout_ms` | `operation-failed` |
 | protocol | `no_owner` | nobody owns the path | `operation-failed` |

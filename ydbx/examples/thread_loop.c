@@ -152,15 +152,15 @@ static void failed(const ydbx_event *e) {
 
 static void cli_subscribed(ydbx_peer *peer, const ydbx_event *e, void *arg);
 
-/* daemon: the events of its claim of /demo, and the replies of its edits */
+/* daemon: the events of its registration at /demo, and the replies of its edits */
 static void on_demo(ydbx_peer *peer, const ydbx_event *e, void *arg) {
     (void)arg;
     failed(e);
-    static int claimed;
+    static int registered;
     switch (e->kind) {
     case YDBX_EVENT_REPLY:
-        /* the first reply is the one of the claim: the client starts */
-        if (!claimed++)
+        /* the first reply is the one of the registration: the client starts */
+        if (!registered++)
             send_request(cli, YDBX_REQ_REGISTER, "/demo/level", NULL, cli_subscribed);
         break;
     case YDBX_EVENT_CALL:
@@ -237,17 +237,17 @@ int main(int argc, char **argv) {
     check(ydbx_set_callback(daemon_peer, on_other, NULL), "callback");
     check(ydbx_set_callback(cli, on_other, NULL), "callback");
 
-    ydbx_request claim; /* the registration of the daemon */
+    ydbx_request request;
     /* the owner of /demo answers calls and gives fresh data, at most once in a second */
     ydbx_registration owner = {.roles = YDBX_ROLE_OWNER,
                                .handles = YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH,
                                .refresh_ms = 1000};
-    ydbx_request_init(&claim, YDBX_REQ_REGISTER);
-    claim.datastore = "main";
-    claim.path = "/demo";
-    claim.registration = &owner;
-    claim.callback = on_demo;
-    check(ydbx_start(daemon_peer, &claim, NULL), "register");
+    ydbx_request_init(&request, YDBX_REQ_REGISTER);
+    request.datastore = "main";
+    request.path = "/demo";
+    request.registration = &owner;
+    request.callback = on_demo;
+    check(ydbx_start(daemon_peer, &request, NULL), "register");
 
     loop_add_read(on_readable, daemon_peer, ydbx_fd(daemon_peer));
     loop_add_read(on_readable, cli, ydbx_fd(cli));

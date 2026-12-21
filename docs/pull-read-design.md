@@ -21,7 +21,7 @@ guard ([original-libydb.md](original-libydb.md), section 2).
 
 ```
 consumer ── get /if/eth0/statistics ──► hub
-                                          │ the owner claim has refresh_ms, and the guard lets it
+                                          │ the owner handles refresh, and the guard lets it
                                           ├── refresh (path, timeout) ──► provider
                                           │        provider: reads its counters, edit, answer
                                           │ ◄── edit (the store changes, subscribers are told)
@@ -29,16 +29,18 @@ consumer ── get /if/eth0/statistics ──► hub
 consumer ◄── reply (the store after the edit) ─┘
 ```
 
-1. **The claim.** A provider makes its claim with `refresh_ms` (`Peer::claim_refresh`). A
-   claim without it is not asked, as before. A peer that connects again makes the claim again
-   with the same `refresh_ms`.
-2. **The `get`.** The hub finds the claims to ask: the owner of the path of the `get`, and
-   each claim below the path that is the owner of its own path. It asks only a claim that has
-   `refresh_ms`. It does not ask the peer that sent the `get`, because that peer waits for the
+1. **The registration.** A provider registers as owner of a path with `refresh` in `handles`
+   (`Handle::Refresh` in the `Registration` of `Peer::register`). `refresh_ms`
+   (`Registration::refresh`) is the shortest time between two refreshes. Without it, the
+   shortest time of the hub applies. An owner without `refresh` in `handles` is not asked. A
+   peer that connects again registers again with the same `handles` and `refresh_ms`.
+2. **The `get`.** The hub finds the owners to ask: the owner of the path of the `get`, and
+   each owner below the path that owns its own path. It asks only an owner that has `refresh`
+   in `handles`. It does not ask the peer that sent the `get`, because that peer waits for the
    reply and cannot answer. If there is none to ask, the hub answers at once, as before.
 3. **The request.** The hub sends `refresh` to each provider to ask, with a path and the time
-   that is left. The path is the path of the `get` if the claim is at or above it, or else the
-   path of the claim. The provider gets `Incoming::Refresh`.
+   that is left. The path is the path of the `get` if the owner is at or above it, or else the
+   path of the owner. The provider gets `Incoming::Refresh`.
 4. **The answer.** The provider writes the data with an `edit`, then answers with
    `Peer::respond` or `Peer::respond_error`. A peer sends its messages in order, so the hub has
    applied the edit when the answer comes. The edit is a usual edit: the hub checks the owner
@@ -48,14 +50,16 @@ consumer ◄── reply (the store after the edit) ─┘
    lists the paths whose refresh failed for this `get`: an error, no answer in time, or a lost
    provider. Of the path of the refresh and the path of the `get`, it names the deeper one.
 
-The C API has `ydbx_claim_refresh`, `ydbx_get_within`, the event `YDBX_EVENT_REFRESH` and
-`unrefreshed` in `ydbx_content`. A request of `ydbx_start` has `refresh_ms` for a claim and
-`timeout_ms` for a `get` (0: none). Each binding has the same: Python `claim_refresh` and
-`get(timeout=)`, C++ `claim_refresh` and `get(.., timeout)`, Go `ClaimOptions.Refresh` and
-`GetWithin`, Node `claim(.., {refreshMs})` and `get(.., {timeoutMs})`. In `ydbx_start` 0 means
-none, so a binding refuses an explicit 0 with `invalid`: Node `refreshMs`, Python
-`start(refresh=)` and C++ `Request::refresh`. In Go, 0 is none. Each binding refuses a negative
-time with `invalid`. Go and Python make a time below 1 ms 1 ms.
+The C API has `ydbx_register`, `ydbx_get_within`, the event `YDBX_EVENT_REFRESH` and
+`unrefreshed` in `ydbx_content`. A `ydbx_registration` has `YDBX_HANDLE_REFRESH` in `handles`,
+and `refresh_ms` (0: the shortest time of the hub). A request of `ydbx_start` has the
+`ydbx_registration` for a `register` and `timeout_ms` for a `get` (0: none). Each binding has
+the same: Python `register(.., handles=("refresh",), refresh=)` and `get(timeout=)`, C++
+`Registration::handle_refresh`, `Registration::refresh` and `get(.., timeout)`, Go
+`HandleRefresh`, `Registration.Refresh` and `GetWithin`, Node
+`register(.., {handles: ["refresh"], refreshMs})` and `get(.., {timeoutMs})`. In each binding,
+a refresh time of 0 is the shortest time of the hub. Each binding refuses a negative time with
+`invalid`. Go makes a time below 1 ms 1 ms. In Python, a time below 1 ms is 0.
 
 From the command line, `ypeer provide PATH COMMAND --refresh MS` is a provider that runs the
 command for each refresh. The output is all the data of the path: it replaces the data, and
@@ -88,7 +92,7 @@ The code is in `ydb/src/ipc/hub/refresh.rs`.
   of a refresh that a `get` caused, as each other change.
 - **The local data of a peer** (`Peer::read`) does not cause a refresh. Its reads do not go
   to the hub.
-- An `any` datastore has no claims, so it has no refresh.
+- An `any` datastore has no owners, so it has no refresh.
 
 ## Remaining work
 

@@ -139,7 +139,7 @@ use `--print` or a program that records its input, through a real hub.
 ## Remaining work
 
 - A `call` with CLI text from `gnmid` ([datastores.md](datastores.md), section 3). This design does
-  not say what the executor claims or how it answers.
+  not say what the executor owns or how it answers.
 - All of the design above.
 - A command without a reverse, for example `reload`. The rules have no form for it.
 - The executor can refuse a value of P6 in a `check`, before a command runs. This is not designed.

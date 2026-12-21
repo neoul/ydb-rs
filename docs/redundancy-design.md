@@ -91,9 +91,9 @@ with a change of the settings only. So the choice between A and B can wait.
 
 | State | Kind | After a failover |
 |---|---|---|
-| `owner` datastores (`operational` and others) | soft | the providers connect again, claim again and write again |
+| `owner` datastores (`operational` and others) | soft | the providers connect again, register as owner again and write again |
 | `any` datastores (`running`) | hard | **the new hub reads the directory of the saved data** |
-| claims and subscriptions | soft | the reconnect of each peer makes them again |
+| registrations (owners and subscriptions) | soft | the reconnect of each peer makes them again |
 | locks and `candidate` | state of a session | **dropped**. This is the same as the end of a NETCONF session. |
 | requests in flight | none | they end with `connection_lost` |
 
@@ -113,7 +113,7 @@ with a change of the settings only. So the choice between A and B can wait.
 3. It reads `running` from the directory of the saved data, makes a hub, **increments the
    epoch** and listens on the fixed address.
 4. All peers, also its own frontend, connect again to the same address. The reconnect
-   claims, subscribes and writes `operational` again. A **random delay (jitter)** before
+   registers and writes `operational` again. A **random delay (jitter)** before
    each reconnect prevents all peers from connecting at the same time.
 5. The supervisor starts the stopped daemon again. It joins as a standby (a peer).
 

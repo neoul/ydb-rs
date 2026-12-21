@@ -17,7 +17,7 @@ pub(super) enum Permission {
 }
 
 impl Hub {
-    /// `claim`, `unclaim`, `event` and `call` are for `owner` datastores.
+    /// The role `owner` of `register`, `event` and `call` are for `owner` datastores.
     pub(super) fn owner_only(&self, datastore: &str) -> Result<(), (Code, String)> {
         self.known(datastore)?;
         match self.permissions.get(datastore) {

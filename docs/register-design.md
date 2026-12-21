@@ -2,8 +2,10 @@
 
 Status: the owner decided on 2026-12-21 that `register` replaces `claim` and `subscribe`, and on
 2026-12-22 that it has the two roles `subscriber` and `owner`. The owner accepted the fields and
-the other sections on 2026-12-22. Nothing is built. The plan is in
-[register-plan.md](register-plan.md).
+the other sections on 2026-12-22. The operation with the roles, `handles` with `call` and
+`refresh`, and `unregister` are built: the hub, `Peer`, `ypeer`, `libydbx` and the four bindings.
+[ipc-design.md](ipc-design.md) has the fields and the rules as they are built. This document
+keeps the reasons and the parts that are not built ("Remaining work").
 
 ## Intent
 
@@ -115,6 +117,10 @@ More than one peer can own the same path, as in FRR (owner, 2026-12-21).
 
 ## The library
 
+This section is the aim. It is not built: `Peer` has no callbacks ("Remaining work"). Now
+`Peer::register(datastore, path, registration)` takes a `Registration` with the roles and
+`handles`, and returns the number of the registration. `Peer::unregister(reg)` ends it.
+
 `Peer::register(datastore, path, options, functions)` is the one function. The library takes
 the roles and `handles` from the functions that the program gives:
 
@@ -158,7 +164,7 @@ and the others wait, by the rules of [preempt-design.md](preempt-design.md) with
 
 - Only an active owner gets `check`, `apply`, `call` and `refresh`, and writes state.
 - The notice `owner` tells a registration its state: `first` (active, and the highest
-  `priority` of the path), `active` or `waiting`.
+  `priority` of the path), `active` or `waiting`. `first` and `waiting` are built.
 - An owner that becomes active applies all of the configuration.
 
 ## A lost owner
@@ -187,14 +193,19 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 
 ## Remaining work
 
-- All of this document. Nothing is built.
+- `check`, `apply` and `revert` in `handles`, the mark `refuse` in `on_lost`, more than one active
+  owner of a path and the state `active`. They come with the delivery of a change
+  ([change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
+  of ydb-stack). The hub answers `bad_value` to `check`, `apply` and `refuse` now. Only the owner
+  with the highest `priority` of a path is active now, also among peers with different names.
+- `on_lost` is a list on the wire, and the hub uses its first mark. The libraries give one mark.
+- The library does not take the roles from functions ("The library"). `Peer` gets events from
+  `poll`, and a program gives the roles and `handles` itself. `libydbx` has callbacks, and it
+  also takes `roles` and `handles` from the program.
+- The second registration for a datastore with `config_from` is not sent by the library.
 - An owner with a pattern as its path, for a program that applies only some leaves.
-- The commands of `ypeer` and the functions of the four bindings for `register`.
 - The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
-  registration is not decided.
-- The other documents of ydb-rs name `claim` and `subscribe`. They change when the code changes.
-- The order of the work: [register-plan.md](register-plan.md) first. `check`, `apply`, the mark
-  `refuse`, more than one active owner and the state `active` come with the delivery of a
-  change.
+  registration is not decided. An owner needs the handshake role provider now.
+- The code of the hub has the names `Claim` and `Sub` for the two parts of a registration.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
   earlier edit to refuse if it fails. The result goes to `operational`.

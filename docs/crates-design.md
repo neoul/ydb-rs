@@ -63,5 +63,6 @@ Each step is one small commit and keeps all tests green.
   function and makes one `SchemaSet` for each store.
 - O6: the benefit of the split is not measured (compile time, dependency size).
 - O7: `Ydb` cannot connect to a hub now. A later API can put a `Ydb` on a `Peer`: for example
-  `sub` mirrors `**` into the tree and `pub=/path` claims a path and writes the local data
-  there. The paths that a publisher claims and a file descriptor for an event loop are open.
+  `sub` mirrors `**` into the tree and `pub=/path` registers as owner of a path and writes the
+  local data there. The paths that a publisher owns and a file descriptor for an event loop are
+  open.
