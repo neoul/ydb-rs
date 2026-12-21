@@ -365,7 +365,7 @@ priority: 10
 | `priority` | a number, default 0 | `owner` | the higher value owns the data ("Ownership") |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
 | `preempt`, `restore` | `true`, `false` | `owner` | [preempt-design.md](preempt-design.md) |
-| `refresh_ms` | 1 or more | `owner` with `refresh` | "Reading without a subscription" |
+| `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
 | `initial` | `true` (default), `false` | `subscriber` | send the content of now first |
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
 | `schema` | a digest | `subscriber` | [peer-schema-design.md](peer-schema-design.md) |
@@ -374,8 +374,8 @@ priority: 10
   The peer has the handshake role provider (`denied` if not).
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
-- A `call` goes only to an owner with `call` in `handles`. If no owner of the path has it, the
-  answer is `no_owner`. A `get` asks only an owner with `refresh` in `handles` for fresh data.
+- A `call` goes to the first owner of the path, and only if it has `call` in `handles`. If it
+  does not, the answer is `no_owner`, also when an owner that waits has `call`. A `get` asks only an owner with `refresh` in `handles` for fresh data.
 - `unregister` with `reg` ends the registration. For an owner, the hub follows `on_lost`.
 - A peer can have more than one registration. It can own a path only once.
 
@@ -386,7 +386,8 @@ answers `bad_value` to a `register` in these cases:
 - The peer owns the path with another registration.
 - `owner` with a pattern, or in a datastore with the write permission `any`.
 - `handles`, `priority`, `on_lost`, `preempt`, `restore` or `refresh_ms` without `owner`.
-- `refresh_ms` without `refresh` in `handles`, or `refresh_ms: 0`.
+- `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
+  `refresh_ms: 0`.
 - `check` or `apply` in `handles`, or `refuse` in `on_lost`. They are not built
   ([register-design.md](register-design.md)).
 
@@ -499,8 +500,8 @@ or below the path handles `refresh`, the hub first asks its owner for fresh data
 - `unrefreshed` in the `reply` lists the paths whose owner did not give fresh data: it refused,
   it did not answer in time, or it was lost. The content at these paths is from before.
 - `refresh_ms` of a `register` (1 or more, else `bad_value`) is the shortest time between two
-  refreshes of the owner. It needs `refresh` in `handles`. Without it, the shortest time of the
-  hub applies. The hub uses at least its own setting `refresh_min_ms` (100,
+  refreshes of the owner. It needs `refresh` in `handles`, and an owner with `refresh` must give
+  it. The hub uses at least its own setting `refresh_min_ms` (100,
   `yhub --refresh-min`).
 - The hub sends `refresh` to the owner with the path and the time that is left. The owner
   writes the data with `edit`, then answers with a `reply` to the hub. A peer that sends

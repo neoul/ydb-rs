@@ -103,6 +103,24 @@ int main() {
     serve(p, ui, s.calls, 1);
     CHECK(s.other == 0);
 
+    // a call at an owner without a callback does not go to the callback of an owner above it
+    auto below = ydbx::Registration::as_owner();
+    below.handle_call = true;
+    const auto deep = p.register_("main", "/both/deep", below);
+    int rest = 0;
+    p.set_callback([&rest](ydbx::Peer &peer, const ydbx::Event &event) {
+        if (event.kind == ydbx::Kind::Call) {
+            rest++;
+            peer.respond(event, "done: 1");
+        }
+    });
+    call.path = "/both/deep/reset";
+    ui.start(call);
+    serve(p, ui, rest, 1);
+    CHECK(s.calls == 1);
+    p.set_callback({});
+    p.unregister(deep);
+
     // unregister ends the two roles
     ydbx::Request end{ydbx::RequestKind::Unregister};
     end.reg = reg;

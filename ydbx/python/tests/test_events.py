@@ -77,6 +77,9 @@ class EventTest(HubTest):
 
     def test_a_get_asks_the_provider_for_fresh_data(self):
         p, ui = self.peer("p"), self.peer("ui")
+        # an owner that gives fresh data states the time
+        with self.assertRaises(ydbx.Remote):
+            p.register("main", "/stats", owner=True, handles=["refresh"])
         # a time is only for an owner that gives fresh data
         with self.assertRaises(ydbx.Remote):
             p.register("main", "/stats", owner=True, refresh=0.005)

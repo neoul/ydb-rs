@@ -279,7 +279,8 @@ pub struct Registration {
     /// priority (docs/preempt-design.md).
     pub preempt: bool,
     /// With [`Handle::Refresh`]: a `get` asks the owner for fresh data at most once in
-    /// this time. `None`: the shortest time of the hub (100 ms).
+    /// this time. An owner with [`Handle::Refresh`] must give it. The hub uses at least its
+    /// own shortest time (100 ms).
     pub refresh: Option<Duration>,
     /// The subscriber gets the current content first, then [`Incoming::Synced`].
     pub initial: bool,

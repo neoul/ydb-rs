@@ -93,6 +93,9 @@ int main() {
 
     // a get asks the provider for fresh data first (docs/pull-read-design.md)
     ydbx::Peer stats(hub.addr, "stats");
+    // an owner that gives fresh data states the time
+    THROWS(stats.register_("main", "/stats", as_refresher(std::chrono::milliseconds(0))),
+           ydbx::Remote, "bad_value");
     // a time is only for an owner that gives fresh data
     auto timed = as_owner();
     timed.refresh = std::chrono::milliseconds(5);

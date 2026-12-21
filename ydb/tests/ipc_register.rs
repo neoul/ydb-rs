@@ -236,3 +236,23 @@ fn the_second_owner_of_a_path_waits_and_then_is_the_first() {
         Incoming::Owner { reg, state: OwnerState::First, .. } if reg == second
     ));
 }
+
+#[test]
+fn an_owner_that_handles_refresh_states_the_interval() {
+    let hub = Hub::start();
+    let mut stats = hub.peer("stats");
+    let without = Registration {
+        handles: vec![Handle::Refresh],
+        ..Registration::owner(0)
+    };
+    assert_eq!(
+        code(stats.register("main", "/stats", without).unwrap_err()),
+        "bad_value"
+    );
+    let with = Registration {
+        handles: vec![Handle::Refresh],
+        refresh: Some(std::time::Duration::from_millis(200)),
+        ..Registration::owner(0)
+    };
+    stats.register("main", "/stats", with).unwrap();
+}

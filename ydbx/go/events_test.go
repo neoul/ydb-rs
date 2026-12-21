@@ -170,6 +170,9 @@ func TestCall(t *testing.T) {
 func TestAGetAsksTheProviderForFreshData(t *testing.T) {
 	h := startHub(t)
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
+	// an owner that gives fresh data states the time
+	_, err := p.Register("main", "/stats", asRefresher(0))
+	refused(t, err, ydbx.ErrRemote, "bad_value")
 	register(t, p, "/stats", asRefresher(time.Millisecond))
 	go func() {
 		for n := range 2 {

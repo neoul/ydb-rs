@@ -22,7 +22,7 @@ export interface Registration {
   // started a short time ago follows the priority (YDBX_REG_NO_PREEMPT of ydbx.h).
   preempt?: boolean;
   // With the handle "refresh": a get asks the owner for fresh data at most once in this
-  // time (docs/pull-read-design.md). 0 or none: the shortest time of the hub.
+  // time (docs/pull-read-design.md). An owner with "refresh" must give it (1 or more).
   refreshMs?: number;
   // A subscriber: the content of now comes first, then "synced". Default true.
   initial?: boolean;

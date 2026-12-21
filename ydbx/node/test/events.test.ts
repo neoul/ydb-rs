@@ -112,6 +112,8 @@ test("a get asks the provider for fresh data", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
+  // an owner that gives fresh data states the time
+  await refused(p.register("main", "/stats", { owner: true, handles: ["refresh"] }), "remote", "bad_value");
   // a time is only for an owner that gives fresh data
   await refused(p.register("main", "/stats", { owner: true, refreshMs: 5 }), "remote", "bad_value");
   await p.register("main", "/stats", { owner: true, handles: ["refresh"], refreshMs: 1 });

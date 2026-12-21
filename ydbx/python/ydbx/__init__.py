@@ -179,7 +179,8 @@ def _registration(subscriber, owner, handles, priority, on_lost, preempt, refres
         bits, priority, _bytes(on_lost),
         (_abi.REG_LOCAL if local else 0) | (0 if initial else _abi.REG_NO_INITIAL)
         | (0 if preempt else _abi.REG_NO_PREEMPT),
-        0 if refresh is None else _milliseconds(refresh))
+        # a time below 1 ms is 1 ms, and not 0, which is no time
+        0 if not refresh else max(1, _milliseconds(refresh)))
 
 
 def _changes(changes):
@@ -331,7 +332,8 @@ class Peer:
 
         With `owner`, the peer writes the data at `path` and below it. `handles` lists the
         requests that the owner answers: `"call"` and `"refresh"`. With `"refresh"`, a get
-        asks the peer for fresh data first, at most once in `refresh` seconds: an event of
+        asks the peer for fresh data first, at most once in `refresh` seconds (an owner
+        with `"refresh"` must give the time): an event of
         kind `"refresh"` asks, then write the data and answer with `respond(event)`.
         `on_lost` says what the hub does with the data of a lost owner. With
         `preempt=False`, the owner that the peer registers again after a loss does not

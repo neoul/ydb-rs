@@ -31,8 +31,8 @@ consumer ◄── reply (the store after the edit) ─┘
 
 1. **The registration.** A provider registers as owner of a path with `refresh` in `handles`
    (`Handle::Refresh` in the `Registration` of `Peer::register`). `refresh_ms`
-   (`Registration::refresh`) is the shortest time between two refreshes. Without it, the
-   shortest time of the hub applies. An owner without `refresh` in `handles` is not asked. A
+   (`Registration::refresh`) is the shortest time between two refreshes. An owner with
+   `refresh` must give it (`bad_value` if not). The hub uses at least its own shortest time. An owner without `refresh` in `handles` is not asked. A
    peer that connects again registers again with the same `handles` and `refresh_ms`.
 2. **The `get`.** The hub finds the owners to ask: the owner of the path of the `get`, and
    each owner below the path that owns its own path. It asks only an owner that has `refresh`
@@ -52,14 +52,15 @@ consumer ◄── reply (the store after the edit) ─┘
 
 The C API has `ydbx_register`, `ydbx_get_within`, the event `YDBX_EVENT_REFRESH` and
 `unrefreshed` in `ydbx_content`. A `ydbx_registration` has `YDBX_HANDLE_REFRESH` in `handles`,
-and `refresh_ms` (0: the shortest time of the hub). A request of `ydbx_start` has the
+and `refresh_ms`. A request of `ydbx_start` has the
 `ydbx_registration` for a `register` and `timeout_ms` for a `get` (0: none). Each binding has
 the same: Python `register(.., handles=("refresh",), refresh=)` and `get(timeout=)`, C++
 `Registration::handle_refresh`, `Registration::refresh` and `get(.., timeout)`, Go
 `HandleRefresh`, `Registration.Refresh` and `GetWithin`, Node
-`register(.., {handles: ["refresh"], refreshMs})` and `get(.., {timeoutMs})`. In each binding,
-a refresh time of 0 is the shortest time of the hub. Each binding refuses a negative time with
-`invalid`. Go makes a time below 1 ms 1 ms. In Python, a time below 1 ms is 0.
+`register(.., {handles: ["refresh"], refreshMs})` and `get(.., {timeoutMs})`. An owner
+that handles `refresh` must give the refresh time. Without it, or with 0, the hub answers
+`bad_value`. Each binding refuses a negative time with `invalid`. Go and Python make a time
+below 1 ms 1 ms.
 
 From the command line, `ypeer provide PATH COMMAND --refresh MS` is a provider that runs the
 command for each refresh. The output is all the data of the path: it replaces the data, and

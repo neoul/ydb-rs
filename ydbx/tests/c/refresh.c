@@ -34,6 +34,8 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     ydbx_peer *p = join(argv[1], "c-stats");
     ydbx_peer *ui = join(argv[1], "c-ui");
+    /* an owner that gives fresh data states the time */
+    FAILS(ydbx_register(p, "main", "/stats", REFRESHER(0), &reg_), YDBX_REMOTE, "bad_value");
     /* a time is only for an owner that gives fresh data */
     FAILS(ydbx_register(p, "main", "/stats", OWNER(.refresh_ms = 5), &reg_), YDBX_REMOTE,
           "bad_value");

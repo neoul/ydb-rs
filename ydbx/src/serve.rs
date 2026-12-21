@@ -32,7 +32,7 @@ pub(crate) struct Routes {
     started: HashMap<u64, (Option<Callback>, Effect)>,
     /// The function of each registration with a callback.
     regs: HashMap<u64, Callback>,
-    /// Registration, datastore and path of each owner with a callback.
+    /// Registration, datastore and path of each owner, with a callback or without one.
     owners: Vec<(u64, String, String)>,
     /// The calls that went to an owner and wait for the answer: from and id.
     calls: HashMap<(String, u64), Callback>,
@@ -58,9 +58,9 @@ impl Routes {
             } => {
                 if let Some(c) = callback {
                     self.regs.insert(id, c);
-                    if registration.owner {
-                        self.owners.push((id, datastore.clone(), path.clone()));
-                    }
+                }
+                if registration.owner {
+                    self.owns(id, datastore, path);
                 }
                 Effect::Register
             }
@@ -68,6 +68,13 @@ impl Routes {
             _ => Effect::None,
         };
         self.started.insert(id, (callback, effect));
+    }
+
+    /// The registration `reg` owns `path`. A call at the path goes to its function, or to
+    /// the function of the peer if it has none, and not to an owner above it.
+    pub fn owns(&mut self, reg: u64, datastore: &str, path: &str) {
+        self.owners
+            .push((reg, datastore.to_owned(), path.to_owned()));
     }
 
     /// The registration `reg` ended, or the hub refused it.
@@ -81,7 +88,8 @@ impl Routes {
         self.calls.remove(&(from.to_owned(), id));
     }
 
-    /// The function of the owner with the longest path that contains `path`.
+    /// The function of the owner with the longest path that contains `path`, if that owner
+    /// has one.
     fn owner_for(&self, datastore: &str, path: &str) -> Option<Callback> {
         let on = self.owners.iter();
         let on = on.filter(|(_, d, at)| d == datastore && below(path, at));

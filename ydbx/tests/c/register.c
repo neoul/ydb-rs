@@ -129,6 +129,18 @@ int main(int argc, char **argv) {
     serve(p, ui, &s.calls, 1);
     CHECK(s.other == 0);
 
+    /* a call at an owner without a callback does not go to the callback of an owner above it */
+    uint64_t deep = 0;
+    OK(ydbx_register(p, "main", "/both/deep", OWNER(), &deep));
+    seen rest = {0};
+    OK(ydbx_set_callback(p, note, &rest));
+    call.path = "/both/deep/reset";
+    OK(ydbx_start(ui, &call, &id));
+    serve(p, ui, &rest.calls, 1);
+    CHECK(s.calls == 1);
+    OK(ydbx_set_callback(p, NULL, NULL));
+    OK(ydbx_unregister(p, deep));
+
     /* unregister ends the two roles */
     ydbx_request_init(&r, YDBX_REQ_UNREGISTER);
     r.reg = reg;

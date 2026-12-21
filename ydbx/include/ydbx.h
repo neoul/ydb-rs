@@ -67,7 +67,8 @@ typedef struct ydbx_registration {
     const char *on_lost;
     uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_LOCAL, YDBX_REG_NO_PREEMPT */
     /* With YDBX_HANDLE_REFRESH: a get asks the owner for fresh data at most once in this
-     * time. 0: the shortest time of the hub (docs/pull-read-design.md). */
+     * time (docs/pull-read-design.md). An owner with YDBX_HANDLE_REFRESH must give it: with
+     * 0 the hub answers bad_value. */
     uint64_t refresh_ms;
 } ydbx_registration;
 

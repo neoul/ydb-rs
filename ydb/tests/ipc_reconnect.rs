@@ -1514,3 +1514,34 @@ fn each_registration_is_there_again_with_its_number() {
     let new = p.register("main", "/svc", Registration::owner(0)).unwrap();
     assert!(new != own && new != watch, "{new}");
 }
+
+#[test]
+fn one_registration_with_the_two_roles_and_local_data_is_restored() {
+    let addr = address();
+    let hub = run(&addr, owner());
+    let mut p = again(&addr, "p");
+    let both = Registration {
+        subscriber: true,
+        local: true,
+        ..Registration::owner(0)
+    };
+    let own = p.register("main", "/svc", both).unwrap();
+    p.merge("main", "/svc/x", "1", false).unwrap();
+    until(
+        &mut p,
+        |i| matches!(i, Incoming::Change { reg, .. } if *reg == own),
+    );
+    drop(hub);
+    until(&mut p, lost);
+    // the peer holds the data of its owner registration, so it can write without the hub
+    p.merge("main", "/svc/x", "2", false).unwrap();
+    let _hub = run(&addr, owner());
+    until(&mut p, connected);
+    let local = p.read("main", "/svc").unwrap();
+    assert!(format!("{local:?}").contains("x: 2"), "{local:?}");
+    let mut q = peer(&addr, "q");
+    let stored = q.get("main", "/svc").unwrap();
+    assert!(format!("{stored:?}").contains("x: 2"), "{stored:?}");
+    // the peer is the owner again: another peer cannot write there
+    assert_eq!(code(q.merge("main", "/svc/x", "3", false)), "not_owner");
+}

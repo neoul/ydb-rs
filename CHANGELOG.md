@@ -269,11 +269,16 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Synced` have the field `reg`. The notice `owner` has `state` (`first` or `waiting`) in place of
   `owner` (`true` or `false`), and `Incoming::Owner` has `reg` and `state: OwnerState`.
 - **An owner gets a `call` only if it has `call` in `handles`.** Without it, the caller gets
-  `no_owner` at once. An owner gets `refresh` only with `refresh` in `handles`. `ypeer serve`,
-  `ypeer provide` and `libydbx` set them.
+  `no_owner` at once. An owner gets `refresh` only with `refresh` in `handles`. `ypeer serve`
+  and `ypeer provide` set them. A program that uses `Peer`, `libydbx` or a package gives
+  `handles` itself: an owner without `handles` gets no call and no refresh.
+- **An owner with `refresh` in `handles` must give `refresh_ms`.** Without it the hub answers
+  `bad_value`. In C, `refresh_ms` 0 is no time.
 - **A peer registers as the owner of a path one time.** A second registration of the same peer
   at the same path gets `bad_value`. Before, a second `claim` changed the priority. To change
-  it, end the registration and register again.
+  the priority, `on_lost` or `refresh_ms`, end the registration and register again. The end
+  follows `on_lost`: the hub marks the data stale or removes it, and another owner of the path
+  can become the first.
 
 - `SchemaSet::default_of` is now `SchemaSet::default_at`, and `Stmt::subs_of` is now `Stmt::subs_with`. A method name of the form `x_of` read as a property of `self` (AGENTS.md).
 

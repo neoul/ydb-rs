@@ -151,7 +151,8 @@ type Registration struct {
 	// started a short time ago follows the priority (YDBX_REG_NO_PREEMPT of ydbx.h).
 	NoPreempt bool
 	// Refresh is for HandleRefresh: a get asks the owner for fresh data at most once in this
-	// time (docs/pull-read-design.md). 0: the shortest time of the hub.
+	// time (docs/pull-read-design.md). An owner with HandleRefresh must give it. A time
+	// below 1 ms is 1 ms.
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
 	Local     bool // a subscriber: keep what the pattern matches in the peer, for Read

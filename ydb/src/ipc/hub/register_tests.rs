@@ -232,6 +232,8 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
             f.handles = vec![Handle::Refresh];
             f.refresh_ms = Some(0);
         }),
+        // an owner that handles `refresh` states the interval
+        with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Refresh]),
     ];
     for op in bad {
         let text = format!("{op:?}");
@@ -304,14 +306,12 @@ fn a_get_asks_only_an_owner_that_handles_refresh() {
     });
     s.ask(a, Some(1), fresh);
     s.ack_ok(a, 1);
-    // without `refresh_ms`, the shortest time of the hub is the interval
-    s.ask(
-        a,
-        Some(2),
-        with(reg(2, "/short", OWNER), |f| {
-            f.handles = vec![Handle::Refresh]
-        }),
-    );
+    // an interval below the shortest time of the hub is accepted
+    let short = with(reg(2, "/short", OWNER), |f| {
+        f.handles = vec![Handle::Refresh];
+        f.refresh_ms = Some(1);
+    });
+    s.ask(a, Some(2), short);
     s.ack_ok(a, 2);
     s.ask(a, Some(3), reg(3, "/without", OWNER));
     s.ack_ok(a, 3);

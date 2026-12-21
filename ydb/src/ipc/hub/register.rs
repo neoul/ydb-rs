@@ -86,8 +86,9 @@ impl Hub {
                 Some(LostMark::Keep) => OnLost::Keep,
                 _ => OnLost::Stale,
             };
-            // without `refresh_ms`, the shortest time of the hub is the interval
-            let refresh_ms = refreshes.then(|| refresh_ms.unwrap_or(1));
+            if refreshes && refresh_ms.is_none() {
+                return Err(bad("`refresh` in `handles` needs `refresh_ms`"));
+            }
             Ok(Some((p, on_lost, refresh_ms)))
         })();
         let claim = match checked {
