@@ -206,8 +206,6 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 - No operation changes `priority`, `on_lost` or `refresh_ms` of an owner registration. A peer
   ends the registration and registers again, and the end follows `on_lost`. An update, or a
   `register` with the same `reg` and path as an update, is not decided.
-- A restore that the hub refuses leaves the route of its callback in `libydbx` and in the C++
-  header until the peer closes.
 - An owner with a pattern as its path, for a program that applies only some leaves.
 - The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
   registration is not decided. An owner needs the handshake role provider now.

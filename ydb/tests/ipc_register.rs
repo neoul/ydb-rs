@@ -196,7 +196,7 @@ fn a_call_reaches_only_an_owner_that_handles_calls() {
         handles: vec![Handle::Call],
         ..Registration::owner(0)
     };
-    fan.register("main", "/fan", calls).unwrap();
+    let own = fan.register("main", "/fan", calls).unwrap();
     let mut ui = hub.peer("ui");
     let refused = ui.call("main", "/quiet/reset", None, Duration::from_secs(5));
     assert_eq!(code(refused.unwrap_err()), "no_owner");
@@ -212,6 +212,8 @@ fn a_call_reaches_only_an_owner_that_handles_calls() {
     let Incoming::Call(call) = call else {
         unreachable!()
     };
+    // the call names the registration of the owner
+    assert_eq!(call.reg, own);
     fan.respond(&call, Some("done: true")).unwrap();
     let reply = wait_for(&mut ui, |i| matches!(i, Incoming::Reply { .. }));
     assert!(matches!(reply, Incoming::Reply { id: i, result: Ok(_) } if i == id));

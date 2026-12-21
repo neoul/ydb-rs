@@ -198,6 +198,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             Incoming::Call(c) => {
                 e.kind = YDBX_EVENT_CALL;
                 e.id = c.id;
+                e.reg = c.reg;
                 e.timeout_ms = c.timeout_ms;
                 e.from = a.text(&c.from);
                 e.datastore = a.text(&c.datastore);
@@ -207,6 +208,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             Incoming::Refresh(c) => {
                 e.kind = YDBX_EVENT_REFRESH;
                 e.id = c.id;
+                e.reg = c.reg;
                 e.timeout_ms = c.timeout_ms;
                 e.from = a.text(&c.from);
                 e.datastore = a.text(&c.datastore);

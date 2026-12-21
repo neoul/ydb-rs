@@ -159,9 +159,9 @@ a lock or the registration of an owner ends.
 | `register` | `reg`, `datastore`, `path`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `initial`, `tags`, `schema` | needed | hub | both. The role `owner` needs `owner`. |
 | `unregister` | `reg` | optional | hub | both |
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
-| `call` | `datastore`, `path`, `payload`, `timeout_ms` | needed | owner of the path | `owner` |
+| `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | `owner` |
 | `cancel` | `target` (the `id` of the call) | not used | none | `owner` |
-| `refresh` | `datastore`, `path`, `timeout_ms` | needed | owner of the path, to the hub | `owner` |
+| `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | `owner` |
 | `lock`, `unlock` | `datastore` | needed | hub | `any` |
 | `commit`, `discard` | `datastore` | needed | hub | `any` (a candidate) |
 | `validate` | `datastore` | needed | hub | both, with a schema |
@@ -375,7 +375,12 @@ priority: 10
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
 - A `call` goes to the first owner of the path, and only if it has `call` in `handles`. If it
-  does not, the answer is `no_owner`, also when an owner that waits has `call`. A `get` asks only an owner with `refresh` in `handles` for fresh data.
+  does not, the answer is `no_owner`, also when an owner that waits has `call`. The owner of
+  a path is the owner with the longest path at or above it. So an owner of `/a/b` without `call`
+  hides an owner of `/a` with `call` from a call at `/a/b/x`. A `get` asks only an owner with
+  `refresh` in `handles` for fresh data.
+- In a `call` or a `refresh` to an owner, the hub writes `reg`: the registration of that owner.
+  The hub does not use a `reg` that a requester writes.
 - `unregister` with `reg` ends the registration. For an owner, the hub follows `on_lost`.
 - A peer can have more than one registration. It can own a path only once.
 

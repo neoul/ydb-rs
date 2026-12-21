@@ -216,7 +216,8 @@ export class Peer {
   // Say what the peer does at `path` (docs/register-design.md). The number that comes back
   // tags the events of the registration, and unregister() takes it. With `owner`, the peer
   // writes the data at `path` and below it. With `subscriber`, the peer gets what changes
-  // at `path`, which can be a pattern.
+  // at `path`, which can be a pattern. With `local`, the data that the peer keeps is
+  // complete when the promise resolves.
   register(datastore: string, path: string, registration: Registration): Promise<number> {
     return this.#do("register", [datastore, path, registration]);
   }

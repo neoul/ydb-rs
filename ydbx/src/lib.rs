@@ -417,18 +417,10 @@ pub unsafe extern "C" fn ydbx_register(
     registration: *const ydbx_registration,
     reg: *mut u64,
 ) -> ydbx_status {
-    if peer.as_ref().is_some_and(|h| h.in_callback) {
-        return blocking(peer, "ydbx_register", |_| Ok(()));
-    }
-    with_handle(peer, |h| {
+    blocking(peer, "ydbx_register", |p| {
         let slot = out(reg, 0)?;
         let r = registration_of(registration)?;
-        let (datastore, path) = (text(datastore, "datastore")?, text(path, "path")?);
-        let owner = r.owner;
-        *slot = h.peer.register(datastore, path, r)?;
-        if owner {
-            h.routes.owns(*slot, datastore, path);
-        }
+        *slot = p.register(text(datastore, "datastore")?, text(path, "path")?, r)?;
         Ok(())
     })
 }
@@ -796,6 +788,7 @@ unsafe fn answered(from: *const c_char, id: u64) -> Result<IncomingCall, Fail> {
     Ok(IncomingCall {
         from: text(from, "from")?.to_owned(),
         id,
+        reg: 0,
         datastore: String::new(),
         path: String::new(),
         timeout_ms: 0,

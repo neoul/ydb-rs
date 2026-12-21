@@ -251,16 +251,20 @@ pub(crate) enum Operation {
         path: String,
         payload: Option<Value>,
     },
-    /// Ask the owner of a path to do something.
+    /// Ask the owner of a path to do something. `reg` is the registration of the owner. The
+    /// hub writes it in the message to the owner.
     Call {
+        reg: Option<u64>,
         datastore: String,
         path: String,
         timeout_ms: Option<u64>,
         payload: Option<Value>,
     },
     /// The hub asks the owner of a path to write fresh data, then to answer
-    /// (docs/pull-read-design.md). Only the hub sends it.
+    /// (docs/pull-read-design.md). Only the hub sends it. `reg` is the
+    /// registration of the owner.
     Refresh {
+        reg: Option<u64>,
         datastore: String,
         path: String,
         timeout_ms: u64,
@@ -470,12 +474,14 @@ impl Operation {
                 payload: payload(),
             },
             "call" => Operation::Call {
+                reg: opt_num(v, "reg")?,
                 datastore: datastore()?,
                 path: path()?,
                 timeout_ms: opt_num(v, "timeout_ms")?,
                 payload: payload(),
             },
             "refresh" => Operation::Refresh {
+                reg: opt_num(v, "reg")?,
                 datastore: datastore()?,
                 path: path()?,
                 timeout_ms: num(v, "timeout_ms")?,
@@ -529,10 +535,14 @@ impl Operation {
                 }
             }
             Operation::Refresh {
+                reg,
                 datastore,
                 path,
                 timeout_ms,
             } => {
+                if let Some(reg) = reg {
+                    m.push(s("reg", reg));
+                }
                 at(m, datastore, path);
                 m.push(s("timeout_ms", timeout_ms));
             }
@@ -636,11 +646,15 @@ impl Operation {
                 body(m, payload);
             }
             Operation::Call {
+                reg,
                 datastore,
                 path,
                 timeout_ms,
                 payload,
             } => {
+                if let Some(reg) = reg {
+                    m.push(s("reg", reg));
+                }
                 at(m, datastore, path);
                 if let Some(t) = timeout_ms {
                     m.push(s("timeout_ms", t));

@@ -30,10 +30,12 @@ test("a call goes only to an owner that handles calls", async (t) => {
   const ui = await hub.peer(t, "ui");
   await p.register("main", "/quiet", { owner: true });
   await refused(ui.call("main", "/quiet/reset"), "remote", "no_owner");
-  await p.register("main", "/x", { owner: true, handles: ["call"] });
+  const own = await p.register("main", "/x", { owner: true, handles: ["call"] });
   const reply = ui.call("main", "/x/reset");
   const call = await next(p, "call");
   assert.equal(call.path, "/x/reset");
+  // the call names the registration of the owner
+  assert.equal(call.reg, own);
   await p.respond(call, "done: 1");
   assert.match((await reply)!, /done/);
 });
@@ -68,4 +70,16 @@ test("the old functions are gone", () => {
   for (const name of ["claim", "unclaim", "subscribe", "unsubscribe"]) {
     assert.equal(name in Peer.prototype, false, name);
   }
+});
+
+test("a registration with local data returns when the data is complete", async (t) => {
+  const hub = await Hub.start(t);
+  const p = await hub.peer(t, "p");
+  const reg = await p.register("main", "/empty/**", { subscriber: true, local: true });
+  // the event that ends the first content is there before the result
+  let got: any = null;
+  void p.nextEvent().then((event) => (got = event));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.deepEqual([got?.kind, got?.reg], ["synced", reg]);
+  assert.equal((await p.read("main", "/empty")).yaml, null);
 });
