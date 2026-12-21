@@ -155,7 +155,7 @@ fn call(path: &str, yaml: &str, timeout: Duration) -> Request {
     }
 }
 
-fn claim(path: &str) -> Request {
+fn add_owner(path: &str) -> Request {
     Request::Register {
         datastore: "main".into(),
         path: path.into(),
@@ -200,7 +200,7 @@ fn each_request_gets_its_answer() {
     let hub = Hub::start();
     let mut p = hub.peer("p");
     let ids = [
-        p.start(claim("/x")).unwrap(),
+        p.start(add_owner("/x")).unwrap(),
         p.start(merge("/x/y", "1")).unwrap(),
     ];
     for id in ids {

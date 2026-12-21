@@ -196,7 +196,7 @@ fn a_peer_tells_that_the_connection_is_lost_and_that_it_is_there_again() {
     assert!(p.connected());
     assert_eq!(p.fd(), fd);
     assert_eq!(p.get("main", "/a").unwrap().yaml, None);
-    // q lost its claim record? No: the peer claims again
+    // q lost its owner registration record? No: the peer owner registrations again
     until(&mut q, connected);
     assert_eq!(
         code(
@@ -215,7 +215,7 @@ fn a_peer_tells_that_the_connection_is_lost_and_that_it_is_there_again() {
 }
 
 #[test]
-fn the_claims_and_the_subscriptions_are_there_again() {
+fn the_owners_and_the_subscriptions_are_there_again() {
     let addr = address();
     let dir = std::env::temp_dir().join(format!("ydb-reconnect-subs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -281,7 +281,7 @@ fn the_claims_and_the_subscriptions_are_there_again() {
     };
     assert!(events.contains(&content), "{events:?}");
     assert_eq!(events.len(), 3, "{events:?}");
-    // the claim: with its priority, and not the one that was given up
+    // the owner registration: with its priority, and not the one that was given up
     p.merge("main", "/a/x", "1", false).unwrap();
     let mut w = peer(&addr, "w");
     w.register("main", "/a", Registration::owner(2)).unwrap();
@@ -315,7 +315,7 @@ fn the_claims_and_the_subscriptions_are_there_again() {
 }
 
 #[test]
-fn a_claim_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again() {
+fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again() {
     let addr = address();
     let two = || HubOptions {
         datastores: vec![DatastoreSpec::owner("main"), DatastoreSpec::owner("more")],
@@ -355,7 +355,7 @@ fn a_claim_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again(
     p.merge("main", "/a/x", "1", false).unwrap();
     drop(hub);
     until(&mut p, lost);
-    // the datastore is there again, and the peer does not claim in it
+    // the datastore is there again, and the peer does not owner registration in it
     let _hub = run(&addr, two());
     assert_eq!(until(&mut p, connected), [Incoming::Connected]);
     assert_eq!(code(p.merge("more", "/a/x", "1", false)), "not_owner");
@@ -443,7 +443,8 @@ fn the_data_of_a_provider_is_written_again_from_its_local_data() {
             same(&mut p, "/ifs/if[name=e0]/addr[ip=10.0.0.1]/len").as_deref(),
             Some("24\n")
         );
-        // the peer does not hold the data of this claim, so the program writes it again
+        // the peer does not hold the data of this owner registration, so the program writes it
+        // again
         let far = p.get("main", "/far/x").unwrap().yaml;
         assert_eq!(far.is_some(), kept);
         p.merge("main", "/far/x", "1", false).unwrap();
@@ -594,7 +595,7 @@ fn with_module(dir: &std::path::Path, module: &str, validate: Option<&str>) -> H
     }
 }
 
-/// A provider with the claim `/ifs`, its data in the local tree, and no connection.
+/// A provider with the owner registration `/ifs`, its data in the local tree, and no connection.
 fn provider_without_connection(addr: &str, options: HubOptions) -> (Peer, u64) {
     let hub = run(addr, options);
     let mut p = again(addr, "p");
@@ -794,9 +795,9 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
         matches!(&refused[..], [Incoming::Error { code, message }] if code == "invalid" && message.contains("the data of `/ifs`")),
         "{events:?}"
     );
-    // all the writes of that claim are lost, and the local data is that of the hub
+    // all the writes of that owner registration are lost, and the local data is that of the hub
     assert_eq!(same(&mut p, "/ifs"), None);
-    // the claim stays
+    // the owner registration stays
     p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
         .unwrap();
     drop(hub);
@@ -833,8 +834,8 @@ fn owner_of(i: &Incoming, state: bool) -> bool {
 }
 
 #[test]
-fn a_claim_without_preempt_does_not_take_the_path_back_after_a_loss() {
-    // the new hub lets a claim wait at once
+fn a_owner_without_preempt_does_not_take_the_path_back_after_a_loss() {
+    // the new hub lets an owner registration wait at once
     let owner = || HubOptions {
         preempt_grace_ms: 0,
         ..owner()
@@ -856,7 +857,7 @@ fn a_claim_without_preempt_does_not_take_the_path_back_after_a_loss() {
         backup
             .register("main", "/svc", Registration::owner(5))
             .unwrap();
-        // the claim with the lower priority learns that it is not the owner
+        // the owner registration with the lower priority learns that it is not the owner
         let told = until(&mut backup, |i| owner_of(i, false));
         assert_eq!(told.len(), 1, "{told:?}");
         primary.merge("main", "/svc/by", "primary", false).unwrap();
@@ -1186,7 +1187,7 @@ fn a_write_without_a_connection_needs_a_subscription_that_holds_its_path() {
     // a path that the subscription holds works
     p.merge("main", "/dev:ifs/host", "r3", false).unwrap();
     p.merge("main", "/ifs/host", "r4", false).unwrap();
-    // the hub has the data of the claim after the restore
+    // the hub has the data of the owner registration after the restore
     let _hub = run(&addr, options());
     let events = until(
         &mut p,

@@ -7,7 +7,6 @@
 
 mod candidate;
 mod canon;
-pub(crate) mod claims;
 mod config;
 mod delivery;
 mod hold;
@@ -15,6 +14,7 @@ mod io;
 mod library;
 mod lock;
 mod operation;
+pub(crate) mod owner_regs;
 mod ownership;
 pub(crate) mod path;
 mod persist;
@@ -52,9 +52,9 @@ use super::session::{
 };
 use super::transport::Remote;
 use super::wire::{Limits, Value};
-use claims::Claims;
 use hold::Hold;
 use lock::Permission;
+use owner_regs::OwnerRegs;
 use persist::{Job, Later, Written};
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
 use schemas::Schemas;
@@ -156,7 +156,7 @@ pub(crate) struct Hub {
     dir: Directory,
     conns: HashMap<u64, Conn>,
     by_peer: HashMap<String, u64>,
-    claims: Claims,
+    owner_regs: OwnerRegs,
     subs: Subs,
     stores: HashMap<String, Box<dyn Backend>>,
     /// The write permission of each datastore.
@@ -309,7 +309,7 @@ impl Hub {
             dir: Directory::new(),
             conns: HashMap::new(),
             by_peer: HashMap::new(),
-            claims: Claims::default(),
+            owner_regs: OwnerRegs::default(),
             subs: Subs::default(),
             stores,
             permissions,
@@ -330,8 +330,8 @@ impl Hub {
         &self.dir
     }
 
-    pub(crate) fn claim_count(&self) -> usize {
-        self.claims.len()
+    pub(crate) fn owner_count(&self) -> usize {
+        self.owner_regs.len()
     }
 
     #[cfg(test)]
@@ -780,8 +780,8 @@ impl Hub {
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
         let before = self.holders_for(&peer);
-        let claims = self.claims.remove_peer(&peer);
-        self.released(&mut out, claims, now);
+        let owner_regs = self.owner_regs.remove_peer(&peer);
+        self.released(&mut out, owner_regs, now);
         self.tell_owners(&mut out, before, now);
         out
     }

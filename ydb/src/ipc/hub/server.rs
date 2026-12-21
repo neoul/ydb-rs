@@ -403,7 +403,8 @@ impl Server {
 pub struct DatastoreSpec {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// Who can change the content: `owner` (only the peer that owns a path by a claim)
+    /// Who can change the content: `owner` (only the peer that owns a path by an owner
+    /// registration)
     /// or `any` (each peer, unless another peer holds the lock).
     pub write_permission: String,
     /// The name of the YANG schema of the datastore ([`HubOptions::schemas`]). `None`
@@ -501,7 +502,8 @@ pub struct HubOptions {
     pub lease_max_ms: u64,
     /// The hub pings a peer it has sent nothing to for this long.
     pub heartbeat_ms: u64,
-    /// For this time after its start, the hub follows the priority of each claim: a claim
+    /// For this time after its start, the hub follows the priority of each owner registration: an
+    /// owner registration
     /// with `preempt: false` does not wait. 0: no such time.
     pub preempt_grace_ms: u64,
     /// The shortest time between two refreshes of a path for a `get`
@@ -673,8 +675,8 @@ impl HubServer {
         self.inner.hub().peers().len()
     }
 
-    /// Claims held.
-    pub fn claim_count(&self) -> usize {
-        self.inner.hub().claim_count()
+    /// Owner registrations held.
+    pub fn owner_count(&self) -> usize {
+        self.inner.hub().owner_count()
     }
 }

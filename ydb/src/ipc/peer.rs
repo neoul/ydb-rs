@@ -1,9 +1,9 @@
-//! A peer of the hub (docs/ipc-design.md): connect, claim paths, write
+//! A peer of the hub (docs/ipc-design.md): connect, owner registration paths, write
 //! state, subscribe, send requests and answer them.
 //!
 //! There are two ways to send a request. [`Peer::start`] sends it and returns at once,
 //! and the reply arrives from [`Peer::poll`] as [`Incoming::Reply`]
-//! (docs/nonblocking-design.md). The other functions (`claim`, `get`, `call`, ...) start
+//! (docs/nonblocking-design.md). The other functions (`register`, `get`, `call`, ...) start
 //! the request and wait for its reply. What arrives meanwhile is kept for
 //! [`Peer::poll`]. A peer that has nothing to send must call [`Peer::poll`] at least every
 //! `lease / 3` so that its `ping` is sent. The hub drops a peer that is silent for its
@@ -46,7 +46,7 @@ pub struct PeerOptions {
     /// Largest message of this peer: 16 MiB by default, at most 32 MiB. The connection uses
     /// the smaller of this value and the value of the hub.
     pub max_frame: usize,
-    /// The peer connects again after the connection is lost, and claims, subscribes and
+    /// The peer connects again after the connection is lost, registers again and
     /// writes its data again (docs/reconnect-design.md). Without it, the peer ends with
     /// the connection.
     pub reconnect: bool,
@@ -236,9 +236,10 @@ pub enum Incoming {
     /// [`PeerOptions::reconnect`] sends this.
     Lost,
     /// The connection is there again, and the hub answered each request that restores
-    /// the claims, the data and the subscriptions.
+    /// the owner registrations, the data and the subscriptions.
     Connected,
-    /// The hub refused or did not understand a message, or refused to restore a claim, its
+    /// The hub refused or did not understand a message, or refused to restore an owner
+    /// registration, its
     /// data or a subscription after the peer connected again.
     Error {
         /// The error code.
@@ -1574,8 +1575,8 @@ impl Peer {
                     && self.local.held(&datastore, &k.path).is_some()
             });
             // A name without its module is the name with each module. So a path can be
-            // below the claim and not in the data of a subscription: `/wrong:ifs` for the
-            // claim `/ifs` and the pattern `/dev:ifs/**`.
+            // below the owner registration and not in the data of a subscription: `/wrong:ifs`
+            // for the owner registration `/ifs` and the pattern `/dev:ifs/**`.
             let held = held && self.local.holds(&datastore, &c.path);
             if !held {
                 return Err(lost(format!(

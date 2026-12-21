@@ -1,6 +1,6 @@
 //! `yhub`: the hub of the IPC (docs/ipc-design.md). Peers connect to it
 //! with `ypeer` or the `ydb` library; it keeps the merged state,
-//! the claims and the requests in flight.
+//! the owner registrations and the requests in flight.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -30,10 +30,10 @@ usage: yhub [options]
       --lease-min MS      shortest lease (default 1000)
       --lease-max MS      longest lease (default 60000)
       --heartbeat MS      ping a peer that heard nothing for this long (default 3000)
-      --preempt-grace MS  after the start, follow the priority of each claim for this
-                          long: a claim with preempt false does not wait (default 10000)
+      --preempt-grace MS  after the start, follow the priority of each owner_reg for this
+                          long: a owner_reg with preempt false does not wait (default 10000)
       --refresh-min MS    a get asks the owner of a path for fresh data at most once in
-                          this time, also if its claim asks for less (default 100)
+                          this time, also if its owner_reg asks for less (default 100)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
       --io-threads N      threads for the sockets and the YAML of the messages (default 0:
                           the thread of the hub does this; at most 64)

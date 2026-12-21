@@ -165,7 +165,7 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
         c.welcome();
-        // the claim and the subscription get their replies, and no content comes
+        // the owner registration and the subscription get their replies, and no content comes
         assert_eq!(c.accept_requests(SHORT).len(), 2);
         drop(c);
         let mut c = accept(&l);
@@ -380,14 +380,17 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
         c.welcome();
         assert_eq!(c.accept_requests(SHORT).len(), 1);
         drop(c);
-        // the hub is there, and does not answer the claim
+        // the hub is there, and does not answer the owner registration
         let mut c = accept(&l);
         c.welcome_with(Terms {
             heartbeat_ms: 60_000,
             ..USUAL
         });
-        let claim = c.next(SHORT);
-        assert!(matches!(claim, Some(Message::Request { .. })), "{claim:?}");
+        let owner_reg = c.next(SHORT);
+        assert!(
+            matches!(owner_reg, Some(Message::Request { .. })),
+            "{owner_reg:?}"
+        );
         while done.try_recv().is_err() {
             assert!(c.next(Duration::from_millis(50)).is_none());
         }
@@ -415,7 +418,7 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
             if code == "timeout" && message.contains("the registration of `/x` in `main`")),
         "{events:?}"
     );
-    // the peer does not try the claim again
+    // the peer does not try the owner registration again
     told.send(()).unwrap();
     until(&mut p, &Incoming::Lost);
     until(&mut p, &Incoming::Connected);
@@ -859,7 +862,7 @@ fn a_peer_that_does_not_connect_again_does_not_ask_for_the_subset() {
 }
 
 #[test]
-fn a_claim_made_again_keeps_its_refresh() {
+fn a_owner_made_again_keeps_its_refresh() {
     let (l, addr) = listen("restore-refresh");
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);

@@ -70,10 +70,10 @@ The reply is `ok` in each case, and it does not say what the hub dropped.
 
 `Hub::edit` (`ydb/src/ipc/hub/write.rs`) does the check of the path for each entry. Then
 `Hub::apply` looks for an owner registration of another peer below a path of the edit
-(`Claims::others_below`). Most edits have none, and then the store does the edit as before.
+(`OwnerRegs::others_below`). Most edits have none, and then the store does the edit as before.
 
 If there is one, the hub makes a tree of the owner registrations of the datastore for this edit
-(`Claims::zones`). It tells for a path if the peer owns all at and below it (`Own`), none of
+(`OwnerRegs::zones`). It tells for a path if the peer owns all at and below it (`Own`), none of
 it (`Foreign`), or a part of it (`Mixed`). The store (`TreeStore::apply_owned`,
 `ydb/src/ipc/hub/store.rs`) does this for an entry at a `Mixed` path:
 

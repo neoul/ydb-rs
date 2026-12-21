@@ -315,7 +315,7 @@ impl Hub {
 
     /// Answer `get`: the content that the hub holds at `path`, and the stale paths that
     /// touch it. Any peer may read; no owner is asked.
-    /// Answer `get`. The hub first asks the owners for fresh data, if their claims
+    /// Answer `get`. The hub first asks the owners for fresh data, if their owner registrations
     /// want it (docs/pull-read-design.md).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn get(

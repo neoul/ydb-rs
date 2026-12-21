@@ -211,6 +211,5 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 - An owner with a pattern as its path, for a program that applies only some leaves.
 - The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
   registration is not decided. An owner needs the handshake role provider now.
-- The code of the hub has the names `Claim` and `Sub` for the two parts of a registration.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
   earlier edit to refuse if it fails. The result goes to `operational`.

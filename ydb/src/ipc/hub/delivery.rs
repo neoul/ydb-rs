@@ -68,7 +68,7 @@ impl Hub {
             );
         }
         // an owner that does not handle a `call` is no owner for it (docs/register-design.md)
-        let owner = self.claims.owner(datastore, &p).filter(|c| c.calls);
+        let owner = self.owner_regs.owner(datastore, &p).filter(|c| c.calls);
         let Some(owner) = owner.map(|c| c.peer.clone()) else {
             return refuse(
                 self,

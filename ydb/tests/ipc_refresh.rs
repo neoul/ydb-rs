@@ -125,7 +125,7 @@ fn a_provider_that_does_not_answer_leaves_the_path_unrefreshed() {
 }
 
 #[test]
-fn a_claim_without_refresh_is_not_asked() {
+fn a_owner_without_refresh_is_not_asked() {
     let hub = Hub::start();
     let mut stats = hub.peer("stats");
     stats

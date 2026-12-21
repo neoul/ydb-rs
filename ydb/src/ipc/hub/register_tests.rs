@@ -127,7 +127,7 @@ fn an_owner_writes_its_path_and_another_peer_does_not() {
     assert!(s.owns(a));
     s.write(b, Some(9), "/svc/x", "2");
     assert_eq!(s.ack_err(b, 9), Code::NotOwner);
-    // a consumer cannot be an owner, as with `claim`
+    // a consumer cannot be an owner, as with `register`
     let (c, _) = s.consumer("ui");
     s.ask(c, Some(1), reg(1, "/other", OWNER));
     assert_eq!(s.ack_err(c, 1), Code::Denied);
@@ -166,7 +166,7 @@ fn unregister_ends_the_two_roles() {
     s.take(a);
     s.take(w);
     s.ask(a, Some(2), Operation::Unregister { reg: 3 });
-    // the state follows `on_lost`, as with `unclaim`
+    // the state follows `on_lost`, as with `end_owner`
     assert!(matches!(
         s.take(w),
         Message::Notify {
@@ -175,7 +175,7 @@ fn unregister_ends_the_two_roles() {
         }
     ));
     s.ack_ok(a, 2);
-    // no claim and no subscription stay
+    // no owner registration and no subscription stay
     s.none(a);
     assert!(!s.owns(a));
     s.none(a);

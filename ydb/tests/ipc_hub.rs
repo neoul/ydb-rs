@@ -1546,7 +1546,7 @@ fn a_key_value_can_hold_a_slash() {
 }
 
 #[test]
-fn every_spelling_of_a_node_meets_the_same_claim() {
+fn every_spelling_of_a_node_meets_the_same_owner() {
     let hub = Hub::start(HubOptions::default());
     let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
     let reg = a

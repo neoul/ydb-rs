@@ -50,7 +50,7 @@ impl Hub {
                 config("running", None),
                 config("candidate", Some("running")),
             ],
-            // a test starts the hub again and needs a claim that waits at once
+            // a test starts the hub again and needs an owner registration that waits at once
             preempt_grace_ms: 0,
             ..HubOptions::default()
         })

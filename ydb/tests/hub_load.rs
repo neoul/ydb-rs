@@ -106,7 +106,7 @@ fn subscriber(hub: &Hub, name: &str, want: usize) -> JoinHandle<Duration> {
 }
 
 /// `writers` providers write `edits` values each, at the same time. `payload` gives the
-/// path below the claim and the YAML of the write number `i`. The time is that of the
+/// path below the owner registration and the YAML of the write number `i`. The time is that of the
 /// slowest writer.
 fn write_all(
     hub: &Hub,

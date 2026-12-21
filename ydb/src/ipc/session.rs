@@ -528,7 +528,7 @@ pub(crate) struct HubConfig {
     pub lease_min_ms: u64,
     pub lease_max_ms: u64,
     pub heartbeat_ms: u64,
-    /// For this time after its start, the hub does not let a claim wait
+    /// For this time after its start, the hub does not let an owner registration wait
     /// (docs/preempt-design.md).
     pub preempt_grace_ms: u64,
     /// The shortest time between two refreshes of a path (docs/pull-read-design.md).
