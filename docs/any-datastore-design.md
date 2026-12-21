@@ -79,3 +79,5 @@ Not built:
 - a session id for the lock holder (O3 of [datastores.md](datastores.md))
 - `copy` (see [candidate-design.md](candidate-design.md))
 - events in an `any` datastore
+- `claim`, `event` and `call` in an `any` datastore with a schema: a proposal is in
+  [datastore-pair-design.md](datastore-pair-design.md) ("The combined datastore").
