@@ -26,7 +26,7 @@ class DataTest(HubTest):
 
     def test_a_full_send_queue(self):
         p = self.peer("py-small", send_queue=4096)
-        p.claim("main", "/q")
+        p.register("main", "/q", owner=True, handles=["call"])
         with self.assertRaises(ydbx.QueueFull):
             p.merge("main", "/q/v", "v" * 8192)
         self.assertTrue(p.connected)
@@ -63,8 +63,8 @@ class DataTest(HubTest):
         self.assertEqual(e.error_path, "/x")
         p.merge("main", "/x", "1", ignore_not_owner=True)
         with self.assertRaises(ydbx.Invalid):
-            p.claim("main", "/x", on_lost="forget")
-        p.claim("main", "/x")
+            p.register("main", "/x", owner=True, on_lost="forget")
+        own = p.register("main", "/x", owner=True, handles=["call"])
         p.merge("main", "/x/y", "text with 한글")
         content = p.get("main", "/x/y")
         self.assertIn("text with 한글", content.yaml)
@@ -81,12 +81,12 @@ class DataTest(HubTest):
             p.merge("main", None, "1")
         with self.assertRaises(TypeError):
             p.merge("main", "/x", 1)
-        p.unclaim("main", "/x")
-        self.refused(ydbx.Remote, "bad_value", p.unclaim, "main", "bad")
+        p.unregister(own)
+        self.refused(ydbx.Remote, "bad_value", p.unregister, own)
 
     def test_edit_delete_and_remove(self):
         p = self.peer("py")
-        p.claim("main", "/x")
+        p.register("main", "/x", owner=True, handles=["call"])
         p.merge("main", "/x/y", "1")
         version = p.get("main", "/x").version
         changes = [ydbx.Change("merge", "/x/a", "1"), ydbx.Change("remove", "/x/y")]

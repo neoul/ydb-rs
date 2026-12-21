@@ -38,7 +38,10 @@ static uint64_t start(struct app *app, ydbx_request_kind kind, const char *path,
     r.datastore = "main";
     r.path = path;
     r.yaml = yaml;
-    r.flags = YDBX_NO_INITIAL;
+    /* only a request of YDBX_REQ_REGISTER uses it: a subscriber without the content of now */
+    ydbx_registration subscriber = {.roles = YDBX_ROLE_SUBSCRIBER,
+                                    .flags = YDBX_REG_NO_INITIAL};
+    r.registration = &subscriber;
     uint64_t id = 0;
     check(ydbx_start(app->peer, &r, &id), "start");
     return id;
@@ -53,7 +56,7 @@ static void on_reply(struct app *app, uint64_t id, const ydbx_reply *reply) {
         if (reply->content->yaml)
             printf("level before: %.*s\n", length(reply->content->yaml),
                    reply->content->yaml);
-        app->subscribe = start(app, YDBX_REQ_SUBSCRIBE, "/demo/**", NULL);
+        app->subscribe = start(app, YDBX_REQ_REGISTER, "/demo/**", NULL);
     } else if (id == app->subscribe) {
         app->call = start(app, YDBX_REQ_CALL, "/demo", "5");
     } else if (id == app->call) {

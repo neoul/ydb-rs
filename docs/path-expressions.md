@@ -84,14 +84,14 @@ A `Path` is a message, not a string (gNMI specification §2.2.2).
 
 ## 5. ydb-rs today
 
-| | ydb path (the library) | hub path (`get`, `edit`, `claim`, `subscribe`) |
+| | ydb path (the library) | hub path (`get`, `edit`, `register`) |
 |---|---|---|
 | form | `/a/b` or `.a.b` | `/a/b` |
 | list entry | `[name=x]`, `[name='x']` | the same |
 | several keys | `[a=1][b=2]` or `[a=1,b=2]` | the same |
 | leaf-list value | `[.=v]` | the same |
 | `/` in a key value | works in `[...]`, or as `\/` | the same |
-| wildcard | `[k=*]`, `.a[]`, `..` in a query | `*` and `**` in `subscribe` only |
+| wildcard | `[k=*]`, `.a[]`, `..` in a query | `*` and `**`, only in a `register` without the role `owner` |
 | XPath | no. `SchemaSet::xpath` is a separate function. | no |
 
 The hub compares paths by the node that they name ([ipc-design.md](ipc-design.md), "Paths").

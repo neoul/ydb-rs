@@ -34,6 +34,31 @@
         CHECK(thrown_);                                                     \
     } while (0)
 
+// The registration of an owner that answers calls.
+inline ydbx::Registration as_owner(std::int64_t priority = 0,
+                                   ydbx::OnLost on_lost = ydbx::OnLost::Stale,
+                                   bool preempt = true) {
+    auto r = ydbx::Registration::as_owner(priority);
+    r.handle_call = true;
+    r.on_lost = on_lost;
+    r.preempt = preempt;
+    return r;
+}
+// An owner that answers calls and gives fresh data, at most once in `every`.
+inline ydbx::Registration as_refresher(std::chrono::milliseconds every) {
+    auto r = as_owner();
+    r.handle_refresh = true;
+    r.refresh = every;
+    return r;
+}
+// The registration of a subscriber.
+inline ydbx::Registration as_subscriber(bool initial = true, bool local = false) {
+    auto r = ydbx::Registration::as_subscriber();
+    r.initial = initial;
+    r.local = local;
+    return r;
+}
+
 // A hub with `main`, `shared`, `running` and `candidate`.
 class Hub {
 public:

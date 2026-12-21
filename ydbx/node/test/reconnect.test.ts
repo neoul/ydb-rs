@@ -9,8 +9,8 @@ test("a peer connects again and keeps its data", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p", { reconnect: true });
   assert.equal(p.connected, true);
-  await p.claim("main", "/x");
-  await p.subscribe("main", "/x/**", { local: true });
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
+  await p.register("main", "/x/**", { subscriber: true, local: true });
   await p.merge("main", "/x/if[name=e0]/mtu", "1500");
 
   hub.kill();
@@ -48,7 +48,7 @@ test("a call without an answer is cancelled before the loss is told", async (t) 
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p", { reconnect: true });
   const ui = await hub.peer(t, "ui");
-  await p.claim("main", "/x");
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
   const reply = ui.call("main", "/x", "q", { timeoutMs: 60_000 });
   reply.catch(() => {});
   const call = await next(p, "call");
@@ -65,16 +65,16 @@ test("a call without an answer is cancelled before the loss is told", async (t) 
   await assert.rejects(reply);
 });
 
-test("a claim behind another one learns its state", async (t) => {
+test("an owner behind another one learns its state", async (t) => {
   const hub = await Hub.start(t);
   const first = await hub.peer(t, "first");
   const second = await hub.peer(t, "second");
-  await first.claim("main", "/x", { priority: 10 });
-  await second.claim("main", "/x", { priority: 5, preempt: false });
+  await first.register("main", "/x", { owner: true, priority: 10 });
+  await second.register("main", "/x", { owner: true, priority: 5, preempt: false });
   const told = await next(second, "owner");
-  assert.deepEqual([told.owner, told.datastore, told.path], [false, "main", "/x"]);
+  assert.deepEqual([told.state, told.datastore, told.path], ["waiting", "main", "/x"]);
   await refused(second.merge("main", "/x/v", "1"), "remote", "not_owner");
   await first.close();
-  assert.equal((await next(second, "owner")).owner, true);
+  assert.equal((await next(second, "owner")).state, "first");
   await second.merge("main", "/x/v", "1");
 });

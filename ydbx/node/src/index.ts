@@ -10,7 +10,8 @@ import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 
 import type {
-  Change, Content, Datastore, EditOptions, ErrorKind, Event, Failure, OnLost, Options, PeerSummary,
+  Change, Content, Datastore, EditOptions, ErrorKind, Event, Failure, Options, PeerSummary,
+  Registration,
 } from "./types.ts";
 import { closePipe, openPipe, wake, type Pipe } from "./wake.ts";
 
@@ -212,25 +213,16 @@ export class Peer {
     for (let event; (event = await this.nextEvent()); ) yield event;
   }
 
-  // With `preempt: false`, the claim that the peer makes again after a loss does not take
-  // the path from an owner that is alive. An event of the kind "owner" tells the state.
-  // A hub that started a short time ago follows the priority (YDBX_NO_PREEMPT of ydbx.h).
-  // With `refreshMs` (1 or more), a get of the data asks this peer for fresh data first, at
-  // most once in this time. An event of the kind "refresh" asks: write the data, then
-  // respond (docs/pull-read-design.md).
-  claim(
-    datastore: string,
-    path: string,
-    options: { priority?: number; onLost?: OnLost; preempt?: boolean; refreshMs?: number } = {},
-  ): Promise<void> {
-    const { priority = 0, onLost = "stale", preempt = true, refreshMs } = options;
-    if (refreshMs !== undefined && !(refreshMs >= 1)) {
-      return Promise.reject(refuse("invalid", "refreshMs must be 1 or more"));
-    }
-    return this.#do("claim", [datastore, path, priority, onLost, preempt, refreshMs ?? 0]);
+  // Say what the peer does at `path` (docs/register-design.md). The number that comes back
+  // tags the events of the registration, and unregister() takes it. With `owner`, the peer
+  // writes the data at `path` and below it. With `subscriber`, the peer gets what changes
+  // at `path`, which can be a pattern.
+  register(datastore: string, path: string, registration: Registration): Promise<number> {
+    return this.#do("register", [datastore, path, registration]);
   }
-  unclaim(datastore: string, path: string): Promise<void> {
-    return this.#do("unclaim", [datastore, path]);
+  // End a registration. What happens to the data of an owner is its `onLost`.
+  unregister(reg: number): Promise<void> {
+    return this.#do("unregister", [reg]);
   }
   lock(datastore: string): Promise<void> {
     return this.#do("lock", [datastore]);
@@ -281,21 +273,10 @@ export class Peer {
   sendEvent(datastore: string, path: string, yaml: string): Promise<void> {
     return this.#do("sendEvent", [datastore, path, yaml]);
   }
-  // With `local`, the peer keeps what the pattern matches, for read().
-  subscribe(
-    datastore: string,
-    pattern: string,
-    options: { initial?: boolean; local?: boolean } = {},
-  ): Promise<number> {
-    return this.#do("subscribe", [datastore, pattern, options.initial ?? true, options.local ?? false]);
-  }
   // The data that the peer keeps at `path`. No message goes to the hub.
-  // It is refused as `invalid` if no local subscription has the path.
+  // It is refused as `invalid` if no local registration has the path.
   read(datastore: string, path: string): Promise<Content> {
     return this.#do("read", [datastore, path]);
-  }
-  unsubscribe(sub: number): Promise<void> {
-    return this.#do("unsubscribe", [sub]);
   }
 
   // Ask the owner of `path`. The reply is YAML text, or null. A signal ends the call:

@@ -7,7 +7,6 @@
 
 mod candidate;
 mod canon;
-pub(crate) mod claims;
 mod config;
 mod delivery;
 mod hold;
@@ -15,6 +14,7 @@ mod io;
 mod library;
 mod lock;
 mod operation;
+pub(crate) mod owner_regs;
 mod ownership;
 pub(crate) mod path;
 mod persist;
@@ -23,6 +23,7 @@ mod persist_tests;
 mod read;
 pub(crate) use read::digest_of;
 mod refresh;
+mod register;
 pub(crate) mod requests;
 #[cfg(test)]
 mod schema_tests;
@@ -51,9 +52,9 @@ use super::session::{
 };
 use super::transport::Remote;
 use super::wire::{Limits, Value};
-use claims::Claims;
 use hold::Hold;
 use lock::Permission;
+use owner_regs::OwnerRegs;
 use persist::{Job, Later, Written};
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
 use schemas::Schemas;
@@ -155,7 +156,7 @@ pub(crate) struct Hub {
     dir: Directory,
     conns: HashMap<u64, Conn>,
     by_peer: HashMap<String, u64>,
-    claims: Claims,
+    owner_regs: OwnerRegs,
     subs: Subs,
     stores: HashMap<String, Box<dyn Backend>>,
     /// The write permission of each datastore.
@@ -308,7 +309,7 @@ impl Hub {
             dir: Directory::new(),
             conns: HashMap::new(),
             by_peer: HashMap::new(),
-            claims: Claims::default(),
+            owner_regs: OwnerRegs::default(),
             subs: Subs::default(),
             stores,
             permissions,
@@ -329,8 +330,8 @@ impl Hub {
         &self.dir
     }
 
-    pub(crate) fn claim_count(&self) -> usize {
-        self.claims.len()
+    pub(crate) fn owner_count(&self) -> usize {
+        self.owner_regs.len()
     }
 
     #[cfg(test)]
@@ -621,45 +622,6 @@ impl Hub {
         // the codec refuses these four without an `id`
         let asked = id.unwrap_or_default();
         match op {
-            Operation::Claim {
-                datastore,
-                path,
-                priority,
-                on_lost,
-                preempt,
-                restore,
-                refresh_ms,
-            } => {
-                // A hub that started a short time ago has no claims from before. Each peer
-                // connects again then, and the first one is not the owner from before. So
-                // the hub follows the priority for that time (docs/preempt-design.md).
-                let grace = Duration::from_millis(self.cfg.preempt_grace_ms);
-                let young = now.saturating_duration_since(self.started) < grace;
-                let yields = restore && !preempt && !young;
-                let r = self.claim(
-                    peer, &datastore, &path, priority, on_lost, refresh_ms, yields,
-                );
-                // The state of the claim comes before the reply. So a peer that makes its
-                // claims again knows the state when all the replies are there.
-                let reply = r.as_ref().map(|_| None).map_err(Clone::clone);
-                if let Ok(told) = r {
-                    self.tell_owners(out, told, now);
-                }
-                self.reply(out, conn, id, reply, now);
-            }
-            Operation::Unclaim { datastore, path } => {
-                let r = self.unclaim(out, peer, &datastore, &path, now);
-                self.reply(
-                    out,
-                    conn,
-                    id,
-                    r.as_ref().map(|_| None).map_err(Clone::clone),
-                    now,
-                );
-                if let Ok(told) = r {
-                    self.tell_owners(out, told, now);
-                }
-            }
             Operation::Edit {
                 datastore,
                 edits,
@@ -679,28 +641,6 @@ impl Hub {
             } => {
                 let r = self.event(out, peer, &datastore, &path, payload, now);
                 self.reply(out, conn, id, r.map(|_| None), now);
-            }
-            Operation::Subscribe {
-                datastore,
-                path,
-                initial,
-                tags,
-                schema,
-            } => {
-                let options = read::SubOptions {
-                    initial,
-                    tags,
-                    schema,
-                };
-                self.subscribe(out, conn, asked, &datastore, &path, options, now)
-            }
-            Operation::Unsubscribe { sub } => {
-                let r = if self.subs.remove(conn, sub) {
-                    Ok(None)
-                } else {
-                    Err((Code::BadValue, format!("no subscription {sub}")))
-                };
-                self.reply(out, conn, id, r, now);
             }
             Operation::Call {
                 datastore,
@@ -753,6 +693,20 @@ impl Hub {
             Operation::Validate { datastore } => {
                 let r = self.validate(&datastore);
                 self.reply(out, conn, id, r.map(|_| None), now);
+            }
+            op @ Operation::Register { .. } => self.register(out, conn, peer, asked, op, now),
+            Operation::Unregister { reg } => {
+                let r = self.unregister(out, conn, peer, reg, now);
+                self.reply(
+                    out,
+                    conn,
+                    id,
+                    r.as_ref().map(|_| None).map_err(Clone::clone),
+                    now,
+                );
+                if let Ok(told) = r {
+                    self.tell_owners(out, told, now);
+                }
             }
             Operation::Unknown { name } => {
                 let e = (Code::UnknownOp, format!("unknown operation `{name}`"));
@@ -826,8 +780,8 @@ impl Hub {
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
         let before = self.holders_for(&peer);
-        let claims = self.claims.remove_peer(&peer);
-        self.released(&mut out, claims, now);
+        let owner_regs = self.owner_regs.remove_peer(&peer);
+        self.released(&mut out, owner_regs, now);
         self.tell_owners(&mut out, before, now);
         out
     }

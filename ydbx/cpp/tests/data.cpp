@@ -29,7 +29,7 @@ int main() {
 
     THROWS(p.merge("main", "/x", "1"), ydbx::Remote, "not_owner");
     p.merge("main", "/x", "1", true);
-    p.claim("main", "/x");
+    const auto own = p.register_("main", "/x", as_owner());
     p.merge("main", "/x/y", "text with spaces");
     auto content = p.get("main", "/x/y");
     CHECK(content.yaml && content.yaml->find("text with spaces") != std::string::npos);
@@ -58,8 +58,8 @@ int main() {
     THROWS(p.erase("main", "/x/a"), ydbx::Remote, "missing");
     p.remove("main", "/x/a");
     THROWS(p.remove("main", "/other"), ydbx::Remote, "not_owner");
-    p.unclaim("main", "/x");
-    THROWS(p.unclaim("main", "bad"), ydbx::Remote, "bad_value");
+    p.unregister(own);
+    THROWS(p.unregister(own), ydbx::Remote, "bad_value");
 
     ydbx::Peer q(hub.addr, "other");
     p.lock("shared");
@@ -87,7 +87,7 @@ int main() {
     ydbx::Options small;
     small.send_queue = 4096;
     ydbx::Peer full(hub.addr, "cpp-small", small);
-    full.claim("main", "/q");
+    full.register_("main", "/q", as_owner());
     THROWS(full.merge("main", "/q/v", std::string(8192, 'v')), ydbx::QueueFull, "");
     CHECK(full.connected());
     full.merge("main", "/q/v", "small");

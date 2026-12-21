@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreSpec, Edit, EditOptions, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions,
-    ReplyError, Request, SchemaSpec, SubOptions,
+    DatastoreSpec, Edit, EditOptions, Error, Handle, HubOptions, HubServer, Incoming, OnLost,
+    OwnerState, Peer, PeerOptions, Registration, ReplyError, Request, SchemaSpec,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -142,7 +142,15 @@ fn a_peer_tells_that_the_connection_is_lost_and_that_it_is_there_again() {
     let hub = run(&addr, owner());
     let (mut p, mut q) = (again(&addr, "p"), again(&addr, "q"));
     let fd = p.fd();
-    q.claim("main", "/svc", 0, "stale").unwrap();
+    q.register(
+        "main",
+        "/svc",
+        Registration {
+            handles: vec![Handle::Call],
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     // a call that q does not answer
     let call = p
         .start(Request::Call {
@@ -165,8 +173,15 @@ fn a_peer_tells_that_the_connection_is_lost_and_that_it_is_there_again() {
     );
     assert!(!p.connected());
     not_connected(p.get("main", "/a"));
-    not_connected(p.claim("main", "/a", 0, "stale"));
-    not_connected(p.subscribe("main", "/a/**", SubOptions::default()));
+    not_connected(p.register(
+        "main",
+        "/a",
+        Registration {
+            handles: vec![Handle::Call],
+            ..Registration::owner(0)
+        },
+    ));
+    not_connected(p.register("main", "/a/**", Registration::subscriber()));
     assert_eq!(p.poll(Duration::from_millis(300)).unwrap(), []);
     // the call that q did not answer is cancelled
     let events = until(&mut q, lost);
@@ -181,19 +196,26 @@ fn a_peer_tells_that_the_connection_is_lost_and_that_it_is_there_again() {
     assert!(p.connected());
     assert_eq!(p.fd(), fd);
     assert_eq!(p.get("main", "/a").unwrap().yaml, None);
-    // q lost its claim record? No: the peer claims again
+    // q lost its owner registration record? No: the peer owner registrations again
     until(&mut q, connected);
     assert_eq!(
         code(
-            p.claim("main", "/svc", 0, "stale")
-                .and_then(|()| p.merge("main", "/svc", "x: 1", false))
+            p.register(
+                "main",
+                "/svc",
+                Registration {
+                    handles: vec![Handle::Call],
+                    ..Registration::owner(0)
+                }
+            )
+            .and_then(|_| p.merge("main", "/svc", "x: 1", false))
         ),
         "not_owner"
     );
 }
 
 #[test]
-fn the_claims_and_the_subscriptions_are_there_again() {
+fn the_owners_and_the_subscriptions_are_there_again() {
     let addr = address();
     let dir = std::env::temp_dir().join(format!("ydb-reconnect-subs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -206,22 +228,41 @@ fn the_claims_and_the_subscriptions_are_there_again() {
     };
     let hub = run(&addr, saved());
     let mut p = again(&addr, "p");
-    p.claim("main", "/a", 3, "stale").unwrap();
-    p.claim("main", "/gone", 0, "stale").unwrap();
-    p.unclaim("main", "/gone").unwrap();
+    p.register("main", "/a", Registration::owner(3)).unwrap();
+    let gone = p.register("main", "/gone", Registration::owner(0)).unwrap();
+    p.unregister(gone).unwrap();
     {
         let mut w = peer(&addr, "w");
-        w.claim("main", "/b", 0, "keep").unwrap();
+        w.register(
+            "main",
+            "/b",
+            Registration {
+                on_lost: OnLost::Keep,
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
         w.merge("main", "/b/k", "1", false).unwrap();
     }
-    let first = p.subscribe("main", "/b/**", SubOptions::default()).unwrap();
+    let first = p
+        .register("main", "/b/**", Registration::subscriber())
+        .unwrap();
     until(&mut p, |i| matches!(i, Incoming::Synced { .. }));
     let second = p
-        .subscribe("main", "/b/**", SubOptions::no_initial())
+        .register(
+            "main",
+            "/b/**",
+            Registration {
+                initial: false,
+                ..Registration::subscriber()
+            },
+        )
         .unwrap();
-    let ended = p.subscribe("main", "/b/**", SubOptions::default()).unwrap();
+    let ended = p
+        .register("main", "/b/**", Registration::subscriber())
+        .unwrap();
     until(&mut p, |i| matches!(i, Incoming::Synced { .. }));
-    p.unsubscribe(ended).unwrap();
+    p.unregister(ended).unwrap();
     drop(hub);
     until(&mut p, lost);
 
@@ -229,32 +270,40 @@ fn the_claims_and_the_subscriptions_are_there_again() {
     // the subscription with the content of now gets it again, and the one without it gets
     // nothing: three events in all
     let mut events = Vec::new();
-    while !(events.iter().any(connected) && events.contains(&Incoming::Synced { sub: first })) {
+    while !(events.iter().any(connected) && events.contains(&Incoming::Synced { reg: first })) {
         events.extend(until(&mut p, |_| true));
     }
     let content = Incoming::Change {
-        sub: first,
+        reg: first,
         path: "/b".into(),
         yaml: Some("k: 1\n".into()),
         more: false,
     };
     assert!(events.contains(&content), "{events:?}");
     assert_eq!(events.len(), 3, "{events:?}");
-    // the claim: with its priority, and not the one that was given up
+    // the owner registration: with its priority, and not the one that was given up
     p.merge("main", "/a/x", "1", false).unwrap();
     let mut w = peer(&addr, "w");
-    w.claim("main", "/a", 2, "stale").unwrap();
+    w.register("main", "/a", Registration::owner(2)).unwrap();
     assert_eq!(code(w.merge("main", "/a/x", "2", false)), "not_owner");
-    w.claim("main", "/gone", 0, "stale").unwrap();
+    w.register("main", "/gone", Registration::owner(0)).unwrap();
     w.merge("main", "/gone/x", "2", false).unwrap();
     // the two subscriptions have their numbers
-    w.claim("main", "/b", 0, "keep").unwrap();
+    w.register(
+        "main",
+        "/b",
+        Registration {
+            on_lost: OnLost::Keep,
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     w.merge("main", "/b/k", "2", false).unwrap();
     let mut subs = Vec::new();
     while subs.len() < 2 {
         for i in until(&mut p, |i| matches!(i, Incoming::Change { .. })) {
             match i {
-                Incoming::Change { sub, path, .. } if path == "/b/k" => subs.push(sub),
+                Incoming::Change { reg: sub, path, .. } if path == "/b/k" => subs.push(sub),
                 other => panic!("{other:?}"),
             }
         }
@@ -266,7 +315,7 @@ fn the_claims_and_the_subscriptions_are_there_again() {
 }
 
 #[test]
-fn a_claim_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again() {
+fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again() {
     let addr = address();
     let two = || HubOptions {
         datastores: vec![DatastoreSpec::owner("main"), DatastoreSpec::owner("more")],
@@ -274,10 +323,17 @@ fn a_claim_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again(
     };
     let hub = run(&addr, two());
     let mut p = again(&addr, "p");
-    p.claim("more", "/a", 0, "stale").unwrap();
-    p.claim("main", "/a", 0, "stale").unwrap();
-    p.subscribe("more", "/s/**", SubOptions::no_initial())
-        .unwrap();
+    p.register("more", "/a", Registration::owner(0)).unwrap();
+    p.register("main", "/a", Registration::owner(0)).unwrap();
+    p.register(
+        "more",
+        "/s/**",
+        Registration {
+            initial: false,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     drop(hub);
     until(&mut p, lost);
     let hub = run(&addr, owner());
@@ -290,12 +346,16 @@ fn a_claim_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again(
         })
         .collect();
     assert_eq!((events.len(), texts.len()), (3, 2), "{events:?}");
-    assert!(texts[0].contains("claim") && texts[0].contains("`/a`") && texts[0].contains("`more`"));
-    assert!(texts[1].contains("subscription") && texts[1].contains("`/s/**`"));
+    assert!(
+        texts[0].contains("registration")
+            && texts[0].contains("`/a`")
+            && texts[0].contains("`more`")
+    );
+    assert!(texts[1].contains("registration") && texts[1].contains("`/s/**`"));
     p.merge("main", "/a/x", "1", false).unwrap();
     drop(hub);
     until(&mut p, lost);
-    // the datastore is there again, and the peer does not claim in it
+    // the datastore is there again, and the peer does not owner registration in it
     let _hub = run(&addr, two());
     assert_eq!(until(&mut p, connected), [Incoming::Connected]);
     assert_eq!(code(p.merge("more", "/a/x", "1", false)), "not_owner");
@@ -317,12 +377,28 @@ fn the_data_of_a_provider_is_written_again_from_its_local_data() {
         };
         let hub = run(&addr, options());
         let mut p = again(&addr, "p");
-        p.claim("main", "/ifs", 0, "stale").unwrap();
-        p.claim("main", "/none", 0, "stale").unwrap();
-        p.claim("main", "/far", 0, "stale").unwrap();
-        let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
-        p.subscribe("main", "/none/**", SubOptions::local())
+        p.register("main", "/ifs", Registration::owner(0)).unwrap();
+        p.register("main", "/none", Registration::owner(0)).unwrap();
+        p.register("main", "/far", Registration::owner(0)).unwrap();
+        let local = p
+            .register(
+                "main",
+                "/ifs/**",
+                Registration {
+                    local: true,
+                    ..Registration::subscriber()
+                },
+            )
             .unwrap();
+        p.register(
+            "main",
+            "/none/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
         p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
             .unwrap();
         p.merge(
@@ -350,7 +426,7 @@ fn the_data_of_a_provider_is_written_again_from_its_local_data() {
         let _hub = run(&addr, options());
         let events = until(
             &mut p,
-            |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+            |i| matches!(i, Incoming::Synced { reg } if *reg == local),
         );
         assert!(
             !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
@@ -367,7 +443,8 @@ fn the_data_of_a_provider_is_written_again_from_its_local_data() {
             same(&mut p, "/ifs/if[name=e0]/addr[ip=10.0.0.1]/len").as_deref(),
             Some("24\n")
         );
-        // the peer does not hold the data of this claim, so the program writes it again
+        // the peer does not hold the data of this owner registration, so the program writes it
+        // again
         let far = p.get("main", "/far/x").unwrap().yaml;
         assert_eq!(far.is_some(), kept);
         p.merge("main", "/far/x", "1", false).unwrap();
@@ -383,8 +460,17 @@ fn a_peer_on_tcp_connects_again_and_restores_its_data() {
     drop(free);
     let hub = run(&addr, owner());
     let mut p = again(&addr, "p");
-    p.claim("main", "/ifs", 0, "stale").unwrap();
-    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
+    let local = p
+        .register(
+            "main",
+            "/ifs/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
         .unwrap();
     let before = same(&mut p, "/ifs");
@@ -403,7 +489,7 @@ fn a_peer_on_tcp_connects_again_and_restores_its_data() {
     let _hub = run(&addr, owner());
     let events = until(
         &mut p,
-        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
     assert!(
         !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
@@ -421,8 +507,17 @@ fn the_local_data_is_that_of_the_hub_if_another_provider_is_the_owner_now() {
     let addr = address();
     let hub = run(&addr, owner());
     let mut p = again(&addr, "p");
-    p.claim("main", "/a", 0, "stale").unwrap();
-    let local = p.subscribe("main", "/a/**", SubOptions::local()).unwrap();
+    p.register("main", "/a", Registration::owner(0)).unwrap();
+    let local = p
+        .register(
+            "main",
+            "/a/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     p.merge("main", "/a", "{x: 1, mine: 1}", false).unwrap();
     same(&mut p, "/a");
     drop(hub);
@@ -430,11 +525,11 @@ fn the_local_data_is_that_of_the_hub_if_another_provider_is_the_owner_now() {
     let _hub = run(&addr, owner());
     // the peer tries only when the program polls it, so q is first
     let mut q = peer(&addr, "q");
-    q.claim("main", "/a", 5, "stale").unwrap();
+    q.register("main", "/a", Registration::owner(5)).unwrap();
     q.merge("main", "/a/x", "2", false).unwrap();
     let events = until(
         &mut p,
-        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
     assert!(
         !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
@@ -500,13 +595,22 @@ fn with_module(dir: &std::path::Path, module: &str, validate: Option<&str>) -> H
     }
 }
 
-/// A provider with the claim `/ifs`, its data in the local tree, and no connection.
+/// A provider with the owner registration `/ifs`, its data in the local tree, and no connection.
 fn provider_without_connection(addr: &str, options: HubOptions) -> (Peer, u64) {
     let hub = run(addr, options);
     let mut p = again(addr, "p");
-    p.claim("main", "/ifs", 0, "stale").unwrap();
-    p.claim("main", "/far", 0, "stale").unwrap();
-    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
+    p.register("main", "/far", Registration::owner(0)).unwrap();
+    let local = p
+        .register(
+            "main",
+            "/ifs/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
         .unwrap();
     p.merge("main", "/ifs/host", "r1", false).unwrap();
@@ -582,7 +686,7 @@ fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
         let _hub = run(&addr, options());
         let events = until(
             &mut p,
-            |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+            |i| matches!(i, Incoming::Synced { reg } if *reg == local),
         );
         assert!(
             !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
@@ -639,13 +743,25 @@ fn a_write_without_a_connection_that_the_peer_cannot_do_is_an_error() {
     // each other request needs the hub
     not_connected(p.get("main", "/ifs"));
     not_connected(p.event("main", "/ifs", "x: 1"));
-    not_connected(p.unclaim("main", "/ifs"));
+    not_connected(p.unregister(1));
+    not_connected(
+        p.register("main", "/more", Registration::owner(0))
+            .map(|_| ()),
+    );
 
     // a peer without the option does not write into its local data
     let hub = run(&addr, owner());
     let mut q = peer(&addr, "q");
-    q.claim("main", "/q", 0, "stale").unwrap();
-    q.subscribe("main", "/q/**", SubOptions::local()).unwrap();
+    q.register("main", "/q", Registration::owner(0)).unwrap();
+    q.register(
+        "main",
+        "/q/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     drop(hub);
     while q.poll(Duration::from_millis(20)).is_ok() {}
     not_connected(q.merge("main", "/q/x", "1", false));
@@ -669,7 +785,7 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
     let hub = run(&addr, with_schema(&dir));
     let events = until(
         &mut p,
-        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
     let refused: Vec<&Incoming> = events
         .iter()
@@ -679,9 +795,9 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
         matches!(&refused[..], [Incoming::Error { code, message }] if code == "invalid" && message.contains("the data of `/ifs`")),
         "{events:?}"
     );
-    // all the writes of that claim are lost, and the local data is that of the hub
+    // all the writes of that owner registration are lost, and the local data is that of the hub
     assert_eq!(same(&mut p, "/ifs"), None);
-    // the claim stays
+    // the owner registration stays
     p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
         .unwrap();
     drop(hub);
@@ -698,7 +814,7 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
     let _hub = run(&addr, with_schema(&dir));
     let events = until(
         &mut p,
-        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
     assert!(
         !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
@@ -713,13 +829,13 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
 }
 
 fn owner_of(i: &Incoming, state: bool) -> bool {
-    matches!(i, Incoming::Owner { datastore, path, owner }
-        if datastore == "main" && path == "/svc" && *owner == state)
+    matches!(i, Incoming::Owner { datastore, path, state: s, .. }
+        if datastore == "main" && path == "/svc" && (*s == OwnerState::First) == state)
 }
 
 #[test]
-fn a_claim_without_preempt_does_not_take_the_path_back_after_a_loss() {
-    // the new hub lets a claim wait at once
+fn a_owner_without_preempt_does_not_take_the_path_back_after_a_loss() {
+    // the new hub lets an owner registration wait at once
     let owner = || HubOptions {
         preempt_grace_ms: 0,
         ..owner()
@@ -729,10 +845,19 @@ fn a_claim_without_preempt_does_not_take_the_path_back_after_a_loss() {
         let hub = run(&addr, owner());
         let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
         primary
-            .claim_with("main", "/svc", 10, "stale", preempt)
+            .register(
+                "main",
+                "/svc",
+                Registration {
+                    preempt,
+                    ..Registration::owner(10)
+                },
+            )
             .unwrap();
-        backup.claim("main", "/svc", 5, "stale").unwrap();
-        // the claim with the lower priority learns that it is not the owner
+        backup
+            .register("main", "/svc", Registration::owner(5))
+            .unwrap();
+        // the owner registration with the lower priority learns that it is not the owner
         let told = until(&mut backup, |i| owner_of(i, false));
         assert_eq!(told.len(), 1, "{told:?}");
         primary.merge("main", "/svc/by", "primary", false).unwrap();
@@ -787,10 +912,24 @@ fn a_hub_that_started_a_short_time_ago_gives_the_path_to_the_higher_priority() {
     let hub = run(&addr, owner());
     let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
     primary
-        .claim_with("main", "/svc", 10, "stale", false)
+        .register(
+            "main",
+            "/svc",
+            Registration {
+                preempt: false,
+                ..Registration::owner(10)
+            },
+        )
         .unwrap();
     backup
-        .claim_with("main", "/svc", 5, "stale", false)
+        .register(
+            "main",
+            "/svc",
+            Registration {
+                preempt: false,
+                ..Registration::owner(5)
+            },
+        )
         .unwrap();
     until(&mut backup, |i| owner_of(i, false));
     drop(hub);
@@ -848,8 +987,17 @@ fn a_write_without_a_connection_is_refused_as_the_hub_refuses_it() {
     let options = || with_module(&dir, TYPES, None);
     let hub = run(&addr, options());
     let mut p = again(&addr, "p");
-    p.claim("main", "/ifs", 0, "stale").unwrap();
-    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
+    let local = p
+        .register(
+            "main",
+            "/ifs/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     let writes = [
         ("/ifs/host", "r1"),
         ("/ifs/host", "router"),
@@ -901,7 +1049,7 @@ fn a_write_without_a_connection_is_refused_as_the_hub_refuses_it() {
     let _hub = run(&addr, options());
     let events = until(
         &mut p,
-        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
     assert!(
         !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
@@ -924,8 +1072,16 @@ fn a_subset_that_is_larger_than_a_message_comes_in_parts() {
         ..PeerOptions::new("p")
     };
     let mut p = Peer::connect(&addr, options).unwrap();
-    p.claim("main", "/ifs", 0, "stale").unwrap();
-    p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
+    p.register(
+        "main",
+        "/ifs/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     let writes = [
         ("/ifs/host", "r1"),
         ("/ifs/host", "router"),
@@ -967,8 +1123,17 @@ fn a_peer_drops_its_subset_when_the_new_hub_has_no_schema() {
     let _ = std::fs::remove_dir_all(&dir);
     let hub = run(&addr, with_module(&dir, TYPES, None));
     let mut p = again(&addr, "p");
-    p.claim("main", "/ifs", 0, "stale").unwrap();
-    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
+    let local = p
+        .register(
+            "main",
+            "/ifs/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     p.merge("main", "/ifs/host", "r1", false).unwrap();
     same(&mut p, "/ifs");
     drop(hub);
@@ -980,7 +1145,7 @@ fn a_peer_drops_its_subset_when_the_new_hub_has_no_schema() {
     let hub = run(&addr, owner());
     until(
         &mut p,
-        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
     drop(hub);
     until(&mut p, lost);
@@ -997,9 +1162,16 @@ fn a_write_without_a_connection_needs_a_subscription_that_holds_its_path() {
     let options = || with_module(&dir, MODULE, None);
     let hub = run(&addr, options());
     let mut p = again(&addr, "p");
-    p.claim("main", "/ifs", 0, "stale").unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
     let local = p
-        .subscribe("main", "/dev:ifs/**", SubOptions::local())
+        .register(
+            "main",
+            "/dev:ifs/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
         .unwrap();
     p.merge("main", "/ifs/host", "r1", false).unwrap();
     p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
@@ -1015,11 +1187,11 @@ fn a_write_without_a_connection_needs_a_subscription_that_holds_its_path() {
     // a path that the subscription holds works
     p.merge("main", "/dev:ifs/host", "r3", false).unwrap();
     p.merge("main", "/ifs/host", "r4", false).unwrap();
-    // the hub has the data of the claim after the restore
+    // the hub has the data of the owner registration after the restore
     let _hub = run(&addr, options());
     let events = until(
         &mut p,
-        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
     assert!(
         !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
@@ -1055,8 +1227,16 @@ fn a_hub_does_not_start_with_a_schema_that_nests_too_deep() {
     let addr = address();
     let hub = run(&addr, with_module(&dir, &module(28), None));
     let mut p = again(&addr, "p");
-    p.claim("main", "/c0", 0, "stale").unwrap();
-    p.subscribe("main", "/c0/**", SubOptions::local()).unwrap();
+    p.register("main", "/c0", Registration::owner(0)).unwrap();
+    p.register(
+        "main",
+        "/c0/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     drop(hub);
     until(&mut p, lost);
     let deep = format!(
@@ -1180,7 +1360,7 @@ fn without_a_schema_the_hub_and_a_peer_without_a_connection_give_the_same_answer
     let addr = address();
     let hub = run(&addr, owner());
     let mut p = again(&addr, "p");
-    p.claim("main", "/ifs", 0, "stale").unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
     let of_hub: Vec<_> = PLAIN_STEPS
         .iter()
         .map(|s| step(&mut p, *s, false))
@@ -1190,7 +1370,15 @@ fn without_a_schema_the_hub_and_a_peer_without_a_connection_give_the_same_answer
         "{of_hub:?}"
     );
     p.remove("main", "/ifs").unwrap();
-    p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.register(
+        "main",
+        "/ifs/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     drop(hub);
     until(&mut p, lost);
     let of_peer: Vec<_> = PLAIN_STEPS.iter().map(|s| step(&mut p, *s, true)).collect();
@@ -1216,10 +1404,19 @@ fn the_hub_and_a_peer_without_a_connection_answer_each_write_in_the_same_way() {
     let options = || with_module(&dir, TYPES, None);
     let hub = run(&addr, options());
     let mut p = again(&addr, "p");
-    p.claim("main", "/ifs", 0, "stale").unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
     let of_hub: Vec<_> = STEPS.iter().map(|s| step(&mut p, *s, false)).collect();
     p.remove("main", "/ifs").unwrap();
-    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    let local = p
+        .register(
+            "main",
+            "/ifs/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     assert!(local > 0);
     drop(hub);
     until(&mut p, lost);
@@ -1247,8 +1444,17 @@ fn a_value_of_a_leaf_list_that_comes_alone_is_one_more_value_in_the_local_data()
     let options = || with_module(&dir, TYPES, None);
     let hub = run(&addr, options());
     let mut p = again(&addr, "p");
-    p.claim("main", "/ifs", 0, "stale").unwrap();
-    let local = p.subscribe("main", "/ifs/**", SubOptions::local()).unwrap();
+    p.register("main", "/ifs", Registration::owner(0)).unwrap();
+    let local = p
+        .register(
+            "main",
+            "/ifs/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     p.merge("main", "/ifs/tag", "ab", false).unwrap();
     p.merge("main", "/ifs/tag", "cd", false).unwrap();
     assert_eq!(same(&mut p, "/ifs/tag").as_deref(), Some("\n- ab\n- cd\n"));
@@ -1259,11 +1465,84 @@ fn a_value_of_a_leaf_list_that_comes_alone_is_one_more_value_in_the_local_data()
     let _hub = run(&addr, options());
     until(
         &mut p,
-        |i| matches!(i, Incoming::Synced { sub } if *sub == local),
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
     assert_eq!(
         same(&mut p, "/ifs/tag").as_deref(),
         Some("\n- ab\n- cd\n- ef\n")
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn each_registration_is_there_again_with_its_number() {
+    let addr = address();
+    let hub = run(&addr, owner());
+    let mut p = again(&addr, "p");
+    let both = Registration {
+        subscriber: true,
+        ..Registration::owner(0)
+    };
+    let own = p.register("main", "/svc", both).unwrap();
+    let watch = p
+        .register("main", "/other/**", Registration::subscriber())
+        .unwrap();
+    until(&mut p, |i| *i == Incoming::Synced { reg: watch });
+    drop(hub);
+    until(&mut p, lost);
+    let _hub = run(&addr, owner());
+    until(&mut p, connected);
+    // the peer is the owner again, and its change comes with the same number
+    p.merge("main", "/svc/x", "1", false).unwrap();
+    until(
+        &mut p,
+        |i| matches!(i, Incoming::Change { reg, yaml: Some(_), .. } if *reg == own),
+    );
+    let mut q = peer(&addr, "q");
+    q.register("main", "/other", Registration::owner(0))
+        .unwrap();
+    q.merge("main", "/other/y", "2", false).unwrap();
+    until(
+        &mut p,
+        |i| matches!(i, Incoming::Change { reg, yaml: Some(_), .. } if *reg == watch),
+    );
+    // the numbers that the program holds end the registrations
+    p.unregister(own).unwrap();
+    p.unregister(watch).unwrap();
+    assert_eq!(code(p.merge("main", "/svc/x", "2", false)), "not_owner");
+    assert_eq!(code(p.unregister(own)), "bad_value");
+    // a new registration does not get a number that was in use
+    let new = p.register("main", "/svc", Registration::owner(0)).unwrap();
+    assert!(new != own && new != watch, "{new}");
+}
+
+#[test]
+fn one_registration_with_the_two_roles_and_local_data_is_restored() {
+    let addr = address();
+    let hub = run(&addr, owner());
+    let mut p = again(&addr, "p");
+    let both = Registration {
+        subscriber: true,
+        local: true,
+        ..Registration::owner(0)
+    };
+    let own = p.register("main", "/svc", both).unwrap();
+    p.merge("main", "/svc/x", "1", false).unwrap();
+    until(
+        &mut p,
+        |i| matches!(i, Incoming::Change { reg, .. } if *reg == own),
+    );
+    drop(hub);
+    until(&mut p, lost);
+    // the peer holds the data of its owner registration, so it can write without the hub
+    p.merge("main", "/svc/x", "2", false).unwrap();
+    let _hub = run(&addr, owner());
+    until(&mut p, connected);
+    let local = p.read("main", "/svc").unwrap();
+    assert!(format!("{local:?}").contains("x: 2"), "{local:?}");
+    let mut q = peer(&addr, "q");
+    let stored = q.get("main", "/svc").unwrap();
+    assert!(format!("{stored:?}").contains("x: 2"), "{stored:?}");
+    // the peer is the owner again: another peer cannot write there
+    assert_eq!(code(q.merge("main", "/svc/x", "3", false)), "not_owner");
 }

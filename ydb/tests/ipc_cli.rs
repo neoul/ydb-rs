@@ -131,7 +131,7 @@ fn put_get_find_and_delete_through_a_hub() {
 fn a_peer_that_does_not_own_the_path_is_refused() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    // `serve` holds the claim
+    // `serve` holds the owner registration
     let mut s = Command::new(env!("CARGO_BIN_EXE_ypeer"))
         .args(["--addr", &d.sock(), "serve", "/svc", "--count", "1"])
         .stdout(Stdio::null())
@@ -439,7 +439,7 @@ fn get_warns_about_stale_data_on_standard_error() {
 }
 
 #[test]
-fn any_datastore_is_written_without_a_claim_and_locked_by_a_command() {
+fn any_datastore_is_written_without_a_owner_and_locked_by_a_command() {
     use std::io::BufRead;
     let d = Dir::new();
     let _h = hub(&d, &["-D", "running:write_permission=any"]);

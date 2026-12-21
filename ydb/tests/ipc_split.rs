@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreSpec, HubOptions, HubServer, Incoming, Peer, PeerOptions, SchemaSpec, SubOptions,
+    DatastoreSpec, HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration, SchemaSpec,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -142,7 +142,7 @@ fn text(start: &str, len: usize) -> String {
 /// Data without a schema: lists that paths make, a list in a list, sequences without keys,
 /// an empty mapping and a deep branch.
 fn write_plain(p: &mut Peer) {
-    p.claim("main", "/", 0, "stale").unwrap();
+    p.register("main", "/", Registration::owner(0)).unwrap();
     for i in 0..30 {
         let at = format!("/a/if[name=e{i}]");
         p.merge("main", &format!("{at}/mtu"), "1500", false)
@@ -203,8 +203,26 @@ fn the_content_of_now_in_parts_is_the_content_in_one_message_without_a_schema() 
     let mut p = hub.peer("p");
     write_plain(&mut p);
     let (mut whole, mut parts) = (hub.peer("whole"), hub.small("parts"));
-    whole.subscribe("main", "/**", SubOptions::local()).unwrap();
-    parts.subscribe("main", "/**", SubOptions::local()).unwrap();
+    whole
+        .register(
+            "main",
+            "/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
+    parts
+        .register(
+            "main",
+            "/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     assert_eq!(changes_until_synced(&mut whole), 1);
     assert!(changes_until_synced(&mut parts) > 10);
     same(&mut whole, &mut parts, "main", &PLAIN_PATHS);
@@ -274,10 +292,24 @@ fn the_content_of_now_in_parts_is_the_content_in_one_message_with_a_schema() {
     write_schema(&mut w);
     let (mut whole, mut parts) = (hub.peer("whole"), hub.small("parts"));
     whole
-        .subscribe("running", "/**", SubOptions::local())
+        .register(
+            "running",
+            "/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
         .unwrap();
     parts
-        .subscribe("running", "/**", SubOptions::local())
+        .register(
+            "running",
+            "/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
         .unwrap();
     assert_eq!(changes_until_synced(&mut whole), 1);
     assert!(changes_until_synced(&mut parts) > 10);
@@ -288,12 +320,30 @@ fn the_content_of_now_in_parts_is_the_content_in_one_message_with_a_schema() {
 fn a_change_that_is_larger_than_a_message_comes_in_parts() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
-    p.claim("main", "/", 0, "stale").unwrap();
+    p.register("main", "/", Registration::owner(0)).unwrap();
     p.merge("main", "/a/if[name=e0]/mtu", "1500", false)
         .unwrap();
     let (mut whole, mut parts) = (hub.peer("whole"), hub.small("parts"));
-    whole.subscribe("main", "/**", SubOptions::local()).unwrap();
-    parts.subscribe("main", "/**", SubOptions::local()).unwrap();
+    whole
+        .register(
+            "main",
+            "/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
+    parts
+        .register(
+            "main",
+            "/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     assert_eq!(changes_until_synced(&mut whole), 1);
     assert_eq!(changes_until_synced(&mut parts), 1);
     let entries: Vec<String> = (0..40)
@@ -341,7 +391,7 @@ fn a_change_that_is_larger_than_a_message_comes_in_parts() {
 fn a_value_that_is_larger_than_a_message_after_other_parts_sends_no_part() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
-    p.claim("main", "/", 0, "stale").unwrap();
+    p.register("main", "/", Registration::owner(0)).unwrap();
     // members that fill some parts, then one that no part can hold
     for i in 0..4 {
         p.merge("main", &format!("/a/m{i}"), &text("v", SMALL / 2), false)
@@ -350,7 +400,7 @@ fn a_value_that_is_larger_than_a_message_after_other_parts_sends_no_part() {
     p.merge("main", "/a/z", &text("v", 2 * SMALL), false)
         .unwrap();
     let mut parts = hub.small("parts");
-    let _ = parts.subscribe("main", "/**", SubOptions::default());
+    let _ = parts.register("main", "/**", Registration::subscriber());
     let mut changes = 0;
     let end = Instant::now() + Duration::from_secs(10);
     // the events that came before the end of the connection, then the error
@@ -374,18 +424,34 @@ fn a_value_that_is_larger_than_a_message_after_other_parts_sends_no_part() {
 fn a_value_that_is_larger_than_a_message_ends_the_connection() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
-    p.claim("main", "/", 0, "stale").unwrap();
+    p.register("main", "/", Registration::owner(0)).unwrap();
     p.merge("main", "/a/small", "1", false).unwrap();
     p.merge("main", "/a/large", &text("v", 2 * SMALL), false)
         .unwrap();
     let mut parts = hub.small("parts");
     // no part of the content can hold the value
-    let _ = parts.subscribe("main", "/**", SubOptions::local());
+    let _ = parts.register(
+        "main",
+        "/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    );
     assert!(parts.get("main", "/a/small").is_err());
     assert!(!parts.connected());
     // a peer that reads a larger message gets it
     let mut whole = hub.peer("whole");
-    whole.subscribe("main", "/**", SubOptions::local()).unwrap();
+    whole
+        .register(
+            "main",
+            "/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
     let got = local(&mut whole, "main", "/a/large").unwrap();
     assert_eq!(got.trim().len(), 2 * SMALL + 2);
 }

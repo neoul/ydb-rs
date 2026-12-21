@@ -41,7 +41,7 @@ ydb stack은 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 | peer | hub에 연결한 프로그램입니다. |
 | provider | 어떤 path를 맡아 데이터를 쓰고 요청에 답하는 peer의 역할입니다. |
 | consumer | 데이터를 읽거나 구독하고 동작을 요청하는 peer의 역할입니다. 한 peer가 두 역할을 다 가질 수 있습니다. |
-| claim | provider가 "이 path는 내가 맡는다"고 hub에 알리는 선언입니다. |
+| registration | peer가 한 path에서 맡는 역할을 `register`로 hub에 알린 것입니다. role은 `owner`(그 path를 맡아 씀)와 `subscriber`(변경을 받음)입니다. |
 | daemon | 장비 안에서 계속 실행되며 한 가지 기능(protocol 등)을 담당하는 프로그램입니다. |
 | HAL | 하드웨어를 다루는 공통 interface(Hardware Abstraction Layer)입니다. |
 
@@ -50,7 +50,7 @@ ydb stack은 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 | 용어 | 뜻 |
 |---|---|
 | datastore | hub가 이름을 붙여 보관하는 data tree 하나입니다. write permission과 schema(선택)를 가집니다. |
-| write permission | `owner`는 path를 claim한 provider만 씁니다. `any`는 허용된 모든 peer가 씁니다. |
+| write permission | `owner`는 path의 owner로 등록한 provider만 씁니다. `any`는 허용된 모든 peer가 씁니다. |
 | `running` | 장비에 적용하려는 현재 설정입니다. |
 | `candidate` | `running`에 넣기 전에 설정을 미리 고쳐 보는 곳입니다. |
 | `operational` | 장비가 지금 실제로 사용하는 설정과 상태입니다. |
@@ -63,7 +63,7 @@ ydb stack은 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 | 용어 | 뜻 |
 |---|---|
 | `get` | 데이터를 한 번 읽습니다. |
-| `subscribe` | 현재 내용을 받고, 그 뒤의 변경을 계속 받습니다. |
+| `register` | path에서 맡는 role을 알립니다. `subscriber`는 현재 내용을 받고 그 뒤의 변경을 계속 받습니다. `owner`는 그 path에 씁니다. |
 | `edit` | 데이터를 쓰거나 지웁니다. 여러 변경은 모두 반영되거나 하나도 반영되지 않습니다. |
 | `commit` / `discard` | `candidate`의 내용을 `running`에 반영하거나 버립니다. |
 | lock | `any` datastore를 한 peer만 고칠 수 있게 잠급니다. |
@@ -136,7 +136,7 @@ hub는 library이므로 `netconfd`, `gnmid`, `restconfd`가 hub를 안에 가질
   다른 peer와 같은 방법으로 active hub에 보냅니다.
 - active는 saved data 디렉터리의 lock(`flock`)으로 정합니다. active가 멈추면 standby 하나가
   lock을 얻고, 디렉터리에서 `running`을 읽어 hub를 시작합니다.
-- `operational`은 복사하지 않습니다. provider가 다시 연결해 claim하고 다시 씁니다.
+- `operational`은 복사하지 않습니다. provider가 다시 연결해 owner로 등록하고 다시 씁니다.
 - 아직 제안이며 만들지 않았습니다. 자세한 내용과 열린 항목은
   [redundancy-design.md](https://github.com/neoul/ydb-rs/blob/main/docs/redundancy-design.md)에 있습니다.
 

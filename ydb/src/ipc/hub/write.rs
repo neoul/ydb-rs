@@ -4,12 +4,13 @@ use super::*;
 use crate::error::ErrorDetail;
 use crate::ipc::message::Fault;
 use crate::ipc::op::Change;
-use claims::Zone;
+use owner_regs::Zone;
 use path::starts_with;
 use store::{Entry, Guard};
 
 impl Hub {
-    /// The owner check of an edit or an event. With `below`, a claim of another peer below
+    /// The owner check of an edit or an event. With `below`, an owner registration of another peer
+    /// below
     /// the path refuses too. An edit does not use it: the store keeps the data of other
     /// owners (docs/write-ownership-design.md).
     pub(super) fn may_write(
@@ -27,10 +28,10 @@ impl Hub {
                 ..ErrorDetail::default()
             })),
         };
-        match self.claims.owner(datastore, path) {
-            None => Err(refuse("no provider claims this path")),
+        match self.owner_regs.owner(datastore, path) {
+            None => Err(refuse("no provider owns this path")),
             Some(o) if o.peer != peer => Err(refuse("owned by another peer")),
-            Some(_) if below && self.claims.foreign_below(peer, datastore, path) => {
+            Some(_) if below && self.owner_regs.foreign_below(peer, datastore, path) => {
                 Err(refuse("another peer owns data below this path"))
             }
             Some(_) => Ok(()),
@@ -106,10 +107,11 @@ impl Hub {
         now: Instant,
     ) -> Result<bool, Fault> {
         let s = self.stores.get_mut(datastore).expect("known datastore");
-        let claims = &self.claims;
-        // most edits have no claim of another peer below their paths
-        let owner = owner
-            .filter(|(peer, _)| claims.others_below(peer, datastore, list.iter().map(|e| &e.1)));
+        let owner_regs = &self.owner_regs;
+        // most edits have no owner registration of another peer below their paths
+        let owner = owner.filter(|(peer, _)| {
+            owner_regs.others_below(peer, datastore, list.iter().map(|e| &e.1))
+        });
         let Some((peer, ignore)) = owner else {
             let done = s.edit_owned(list, None, before_edit).map_err(refused)?;
             let changed = !done.is_empty();
@@ -118,7 +120,7 @@ impl Hub {
             }
             return Ok(changed);
         };
-        let zones = claims.zones(peer, datastore);
+        let zones = owner_regs.zones(peer, datastore);
         let zone = |path: &[String]| zones.zone(path);
         // the paths with the data of another owner below them
         let above: Vec<&Vec<String>> = list

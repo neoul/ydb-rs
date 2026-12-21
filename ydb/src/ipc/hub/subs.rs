@@ -45,6 +45,11 @@ impl Subs {
         self.list.len() != n
     }
 
+    /// True if the connection has a subscription with this id.
+    pub(crate) fn has(&self, conn: u64, id: u64) -> bool {
+        self.list.iter().any(|s| s.conn == conn && s.id == id)
+    }
+
     pub(crate) fn remove_conn(&mut self, conn: u64) {
         self.list.retain(|s| s.conn != conn);
     }

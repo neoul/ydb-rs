@@ -1,4 +1,5 @@
-//! Fresh data for a `get` (docs/pull-read-design.md): the hub asks the owners whose claims
+//! Fresh data for a `get` (docs/pull-read-design.md): the hub asks the owners whose owner
+//! registrations
 //! have `refresh_ms`, waits for their answers, then reads its datastore.
 
 use std::collections::HashMap;
@@ -12,7 +13,7 @@ struct Flight {
     datastore: String,
     path: Vec<String>,
     deadline: Instant,
-    /// The interval of the claim.
+    /// The interval of the owner registration.
     interval: Duration,
 }
 
@@ -36,7 +37,7 @@ pub(crate) struct Refreshes {
     flights: HashMap<u64, Flight>,
     waiting: Vec<Waiting>,
     /// (owner, datastore, path): when the last refresh of the path ended, and the interval
-    /// of its claim.
+    /// of its owner registration.
     ended: HashMap<(String, String, Vec<String>), (Instant, Duration)>,
 }
 
@@ -50,7 +51,7 @@ fn deeper(refreshed: &[String], read: &[String]) -> Vec<String> {
     }
 }
 
-/// A claim to ask: the owner, its connection, the path to refresh and the interval.
+/// An owner registration to ask: the owner, its connection, the path to refresh and the interval.
 struct Target {
     owner: String,
     owner_conn: u64,
@@ -97,24 +98,25 @@ impl Refreshes {
 }
 
 impl Hub {
-    /// The claims to ask for a `get` at `p`: the owner of `p`, and each owner of a path
-    /// below it. Only a claim with `refresh_ms` that owns its path counts.
+    /// The owner registrations to ask for a `get` at `p`: the owner of `p`, and each owner of a
+    /// path
+    /// below it. Only an owner registration with `refresh_ms` that owns its path counts.
     fn refresh_targets(&self, datastore: &str, p: &[String]) -> Vec<Target> {
         let min = self.cfg.refresh_min_ms;
-        let mut claims = Vec::new();
-        if let Some(c) = self.claims.owner(datastore, p) {
-            claims.push((c, p.to_vec()));
+        let mut owner_regs = Vec::new();
+        if let Some(c) = self.owner_regs.owner(datastore, p) {
+            owner_regs.push((c, p.to_vec()));
         }
-        for c in self.claims.below(datastore, p) {
+        for c in self.owner_regs.below(datastore, p) {
             let owns = self
-                .claims
+                .owner_regs
                 .owner(datastore, &c.path)
                 .is_some_and(|o| o.peer == c.peer && o.path == c.path);
             if owns {
-                claims.push((c, c.path.clone()));
+                owner_regs.push((c, c.path.clone()));
             }
         }
-        claims
+        owner_regs
             .into_iter()
             .filter_map(|(c, path)| {
                 let ms = c.refresh_ms?;

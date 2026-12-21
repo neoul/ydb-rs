@@ -22,15 +22,15 @@ class EventTest(HubTest):
 
     def test_subscribe(self):
         p, ui = self.peer("p"), self.peer("ui")
-        p.claim("main", "/x", on_lost="stale")
+        p.register("main", "/x", owner=True, handles=["call"])
         with self.assertRaises(ydbx.Remote):
-            ui.subscribe("main", "bad")
-        sub = ui.subscribe("main", "/x/**")
-        self.assertEqual(self.next(ui, "synced").sub, sub)
+            ui.register("main", "bad", subscriber=True)
+        sub = ui.register("main", "/x/**", subscriber=True)
+        self.assertEqual(self.next(ui, "synced").reg, sub)
         self.assertEqual(select.select([ui], [], [], 0.1)[0], [])
         p.merge("main", "/x/y", "1")
         e = self.next(ui, "change")
-        self.assertEqual((e.sub, e.path, e.yaml.strip()), (sub, "/x/y", "1"))
+        self.assertEqual((e.reg, e.path, e.yaml.strip()), (sub, "/x/y", "1"))
         p.delete("main", "/x/y")
         self.assertIsNone(self.next(ui, "change").yaml)
         p.event("main", "/x", "alarm")
@@ -41,14 +41,14 @@ class EventTest(HubTest):
         p.close()
         self.assertIn("/x", self.next(ui, "stale").path)
         self.assertTrue(ui.get("main", "/x/s").stale)
-        ui.unsubscribe(sub)
+        ui.unregister(sub)
         with self.assertRaises(ydbx.Remote):
-            ui.unsubscribe(sub)
+            ui.unregister(sub)
 
     def test_a_change_that_is_larger_than_a_message_comes_in_parts(self):
         p, small = self.peer("p"), self.peer("small", max_frame=1024)
-        p.claim("main", "/x", on_lost="stale")
-        sub = small.subscribe("main", "/x/**", initial=False)
+        p.register("main", "/x", owner=True, handles=["call"])
+        sub = small.register("main", "/x/**", subscriber=True, initial=False)
         yaml = "{" + ", ".join(f"k{i}: v{i:040d}" for i in range(40)) + "}"
         p.merge("main", "/x/big", yaml)
         # some parts can come in one poll
@@ -59,7 +59,7 @@ class EventTest(HubTest):
             parts.extend(small.poll())
         self.assertEqual({e.kind for e in parts}, {"change"})
         self.assertGreater(len(parts), 1)
-        self.assertEqual({e.sub for e in parts}, {sub})
+        self.assertEqual({e.reg for e in parts}, {sub})
         self.assertEqual([e.more for e in parts], [True] * (len(parts) - 1) + [False])
         # the parts have all the values
         self.assertEqual(sum(e.yaml.count(": v") for e in parts), 40)
@@ -77,13 +77,16 @@ class EventTest(HubTest):
 
     def test_a_get_asks_the_provider_for_fresh_data(self):
         p, ui = self.peer("p"), self.peer("ui")
+        # an owner that gives fresh data states the time
         with self.assertRaises(ydbx.Remote):
-            p.claim_refresh("main", "/stats", every=0)
-        p.claim_refresh("main", "/stats", every=0.001)
-        # in start, None is no refresh. 0 and less are refused, not a refresh of 1 ms.
-        for bad in (0, -1):
-            with self.assertRaises(ydbx.Invalid):
-                p.start("claim", "main", "/neg", refresh=bad)
+            p.register("main", "/stats", owner=True, handles=["refresh"])
+        # a time is only for an owner that gives fresh data
+        with self.assertRaises(ydbx.Remote):
+            p.register("main", "/stats", owner=True, refresh=0.005)
+        p.register("main", "/stats", owner=True, handles=["refresh"], refresh=0.001)
+        # a negative time is refused, not a very long one
+        with self.assertRaises(ydbx.Invalid):
+            p.start("register", "main", "/neg", owner=True, handles=["refresh"], refresh=-1)
 
         def provide():
             for answer in ("fresh", "refuse"):
@@ -105,13 +108,14 @@ class EventTest(HubTest):
         t.join()
         with self.assertRaises(ydbx.Remote):
             ui.get("main", "/stats", timeout=0)
-        id = p.start("claim", "main", "/other", refresh=1.0)
+        id = p.start("register", "main", "/other", owner=True, handles=["refresh"],
+                     refresh=1.0)
         reply = self.next(p, "reply")
         self.assertEqual((reply.id, reply.reply.error), (id, None))
 
     def test_call(self):
         p, ui = self.peer("p"), self.peer("ui")
-        p.claim("main", "/x")
+        p.register("main", "/x", owner=True, handles=["call"])
         seen = []
 
         def serve():

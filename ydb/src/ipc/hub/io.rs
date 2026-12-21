@@ -35,7 +35,7 @@ pub(super) enum Cmd {
 /// What a thread for the sockets tells the thread of the hub.
 pub(super) enum Event {
     /// A message arrived.
-    Arrived(u64, Arrived),
+    Arrived(u64, Box<Arrived>),
     /// The connection is closed.
     Dead(u64),
 }
@@ -344,7 +344,7 @@ impl Worker {
                 true => Arrived::Read(read_message(&m, limit)),
                 false => Arrived::Bytes(m),
             };
-            if !self.give(Event::Arrived(conn, arrived)) {
+            if !self.give(Event::Arrived(conn, Box::new(arrived))) {
                 return false;
             }
         }

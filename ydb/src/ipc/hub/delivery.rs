@@ -29,7 +29,7 @@ impl Hub {
                 path: self.shown(datastore, &p),
                 payload: payload.clone(),
             };
-            let m = Message::Notify { sub, notice };
+            let m = Message::Notify { reg: sub, notice };
             self.send(out, conn, &m, now);
         }
         Ok(())
@@ -67,7 +67,9 @@ impl Hub {
                 format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}"),
             );
         }
-        let Some(owner) = self.claims.owner(datastore, &p).map(|c| c.peer.clone()) else {
+        // an owner that does not handle a `call` is no owner for it (docs/register-design.md)
+        let owner = self.owner_regs.owner(datastore, &p).filter(|c| c.calls);
+        let Some(owner) = owner.map(|c| c.peer.clone()) else {
             return refuse(
                 self,
                 out,

@@ -34,15 +34,15 @@ int main() {
     options.reconnect = true;
     ydbx::Peer p(hub.addr, "p", options);
     CHECK(p.connected() && plain.connected());
-    p.claim("main", "/x");
-    p.subscribe("main", "/x/**", ydbx::SubOptions::with_local());
+    p.register_("main", "/x", as_owner());
+    p.register_("main", "/x/**", as_subscriber(true, true));
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
-    // two claims on one path: the second one learns that it is not the owner
-    p.claim("main", "/y", 10, ydbx::OnLost::Stale, false);
+    // two owners of one path: the second one learns that it waits
+    p.register_("main", "/y", as_owner(10, ydbx::OnLost::Stale, false));
     auto backup = std::make_unique<ydbx::Peer>(hub.addr, "backup", options);
-    backup->claim("main", "/y", 5);
+    backup->register_("main", "/y", as_owner(5));
     const auto behind = wait_for(*backup, ydbx::Kind::Owner);
-    CHECK(!behind.owner && behind.datastore == "main" && behind.path == "/y");
+    CHECK(behind.state == ydbx::OwnerState::Waiting && behind.datastore == "main" && behind.path == "/y");
     // a call that the peer does not answer
     ydbx::Request asked{ydbx::RequestKind::Call};
     asked.datastore = "main";
@@ -71,14 +71,14 @@ int main() {
     CHECK(!plain.connected());
 
     hub.start();
-    // the backup connects first, and the claim without preempt does not take /y back
+    // the backup connects first, and the owner without preempt does not take /y back
     wait_for(*backup, ydbx::Kind::Connected);
-    CHECK(!wait_for(p, ydbx::Kind::Owner).owner);
+    CHECK(wait_for(p, ydbx::Kind::Owner).state == ydbx::OwnerState::Waiting);
     wait_for(p, ydbx::Kind::Connected);
     THROWS(p.merge("main", "/y/v", "1"), ydbx::Remote, "not_owner");
     backup->merge("main", "/y/v", "2");
     backup.reset();
-    CHECK(wait_for(p, ydbx::Kind::Owner).owner);
+    CHECK(wait_for(p, ydbx::Kind::Owner).state == ydbx::OwnerState::First);
     p.merge("main", "/y/v", "1");
     CHECK(p.connected() && !p.id().empty());
     CHECK(p.get("main", "/x/if[name=e0]/mtu").yaml->find("9000") != std::string::npos);

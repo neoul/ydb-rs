@@ -35,7 +35,9 @@ int main(int argc, char **argv) {
     ydbx_content_free(content);
 
     uint64_t sub = 0;
-    check(ydbx_subscribe(peer, "main", "/demo/**", YDBX_NO_INITIAL, &sub), "subscribe");
+    ydbx_registration subscriber = {.roles = YDBX_ROLE_SUBSCRIBER,
+                                    .flags = YDBX_REG_NO_INITIAL};
+    check(ydbx_register(peer, "main", "/demo/**", &subscriber, &sub), "register");
 
     char *reply = NULL;
     check(ydbx_call(peer, "main", "/demo", "5", 5000, &reply), "call");

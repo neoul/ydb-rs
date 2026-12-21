@@ -55,7 +55,7 @@ Three functions are sufficient:
 | `ydbx_fd`, `ydbx_get_datastores` | no |
 | `ydbx_connect` | yes, up to the connect timeout |
 | `ydbx_close` | it writes what is not sent yet, up to 10 s |
-| `ydbx_claim`, `ydbx_get`, `ydbx_merge`, `ydbx_call` and the other request functions | yes |
+| `ydbx_register`, `ydbx_get`, `ydbx_merge`, `ydbx_call` and the other request functions | yes |
 
 A function that waits is safe in a loop, but it stops the loop until the reply arrives.
 The events that arrive during that time are not lost: the fd becomes readable for them.
@@ -96,8 +96,9 @@ event of the request ([callback-design.md](callback-design.md)):
 | 2. Send a request with its function | `r.callback = on_reply; r.arg = arg; ydbx_start(peer, &r, NULL)` | `peer.start(request, lambda)` |
 | 3. When the fd is readable | `ydbx_serve(peer, max, NULL)` | `peer.serve(max)` |
 
-- The function of a subscription also gets its changes, events, stale and synced. The
-  function of a claim also gets the owner, call, refresh and cancelled events at its path.
+- The function of a registration also gets its change, event, stale, synced and owner
+  events. The function of an owner also gets the call, refresh and cancelled events at its
+  path.
 - `max` is the most events in one call (0: all). The fd stays readable for the rest.
 - A call or a refresh that no function gets is answered with `no_handler`
   ([errors.md](errors.md)).
@@ -124,7 +125,7 @@ peer, then send again.
 2. A later `ydbx_poll` fails with `YDBX_NOT_CONNECTED`.
 3. Remove the fd from the loop and close the peer.
 
-To continue, connect a new peer, add its fd, and claim and subscribe again.
+To continue, connect a new peer, add its fd, and register again.
 
 ## C: `epoll`
 

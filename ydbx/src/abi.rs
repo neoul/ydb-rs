@@ -2,11 +2,15 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 
-pub const YDBX_ABI_VERSION: u32 = 8;
+pub const YDBX_ABI_VERSION: u32 = 9;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
-pub const YDBX_LOCAL: u32 = 2;
-pub const YDBX_NO_INITIAL: u32 = 4;
-pub const YDBX_NO_PREEMPT: u32 = 8;
+pub const YDBX_ROLE_SUBSCRIBER: u32 = 1;
+pub const YDBX_ROLE_OWNER: u32 = 2;
+pub const YDBX_HANDLE_CALL: u32 = 1;
+pub const YDBX_HANDLE_REFRESH: u32 = 2;
+pub const YDBX_REG_LOCAL: u32 = 2;
+pub const YDBX_REG_NO_INITIAL: u32 = 4;
+pub const YDBX_REG_NO_PREEMPT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,8 +46,8 @@ pub enum ydbx_event_kind {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ydbx_request_kind {
-    YDBX_REQ_CLAIM,
-    YDBX_REQ_UNCLAIM,
+    YDBX_REQ_REGISTER,
+    YDBX_REQ_UNREGISTER,
     YDBX_REQ_LOCK,
     YDBX_REQ_UNLOCK,
     YDBX_REQ_COMMIT,
@@ -51,8 +55,6 @@ pub enum ydbx_request_kind {
     YDBX_REQ_VALIDATE,
     YDBX_REQ_EDIT,
     YDBX_REQ_EVENT,
-    YDBX_REQ_SUBSCRIBE,
-    YDBX_REQ_UNSUBSCRIBE,
     YDBX_REQ_GET,
     YDBX_REQ_CALL,
     YDBX_REQ_LIST_PEERS,
@@ -68,21 +70,29 @@ pub enum ydbx_answer {
 }
 
 #[repr(C)]
+pub struct ydbx_registration {
+    pub roles: u32,
+    pub handles: u32,
+    pub priority: i64,
+    pub on_lost: *const c_char,
+    pub flags: u32,
+    pub refresh_ms: u64,
+}
+
+#[repr(C)]
 pub struct ydbx_request {
     pub kind: c_int,
     pub datastore: *const c_char,
     pub path: *const c_char,
     pub yaml: *const c_char,
     pub name: *const c_char,
-    pub priority: i64,
-    pub on_lost: c_int,
+    pub registration: *const ydbx_registration,
     pub changes: *const ydbx_change,
     pub change_count: usize,
     pub if_version: *const c_char,
     pub flags: c_uint,
-    pub sub: u64,
+    pub reg: u64,
     pub timeout_ms: u64,
-    pub refresh_ms: u64,
     pub callback: ydbx_callback,
     pub arg: *mut c_void,
 }
@@ -143,7 +153,7 @@ pub struct ydbx_content {
 #[repr(C)]
 pub struct ydbx_event {
     pub kind: ydbx_event_kind,
-    pub sub: u64,
+    pub reg: u64,
     pub id: u64,
     pub timeout_ms: u64,
     pub from: *const c_char,
@@ -153,7 +163,7 @@ pub struct ydbx_event {
     pub code: *const c_char,
     pub message: *const c_char,
     pub reply: *const ydbx_reply,
-    pub owner: c_int,
+    pub state: c_int,
     pub more: c_int,
 }
 

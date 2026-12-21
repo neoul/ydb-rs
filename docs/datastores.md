@@ -85,8 +85,8 @@ permitted peer writes: the user or the client that manages the device.
 
 | | `owner` | `any` |
 |---|---|---|
-| Who writes | the owner of the path, by a claim | each permitted peer |
-| Conflicts | claim and priority | lock |
+| Who writes | the owner of the path, by an owner registration | each permitted peer |
+| Conflicts | owner registration and priority | lock |
 | Change | `edit`: all changes apply or none | `edit`: all changes apply or none |
 | Check | `syntax` (the default) | `full` YANG validation (the default) |
 | Writer lost | the data is marked stale or removed (`on_lost`) | nothing happens, the data stays |
@@ -94,11 +94,11 @@ permitted peer writes: the user or the client that manages the device.
 | Standby copy | no. Providers write again after a switch. | yes, when saved |
 
 A `call` goes to a datastore and a path. In an `owner` datastore, the hub sends it to the peer
-that claimed the path, with the deadline and the errors `no_owner`, `owner_lost` and `timeout`.
+that owns the path, with the deadline and the errors `no_owner`, `owner_lost` and `timeout`.
 Operations such as
 `commit` or `lock` of an `any` datastore are answered by the hub itself.
 
-Example. `operational` is `owner`. The interface daemon claims
+Example. `operational` is `owner`. The interface daemon registers as owner of
 `/interfaces/interface[name=eth0]/state` and writes `oper-status: up`. `netconfd` cannot write
 there. If the daemon stops, the value is marked stale. `running` is `any`. A NETCONF user
 writes `enabled: false` with `edit-config`. If user A holds the lock, user B cannot write. If
@@ -126,8 +126,8 @@ The datastore names are examples.
 | RESTCONF `POST` of data, `PUT`, `PATCH`, `DELETE` (§4.4 to §4.7) | one `edit` of `running`: `create`, `replace`, `merge`, `delete` |
 | RESTCONF `PUT` of the datastore (§4.5) | not built, as `<copy-config>` (O1) |
 | RESTCONF `POST` of an operation or an action (§3.6) | a `call` |
-| RESTCONF event stream (§6) | `subscribe`. `restconfd` sends Server-Sent Events. |
-| gNMI `Subscribe` and NETCONF notifications | `subscribe` in the needed datastores |
+| RESTCONF event stream (§6) | `register` as a subscriber. `restconfd` sends Server-Sent Events. |
+| gNMI `Subscribe` and NETCONF notifications | `register` as a subscriber in the needed datastores |
 | CLI command | `edit`, `get` or `call`, as above |
 
 The gNMI `origin` and the hub `datastore` are different things. The `origin` selects a schema

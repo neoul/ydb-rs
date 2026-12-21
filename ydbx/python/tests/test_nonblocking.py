@@ -36,7 +36,8 @@ class NonblockingTest(HubTest):
             self.assertIsNone(reply.error, kind)
             return reply
 
-        done("claim", "main", "/x", on_lost="stale")
+        own = p.start("register", "main", "/x", owner=True, handles=["call"])
+        self.assertIsNone(self.reply(p, own).error)
         done("edit", "main", changes=[ydbx.Change("merge", "/x/y", "1")])
         done("event", "main", "/x", yaml="alarm")
         done("lock", "shared")
@@ -46,11 +47,11 @@ class NonblockingTest(HubTest):
         done("discard", "candidate")
         self.assertEqual(done("get", "main", "/x/y").content.yaml.strip(), "1")
         self.assertEqual([s.id for s in done("list_peers", name="ui").peers], [ui.id])
-        sub = ui.start("subscribe", "main", "/x/**")
+        sub = ui.start("register", "main", "/x/**", subscriber=True)
         self.assertIsNone(self.reply(ui, sub).error)
-        self.assertEqual(self.next(ui, "synced").sub, sub)
-        self.assertIsNone(self.reply(ui, ui.start("unsubscribe", sub=sub)).error)
-        done("unclaim", "main", "/x")
+        self.assertEqual(self.next(ui, "synced").reg, sub)
+        self.assertIsNone(self.reply(ui, ui.start("unregister", reg=sub)).error)
+        done("unregister", reg=own)
 
         error = self.reply(p, p.start("unlock", "shared")).error
         self.assertIsInstance(error, ydbx.Remote)
@@ -58,7 +59,7 @@ class NonblockingTest(HubTest):
 
     def test_calls_run_at_once_and_can_be_cancelled(self):
         p, ui = self.p, self.ui
-        p.claim("main", "/x")
+        p.register("main", "/x", owner=True, handles=["call"])
         first = ui.start("call", "main", "/x", yaml="a")
         second = ui.start("call", "main", "/x", yaml="b")
         one, two = self.next(p, "call"), self.next(p, "call")
@@ -82,7 +83,7 @@ class NonblockingTest(HubTest):
         with self.assertRaises(ydbx.Invalid):
             ui.start("get", path="/x")
         with self.assertRaises(ydbx.Invalid):
-            ui.start("claim", "main", "/x", on_lost="nonsense")
+            ui.start("register", "main", "/x", owner=True, on_lost="nonsense")
         id = ui.start("get", "main", "/x")
         with self.assertRaises(ydbx.Invalid):
             ui.cancel(id)

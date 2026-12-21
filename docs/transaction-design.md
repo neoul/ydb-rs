@@ -114,7 +114,7 @@ a connection. A message with `datastore: candidate` works in that transaction.
 
 | Now | With transactions |
 |---|---|
-| `edit`, `get`, `subscribe` of `candidate` | the same messages, in the shared transaction |
+| `edit`, `get`, `register` of `candidate` | the same messages, in the shared transaction |
 | `commit` and `discard` of `candidate` | the commit and the discard of the shared transaction. After each of them the hub opens it again. |
 | `lock` of `candidate` | as now |
 | a candidate without changes follows `running` | a transaction without an edit follows the datastore |
@@ -134,12 +134,12 @@ goes away.
   changed ([ipc-design.md](ipc-design.md), "Versions").
 - A limit for the open transactions of one peer, and a time limit for an open transaction.
 - A transaction for more than one datastore.
-- `subscribe` to the content of a transaction of one client.
+- A subscription to the content of a transaction of one client.
 - The number `txn` as the version of the datastore
   ([change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
   of ydb-stack).
 - Confirmed commit (RFC 6241 §8.4) is not read. A transaction with a time limit after `applies`
   can be its base.
 - The functions of `Peer`, `ypeer` and the bindings.
-- The order of the work: [register-plan.md](register-plan.md), then the transaction of one step
+- The order of the work: the transaction of one step
   with `check` and `apply`, then `begin`, then the candidate on it.

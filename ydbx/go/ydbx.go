@@ -82,8 +82,8 @@ type Options struct {
 	Lease                  time.Duration // 0: the hub decides
 	ConnectTimeout         time.Duration // 0: 5 s
 	MaxFrame               int           // 0: 16 MiB
-	// Reconnect makes the peer connect again after the connection is lost. It claims and
-	// subscribes again, and writes the data of its claims again from its local data.
+	// Reconnect makes the peer connect again after the connection is lost. It registers
+	// again, and writes the data of its owners again from its local data.
 	// Events gives Lost and Connected, and stays open.
 	Reconnect bool
 	// SendQueue is the most bytes that wait to go to the hub (0: 128 MiB). A request that
@@ -91,8 +91,8 @@ type Options struct {
 	SendQueue int
 }
 
-// OnLost tells what happens to claimed data when the peer is lost. The zero value is
-// OnLostStale, as in the other languages. The numbers are not the numbers of the C library.
+// OnLost tells what the hub does with the data of an owner that is lost. The zero value is
+// OnLostStale, as in the other languages.
 type OnLost int
 
 const (
@@ -101,17 +101,93 @@ const (
 	OnLostKeep
 )
 
-// c gives the value of the C library. An unknown value stays unknown there.
-func (o OnLost) c() C.int {
+// name gives the name for the C library. An unknown value has a name that the library
+// refuses.
+func (o OnLost) name() string {
 	switch o {
 	case OnLostStale:
-		return C.YDBX_ON_LOST_STALE
+		return "stale"
 	case OnLostRemove:
-		return C.YDBX_ON_LOST_REMOVE
+		return "remove"
 	case OnLostKeep:
-		return C.YDBX_ON_LOST_KEEP
+		return "keep"
 	}
-	return -1
+	return "unknown"
+}
+
+// Handle is a request that an owner answers.
+type Handle uint32
+
+const (
+	// HandleCall: an event of the kind Called, for a call at the path or below it.
+	HandleCall Handle = C.YDBX_HANDLE_CALL
+	// HandleRefresh: an event of the kind Refresh, for fresh data before a get.
+	HandleRefresh Handle = C.YDBX_HANDLE_REFRESH
+)
+
+// OwnerState is the state of an owner at its path.
+type OwnerState int
+
+const (
+	// OwnerWaiting: another owner with a higher priority, or an earlier one, is the first.
+	OwnerWaiting OwnerState = C.YDBX_OWNER_WAITING
+	// OwnerFirst: the peer owns the data at the path.
+	OwnerFirst OwnerState = C.YDBX_OWNER_FIRST
+)
+
+// Registration says what a peer does at a path (docs/register-design.md). The zero value
+// has no role: set Subscriber, Owner, or the two.
+type Registration struct {
+	// Subscriber: the peer gets what changes at the path, which can be a pattern.
+	Subscriber bool
+	// Owner: the peer writes the data at the path and below it.
+	Owner bool
+	// Handles lists the requests that an owner answers.
+	Handles  []Handle
+	Priority int64  // of the owners of a path, the higher priority owns the data
+	OnLost   OnLost // the zero value is OnLostStale
+	// NoPreempt: the owner that the peer registers again after a loss does not take the path
+	// from an owner that is alive. An event of the kind Owner tells the state. A hub that
+	// started a short time ago follows the priority (YDBX_REG_NO_PREEMPT of ydbx.h).
+	NoPreempt bool
+	// Refresh is for HandleRefresh: a get asks the owner for fresh data at most once in this
+	// time (docs/pull-read-design.md). An owner with HandleRefresh must give it. A time
+	// below 1 ms is 1 ms.
+	Refresh   time.Duration
+	NoInitial bool // a subscriber: no data of now, only what changes
+	Local     bool // a subscriber: keep what the pattern matches in the peer, for Read
+}
+
+// c gives the registration in C memory, because a request points at it. The caller frees
+// it. The strings are in `s`.
+func (r Registration) c(s *cstrings) (*C.ydbx_registration, error) {
+	if r.Refresh < 0 {
+		return nil, invalid("Refresh must be 0 or more")
+	}
+	size := C.size_t(unsafe.Sizeof(C.ydbx_registration{}))
+	c := (*C.ydbx_registration)(C.calloc(1, size))
+	if r.Subscriber {
+		c.roles |= C.YDBX_ROLE_SUBSCRIBER
+	}
+	if r.Owner {
+		c.roles |= C.YDBX_ROLE_OWNER
+	}
+	for _, h := range r.Handles {
+		c.handles |= C.uint32_t(h)
+	}
+	c.priority = C.int64_t(r.Priority)
+	c.on_lost = s.add(r.OnLost.name())
+	if r.Local {
+		c.flags |= C.YDBX_REG_LOCAL
+	}
+	if r.NoInitial {
+		c.flags |= C.YDBX_REG_NO_INITIAL
+	}
+	if r.NoPreempt {
+		c.flags |= C.YDBX_REG_NO_PREEMPT
+	}
+	c.refresh_ms = C.uint64_t(refreshMs(r.Refresh))
+	return c, nil
 }
 
 // Op is the operation of a Change.
@@ -178,23 +254,24 @@ const (
 	// Lost and Connected come only with Options.Reconnect.
 	Lost      Kind = C.YDBX_EVENT_LOST
 	Connected Kind = C.YDBX_EVENT_CONNECTED
-	// Owner tells the state of a claim of the peer: Event.Owner, Datastore and Path.
+	// Owner tells the state of an owner registration of the peer: Event.State, Datastore
+	// and Path.
 	Owner Kind = C.YDBX_EVENT_OWNER
 	// Refresh asks for fresh data at Path, because a peer reads it. Write the data, then
-	// answer with Respond or RespondError. Only a claim with ClaimOptions.Refresh gets it.
+	// answer with Respond or RespondError. Only an owner with HandleRefresh gets it.
 	Refresh Kind = C.YDBX_EVENT_REFRESH
 )
 
 // Event is what arrived without a call.
 type Event struct {
 	Kind            Kind
-	Sub, ID         uint64
+	Reg, ID         uint64 // Reg: the number of the registration
 	Timeout         time.Duration
 	From, Datastore string
 	Path, YAML      string
 	HasYAML         bool
 	Code, Message   string
-	Owner           bool // of the kind Owner: the peer owns Path in Datastore
+	State           OwnerState // of the kind Owner, for Path in Datastore
 	// More is of the kind Change: YAML is a part of a change that is too large for one
 	// message, and the next part comes after it. The change is complete with the first
 	// event that has false here.
@@ -205,20 +282,18 @@ type Event struct {
 type RequestKind int
 
 const (
-	ReqClaim       RequestKind = C.YDBX_REQ_CLAIM
-	ReqUnclaim     RequestKind = C.YDBX_REQ_UNCLAIM
-	ReqLock        RequestKind = C.YDBX_REQ_LOCK
-	ReqUnlock      RequestKind = C.YDBX_REQ_UNLOCK
-	ReqCommit      RequestKind = C.YDBX_REQ_COMMIT
-	ReqDiscard     RequestKind = C.YDBX_REQ_DISCARD
-	ReqValidate    RequestKind = C.YDBX_REQ_VALIDATE
-	ReqEdit        RequestKind = C.YDBX_REQ_EDIT
-	ReqEvent       RequestKind = C.YDBX_REQ_EVENT
-	ReqSubscribe   RequestKind = C.YDBX_REQ_SUBSCRIBE
-	ReqUnsubscribe RequestKind = C.YDBX_REQ_UNSUBSCRIBE
-	ReqGet         RequestKind = C.YDBX_REQ_GET
-	ReqCall        RequestKind = C.YDBX_REQ_CALL
-	ReqListPeers   RequestKind = C.YDBX_REQ_LIST_PEERS
+	ReqRegister   RequestKind = C.YDBX_REQ_REGISTER
+	ReqUnregister RequestKind = C.YDBX_REQ_UNREGISTER
+	ReqLock       RequestKind = C.YDBX_REQ_LOCK
+	ReqUnlock     RequestKind = C.YDBX_REQ_UNLOCK
+	ReqCommit     RequestKind = C.YDBX_REQ_COMMIT
+	ReqDiscard    RequestKind = C.YDBX_REQ_DISCARD
+	ReqValidate   RequestKind = C.YDBX_REQ_VALIDATE
+	ReqEdit       RequestKind = C.YDBX_REQ_EDIT
+	ReqEvent      RequestKind = C.YDBX_REQ_EVENT
+	ReqGet        RequestKind = C.YDBX_REQ_GET
+	ReqCall       RequestKind = C.YDBX_REQ_CALL
+	ReqListPeers  RequestKind = C.YDBX_REQ_LIST_PEERS
 )
 
 // Request is a request of Start. ydbx.h says which fields each kind uses. An empty YAML,
@@ -226,18 +301,13 @@ const (
 type Request struct {
 	Kind                  RequestKind
 	Datastore             string
-	Path                  string // the pattern of ReqSubscribe
+	Path                  string
 	YAML, Name, IfVersion string
-	Priority              int64
-	OnLost                OnLost // the zero value is OnLostStale
+	Registration          Registration // ReqRegister
 	Changes               []Change
 	IgnoreNotOwner        bool
-	NoPreempt             bool // ReqClaim: see ClaimOptions
-	NoInitial             bool // ReqSubscribe: no data of now
-	Local                 bool // ReqSubscribe: keep the data in the peer, for Read
-	Sub                   uint64
+	Reg                   uint64        // ReqUnregister
 	Timeout               time.Duration // ReqCall and ReqGet, 0: 5 s
-	Refresh               time.Duration // ReqClaim: see ClaimOptions
 }
 
 // Reply is the reply to a Request. Err is nil when the request did what it says.
@@ -397,12 +467,12 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				continue
 			}
 			events = append(events, Event{
-				Kind: Kind(e.kind), Sub: uint64(e.sub), ID: uint64(e.id),
+				Kind: Kind(e.kind), Reg: uint64(e.reg), ID: uint64(e.id),
 				Timeout: time.Duration(e.timeout_ms) * time.Millisecond,
 				From:    C.GoString(e.from), Datastore: C.GoString(e.datastore),
 				Path: C.GoString(e.path), YAML: C.GoString(e.yaml), HasYAML: e.yaml != nil,
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
-				Owner: e.owner != 0,
+				State: OwnerState(e.state),
 				More:  e.more != 0,
 			})
 		}
@@ -489,7 +559,7 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 }
 
 // Start sends a request and does not wait for the reply. The channel gets one Reply and
-// is then closed. The id of a ReqSubscribe is the number of the subscription.
+// is then closed. The id of a ReqRegister is the number of the registration.
 func (p *Peer) Start(r Request) (uint64, <-chan Reply, error) {
 	if r.Timeout == 0 {
 		r.Timeout = callTimeout
@@ -500,11 +570,16 @@ func (p *Peer) Start(r Request) (uint64, <-chan Reply, error) {
 // start is Start. With a timeout function, the timeout is asked when the turn comes.
 func (p *Peer) start(ctx context.Context, r Request,
 	timeout func() time.Duration) (uint64, <-chan Reply, error) {
-	if r.Refresh < 0 {
-		return 0, nil, invalid("Refresh must be 0 or more")
-	}
 	var s cstrings
 	defer s.free()
+	var registration *C.ydbx_registration
+	if r.Kind == ReqRegister {
+		var err error
+		if registration, err = r.Registration.c(&s); err != nil {
+			return 0, nil, err
+		}
+		defer C.free(unsafe.Pointer(registration))
+	}
 	// in C memory, because the request points at them
 	size := C.size_t(unsafe.Sizeof(C.ydbx_change{}))
 	changes := (*C.ydbx_change)(C.calloc(C.size_t(len(r.Changes)+1), size))
@@ -523,25 +598,14 @@ func (p *Peer) start(ctx context.Context, r Request,
 	request.yaml = s.optional(r.YAML)
 	request.name = s.optional(r.Name)
 	request.if_version = s.optional(r.IfVersion)
-	request.priority = C.int64_t(r.Priority)
-	request.on_lost = r.OnLost.c()
+	request.registration = registration
 	request.changes = changes
 	request.change_count = C.size_t(len(r.Changes))
 	if r.IgnoreNotOwner {
 		request.flags = C.YDBX_IGNORE_NOT_OWNER
 	}
-	if r.Local {
-		request.flags |= C.YDBX_LOCAL
-	}
-	if r.NoInitial {
-		request.flags |= C.YDBX_NO_INITIAL
-	}
-	if r.NoPreempt {
-		request.flags |= C.YDBX_NO_PREEMPT
-	}
-	request.sub = C.uint64_t(r.Sub)
+	request.reg = C.uint64_t(r.Reg)
 	request.timeout_ms = C.uint64_t(r.Timeout.Milliseconds())
-	request.refresh_ms = C.uint64_t(refreshMs(r.Refresh))
 	if s.bad {
 		return 0, nil, s.err()
 	}
@@ -690,55 +754,45 @@ func (p *Peer) Lease() time.Duration {
 	return p.lease
 }
 
-// Claim makes this peer the owner of the data under path. If another provider is the
-// owner, an event of the kind Owner tells it.
-func (p *Peer) Claim(datastore, path string, priority int64, onLost OnLost) error {
-	return p.ClaimWith(datastore, path, ClaimOptions{Priority: priority, OnLost: onLost})
+// Register says what the peer does at path. The number that comes back tags the events of
+// the registration, and Unregister takes it. With Owner, the peer writes the data at path
+// and below it. If another owner is the first, an event of the kind Owner tells it. With
+// Subscriber, the peer gets the changes and events that match path, which can be a
+// pattern. The data of now comes first, then Synced, unless NoInitial is set. With Local,
+// the peer also keeps the data: the data of now always comes first then, and two local
+// registrations must not be able to have the same data.
+func (p *Peer) Register(datastore, path string, r Registration) (uint64, error) {
+	var s cstrings
+	defer s.free()
+	registration, err := r.c(&s)
+	if err != nil {
+		return 0, err
+	}
+	defer C.free(unsafe.Pointer(registration))
+	d, at := s.add(datastore), s.add(path)
+	if s.bad {
+		return 0, s.err()
+	}
+	var reg C.uint64_t
+	err = p.do(func(peer *C.ydbx_peer) error {
+		return failure(C.ydbx_register(peer, d, at, registration, &reg))
+	})
+	return uint64(reg), err
 }
 
-// ClaimOptions are the options of ClaimWith. With NoPreempt, the claim that the peer makes
-// again after a loss does not take the path from an owner that is alive. A hub that started
-// a short time ago follows the priority (YDBX_NO_PREEMPT of ydbx.h). With Refresh, a get of
-// the data asks this peer for fresh data first, at most once in this time: an event of the
-// kind Refresh asks (docs/pull-read-design.md). 0: no refresh.
-type ClaimOptions struct {
-	Priority  int64
-	OnLost    OnLost // the zero value is OnLostStale
-	NoPreempt bool
-	Refresh   time.Duration
+// Unregister ends a registration. What happens to the data of an owner is its OnLost.
+func (p *Peer) Unregister(reg uint64) error {
+	return p.do(func(peer *C.ydbx_peer) error {
+		return failure(C.ydbx_unregister(peer, C.uint64_t(reg)))
+	})
 }
 
-// refreshMs is a Refresh in milliseconds: 0 is none, and a time below 1 ms is 1 ms.
+// refreshMs is a Refresh in milliseconds: a time below 1 ms is 1 ms.
 func refreshMs(d time.Duration) uint64 {
 	if d > 0 && d < time.Millisecond {
 		return 1
 	}
 	return uint64(d.Milliseconds())
-}
-
-// ClaimWith is Claim with options.
-func (p *Peer) ClaimWith(datastore, path string, o ClaimOptions) error {
-	if o.Refresh < 0 {
-		return invalid("Refresh must be 0 or more")
-	}
-	var flags C.uint32_t
-	if o.NoPreempt {
-		flags = C.YDBX_NO_PREEMPT
-	}
-	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
-		if o.Refresh > 0 {
-			return C.ydbx_claim_refresh(peer, d, at, C.int64_t(o.Priority), o.OnLost.c(),
-				flags, C.uint64_t(refreshMs(o.Refresh)))
-		}
-		return C.ydbx_claim(peer, d, at, C.int64_t(o.Priority), o.OnLost.c(), flags)
-	})
-}
-
-// Unclaim ends a claim.
-func (p *Peer) Unclaim(datastore, path string) error {
-	return p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
-		return C.ydbx_unclaim(peer, d, at)
-	})
 }
 
 // Lock locks a datastore for this peer.
@@ -898,34 +952,8 @@ func (p *Peer) SendEvent(datastore, path, yaml string) error {
 	})
 }
 
-// SubOptions are the options of Subscribe. The zero value has the data of now first, and
-// keeps no data in the peer.
-type SubOptions struct {
-	NoInitial bool // no data of now, only what changes
-	Local     bool // keep what the pattern matches in the peer, for Read
-}
-
-// Subscribe asks for the changes and events that match pattern. The data of now comes
-// first, then Synced, unless NoInitial is set. With Local, the peer also keeps the data:
-// the data of now always comes first then, and two local subscriptions must not be able
-// to have the same data.
-func (p *Peer) Subscribe(datastore, pattern string, o SubOptions) (uint64, error) {
-	var flags C.uint
-	if o.NoInitial {
-		flags |= C.YDBX_NO_INITIAL
-	}
-	if o.Local {
-		flags |= C.YDBX_LOCAL
-	}
-	var sub C.uint64_t
-	err := p.on2(datastore, pattern, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
-		return C.ydbx_subscribe(peer, d, at, flags, &sub)
-	})
-	return uint64(sub), err
-}
-
 // Read reads the data that the peer keeps at path. No message goes to the hub. The
-// error is ErrInvalid if no local subscription has the path. The Version is empty.
+// error is ErrInvalid if no local registration has the path. The Version is empty.
 func (p *Peer) Read(datastore, path string) (Content, error) {
 	var content Content
 	err := p.on2(datastore, path, func(peer *C.ydbx_peer, d, at *C.char) C.ydbx_status {
@@ -938,13 +966,6 @@ func (p *Peer) Read(datastore, path string) (Content, error) {
 		return status
 	})
 	return content, err
-}
-
-// Unsubscribe ends a subscription.
-func (p *Peer) Unsubscribe(sub uint64) error {
-	return p.do(func(peer *C.ydbx_peer) error {
-		return failure(C.ydbx_unsubscribe(peer, C.uint64_t(sub)))
-	})
 }
 
 // Call asks the owner of path and waits for the reply. An empty yaml or reply is none.

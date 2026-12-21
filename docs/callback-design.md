@@ -1,9 +1,9 @@
 # Callbacks: a peer calls a function of the program for each event
 
 Today a C program gets the events of a peer as a list from `ydbx_poll`. It finds the kind
-with a `switch`. It finds the subscription by the number `sub`, and the request by the `id`
+with a `switch`. It finds the registration by the number `reg`, and the request by the `id`
 of its reply ([event-loop.md](event-loop.md)). This is a lot of work for a daemon that has many
-subscriptions and requests.
+registrations and requests.
 
 The original libydb called a function of the program for a change (a write hook,
 [original-libydb.md](original-libydb.md), section 3). The thread library of GNU Zebra and of
@@ -16,7 +16,7 @@ function for each event of the request. The owner chose this on 2026-12-17.
 | Approach | How the program finds its code | Result |
 |---|---|---|
 | A. A function for each request (chosen) | `ydbx_start` takes a function and an argument. The events of the request go to that function. | The program compares no numbers. |
-| B. A table of functions, one for each kind of event | as the table of functions of a `zclient` of Zebra | The program still compares `sub` and `id` in each function. |
+| B. A table of functions, one for each kind of event | as the table of functions of a `zclient` of Zebra | The program still compares `reg` and `id` in each function. |
 | C. A function for each path, as the write hook of libydb | a tree of paths in the peer | It is the same as A for a subscription. A needs no new tree, and A also gives the reply of a request. |
 
 The thread library of Zebra was read in Quagga, `lib/thread.c`, `lib/thread.h` and
@@ -42,8 +42,8 @@ ydbx_status ydbx_set_callback(ydbx_peer *peer, ydbx_callback callback, void *arg
 ydbx_status ydbx_serve(ydbx_peer *peer, size_t max, size_t *served);
 ```
 
-`ydbx_request_init` sets `callback` and `arg` to `NULL`. The struct `ydbx_request` becomes
-larger, so the ABI version is 8. `ydbx_start` accepts a NULL `id` for a request with a
+`ydbx_request_init` sets `callback` and `arg` to `NULL`. The header has the ABI version
+(`YDBX_ABI_VERSION`). `ydbx_start` accepts a NULL `id` for a request with a
 callback, because each event of the request has the id. Without a callback a NULL `id` is
 `YDBX_INVALID`, as before.
 
@@ -52,21 +52,20 @@ callback, because each event of the request has the id. Without a callback a NUL
 | Request | Events that go to its callback | Until |
 |---|---|---|
 | each request | `YDBX_EVENT_REPLY` of the request | the reply |
-| `YDBX_REQ_SUBSCRIBE` | also `CHANGE`, `EVENT`, `STALE` and `SYNCED` of the subscription | the reply of a successful unsubscribe, or a failed reply of the subscribe |
-| `YDBX_REQ_CLAIM` | also `OWNER`, `CALL` and `REFRESH` at the path of the claim or below it, and `CANCELLED` of a call that went to this callback | the reply of a successful unclaim, or a failed reply of the claim |
+| `YDBX_REQ_REGISTER` | also `CHANGE`, `EVENT`, `STALE`, `SYNCED` and `OWNER` of the registration. For an owner: also `CALL` and `REFRESH` at the path of the owner or below it, and `CANCELLED` of a call that went to this callback | the reply of a successful unregister, or a failed reply of the register |
 
-- If two claims of the peer contain the path of a call, the claim with the longer path gets it.
+- If two owners of the peer contain the path of a call, the owner with the longer path gets it.
 - Two subscriptions that match one change each get the change, because the hub sends it to each
   subscription. The original libydb runs only the nearest hook. ydbx does not do that.
 - These events go to the callback of the peer: `LOST`, `CONNECTED`, `ERROR`, and the events of
-  a request without a callback. A subscription or a claim of a function that waits
-  (`ydbx_subscribe`, `ydbx_claim`) has no callback, so its events also go there.
+  a request without a callback. A registration of the function that waits (`ydbx_register`)
+  has no callback, so its events also go there.
 - If no function gets an event, `ydbx_serve` drops it. A `CALL` or a `REFRESH` that is dropped
   gets an error answer with the code `no_handler` ([errors.md](errors.md)), so the caller
   does not wait for the time-out. The owner chose a new code on 2026-12-17, because `denied`
-  tells of a permission. A claim without a callback is not an error. A provider that only
+  tells of a permission. An owner without a callback is not an error. A provider that only
   writes its data gets no call, and a program with `ydbx_poll` gets the call in its list.
-- After a reconnect, the subscriptions keep their numbers and the claims come back
+- After a reconnect, the registrations keep their numbers
   ([reconnect-design.md](reconnect-design.md)). So the callbacks stay.
 
 ## When a callback runs
@@ -111,7 +110,7 @@ for tools. In a loop, a program uses `ydbx_start` with a callback.
 | Kind | Functions |
 |---|---|
 | connect and close | `ydbx_connect` waits up to the connect timeout. `ydbx_close` writes what is not sent yet, up to 10 s. |
-| blocking | `ydbx_claim`, `ydbx_claim_refresh`, `ydbx_unclaim`, `ydbx_lock`, `ydbx_unlock`, `ydbx_commit`, `ydbx_discard`, `ydbx_validate`, `ydbx_merge`, `ydbx_delete`, `ydbx_remove`, `ydbx_edit`, `ydbx_get`, `ydbx_get_within`, `ydbx_event_send`, `ydbx_subscribe`, `ydbx_unsubscribe`, `ydbx_call`, `ydbx_list_peers` |
+| blocking | `ydbx_register`, `ydbx_unregister`, `ydbx_lock`, `ydbx_unlock`, `ydbx_commit`, `ydbx_discard`, `ydbx_validate`, `ydbx_merge`, `ydbx_delete`, `ydbx_remove`, `ydbx_edit`, `ydbx_get`, `ydbx_get_within`, `ydbx_event_send`, `ydbx_call`, `ydbx_list_peers` |
 | non-blocking | `ydbx_start`, `ydbx_cancel`, `ydbx_serve`, `ydbx_set_callback`, `ydbx_poll` with the timeout 0, `ydbx_respond`, `ydbx_respond_error`, `ydbx_read`, `ydbx_fd`, `ydbx_connected`, `ydbx_id`, `ydbx_hub_id`, `ydbx_lease_ms`, `ydbx_get_datastores`, `ydbx_request_init`, `ydbx_options_init`, `ydbx_last_error`, and the `_free` functions |
 
 The code keeps this split:
@@ -157,15 +156,14 @@ peer.serve(32); // when peer.fd() is readable
   `Callback` and the values that it captured. The `Peer` follows the routes of
   `ydbx/src/serve.rs` for this:
   - a request: until its reply;
-  - a subscription: until a failed reply, or an `unsubscribe` that succeeds;
-  - a claim: until a failed reply, an `unclaim` that succeeds, or a new claim of the same path;
-  - a call to a claim: until the answer or the cancelled event;
+  - a registration: until a failed reply, or an `unregister` that succeeds;
+  - a call to an owner: until the answer or the cancelled event;
   - the `Callback` of the peer: until `set_callback` replaces it.
 
   The owner chose this way on 2026-12-17. The C library tells no end of a route, and the ABI
   stays the same. A route that a `Callback` removes stays until `serve()` returns, because
   `ydbx_serve` finds the routes of all its events first. `poll()` also follows the routes.
-- A request without a `Callback` of the kind `Unsubscribe` or `Unclaim` gets one that gives
+- A request without a `Callback` of the kind `Unregister` gets one that gives
   the events to the `Callback` of the peer. So the `Peer` sees the reply and drops the old
   route.
 - The `Callback` gets the `Peer` that serves. After a move, it is the new `Peer`.
@@ -181,7 +179,7 @@ peer.serve(32); // when peer.fd() is readable
   Zebra: functions for one time on a read fd, timers, `fetch` and `call`. It contains no code
   of Zebra, Quagga or ZebOS. The top comment maps its functions to `thread_add_read`,
   `thread_add_timer_msec`, `thread_fetch` and `thread_call`. Two peers are in the loop. One
-  claims a path, answers a call and gives fresh data on a refresh. The other subscribes, calls
+  owns a path, answers a call and gives fresh data on a refresh. The other subscribes, calls
   and reads with `get`. All of it is done with callbacks. `ydbx/tests/c_api.rs` builds and
   runs it with a real `yhub`.
 - `ydbx/tests/c/callbacks.c` tests each rule above, with a success case and a failure case.
@@ -194,4 +192,4 @@ peer.serve(32); // when peer.fd() is readable
 
 - The Python package gets no callbacks. Go and Node already give the events of a request to
   its channel or `Promise`. Python can wrap `ydbx_serve` later.
-- `ydbx_subscribe` and `ydbx_claim` take no callback. A program uses `ydbx_start` for this.
+- `ydbx_register` takes no callback. A program uses `ydbx_start` for this.

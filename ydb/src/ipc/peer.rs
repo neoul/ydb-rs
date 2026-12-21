@@ -1,9 +1,9 @@
-//! A peer of the hub (docs/ipc-design.md): connect, claim paths, write
+//! A peer of the hub (docs/ipc-design.md): connect, owner registration paths, write
 //! state, subscribe, send requests and answer them.
 //!
 //! There are two ways to send a request. [`Peer::start`] sends it and returns at once,
 //! and the reply arrives from [`Peer::poll`] as [`Incoming::Reply`]
-//! (docs/nonblocking-design.md). The other functions (`claim`, `get`, `call`, ...) start
+//! (docs/nonblocking-design.md). The other functions (`register`, `get`, `call`, ...) start
 //! the request and wait for its reply. What arrives meanwhile is kept for
 //! [`Peer::poll`]. A peer that has nothing to send must call [`Peer::poll`] at least every
 //! `lease / 3` so that its `ping` is sent. The hub drops a peer that is silent for its
@@ -21,7 +21,7 @@ use super::addr::Address;
 use super::hub::path;
 use super::local::{Local, Refused};
 use super::message::{Code, Message, Notice, Reply};
-use super::op::{Ack, Change, EditKind, OnLost, Operation};
+use super::op::{self, Ack, Change, EditKind, LostMark, OnLost, Operation, OwnerState};
 use super::session::{Hello, Range, Role, Session};
 use super::transport::{self, Channel, Limits, Queued};
 use super::wire::{self, Value};
@@ -46,7 +46,7 @@ pub struct PeerOptions {
     /// Largest message of this peer: 16 MiB by default, at most 32 MiB. The connection uses
     /// the smaller of this value and the value of the hub.
     pub max_frame: usize,
-    /// The peer connects again after the connection is lost, and claims, subscribes and
+    /// The peer connects again after the connection is lost, registers again and
     /// writes its data again (docs/reconnect-design.md). Without it, the peer ends with
     /// the connection.
     pub reconnect: bool,
@@ -165,10 +165,10 @@ pub struct IncomingCall {
 /// What the hub sends that no call was waiting for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Incoming {
-    /// A change under a subscription.
+    /// A change under a registration with the role `subscriber`.
     Change {
-        /// The subscription (the number [`Peer::subscribe`] returned).
-        sub: u64,
+        /// The registration (the number [`Peer::register`] returned).
+        reg: u64,
         /// Where the change is.
         path: String,
         /// The new content as YAML; `None` for a delete.
@@ -178,10 +178,10 @@ pub enum Incoming {
         /// `false` here.
         more: bool,
     },
-    /// An event under a subscription.
+    /// An event under a registration with the role `subscriber`.
     Event {
-        /// The subscription.
-        sub: u64,
+        /// The registration.
+        reg: u64,
         /// Where the event happened.
         path: String,
         /// The payload as YAML.
@@ -189,32 +189,34 @@ pub enum Incoming {
     },
     /// The data at and below `path` belongs to a provider that is gone.
     Stale {
-        /// The subscription.
-        sub: u64,
+        /// The registration.
+        reg: u64,
         /// The top of the stale data.
         path: String,
     },
-    /// The initial content of the subscription is complete.
+    /// The initial content of the registration is complete.
     Synced {
-        /// The subscription.
-        sub: u64,
+        /// The registration.
+        reg: u64,
     },
-    /// The peer is, or is not, the owner of the path of one of its claims. The hub tells
-    /// it when a claim is not the owner at the start, and at each change after that.
-    /// Without this event, a claim is the owner of its path.
+    /// The state of the peer as the owner of the path of a registration. The hub tells it
+    /// when the peer is not the first owner at the start, and at each change after that.
+    /// Without this event, the peer is the first owner of its path.
     Owner {
-        /// The datastore of the claim.
+        /// The registration.
+        reg: u64,
+        /// The datastore of the registration.
         datastore: String,
-        /// The path of the claim.
+        /// The path of the registration.
         path: String,
-        /// True if the peer owns the path now.
-        owner: bool,
+        /// [`OwnerState::First`] if the peer owns the path now.
+        state: OwnerState,
     },
     /// A call to answer with [`Peer::respond`] or [`Peer::respond_error`].
     Call(IncomingCall),
     /// The hub asks for fresh data at `path`, because a peer reads it. Write the data, then
-    /// answer with [`Peer::respond`] (no payload) or [`Peer::respond_error`]. Only a claim
-    /// of [`Peer::claim_refresh`] gets it (docs/pull-read-design.md).
+    /// answer with [`Peer::respond`] (no payload) or [`Peer::respond_error`]. Only an owner
+    /// with [`Handle::Refresh`] gets it (docs/pull-read-design.md).
     Refresh(IncomingCall),
     /// The caller gave up (or is gone).
     Cancelled {
@@ -234,10 +236,10 @@ pub enum Incoming {
     /// [`PeerOptions::reconnect`] sends this.
     Lost,
     /// The connection is there again, and the hub answered each request that restores
-    /// the claims, the data and the subscriptions.
+    /// the owner registrations, the data and the subscriptions.
     Connected,
-    /// The hub refused or did not understand a message, or refused to restore a claim, its
-    /// data or a subscription after the peer connected again.
+    /// The hub refused or did not understand a message, or refused to restore a
+    /// registration or the data of an owner after the peer connected again.
     Error {
         /// The error code.
         code: String,
@@ -246,40 +248,81 @@ pub enum Incoming {
     },
 }
 
-/// The options of [`Peer::subscribe`]. The default has the current content first, and
-/// keeps no data in the peer.
+/// A request that an owner answers (docs/register-design.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SubOptions {
-    /// The current content comes first, then `Synced`.
+pub enum Handle {
+    /// A `call` at the path or below it: the peer gets [`Incoming::Call`].
+    Call,
+    /// A request for fresh data before a `get`: the peer gets [`Incoming::Refresh`]
+    /// (docs/pull-read-design.md).
+    Refresh,
+}
+
+/// What a peer does at a path: the argument of [`Peer::register`]
+/// (docs/register-design.md). The default has no role. Start from
+/// [`Registration::subscriber`] or [`Registration::owner`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registration {
+    /// The peer gets what changes at the path, which can be a pattern.
+    pub subscriber: bool,
+    /// The peer writes the data at the path and below it. The path has no wildcard.
+    pub owner: bool,
+    /// The requests that the owner answers.
+    pub handles: Vec<Handle>,
+    /// Of the owners of a path, the higher priority owns the data.
+    pub priority: i64,
+    /// What the hub does with the data when the owner is lost.
+    pub on_lost: OnLost,
+    /// `false`: after the peer connected again, the owner does not take the path from an
+    /// owner that is alive. It waits until no other owner has the path. A hub that
+    /// started a short time ago (10 s, `preempt_grace_ms` of the hub) follows the
+    /// priority (docs/preempt-design.md).
+    pub preempt: bool,
+    /// With [`Handle::Refresh`]: a `get` asks the owner for fresh data at most once in
+    /// this time. An owner with [`Handle::Refresh`] must give it. The hub uses at least its
+    /// own shortest time (100 ms).
+    pub refresh: Option<Duration>,
+    /// The subscriber gets the current content first, then [`Incoming::Synced`].
     pub initial: bool,
-    /// The peer keeps the data, for [`Peer::read`]. The current content always comes
-    /// first then.
+    /// The peer keeps the data of the subscriber, for [`Peer::read`]
+    /// (docs/local-data-design.md). The current content always comes first then, the peer
+    /// keeps only what the pattern matches, and two local registrations of one datastore
+    /// must not be able to have the same data.
     pub local: bool,
 }
 
-impl Default for SubOptions {
+impl Default for Registration {
     fn default() -> Self {
-        SubOptions {
+        Registration {
+            subscriber: false,
+            owner: false,
+            handles: Vec::new(),
+            priority: 0,
+            on_lost: OnLost::Stale,
+            preempt: true,
+            refresh: None,
             initial: true,
             local: false,
         }
     }
 }
 
-impl SubOptions {
-    /// Only what changes from now on: no current content.
-    pub fn no_initial() -> Self {
-        SubOptions {
-            initial: false,
-            local: false,
+impl Registration {
+    /// The peer gets the current content, then what changes.
+    pub fn subscriber() -> Self {
+        Registration {
+            subscriber: true,
+            ..Registration::default()
         }
     }
 
-    /// The peer keeps the data, for [`Peer::read`].
-    pub fn local() -> Self {
-        SubOptions {
-            initial: true,
-            local: true,
+    /// The peer owns the path with `priority`. It answers no request: see
+    /// [`Registration::handles`].
+    pub fn owner(priority: i64) -> Self {
+        Registration {
+            owner: true,
+            priority,
+            ..Registration::default()
         }
     }
 }
@@ -288,30 +331,19 @@ impl SubOptions {
 /// the same name does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// [`Peer::claim`].
-    Claim {
+    /// [`Peer::register`]. The id of the request is the number of the registration.
+    Register {
         /// The datastore of the hub.
         datastore: String,
-        /// The top of the data.
+        /// The path of an owner, or the pattern of a subscriber.
         path: String,
-        /// The higher priority owns the data.
-        priority: i64,
-        /// `remove`, `stale` or `keep`.
-        on_lost: String,
-        /// `false`: after the peer connected again, the claim does not take the path
-        /// from an owner that is alive. A hub that started a short time ago follows the
-        /// priority (docs/preempt-design.md).
-        preempt: bool,
-        /// A `get` asks the peer for fresh data, at most once in this time
-        /// (docs/pull-read-design.md). `None`: the hub does not ask.
-        refresh: Option<Duration>,
+        /// What the peer does there.
+        registration: Registration,
     },
-    /// [`Peer::unclaim`].
-    Unclaim {
-        /// The datastore of the hub.
-        datastore: String,
-        /// The claimed path.
-        path: String,
+    /// [`Peer::unregister`].
+    Unregister {
+        /// The number of the registration.
+        reg: u64,
     },
     /// [`Peer::lock`].
     Lock {
@@ -360,23 +392,6 @@ pub enum Request {
         path: String,
         /// The payload as YAML.
         yaml: String,
-    },
-    /// [`Peer::subscribe`]. The id of the request is the number of the subscription.
-    Subscribe {
-        /// The datastore of the hub.
-        datastore: String,
-        /// The paths to watch.
-        pattern: String,
-        /// Send the current content first, then `Synced`.
-        initial: bool,
-        /// Keep the data in the peer, for [`Peer::read`]. The current content always
-        /// comes first then.
-        local: bool,
-    },
-    /// [`Peer::unsubscribe`].
-    Unsubscribe {
-        /// The number of the subscription.
-        sub: u64,
     },
     /// [`Peer::get`].
     Get {
@@ -488,48 +503,63 @@ struct Pending {
     note: Note,
 }
 
-/// A claim that the peer makes again after it connects again.
+/// A registration that the peer makes again after it connects again, with the same number.
 #[derive(Clone)]
-struct ClaimRecord {
+struct RegRecord {
+    reg: u64,
     datastore: String,
     path: String,
-    priority: i64,
-    on_lost: OnLost,
-    preempt: bool,
-    refresh_ms: Option<u64>,
+    r: Registration,
 }
 
-/// A subscription that the peer makes again, with the same number.
-#[derive(Clone)]
-struct SubRecord {
-    id: u64,
-    datastore: String,
-    pattern: String,
-    initial: bool,
-    local: bool,
+impl RegRecord {
+    /// The wire operation of the registration.
+    fn operation(&self, restore: bool, schema: Option<String>) -> Operation {
+        let r = &self.r;
+        let mut roles = Vec::new();
+        roles.extend(r.subscriber.then_some(op::Role::Subscriber));
+        roles.extend(r.owner.then_some(op::Role::Owner));
+        let handle = |h: &Handle| match h {
+            Handle::Call => op::Handle::Call,
+            Handle::Refresh => op::Handle::Refresh,
+        };
+        let on_lost = match r.on_lost {
+            // the default of the wire
+            OnLost::Stale => vec![],
+            OnLost::Remove => vec![LostMark::Remove],
+            OnLost::Keep => vec![LostMark::Keep],
+        };
+        Operation::Register {
+            reg: self.reg,
+            datastore: self.datastore.clone(),
+            path: self.path.clone(),
+            roles,
+            handles: r.handles.iter().map(handle).collect(),
+            priority: r.priority,
+            on_lost,
+            preempt: r.preempt,
+            restore: restore && r.owner,
+            refresh_ms: r.refresh.map(millis),
+            initial: r.initial || r.local,
+            tags: true,
+            schema,
+        }
+    }
 }
 
 /// What the peer does when the hub accepts a request.
 enum Note {
     None,
-    /// Keep the record of the claim.
-    Claim(ClaimRecord),
-    /// Remove the record of the claim.
-    Unclaim {
-        datastore: String,
-        path: String,
-    },
-    /// Keep the record of the subscription. The id is that of the request.
-    Subscribe(SubRecord),
+    /// Keep the record of the registration.
+    Register(RegRecord),
     /// A request that restores a part of the state. The program gets no reply for it.
     Restore(Restored),
 }
 
 /// A part of the state that a request restores.
 enum Restored {
-    Claim { datastore: String, path: String },
+    Reg(u64),
     Data { datastore: String, path: String },
-    Sub(u64),
 }
 
 /// The state of the connection.
@@ -657,7 +687,7 @@ pub struct Peer {
     closed: bool,
     /// The data of the local subscriptions.
     local: Local,
-    /// The `unsubscribe` requests that wait: the id of the request and its subscription.
+    /// The `unregister` requests that wait: the id of the request and its registration.
     ending: HashMap<u64, u64>,
     addr: Address,
     opts: PeerOptions,
@@ -665,8 +695,7 @@ pub struct Peer {
     /// The wait before the next try, if the try that comes now fails.
     wait: Duration,
     /// What the peer makes again after it connects again.
-    claims: Vec<ClaimRecord>,
-    subs: Vec<SubRecord>,
+    regs: Vec<RegRecord>,
     /// The calls that the program did not answer yet: the caller and its request id.
     calls: Vec<(String, u64)>,
 }
@@ -746,8 +775,7 @@ impl Peer {
             opts,
             link: Link::Up,
             wait: FIRST_WAIT,
-            claims: Vec::new(),
-            subs: Vec::new(),
+            regs: Vec::new(),
             calls: Vec::new(),
         };
         peer.hello()?;
@@ -886,40 +914,28 @@ impl Peer {
         }
     }
 
-    /// Claim again, write the data again, and subscribe again. The hub handles the
-    /// requests in this order. False: the connection is lost again.
+    /// Register as an owner again, write the data again, and register as a subscriber
+    /// again. The hub handles the requests in this order. False: the connection is lost
+    /// again.
     fn restore(&mut self) -> bool {
         self.link = Link::Restoring;
         let mut sent = true;
-        for c in self.claims.clone() {
-            let op = Operation::Claim {
-                datastore: c.datastore.clone(),
-                path: c.path.clone(),
-                priority: c.priority,
-                on_lost: c.on_lost,
-                preempt: c.preempt,
-                restore: true,
-                refresh_ms: c.refresh_ms,
-            };
-            let part = Restored::Claim {
-                datastore: c.datastore,
-                path: c.path,
-            };
-            sent &= self.restore_with(None, op, part);
-        }
-        for c in self.claims.clone() {
-            // the peer does not hold the data of this claim
-            let Some(data) = self.local.held(&c.datastore, &c.path) else {
+        let regs = self.regs.clone();
+        // the data that the peer holds, before a registration gets the content of the hub
+        let mut data = Vec::new();
+        for c in regs.iter().filter(|c| c.r.owner) {
+            // the peer does not hold the data of this owner
+            let Some(held) = self.local.held(&c.datastore, &c.path) else {
                 continue;
             };
             let change = Change {
-                kind: if data.is_some() {
+                kind: if held.is_some() {
                     EditKind::Replace
                 } else {
                     EditKind::Remove
                 },
                 path: c.path.clone(),
-                payload: data,
+                payload: held,
             };
             let op = Operation::Edit {
                 datastore: c.datastore.clone(),
@@ -931,29 +947,36 @@ impl Peer {
                 before: false,
             };
             let part = Restored::Data {
-                datastore: c.datastore,
-                path: c.path,
+                datastore: c.datastore.clone(),
+                path: c.path.clone(),
             };
+            data.push((op, part));
+        }
+        let (owners, others): (Vec<_>, Vec<_>) = regs.into_iter().partition(|c| c.r.owner);
+        for c in owners {
+            sent &= self.register_again(c);
+        }
+        for (op, part) in data {
             sent &= self.restore_with(None, op, part);
         }
-        for s in self.subs.clone() {
-            let op = Operation::Subscribe {
-                datastore: s.datastore,
-                path: s.pattern,
-                initial: s.initial || s.local,
-                tags: true,
-                // the hub does not send a subset again that the peer has
-                schema: s
-                    .local
-                    .then(|| self.local.digest(s.id).unwrap_or("true".into())),
-            };
-            self.local.again(s.id);
-            sent &= self.restore_with(Some(s.id), op, Restored::Sub(s.id));
+        for c in others {
+            sent &= self.register_again(c);
         }
         if sent {
             self.restored();
         }
         sent
+    }
+
+    /// Send the registration `c` again. False: the connection is lost again.
+    fn register_again(&mut self, c: RegRecord) -> bool {
+        // the hub does not send a subset again that the peer has
+        let digest = || self.local.digest(c.reg).unwrap_or("true".into());
+        let op = c.operation(true, c.r.local.then(digest));
+        if c.r.subscriber {
+            self.local.again(c.reg);
+        }
+        self.restore_with(Some(c.reg), op, Restored::Reg(c.reg))
     }
 
     /// Send a request of the restore. False: the connection is lost again.
@@ -987,21 +1010,16 @@ impl Peer {
     fn restore_reply(&mut self, part: Restored, result: std::result::Result<(), (Code, String)>) {
         if let Err((code, message)) = result {
             let what = match part {
-                Restored::Claim { datastore, path } => {
-                    self.claims
-                        .retain(|c| !(c.datastore == datastore && c.path == path));
-                    format!("the claim of `{path}` in `{datastore}`")
+                Restored::Reg(reg) => {
+                    let at = self.regs.iter().position(|c| c.reg == reg);
+                    let gone = at.map(|at| self.regs.remove(at));
+                    self.local.remove(reg);
+                    gone.map_or_else(String::new, |c| {
+                        format!("the registration of `{}` in `{}`", c.path, c.datastore)
+                    })
                 }
                 Restored::Data { datastore, path } => {
                     format!("the data of `{path}` in `{datastore}`")
-                }
-                Restored::Sub(id) => {
-                    let at = self.subs.iter().position(|s| s.id == id);
-                    let gone = at.map(|at| self.subs.remove(at));
-                    self.local.remove(id);
-                    gone.map_or_else(String::new, |s| {
-                        format!("the subscription `{}` in `{}`", s.pattern, s.datastore)
-                    })
                 }
             };
             self.inbox.push_back(Incoming::Error {
@@ -1012,19 +1030,10 @@ impl Peer {
         self.restored();
     }
 
-    /// The hub accepted a request: keep or remove the record of a claim or a subscription.
-    fn record(&mut self, id: u64, note: Note) {
-        match note {
-            Note::Claim(c) => {
-                self.claims
-                    .retain(|o| !(o.datastore == c.datastore && o.path == c.path));
-                self.claims.push(c);
-            }
-            Note::Unclaim { datastore, path } => self
-                .claims
-                .retain(|c| !(c.datastore == datastore && c.path == path)),
-            Note::Subscribe(s) => self.subs.push(SubRecord { id, ..s }),
-            Note::None | Note::Restore(_) => {}
+    /// The hub accepted a request: keep the record of a registration.
+    fn record(&mut self, note: Note) {
+        if let Note::Register(c) = note {
+            self.regs.push(c);
         }
     }
 
@@ -1186,7 +1195,7 @@ impl Peer {
 
     fn keep(&mut self, m: Message) {
         let i = match m {
-            Message::Notify { sub, notice } => match notice {
+            Message::Notify { reg, notice } => match notice {
                 Notice::Change {
                     datastore,
                     path,
@@ -1195,26 +1204,26 @@ impl Peer {
                     more,
                 } => {
                     self.local
-                        .change(&datastore, sub, &path, delete, payload.as_ref());
+                        .change(&datastore, reg, &path, delete, payload.as_ref());
                     Incoming::Change {
-                        sub,
+                        reg,
                         path,
                         yaml: if delete { None } else { yaml_of(&payload) },
                         more,
                     }
                 }
                 Notice::Event { path, payload, .. } => Incoming::Event {
-                    sub,
+                    reg,
                     path,
                     yaml: yaml_of(&payload),
                 },
                 Notice::Stale { datastore, path } => {
-                    self.local.stale(&datastore, sub, &path);
-                    Incoming::Stale { sub, path }
+                    self.local.stale(&datastore, reg, &path);
+                    Incoming::Stale { reg, path }
                 }
                 Notice::Synced => {
-                    self.local.synced(sub);
-                    Incoming::Synced { sub }
+                    self.local.synced(reg);
+                    Incoming::Synced { reg }
                 }
                 // the subset is for the library, not for the program
                 Notice::Schema {
@@ -1222,16 +1231,17 @@ impl Peer {
                     nodes,
                     more,
                 } => {
-                    return self.local.schema(sub, digest, nodes.as_ref(), more);
+                    return self.local.schema(reg, digest, nodes.as_ref(), more);
                 }
                 Notice::Owner {
                     datastore,
                     path,
-                    owner,
+                    state,
                 } => Incoming::Owner {
+                    reg,
                     datastore,
                     path,
-                    owner,
+                    state,
                 },
             },
             Message::Request {
@@ -1292,14 +1302,14 @@ impl Peer {
                 }) => return self.restore_reply(part, reply.result.map(|_| ())),
                 Some(p) => {
                     match (&reply.result, self.ending.remove(&reply.id)) {
-                        // the hub ended the subscription
-                        (Ok(_), Some(sub)) => {
-                            self.local.remove(sub);
-                            self.subs.retain(|s| s.id != sub);
+                        // the hub ended the registration
+                        (Ok(_), Some(reg)) => {
+                            self.local.remove(reg);
+                            self.regs.retain(|c| c.reg != reg);
                         }
-                        // a local subscription that the hub refused
+                        // a local registration that the hub refused
                         (Err(_), None) => self.local.remove(reply.id),
-                        (Ok(_), None) => self.record(reply.id, p.note),
+                        (Ok(_), None) => self.record(p.note),
                         _ => {}
                     }
                     Incoming::Reply {
@@ -1476,65 +1486,57 @@ impl Peer {
         if let (true, Request::Edit { .. }) = (self.offline(), &request) {
             return self.write_local(request);
         }
-        let kept = match &request {
-            Request::Subscribe {
-                datastore,
-                pattern,
-                local: true,
-                ..
-            } => Some((datastore.clone(), self.local.pattern(datastore, pattern)?)),
-            _ => None,
-        };
-        let ends = match &request {
-            Request::Unsubscribe { sub } => Some(*sub),
-            _ => None,
-        };
-        let asked = match &request {
-            Request::Subscribe { initial, local, .. } => (*initial, *local),
-            _ => (false, false),
-        };
-        let (mut op, kind, timeout) = operation(request)?;
-        if let (Operation::Subscribe { schema, .. }, false) = (&mut op, self.opts.reconnect) {
-            // Only a peer that connects again writes without a connection. Another peer
-            // does not use the subset of the schema, so it does not ask for it.
-            *schema = None;
-        }
-        let note = match &op {
-            Operation::Claim {
+        let record = match &request {
+            Request::Register {
                 datastore,
                 path,
-                priority,
-                on_lost,
-                preempt,
-                refresh_ms,
-                ..
-            } => Note::Claim(ClaimRecord {
-                datastore: datastore.clone(),
-                path: path.clone(),
-                priority: *priority,
-                on_lost: *on_lost,
-                preempt: *preempt,
-                refresh_ms: *refresh_ms,
-            }),
-            Operation::Unclaim { datastore, path } => Note::Unclaim {
-                datastore: datastore.clone(),
-                path: path.clone(),
-            },
-            Operation::Subscribe {
-                datastore, path, ..
-            } => Note::Subscribe(SubRecord {
-                id: 0,
-                datastore: datastore.clone(),
-                pattern: path.clone(),
-                initial: asked.0,
-                local: asked.1,
-            }),
-            _ => Note::None,
+                registration,
+            } => {
+                if !registration.subscriber && !registration.owner {
+                    return Err(Error::InvalidValue(
+                        "a registration needs the role subscriber or owner".into(),
+                    ));
+                }
+                if registration.local && !registration.subscriber {
+                    return Err(Error::InvalidValue(
+                        "only a subscriber keeps the data in the peer".into(),
+                    ));
+                }
+                Some(RegRecord {
+                    // the id of the request is the number of the registration
+                    reg: self.next_id,
+                    datastore: datastore.clone(),
+                    path: path.clone(),
+                    r: registration.clone(),
+                })
+            }
+            _ => None,
         };
-        let id = self.begin(None, op, kind, timeout, note)?;
-        if let Some((datastore, root)) = kept {
-            self.local.add(&datastore, id, root);
+        if let Some(c) = record {
+            let kept = match c.r.local {
+                true => Some(self.local.pattern(&c.datastore, &c.path)?),
+                false => None,
+            };
+            // Only a peer that connects again writes without a connection. Another peer
+            // does not use the subset of the schema, so it does not ask for it
+            // (docs/peer-schema-design.md).
+            let schema = (c.r.local && self.opts.reconnect).then(|| "true".to_owned());
+            let op = c.operation(false, schema);
+            let (reg, datastore) = (c.reg, c.datastore.clone());
+            let id = self.begin(Some(reg), op, Kind::Done, REPLY_TIMEOUT, Note::Register(c))?;
+            self.next_id += 1;
+            if let Some(root) = kept {
+                self.local.add(&datastore, id, root);
+            }
+            return Ok(id);
         }
+        let ends = match &request {
+            Request::Unregister { reg } => Some(*reg),
+            _ => None,
+        };
+        let (op, kind, timeout) = operation(request)?;
+        let note = Note::None;
+        let id = self.begin(None, op, kind, timeout, note)?;
         if let Some(sub) = ends {
             self.ending.insert(id, sub);
         }
@@ -1566,14 +1568,14 @@ impl Peer {
         }
         let changes = changes(&edits)?;
         for c in &changes {
-            let held = self.claims.iter().any(|k| {
+            let held = self.regs.iter().filter(|k| k.r.owner).any(|k| {
                 k.datastore == datastore
                     && path::below(&c.path, &k.path)
                     && self.local.held(&datastore, &k.path).is_some()
             });
             // A name without its module is the name with each module. So a path can be
-            // below the claim and not in the data of a subscription: `/wrong:ifs` for the
-            // claim `/ifs` and the pattern `/dev:ifs/**`.
+            // below the owner registration and not in the data of a subscription: `/wrong:ifs`
+            // for the owner registration `/ifs` and the pattern `/dev:ifs/**`.
             let held = held && self.local.holds(&datastore, &c.path);
             if !held {
                 return Err(lost(format!(
@@ -1623,85 +1625,36 @@ impl Peer {
         }
     }
 
-    /// Claim `path` (and everything below it) in `datastore`. If another provider is the
-    /// owner of the path, [`Incoming::Owner`] tells it.
-    pub fn claim(
-        &mut self,
-        datastore: &str,
-        path: &str,
-        priority: i64,
-        on_lost: &str,
-    ) -> Result<()> {
-        self.claim_with(datastore, path, priority, on_lost, true)
-    }
-
-    /// [`Peer::claim`] with `preempt`. With `false`, the claim that the peer makes again
-    /// after it lost its connection does not take the path from an owner that is alive.
-    /// It waits until no other claim is the owner (docs/preempt-design.md). The first
-    /// claim follows its priority.
+    /// Register at `path` in `datastore` (docs/register-design.md). The returned number
+    /// tags what arrives for the registration, and [`Peer::unregister`] takes it.
     ///
-    /// `preempt` is only about a claim that the peer makes again. After a hub starts again,
-    /// each peer connects again. For the first 10 s (`preempt_grace_ms` of the hub), the hub
-    /// then follows the priority, so the order of the connections does not decide the owner.
-    pub fn claim_with(
-        &mut self,
-        datastore: &str,
-        path: &str,
-        priority: i64,
-        on_lost: &str,
-        preempt: bool,
-    ) -> Result<()> {
-        self.run(Request::Claim {
+    /// With the role `owner`, the peer writes the data at `path` and below it. If another
+    /// peer is the owner of the path, [`Incoming::Owner`] tells it. With the role
+    /// `subscriber`, the peer gets what changes at `path`, which can be a pattern. With
+    /// `local`, the function returns when the content is in the peer. It also returns if
+    /// the connection is lost before that, or after 10 s.
+    pub fn register(&mut self, datastore: &str, path: &str, r: Registration) -> Result<u64> {
+        let local = r.local;
+        let request = Request::Register {
             datastore: datastore.into(),
             path: path.into(),
-            priority,
-            on_lost: on_lost.into(),
-            preempt,
-            refresh: None,
-        })
+            registration: r,
+        };
+        let (reg, _) = self.ask(request)?;
+        // the local data is complete when the function returns
+        let end = Instant::now() + REPLY_TIMEOUT;
+        while local && !self.local.complete(reg) && self.link == Link::Up {
+            let now = Instant::now();
+            if now >= end || self.pump(now + Duration::from_millis(200)).is_err() {
+                break;
+            }
+        }
+        Ok(reg)
     }
 
-    /// [`Peer::claim`], and a `get` of the data asks this peer for fresh data first, at
-    /// most once in `every` (docs/pull-read-design.md). The peer gets
-    /// [`Incoming::Refresh`]: it writes the data, then answers. The hub keeps a shortest
-    /// time of its own (100 ms).
-    pub fn claim_refresh(
-        &mut self,
-        datastore: &str,
-        path: &str,
-        priority: i64,
-        on_lost: &str,
-        every: Duration,
-    ) -> Result<()> {
-        self.claim_refresh_with(datastore, path, priority, on_lost, true, every)
-    }
-
-    /// [`Peer::claim_refresh`] with `preempt`, as [`Peer::claim_with`] has it.
-    pub fn claim_refresh_with(
-        &mut self,
-        datastore: &str,
-        path: &str,
-        priority: i64,
-        on_lost: &str,
-        preempt: bool,
-        every: Duration,
-    ) -> Result<()> {
-        self.run(Request::Claim {
-            datastore: datastore.into(),
-            path: path.into(),
-            priority,
-            on_lost: on_lost.into(),
-            preempt,
-            refresh: Some(every),
-        })
-    }
-
-    /// Give up a claim; what happens to the data is the claim's `on_lost`.
-    pub fn unclaim(&mut self, datastore: &str, path: &str) -> Result<()> {
-        self.run(Request::Unclaim {
-            datastore: datastore.into(),
-            path: path.into(),
-        })
+    /// End a registration. What happens to the data of an owner is its `on_lost`.
+    pub fn unregister(&mut self, reg: u64) -> Result<()> {
+        self.run(Request::Unregister { reg })
     }
 
     /// Keep the other peers from changing an `any` datastore. The lock ends with
@@ -1832,37 +1785,6 @@ impl Peer {
         })
     }
 
-    /// Subscribe to `pattern`; the returned number tags what arrives for it.
-    /// With `initial`, the current content comes first, then `Synced`. With `local`, the
-    /// peer also keeps the data for [`Peer::read`] (docs/local-data-design.md): the
-    /// current content always comes first then, the peer keeps only what the pattern
-    /// matches, and two local subscriptions of one datastore must not be able to have the
-    /// same data. With `local`, the function returns when the content is in the peer. It
-    /// also returns if the connection is lost before that, or after 10 s.
-    pub fn subscribe(
-        &mut self,
-        datastore: &str,
-        pattern: &str,
-        options: SubOptions,
-    ) -> Result<u64> {
-        let request = Request::Subscribe {
-            datastore: datastore.into(),
-            pattern: pattern.into(),
-            initial: options.initial,
-            local: options.local,
-        };
-        let (sub, _) = self.ask(request)?;
-        // the local data is complete when the function returns
-        let end = Instant::now() + REPLY_TIMEOUT;
-        while options.local && !self.local.complete(sub) && self.link == Link::Up {
-            let now = Instant::now();
-            if now >= end || self.pump(now + Duration::from_millis(200)).is_err() {
-                break;
-            }
-        }
-        Ok(sub)
-    }
-
     /// The data that the peer keeps at `path`, a path without a wildcard. No message goes
     /// to the hub. It is an error if no local subscription has the path. The data changes
     /// when a function of the peer reads the messages of the hub. After the connection is
@@ -1878,14 +1800,9 @@ impl Peer {
         })
     }
 
-    /// End a subscription.
-    pub fn unsubscribe(&mut self, sub: u64) -> Result<()> {
-        self.run(Request::Unsubscribe { sub })
-    }
-
     /// The content at `path` now, read once with the operation `get`. The answer also
     /// names the stale paths that touch it. If an owner wants it, the hub first asks it for
-    /// fresh data and waits up to 5 s ([`Peer::claim_refresh`]).
+    /// fresh data and waits up to 5 s ([`Handle::Refresh`]).
     pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
         self.get_request(datastore, path, None)
     }
@@ -2069,35 +1986,8 @@ impl Drop for Peer {
 fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
     let done = |op| Ok((op, Kind::Done, REPLY_TIMEOUT));
     match request {
-        Request::Claim {
-            datastore,
-            path,
-            priority,
-            on_lost,
-            preempt,
-            refresh,
-        } => {
-            let on_lost = match on_lost.as_str() {
-                "remove" => OnLost::Remove,
-                "stale" => OnLost::Stale,
-                "keep" => OnLost::Keep,
-                o => {
-                    return Err(Error::InvalidValue(format!(
-                        "on_lost is remove, stale or keep, not `{o}`"
-                    )))
-                }
-            };
-            done(Operation::Claim {
-                datastore,
-                path,
-                priority,
-                on_lost,
-                preempt,
-                restore: false,
-                refresh_ms: refresh.map(millis),
-            })
-        }
-        Request::Unclaim { datastore, path } => done(Operation::Unclaim { datastore, path }),
+        Request::Register { .. } => unreachable!("`start` makes it"),
+        Request::Unregister { reg } => done(Operation::Unregister { reg }),
         Request::Lock { datastore } => done(Operation::Lock { datastore }),
         Request::Unlock { datastore } => done(Operation::Unlock { datastore }),
         Request::Commit { datastore } => done(Operation::Commit { datastore }),
@@ -2126,20 +2016,6 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             path,
             payload: Some(value_of(&yaml)?),
         }),
-        Request::Subscribe {
-            datastore,
-            pattern,
-            initial,
-            local,
-        } => done(Operation::Subscribe {
-            datastore,
-            path: pattern,
-            initial: initial || local,
-            tags: true,
-            // a local subscription gets the subset of the schema (docs/peer-schema-design.md)
-            schema: local.then(|| "true".to_owned()),
-        }),
-        Request::Unsubscribe { sub } => done(Operation::Unsubscribe { sub }),
         Request::Get {
             datastore,
             path,

@@ -4,7 +4,7 @@ The library is the file of the environment variable `YDBX_LIBRARY`, or the one t
 system finds. Data is YAML text. One thread uses a `Peer` at a time.
 
     with ydbx.Peer("unix-abstract://yhub", "app") as peer:
-        peer.claim("main", "/x")
+        peer.register("main", "/x", owner=True)
         peer.merge("main", "/x/y", "1")
         print(peer.get("main", "/x").yaml)
 """
@@ -155,8 +155,32 @@ def _peers(found):
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
           "lost", "connected", "owner", "refresh"]
 # in the order of `ydbx_request_kind`
-_REQUESTS = ["claim", "unclaim", "lock", "unlock", "commit", "discard", "validate", "edit",
-             "event", "subscribe", "unsubscribe", "get", "call", "list_peers"]
+_REQUESTS = ["register", "unregister", "lock", "unlock", "commit", "discard", "validate",
+             "edit", "event", "get", "call", "list_peers"]
+# in the order of `ydbx_owner_state`
+_OWNER_STATES = ["waiting", "first"]
+_HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH}
+
+
+def _registration(subscriber, owner, handles, priority, on_lost, preempt, refresh, initial,
+                  local):
+    """The `ydbx_registration` of the arguments of `Peer.register`."""
+    if on_lost not in _ON_LOST:
+        raise Invalid(f"on_lost is one of {_ON_LOST}, not {on_lost!r}")
+    bits = 0
+    for name in handles:
+        if name not in _HANDLES:
+            raise Invalid(f"a handle is one of {sorted(_HANDLES)}, not {name!r}")
+        bits |= _HANDLES[name]
+    if refresh is not None and refresh < 0:
+        raise Invalid("refresh cannot be negative")
+    return _abi.ydbx_registration(
+        (_abi.ROLE_SUBSCRIBER if subscriber else 0) | (_abi.ROLE_OWNER if owner else 0),
+        bits, priority, _bytes(on_lost),
+        (_abi.REG_LOCAL if local else 0) | (0 if initial else _abi.REG_NO_INITIAL)
+        | (0 if preempt else _abi.REG_NO_PREEMPT),
+        # a time below 1 ms is 1 ms, and not 0, which is no time
+        0 if not refresh else max(1, _milliseconds(refresh)))
 
 
 def _changes(changes):
@@ -180,10 +204,11 @@ class Reply:
 @dataclass
 class Event:
     """What arrived. `kind` says which fields are set (`ydbx_event_kind` of `ydbx.h`).
-    `sender` is the `from` of a call."""
+    `sender` is the `from` of a call. `reg` is the number of the registration. `state` is
+    of `"owner"`: `"first"` or `"waiting"`."""
 
     kind: str
-    sub: int = 0
+    reg: int = 0
     id: int = 0
     timeout_ms: int = 0
     sender: Optional[str] = None
@@ -193,7 +218,7 @@ class Event:
     code: Optional[str] = None
     message: Optional[str] = None
     reply: Optional[Reply] = None
-    owner: bool = False
+    state: Optional[str] = None
     more: bool = False
 
 
@@ -223,8 +248,7 @@ class Peer:
     def __init__(self, addr, name="python", *, provider=True, consumer=True, lease_ms=0,
                  connect_timeout=5.0, max_frame=0, reconnect=False, send_queue=0):
         """With `reconnect`, the peer connects again after the connection is lost. It
-        claims and subscribes again, and writes the data of its claims again from its
-        local data. `poll` gives the events "lost" and "connected". `send_queue` is the
+        registers again, and writes the data of its owners again from its local data. `poll` gives the events "lost" and "connected". `send_queue` is the
         most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit
         raises `QueueFull`."""
         self._peer = None
@@ -300,25 +324,35 @@ class Peer:
         return self._result(lib.ydbx_list_peers, _abi.ydbx_peers, lib.ydbx_peers_free,
                             _peers, _bytes(name))
 
-    def claim(self, datastore, path, priority=0, on_lost="stale", preempt=True):
-        """Own the data under `path`. With `preempt=False`, the claim that the peer makes
-        again after a loss does not take the path from an owner that is alive. An event
-        of kind `"owner"` tells the state. A hub that started a short time ago follows
-        the priority (`YDBX_NO_PREEMPT` of `ydbx.h`)."""
-        self._call(lib.ydbx_claim, _bytes(datastore), _bytes(path), priority,
-                   _index(_ON_LOST, on_lost, "on_lost"), 0 if preempt else _abi.NO_PREEMPT)
+    def register(self, datastore, path, *, subscriber=False, owner=False, handles=(),
+                 priority=0, on_lost="stale", preempt=True, refresh=None, initial=True,
+                 local=False):
+        """Say what the peer does at `path` (docs/register-design.md). The number that
+        comes back tags the events of the registration, and `unregister` takes it.
 
-    def claim_refresh(self, datastore, path, priority=0, on_lost="stale", preempt=True,
-                      every=1.0):
-        """`claim`, and a get of the data asks this peer for fresh data first, at most
-        once in `every` seconds. An event of kind `"refresh"` asks: write the data, then
-        answer with `respond(event)` or `respond_error` (docs/pull-read-design.md)."""
-        self._call(lib.ydbx_claim_refresh, _bytes(datastore), _bytes(path), priority,
-                   _index(_ON_LOST, on_lost, "on_lost"), 0 if preempt else _abi.NO_PREEMPT,
-                   _milliseconds(every))
+        With `owner`, the peer writes the data at `path` and below it. `handles` lists the
+        requests that the owner answers: `"call"` and `"refresh"`. With `"refresh"`, a get
+        asks the peer for fresh data first, at most once in `refresh` seconds (an owner
+        with `"refresh"` must give the time): an event of
+        kind `"refresh"` asks, then write the data and answer with `respond(event)`.
+        `on_lost` says what the hub does with the data of a lost owner. With
+        `preempt=False`, the owner that the peer registers again after a loss does not
+        take the path from an owner that is alive. An event of kind `"owner"` tells the
+        state.
 
-    def unclaim(self, datastore, path):
-        self._call(lib.ydbx_unclaim, _bytes(datastore), _bytes(path))
+        With `subscriber`, the peer gets what changes at `path`, which can be a pattern.
+        With `initial`, the content of now comes first. With `local`, the peer also keeps
+        what the pattern matches, for `read()`."""
+        registration = _registration(subscriber, owner, handles, priority, on_lost,
+                                     preempt, refresh, initial, local)
+        reg = ctypes.c_uint64()
+        self._call(lib.ydbx_register, _bytes(datastore), _bytes(path),
+                   ctypes.byref(registration), ctypes.byref(reg))
+        return reg.value
+
+    def unregister(self, reg):
+        """End a registration. What happens to the data of an owner is its `on_lost`."""
+        self._call(lib.ydbx_unregister, reg)
 
     def lock(self, datastore):
         self._call(lib.ydbx_lock, _bytes(datastore))
@@ -365,24 +399,11 @@ class Peer:
     def event(self, datastore, path, yaml):
         self._call(lib.ydbx_event_send, _bytes(datastore), _bytes(path), _bytes(yaml))
 
-    def subscribe(self, datastore, pattern, initial=True, local=False):
-        """With `initial`, the content of now comes first. With `local`, the peer also
-        keeps what the pattern matches, for `read()`. The content of now always comes
-        first then."""
-        flags = (0 if initial else _abi.NO_INITIAL) | (_abi.LOCAL if local else 0)
-        sub = ctypes.c_uint64()
-        self._call(lib.ydbx_subscribe, _bytes(datastore), _bytes(pattern), flags,
-                   ctypes.byref(sub))
-        return sub.value
-
     def read(self, datastore, path):
         """The data that the peer keeps at `path`. No message goes to the hub. It is
-        `Invalid` if no local subscription has the path."""
+        `Invalid` if no local registration has the path."""
         return self._result(lib.ydbx_read, _abi.ydbx_content, lib.ydbx_content_free,
                             _content, _bytes(datastore), _bytes(path))
-
-    def unsubscribe(self, sub):
-        self._call(lib.ydbx_unsubscribe, sub)
 
     def call(self, datastore, path, yaml=None, timeout=5.0):
         """Ask the owner of `path`. The reply is YAML text, or `None`."""
@@ -404,12 +425,13 @@ class Peer:
                    _bytes(message))
 
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
-              priority=0, on_lost="stale", changes=(), if_version=None,
-              ignore_not_owner=False, initial=True, local=False, sub=0, timeout=5.0,
-              preempt=True, refresh=None):
+              subscriber=False, owner=False, handles=(), priority=0, on_lost="stale",
+              changes=(), if_version=None, ignore_not_owner=False, initial=True,
+              local=False, reg=0, timeout=5.0, preempt=True, refresh=None):
         """Send a request and return its id at once. `kind` is the name of a method
-        (`"get"`, `"call"`, ...), and `path` is the pattern of `"subscribe"`. The reply
-        is an event of kind `"reply"` from `poll()`."""
+        (`"get"`, `"call"`, `"register"`, ...). The reply is an event of kind `"reply"`
+        from `poll()`. The id of a `"register"` request is the number of the
+        registration, and `"unregister"` takes it as `reg`."""
         number = _index(_REQUESTS, kind, "request")
         array = _changes(changes)
         request = _abi.ydbx_request()
@@ -418,20 +440,16 @@ class Peer:
         request.path = _bytes(path)
         request.yaml = _bytes(yaml)
         request.name = _bytes(name)
-        request.priority = priority
-        request.on_lost = _index(_ON_LOST, on_lost, "on_lost")
+        if kind == "register":
+            registration = _registration(subscriber, owner, handles, priority, on_lost,
+                                         preempt, refresh, initial, local)
+            request.registration = ctypes.pointer(registration)
         request.changes = array
         request.change_count = len(changes)
         request.if_version = _bytes(if_version)
-        request.flags = ((_abi.IGNORE_NOT_OWNER if ignore_not_owner else 0)
-                         | (_abi.LOCAL if local else 0)
-                         | (0 if initial else _abi.NO_INITIAL)
-                         | (0 if preempt else _abi.NO_PREEMPT))
-        request.sub = sub
+        request.flags = _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0
+        request.reg = reg
         request.timeout_ms = _milliseconds(timeout)
-        if refresh is not None and refresh <= 0:
-            raise Invalid("refresh must be more than 0, or None for no refresh")
-        request.refresh_ms = 0 if refresh is None else max(1, _milliseconds(refresh))
         id = ctypes.c_uint64()
         self._call(lib.ydbx_start, ctypes.byref(request), ctypes.byref(id))
         return id.value
@@ -454,9 +472,11 @@ class Peer:
     @staticmethod
     def _events(found):
         return [
-            Event(_KINDS[e.kind], e.sub, e.id, e.timeout_ms, _text(getattr(e, "from")),
+            Event(_KINDS[e.kind], e.reg, e.id, e.timeout_ms, _text(getattr(e, "from")),
                   _text(e.datastore), _text(e.path), _text(e.yaml), _text(e.code),
-                  _text(e.message), Peer._reply(e.reply), bool(e.owner), bool(e.more))
+                  _text(e.message), Peer._reply(e.reply),
+                  _OWNER_STATES[e.state] if _KINDS[e.kind] == "owner" else None,
+                  bool(e.more))
             for e in found.items[:found.count]
         ]
 

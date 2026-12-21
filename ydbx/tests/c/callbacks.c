@@ -74,11 +74,13 @@ static void serve_until(const int *count, int want) {
     }
 }
 
-static uint64_t start(ydbx_peer *peer, int kind, const char *path, seen *s) {
+static uint64_t start_with(ydbx_peer *peer, int kind, const char *path, seen *s,
+                           const ydbx_registration *registration) {
     ydbx_request r;
     ydbx_request_init(&r, kind);
     r.datastore = "main";
     r.path = path;
+    r.registration = registration;
     if (s) {
         r.callback = note;
         r.arg = s;
@@ -86,6 +88,16 @@ static uint64_t start(ydbx_peer *peer, int kind, const char *path, seen *s) {
     uint64_t id = 0;
     OK(ydbx_start(peer, &r, &id));
     return id;
+}
+
+static uint64_t start(ydbx_peer *peer, int kind, const char *path, seen *s) {
+    return start_with(peer, kind, path, s, NULL);
+}
+
+/* Start a registration. Its events go to `s`. */
+static uint64_t start_reg(ydbx_peer *peer, const ydbx_registration *registration,
+                          const char *path, seen *s) {
+    return start_with(peer, YDBX_REQ_REGISTER, path, s, registration);
 }
 
 /* The checks of the functions that a callback cannot call. */
@@ -103,9 +115,8 @@ static void blocking_in_callback(ydbx_peer *peer, const ydbx_event *e, void *arg
     ydbx_change ch = {YDBX_EDIT_MERGE, "/a", "1"};
     ydbx_status got[] = {
         ydbx_list_peers(peer, NULL, &ps),
-        ydbx_claim(peer, "main", "/a", 0, YDBX_ON_LOST_STALE, 0),
-        ydbx_claim_refresh(peer, "main", "/a", 0, YDBX_ON_LOST_STALE, 0, 100),
-        ydbx_unclaim(peer, "main", "/a"),
+        ydbx_register(peer, "main", "/a", OWNER(), &reg_),
+        ydbx_register(peer, "main", "/a", REFRESHER(100), &reg_),
         ydbx_lock(peer, "main"),
         ydbx_unlock(peer, "main"),
         ydbx_commit(peer, "main"),
@@ -118,8 +129,8 @@ static void blocking_in_callback(ydbx_peer *peer, const ydbx_event *e, void *arg
         ydbx_get(peer, "main", "/a", &c),
         ydbx_get_within(peer, "main", "/a", 100, &c),
         ydbx_event_send(peer, "main", "/a", "x: 1"),
-        ydbx_subscribe(peer, "main", "/a", 0, &sub),
-        ydbx_unsubscribe(peer, 1),
+        ydbx_register(peer, "main", "/a", SUBSCRIBER(), &sub),
+        ydbx_unregister(peer, 1),
         ydbx_call(peer, "main", "/a", NULL, 100, &reply),
         ydbx_serve(peer, 0, NULL),
         ydbx_poll(peer, 0, &ev),
@@ -159,7 +170,7 @@ static void close_in_callback(ydbx_peer *peer, const ydbx_event *e, void *arg) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 8);
+    CHECK(ydbx_abi_version() == 9);
     p = join(argv[1], "c-cb-p");
     ui = join(argv[1], "c-cb-ui");
 
@@ -195,9 +206,9 @@ int main(int argc, char **argv) {
 
     /* a subscription: its reply, synced and changes. Two subscriptions both get a change. */
     seen sub = {0}, wide = {0};
-    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE, 0));
-    start(ui, YDBX_REQ_SUBSCRIBE, "/x/**", &sub);
-    start(ui, YDBX_REQ_SUBSCRIBE, "/**", &wide);
+    OK(ydbx_register(p, "main", "/x", OWNER(), &reg_));
+    start_reg(ui, SUBSCRIBER(), "/x/**", &sub);
+    start_reg(ui, SUBSCRIBER(), "/**", &wide);
     serve_until(&sub.synced, 1);
     serve_until(&wide.synced, 1);
     CHECK(sub.replies == 1 && sub.status == YDBX_OK);
@@ -208,15 +219,15 @@ int main(int argc, char **argv) {
 
     /* a subscription that fails gets its reply and nothing more */
     seen bad = {0};
-    start(ui, YDBX_REQ_SUBSCRIBE, "bad", &bad);
+    start_reg(ui, SUBSCRIBER(), "bad", &bad);
     serve_until(&bad.replies, 1);
     CHECK(bad.status == YDBX_REMOTE && strcmp(bad.code, "bad_value") == 0);
 
-    /* a claim gets the calls at its path and below. The longer claim wins. */
+    /* an owner gets the calls at its path and below. The owner with the longer path wins. */
     seen svc = {0}, deep = {0}, call = {0};
     svc.respond = deep.respond = 1;
-    start(p, YDBX_REQ_CLAIM, "/svc", &svc);
-    start(p, YDBX_REQ_CLAIM, "/svc/deep", &deep);
+    start_reg(p, OWNER(), "/svc", &svc);
+    start_reg(p, OWNER(), "/svc/deep", &deep);
     serve_until(&svc.replies, 1);
     serve_until(&deep.replies, 1);
     start(ui, YDBX_REQ_CALL, "/svc/reset", &call);
@@ -240,13 +251,13 @@ int main(int argc, char **argv) {
     serve_until(&call.replies, 3);
     CHECK(svc.calls == 2 && strcmp(call.code, "timeout") == 0);
 
-    /* a claim with a refresh gets the refresh of a get */
+    /* an owner that handles refresh gets the refresh of a get */
     seen stats = {0}, read = {0};
     stats.respond = 1;
-    ydbx_request_init(&r, YDBX_REQ_CLAIM);
+    ydbx_request_init(&r, YDBX_REQ_REGISTER);
     r.datastore = "main";
     r.path = "/stats";
-    r.refresh_ms = 1;
+    r.registration = REFRESHER(1);
     r.callback = note;
     r.arg = &stats;
     OK(ydbx_start(p, &r, NULL));
@@ -256,8 +267,8 @@ int main(int argc, char **argv) {
     CHECK(stats.refreshes == 1 && read.status == YDBX_OK && read.unrefreshed == 0);
 
     /* a call and a refresh that no callback gets: the answer is no_handler at once */
-    OK(ydbx_claim(p, "main", "/bare", 0, YDBX_ON_LOST_STALE, 0));
-    OK(ydbx_claim_refresh(p, "main", "/cold", 0, YDBX_ON_LOST_STALE, 0, 1));
+    OK(ydbx_register(p, "main", "/bare", OWNER(), &reg_));
+    OK(ydbx_register(p, "main", "/cold", REFRESHER(1), &reg_));
     seen orphan = {0};
     time_t begin = time(NULL);
     start(ui, YDBX_REQ_CALL, "/bare", &orphan);
