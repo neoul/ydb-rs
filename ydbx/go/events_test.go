@@ -493,12 +493,13 @@ func TestOnLostOfAClaimRequest(t *testing.T) {
 		kept   bool
 	}{{"not set", ydbx.OnLost(0), true}, {"remove", ydbx.OnLostRemove, false}} {
 		t.Run(c.name, func(t *testing.T) {
+			// the peer of `owner` has `/x`: this request is for another path
 			p, ui := owner(t)
-			_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqClaim, Datastore: "main", Path: "/x", OnLost: c.onLost})
+			_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqClaim, Datastore: "main", Path: "/z", OnLost: c.onLost})
 			ok(t, err)
 			ok(t, wait(t, reply).Err)
-			ok(t, p.Merge("main", "/x/y", "1"))
-			_, err = ui.Subscribe("main", "/x/**", ydbx.SubOptions{NoInitial: true})
+			ok(t, p.Merge("main", "/z/y", "1"))
+			_, err = ui.Subscribe("main", "/z/**", ydbx.SubOptions{NoInitial: true})
 			ok(t, err)
 			p.Close()
 			if c.kept {
@@ -506,7 +507,7 @@ func TestOnLostOfAClaimRequest(t *testing.T) {
 			} else {
 				next(t, ui, ydbx.Changed)
 			}
-			got, err := ui.Get("main", "/x/y")
+			got, err := ui.Get("main", "/z/y")
 			ok(t, err)
 			if got.Found != c.kept {
 				t.Fatalf("%+v", got)

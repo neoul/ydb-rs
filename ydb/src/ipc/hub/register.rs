@@ -3,6 +3,7 @@
 //! A registration with the role `owner` makes one claim, and one with the role
 //! `subscriber` makes one subscription. Both have the number of the registration.
 
+use super::claims::Claim;
 use super::ownership::Held;
 use super::*;
 use crate::ipc::op::{Handle, LostMark, OnLost, Role as RegRole};
@@ -94,22 +95,30 @@ impl Hub {
             Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
         };
         if let Some((p, on_lost, refresh_ms)) = claim {
-            // as for `claim` (docs/preempt-design.md)
+            // A hub that started a short time ago has no owners from before. Each peer
+            // connects again then, and the first one is not the owner from before. So the
+            // hub follows the priority for that time (docs/preempt-design.md).
             let grace = Duration::from_millis(self.cfg.preempt_grace_ms);
             let young = now.saturating_duration_since(self.started) < grace;
             let yields = restore && !preempt && !young;
-            let r = self.claim(
-                peer, &datastore, &path, priority, on_lost, refresh_ms, yields,
-            );
-            let told = match r {
+            let claim = Claim {
+                peer: peer.to_owned(),
+                datastore: datastore.clone(),
+                path: p,
+                priority,
+                on_lost,
+                refresh_ms,
+                reg,
+                calls: handles.contains(&Handle::Call),
+                waits: yields,
+                seq: 0,
+            };
+            let told = match self.claim(claim) {
                 Ok(told) => told,
                 Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
             };
-            if let Some(c) = self.claims.get_mut(peer, &datastore, &p) {
-                c.reg = reg;
-                c.calls = handles.contains(&Handle::Call);
-            }
-            // the state of the claim comes before the reply, as for `claim`
+            // The state of the owner comes before the reply. So a peer that registers
+            // again knows the state when all the replies are there.
             self.tell_owners(out, told, now);
             if !subscriber {
                 return self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);

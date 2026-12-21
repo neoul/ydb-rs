@@ -75,8 +75,8 @@ impl Sim {
         let mut subs = Vec::new();
         loop {
             match self.take(c) {
-                Message::Notify { sub, notice } => {
-                    subs.push(sub);
+                Message::Notify { reg, notice } => {
+                    subs.push(reg);
                     if notice == Notice::Synced {
                         return subs;
                     }
@@ -104,7 +104,7 @@ fn a_subscriber_gets_the_content_and_each_change() {
     s.write(p, Some(3), "/fan/speed", "2");
     assert!(matches!(
         s.take(c),
-        Message::Notify { sub: 5, notice: Notice::Change { path, .. } } if path == "/fan/speed"
+        Message::Notify { reg: 5, notice: Notice::Change { path, .. } } if path == "/fan/speed"
     ));
     // a registration without `initial` gets no content
     let (d, _) = s.consumer("ui");
@@ -144,7 +144,7 @@ fn one_registration_with_both_roles_owns_and_gets_the_changes() {
     assert!(matches!(
         s.take(a),
         Message::Notify {
-            sub: 3,
+            reg: 3,
             notice: Notice::Change { .. }
         }
     ));
@@ -241,7 +241,7 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
     }
     // the first registration is as it was, and nothing else is there
     s.write(a, Some(9), "/svc/x", "1");
-    assert!(matches!(s.take(a), Message::Notify { sub: 1, .. }));
+    assert!(matches!(s.take(a), Message::Notify { reg: 1, .. }));
     s.ack_ok(a, 9);
     s.write(a, Some(9), "/a/x", "1");
     assert_eq!(s.ack_err(a, 9), Code::NotOwner);
@@ -340,12 +340,12 @@ fn the_notice_owner_has_the_number_of_the_registration() {
     let waiting = Notice::Owner {
         datastore: "main".into(),
         path: "/svc".into(),
-        owner: false,
+        state: OwnerState::Waiting,
     };
     assert_eq!(
         s.take(b),
         Message::Notify {
-            sub: 6,
+            reg: 6,
             notice: waiting
         }
     );
@@ -356,13 +356,31 @@ fn the_notice_owner_has_the_number_of_the_registration() {
     let first = Notice::Owner {
         datastore: "main".into(),
         path: "/svc".into(),
-        owner: true,
+        state: OwnerState::First,
     };
     assert_eq!(
         s.take(b),
         Message::Notify {
-            sub: 6,
+            reg: 6,
             notice: first
         }
     );
+}
+
+#[test]
+fn the_old_operations_are_unknown() {
+    let mut s = Sim::new();
+    let (c, _) = s.provider("a");
+    for text in [
+        "op: claim\ndatastore: main\npath: /a\n",
+        "op: unclaim\ndatastore: main\npath: /a\n",
+        "op: subscribe\ndatastore: main\npath: /a\n",
+        "op: unsubscribe\nsub: 1\n",
+    ] {
+        s.say(c, &format!("type: request\nid: 4\n{text}"));
+        assert_eq!(response_code(s.take(c)), (4, Code::UnknownOp), "{text}");
+    }
+    // nothing came of them
+    s.write(c, Some(5), "/a/x", "1");
+    assert_eq!(s.ack_err(c, 5), Code::NotOwner);
 }

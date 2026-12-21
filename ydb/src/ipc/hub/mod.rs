@@ -622,45 +622,6 @@ impl Hub {
         // the codec refuses these four without an `id`
         let asked = id.unwrap_or_default();
         match op {
-            Operation::Claim {
-                datastore,
-                path,
-                priority,
-                on_lost,
-                preempt,
-                restore,
-                refresh_ms,
-            } => {
-                // A hub that started a short time ago has no claims from before. Each peer
-                // connects again then, and the first one is not the owner from before. So
-                // the hub follows the priority for that time (docs/preempt-design.md).
-                let grace = Duration::from_millis(self.cfg.preempt_grace_ms);
-                let young = now.saturating_duration_since(self.started) < grace;
-                let yields = restore && !preempt && !young;
-                let r = self.claim(
-                    peer, &datastore, &path, priority, on_lost, refresh_ms, yields,
-                );
-                // The state of the claim comes before the reply. So a peer that makes its
-                // claims again knows the state when all the replies are there.
-                let reply = r.as_ref().map(|_| None).map_err(Clone::clone);
-                if let Ok(told) = r {
-                    self.tell_owners(out, told, now);
-                }
-                self.reply(out, conn, id, reply, now);
-            }
-            Operation::Unclaim { datastore, path } => {
-                let r = self.unclaim(out, peer, &datastore, &path, now);
-                self.reply(
-                    out,
-                    conn,
-                    id,
-                    r.as_ref().map(|_| None).map_err(Clone::clone),
-                    now,
-                );
-                if let Ok(told) = r {
-                    self.tell_owners(out, told, now);
-                }
-            }
             Operation::Edit {
                 datastore,
                 edits,
@@ -680,28 +641,6 @@ impl Hub {
             } => {
                 let r = self.event(out, peer, &datastore, &path, payload, now);
                 self.reply(out, conn, id, r.map(|_| None), now);
-            }
-            Operation::Subscribe {
-                datastore,
-                path,
-                initial,
-                tags,
-                schema,
-            } => {
-                let options = read::SubOptions {
-                    initial,
-                    tags,
-                    schema,
-                };
-                self.subscribe(out, conn, asked, asked, &datastore, &path, options, now)
-            }
-            Operation::Unsubscribe { sub } => {
-                let r = if self.subs.remove(conn, sub) {
-                    Ok(None)
-                } else {
-                    Err((Code::BadValue, format!("no subscription {sub}")))
-                };
-                self.reply(out, conn, id, r, now);
             }
             Operation::Call {
                 datastore,

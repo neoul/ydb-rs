@@ -9,8 +9,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    Answer, Edit, Error, HubOptions, HubServer, Incoming, IncomingCall, Peer, PeerOptions,
-    ReplyError, Request,
+    Answer, Edit, Error, Handle, HubOptions, HubServer, Incoming, IncomingCall, OnLost, Peer,
+    PeerOptions, Registration, ReplyError, Request,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -156,13 +156,13 @@ fn call(path: &str, yaml: &str, timeout: Duration) -> Request {
 }
 
 fn claim(path: &str) -> Request {
-    Request::Claim {
+    Request::Register {
         datastore: "main".into(),
         path: path.into(),
-        priority: 0,
-        on_lost: "stale".into(),
-        preempt: true,
-        refresh: None,
+        registration: Registration {
+            handles: vec![Handle::Call],
+            ..Registration::owner(0)
+        },
     }
 }
 
@@ -251,13 +251,11 @@ fn a_request_that_cannot_be_made_is_refused_at_once() {
     let hub = Hub::start();
     let mut p = hub.peer("p");
     assert!(matches!(p.start(merge("/x", "[")), Err(Error::Yaml(_))));
-    let bad = Request::Claim {
+    // a registration without a role
+    let bad = Request::Register {
         datastore: "main".into(),
         path: "/x".into(),
-        priority: 0,
-        on_lost: "other".into(),
-        preempt: true,
-        refresh: None,
+        registration: Registration::default(),
     };
     assert!(matches!(p.start(bad), Err(Error::InvalidValue(_))));
     assert!(p.poll(Duration::from_millis(100)).unwrap().is_empty());
@@ -268,18 +266,19 @@ fn a_subscription_has_the_id_of_its_request() {
     let hub = Hub::start();
     let mut p = hub.peer("p");
     let sub = p
-        .start(Request::Subscribe {
+        .start(Request::Register {
             datastore: "main".into(),
-            pattern: "/x/**".into(),
-            initial: true,
-            local: false,
+            path: "/x/**".into(),
+            registration: Registration::subscriber(),
         })
         .unwrap();
     assert_eq!(reply(&mut p, sub), Ok(Answer::Done));
-    until(&mut p, |i| (*i == Incoming::Synced { sub }).then_some(()));
-    let id = p.start(Request::Unsubscribe { sub }).unwrap();
+    until(&mut p, |i| {
+        (*i == Incoming::Synced { reg: sub }).then_some(())
+    });
+    let id = p.start(Request::Unregister { reg: sub }).unwrap();
     assert_eq!(reply(&mut p, id), Ok(Answer::Done));
-    let id = p.start(Request::Unsubscribe { sub }).unwrap();
+    let id = p.start(Request::Unregister { reg: sub }).unwrap();
     assert_eq!(refused(reply(&mut p, id)), "bad_value");
 }
 
@@ -288,7 +287,16 @@ fn many_calls_wait_at_once_and_replies_come_in_any_order() {
     let hub = Hub::start();
     let mut owner = hub.peer("owner");
     let mut ui = hub.peer("ui");
-    owner.claim("main", "/x", 0, "stale").unwrap();
+    owner
+        .register(
+            "main",
+            "/x",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
     let a = ui.start(call("/x", "a", LONG)).unwrap();
     let b = ui.start(call("/x", "b", LONG)).unwrap();
     let first = next_call(&mut owner);
@@ -303,7 +311,15 @@ fn many_calls_wait_at_once_and_replies_come_in_any_order() {
 fn a_peer_can_call_a_path_that_it_serves() {
     let hub = Hub::start();
     let mut p = hub.peer("p");
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register(
+        "main",
+        "/x",
+        Registration {
+            handles: vec![Handle::Call],
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     let id = p.start(call("/x", "q", LONG)).unwrap();
     let c = next_call(&mut p);
     p.respond(&c, Some("done")).unwrap();
@@ -314,7 +330,7 @@ fn a_peer_can_call_a_path_that_it_serves() {
 fn a_blocking_function_keeps_the_replies_of_other_requests() {
     let hub = Hub::start();
     let mut p = hub.peer("p");
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     let first = p.start(get("/x")).unwrap();
     p.merge("main", "/x/y", "1", false).unwrap();
     assert!(matches!(reply(&mut p, first), Ok(Answer::Content(_))));
@@ -325,7 +341,16 @@ fn a_cancel_drops_a_call_and_tells_the_owner() {
     let hub = Hub::start();
     let mut owner = hub.peer("owner");
     let mut ui = hub.peer("ui");
-    owner.claim("main", "/x", 0, "stale").unwrap();
+    owner
+        .register(
+            "main",
+            "/x",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
     let id = ui.start(call("/x", "q", LONG)).unwrap();
     let c = next_call(&mut owner);
     ui.cancel(id).unwrap();
@@ -343,7 +368,15 @@ fn a_cancel_drops_a_call_and_tells_the_owner() {
 fn a_cancel_drops_a_reply_that_waits_in_the_peer() {
     let hub = Hub::start();
     let mut p = hub.peer("p");
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register(
+        "main",
+        "/x",
+        Registration {
+            handles: vec![Handle::Call],
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     let id = p.start(call("/x", "q", LONG)).unwrap();
     let c = next_call(&mut p);
     p.respond(&c, Some("done")).unwrap();
@@ -418,7 +451,16 @@ fn the_hub_refuses_more_than_its_limit_of_pending_calls() {
     let hub = Hub::start();
     let mut owner = hub.peer("owner");
     let mut ui = hub.peer("ui");
-    owner.claim("main", "/x", 0, "stale").unwrap();
+    owner
+        .register(
+            "main",
+            "/x",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
     let ids: Vec<u64> = (0..1025)
         .map(|_| ui.start(call("/x", "q", Duration::from_secs(30))).unwrap())
         .collect();
@@ -429,7 +471,7 @@ fn the_hub_refuses_more_than_its_limit_of_pending_calls() {
 fn start_does_not_wait_for_a_hub_that_does_not_read() {
     let hub = Hub::start();
     let mut p = hub.peer("p");
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     hub.pause();
     let big = format!("\"{}\"", "a".repeat(4 * 1024 * 1024));
     let begin = Instant::now();
@@ -449,7 +491,17 @@ fn a_reply_is_not_lost_when_the_peer_is_dropped_at_once() {
     let hub = Hub::start();
     let mut owner = hub.peer("owner");
     let mut ui = hub.peer("ui");
-    owner.claim("main", "/x", 0, "keep").unwrap();
+    owner
+        .register(
+            "main",
+            "/x",
+            Registration {
+                handles: vec![Handle::Call],
+                on_lost: OnLost::Keep,
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
     let id = ui.start(call("/x", "q", LONG)).unwrap();
     let c = next_call(&mut owner);
     hub.pause();
@@ -507,7 +559,7 @@ fn a_full_send_queue_is_queue_full_and_the_peer_stays_connected() {
     let mut o = PeerOptions::new("p");
     o.send_queue = 4096;
     let mut p = Peer::connect(&hub.addr, o).unwrap();
-    p.claim("main", "/big", 0, "stale").unwrap();
+    p.register("main", "/big", Registration::owner(0)).unwrap();
     // a request that is larger than the queue does not fit, whatever the socket takes
     let value = "v".repeat(8192);
     for e in [

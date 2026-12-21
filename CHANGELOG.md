@@ -10,6 +10,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`register` and `unregister`** (docs/register-design.md). One operation of the hub says what a
+  peer does at a path: the roles `subscriber` and `owner`, and the requests that an owner answers
+  (`handles`: `call`, `refresh`). `Peer::register` takes a `Registration` and returns the number
+  of the registration. `Peer::unregister` ends it. A peer that connects again has each
+  registration again with the same number. `OnLost` reads its name with `str::parse`.
+
 - The hub `edit` has the option `before`. With it, the hub judges each entry against the datastore before the `edit`: `create` gives `exists` and `delete` or `none` gives `missing` by the data before the `edit`, and a `merge` below an earlier `replace` keeps the old data at its path. So the edits of `<edit-config>` with a `replace` and points below it give the result of RFC 6241 §7.2. `Peer::edit_with` sends it, with `EditOptions` (`ignore`, `if_version`, `before`). `Request::Edit` has the field `before`. A peer without a connection refuses `before` with `NotConnected` (docs/ipc-design.md).
 
 - `SchemaSet::edit_tree_from_xml` reads the children of the NETCONF `<config>`. The attribute `operation` becomes the annotation `ietf-netconf:operation`. A bad value gives `BadAttribute`, and another NETCONF attribute or `insert` gives `UnknownAttribute`. `SchemaSet::edits_from_tree` makes the list of `Edit` of that tree for the `default-operation` `merge`, `replace` or `none`. A point below `delete` or `remove`, and a point on a key, give `InvalidValue` (RFC 6241 §7.2, RFC 7952 §1, docs/edit-tree-design.md).
@@ -244,6 +250,16 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **A notice has the key `reg`** in place of `sub`. `Incoming::Change`, `Event`, `Stale` and
+  `Synced` have the field `reg`. The notice `owner` has `state` (`first` or `waiting`) in place of
+  `owner` (`true` or `false`), and `Incoming::Owner` has `reg` and `state: OwnerState`.
+- **An owner gets a `call` only if it has `call` in `handles`.** Without it, the caller gets
+  `no_owner` at once. An owner gets `refresh` only with `refresh` in `handles`. `ypeer serve`,
+  `ypeer provide` and `libydbx` set them.
+- **A peer registers as the owner of a path one time.** A second registration of the same peer
+  at the same path gets `bad_value`. Before, a second `claim` changed the priority. To change
+  it, end the registration and register again.
+
 - `SchemaSet::default_of` is now `SchemaSet::default_at`, and `Stmt::subs_of` is now `Stmt::subs_with`. A method name of the form `x_of` read as a property of `self` (AGENTS.md).
 
 - A list that the system orders (`ordered-by system`) keeps its entries in the byte order of
@@ -353,6 +369,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Removed
 
+- **The operations `claim`, `unclaim`, `subscribe` and `unsubscribe`.** The hub answers
+  `unknown_op`. `register` and `unregister` replace them. Also removed: `Peer::claim`,
+  `claim_with`, `claim_refresh`, `claim_refresh_with`, `unclaim`, `subscribe`, `unsubscribe`,
+  `SubOptions`, and `Request::Claim`, `Unclaim`, `Subscribe`, `Unsubscribe`.
 - The examples `yangcheck` and `yangtree`. `yyang check` and `yyang tree` replace them.
 - **`WarningKind::RefineIfFeatureIgnored`.** `if-feature` in `refine` is now applied, so the warning does not occur.
 - **The origin of data:** `Ydb::id`, `Ydb::set_id`, `Node::origin`. A node does not record which instance wrote it. The hub knows the owner through claims.

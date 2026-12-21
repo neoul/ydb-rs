@@ -34,6 +34,8 @@ pub(crate) struct Routes {
     subs: HashMap<u64, Callback>,
     /// Datastore, path and function of each claim with a callback.
     claims: Vec<(String, String, Callback)>,
+    /// The number of the registration of each claim, by datastore and path.
+    regs: HashMap<(String, String), u64>,
     /// The calls that went to a claim and wait for the answer: from and id.
     calls: HashMap<(String, u64), Callback>,
 }
@@ -51,16 +53,13 @@ impl Routes {
     /// A request of `ydbx_start` was sent and has the id `id`.
     pub fn started(&mut self, id: u64, request: &Request, callback: Option<Callback>) {
         let effect = match request {
-            Request::Subscribe { .. } => {
-                if let Some(c) = callback {
-                    self.subs.insert(id, c);
-                }
-                Effect::Subscribe
-            }
-            Request::Claim {
-                datastore, path, ..
-            } => {
+            Request::Register {
+                datastore,
+                path,
+                registration,
+            } if registration.owner => {
                 self.forget_claim(datastore, path);
+                self.owns(datastore, path, id);
                 if let Some(c) = callback {
                     self.claims.push((datastore.clone(), path.clone(), c));
                 }
@@ -69,11 +68,19 @@ impl Routes {
                     path: path.clone(),
                 }
             }
-            Request::Unsubscribe { sub } => Effect::Unsubscribe(*sub),
-            Request::Unclaim { datastore, path } => Effect::Unclaim {
-                datastore: datastore.clone(),
-                path: path.clone(),
-            },
+            Request::Register { .. } => {
+                if let Some(c) = callback {
+                    self.subs.insert(id, c);
+                }
+                Effect::Subscribe
+            }
+            Request::Unregister { reg } => {
+                let claim = self.regs.iter().find(|(_, r)| *r == reg);
+                match claim.map(|(at, _)| at.clone()) {
+                    Some((datastore, path)) => Effect::Unclaim { datastore, path },
+                    None => Effect::Unsubscribe(*reg),
+                }
+            }
             _ => Effect::None,
         };
         self.started.insert(id, (callback, effect));
@@ -85,6 +92,20 @@ impl Routes {
 
     pub fn forget_claim(&mut self, datastore: &str, path: &str) {
         self.claims.retain(|(d, p, _)| d != datastore || p != path);
+        self.regs.remove(&(datastore.to_owned(), path.to_owned()));
+    }
+
+    /// The claim of `path` has the registration `reg`.
+    pub fn owns(&mut self, datastore: &str, path: &str, reg: u64) {
+        let at = (datastore.to_owned(), path.to_owned());
+        self.regs.insert(at, reg);
+    }
+
+    /// The registration of the claim of `path`. 0, which no registration has, if the peer
+    /// has no claim there.
+    pub fn reg_for(&self, datastore: &str, path: &str) -> u64 {
+        let at = (datastore.to_owned(), path.to_owned());
+        self.regs.get(&at).copied().unwrap_or(0)
     }
 
     /// An answer to a call or a refresh was sent.
@@ -105,10 +126,10 @@ impl Routes {
     /// up to date, so call it for each event, also for the events of `ydbx_poll`.
     pub fn route(&mut self, event: &Incoming) -> Option<Callback> {
         match event {
-            Incoming::Change { sub, .. }
-            | Incoming::Event { sub, .. }
-            | Incoming::Stale { sub, .. }
-            | Incoming::Synced { sub } => self.subs.get(sub).copied(),
+            Incoming::Change { reg, .. }
+            | Incoming::Event { reg, .. }
+            | Incoming::Stale { reg, .. }
+            | Incoming::Synced { reg } => self.subs.get(reg).copied(),
             Incoming::Owner {
                 datastore, path, ..
             } => self.claim_for(datastore, path),

@@ -8,7 +8,7 @@ type Asked = (String, u64, String, u64);
 impl Sim {
     /// A claim of `path` that the hub refreshes at most each `refresh_ms`.
     fn claim_refresh(&mut self, c: u64, path: &str, prio: i64, refresh_ms: u64) {
-        let op = Operation::Claim {
+        let op = own(Own {
             datastore: "main".into(),
             path: path.into(),
             priority: prio,
@@ -16,7 +16,7 @@ impl Sim {
             preempt: true,
             restore: false,
             refresh_ms: Some(refresh_ms),
-        };
+        });
         self.ask(c, Some(1), op);
         self.ack_claim(c, 1);
     }
@@ -295,7 +295,7 @@ fn the_hub_keeps_the_shortest_interval() {
 fn a_claim_with_refresh_ms_zero_is_refused() {
     let mut s = Sim::new();
     let (p, _) = s.provider("stats");
-    let op = Operation::Claim {
+    let op = own(Own {
         datastore: "main".into(),
         path: "/if".into(),
         priority: 0,
@@ -303,7 +303,7 @@ fn a_claim_with_refresh_ms_zero_is_refused() {
         preempt: true,
         restore: false,
         refresh_ms: Some(0),
-    };
+    });
     s.ask(p, Some(1), op);
     assert_eq!(s.ack_err(p, 1), Code::BadValue);
 }

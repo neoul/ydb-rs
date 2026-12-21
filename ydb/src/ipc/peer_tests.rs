@@ -7,6 +7,7 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 
 use super::*;
+use crate::ipc::op::Role as RegRole;
 use crate::ipc::session::Welcome;
 use crate::ipc::transport::HEADER_LEN;
 
@@ -171,7 +172,7 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
         c.welcome();
         let restored = c.accept_requests(SHORT);
         // the content comes now
-        let content = |notice| Message::Notify { sub: 2, notice };
+        let content = |notice| Message::Notify { reg: 2, notice };
         c.send(&content(Notice::Change {
             datastore: "main".into(),
             path: "/x".into(),
@@ -187,9 +188,17 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
         (restored, c.accept_requests(SHORT))
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     assert_eq!(
-        p.subscribe("main", "/x/**", SubOptions::local()).unwrap(),
+        p.register(
+            "main",
+            "/x/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            }
+        )
+        .unwrap(),
         2
     );
     until(&mut p, &Incoming::Lost);
@@ -198,7 +207,7 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
         p.merge("main", "/x/a", "2", false),
         Err(Error::NotConnected(_))
     ));
-    until(&mut p, &Incoming::Synced { sub: 2 });
+    until(&mut p, &Incoming::Synced { reg: 2 });
     until(&mut p, &Incoming::Lost);
     until(&mut p, &Incoming::Connected);
     let (first, second) = hub.join().unwrap();
@@ -215,7 +224,7 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
 fn a_local_subscription_with_a_part_of_its_new_content_does_not_restore_data() {
     let (l, addr) = listen("part-content");
     let change = |yaml: &str, more: bool| Message::Notify {
-        sub: 2,
+        reg: 2,
         notice: Notice::Change {
             datastore: "main".into(),
             path: "/x".into(),
@@ -230,7 +239,7 @@ fn a_local_subscription_with_a_part_of_its_new_content_does_not_restore_data() {
         assert_eq!(c.accept_requests(SHORT).len(), 2);
         c.send(&change("{a: 1, b: 2}", false));
         c.send(&Message::Notify {
-            sub: 2,
+            reg: 2,
             notice: Notice::Synced,
         });
         drop(c);
@@ -245,12 +254,20 @@ fn a_local_subscription_with_a_part_of_its_new_content_does_not_restore_data() {
         (restored, c.accept_requests(SHORT))
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     assert_eq!(
-        p.subscribe("main", "/x/**", SubOptions::local()).unwrap(),
+        p.register(
+            "main",
+            "/x/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            }
+        )
+        .unwrap(),
         2
     );
-    until(&mut p, &Incoming::Synced { sub: 2 });
+    until(&mut p, &Incoming::Synced { reg: 2 });
     until(&mut p, &Incoming::Lost);
     let seen = until(&mut p, &Incoming::Lost);
     assert!(
@@ -293,7 +310,7 @@ fn a_connection_that_ends_at_the_restore_is_not_told_as_connected() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     until(&mut p, &Incoming::Lost);
     // the peer sends `hello`, then reads nothing until the hub closed
     let end = Instant::now() + Duration::from_secs(10);
@@ -308,7 +325,7 @@ fn a_connection_that_ends_at_the_restore_is_not_told_as_connected() {
     assert!(p.connected());
     let restored = hub.join().unwrap();
     assert!(
-        matches!(&restored[..], [Operation::Claim { .. }]),
+        matches!(&restored[..], [Operation::Register { restore: true, .. }]),
         "{restored:?}"
     );
 }
@@ -332,9 +349,10 @@ fn a_loss_after_the_restore_requests_keeps_the_records_for_the_next_try() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     assert_eq!(
-        p.subscribe("main", "/x/**", SubOptions::default()).unwrap(),
+        p.register("main", "/x/**", Registration::subscriber())
+            .unwrap(),
         2
     );
     until(&mut p, &Incoming::Lost);
@@ -344,7 +362,10 @@ fn a_loss_after_the_restore_requests_keeps_the_records_for_the_next_try() {
     assert!(
         matches!(
             &restored[..],
-            [Operation::Claim { .. }, Operation::Subscribe { .. }]
+            [
+                Operation::Register { restore: true, .. },
+                Operation::Register { restore: false, .. }
+            ]
         ),
         "{restored:?}"
     );
@@ -376,7 +397,7 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     until(&mut p, &Incoming::Lost);
     let start = Instant::now();
     let mut events = Vec::new();
@@ -391,7 +412,7 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
     );
     assert!(
         matches!(&events[..], [Incoming::Error { code, message }, Incoming::Connected]
-            if code == "timeout" && message.contains("the claim of `/x` in `main`")),
+            if code == "timeout" && message.contains("the registration of `/x` in `main`")),
         "{events:?}"
     );
     // the peer does not try the claim again
@@ -408,7 +429,7 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
         let mut c = accept(&l);
         c.welcome();
         assert_eq!(c.accept_requests(SHORT).len(), 2);
-        let content = |notice| Message::Notify { sub: 2, notice };
+        let content = |notice| Message::Notify { reg: 2, notice };
         let long = format!("a: {}", "v".repeat(4_000));
         c.send(&content(Notice::Change {
             datastore: "main".into(),
@@ -430,12 +451,20 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     assert_eq!(
-        p.subscribe("main", "/x/**", SubOptions::local()).unwrap(),
+        p.register(
+            "main",
+            "/x/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            }
+        )
+        .unwrap(),
         2
     );
-    until(&mut p, &Incoming::Synced { sub: 2 });
+    until(&mut p, &Incoming::Synced { reg: 2 });
     until(&mut p, &Incoming::Lost);
     let events = until(&mut p, &Incoming::Connected);
     assert!(
@@ -447,7 +476,10 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
     assert!(
         matches!(
             &restored[..],
-            [Operation::Claim { .. }, Operation::Subscribe { .. }]
+            [
+                Operation::Register { restore: true, .. },
+                Operation::Register { restore: false, .. }
+            ]
         ),
         "{restored:?}"
     );
@@ -480,7 +512,7 @@ fn a_peer_on_tcp_sees_the_loss_by_the_silence_of_the_hub_and_connects_again() {
         restored
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
     let start = Instant::now();
     until(&mut p, &Incoming::Lost);
     // three times the heartbeat of 100 ms
@@ -495,7 +527,7 @@ fn a_peer_on_tcp_sees_the_loss_by_the_silence_of_the_hub_and_connects_again() {
     told.send(()).unwrap();
     let restored = hub.join().unwrap();
     assert!(
-        matches!(&restored[..], [Operation::Claim { .. }]),
+        matches!(&restored[..], [Operation::Register { restore: true, .. }]),
         "{restored:?}"
     );
 }
@@ -508,7 +540,7 @@ fn a_local_subscribe_returns_when_the_content_of_now_is_in_the_peer() {
         c.welcome();
         assert_eq!(c.accept_requests(SHORT).len(), 1);
         // the content comes some time after the reply
-        let content = |notice| Message::Notify { sub: 1, notice };
+        let content = |notice| Message::Notify { reg: 1, notice };
         c.send(&content(Notice::Change {
             datastore: "main".into(),
             path: "/x".into(),
@@ -522,16 +554,32 @@ fn a_local_subscribe_returns_when_the_content_of_now_is_in_the_peer() {
     });
     let mut p = again(&addr);
     assert_eq!(
-        p.subscribe("main", "/x/**", SubOptions::local()).unwrap(),
+        p.register(
+            "main",
+            "/x/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            }
+        )
+        .unwrap(),
         1
     );
     assert_eq!(p.read("main", "/x/a").unwrap().yaml.as_deref(), Some("1\n"));
     // the events are there for the program
     let events = p.poll(Duration::ZERO).unwrap();
-    assert!(events.contains(&Incoming::Synced { sub: 1 }), "{events:?}");
+    assert!(events.contains(&Incoming::Synced { reg: 1 }), "{events:?}");
     // without the content, the function returns when the connection is lost
     assert_eq!(
-        p.subscribe("main", "/y/**", SubOptions::local()).unwrap(),
+        p.register(
+            "main",
+            "/y/**",
+            Registration {
+                local: true,
+                ..Registration::subscriber()
+            }
+        )
+        .unwrap(),
         2
     );
     assert!(!p.connected());
@@ -544,7 +592,7 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
     let (l, addr) = listen("subset");
     let hub = std::thread::spawn(move || {
         let content = |c: &mut Conn, schema: Option<Notice>| {
-            let notify = |notice| Message::Notify { sub: 2, notice };
+            let notify = |notice| Message::Notify { reg: 2, notice };
             if let Some(schema) = schema {
                 c.send(&notify(schema));
             }
@@ -602,8 +650,16 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
     };
     let tag = |t: &str| Some(t.to_owned());
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
-    p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register(
+        "main",
+        "/x/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     for _ in 0..2 {
         until(&mut p, &Incoming::Lost);
         // the write is refused at once, as the hub refuses it
@@ -620,7 +676,7 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
             Some("a: 1\n")
         );
         p.merge("main", "/x/a", "1", false).unwrap();
-        until(&mut p, &Incoming::Synced { sub: 2 });
+        until(&mut p, &Incoming::Synced { reg: 2 });
     }
     // without a subset, the peer does not check
     until(&mut p, &Incoming::Lost);
@@ -628,7 +684,9 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
     let seen = hub.join().unwrap();
     let asked = |ops: &[Operation]| {
         ops.iter().find_map(|o| match o {
-            Operation::Subscribe { schema, .. } => Some(schema.clone()),
+            Operation::Register { schema, roles, .. } if roles.contains(&RegRole::Subscriber) => {
+                Some(schema.clone())
+            }
             _ => None,
         })
     };
@@ -644,7 +702,7 @@ fn a_subset_that_the_peer_cannot_read_is_not_used() {
         let mut c = accept(&l);
         c.welcome();
         c.accept_requests(SHORT);
-        let notify = |notice| Message::Notify { sub: 2, notice };
+        let notify = |notice| Message::Notify { reg: 2, notice };
         let nodes = wire::parse(
             "- {name: x, module: m, kind: tree}",
             &wire::Limits::default(),
@@ -661,15 +719,25 @@ fn a_subset_that_the_peer_cannot_read_is_not_used() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
-    p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register(
+        "main",
+        "/x/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     until(&mut p, &Incoming::Lost);
     // the peer works as it does without a subset
     p.merge("main", "/x/a", "300", false).unwrap();
     until(&mut p, &Incoming::Connected);
     let again = hub.join().unwrap();
     let asked = again.iter().find_map(|o| match o {
-        Operation::Subscribe { schema, .. } => Some(schema.clone()),
+        Operation::Register { schema, roles, .. } if roles.contains(&RegRole::Subscriber) => {
+            Some(schema.clone())
+        }
         _ => None,
     });
     assert_eq!(asked, Some(Some("true".to_owned())), "{again:?}");
@@ -696,7 +764,7 @@ fn the_parts_of_a_subset_are_one_subset_if_they_give_its_digest() {
             let mut c = accept(&l);
             c.welcome();
             c.accept_requests(SHORT);
-            let notify = |notice| Message::Notify { sub: 2, notice };
+            let notify = |notice| Message::Notify { reg: 2, notice };
             for (leaf, more) in [("a", true), ("b", false)] {
                 c.send(&notify(Notice::Schema {
                     digest: digest.clone(),
@@ -712,8 +780,16 @@ fn the_parts_of_a_subset_are_one_subset_if_they_give_its_digest() {
         c.accept_requests(SHORT);
     });
     let mut p = again(&addr);
-    p.claim("main", "/x", 0, "stale").unwrap();
-    p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
+    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register(
+        "main",
+        "/x/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     until(&mut p, &Incoming::Lost);
     // the two parts are one subset: the peer checks the leaf of each part
     for leaf in ["/x/a", "/x/b"] {
@@ -724,7 +800,7 @@ fn the_parts_of_a_subset_are_one_subset_if_they_give_its_digest() {
         );
     }
     assert!(p.merge("main", "/x/c", "1", false).is_err());
-    until(&mut p, &Incoming::Synced { sub: 2 });
+    until(&mut p, &Incoming::Synced { reg: 2 });
     until(&mut p, &Incoming::Lost);
     // the parts do not give the digest: the peer works as it does without a subset
     p.merge("main", "/x/b", "300", false).unwrap();
@@ -742,10 +818,11 @@ fn a_subscription_that_is_not_local_does_not_ask_for_the_subset() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.subscribe("main", "/x/**", SubOptions::default()).unwrap();
+    p.register("main", "/x/**", Registration::subscriber())
+        .unwrap();
     let seen = hub.join().unwrap();
     assert!(
-        matches!(&seen[..], [Operation::Subscribe { schema: None, .. }]),
+        matches!(&seen[..], [Operation::Register { schema: None, .. }]),
         "{seen:?}"
     );
 }
@@ -759,16 +836,24 @@ fn a_peer_that_does_not_connect_again_does_not_ask_for_the_subset() {
         c.welcome();
         let seen = c.accept_requests(SHORT);
         c.send(&Message::Notify {
-            sub: 1,
+            reg: 1,
             notice: Notice::Synced,
         });
         (seen, c)
     });
     let mut p = Peer::connect(&addr, PeerOptions::new("p")).unwrap();
-    p.subscribe("main", "/x/**", SubOptions::local()).unwrap();
+    p.register(
+        "main",
+        "/x/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     let (seen, _c) = hub.join().unwrap();
     assert!(
-        matches!(&seen[..], [Operation::Subscribe { schema: None, .. }]),
+        matches!(&seen[..], [Operation::Register { schema: None, .. }]),
         "{seen:?}"
     );
 }
@@ -787,14 +872,23 @@ fn a_claim_made_again_keeps_its_refresh() {
     });
     let mut p = again(&addr);
     let every = Duration::from_millis(500);
-    p.claim_refresh("main", "/x", 0, "stale", every).unwrap();
+    p.register(
+        "main",
+        "/x",
+        Registration {
+            handles: vec![Handle::Refresh],
+            refresh: Some(every),
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     until(&mut p, &Incoming::Lost);
     until(&mut p, &Incoming::Connected);
     let (first, restored) = hub.join().unwrap();
     assert!(
         matches!(
             &first[..],
-            [Operation::Claim {
+            [Operation::Register {
                 refresh_ms: Some(500),
                 restore: false,
                 ..
@@ -805,7 +899,7 @@ fn a_claim_made_again_keeps_its_refresh() {
     assert!(
         matches!(
             &restored[..],
-            [Operation::Claim {
+            [Operation::Register {
                 refresh_ms: Some(500),
                 restore: true,
                 ..

@@ -1,6 +1,7 @@
 use super::*;
 use crate::ipc::message::{Message, Notice, Reply};
-use crate::ipc::op::{Ack, Change, EditKind, Operation};
+use crate::ipc::op::Role as RegRole;
+use crate::ipc::op::{Ack, Change, EditKind, Handle, LostMark, Operation, OwnerState};
 use crate::ipc::session::{Datastore, Hello, Range};
 use crate::ipc::wire::parse;
 use crate::{ErrorDetail, Layer};
@@ -42,6 +43,84 @@ fn plain(outs: Vec<Out>) -> Vec<Out> {
 /// `make test-rust` runs the tests one more time with this.
 fn threads() -> bool {
     std::env::var("YDB_HUB_IO_THREADS").is_ok_and(|v| v != "0")
+}
+
+/// The number of the registration of the owner of `path`, in these tests.
+fn reg_of(datastore: &str, path: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (datastore, path).hash(&mut h);
+    // not a number of a request, which a subscriber has
+    h.finish() >> 24 | 1 << 40
+}
+
+/// The registration of an owner that answers calls, and gives fresh data if it has
+/// `refresh_ms`.
+struct Own {
+    datastore: String,
+    path: String,
+    priority: i64,
+    on_lost: OnLost,
+    preempt: bool,
+    restore: bool,
+    refresh_ms: Option<u64>,
+}
+
+fn own(o: Own) -> Operation {
+    let mut handles = vec![Handle::Call];
+    handles.extend(o.refresh_ms.map(|_| Handle::Refresh));
+    Operation::Register {
+        reg: reg_of(&o.datastore, &o.path),
+        datastore: o.datastore,
+        path: o.path,
+        roles: vec![RegRole::Owner],
+        handles,
+        priority: o.priority,
+        on_lost: match o.on_lost {
+            OnLost::Stale => vec![],
+            OnLost::Remove => vec![LostMark::Remove],
+            OnLost::Keep => vec![LostMark::Keep],
+        },
+        preempt: o.preempt,
+        restore: o.restore,
+        refresh_ms: o.refresh_ms,
+        initial: true,
+        tags: true,
+        schema: None,
+    }
+}
+
+/// The end of the registration of [`own`].
+fn disown(datastore: &str, path: &str) -> Operation {
+    Operation::Unregister {
+        reg: reg_of(datastore, path),
+    }
+}
+
+/// The registration of a subscriber. [`Sim::ask`] gives it the id of the request as its
+/// number.
+fn watch(
+    datastore: &str,
+    pattern: &str,
+    initial: bool,
+    tags: bool,
+    schema: Option<&str>,
+) -> Operation {
+    Operation::Register {
+        reg: 0,
+        datastore: datastore.into(),
+        path: pattern.into(),
+        roles: vec![RegRole::Subscriber],
+        handles: vec![],
+        priority: 0,
+        on_lost: vec![],
+        preempt: true,
+        restore: false,
+        refresh_ms: None,
+        initial,
+        tags,
+        schema: schema.map(str::to_owned),
+    }
 }
 
 fn v(s: &str) -> Value {
@@ -242,12 +321,17 @@ impl Sim {
         }
     }
 
-    fn ask(&mut self, c: u64, id: Option<u64>, op: Operation) {
+    fn ask(&mut self, c: u64, id: Option<u64>, mut op: Operation) {
+        if let Operation::Register { reg, .. } = &mut op {
+            if *reg == 0 {
+                *reg = id.unwrap_or_default();
+            }
+        }
         self.send(c, &Message::Request { id, from: None, op });
     }
 
     fn claim(&mut self, c: u64, id: u64, path: &str, prio: i64, on_lost: OnLost) {
-        let op = Operation::Claim {
+        let op = own(Own {
             datastore: "main".into(),
             path: path.into(),
             priority: prio,
@@ -255,13 +339,13 @@ impl Sim {
             preempt: true,
             restore: false,
             refresh_ms: None,
-        };
+        });
         self.ask(c, Some(id), op);
     }
 
     /// The claim of a peer that connected again, on `/svc`. The hub accepts it.
     fn again(&mut self, c: u64, prio: i64, preempt: bool) {
-        let op = Operation::Claim {
+        let op = own(Own {
             datastore: "main".into(),
             path: "/svc".into(),
             priority: prio,
@@ -269,14 +353,14 @@ impl Sim {
             preempt,
             restore: true,
             refresh_ms: None,
-        };
+        });
         self.ask(c, Some(1), op);
         self.ack_claim(c, 1);
     }
 
     /// The first claim of a program on `/svc`. The hub accepts it.
     fn first(&mut self, c: u64, prio: i64, preempt: bool) {
-        let op = Operation::Claim {
+        let op = own(Own {
             datastore: "main".into(),
             path: "/svc".into(),
             priority: prio,
@@ -284,7 +368,7 @@ impl Sim {
             preempt,
             restore: false,
             refresh_ms: None,
-        };
+        });
         self.ask(c, Some(1), op);
         self.ack_claim(c, 1);
     }
@@ -293,7 +377,13 @@ impl Sim {
     /// stays for the test to take.
     fn ack_claim(&mut self, c: u64, id: u64) {
         let first = self.take(c);
-        let state = matches!(first, Message::Notify { sub: 0, .. });
+        let state = matches!(
+            first,
+            Message::Notify {
+                notice: Notice::Owner { .. },
+                ..
+            }
+        );
         self.inbox.get_mut(&c).unwrap().push_front(first);
         if !state {
             return self.ack_ok(c, id);
@@ -314,9 +404,13 @@ impl Sim {
         let notice = Notice::Owner {
             datastore: "main".into(),
             path: path.into(),
-            owner,
+            state: match owner {
+                true => OwnerState::First,
+                false => OwnerState::Waiting,
+            },
         };
-        assert_eq!(self.take(c), Message::Notify { sub: 0, notice });
+        let reg = reg_of("main", path);
+        assert_eq!(self.take(c), Message::Notify { reg, notice });
     }
 
     /// True if the hub accepts a write of `c` at `/svc`.
@@ -359,7 +453,7 @@ impl Sim {
     fn change(&mut self, c: u64) -> (u64, String, bool, Option<Value>) {
         match self.take(c) {
             Message::Notify {
-                sub,
+                reg,
                 notice:
                     Notice::Change {
                         path,
@@ -367,7 +461,7 @@ impl Sim {
                         payload,
                         ..
                     },
-            } => (sub, path, delete, payload),
+            } => (reg, path, delete, payload),
             other => panic!("expected a change, got {other:?}"),
         }
     }
@@ -377,7 +471,7 @@ impl Sim {
         assert_eq!(
             self.take(c),
             Message::Notify {
-                sub,
+                reg: sub,
                 notice: Notice::Synced
             }
         );
@@ -408,24 +502,12 @@ fn edit(datastore: &str, edits: Vec<Change>, ignore: bool) -> Operation {
 }
 
 fn subscribe(datastore: &str, pattern: &str, initial: bool) -> Operation {
-    Operation::Subscribe {
-        datastore: datastore.into(),
-        path: pattern.into(),
-        initial,
-        tags: false,
-        schema: None,
-    }
+    watch(datastore, pattern, initial, false, None)
 }
 
 /// A subscription that gets the tags of the lists, as a peer asks for it.
 fn subscribe_tagged(pattern: &str) -> Operation {
-    Operation::Subscribe {
-        datastore: "main".into(),
-        path: pattern.into(),
-        initial: true,
-        tags: true,
-        schema: None,
-    }
+    watch("main", pattern, true, true, None)
 }
 
 #[test]
@@ -641,7 +723,7 @@ fn only_providers_may_claim_and_paths_must_be_valid() {
     s.ask(
         p,
         Some(3),
-        Operation::Claim {
+        own(Own {
             datastore: "nope".into(),
             path: "/a".into(),
             priority: 0,
@@ -649,7 +731,7 @@ fn only_providers_may_claim_and_paths_must_be_valid() {
             preempt: true,
             restore: false,
             refresh_ms: None,
-        },
+        }),
     );
     assert_eq!(s.ack_err(p, 3), Code::BadValue);
     s.claim(p, 4, "/a", 0, OnLost::Stale);
@@ -681,7 +763,7 @@ fn only_the_owner_may_write_and_a_refused_write_changes_nothing() {
     assert!(matches!(
         s.take(ui),
         Message::Notify {
-            sub: 1,
+            reg: 1,
             notice: Notice::Synced
         }
     ));
@@ -750,7 +832,7 @@ fn subscribers_get_the_content_then_synced_then_changes_and_deletes() {
     assert!(matches!(
         s.take(ui),
         Message::Notify {
-            sub: 7,
+            reg: 7,
             notice: Notice::Synced
         }
     ));
@@ -775,11 +857,11 @@ fn subscribers_get_the_content_then_synced_then_changes_and_deletes() {
     s.ack_ok(p, 2);
     s.write(p, None, "/other/x", "1");
     s.none(ui);
-    s.ask(ui, Some(8), Operation::Unsubscribe { sub: 7 });
+    s.ask(ui, Some(8), Operation::Unregister { reg: 7 });
     s.ack_ok(ui, 8);
     s.write(p, None, "/sys/fan", "speed: 30");
     s.none(ui);
-    s.ask(ui, Some(9), Operation::Unsubscribe { sub: 7 });
+    s.ask(ui, Some(9), Operation::Unregister { reg: 7 });
     assert_eq!(s.ack_err(ui, 9), Code::BadValue);
 }
 
@@ -926,12 +1008,12 @@ fn get_and_a_new_subscription_say_which_data_is_stale() {
     s.ack_ok(ui, 5);
     s.change(ui);
     assert!(
-        matches!(s.take(ui), Message::Notify { sub: 5, notice: Notice::Stale { path, .. } } if path == "/a")
+        matches!(s.take(ui), Message::Notify { reg: 5, notice: Notice::Stale { path, .. } } if path == "/a")
     );
     assert!(matches!(
         s.take(ui),
         Message::Notify {
-            sub: 5,
+            reg: 5,
             notice: Notice::Synced
         }
     ));
@@ -955,7 +1037,7 @@ fn stale_is_not_sent_without_initial_content_or_outside_the_pattern_or_after_a_w
     assert!(matches!(
         s.take(ui),
         Message::Notify {
-            sub: 2,
+            reg: 2,
             notice: Notice::Synced
         }
     ));
@@ -995,7 +1077,7 @@ fn events_reach_subscribers_but_are_not_stored() {
     assert!(matches!(
         s.take(ui),
         Message::Notify {
-            sub: 1,
+            reg: 1,
             notice: Notice::Event { .. }
         }
     ));
@@ -1031,10 +1113,13 @@ fn a_higher_priority_takes_the_path_over_and_the_old_owner_is_refused() {
         Code::NotOwner,
         "equal priority: the first keeps it"
     );
+    // to change its priority, an owner registers again
+    s.ask(p2, Some(3), disown("main", "/a"));
+    s.ack_ok(p2, 3);
     s.claim(p2, 3, "/a", 5, OnLost::Stale);
-    s.ack_claim(p2, 3);
+    s.ack_ok(p2, 3);
     s.owner_notice(p1, "/a", false);
-    s.owner_notice(p2, "/a", true);
+    s.none(p2);
     s.write(p2, Some(4), "/a", "x: 1");
     s.ack_ok(p2, 4);
     s.write(p1, Some(2), "/a", "x: 2");
@@ -1070,7 +1155,7 @@ fn a_lost_provider_leaves_its_data_stale_and_subscribers_are_told() {
     s.take(ui);
     s.closed_conn(p);
     assert!(
-        matches!(s.take(ui), Message::Notify { sub: 1, notice: Notice::Stale { path, .. } } if path == "/a")
+        matches!(s.take(ui), Message::Notify { reg: 1, notice: Notice::Stale { path, .. } } if path == "/a")
     );
     assert_eq!(s.hub.claim_count(), 0);
     assert_eq!(s.hub.peers().len(), 1);
@@ -1136,24 +1221,10 @@ fn unclaiming_releases_like_losing_the_peer() {
     s.ack_ok(ui, 1);
     s.take(ui);
     s.take(ui);
-    s.ask(
-        p,
-        Some(2),
-        Operation::Unclaim {
-            datastore: "main".into(),
-            path: "/a".into(),
-        },
-    );
+    s.ask(p, Some(2), disown("main", "/a"));
     s.ack_ok(p, 2);
     assert!(s.change(ui).2);
-    s.ask(
-        p,
-        Some(3),
-        Operation::Unclaim {
-            datastore: "main".into(),
-            path: "/a".into(),
-        },
-    );
+    s.ask(p, Some(3), disown("main", "/a"));
     assert_eq!(s.ack_err(p, 3), Code::BadValue, "not claimed any more");
 }
 
@@ -1639,7 +1710,7 @@ fn each_peer_writes_an_any_datastore_and_the_others_see_it() {
 #[test]
 fn claim_event_and_call_are_only_for_owner_datastores() {
     let (mut s, a, _) = shared();
-    let claim = Operation::Claim {
+    let claim = own(Own {
         datastore: "running".into(),
         path: "/sys".into(),
         priority: 0,
@@ -1647,11 +1718,8 @@ fn claim_event_and_call_are_only_for_owner_datastores() {
         preempt: true,
         restore: false,
         refresh_ms: None,
-    };
-    let unclaim = Operation::Unclaim {
-        datastore: "running".into(),
-        path: "/sys".into(),
-    };
+    });
+    let unclaim = disown("running", "/sys");
     let event = Operation::Event {
         datastore: "running".into(),
         path: "/sys".into(),
@@ -2535,14 +2603,7 @@ fn without_the_mark_of_a_restore_a_claim_follows_its_priority() {
     s.closed_conn(primary);
     s.owner(backup, true);
     s.none(low);
-    s.ask(
-        backup,
-        Some(2),
-        Operation::Unclaim {
-            datastore: "main".into(),
-            path: "/svc".into(),
-        },
-    );
+    s.ask(backup, Some(2), disown("main", "/svc"));
     s.ack_ok(backup, 2);
     s.owner(low, true);
     s.none(backup);
@@ -2619,7 +2680,7 @@ fn the_first_claim_made_again_at_a_hub_without_claims_is_the_owner() {
     s.ask(
         primary,
         Some(3),
-        Operation::Claim {
+        own(Own {
             datastore: "main".into(),
             path: "/svc/deep".into(),
             priority: 0,
@@ -2627,7 +2688,7 @@ fn the_first_claim_made_again_at_a_hub_without_claims_is_the_owner() {
             preempt: false,
             restore: true,
             refresh_ms: None,
-        },
+        }),
     );
     s.ack_ok(primary, 3);
     s.none(primary);
@@ -2730,13 +2791,7 @@ fn of_two_parts_of_other_owners_only_the_changed_one_is_refused_or_put_back() {
 
 /// A subscription that asks for the subset of the schema (docs/peer-schema-design.md).
 fn subscribe_with_schema(pattern: &str, schema: Option<&str>) -> Operation {
-    Operation::Subscribe {
-        datastore: "main".into(),
-        path: pattern.into(),
-        initial: true,
-        tags: true,
-        schema: schema.map(str::to_owned),
-    }
+    watch("main", pattern, true, true, schema)
 }
 
 impl Sim {
@@ -2745,7 +2800,7 @@ impl Sim {
     fn schema(&mut self, c: u64, sub: u64) -> (String, Option<Value>) {
         match self.take(c) {
             Message::Notify {
-                sub: of,
+                reg: of,
                 notice:
                     Notice::Schema {
                         digest,
@@ -2762,12 +2817,12 @@ impl Sim {
     fn content(&mut self, c: u64, sub: u64) {
         let first = self.take(c);
         assert!(
-            matches!(&first, Message::Notify { sub: of, notice: Notice::Change { .. } } if *of == sub),
+            matches!(&first, Message::Notify { reg: of, notice: Notice::Change { .. } } if *of == sub),
             "{first:?}"
         );
         let then = self.take(c);
         assert!(
-            matches!(&then, Message::Notify { sub: of, notice: Notice::Synced } if *of == sub),
+            matches!(&then, Message::Notify { reg: of, notice: Notice::Synced } if *of == sub),
             "{then:?}"
         );
     }
@@ -2890,7 +2945,7 @@ fn a_subset_that_is_too_large_for_one_message_comes_in_parts() {
         let m = s.take(small);
         assert!(m.to_bytes().len() <= 1024, "{m:?}");
         let Message::Notify {
-            sub: 4,
+            reg: 4,
             notice:
                 Notice::Schema {
                     digest: of,
@@ -2920,7 +2975,7 @@ fn a_subset_that_is_too_large_for_one_message_comes_in_parts() {
         matches!(
             end,
             Message::Notify {
-                sub: 4,
+                reg: 4,
                 notice: Notice::Synced
             }
         ),
@@ -2953,7 +3008,7 @@ fn a_subset_whose_parts_are_more_than_half_the_send_queue_is_not_sent() {
         matches!(
             end,
             Message::Notify {
-                sub: 3,
+                reg: 3,
                 notice: Notice::Synced
             }
         ),
@@ -3067,7 +3122,7 @@ fn each_message_with_a_subset_is_one_that_a_peer_can_read() {
                 let limits = crate::ipc::wire::Limits::default().with_tags();
                 assert!(Message::from_text(&text, &limits).is_ok(), "{depth}");
             }
-            s.ask(ui, Some(4), Operation::Unsubscribe { sub: 3 });
+            s.ask(ui, Some(4), Operation::Unregister { reg: 3 });
             s.inbox.get_mut(&ui).unwrap().clear();
         }
     }

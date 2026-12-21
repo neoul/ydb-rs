@@ -70,7 +70,7 @@ pub(super) fn subset_fits(datastore: &str, schema: &SchemaSet) -> Result<(), Str
         nodes: Some(config::value_of(nodes)),
         more: false,
     };
-    let depth = Message::Notify { sub: 0, notice }.to_value().depth();
+    let depth = Message::Notify { reg: 0, notice }.to_value().depth();
     let limit = crate::ipc::wire::Limits::default().depth;
     if depth <= limit {
         return Ok(());
@@ -101,7 +101,7 @@ impl Hub {
                 datastore: datastore.to_owned(),
                 path: shown.clone(),
             };
-            let m = Message::Notify { sub, notice };
+            let m = Message::Notify { reg: sub, notice };
             self.send(out, conn, &m, now);
         }
     }
@@ -186,7 +186,7 @@ impl Hub {
                 nodes,
                 more,
             };
-            Message::Notify { sub, notice }.to_bytes()
+            Message::Notify { reg: sub, notice }.to_bytes()
         };
         if digest == has {
             return self.send_bytes(out, conn, message(None, false), now);
@@ -298,13 +298,13 @@ impl Hub {
                                 datastore: datastore.to_owned(),
                                 path: self.shown(datastore, &mark),
                             };
-                            let m = Message::Notify { sub, notice };
+                            let m = Message::Notify { reg: sub, notice };
                             self.send(out, conn, &m, now);
                         }
                     }
                     // the end of the content of now
                     let synced = Message::Notify {
-                        sub,
+                        reg: sub,
                         notice: Notice::Synced,
                     };
                     self.send(out, conn, &synced, now);
@@ -435,7 +435,7 @@ fn change_messages(
             payload,
             more,
         };
-        Message::Notify { sub, notice }.to_bytes()
+        Message::Notify { reg: sub, notice }.to_bytes()
     };
     let most = limit.min(split::PART_SIZE);
     let whole = message(payload.clone(), false);

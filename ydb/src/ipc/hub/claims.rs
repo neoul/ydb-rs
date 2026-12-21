@@ -19,15 +19,15 @@ pub(crate) struct Claim {
     /// (docs/pull-read-design.md).
     pub refresh_ms: Option<u64>,
     /// The number of the registration, on the connection of the peer
-    /// (docs/register-design.md). 0 for a claim that was made with `claim`.
+    /// (docs/register-design.md).
     pub reg: u64,
     /// The owner answers a `call`.
     pub calls: bool,
     /// The claim is behind each claim on its path that does not wait
     /// (docs/preempt-design.md).
-    waits: bool,
+    pub(crate) waits: bool,
     /// Order of claiming, for equal priorities.
-    seq: u64,
+    pub(crate) seq: u64,
 }
 
 /// The rank of a claim on its path: it does not wait, its priority, and it came first.
@@ -109,62 +109,19 @@ pub(crate) struct Claims {
 }
 
 impl Claims {
-    /// Add a claim. A peer that claims the same path again changes its
-    /// priority, `on_lost` and `refresh_ms` and keeps its place in the queue. With `yields`,
-    /// the claim waits if another peer has a claim on the path. True if the claim is new.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn add(
-        &mut self,
-        peer: &str,
-        datastore: &str,
-        path: Vec<String>,
-        priority: i64,
-        on_lost: OnLost,
-        refresh_ms: Option<u64>,
-        yields: bool,
-    ) -> bool {
-        if let Some(c) = self
-            .list
-            .iter_mut()
-            .find(|c| c.peer == peer && c.datastore == datastore && same_path(&c.path, &path))
-        {
-            c.priority = priority;
-            c.on_lost = on_lost;
-            c.refresh_ms = refresh_ms;
-            return false;
-        }
+    /// Add a claim. A claim with `waits` waits only if another peer has a claim on the
+    /// path. The hub sets `seq`.
+    pub(crate) fn add(&mut self, mut claim: Claim) {
         self.next += 1;
-        let waits = yields && self.others_on(datastore, &path);
-        self.list.push(Claim {
-            peer: peer.to_owned(),
-            datastore: datastore.to_owned(),
-            path,
-            priority,
-            on_lost,
-            refresh_ms,
-            reg: 0,
-            calls: true,
-            waits,
-            seq: self.next,
-        });
-        true
+        claim.waits = claim.waits && self.others_on(&claim.datastore, &claim.path);
+        claim.seq = self.next;
+        self.list.push(claim);
     }
 
     /// The claim that is the owner of exactly this path, of the claims on it.
     pub(crate) fn holder(&self, datastore: &str, path: &[String]) -> Option<&Claim> {
         let on = |c: &&Claim| c.datastore == datastore && same_path(&c.path, path);
         self.list.iter().filter(on).max_by_key(|c| c.rank())
-    }
-
-    /// The claim of `peer` on exactly this path.
-    pub(crate) fn get_mut(
-        &mut self,
-        peer: &str,
-        datastore: &str,
-        path: &[String],
-    ) -> Option<&mut Claim> {
-        let on = |c: &Claim| c.datastore == datastore && same_path(&c.path, path);
-        self.list.iter_mut().find(|c| c.peer == peer && on(c))
     }
 
     /// The number of the registration of the claim of `peer` on exactly this path.
@@ -176,9 +133,7 @@ impl Claims {
 
     /// The claim of `peer` with the registration `reg`.
     pub(crate) fn registered(&self, peer: &str, reg: u64) -> Option<&Claim> {
-        self.list
-            .iter()
-            .find(|c| c.peer == peer && c.reg == reg && reg != 0)
+        self.list.iter().find(|c| c.peer == peer && c.reg == reg)
     }
 
     /// True if `peer` has a claim on exactly this path.
@@ -343,7 +298,18 @@ mod tests {
     }
 
     fn add(c: &mut Claims, peer: &str, path: &str, prio: i64) {
-        c.add(peer, "main", p(path), prio, OnLost::Stale, None, false);
+        c.add(Claim {
+            peer: peer.into(),
+            datastore: "main".into(),
+            path: p(path),
+            priority: prio,
+            on_lost: OnLost::Stale,
+            refresh_ms: None,
+            reg: 0,
+            calls: true,
+            waits: false,
+            seq: 0,
+        });
     }
 
     fn owner<'a>(c: &'a Claims, path: &str) -> Option<&'a str> {
@@ -387,18 +353,10 @@ mod tests {
         assert_eq!(owner(&c, "/a"), Some("p1"));
         c.remove_peer("p1");
         assert_eq!(owner(&c, "/a"), Some("p2"), "then in the order of claiming");
-        // lowering the priority of the owner passes ownership on
+        // an owner that registers again with a lower priority passes ownership on
+        c.remove("p2", "main", &p("/a")).unwrap();
         add(&mut c, "p2", "/a", 1);
         assert_eq!(owner(&c, "/a"), Some("p3"));
-    }
-
-    #[test]
-    fn claiming_again_changes_the_priority_and_keeps_the_place() {
-        let mut c = Claims::default();
-        add(&mut c, "p1", "/a", 0);
-        add(&mut c, "p1", "/a", 3);
-        assert_eq!(c.len(), 1);
-        assert_eq!(c.owner("main", &p("/a")).unwrap().priority, 3);
     }
 
     #[test]

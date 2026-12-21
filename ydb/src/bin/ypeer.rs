@@ -7,7 +7,9 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ydb::{DatastoreInfo, Edit, Incoming, IncomingCall, Peer, PeerOptions};
+use ydb::{
+    DatastoreInfo, Edit, Handle, Incoming, IncomingCall, OnLost, Peer, PeerOptions, Registration,
+};
 
 const USAGE: &str = "\
 usage: ypeer [options] COMMAND [ARGS]
@@ -237,30 +239,45 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         "merge" => {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
             if owned {
-                let on_lost = o.on_lost.as_deref().unwrap_or("keep");
-                p.claim(&inst, path, o.priority, on_lost)?;
+                p.register(
+                    &inst,
+                    path,
+                    Registration {
+                        on_lost: o.on_lost.as_deref().unwrap_or("keep").parse()?,
+                        ..Registration::owner(o.priority)
+                    },
+                )?;
             }
             p.merge(&inst, path, yaml, false)?;
         }
         "delete" | "remove" => {
             let path = arg(0, "PATH")?;
-            if owned {
-                p.claim(&inst, path, o.priority, "keep")?;
-            }
+            let keep = Registration {
+                on_lost: OnLost::Keep,
+                ..Registration::owner(o.priority)
+            };
+            let reg = match owned {
+                true => Some(p.register(&inst, path, keep)?),
+                false => None,
+            };
             if cmd == "delete" {
                 p.delete(&inst, path)?;
             } else {
                 p.remove(&inst, path)?;
             }
-            if owned {
-                p.unclaim(&inst, path)?;
+            if let Some(reg) = reg {
+                p.unregister(reg)?;
             }
         }
         "event" => {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
-            p.claim(&inst, path, o.priority, "keep")?;
+            let keep = Registration {
+                on_lost: OnLost::Keep,
+                ..Registration::owner(o.priority)
+            };
+            let reg = p.register(&inst, path, keep)?;
             p.event(&inst, path, yaml)?;
-            p.unclaim(&inst, path)?;
+            p.unregister(reg)?;
         }
         "lock" => {
             p.lock(&inst)?;
@@ -275,12 +292,12 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         "discard" => p.discard(&inst)?,
         "validate" => p.validate(&inst)?,
         "watch" => {
-            let sub = p.subscribe(
+            let sub = p.register(
                 &inst,
                 arg(0, "PATTERN")?,
-                ydb::SubOptions {
+                Registration {
                     initial: o.initial,
-                    local: false,
+                    ..Registration::subscriber()
                 },
             )?;
             let mut n = 0usize;
@@ -313,16 +330,19 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            p.unsubscribe(sub)?;
+            p.unregister(sub)?;
         }
         "serve" => {
             let path = arg(0, "PATH")?;
             let reply = args.get(1).cloned();
-            p.claim(
+            p.register(
                 &inst,
                 path,
-                o.priority,
-                o.on_lost.as_deref().unwrap_or("stale"),
+                Registration {
+                    handles: vec![Handle::Call],
+                    on_lost: o.on_lost.as_deref().unwrap_or("stale").parse()?,
+                    ..Registration::owner(o.priority)
+                },
             )?;
             let mut n = 0usize;
             while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
@@ -338,12 +358,15 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         }
         "provide" => {
             let (path, command) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
-            p.claim_refresh(
+            p.register(
                 &inst,
                 path,
-                o.priority,
-                o.on_lost.as_deref().unwrap_or("stale"),
-                Duration::from_millis(o.refresh),
+                Registration {
+                    handles: vec![Handle::Refresh],
+                    refresh: Some(Duration::from_millis(o.refresh)),
+                    on_lost: o.on_lost.as_deref().unwrap_or("stale").parse()?,
+                    ..Registration::owner(o.priority)
+                },
             )?;
             let mut n = 0usize;
             // the refreshes that arrived while a command ran

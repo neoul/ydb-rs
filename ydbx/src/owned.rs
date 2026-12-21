@@ -172,29 +172,29 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         };
         match i {
             Incoming::Change {
-                sub,
+                reg,
                 path,
                 yaml,
                 more,
             } => {
                 e.kind = YDBX_EVENT_CHANGE;
                 e.more = i32::from(*more);
-                e.sub = *sub;
+                e.sub = *reg;
                 e.path = a.text(path);
                 e.yaml = a.opt(yaml.as_deref());
             }
-            Incoming::Event { sub, path, yaml } => {
+            Incoming::Event { reg, path, yaml } => {
                 e.kind = YDBX_EVENT_EVENT;
-                e.sub = *sub;
+                e.sub = *reg;
                 e.path = a.text(path);
                 e.yaml = a.opt(yaml.as_deref());
             }
-            Incoming::Stale { sub, path } => {
+            Incoming::Stale { reg, path } => {
                 e.kind = YDBX_EVENT_STALE;
-                e.sub = *sub;
+                e.sub = *reg;
                 e.path = a.text(path);
             }
-            Incoming::Synced { sub } => e.sub = *sub,
+            Incoming::Synced { reg } => e.sub = *reg,
             Incoming::Call(c) => {
                 e.kind = YDBX_EVENT_CALL;
                 e.id = c.id;
@@ -225,12 +225,13 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             Incoming::Owner {
                 datastore,
                 path,
-                owner,
+                state,
+                ..
             } => {
                 e.kind = YDBX_EVENT_OWNER;
                 e.datastore = a.text(datastore);
                 e.path = a.text(path);
-                e.owner = i32::from(*owner);
+                e.owner = i32::from(*state == ydb::OwnerState::First);
             }
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,

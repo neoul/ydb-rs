@@ -6,19 +6,46 @@ use super::wire::Value;
 /// What the hub does with the data of a lost owner (docs/ipc-design.md,
 /// "Liveliness").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) enum OnLost {
+pub enum OnLost {
+    /// The hub removes the data.
     Remove,
+    /// The data stays, and the hub marks it as stale.
     #[default]
     Stale,
+    /// The data stays as it is.
     Keep,
 }
 
-impl OnLost {
+impl std::str::FromStr for OnLost {
+    type Err = crate::Error;
+
+    /// `remove`, `stale` or `keep`.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "remove" => Ok(OnLost::Remove),
+            "stale" => Ok(OnLost::Stale),
+            "keep" => Ok(OnLost::Keep),
+            o => Err(crate::Error::InvalidValue(format!(
+                "on_lost is remove, stale or keep, not `{o}`"
+            ))),
+        }
+    }
+}
+
+/// The state of an owner at its path (docs/register-design.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerState {
+    /// The owner is active, and it has the highest priority of the path.
+    First,
+    /// Another owner has the path. This one waits.
+    Waiting,
+}
+
+impl OwnerState {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            OnLost::Remove => "remove",
-            OnLost::Stale => "stale",
-            OnLost::Keep => "keep",
+            OwnerState::First => "first",
+            OwnerState::Waiting => "waiting",
         }
     }
 }
@@ -174,24 +201,8 @@ pub(crate) enum Operation {
         /// (docs/pull-read-design.md).
         timeout_ms: Option<u64>,
     },
-    Subscribe {
-        datastore: String,
-        path: String,
-        /// Send the current content first.
-        initial: bool,
-        /// Send the tags of the lists in each payload (docs/local-data-design.md).
-        tags: bool,
-        /// Send the subset of the schema before the content (docs/peer-schema-design.md).
-        /// `true`, or the digest of the subset that the peer has.
-        schema: Option<String>,
-    },
-    Unsubscribe {
-        sub: u64,
-    },
     /// Ask the hub for the peers (all, or those called `name`).
-    ListPeers {
-        name: Option<String>,
-    },
+    ListPeers { name: Option<String> },
     /// Ask the hub for its YANG library (docs/yang-library-design.md).
     GetLibrary,
     /// Ask the hub for the text of a module or a submodule (docs/yang-library-design.md).
@@ -221,9 +232,7 @@ pub(crate) enum Operation {
         schema: Option<String>,
     },
     /// End the registration `reg`.
-    Unregister {
-        reg: u64,
-    },
+    Unregister { reg: u64 },
     /// Change the content: all entries apply, or none.
     Edit {
         datastore: String,
@@ -235,26 +244,6 @@ pub(crate) enum Operation {
         if_version: Option<String>,
         /// Judge each entry against the datastore before the edit (RFC 6241 §7.2).
         before: bool,
-    },
-    /// Take care of a path (and everything below it).
-    Claim {
-        datastore: String,
-        path: String,
-        priority: i64,
-        on_lost: OnLost,
-        /// `false`: with `restore`, the claim does not take the path from an owner that
-        /// is alive. It has an effect only on a claim that a peer makes again, and not in
-        /// the first time after the start of the hub (docs/preempt-design.md).
-        preempt: bool,
-        /// The peer makes this claim again after it lost its connection.
-        restore: bool,
-        /// A `get` asks the owner for fresh data, at most once in this time
-        /// (docs/pull-read-design.md). `None`: the hub does not ask.
-        refresh_ms: Option<u64>,
-    },
-    Unclaim {
-        datastore: String,
-        path: String,
     },
     /// Tell the subscribers that something happened; the hub does not store it.
     Event {
@@ -277,33 +266,19 @@ pub(crate) enum Operation {
         timeout_ms: u64,
     },
     /// Give up the call with the id `target`.
-    Cancel {
-        target: u64,
-    },
+    Cancel { target: u64 },
     /// Keep the other peers from changing a datastore (RFC 6241 §7.5).
-    Lock {
-        datastore: String,
-    },
+    Lock { datastore: String },
     /// Give up the lock (RFC 6241 §7.6).
-    Unlock {
-        datastore: String,
-    },
+    Unlock { datastore: String },
     /// Give the datastore of `commit_to` the content of the candidate (RFC 6241 §8.3.4.1).
-    Commit {
-        datastore: String,
-    },
+    Commit { datastore: String },
     /// Give the candidate the content of its `commit_to` again (§8.3.4.2).
-    Discard {
-        datastore: String,
-    },
+    Discard { datastore: String },
     /// Check all of a datastore against its schema (§8.6.4.1).
-    Validate {
-        datastore: String,
-    },
+    Validate { datastore: String },
     /// An operation that this version does not know.
-    Unknown {
-        name: String,
-    },
+    Unknown { name: String },
 }
 
 fn text(v: &Value, k: &str) -> Result<String, String> {
@@ -379,16 +354,12 @@ impl Operation {
     pub(crate) fn name(&self) -> &str {
         match self {
             Operation::Get { .. } => "get",
-            Operation::Subscribe { .. } => "subscribe",
-            Operation::Unsubscribe { .. } => "unsubscribe",
             Operation::ListPeers { .. } => "list_peers",
             Operation::GetLibrary => "get_library",
             Operation::GetModule { .. } => "get_module",
             Operation::Register { .. } => "register",
             Operation::Unregister { .. } => "unregister",
             Operation::Edit { .. } => "edit",
-            Operation::Claim { .. } => "claim",
-            Operation::Unclaim { .. } => "unclaim",
             Operation::Event { .. } => "event",
             Operation::Call { .. } => "call",
             Operation::Refresh { .. } => "refresh",
@@ -407,7 +378,6 @@ impl Operation {
         matches!(
             self,
             Operation::Get { .. }
-                | Operation::Subscribe { .. }
                 | Operation::Register { .. }
                 | Operation::ListPeers { .. }
                 | Operation::GetLibrary
@@ -433,13 +403,6 @@ impl Operation {
                 datastore: datastore()?,
                 path: path()?,
                 timeout_ms: opt_num(v, "timeout_ms")?,
-            },
-            "subscribe" => Operation::Subscribe {
-                datastore: datastore()?,
-                path: path()?,
-                initial: flag(v, "initial")?.unwrap_or(true),
-                tags: flag(v, "tags")?.unwrap_or(true),
-                schema: opt_text(v, "schema")?,
             },
             "register" => {
                 let roles = names(v, "roles", &ROLES)?;
@@ -468,9 +431,6 @@ impl Operation {
             }
             "unregister" => Operation::Unregister {
                 reg: num(v, "reg")?,
-            },
-            "unsubscribe" => Operation::Unsubscribe {
-                sub: num(v, "sub")?,
             },
             "list_peers" => Operation::ListPeers {
                 name: opt_text(v, "name")?,
@@ -503,26 +463,6 @@ impl Operation {
                         return Err(format!("`on_not_owner` is reject or ignore, not `{o}`"))
                     }
                 },
-            },
-            "claim" => Operation::Claim {
-                datastore: datastore()?,
-                path: path()?,
-                priority: signed(v, "priority")?.unwrap_or(0),
-                on_lost: match opt_text(v, "on_lost")?.as_deref() {
-                    None | Some("stale") => OnLost::Stale,
-                    Some("remove") => OnLost::Remove,
-                    Some("keep") => OnLost::Keep,
-                    Some(o) => {
-                        return Err(format!("`on_lost` is remove, stale or keep, not `{o}`"))
-                    }
-                },
-                preempt: flag(v, "preempt")?.unwrap_or(true),
-                restore: flag(v, "restore")?.unwrap_or(false),
-                refresh_ms: opt_num(v, "refresh_ms")?,
-            },
-            "unclaim" => Operation::Unclaim {
-                datastore: datastore()?,
-                path: path()?,
             },
             "event" => Operation::Event {
                 datastore: datastore()?,
@@ -588,7 +528,6 @@ impl Operation {
                     m.push(s("timeout_ms", t));
                 }
             }
-            Operation::Unclaim { datastore, path } => at(m, datastore, path),
             Operation::Refresh {
                 datastore,
                 path,
@@ -597,25 +536,6 @@ impl Operation {
                 at(m, datastore, path);
                 m.push(s("timeout_ms", timeout_ms));
             }
-            Operation::Subscribe {
-                datastore,
-                path,
-                initial,
-                tags,
-                schema,
-            } => {
-                at(m, datastore, path);
-                if let Some(schema) = schema {
-                    m.push(s("schema", schema));
-                }
-                if !initial {
-                    m.push(s("initial", "false"));
-                }
-                if !tags {
-                    m.push(s("tags", "false"));
-                }
-            }
-            Operation::Unsubscribe { sub } => m.push(s("sub", sub)),
             Operation::Unregister { reg } => m.push(s("reg", reg)),
             Operation::Register {
                 reg,
@@ -706,29 +626,6 @@ impl Operation {
                     })
                     .collect();
                 m.push(("edits".into(), Value::List(list)));
-            }
-            Operation::Claim {
-                datastore,
-                path,
-                priority,
-                on_lost,
-                preempt,
-                restore,
-                refresh_ms,
-            } => {
-                at(m, datastore, path);
-                m.push(s("priority", priority));
-                if let Some(r) = refresh_ms {
-                    m.push(s("refresh_ms", r));
-                }
-                m.push(s("on_lost", on_lost.as_str()));
-                // the defaults are not written
-                if !preempt {
-                    m.push(s("preempt", preempt));
-                }
-                if *restore {
-                    m.push(s("restore", restore));
-                }
             }
             Operation::Event {
                 datastore,

@@ -29,7 +29,7 @@ impl Hub {
                 path: self.shown(datastore, &p),
                 payload: payload.clone(),
             };
-            let m = Message::Notify { sub, notice };
+            let m = Message::Notify { reg: sub, notice };
             self.send(out, conn, &m, now);
         }
         Ok(())

@@ -12,7 +12,7 @@ use std::sync::{Arc, Barrier};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ydb::{DatastoreSpec, HubOptions, HubServer, Incoming, Peer, PeerOptions, SubOptions};
+use ydb::{DatastoreSpec, HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration};
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -87,7 +87,8 @@ impl Drop for Hub {
 /// A subscriber of all that counts its `change` events on a thread, until `want` came.
 fn subscriber(hub: &Hub, name: &str, want: usize) -> JoinHandle<Duration> {
     let mut p = hub.peer(name);
-    p.subscribe("main", "/**", SubOptions::default()).unwrap();
+    p.register("main", "/**", Registration::subscriber())
+        .unwrap();
     std::thread::spawn(move || {
         let start = Instant::now();
         let mut got = 0;
@@ -118,7 +119,8 @@ fn write_all(
     let threads: Vec<_> = (0..writers)
         .map(|w| {
             let mut p = hub.peer(&format!("w{w}"));
-            p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+            p.register("main", &format!("/w{w}"), Registration::owner(0))
+                .unwrap();
             let (gate, payload) = (gate.clone(), payload.clone());
             std::thread::spawn(move || {
                 gate.wait();
@@ -218,7 +220,7 @@ fn measure_content_of_now() {
     for entries in [10_000usize, 100_000] {
         let hub = Hub::start(false);
         let mut p = hub.peer("p");
-        p.claim("main", "/", 0, "stale").unwrap();
+        p.register("main", "/", Registration::owner(0)).unwrap();
         for part in (0..entries).collect::<Vec<_>>().chunks(2_000) {
             let items: Vec<String> = part
                 .iter()
@@ -255,7 +257,15 @@ fn measure_content_of_now() {
                 let mut ui = hub.peer(&format!("ui{r}"));
                 std::thread::spawn(move || {
                     let t = Instant::now();
-                    ui.subscribe("main", "/**", SubOptions::local()).unwrap();
+                    ui.register(
+                        "main",
+                        "/**",
+                        Registration {
+                            local: true,
+                            ..Registration::subscriber()
+                        },
+                    )
+                    .unwrap();
                     t.elapsed()
                 })
             })
@@ -330,7 +340,7 @@ fn measure_kept_connections() {
         let mut quiet: Vec<Peer> = (0..idle)
             .map(|i| {
                 let mut p = connect(&format!("idle{i}"));
-                p.subscribe("main", "/never/**", SubOptions::default())
+                p.register("main", "/never/**", Registration::subscriber())
                     .unwrap();
                 p
             })
@@ -349,8 +359,15 @@ fn measure_kept_connections() {
         let subs: Vec<_> = (0..SUBSCRIBERS)
             .map(|i| {
                 let mut p = connect(&format!("s{i}"));
-                p.subscribe("main", "/**", SubOptions::no_initial())
-                    .unwrap();
+                p.register(
+                    "main",
+                    "/**",
+                    Registration {
+                        initial: false,
+                        ..Registration::subscriber()
+                    },
+                )
+                .unwrap();
                 let (s, told) = (stop.clone(), told.clone());
                 std::thread::spawn(move || {
                     while !s.load(Ordering::SeqCst) {
@@ -366,7 +383,8 @@ fn measure_kept_connections() {
         let writers: Vec<_> = (0..WRITERS)
             .map(|w| {
                 let mut p = connect(&format!("w{w}"));
-                p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+                p.register("main", &format!("/w{w}"), Registration::owner(0))
+                    .unwrap();
                 std::thread::spawn(move || {
                     let mut times: Vec<Vec<Duration>> = vec![Vec::new(); PARTS];
                     let mut i = 0u64;

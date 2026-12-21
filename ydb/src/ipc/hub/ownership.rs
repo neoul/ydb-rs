@@ -1,6 +1,8 @@
 //! Ownership: claims, and what happens to the data when a claim ends.
 
+use super::claims::Claim;
 use super::*;
+use crate::ipc::op::OwnerState;
 
 /// The owner of a claimed path before a change of the claims.
 pub(super) struct Held {
@@ -12,22 +14,16 @@ pub(super) struct Held {
 }
 
 impl Hub {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn claim(
-        &mut self,
-        peer: &str,
-        datastore: &str,
-        path: &str,
-        priority: i64,
-        on_lost: OnLost,
-        refresh_ms: Option<u64>,
-        yields: bool,
-    ) -> Result<Vec<Held>, (Code, String)> {
+    /// Add the claim of an owner. With `waits`, the claim waits if another peer has a
+    /// claim on the path.
+    pub(super) fn claim(&mut self, claim: Claim) -> Result<Vec<Held>, (Code, String)> {
+        let (peer, datastore) = (claim.peer.clone(), claim.datastore.clone());
+        let (peer, datastore) = (peer.as_str(), datastore.as_str());
         self.owner_only(datastore)?;
-        if refresh_ms == Some(0) {
+        if claim.refresh_ms == Some(0) {
             return Err((Code::BadValue, "`refresh_ms` must be 1 or more".into()));
         }
-        let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
+        let p = claim.path.clone();
         let is_provider = self
             .dir
             .get(peer)
@@ -36,18 +32,13 @@ impl Hub {
             return Err((Code::Denied, "the peer did not say it is a provider".into()));
         }
         self.path_in_schema(datastore, &p)?;
-        let mut held = Held {
+        let held = Held {
             datastore: datastore.to_owned(),
             owner: self.claims.holder(datastore, &p).map(|c| c.peer.clone()),
-            path: p.clone(),
-            new: None,
+            path: p,
+            new: Some(peer.to_owned()),
         };
-        if self
-            .claims
-            .add(peer, datastore, p, priority, on_lost, refresh_ms, yields)
-        {
-            held.new = Some(peer.to_owned());
-        }
+        self.claims.add(claim);
         Ok(vec![held])
     }
 
@@ -72,30 +63,30 @@ impl Hub {
         for held in before {
             let (datastore, path) = (&held.datastore, &held.path);
             let owner = self.claims.holder(datastore, path).map(|c| c.peer.clone());
-            let mut told: Vec<(String, bool)> = Vec::new();
+            let mut told: Vec<(String, OwnerState)> = Vec::new();
             if owner != held.owner {
                 // the old owner has its claim and lost the path
                 let old = held.owner.clone();
                 let old = old.filter(|o| self.claims.has(o, datastore, path));
-                told.extend(old.map(|o| (o, false)));
+                told.extend(old.map(|o| (o, OwnerState::Waiting)));
                 // a claim that was behind another one is the owner now
                 let took = owner.clone().filter(|o| held.new.as_ref() != Some(o));
-                told.extend(took.map(|o| (o, true)));
+                told.extend(took.map(|o| (o, OwnerState::First)));
             }
             // a new claim that is not the owner
             let behind = held.new.clone().filter(|n| owner.as_ref() != Some(n));
-            told.extend(behind.map(|n| (n, false)));
-            for (peer, owner) in told {
+            told.extend(behind.map(|n| (n, OwnerState::Waiting)));
+            for (peer, state) in told {
                 let Some(&conn) = self.by_peer.get(&peer) else {
                     continue;
                 };
                 let notice = Notice::Owner {
                     datastore: datastore.clone(),
                     path: self.shown(datastore, path),
-                    owner,
+                    state,
                 };
-                let sub = self.claims.reg(&peer, datastore, path);
-                self.send(out, conn, &Message::Notify { sub, notice }, now);
+                let reg = self.claims.reg(&peer, datastore, path);
+                self.send(out, conn, &Message::Notify { reg, notice }, now);
             }
         }
     }

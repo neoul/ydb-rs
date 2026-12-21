@@ -6,9 +6,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreInfo, DatastoreSpec, Edit, EditOptions, Error, HubOptions, HubServer, Incoming,
-    Insert, Layer, Library, LibraryDatastore, LibraryModule, LibrarySchema, ModuleText, Node, Path,
-    Peer, PeerOptions, PersistThread, SchemaSet, SchemaSpec, SubOptions,
+    DatastoreInfo, DatastoreSpec, Edit, EditOptions, Error, Handle, HubOptions, HubServer,
+    Incoming, Insert, Layer, Library, LibraryDatastore, LibraryModule, LibrarySchema, ModuleText,
+    Node, OnLost, Path, Peer, PeerOptions, PersistThread, Registration, SchemaSet, SchemaSpec,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -110,7 +110,8 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
-    fan.claim("main", "/system/fan", 0, "stale").unwrap();
+    fan.register("main", "/system/fan", Registration::owner(0))
+        .unwrap();
     fan.merge("main", "/system/fan", "speed: 10\nmode: auto\n", false)
         .unwrap();
 
@@ -121,11 +122,11 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
 
     // a subscription gets the content, Synced, then changes
     let sub = ui
-        .subscribe("main", "/system/**", SubOptions::default())
+        .register("main", "/system/**", Registration::subscriber())
         .unwrap();
     wait_for(
         &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+        |i| matches!(i, Incoming::Synced { reg: s } if *s == sub),
     );
     fan.merge("main", "/system/fan", "speed: 20", false)
         .unwrap();
@@ -145,7 +146,7 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
     wait_for(&mut ui, |i| {
         matches!(i, Incoming::Change { yaml: None, .. })
     });
-    ui.unsubscribe(sub).unwrap();
+    ui.unregister(sub).unwrap();
 }
 
 #[test]
@@ -153,7 +154,8 @@ fn writes_by_a_non_owner_and_to_unknown_datastores_fail_with_codes() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut other = hub.peer("other");
-    fan.claim("main", "/fan", 0, "stale").unwrap();
+    fan.register("main", "/fan", Registration::owner(0))
+        .unwrap();
     assert_eq!(
         code(other.merge("main", "/fan", "x: 1", false).unwrap_err()),
         "not_owner"
@@ -164,13 +166,12 @@ fn writes_by_a_non_owner_and_to_unknown_datastores_fail_with_codes() {
         "bad_value"
     );
     assert_eq!(
-        code(fan.claim("main", "fan", 0, "stale").unwrap_err()),
+        code(
+            fan.register("main", "fan", Registration::owner(0))
+                .unwrap_err()
+        ),
         "bad_value"
     );
-    assert!(matches!(
-        fan.claim("main", "/x", 0, "forget"),
-        Err(Error::InvalidValue(_))
-    ));
     assert!(matches!(
         fan.merge("main", "/fan", "[unclosed", false),
         Err(Error::Yaml(_))
@@ -182,7 +183,15 @@ fn a_request_reaches_the_owner_and_its_answer_comes_back() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
-    fan.claim("main", "/fan", 0, "stale").unwrap();
+    fan.register(
+        "main",
+        "/fan",
+        Registration {
+            handles: vec![Handle::Call],
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     let t = std::thread::spawn(move || {
         let Incoming::Call(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Call(_))) else {
             unreachable!()
@@ -233,7 +242,15 @@ fn a_request_that_is_not_answered_times_out_and_a_lost_owner_is_reported() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
-    fan.claim("main", "/fan", 0, "stale").unwrap();
+    fan.register(
+        "main",
+        "/fan",
+        Registration {
+            handles: vec![Handle::Call],
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     let e = ui
         .call("main", "/fan", None, Duration::from_millis(200))
         .unwrap_err();
@@ -258,12 +275,15 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
-    fan.claim("main", "/fan", 0, "stale").unwrap();
+    fan.register("main", "/fan", Registration::owner(0))
+        .unwrap();
     fan.merge("main", "/fan", "speed: 1", false).unwrap();
-    let sub = ui.subscribe("main", "/**", SubOptions::default()).unwrap();
+    let sub = ui
+        .register("main", "/**", Registration::subscriber())
+        .unwrap();
     wait_for(
         &mut ui,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+        |i| matches!(i, Incoming::Synced { reg: s } if *s == sub),
     );
     drop(fan);
     let i = wait_for(&mut ui, |i| matches!(i, Incoming::Stale { .. }));
@@ -272,10 +292,12 @@ fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
     assert!(c.yaml.unwrap().contains("speed: 1"));
     assert_eq!(c.stale, ["/fan"]);
     // a peer that subscribes now learns it too
-    let late = ui.subscribe("main", "/fan", SubOptions::default()).unwrap();
+    let late = ui
+        .register("main", "/fan", Registration::subscriber())
+        .unwrap();
     wait_for(
         &mut ui,
-        |i| matches!(i, Incoming::Stale { sub, path } if *sub == late && path == "/fan"),
+        |i| matches!(i, Incoming::Stale { reg: sub, path } if *sub == late && path == "/fan"),
     );
     assert_eq!(code(ui.get("nope", "/fan").unwrap_err()), "bad_value");
     assert_eq!(code(ui.get("main", "/*").unwrap_err()), "bad_value");
@@ -397,7 +419,7 @@ fn a_hub_listens_on_tcp_too() {
 fn a_peer_makes_several_changes_at_once_or_none() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
-    p.claim("main", "/a", 0, "stale").unwrap();
+    p.register("main", "/a", Registration::owner(0)).unwrap();
     p.merge("main", "/a", "x: 1", false).unwrap();
     let edits = [Edit::create("/a/y", "2"), Edit::delete("/a/x")];
     p.edit("main", &edits, false).unwrap();
@@ -429,7 +451,7 @@ fn a_peer_makes_several_changes_at_once_or_none() {
 fn a_peer_edits_with_the_datastore_before_the_edit() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
-    p.claim("main", "/a", 0, "stale").unwrap();
+    p.register("main", "/a", Registration::owner(0)).unwrap();
     p.merge("main", "/a", "x: 1\nb: {c: 1, d: 2}", false)
         .unwrap();
     let edits = [
@@ -481,7 +503,7 @@ fn a_peer_edits_with_the_datastore_before_the_edit() {
 fn delete_needs_a_node_and_remove_does_not() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
-    p.claim("main", "/a", 0, "stale").unwrap();
+    p.register("main", "/a", Registration::owner(0)).unwrap();
     p.merge("main", "/a", "x: 1\ny: 2", false).unwrap();
     p.remove("main", "/a/x").unwrap();
     assert_eq!(p.get("main", "/a/x").unwrap().yaml, None);
@@ -640,7 +662,6 @@ fn apply_and_report(program: &mut Peer, datastore: &str) -> String {
     let config = program.config_datastore(datastore).unwrap().to_owned();
     let mtu = program.get(&config, "/ports/port[name=e0]/mtu").unwrap();
     let mtu = mtu.yaml.unwrap().trim().to_owned();
-    program.claim(datastore, "/ports", 0, "stale").unwrap();
     let applied = format!("{{port: [{{name: e0, mtu: {mtu}, rx: 7}}]}}");
     program.merge(datastore, "/ports", &applied, false).unwrap();
     program
@@ -666,8 +687,10 @@ fn one_program_works_with_one_datastore_and_with_two() {
         assert_eq!(program.config_datastore(work), Some(config));
         assert_eq!(program.config_datastore("nowhere"), None);
         // the configuration is there before the program applies it
+        program
+            .register(work, "/ports", Registration::owner(0))
+            .unwrap();
         if config == work {
-            program.claim(work, "/ports", 0, "stale").unwrap();
             program
                 .merge(work, "/ports", "{port: [{name: e0, mtu: 1500}]}", false)
                 .unwrap();
@@ -834,9 +857,25 @@ fn defaults_options(name: &str, message_defaults: Option<&str>) -> HubOptions {
 fn messages_with(hub: &Hub, input: Option<&str>) -> (Option<String>, Option<String>, String) {
     let mut owner = hub.peer("svc");
     let mut ui = hub.peer("ui");
-    owner.claim("main", "/svc", 0, "stale").unwrap();
-    ui.subscribe("main", "/svc/**", SubOptions::no_initial())
+    owner
+        .register(
+            "main",
+            "/svc",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
         .unwrap();
+    ui.register(
+        "main",
+        "/svc/**",
+        Registration {
+            initial: false,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     let t = std::thread::spawn(move || {
         let Incoming::Call(r) = wait_for(&mut owner, |i| matches!(i, Incoming::Call(_))) else {
             unreachable!()
@@ -908,7 +947,16 @@ fn without_the_setting_the_hub_keeps_each_message() {
 fn an_invalid_message_or_setting_is_refused() {
     let hub = Hub::start(defaults_options("bad", Some("add")));
     let mut owner = hub.peer("svc");
-    owner.claim("main", "/svc", 0, "stale").unwrap();
+    owner
+        .register(
+            "main",
+            "/svc",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
     let e = hub
         .peer("ui")
         .call(
@@ -934,7 +982,16 @@ fn an_invalid_message_or_setting_is_refused() {
 fn a_reply_is_checked_below_a_container_without_data() {
     let hub = Hub::start(defaults_options("reply", None));
     let mut owner = hub.peer("svc");
-    owner.claim("main", "/svc", 0, "stale").unwrap();
+    owner
+        .register(
+            "main",
+            "/svc",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
     let t = std::thread::spawn(move || {
         let Incoming::Call(r) = wait_for(&mut owner, |i| matches!(i, Incoming::Call(_))) else {
             unreachable!()
@@ -1043,7 +1100,14 @@ fn a_commit_gives_running_the_content_of_the_candidate() {
     // nothing changes before the commit
     assert!(content(&mut program, "running").contains("e1"));
     program
-        .subscribe("running", "/sys/**", SubOptions::no_initial())
+        .register(
+            "running",
+            "/sys/**",
+            Registration {
+                initial: false,
+                ..Registration::subscriber()
+            },
+        )
         .unwrap();
     ui.commit("candidate").unwrap();
     same_data(
@@ -1267,11 +1331,11 @@ fn a_message_below_max_frame_passes_whatever_its_size_and_number_of_nodes() {
     let many = b.get("running", "/many").unwrap().yaml.unwrap();
     assert_eq!(many.lines().count(), 60_000);
     let sub = b
-        .subscribe("running", "/**", SubOptions::default())
+        .register("running", "/**", Registration::subscriber())
         .unwrap();
     wait_for(
         &mut b,
-        |i| matches!(i, Incoming::Synced { sub: s } if *s == sub),
+        |i| matches!(i, Incoming::Synced { reg: s } if *s == sub),
     );
 }
 
@@ -1308,7 +1372,7 @@ fn a_snapshot_over_max_frame_comes_in_parts() {
             .unwrap();
     }
     // the two values do not fit in one message, and each of them fits in one
-    b.subscribe("running", "/**", SubOptions::default())
+    b.register("running", "/**", Registration::subscriber())
         .unwrap();
     let (mut changes, mut synced) = (0, false);
     for _ in 0..50 {
@@ -1384,7 +1448,14 @@ fn a_notification_over_the_max_frame_of_a_peer_closes_only_that_peer() {
     let mut a = hub.peer_with_max_frame("a", 4 * MIB);
     let mut small = hub.peer_with_max_frame("small", 64 * 1024);
     small
-        .subscribe("running", "/**", SubOptions::no_initial())
+        .register(
+            "running",
+            "/**",
+            Registration {
+                initial: false,
+                ..Registration::subscriber()
+            },
+        )
         .unwrap();
     a.merge("running", "/big", &"x".repeat(100 * 1024), false)
         .unwrap();
@@ -1400,7 +1471,16 @@ fn a_call_or_an_answer_over_the_max_frame_of_the_receiver_is_refused() {
         ..HubOptions::default()
     });
     let mut owner = hub.peer_with_max_frame("owner", 64 * 1024);
-    owner.claim("main", "/x", 0, "stale").unwrap();
+    owner
+        .register(
+            "main",
+            "/x",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
     let mut ui = hub.peer_with_max_frame("ui", 4 * MIB);
     let big = "x".repeat(100 * 1024);
     // the input does not fit the owner: the owner stays
@@ -1413,7 +1493,16 @@ fn a_call_or_an_answer_over_the_max_frame_of_the_receiver_is_refused() {
     // the answer does not fit the requester: the requester stays
     let mut small = hub.peer_with_max_frame("small", 64 * 1024);
     let mut big_owner = hub.peer_with_max_frame("big", 4 * MIB);
-    big_owner.claim("main", "/y", 0, "stale").unwrap();
+    big_owner
+        .register(
+            "main",
+            "/y",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
     let answer = std::thread::spawn(move || {
         let call = match wait_for(&mut big_owner, |i| matches!(i, Incoming::Call(_))) {
             Incoming::Call(c) => c,
@@ -1437,9 +1526,16 @@ fn a_key_value_can_hold_a_slash() {
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
     let entry = "/if/eth[name=ge-0/0/1]";
     let sub = ui
-        .subscribe("main", entry, SubOptions::no_initial())
+        .register(
+            "main",
+            entry,
+            Registration {
+                initial: false,
+                ..Registration::subscriber()
+            },
+        )
         .unwrap();
-    a.claim("main", entry, 0, "stale").unwrap();
+    a.register("main", entry, Registration::owner(0)).unwrap();
     a.merge("main", &format!("{entry}/mtu"), "1500", false)
         .unwrap();
     wait_for(&mut ui, |i| matches!(i, Incoming::Change { .. }));
@@ -1453,24 +1549,28 @@ fn a_key_value_can_hold_a_slash() {
 fn every_spelling_of_a_node_meets_the_same_claim() {
     let hub = Hub::start(HubOptions::default());
     let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
-    a.claim("main", "/if/eth[name=e0]", 5, "stale").unwrap();
+    let reg = a
+        .register("main", "/if/eth[name=e0]", Registration::owner(5))
+        .unwrap();
     a.merge("main", "/if/eth[name=e0]/m:mtu", "1500", false)
         .unwrap();
     for spelling in ["/if/eth/e0", "/if/eth[name='e0']", "/if/eth[name=\"e0\"]"] {
-        b.claim("main", spelling, 0, "stale").unwrap();
+        let other = b
+            .register("main", spelling, Registration::owner(0))
+            .unwrap();
         let e = b
             .merge("main", &format!("{spelling}/mtu"), "9", false)
             .unwrap_err();
         assert_eq!(code(e), "not_owner", "{spelling}");
-        b.unclaim("main", spelling).unwrap();
+        b.unregister(other).unwrap();
     }
     // the owner writes with any of them
     a.merge("main", "/if/eth/e0/mtu", "1400", false).unwrap();
     let got = a.get("main", "/if/eth[name=e0]/mtu").unwrap();
     assert_eq!(got.yaml.unwrap().trim(), "1400");
-    // and it gives up the claim with another one
-    a.unclaim("main", "/if/eth/e0").unwrap();
-    assert!(a.unclaim("main", "/if/eth/e0").is_err());
+    // and it gives up the path one time
+    a.unregister(reg).unwrap();
+    assert!(a.unregister(reg).is_err());
 }
 
 #[test]
@@ -1479,8 +1579,15 @@ fn a_subscriber_gets_a_write_of_another_spelling() {
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
     a.merge("running", "/if/eth[name=e0]/m:mtu", "1", false)
         .unwrap();
-    ui.subscribe("running", "/if/eth[name=e0]/mtu", SubOptions::no_initial())
-        .unwrap();
+    ui.register(
+        "running",
+        "/if/eth[name=e0]/mtu",
+        Registration {
+            initial: false,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     for (i, path) in ["/if/eth/e0/mtu", "/if/eth[name='e0']/m:mtu"]
         .iter()
         .enumerate()
@@ -1525,10 +1632,18 @@ fn list_hub() -> Hub {
 fn a_schema_gives_one_form_to_the_path_of_a_notification() {
     let hub = list_hub();
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
-    ui.subscribe("main", "/l:ifs", SubOptions::no_initial())
+    ui.register(
+        "main",
+        "/l:ifs",
+        Registration {
+            initial: false,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
+    a.register("main", "/ifs", Registration::owner(0)).unwrap();
+    a.register("main", "/reset", Registration::owner(0))
         .unwrap();
-    a.claim("main", "/ifs", 0, "stale").unwrap();
-    a.claim("main", "/reset", 0, "stale").unwrap();
     for spelling in ["/ifs/eth/ge-1/mtu", "/l:ifs/l:eth[name='ge-1']/mtu"] {
         a.merge("main", spelling, "1500", false).unwrap();
         match wait_for(&mut ui, |i| matches!(i, Incoming::Change { .. })) {
@@ -1552,7 +1667,10 @@ fn a_path_that_the_schema_does_not_have_is_refused() {
         "/ifs[name=a]",
     ] {
         assert_eq!(
-            code(a.claim("main", path, 0, "stale").unwrap_err()),
+            code(
+                a.register("main", path, Registration::owner(0))
+                    .unwrap_err()
+            ),
             "bad_value",
             "{path}"
         );
@@ -1563,17 +1681,38 @@ fn a_path_that_the_schema_does_not_have_is_refused() {
         );
         assert_eq!(
             code(
-                a.subscribe("main", path, SubOptions::no_initial())
-                    .unwrap_err()
+                a.register(
+                    "main",
+                    path,
+                    Registration {
+                        initial: false,
+                        ..Registration::subscriber()
+                    }
+                )
+                .unwrap_err()
             ),
             "bad_value",
             "{path}"
         );
     }
-    a.subscribe("main", "/ifs/eth/*/mtu", SubOptions::no_initial())
-        .unwrap();
-    a.subscribe("main", "/**", SubOptions::no_initial())
-        .unwrap();
+    a.register(
+        "main",
+        "/ifs/eth/*/mtu",
+        Registration {
+            initial: false,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
+    a.register(
+        "main",
+        "/**",
+        Registration {
+            initial: false,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1582,7 +1721,8 @@ fn a_write_with_another_spelling_makes_stale_data_current() {
     let mut ui = hub.peer("ui");
     {
         let mut a = hub.peer("a");
-        a.claim("main", "/if/eth[name=e0]", 0, "stale").unwrap();
+        a.register("main", "/if/eth[name=e0]", Registration::owner(0))
+            .unwrap();
         a.merge("main", "/if/eth[name=e0]/mtu", "1500", false)
             .unwrap();
     }
@@ -1595,7 +1735,7 @@ fn a_write_with_another_spelling_makes_stale_data_current() {
         assert!(std::time::Instant::now() < end, "never stale");
     }
     // another entry does not help
-    ui.claim("main", "/if", 0, "stale").unwrap();
+    ui.register("main", "/if", Registration::owner(0)).unwrap();
     ui.merge("main", "/if/eth/e1/mtu", "1", false).unwrap();
     assert!(!stale().is_empty());
     ui.merge("main", "/if/eth/e0/mtu", "1400", false).unwrap();
@@ -1610,7 +1750,7 @@ fn version(p: &mut Peer, datastore: &str) -> String {
 fn the_version_of_a_datastore_changes_with_its_content() {
     let hub = Hub::start(HubOptions::default());
     let mut a = hub.peer("a");
-    a.claim("main", "/x", 0, "stale").unwrap();
+    a.register("main", "/x", Registration::owner(0)).unwrap();
     let empty = version(&mut a, "main");
     assert!(!empty.is_empty());
     assert_eq!(version(&mut a, "main"), empty, "a read changes nothing");
@@ -1633,7 +1773,7 @@ fn the_version_of_a_datastore_changes_with_its_content() {
 fn an_edit_with_an_old_version_is_refused() {
     let hub = Hub::start(HubOptions::default());
     let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
-    a.claim("main", "/x", 0, "stale").unwrap();
+    a.register("main", "/x", Registration::owner(0)).unwrap();
     let read = version(&mut b, "main");
     a.edit_if("main", &read, &[Edit::merge("/x/y", "1")], false)
         .unwrap();
@@ -1656,7 +1796,7 @@ fn a_version_of_another_hub_run_does_not_match() {
         Hub::start(HubOptions::default()),
     );
     let (mut a, mut b) = (one.peer("a"), two.peer("b"));
-    b.claim("main", "/x", 0, "stale").unwrap();
+    b.register("main", "/x", Registration::owner(0)).unwrap();
     let other = version(&mut a, "main");
     assert_ne!(other, version(&mut b, "main"));
     let e = b
@@ -1670,7 +1810,8 @@ fn a_change_of_state_alone_keeps_the_version() {
     let datastores = vec![with_schema("main", DatastoreSpec::owner("main"))];
     let hub = Hub::start(pair_options("version", datastores));
     let mut a = hub.peer("a");
-    a.claim("main", "/ports", 0, "stale").unwrap();
+    a.register("main", "/ports", Registration::owner(0))
+        .unwrap();
     a.merge(
         "main",
         "/ports",
@@ -1696,10 +1837,14 @@ fn a_change_of_state_alone_keeps_the_version() {
 fn the_removal_of_the_data_of_a_lost_owner_changes_the_version() {
     let hub = Hub::start(HubOptions::default());
     let (mut a, mut ui) = (hub.peer("a"), hub.peer("ui"));
-    a.claim("main", "/x", 0, "remove").unwrap();
+    let remove = Registration {
+        on_lost: OnLost::Remove,
+        ..Registration::owner(0)
+    };
+    let reg = a.register("main", "/x", remove).unwrap();
     a.merge("main", "/x/y", "1", false).unwrap();
     let before = version(&mut ui, "main");
-    a.unclaim("main", "/x").unwrap();
+    a.unregister(reg).unwrap();
     assert_eq!(ui.get("main", "/x").unwrap().yaml, None);
     assert_ne!(version(&mut ui, "main"), before);
 }
@@ -1735,9 +1880,16 @@ fn readable(fd: std::os::fd::RawFd, timeout: Duration) -> bool {
 fn the_fd_is_readable_only_when_something_arrived() {
     let hub = Hub::start(HubOptions::default());
     let (mut ui, mut a) = (hub.peer("ui"), hub.peer("a"));
-    a.claim("main", "/x", 0, "stale").unwrap();
-    ui.subscribe("main", "/x/**", SubOptions::no_initial())
-        .unwrap();
+    a.register("main", "/x", Registration::owner(0)).unwrap();
+    ui.register(
+        "main",
+        "/x/**",
+        Registration {
+            initial: false,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     assert!(
         !readable(ui.fd(), Duration::from_millis(100)),
         "nothing yet"
@@ -1753,9 +1905,16 @@ fn the_fd_is_readable_only_when_something_arrived() {
 fn what_arrived_during_a_call_makes_the_fd_readable() {
     let hub = Hub::start(HubOptions::default());
     let mut a = hub.peer("a");
-    a.claim("main", "/x", 0, "stale").unwrap();
-    a.subscribe("main", "/x/**", SubOptions::no_initial())
-        .unwrap();
+    a.register("main", "/x", Registration::owner(0)).unwrap();
+    a.register(
+        "main",
+        "/x/**",
+        Registration {
+            initial: false,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
     // the change arrives before the reply of the edit, so the call reads it
     a.merge("main", "/x/y", "1", false).unwrap();
     assert!(readable(a.fd(), Duration::from_millis(100)));
@@ -1770,7 +1929,15 @@ fn a_peer_that_only_watches_its_fd_keeps_its_lease() {
     let mut o = PeerOptions::new("loop");
     o.lease_ms = Some(600);
     let mut p = Peer::connect(&hub.addr, o).unwrap();
-    p.claim("main", "/x", 0, "remove").unwrap();
+    p.register(
+        "main",
+        "/x",
+        Registration {
+            on_lost: OnLost::Remove,
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     p.merge("main", "/x", "1", false).unwrap();
     // an event loop: wait for the fd, then serve the peer without waiting
     let end = std::time::Instant::now() + Duration::from_secs(2);
@@ -1874,14 +2041,22 @@ fn a_provider_writes_above_the_data_of_another_provider() {
         {
             let hub = Hub::start(options());
             let (mut p1, mut p2, mut ui) = (hub.peer("p1"), hub.peer("p2"), hub.peer("ui"));
-            p1.claim("main", "/ifs", 0, "stale").unwrap();
-            p2.claim("main", "/ifs/if[name=e1]", 0, "stale").unwrap();
+            p1.register("main", "/ifs", Registration::owner(0)).unwrap();
+            p2.register("main", "/ifs/if[name=e1]", Registration::owner(0))
+                .unwrap();
             p1.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
                 .unwrap();
             p2.merge("main", "/ifs/if[name=e1]/mtu", "9000", false)
                 .unwrap();
-            ui.subscribe("main", "/ifs/**", SubOptions::local())
-                .unwrap();
+            ui.register(
+                "main",
+                "/ifs/**",
+                Registration {
+                    local: true,
+                    ..Registration::subscriber()
+                },
+            )
+            .unwrap();
             // a replace above the entry of p2
             let all = [Edit::replace("/ifs", "if: [{name: e0, up: true}]")];
             p1.edit("main", &all, false).unwrap();
@@ -1943,9 +2118,24 @@ fn an_edit_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
     {
         let hub = Hub::start(options());
         let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
-        p.claim("main", "/ifs", 0, "stale").unwrap();
+        p.register(
+            "main",
+            "/ifs",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            },
+        )
+        .unwrap();
         let sub = ui
-            .subscribe("main", "/ifs/**", SubOptions::no_initial())
+            .register(
+                "main",
+                "/ifs/**",
+                Registration {
+                    initial: false,
+                    ..Registration::subscriber()
+                },
+            )
             .unwrap();
         let entries = |p: &mut Peer| {
             let all = p.get("main", "/ifs").unwrap().yaml.unwrap();
@@ -1973,7 +2163,7 @@ fn an_edit_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
         let end = Instant::now() + Duration::from_secs(5);
         while seen < 6 && Instant::now() < end {
             for i in ui.poll(Duration::from_millis(50)).unwrap() {
-                if let Incoming::Change { sub: s, yaml, .. } = i {
+                if let Incoming::Change { reg: s, yaml, .. } = i {
                     assert_eq!(s, sub);
                     assert!(!yaml.unwrap_or_default().contains('!'));
                     seen += 1;
@@ -2020,14 +2210,22 @@ fn a_hub_with_a_persist_thread_has_each_edit_that_it_answered_on_the_disk() {
     {
         let hub = saved_hub(&dir, PersistThread::Wait);
         let mut ui = hub.peer("ui");
-        ui.subscribe("main", "/**", SubOptions::no_initial())
-            .unwrap();
+        ui.register(
+            "main",
+            "/**",
+            Registration {
+                initial: false,
+                ..Registration::subscriber()
+            },
+        )
+        .unwrap();
         let writers: Vec<_> = (0..4)
             .map(|w| {
                 let mut p = hub.peer(&format!("w{w}"));
                 let log = dir.join("log");
                 std::thread::spawn(move || {
-                    p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+                    p.register("main", &format!("/w{w}"), Registration::owner(0))
+                        .unwrap();
                     for i in 0..25 {
                         let path = format!("/w{w}/k{i}");
                         p.merge("main", &path, "1", false).unwrap();
@@ -2068,7 +2266,7 @@ fn a_hub_with_a_persist_thread_and_no_saved_datastore_works_as_before() {
         ..HubOptions::default()
     });
     let mut p = hub.peer("p");
-    p.claim("main", "/a", 0, "stale").unwrap();
+    p.register("main", "/a", Registration::owner(0)).unwrap();
     p.merge("main", "/a/x", "1", false).unwrap();
     assert_eq!(p.get("main", "/a/x").unwrap().yaml.as_deref(), Some("1\n"));
     // and an edit that the hub refuses gets its error
@@ -2085,7 +2283,7 @@ fn a_hub_that_does_not_wait_for_the_disk_saves_its_edits_too() {
     {
         let hub = saved_hub(&dir, PersistThread::NoWait);
         let mut p = hub.peer("p");
-        p.claim("main", "/a", 0, "stale").unwrap();
+        p.register("main", "/a", Registration::owner(0)).unwrap();
         for i in 0..50 {
             p.merge("main", &format!("/a/k{i}"), "1", false).unwrap();
         }
@@ -2106,13 +2304,21 @@ fn a_hub_with_threads_for_the_sockets_serves_its_peers() {
     });
     let mut ui = hub.peer("ui");
     let sub = ui
-        .subscribe("main", "/**", SubOptions::no_initial())
+        .register(
+            "main",
+            "/**",
+            Registration {
+                initial: false,
+                ..Registration::subscriber()
+            },
+        )
         .unwrap();
     let writers: Vec<_> = (0..6)
         .map(|w| {
             let mut p = hub.peer(&format!("w{w}"));
             std::thread::spawn(move || {
-                p.claim("main", &format!("/w{w}"), 0, "stale").unwrap();
+                p.register("main", &format!("/w{w}"), Registration::owner(0))
+                    .unwrap();
                 for i in 0..50 {
                     p.merge("main", &format!("/w{w}/k"), &i.to_string(), false)
                         .unwrap();
@@ -2137,7 +2343,7 @@ fn a_hub_with_threads_for_the_sockets_serves_its_peers() {
     while seen < 300 && Instant::now() < end {
         for i in ui.poll(Duration::from_millis(50)).unwrap() {
             if let Incoming::Change {
-                sub: s, path, yaml, ..
+                reg: s, path, yaml, ..
             } = i
             {
                 assert_eq!(s, sub);
@@ -2159,7 +2365,7 @@ fn a_hub_with_threads_for_the_sockets_closes_a_peer_that_sends_too_much() {
         ..HubOptions::default()
     });
     let mut p = hub.peer("p");
-    p.claim("main", "/a", 0, "stale").unwrap();
+    p.register("main", "/a", Registration::owner(0)).unwrap();
     p.merge("main", "/a/x", "1", false).unwrap();
     let large = "v".repeat(8192);
     assert!(p.merge("main", "/a/y", &large, false).is_err());
@@ -2182,7 +2388,15 @@ fn an_owner_without_a_handler_answers_no_handler() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
-    fan.claim("main", "/fan", 0, "stale").unwrap();
+    fan.register(
+        "main",
+        "/fan",
+        Registration {
+            handles: vec![Handle::Call],
+            ..Registration::owner(0)
+        },
+    )
+    .unwrap();
     let t = std::thread::spawn(move || {
         let Incoming::Call(r) = wait_for(&mut fan, |i| matches!(i, Incoming::Call(_))) else {
             unreachable!()
