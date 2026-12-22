@@ -9,6 +9,9 @@ mod candidate;
 mod canon;
 mod config;
 mod delivery;
+pub(crate) mod delta;
+#[cfg(test)]
+mod delta_tests;
 mod hold;
 mod io;
 mod library;
