@@ -159,6 +159,8 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
   about 32 MiB of content at the path of one registration.
 - The list of differences goes into the members of an `anydata` node, and of each mapping that
   the schema does not know. No tag marks them as one entry.
+- `Peer` removes the text before `:` from each member name of `old` and `new`. A member of an
+  `anydata` node with `:` in its name loses that part.
 - `Peer` gives an empty list of differences if it cannot read the `path` of a request. A correct
   hub sends no such path.
 - "The content for an owner with more than one path" is not built.

@@ -868,6 +868,22 @@ fn ypeer_apply_runs_its_command_for_a_change() {
 }
 
 #[test]
+fn ypeer_apply_at_the_root_gives_the_names_that_a_get_gives() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("cat >> {}", log.display());
+    let a = applier(&d, &["/", &command]);
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    // no name of a module, as in the output of `get /`
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text, "new:\n  sys:\n    level: 5\n");
+    assert_eq!(out(&peer(&d, &["get", "/"])), "sys:\n  level: 5\n");
+    stop(a);
+}
+
+#[test]
 fn ypeer_apply_answers_the_error_of_a_command_that_fails() {
     let d = Dir::new();
     let _h = apply_hub(&d);

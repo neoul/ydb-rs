@@ -450,8 +450,10 @@ new:                    # the content at the path after the change
 - A container without presence that has no members is no content, and so is a list or a
   leaf-list without entries. The two contents do not have them, at each level.
 - A member has the name of its module (`module:name`) if the node above it is of another module,
-  and at the first level below `/`. So a path that a program makes from the names is in the
-  form of a notice.
+  and at the first level below `/`. `Peer` makes the paths of the list of differences from
+  these names, so the paths are in the form of a notice. The name of the module is a mark as a
+  tag is: `Peer` removes it from the content that the program gets. So `old` and `new` of a
+  program have the names that a `get` gives.
 - The hub puts the tags of the schema into the two contents ("YAML tags"): the tags of a list
   and of a leaf-list, and `!ydb!presence` on a container with presence. Only `check` and `apply`
   have the tag `!ydb!presence`. In an `edit` it is `bad_request`.

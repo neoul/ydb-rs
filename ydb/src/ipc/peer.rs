@@ -773,6 +773,24 @@ fn yaml_of(v: &Option<Value>) -> Option<String> {
     v.as_ref().map(|v| wire::emit(&v.untagged()))
 }
 
+/// A content of a `check` or of an `apply` as the program gets it: without tags, and each
+/// member with the name that a `get` gives. The hub writes the module of some members
+/// (`module:name`), and the paths of the differences need it (docs/ipc-design.md).
+fn content_yaml(v: &Option<Value>) -> Option<String> {
+    fn named(v: &Value) -> Value {
+        match v {
+            Value::Scalar(_) => v.clone(),
+            Value::List(l) => Value::List(l.iter().map(named).collect()),
+            Value::Tagged(_, inner) => named(inner),
+            Value::Map(m) => {
+                let bare = |k: &String| k.split_once(':').map_or(k.as_str(), |(_, n)| n).to_owned();
+                Value::Map(m.iter().map(|(k, v)| (bare(k), named(v))).collect())
+            }
+        }
+    }
+    v.as_ref().map(|v| wire::emit(&named(v)))
+}
+
 /// Read the YAML that a program gives. `send` checks the size of the message.
 fn value_of(yaml: &str) -> Result<Value> {
     wire::parse(yaml, &wire::Limits::frame(usize::MAX)).map_err(|e| Error::Yaml(e.to_string()))
@@ -1989,8 +2007,8 @@ impl Peer {
         self.calls.push((request.from.clone(), id));
         let change = IncomingChange {
             request,
-            old: yaml_of(&old),
-            new: yaml_of(&new),
+            old: content_yaml(&old),
+            new: content_yaml(&new),
             changes,
         };
         Some(match check {
@@ -2228,8 +2246,8 @@ fn deltas_of(changes: &[delta::Delta]) -> Vec<Delta> {
             delta::DeltaOp::Deleted => DeltaOp::Deleted,
         },
         path: path::to_string(&d.path),
-        old: yaml_of(&d.old),
-        new: yaml_of(&d.new),
+        old: content_yaml(&d.old),
+        new: content_yaml(&d.new),
     };
     changes.iter().map(one).collect()
 }

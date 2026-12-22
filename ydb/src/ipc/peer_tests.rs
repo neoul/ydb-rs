@@ -1065,3 +1065,61 @@ fn a_module_payload_is_read_and_a_bad_one_is_a_protocol_error() {
     }
     assert!(matches!(module_text(None), Err(ReplyError::Protocol(_))));
 }
+
+#[test]
+fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_program_gets() {
+    let (l, addr) = listen("apply-modules");
+    // The hub writes the module of a member that is of another module than the node above
+    // it, and of each member at the first level.
+    let new = Value::Map(vec![(
+        "t:a".into(),
+        Value::Map(vec![
+            ("name".into(), Value::scalar("r1")),
+            ("x:extra".into(), Value::scalar("e")),
+        ]),
+    )]);
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT);
+        c.send(&Message::Request {
+            id: Some(6),
+            from: Some("hub".into()),
+            op: Operation::Apply {
+                reg: 1,
+                datastore: "running".into(),
+                path: "/".into(),
+                timeout_ms: 1000,
+                old: None,
+                new: Some(new),
+            },
+        });
+        c
+    });
+    let mut p = again(&addr);
+    let registration = Registration {
+        handles: vec![Handle::Apply],
+        ..Registration::owner(0)
+    };
+    p.register("running", "/", registration).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let change = loop {
+        assert!(Instant::now() < end);
+        let got = p.poll(Duration::from_millis(20)).unwrap();
+        let found = got.into_iter().find_map(|i| match i {
+            Incoming::Apply(c) => Some(c),
+            _ => None,
+        });
+        if let Some(c) = found {
+            break c;
+        }
+    };
+    // the content has the names that a `get` gives
+    let got = crate::Node::from_yaml(change.new.as_deref().unwrap()).unwrap();
+    let want = crate::Node::from_yaml("a: {name: r1, extra: e}").unwrap();
+    assert_eq!(got.to_json(), want.to_json());
+    // the paths are in the form of a notice
+    let paths: Vec<&str> = change.changes.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(paths, ["/t:a/name", "/t:a/x:extra"]);
+    drop(hub.join().unwrap());
+}

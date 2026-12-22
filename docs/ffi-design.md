@@ -208,6 +208,8 @@ Two levels:
 | Go | a `struct` or a `map` | `event.New.Scan(&cfg)` with the tags of the `struct` |
 | Node | an object | `event.new.mtu`: an object |
 
+- The names in a tree are the names that a `get` gives, without modules. A path that reads a
+  value accepts a name with or without its module.
 - The functions of C with a format are C code, because stable Rust cannot define a function
   with variable arguments. They use the functions of level 1.
 - A function for each operation of an edit in one call: `ydbx_replace` and `ydbx_create` are
