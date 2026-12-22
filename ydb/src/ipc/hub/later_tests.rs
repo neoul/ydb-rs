@@ -73,10 +73,10 @@ impl Later {
         self.s.hub.stores.get_mut("main").unwrap().files().log = Arc::new(file);
     }
 
-    /// A provider with the claim of `/a`.
+    /// A provider with the owner registration of `/a`.
     fn owner(&mut self) -> u64 {
         let (p, _) = self.s.provider("p");
-        self.s.claim(p, 1, "/a", 0, OnLost::Stale);
+        self.s.add_owner(p, 1, "/a", 0, OnLost::Stale);
         self.s.ack_ok(p, 1);
         p
     }

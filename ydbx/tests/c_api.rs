@@ -50,7 +50,7 @@ impl Hub {
                 config("running", None),
                 config("candidate", Some("running")),
             ],
-            // a test starts the hub again and needs a claim that waits at once
+            // a test starts the hub again and needs an owner registration that waits at once
             preempt_grace_ms: 0,
             ..HubOptions::default()
         })
@@ -151,6 +151,11 @@ fn run(name: &str) {
 #[test]
 fn a_c_program_reads_and_changes_data() {
     run("data");
+}
+
+#[test]
+fn a_c_program_registers_as_a_subscriber_and_as_an_owner() {
+    run("register");
 }
 
 #[test]

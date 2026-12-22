@@ -9,12 +9,12 @@ class LocalTest(HubTest):
     def setUp(self):
         super().setUp()
         self.p = self.peer("p")
-        self.p.claim("main", "/x")
+        self.p.register("main", "/x", owner=True, handles=["call"])
         self.p.merge("main", "/x/if[name=e0]/mtu", "1500")
 
     def test_a_kept_subscription_holds_the_data_of_the_hub(self):
         p = self.p
-        sub = p.subscribe("main", "/x/**", local=True)
+        sub = p.register("main", "/x/**", subscriber=True, local=True)
         self.assertTrue(p.read("main", "/x/if[name=e0]/mtu").yaml.startswith("1500"))
         # the data is there when the edit returns
         p.merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]")
@@ -26,28 +26,28 @@ class LocalTest(HubTest):
         self.assertIsNone(p.read("main", "/x/none").yaml)
         p.remove("main", "/x/if[name=e1]")
         self.assertIsNone(p.read("main", "/x/if[name=e1]").yaml)
-        p.unsubscribe(sub)
+        p.unregister(sub)
         with self.assertRaises(ydbx.Invalid):
             p.read("main", "/x")
 
     def test_a_request_that_does_not_block_keeps_data(self):
         p = self.p
-        id = p.start("subscribe", "main", "/x", local=True)
+        id = p.start("register", "main", "/x", subscriber=True, local=True)
         synced = False
         while not synced:
-            synced = any(e.kind == "synced" and e.sub == id for e in p.poll(5))
+            synced = any(e.kind == "synced" and e.reg == id for e in p.poll(5))
         self.assertIn("e0", p.read("main", "/x").yaml)
 
     def test_what_cannot_be_kept_or_read_is_refused(self):
         p = self.p
         with self.assertRaises(ydbx.Invalid):
             p.read("main", "/x")
-        p.subscribe("main", "/x/**", local=True)
+        p.register("main", "/x/**", subscriber=True, local=True)
         for pattern in ("/x/if", "/x/*/z", "y"):
             with self.assertRaises(ydbx.Invalid):
-                p.subscribe("main", pattern, local=True)
+                p.register("main", pattern, subscriber=True, local=True)
         with self.assertRaises(ydbx.Remote) as refused:
-            p.subscribe("nothing", "/y", local=True)
+            p.register("nothing", "/y", subscriber=True, local=True)
         self.assertEqual(refused.exception.code, "bad_value")
         for path in ("/y", "/x/*", "x"):
             with self.assertRaises(ydbx.Invalid):

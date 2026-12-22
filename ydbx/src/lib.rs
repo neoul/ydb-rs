@@ -17,7 +17,10 @@ use std::os::fd::RawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
-use ydb::{Edit, EditOp, Error, Incoming, IncomingCall, Peer, PeerOptions, Request, SubOptions};
+use ydb::{
+    Edit, EditOp, Error, Handle, Incoming, IncomingCall, OnLost, Peer, PeerOptions, Registration,
+    Request,
+};
 
 pub use abi::*;
 use owned::{Arena, Owned};
@@ -368,47 +371,68 @@ pub unsafe extern "C" fn ydbx_peers_free(list: *mut ydbx_peers) {
     owned::free::<_, owned::PeerItems>(list)
 }
 
+/// The registration of the program, as the library uses it.
+unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, Fail> {
+    let r = r
+        .as_ref()
+        .ok_or_else(|| invalid("the registration is NULL"))?;
+    let roles = YDBX_ROLE_SUBSCRIBER | YDBX_ROLE_OWNER;
+    if r.roles == 0 || r.roles & !roles != 0 {
+        return Err(invalid(format!(
+            "`roles` is YDBX_ROLE_SUBSCRIBER, YDBX_ROLE_OWNER or the two, not {}",
+            r.roles
+        )));
+    }
+    if r.handles & !(YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH) != 0 {
+        return Err(invalid(format!("unknown `handles` {}", r.handles)));
+    }
+    if r.flags & !(YDBX_REG_LOCAL | YDBX_REG_NO_INITIAL | YDBX_REG_NO_PREEMPT) != 0 {
+        return Err(invalid(format!("unknown `flags` {}", r.flags)));
+    }
+    let mut handles = Vec::new();
+    handles.extend((r.handles & YDBX_HANDLE_CALL != 0).then_some(Handle::Call));
+    handles.extend((r.handles & YDBX_HANDLE_REFRESH != 0).then_some(Handle::Refresh));
+    let on_lost = match optional(r.on_lost, "on_lost")? {
+        Some(name) => name.parse::<OnLost>()?,
+        None => OnLost::Stale,
+    };
+    Ok(Registration {
+        subscriber: r.roles & YDBX_ROLE_SUBSCRIBER != 0,
+        owner: r.roles & YDBX_ROLE_OWNER != 0,
+        handles,
+        priority: r.priority,
+        on_lost,
+        preempt: r.flags & YDBX_REG_NO_PREEMPT == 0,
+        refresh: (r.refresh_ms > 0).then(|| Duration::from_millis(r.refresh_ms)),
+        initial: r.flags & YDBX_REG_NO_INITIAL == 0,
+        local: r.flags & YDBX_REG_LOCAL != 0,
+    })
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn ydbx_claim(
+pub unsafe extern "C" fn ydbx_register(
     peer: *mut ydbx_peer,
     datastore: *const c_char,
     path: *const c_char,
-    priority: i64,
-    on_lost: c_int,
-    flags: c_uint,
+    registration: *const ydbx_registration,
+    reg: *mut u64,
 ) -> ydbx_status {
-    blocking(peer, "ydbx_claim", |p| {
-        let on_lost = on_lost_name(on_lost)?;
-        p.claim_with(
-            text(datastore, "datastore")?,
-            text(path, "path")?,
-            priority,
-            on_lost,
-            flags & YDBX_NO_PREEMPT == 0,
-        )?;
+    blocking(peer, "ydbx_register", |p| {
+        let slot = out(reg, 0)?;
+        let r = registration_of(registration)?;
+        *slot = p.register(text(datastore, "datastore")?, text(path, "path")?, r)?;
         Ok(())
     })
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ydbx_claim_refresh(
-    peer: *mut ydbx_peer,
-    datastore: *const c_char,
-    path: *const c_char,
-    priority: i64,
-    on_lost: c_int,
-    flags: c_uint,
-    refresh_ms: u64,
-) -> ydbx_status {
-    blocking(peer, "ydbx_claim_refresh", |p| {
-        p.claim_refresh_with(
-            text(datastore, "datastore")?,
-            text(path, "path")?,
-            priority,
-            on_lost_name(on_lost)?,
-            flags & YDBX_NO_PREEMPT == 0,
-            Duration::from_millis(refresh_ms),
-        )?;
+pub unsafe extern "C" fn ydbx_unregister(peer: *mut ydbx_peer, reg: u64) -> ydbx_status {
+    if peer.as_ref().is_some_and(|h| h.in_callback) {
+        return blocking(peer, "ydbx_unregister", |_| Ok(()));
+    }
+    with_handle(peer, |h| {
+        h.peer.unregister(reg)?;
+        h.routes.forget(reg);
         Ok(())
     })
 }
@@ -446,22 +470,6 @@ macro_rules! on_datastore {
     };
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ydbx_unclaim(
-    peer: *mut ydbx_peer,
-    datastore: *const c_char,
-    path: *const c_char,
-) -> ydbx_status {
-    if peer.as_ref().is_some_and(|h| h.in_callback) {
-        return blocking(peer, "ydbx_unclaim", |_| Ok(()));
-    }
-    with_handle(peer, |h| {
-        let (datastore, path) = (text(datastore, "datastore")?, text(path, "path")?);
-        h.peer.unclaim(datastore, path)?;
-        h.routes.forget_claim(datastore, path);
-        Ok(())
-    })
-}
 on_path!(ydbx_delete, delete);
 on_path!(ydbx_remove, remove);
 on_datastore!(ydbx_lock, lock);
@@ -519,20 +527,11 @@ unsafe fn edits_of(changes: *const ydbx_change, count: usize) -> Result<Vec<Edit
     changes.iter().map(|c| change(c)).collect()
 }
 
-fn on_lost_name(value: c_int) -> Result<&'static str, Fail> {
-    match value {
-        0 => Ok("remove"),
-        1 => Ok("stale"),
-        2 => Ok("keep"),
-        o => Err(invalid(format!("unknown `on_lost` {o}"))),
-    }
-}
-
 unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
     use ydbx_request_kind::*;
-    const KINDS: [ydbx_request_kind; 14] = [
-        YDBX_REQ_CLAIM,
-        YDBX_REQ_UNCLAIM,
+    const KINDS: [ydbx_request_kind; 12] = [
+        YDBX_REQ_REGISTER,
+        YDBX_REQ_UNREGISTER,
         YDBX_REQ_LOCK,
         YDBX_REQ_UNLOCK,
         YDBX_REQ_COMMIT,
@@ -540,8 +539,6 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         YDBX_REQ_VALIDATE,
         YDBX_REQ_EDIT,
         YDBX_REQ_EVENT,
-        YDBX_REQ_SUBSCRIBE,
-        YDBX_REQ_UNSUBSCRIBE,
         YDBX_REQ_GET,
         YDBX_REQ_CALL,
         YDBX_REQ_LIST_PEERS,
@@ -553,18 +550,12 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
     let datastore = || text(r.datastore, "datastore").map(str::to_owned);
     let path = || text(r.path, "path").map(str::to_owned);
     Ok(match kind {
-        YDBX_REQ_CLAIM => Request::Claim {
+        YDBX_REQ_REGISTER => Request::Register {
             datastore: datastore()?,
             path: path()?,
-            priority: r.priority,
-            on_lost: on_lost_name(r.on_lost)?.into(),
-            preempt: r.flags & YDBX_NO_PREEMPT == 0,
-            refresh: (r.refresh_ms > 0).then(|| Duration::from_millis(r.refresh_ms)),
+            registration: registration_of(r.registration)?,
         },
-        YDBX_REQ_UNCLAIM => Request::Unclaim {
-            datastore: datastore()?,
-            path: path()?,
-        },
+        YDBX_REQ_UNREGISTER => Request::Unregister { reg: r.reg },
         YDBX_REQ_LOCK => Request::Lock {
             datastore: datastore()?,
         },
@@ -592,13 +583,6 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             path: path()?,
             yaml: text(r.yaml, "yaml")?.to_owned(),
         },
-        YDBX_REQ_SUBSCRIBE => Request::Subscribe {
-            datastore: datastore()?,
-            pattern: path()?,
-            initial: r.flags & YDBX_NO_INITIAL == 0,
-            local: r.flags & YDBX_LOCAL != 0,
-        },
-        YDBX_REQ_UNSUBSCRIBE => Request::Unsubscribe { sub: r.sub },
         YDBX_REQ_GET => Request::Get {
             datastore: datastore()?,
             path: path()?,
@@ -625,15 +609,13 @@ pub unsafe extern "C" fn ydbx_request_init(r: *mut ydbx_request, kind: c_int) {
             path: std::ptr::null(),
             yaml: std::ptr::null(),
             name: std::ptr::null(),
-            priority: 0,
-            on_lost: 1,
+            registration: std::ptr::null(),
             changes: std::ptr::null(),
             change_count: 0,
             if_version: std::ptr::null(),
             flags: 0,
-            sub: 0,
+            reg: 0,
             timeout_ms: 5000,
-            refresh_ms: 0,
             callback: None,
             arg: std::ptr::null_mut(),
         };
@@ -756,29 +738,6 @@ pub unsafe extern "C" fn ydbx_event_send(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ydbx_subscribe(
-    peer: *mut ydbx_peer,
-    datastore: *const c_char,
-    pattern: *const c_char,
-    flags: c_uint,
-    sub: *mut u64,
-) -> ydbx_status {
-    blocking(peer, "ydbx_subscribe", |p| {
-        let slot = out(sub, 0)?;
-        let options = SubOptions {
-            initial: flags & YDBX_NO_INITIAL == 0,
-            local: flags & YDBX_LOCAL != 0,
-        };
-        *slot = p.subscribe(
-            text(datastore, "datastore")?,
-            text(pattern, "pattern")?,
-            options,
-        )?;
-        Ok(())
-    })
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn ydbx_read(
     peer: *mut ydbx_peer,
     datastore: *const c_char,
@@ -789,18 +748,6 @@ pub unsafe extern "C" fn ydbx_read(
         let slot = out(content, std::ptr::null_mut())?;
         let c = p.read(text(datastore, "datastore")?, text(path, "path")?)?;
         *slot = owned::content(&c);
-        Ok(())
-    })
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn ydbx_unsubscribe(peer: *mut ydbx_peer, sub: u64) -> ydbx_status {
-    if peer.as_ref().is_some_and(|h| h.in_callback) {
-        return blocking(peer, "ydbx_unsubscribe", |_| Ok(()));
-    }
-    with_handle(peer, |h| {
-        h.peer.unsubscribe(sub)?;
-        h.routes.forget_sub(sub);
         Ok(())
     })
 }
@@ -841,6 +788,7 @@ unsafe fn answered(from: *const c_char, id: u64) -> Result<IncomingCall, Fail> {
     Ok(IncomingCall {
         from: text(from, "from")?.to_owned(),
         id,
+        reg: 0,
         datastore: String::new(),
         path: String::new(),
         timeout_ms: 0,

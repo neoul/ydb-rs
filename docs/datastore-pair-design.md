@@ -1,7 +1,8 @@
 # One datastore or two for configuration and state
 
 Status: approved and built on 2026-12-13. The owner asked for an option and chose approach A.
-One detail of approach A changed before the approval (see "What XPath reads").
+One detail of approach A changed before the approval (see "What XPath reads"). "The combined
+datastore" is a proposal of 2026-12-21 and is not built.
 
 Sources: RFC 8342 §5 and §6, RFC 7950 §6.4.1 (`docs/standards/`). Not read for this
 document: RFC 8342 §7, RFC 8526, RFC 8527.
@@ -80,7 +81,7 @@ The `welcome` message gives `content` and `config_from` of each datastore
 
 - A program reads its configuration from `config_from` of its datastore. If the field is
   absent, it reads from its datastore itself.
-- It writes the values in use and its state to the datastore that it claims.
+- It writes the values in use and its state to the datastore where it owns its paths.
 
 `Peer::config_datastore(name)` gives this name, so that a program has one code path for both
 arrangements.
@@ -90,8 +91,72 @@ arrangements.
 The hub does not copy configuration into `operational`. Each program writes the values that
 it applied.
 
+## The combined datastore
+
+Status: a proposal (2026-12-21). The owner asked for this text and did not confirm it. Not built.
+
+Today a management daemon and a provider cannot write the same datastore. In an `owner`
+datastore only the owner of a path writes, so `netconfd` cannot write the configuration. An `any`
+datastore refuses a `register` with the role `owner`, so a daemon cannot own its state. The
+arrangement with one datastore thus works only without a management daemon.
+
+The proposal is one rule: **state always has an owner, and `write_permission` tells who writes
+the configuration.** In a datastore with a schema, a rule follows the kind of the node. It does
+not follow the datastore.
+
+| Rule | `config true` node | `config false` node |
+|---|---|---|
+| who writes | `any`: each permitted peer. `owner`: the owner of the path. | the owner of the path |
+| lock | yes | no. A lock of a client must not stop the state of a daemon. |
+| checks | those of `validate` | syntax only (RFC 8342 §5.3) |
+| `check` and `apply` of the consumers | yes | no |
+| saved data and version | yes | as `persist_content` says. No change of the version. |
+| the writer is lost | the data stays | `on_lost` of the owner |
+
+`check` and `apply` are in
+[change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
+of ydb-stack.
+
+The three arrangements use the settings that exist:
+
+| Arrangement | Settings | Configuration nodes | State nodes |
+|---|---|---|---|
+| combined (new) | `write_permission=any`, a schema, `content=all` | clients | providers |
+| `running` | `write_permission=any`, `content=config` | clients | none |
+| `operational` | `write_permission=owner` | providers: the values in use | providers |
+
+- A datastore without a schema has no kinds of nodes. Its `write_permission` is for all nodes,
+  as now.
+- A combined datastore accepts `register` with the role `owner`, `event`, `call` and `refresh`.
+  An owner registration gives its peer the state nodes below its path. Each peer writes the
+  configuration nodes there, the owner too.
+- An edit of a client that has a state node in its payload fails, as in a datastore with
+  `content=config`.
+- The rule of [write-ownership-design.md](write-ownership-design.md) gets one more border. For a
+  client, the state nodes below its path are a foreign part: `replace` and `delete` of an
+  interface keep the state of that interface. For a provider, the configuration nodes below its
+  path are a foreign part.
+- `get` gets a field `content` with `all`, `config` or `state`. NETCONF `<get-config>`, gNMI `Get`
+  with a `type` and RESTCONF `content` use it ([datastores.md](datastores.md), section 3).
+- `Peer::config_datastore` gives the datastore itself. So a program has one code path for the
+  combined datastore and for the two datastores.
+
+Limits of the combined datastore:
+
+- A node has one value. A device that uses `mtu` 1500 while the configuration says 9000 cannot
+  show both. The schema then needs a state node of its own for the value in use, as the `config`
+  and `state` containers of OpenConfig.
+- A list entry can exist because a provider wrote state below it. A reader cannot tell this entry
+  from an entry that a client made. `<get-config>` shows it with its keys only.
+- NMDA (`<get-data>`, RFC 8526) needs the two datastores.
+- A candidate needs `content=config` in its `commit_to`. So a combined datastore has no candidate
+  at first.
+
 ## Remaining work
 
+- The combined datastore: all of it. Open points: `create` and `delete` of a list entry that has
+  only state, the form of the owner registration of a path that has no state node, and a candidate
+  for a combined datastore.
 - The origin of an entry (RFC 8342 §5.3.4) in one datastore. With two datastores the
   configuration datastore has no entry that a state write made.
 - `netconfd` must define which datastore `<get>` and `<get-config>` read.

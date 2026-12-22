@@ -8,7 +8,7 @@ A peer keeps the data of a local subscription in a tree without a schema
 ([local-data-design.md](local-data-design.md)). While its connection is lost, a write goes
 into that tree without a check, and the hub checks it when the peer
 [connects again](reconnect-design.md). If the hub then refuses one value, all the writes of
-that claim from the time without a connection are lost.
+that owner registration from the time without a connection are lost.
 
 With the schema of the subscribed part, the peer refuses a wrong write when the program
 makes it. The program gets the error at once, for that write only.
@@ -72,7 +72,7 @@ The format is YAML, as each other message. An example for the pattern `/ifs/**`:
 
 ```yaml
 type: notify
-sub: 2
+reg: 2
 kind: schema
 digest: 5d41402abc4b2a76
 nodes:
@@ -94,8 +94,8 @@ type. A level is a list of pairs.
 
 ## When the hub sends it
 
-- `subscribe` has the field `schema`. Its value is `true`, or the digest of the subset that
-  the peer has. A local subscription of `Peer` sets it. The hub then sends a `notify` of the
+- `register` has the field `schema`, for a subscriber. Its value is `true`, or the digest of
+  the subset that the peer has. A local subscription of `Peer` sets it. The hub then sends a `notify` of the
   kind `schema` one time, after the reply and before the content of now.
 - A datastore without a schema sends nothing. The tags of a payload stay as they are. They
   are the only source for such a datastore.
@@ -138,7 +138,7 @@ type. A level is a list of pairs.
   `delete` and `remove` get the code, the tag, the path and the app-tag that the hub gives
   for the same write ([errors.md](errors.md)). The write is all or none.
 - A module name in a pattern does not count for the subset, as for the data that the hub
-  sends. The hub refuses a `subscribe` with a wrong module name before it makes the subset
+  sends. The hub refuses a `register` with a wrong module name before it makes the subset
   ([ipc-design.md](ipc-design.md)).
 - A write with a connection goes to the hub. The peer does not check it.
 - Without a subset (no schema, a subset with a node that is too large, a subset that is too
@@ -180,7 +180,7 @@ that it accepts.
   message without the field or without a schema, a subset in parts, and a subset with a node
   that is too large.
 - The peer with a hub of the test (`ydb/src/ipc/peer_tests.rs`): the field `schema` of each
-  subscribe, the check, the kept subset, the dropped subset, a subset that the peer cannot
+  `register`, the check, the kept subset, the dropped subset, a subset that the peer cannot
   read, and parts with and without the right digest.
 - The peer with a real hub (`ydb/tests/ipc_reconnect.rs`): one test writes 22 right and
   wrong values to the hub and then to the peer without a connection, and compares the
@@ -193,7 +193,7 @@ that it accepts.
 
 - The schema of a subset uses the check code of `ydb/src/schema/` as it is. A type has the two
   members `allowed` and `target` for this.
-- The hub makes the subset again for each subscribe. It does not keep subsets.
+- The hub makes the subset again for each `register`. It does not keep subsets.
 - A subset is a tree, so the hub refuses a deep schema. A flat list of nodes has no such
   limit.
 - A hub with a schema and a peer without a subset (a node of the subset is too large): the
@@ -202,7 +202,7 @@ that it accepts.
   and keeps the last one. No handshake feature tells the hub that a peer reads parts (my
   call: there is no release, and each package uses the same `Peer`).
 - The peer checks the digest only for a subset in parts.
-- A write below the claim that no local subscription holds is `NotConnected`. The hub gives
+- A write below the path of an owner that no local subscription holds is `NotConnected`. The hub gives
   its own answer for it, for example `invalid` for a module name that the schema does not
   have.
 - Two local subscriptions of one peer get one subset each, also if the subsets have the same

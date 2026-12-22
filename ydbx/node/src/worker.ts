@@ -5,8 +5,8 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 
 import { array, koffi, load } from "./abi.ts";
 import {
-  ERROR_KINDS, KINDS, ON_LOST, OPS, REQUESTS,
-  type Change, type EditOptions, type Event, type Failure, type Options,
+  ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS,
+  type Change, type EditOptions, type Event, type Failure, type Options, type Registration,
 } from "./types.ts";
 import { wait, type Pipe } from "./wake.ts";
 
@@ -96,16 +96,28 @@ function connect(): unknown {
 function fields(op: string, args: any[]): Record<string, unknown> {
   const [datastore, path] = args;
   switch (op) {
-    case "claim": {
-      const [, , priority, onLost, preempt] = args;
+    case "register": {
+      const r = (args[2] ?? {}) as Registration;
+      const priority = r.priority ?? 0;
       if (!Number.isSafeInteger(priority)) throw invalid("the priority must be an integer");
+      let handles = 0;
+      for (const handle of r.handles ?? []) {
+        if (!Object.hasOwn(HANDLES, handle)) throw invalid(`"${handle}" is not a handle`);
+        handles |= HANDLES[handle];
+      }
+      const onLost = r.onLost ?? "stale";
+      position(ON_LOST, onLost);
       return {
         datastore: text(datastore),
         path: text(path),
-        priority,
-        on_lost: position(ON_LOST, onLost),
-        flags: preempt === false ? 8 : 0,
-        refresh_ms: count(args[5] ?? 0),
+        registration: {
+          roles: (r.subscriber ? 1 : 0) | (r.owner ? 2 : 0),
+          handles,
+          priority,
+          on_lost: onLost,
+          flags: (r.local ? 2 : 0) | (r.initial === false ? 4 : 0) | (r.preempt === false ? 8 : 0),
+          refresh_ms: count(r.refreshMs ?? 0),
+        },
       };
     }
     case "lock":
@@ -114,8 +126,8 @@ function fields(op: string, args: any[]): Record<string, unknown> {
     case "discard":
     case "validate":
       return { datastore: text(datastore) };
-    case "unclaim":
-      return { datastore: text(datastore), path: text(path) };
+    case "unregister":
+      return { reg: count(args[0]) };
     case "get":
       return { datastore: text(datastore), path: text(path), timeout_ms: count(args[2] ?? 0) };
     case "edit": {
@@ -135,10 +147,6 @@ function fields(op: string, args: any[]): Record<string, unknown> {
     }
     case "sendEvent":
       return { datastore: text(datastore), path: text(path), yaml: text(args[2]) };
-    case "subscribe":
-      return { datastore: text(datastore), path: text(path), flags: (args[2] ? 0 : 4) | (args[3] ? 2 : 0) };
-    case "unsubscribe":
-      return { sub: count(args[0]) };
     case "call":
       return { datastore: text(datastore), path: text(path), yaml: optional(args[2]), timeout_ms: count(args[3]) };
     default: // listPeers
@@ -157,15 +165,13 @@ function request(op: string, args: unknown[]): Record<string, unknown> {
     path: null,
     yaml: null,
     name: null,
-    priority: 0,
-    on_lost: 0,
+    registration: null,
     changes: null,
     change_count: 0,
     if_version: null,
     flags: 0,
-    sub: 0,
+    reg: 0,
     timeout_ms: 0,
-    refresh_ms: 0,
     callback: null,
     arg: null,
     ...fields(op, args),
@@ -200,7 +206,13 @@ function peers(pointer: unknown) {
 interface Sent {
   seq: number;
   op: string;
+  // A registration with local data: the result waits for the first content.
+  local?: boolean;
 }
+
+// The registrations with local data that wait for `synced`: the number of the main thread
+// by the number of the registration.
+const syncing = new Map<number, number>();
 
 function answer(sent: Sent, id: number, reply: any): void {
   const { seq, op } = sent;
@@ -212,7 +224,11 @@ function answer(sent: Sent, id: number, reply: any): void {
   if (op === "get") value = content(reply.content);
   else if (op === "call") value = reply.yaml;
   else if (op === "listPeers") value = peers(reply.peers);
-  else if (op === "subscribe") value = id;
+  else if (op === "register") value = id;
+  if (sent.local) {
+    syncing.set(id, seq);
+    return;
+  }
   port.postMessage({ type: "result", seq, value });
 }
 
@@ -237,7 +253,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
         }
         list.push({
           kind,
-          sub: Number(e.sub),
+          reg: Number(e.reg),
           id,
           timeoutMs: Number(e.timeout_ms),
           from: e.from ?? "",
@@ -246,7 +262,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           yaml: e.yaml,
           code: e.code ?? "",
           message: e.message ?? "",
-          owner: e.owner !== 0,
+          state: OWNER_STATES[e.state] ?? null,
           more: e.more !== 0,
         });
       }
@@ -303,11 +319,24 @@ function serve(peer: unknown): void {
       // the peer connected again: the hub gave it a new id
       if (list.some((e) => e.kind === "connected")) port.postMessage({ type: "ids", ...ids() });
       if (list.length > 0) port.postMessage({ type: "events", events: list });
+      // The local data of a registration is complete, so its result goes after the events.
+      // A lost connection ends the wait: the first content comes after the next connection.
+      for (const e of list) {
+        const regs = e.kind === "lost" ? [...syncing.keys()] : e.kind === "synced" ? [e.reg] : [];
+        for (const reg of regs) {
+          const seq = syncing.get(reg);
+          if (seq === undefined) continue;
+          syncing.delete(reg);
+          port.postMessage({ type: "result", seq, value: reg });
+        }
+      }
     } catch (error) {
       fd = -1; // the connection is lost
       const lost = failure(error);
       for (const { seq } of sent.values()) port.postMessage({ type: "error", seq, failure: lost });
       sent.clear();
+      for (const [reg, seq] of syncing) port.postMessage({ type: "result", seq, value: reg });
+      syncing.clear();
       port.postMessage({ type: "lost", failure: lost });
     }
   };
@@ -324,7 +353,9 @@ function serve(peer: unknown): void {
     } else {
       const id = [0];
       check(c.start(peer, request(op, args), id));
-      sent.set(Number(id[0]), { seq, op });
+      const r = op === "register" ? ((args[2] ?? {}) as Registration) : null;
+      const local = Boolean(r?.local && r.subscriber && r.initial !== false);
+      sent.set(Number(id[0]), { seq, op, local });
     }
   };
   port.postMessage({ type: "connected", ...ids() });

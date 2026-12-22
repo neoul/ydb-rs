@@ -31,7 +31,9 @@ func main() {
 	check(err)
 	defer peer.Close()
 	// the data goes when this program goes
-	check(peer.Claim("main", "/demo", 0, ydbx.OnLostRemove))
+	_, err = peer.Register("main", "/demo", ydbx.Registration{
+		Owner: true, Handles: []ydbx.Handle{ydbx.HandleCall}, OnLost: ydbx.OnLostRemove})
+	check(err)
 	check(peer.Merge("main", "/demo", "{level: 1}"))
 	fmt.Println("ready")
 

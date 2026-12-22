@@ -7,10 +7,10 @@ Status: built, in the hub. The peers and the packages did not change.
 Two providers can own data at different depths of one tree:
 
 ```text
-/a            <- claim of P1
+/a            <- owner registration of P1
   x: 1           data of P1
   y: 2           data of P1
-  b           <- claim of P2
+  b           <- owner registration of P2
     z: 9         data of P2
 ```
 
@@ -22,7 +22,8 @@ can write all its data with one `edit` at `/a`, and a peer that
 ## The rule
 
 The owner of a node is the owner of its path ([ipc-design.md](ipc-design.md)). Data below
-the path of a claim, with no claim of its own, is the data of that claim. A **foreign part**
+the path of an owner registration, with no owner registration of its own, is the data of that
+owner. A **foreign part**
 of a write by the peer `X` is a node below the path of the write that `X` does not own.
 In the example, `/a/b` is the foreign part of a write of P1 at `/a`.
 
@@ -47,14 +48,14 @@ In the example, `/a/b` is the foreign part of a write of P1 at `/a`.
 - A stale mark in a foreign part stays. The hub sends its `stale` message again after the
   edit, because a subscriber clears its marks below a change.
 - A foreign part can be an entry of a list (`/ifs/if[name=e0]`).
-- A claim of `X` in a foreign part is the data of `X`: with P1 on `/a` and `/a/b/mine` and
+- A path that `X` owns in a foreign part is the data of `X`: with P1 on `/a` and `/a/b/mine` and
   P2 on `/a/b`, `delete /a` of P1 removes `/a/b/mine` too.
-- A sequence and a scalar have one owner as a whole. If a claim of another peer is below
+- A sequence and a scalar have one owner as a whole. If another peer owns a path below
   such a node, the node is a foreign part.
 - The rule is for a datastore with the write permission `owner`. An `any` datastore has
-  no claims.
-- The rule of an event did not change (my call): the owner of the path sends it, and a
-  claim of another peer below the path refuses it.
+  no owner registrations.
+- The rule of an event did not change (my call): the owner of the path sends it, and an
+  owner registration of another peer below the path refuses it.
 
 ## `on_not_owner: ignore`
 
@@ -68,11 +69,11 @@ The reply is `ok` in each case, and it does not say what the hub dropped.
 ## How the hub does it
 
 `Hub::edit` (`ydb/src/ipc/hub/write.rs`) does the check of the path for each entry. Then
-`Hub::apply` looks for a claim of another peer below a path of the edit
-(`Claims::others_below`). Most edits have none, and then the store does the edit as before.
+`Hub::apply` looks for an owner registration of another peer below a path of the edit
+(`OwnerRegs::others_below`). Most edits have none, and then the store does the edit as before.
 
-If there is one, the hub makes a tree of the claims of the datastore for this edit
-(`Claims::zones`). It tells for a path if the peer owns all at and below it (`Own`), none of
+If there is one, the hub makes a tree of the owner registrations of the datastore for this edit
+(`OwnerRegs::zones`). It tells for a path if the peer owns all at and below it (`Own`), none of
 it (`Foreign`), or a part of it (`Mixed`). The store (`TreeStore::apply_owned`,
 `ydb/src/ipc/hub/store.rs`) does this for an entry at a `Mixed` path:
 
@@ -94,29 +95,29 @@ saved data gets the same records.
 ## Cost
 
 Measured with `measure_owner_check_cost` (`ydb/src/ipc/hub/tests.rs`, a release build, one
-machine of the developer, 2026-12-15). P1 owns `/ports`. P2 has one claim for each entry
-`/ports/pN`, each with three leaves. The time is for one `edit` with its reply.
+machine of the developer, 2026-12-15). P1 owns `/ports`. P2 has one owner registration for
+each entry `/ports/pN`, each with three leaves. The time is for one `edit` with its reply.
 
-| Claims of P2 | `merge` below (`/ports/mine/rx`) | `merge` at `/ports` | `replace` at `/ports` |
+| Owner registrations of P2 | `merge` below (`/ports/mine/rx`) | `merge` at `/ports` | `replace` at `/ports` |
 |---|---|---|---|
 | 10 | 0.02 ms | 0.07 ms | 0.07 ms |
 | 100 | 0.02 ms | 0.5 ms | 0.5 ms |
 | 1 000 | 0.05 ms | 5.9 ms | 5.4 ms |
 | 10 000 | 0.6 ms | 128 ms | 91 ms |
 
-- A write with no claim of another peer below it does not pay for the rule. Its cost with
-  many claims is the search for the owner of the path, which reads each claim. That search
-  was there before.
+- A write with no owner registration of another peer below it does not pay for the rule. Its
+  cost with many owner registrations is the search for the owner of the path, which reads each
+  owner registration. That search was there before.
 - A write above foreign parts costs about 5 to 10 microseconds for each foreign part with
   data. The hub copies each foreign part two times and compares the copies.
-- The first version read all the claims for each node, and compared each foreign part with
-  each other one. It needed 27 s for 10 000 claims. The tree of the claims and a map of the
-  foreign parts removed that.
+- The first version read all the owner registrations for each node, and compared each foreign
+  part with each other one. It needed 27 s for 10 000 owner registrations. The tree of the
+  owner registrations and a map of the foreign parts removed that.
 
 ## Tests
 
 - `ydb/src/ipc/hub/tests.rs`: the rows of the two tables, with the content of the store and
-  the messages to a subscriber, an entry of a list, a claim of the peer in a foreign part,
+  the messages to a subscriber, an entry of a list, a path of the peer in a foreign part,
   an edit with a good and a bad entry, two foreign parts, and a stale mark in a foreign part.
 - `ydb/tests/ipc_hub.rs`: real peers, without and with a schema. A subscriber with local
   data has the content of the hub after each write, and a hub that starts again from its
@@ -130,8 +131,10 @@ machine of the developer, 2026-12-15). P1 owns `/ports`. P2 has one claim for ea
   copy has data that the hub never had as the result of an edit.
 - A subscriber gets a delete for each node that a `replace` or a `delete` removes, and not
   one delete of the path.
-- An event at a path with a claim of another peer below it is refused.
+- An event at a path with an owner registration of another peer below it is refused.
 - The cost for each foreign part can be lower: compare the nodes without a copy, and look
   only at the foreign parts that the payload names. Not started.
-- The search for the owner of a path reads each claim. With 10 000 claims a small write
-  needs 0.6 ms. An index of the claims is not started.
+- The search for the owner of a path reads each owner registration. With 10 000 owner
+  registrations a small write needs 0.6 ms. An index of them is not started.
+- The kind of a node (`config true` or `config false`) as a border of a foreign part: a proposal
+  is in [datastore-pair-design.md](datastore-pair-design.md) ("The combined datastore").

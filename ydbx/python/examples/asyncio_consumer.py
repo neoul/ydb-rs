@@ -63,7 +63,7 @@ async def main(addr):
             level = (await hub.request("get", "main", "/demo/level")).content.yaml
             if level:
                 print(f"level before: {level.strip()}")
-            await hub.request("subscribe", "main", "/demo/**", initial=False)
+            await hub.request("register", "main", "/demo/**", subscriber=True, initial=False)
             reply = (await hub.request("call", "main", "/demo", yaml="5")).yaml
             if reply:
                 print(f"reply: {reply.strip()}")

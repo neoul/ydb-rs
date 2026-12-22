@@ -22,15 +22,16 @@ This is the index. Each topic has one document. The rules for documents are in
 
 | Document | Content |
 |---|---|
+| [register-design.md](register-design.md) | `register`: why one operation with roles says what a peer does at a path, and the parts that are not built |
 | [executor-design.md](executor-design.md) | the configuration executor: rules from data changes to CLI commands (proposal) |
 | [yang-library-design.md](yang-library-design.md) | the operations `get_library` and `get_module`: the YANG modules of the hub for a protocol daemon |
 | [ipc-design.md](ipc-design.md) | the hub, providers and consumers, the wire messages, the settings of `yhub` |
 | [ipc-layers-design.md](ipc-layers-design.md) | the split into messages and operations |
 | [nonblocking-design.md](nonblocking-design.md) | requests of a peer that do not block, and use by many threads |
 | [local-data-design.md](local-data-design.md) | the current values that a peer keeps and reads itself |
-| [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with the claim of another provider below its path |
-| [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its claims, subscriptions and data |
-| [preempt-design.md](preempt-design.md) | a claim that does not take the ownership back after its peer connected again |
+| [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with another owner below its path |
+| [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its registrations and data |
+| [preempt-design.md](preempt-design.md) | an owner that does not take the ownership back after its peer connected again |
 | [pull-read-design.md](pull-read-design.md) | a `get` that asks the provider for fresh data first, with a guard against repeated requests |
 | [callback-design.md](callback-design.md) | a function of the program that a peer calls for each event of a request, for loops such as the thread library of Zebra |
 | [hub-threads-design.md](hub-threads-design.md) | options that move the sockets, the YAML and the saving of the hub to other threads (in work), and the measurements of the hub |
@@ -38,6 +39,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [event-loop.md](event-loop.md) | how an application connects a peer to its event loop, with requests that do not block |
 | [ffi-design.md](ffi-design.md) | `libydbx`: the C ABI of a peer, and the plan for C++, Python, Go and TypeScript |
 | [any-datastore-design.md](any-datastore-design.md) | the `any` write permission and its lock |
+| [transaction-design.md](transaction-design.md) | transactions: `begin`, `edit`, `commit` and `discard` by a client, and the candidate as a shared transaction (decided, not built) |
 | [candidate-design.md](candidate-design.md) | `candidate`, `commit`, `discard` and `validate` in the hub |
 | [schema-datastore-design.md](schema-datastore-design.md) | the YANG schema of a hub datastore |
 | [call-event-design.md](call-event-design.md) | the schema checks of `call` and `event` |

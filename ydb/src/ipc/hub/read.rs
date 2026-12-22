@@ -70,7 +70,7 @@ pub(super) fn subset_fits(datastore: &str, schema: &SchemaSet) -> Result<(), Str
         nodes: Some(config::value_of(nodes)),
         more: false,
     };
-    let depth = Message::Notify { sub: 0, notice }.to_value().depth();
+    let depth = Message::Notify { reg: 0, notice }.to_value().depth();
     let limit = crate::ipc::wire::Limits::default().depth;
     if depth <= limit {
         return Ok(());
@@ -101,7 +101,7 @@ impl Hub {
                 datastore: datastore.to_owned(),
                 path: shown.clone(),
             };
-            let m = Message::Notify { sub, notice };
+            let m = Message::Notify { reg: sub, notice };
             self.send(out, conn, &m, now);
         }
     }
@@ -186,7 +186,7 @@ impl Hub {
                 nodes,
                 more,
             };
-            Message::Notify { sub, notice }.to_bytes()
+            Message::Notify { reg: sub, notice }.to_bytes()
         };
         if digest == has {
             return self.send_bytes(out, conn, message(None, false), now);
@@ -238,13 +238,39 @@ impl Hub {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The subscription `sub` of `conn` to `pattern`, if the hub can accept it. This function
+    /// has each check of a subscription and changes nothing. So a caller can do other work
+    /// between the check and [`Hub::subscribe`], which cannot fail.
+    pub(super) fn checked_sub(
+        &self,
+        conn: u64,
+        sub: u64,
+        datastore: &str,
+        pattern: &str,
+        tags: bool,
+    ) -> Result<Sub, (Code, String)> {
+        self.known(datastore)?;
+        let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
+        self.in_schema(datastore, &pat)?;
+        if self.subs.has(conn, sub) {
+            return Err((Code::BadValue, format!("subscription {sub} exists")));
+        }
+        Ok(Sub {
+            conn,
+            id: sub,
+            datastore: datastore.to_owned(),
+            pattern: pat,
+            tags,
+        })
+    }
+
+    /// Add `entry`, which is from [`Hub::checked_sub`], and answer the request `id`.
+    /// `pattern` is the text of the pattern of the entry.
     pub(super) fn subscribe(
         &mut self,
         out: &mut Vec<Out>,
-        conn: u64,
         id: u64,
-        datastore: &str,
+        entry: Sub,
         pattern: &str,
         options: SubOptions,
         now: Instant,
@@ -254,67 +280,48 @@ impl Hub {
             tags,
             schema,
         } = options;
-        let r = self.known(datastore).and_then(|_| {
-            let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
-            self.in_schema(datastore, &pat)?;
-            let sub = Sub {
-                conn,
-                id,
-                datastore: datastore.to_owned(),
-                pattern: pat,
-                tags,
-            };
-            let root = sub.root();
-            if self.subs.add(sub) {
-                Ok(root)
-            } else {
-                Err((Code::BadValue, format!("subscription {id} exists")))
+        let (conn, sub, root) = (entry.conn, entry.id, entry.root());
+        let datastore = &entry.datastore.clone();
+        self.subs.add(entry);
+        self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
+        if let Some(has) = schema {
+            self.send_subset(out, conn, sub, datastore, pattern, &has, now);
+        }
+        if initial {
+            let s = self.stores.get_mut(datastore).expect("known datastore");
+            if let Some(v) = s.get(&root) {
+                let v = if tags { s.tagged(&root, &v) } else { v };
+                let shown = self.shown(datastore, &root);
+                self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
             }
-        });
-        match r {
-            Err(e) => self.reply(out, conn, Some(id), Err(e), now),
-            Ok(root) => {
-                self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
-                if let Some(has) = schema {
-                    self.send_subset(out, conn, id, datastore, pattern, &has, now);
-                }
-                if initial {
-                    let s = self.stores.get_mut(datastore).expect("known datastore");
-                    if let Some(v) = s.get(&root) {
-                        let v = if tags { s.tagged(&root, &v) } else { v };
-                        let shown = self.shown(datastore, &root);
-                        self.send_change(out, conn, id, datastore, &shown, false, Some(v), now);
-                    }
-                    // A new subscriber must learn which data is stale (the live
-                    // `stale` message reaches only those who subscribed before).
-                    for mark in s_marks(&self.stores, datastore, &root) {
-                        if self
-                            .subs
-                            .matching(datastore, &mark)
-                            .any(|s| s.conn == conn && s.id == id)
-                        {
-                            let notice = Notice::Stale {
-                                datastore: datastore.to_owned(),
-                                path: self.shown(datastore, &mark),
-                            };
-                            let m = Message::Notify { sub: id, notice };
-                            self.send(out, conn, &m, now);
-                        }
-                    }
-                    // the end of the content of now
-                    let synced = Message::Notify {
-                        sub: id,
-                        notice: Notice::Synced,
+            // A new subscriber must learn which data is stale (the live
+            // `stale` message reaches only those who subscribed before).
+            for mark in s_marks(&self.stores, datastore, &root) {
+                if self
+                    .subs
+                    .matching(datastore, &mark)
+                    .any(|s| s.conn == conn && s.id == sub)
+                {
+                    let notice = Notice::Stale {
+                        datastore: datastore.to_owned(),
+                        path: self.shown(datastore, &mark),
                     };
-                    self.send(out, conn, &synced, now);
+                    let m = Message::Notify { reg: sub, notice };
+                    self.send(out, conn, &m, now);
                 }
             }
+            // the end of the content of now
+            let synced = Message::Notify {
+                reg: sub,
+                notice: Notice::Synced,
+            };
+            self.send(out, conn, &synced, now);
         }
     }
 
     /// Answer `get`: the content that the hub holds at `path`, and the stale paths that
     /// touch it. Any peer may read; no owner is asked.
-    /// Answer `get`. The hub first asks the owners for fresh data, if their claims
+    /// Answer `get`. The hub first asks the owners for fresh data, if their owner registrations
     /// want it (docs/pull-read-design.md).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn get(
@@ -434,7 +441,7 @@ fn change_messages(
             payload,
             more,
         };
-        Message::Notify { sub, notice }.to_bytes()
+        Message::Notify { reg: sub, notice }.to_bytes()
     };
     let most = limit.min(split::PART_SIZE);
     let whole = message(payload.clone(), false);

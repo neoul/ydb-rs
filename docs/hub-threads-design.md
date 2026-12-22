@@ -27,8 +27,8 @@ program can make the hub, fork, and then run it.
 
 ## What stays on one thread
 
-One thread has the state of the hub: the connections, the claims, the subscriptions, the
-datastores, the requests and the locks. It does each message from its start to its end. So
+One thread has the state of the hub: the connections, the registrations, the datastores, the
+requests and the locks. It does each message from its start to its end. So
 these rules of [ipc-design.md](ipc-design.md) stay as they are:
 
 - The reply of `get` and the content of now are the content of one moment.

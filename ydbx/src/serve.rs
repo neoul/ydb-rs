@@ -18,10 +18,9 @@ pub(crate) struct Callback {
 #[derive(Debug)]
 enum Effect {
     None,
-    Subscribe,
-    Claim { datastore: String, path: String },
-    Unsubscribe(u64),
-    Unclaim { datastore: String, path: String },
+    /// The id of the request is the number of the registration.
+    Register,
+    Unregister(u64),
 }
 
 /// The routes of the events of one peer.
@@ -31,60 +30,31 @@ pub(crate) struct Routes {
     pub peer: Option<Callback>,
     /// The requests of `ydbx_start` that wait for their reply.
     started: HashMap<u64, (Option<Callback>, Effect)>,
-    subs: HashMap<u64, Callback>,
-    /// Datastore, path and function of each claim with a callback.
-    claims: Vec<(String, String, Callback)>,
-    /// The calls that went to a claim and wait for the answer: from and id.
+    /// The function of each registration with a callback.
+    regs: HashMap<u64, Callback>,
+    /// The calls that went to an owner and wait for the answer: from and id.
     calls: HashMap<(String, u64), Callback>,
-}
-
-/// `path` is `at` or below it.
-fn below(path: &str, at: &str) -> bool {
-    at == "/"
-        || path == at
-        || path
-            .strip_prefix(at)
-            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 impl Routes {
     /// A request of `ydbx_start` was sent and has the id `id`.
     pub fn started(&mut self, id: u64, request: &Request, callback: Option<Callback>) {
         let effect = match request {
-            Request::Subscribe { .. } => {
+            Request::Register { .. } => {
                 if let Some(c) = callback {
-                    self.subs.insert(id, c);
+                    self.regs.insert(id, c);
                 }
-                Effect::Subscribe
+                Effect::Register
             }
-            Request::Claim {
-                datastore, path, ..
-            } => {
-                self.forget_claim(datastore, path);
-                if let Some(c) = callback {
-                    self.claims.push((datastore.clone(), path.clone(), c));
-                }
-                Effect::Claim {
-                    datastore: datastore.clone(),
-                    path: path.clone(),
-                }
-            }
-            Request::Unsubscribe { sub } => Effect::Unsubscribe(*sub),
-            Request::Unclaim { datastore, path } => Effect::Unclaim {
-                datastore: datastore.clone(),
-                path: path.clone(),
-            },
+            Request::Unregister { reg } => Effect::Unregister(*reg),
             _ => Effect::None,
         };
         self.started.insert(id, (callback, effect));
     }
 
-    pub fn forget_sub(&mut self, sub: u64) {
-        self.subs.remove(&sub);
-    }
-
-    pub fn forget_claim(&mut self, datastore: &str, path: &str) {
-        self.claims.retain(|(d, p, _)| d != datastore || p != path);
+    /// The registration `reg` ended, or the hub refused it.
+    pub fn forget(&mut self, reg: u64) {
+        self.regs.remove(&reg);
     }
 
     /// An answer to a call or a refresh was sent.
@@ -92,46 +62,30 @@ impl Routes {
         self.calls.remove(&(from.to_owned(), id));
     }
 
-    /// The claim with the longest path that contains `path`.
-    fn claim_for(&self, datastore: &str, path: &str) -> Option<Callback> {
-        self.claims
-            .iter()
-            .filter(|(d, at, _)| d == datastore && below(path, at))
-            .max_by_key(|(_, at, _)| at.len())
-            .map(|(_, _, c)| *c)
-    }
-
     /// The function of a request that gets `event`, if one does. It also keeps the routes
     /// up to date, so call it for each event, also for the events of `ydbx_poll`.
     pub fn route(&mut self, event: &Incoming) -> Option<Callback> {
         match event {
-            Incoming::Change { sub, .. }
-            | Incoming::Event { sub, .. }
-            | Incoming::Stale { sub, .. }
-            | Incoming::Synced { sub } => self.subs.get(sub).copied(),
-            Incoming::Owner {
-                datastore, path, ..
-            } => self.claim_for(datastore, path),
+            Incoming::Change { reg, .. }
+            | Incoming::Event { reg, .. }
+            | Incoming::Stale { reg, .. }
+            | Incoming::Synced { reg }
+            | Incoming::Owner { reg, .. } => self.regs.get(reg).copied(),
+            // the hub tells the registration of the owner, so the path does not choose
             Incoming::Call(c) => {
-                let found = self.claim_for(&c.datastore, &c.path);
+                let found = self.regs.get(&c.reg).copied();
                 if let Some(f) = found {
                     self.calls.insert((c.from.clone(), c.id), f);
                 }
                 found
             }
-            Incoming::Refresh(c) => self.claim_for(&c.datastore, &c.path),
+            Incoming::Refresh(c) => self.regs.get(&c.reg).copied(),
             Incoming::Cancelled { from, id } => self.calls.remove(&(from.clone(), *id)),
             Incoming::Reply { id, result } => {
                 let (callback, effect) = self.started.remove(id)?;
                 match (effect, result.is_ok()) {
-                    (Effect::Subscribe, false) => self.forget_sub(*id),
-                    (Effect::Claim { datastore, path }, false) => {
-                        self.forget_claim(&datastore, &path)
-                    }
-                    (Effect::Unsubscribe(sub), true) => self.forget_sub(sub),
-                    (Effect::Unclaim { datastore, path }, true) => {
-                        self.forget_claim(&datastore, &path)
-                    }
+                    (Effect::Register, false) => self.forget(*id),
+                    (Effect::Unregister(reg), true) => self.forget(reg),
                     _ => {}
                 }
                 callback
@@ -145,12 +99,72 @@ impl Routes {
 mod tests {
     use super::*;
 
+    unsafe extern "C" fn first(_: *mut ydbx_peer, _: *const ydbx_event, _: *mut c_void) {}
+    unsafe extern "C" fn second(_: *mut ydbx_peer, _: *const ydbx_event, _: *mut c_void) {}
+
+    fn callback(
+        f: unsafe extern "C" fn(*mut ydbx_peer, *const ydbx_event, *mut c_void),
+    ) -> Callback {
+        Callback {
+            f,
+            arg: std::ptr::null_mut(),
+        }
+    }
+
+    fn owner(path: &str) -> Request {
+        Request::Register {
+            datastore: "main".into(),
+            path: path.into(),
+            registration: ydb::Registration::owner(0),
+        }
+    }
+
+    fn call(reg: u64, path: &str) -> ydb::IncomingCall {
+        ydb::IncomingCall {
+            from: "ui.1".into(),
+            id: 9,
+            reg,
+            datastore: "main".into(),
+            path: path.into(),
+            timeout_ms: 100,
+            payload: None,
+        }
+    }
+
+    fn function_of(found: Option<Callback>) -> Option<usize> {
+        found.map(|c| c.f as usize)
+    }
+
     #[test]
-    fn a_path_is_below_itself_its_parents_and_the_root() {
-        assert!(below("/a/b", "/a"));
-        assert!(below("/a", "/a"));
-        assert!(below("/a", "/"));
-        assert!(!below("/ab", "/a"));
-        assert!(!below("/a", "/a/b"));
+    fn a_call_and_a_refresh_go_to_the_function_of_their_registration() {
+        let mut routes = Routes::default();
+        routes.started(1, &owner("/a"), Some(callback(first)));
+        // the hub did not restore registration 2, and the peer did not learn which one
+        routes.started(2, &owner("/a/b"), Some(callback(second)));
+        // the hub tells the registration. The path does not choose the function.
+        let at = Incoming::Call(call(1, "/a/b/x"));
+        assert_eq!(
+            function_of(routes.route(&at)),
+            Some(first as *const () as usize)
+        );
+        let at = Incoming::Refresh(call(1, "/a/b"));
+        assert_eq!(
+            function_of(routes.route(&at)),
+            Some(first as *const () as usize)
+        );
+        let at = Incoming::Call(call(2, "/a/x"));
+        assert_eq!(
+            function_of(routes.route(&at)),
+            Some(second as *const () as usize)
+        );
+    }
+
+    #[test]
+    fn a_call_of_a_registration_without_a_function_goes_to_no_registration() {
+        let mut routes = Routes::default();
+        routes.started(1, &owner("/a"), Some(callback(first)));
+        routes.started(2, &owner("/a/b"), None);
+        assert!(routes.route(&Incoming::Call(call(2, "/a/b/x"))).is_none());
+        assert!(routes.route(&Incoming::Call(call(3, "/a/x"))).is_none());
     }
 }

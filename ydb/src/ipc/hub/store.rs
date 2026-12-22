@@ -8,11 +8,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::claims::Zone;
 use super::config::{
     config_at, has_state, merge_places, place, prune_state, replace_records, state_in, value_of,
 };
 use super::operation::{self, Part};
+use super::owner_regs::Zone;
 use super::path::{parse_path, starts_with, to_string};
 use super::persist::{Later, Record, Saved};
 use super::undo::Undo;

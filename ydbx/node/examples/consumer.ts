@@ -10,7 +10,7 @@ const peer = await Peer.connect(process.argv[2] ?? "unix-abstract://yhub", "cons
 try {
   const level = await peer.get("main", "/demo/level");
   if (level.yaml !== null) console.log(`level before: ${line(level.yaml)}`);
-  await peer.subscribe("main", "/demo/**", { initial: false });
+  await peer.register("main", "/demo/**", { subscriber: true, initial: false });
   const reply = await peer.call("main", "/demo", "5");
   if (reply !== null) console.log(`reply: ${line(reply)}`);
   const signal = AbortSignal.timeout(5000);

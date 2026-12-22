@@ -23,7 +23,7 @@ class ReconnectTest(HubTest):
 
     def test_a_call_without_an_answer_is_cancelled_before_the_loss_is_told(self):
         p, ui = self.peer("p", reconnect=True), self.peer("ui")
-        p.claim("main", "/x")
+        p.register("main", "/x", owner=True, handles=["call"])
         ui.start("call", "main", "/x", timeout=60)
         call = self.wait(p, "call")
         self.stop_hub()
@@ -35,8 +35,8 @@ class ReconnectTest(HubTest):
     def test_a_peer_connects_again_and_keeps_its_data(self):
         p = self.peer("p", reconnect=True)
         self.assertTrue(p.connected)
-        p.claim("main", "/x")
-        p.subscribe("main", "/x/**", local=True)
+        p.register("main", "/x", owner=True, handles=["call"])
+        p.register("main", "/x/**", subscriber=True, local=True)
         p.merge("main", "/x/if[name=e0]/mtu", "1500")
         self.stop_hub()
         self.wait(p, "lost")
@@ -54,28 +54,28 @@ class ReconnectTest(HubTest):
         self.assertTrue(p.id)
         self.assertIn("9000", p.get("main", "/x/if[name=e0]/mtu").yaml)
 
-    def test_a_claim_without_preempt_does_not_take_the_path_back(self):
+    def test_an_owner_without_preempt_does_not_take_the_path_back(self):
         primary = self.peer("primary", reconnect=True)
         backup = self.peer("backup", reconnect=True)
-        primary.claim("main", "/x", priority=10, preempt=False)
-        backup.claim("main", "/x", priority=5)
-        # the second claim learns that it is not the owner
+        primary.register("main", "/x", owner=True, priority=10, preempt=False)
+        backup.register("main", "/x", owner=True, priority=5)
+        # the second owner learns that it waits
         told = self.wait(backup, "owner")
-        self.assertEqual((told.owner, told.datastore, told.path), (False, "main", "/x"))
+        self.assertEqual((told.state, told.datastore, told.path), ("waiting", "main", "/x"))
         self.stop_hub()
         self.wait(primary, "lost")
         self.wait(backup, "lost")
         self.start_hub()
         # the backup connects first, so it is the owner at the new hub
         self.wait(backup, "connected")
-        self.assertFalse(self.wait(primary, "owner").owner)
+        self.assertEqual(self.wait(primary, "owner").state, "waiting")
         self.wait(primary, "connected")
         with self.assertRaises(ydbx.Remote) as refused:
             primary.merge("main", "/x/v", "1")
         self.assertEqual(refused.exception.code, "not_owner")
         backup.merge("main", "/x/v", "2")
         backup.close()
-        self.assertTrue(self.wait(primary, "owner").owner)
+        self.assertEqual(self.wait(primary, "owner").state, "first")
         primary.merge("main", "/x/v", "1")
 
     def test_a_peer_without_the_option_ends_with_its_connection(self):

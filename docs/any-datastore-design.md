@@ -28,9 +28,9 @@ datastore. The `welcome` message shows the permission.
 
 | `op` | In an `any` datastore |
 |---|---|
-| `get`, `subscribe`, `unsubscribe` | as in an `owner` datastore |
+| `get`, `register` as a subscriber, `unregister` | as in an `owner` datastore |
 | `edit` | each peer can send it, but see the lock. All entries apply, or none. `on_not_owner` has no effect. |
-| `claim`, `unclaim`, `event`, `call` | `bad_value`: only for `owner` |
+| `register` with the role `owner`, `event`, `call` | `bad_value`: only for `owner` |
 | `lock`, `unlock` | In an `owner` datastore: `bad_value`. |
 
 ```yaml
@@ -53,7 +53,7 @@ The lock follows RFC 6241 §7.5 and §7.6:
 
 [errors.md](errors.md) has the codes `lock_denied` and `in_use`.
 
-`ypeer merge`, `delete` and `remove` do not claim the path in an `any` datastore.
+`ypeer merge`, `delete` and `remove` do not register as owner of the path in an `any` datastore.
 
 The library gets `DatastoreSpec::any`, `Peer::lock` and `Peer::unlock`. `ypeer` gets the command `lock`, which holds
 the lock until the user stops the program. An `unlock` command is not useful, because the lock
@@ -79,3 +79,5 @@ Not built:
 - a session id for the lock holder (O3 of [datastores.md](datastores.md))
 - `copy` (see [candidate-design.md](candidate-design.md))
 - events in an `any` datastore
+- `register` with the role `owner`, `event` and `call` in an `any` datastore with a schema: a proposal is in
+  [datastore-pair-design.md](datastore-pair-design.md) ("The combined datastore").

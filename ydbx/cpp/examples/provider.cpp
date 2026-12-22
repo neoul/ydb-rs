@@ -15,7 +15,10 @@
 int main(int argc, char **argv) try {
     ydbx::Peer peer(argc > 1 ? argv[1] : "unix-abstract://yhub", "provider");
     // the data goes when this program goes
-    peer.claim("main", "/demo", 0, ydbx::OnLost::Remove);
+    auto owner = ydbx::Registration::as_owner();
+    owner.handle_call = true;
+    owner.on_lost = ydbx::OnLost::Remove;
+    peer.register_("main", "/demo", owner);
     peer.merge("main", "/demo", "{level: 1}");
     std::cout << "ready" << std::endl;
 

@@ -16,14 +16,14 @@ test("subscribe", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
-  await p.claim("main", "/x");
-  await refused(ui.subscribe("main", "bad"), "remote", "bad_value");
-  const sub = await ui.subscribe("main", "/x/**");
-  assert.equal((await next(ui, "synced")).sub, sub);
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
+  await refused(ui.register("main", "bad", { subscriber: true }), "remote", "bad_value");
+  const sub = await ui.register("main", "/x/**", { subscriber: true });
+  assert.equal((await next(ui, "synced")).reg, sub);
   await quiet(ui);
   await p.merge("main", "/x/y", "1");
   const change = await next(ui, "change");
-  assert.equal(change.sub, sub);
+  assert.equal(change.reg, sub);
   assert.equal(change.path, "/x/y");
   assert.match(change.yaml!, /^1/);
   await p.delete("main", "/x/y");
@@ -35,16 +35,16 @@ test("subscribe", async (t) => {
   await p.close();
   assert.match((await next(ui, "stale")).path, /\/x/);
   assert.equal((await ui.get("main", "/x/s")).stale.length, 1);
-  await ui.unsubscribe(sub);
-  await refused(ui.unsubscribe(sub), "remote", "bad_value");
+  await ui.unregister(sub);
+  await refused(ui.unregister(sub), "remote", "bad_value");
 });
 
 test("a change that is larger than a message comes in parts", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
   const small = await hub.peer(t, "small", { maxFrame: 1024 });
-  await p.claim("main", "/x");
-  const sub = await small.subscribe("main", "/x/**");
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
+  const sub = await small.register("main", "/x/**", { subscriber: true });
   await next(small, "synced");
   const members = Array.from({ length: 40 }, (_, i) => `k${i}: v${String(i).padStart(40, "0")}`);
   await p.merge("main", "/x/big", `{${members.join(", ")}}`);
@@ -55,7 +55,7 @@ test("a change that is larger than a message comes in parts", async (t) => {
     parts.map((e) => e.more),
     parts.map((_, i) => i < parts.length - 1),
   );
-  assert.ok(parts.every((e) => e.sub === sub));
+  assert.ok(parts.every((e) => e.reg === sub));
   // the parts have all the values
   assert.equal(parts.reduce((n, e) => n + e.yaml!.split(": v").length - 1, 0), 40);
   // a small change is whole
@@ -65,8 +65,8 @@ test("a change that is larger than a message comes in parts", async (t) => {
 
 test("for await ends when the peer closes", async (t) => {
   const p = await (await Hub.start(t)).peer(t, "p");
-  await p.claim("main", "/x");
-  await p.subscribe("main", "/x/**", { initial: false });
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
+  await p.register("main", "/x/**", { subscriber: true, initial: false });
   await p.merge("main", "/x/y", "1");
   const kinds: string[] = [];
   for await (const event of p.events()) {
@@ -80,7 +80,7 @@ async function owner(t: TestContext): Promise<{ p: Peer; ui: Peer }> {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
-  await p.claim("main", "/x");
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
   return { p, ui };
 }
 
@@ -112,8 +112,11 @@ test("a get asks the provider for fresh data", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
-  await refused(p.claim("main", "/stats", { refreshMs: 0 }), "invalid");
-  await p.claim("main", "/stats", { refreshMs: 1 });
+  // an owner that gives fresh data states the time
+  await refused(p.register("main", "/stats", { owner: true, handles: ["refresh"] }), "remote", "bad_value");
+  // a time is only for an owner that gives fresh data
+  await refused(p.register("main", "/stats", { owner: true, refreshMs: 5 }), "remote", "bad_value");
+  await p.register("main", "/stats", { owner: true, handles: ["refresh"], refreshMs: 1 });
   const fresh = ui.get("main", "/stats");
   const asked = await next(p, "refresh");
   assert.equal(asked.path, "/stats");
@@ -183,7 +186,7 @@ test("close waits for the replies", async (t) => {
 test("a quiet peer keeps its lease", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "quiet", { leaseMs: 1000 });
-  await p.claim("main", "/x", { onLost: "remove" });
+  await p.register("main", "/x", { owner: true, handles: ["call"], onLost: "remove" });
   await p.merge("main", "/x", "1");
   // a main thread that is busy does not stop the heartbeat
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
@@ -256,7 +259,7 @@ test("examples", async (t) => {
 test("a program ends while a call waits", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "owner");
-  await p.claim("main", "/x");
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
   const program = `import { Peer } from ${JSON.stringify(src)};
     const p = await Peer.connect(${JSON.stringify(hub.addr)}, "caller");
     p.call("main", "/x", "q", { timeoutMs: 2000 }).catch(() => {});
@@ -284,10 +287,10 @@ test("a thread of the program with an open peer can be terminated", async (t) =>
 test("local data", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
-  await p.claim("main", "/x");
+  await p.register("main", "/x", { owner: true, handles: ["call"] });
   await p.merge("main", "/x/if[name=e0]/mtu", "1500");
   await refused(p.read("main", "/x"), "invalid");
-  const sub = await p.subscribe("main", "/x/**", { local: true });
+  const sub = await p.register("main", "/x/**", { subscriber: true, local: true });
   // the data is there when the edit returns
   await p.merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]");
   const e0 = await p.read("main", "/x/if[name=e0]");
@@ -297,12 +300,12 @@ test("local data", async (t) => {
   assert.equal((await p.read("main", "/x")).yaml, (await p.get("main", "/x")).yaml);
   assert.equal((await p.read("main", "/x/none")).yaml, null);
   for (const pattern of ["/x/if", "/x/*/z", "y"]) {
-    await refused(p.subscribe("main", pattern, { local: true }), "invalid");
+    await refused(p.register("main", pattern, { subscriber: true, local: true }), "invalid");
   }
-  await refused(p.subscribe("nothing", "/y", { local: true }), "remote", "bad_value");
+  await refused(p.register("nothing", "/y", { subscriber: true, local: true }), "remote", "bad_value");
   for (const path of ["/y", "/x/*", "x"]) {
     await refused(p.read("main", path), "invalid");
   }
-  await p.unsubscribe(sub);
+  await p.unregister(sub);
   await refused(p.read("main", "/x"), "invalid");
 });

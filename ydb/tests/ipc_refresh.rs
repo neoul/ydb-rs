@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ydb::{HubOptions, HubServer, Incoming, Peer, PeerOptions};
+use ydb::{Handle, HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration};
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -76,7 +76,15 @@ fn a_get_brings_fresh_data_from_the_provider() {
     let mut stats = hub.peer("stats");
     let every = Duration::from_secs(60);
     stats
-        .claim_refresh("main", "/stats", 0, "stale", every)
+        .register(
+            "main",
+            "/stats",
+            Registration {
+                handles: vec![Handle::Refresh],
+                refresh: Some(every),
+                ..Registration::owner(0)
+            },
+        )
         .unwrap();
     let t = provider(stats, 1);
     let mut ui = hub.peer("ui");
@@ -96,7 +104,15 @@ fn a_provider_that_does_not_answer_leaves_the_path_unrefreshed() {
     let mut stats = hub.peer("stats");
     let every = Duration::from_secs(60);
     stats
-        .claim_refresh("main", "/stats", 0, "stale", every)
+        .register(
+            "main",
+            "/stats",
+            Registration {
+                handles: vec![Handle::Refresh],
+                refresh: Some(every),
+                ..Registration::owner(0)
+            },
+        )
         .unwrap();
     stats.merge("main", "/stats", "rx: 7", false).unwrap();
     let mut ui = hub.peer("ui");
@@ -109,10 +125,12 @@ fn a_provider_that_does_not_answer_leaves_the_path_unrefreshed() {
 }
 
 #[test]
-fn a_claim_without_refresh_is_not_asked() {
+fn a_owner_without_refresh_is_not_asked() {
     let hub = Hub::start();
     let mut stats = hub.peer("stats");
-    stats.claim("main", "/stats", 0, "stale").unwrap();
+    stats
+        .register("main", "/stats", Registration::owner(0))
+        .unwrap();
     stats.merge("main", "/stats", "rx: 3", false).unwrap();
     let mut ui = hub.peer("ui");
     let c = ui.get("main", "/stats").unwrap();

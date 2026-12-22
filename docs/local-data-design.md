@@ -8,16 +8,17 @@ A program keeps the current values of a part of a datastore, and reads them with
 message to the hub. It registers a **local subscription** on a path. The hub sends the
 content of now and then each change. The peer puts them into its local tree.
 
-A provider that wants the data that it wrote claims the path as today, and keeps a
-subscription on the same path. The hub sends the `change` of an edit before the reply of
-that edit. So the tree has the edit when the edit function returns.
+A provider that wants the data that it wrote registers as owner of the path and as a local
+subscriber at the same path. One registration can have the two roles. The hub sends the
+`change` of an edit before the reply of that edit. So the tree has the edit when the edit
+function returns.
 
 ```text
-subscribe (local) -> reply -> change ... -> synced -> change ...
-                               |
-                        local data tree <- local read
+register (subscriber, local) -> reply -> change ... -> synced -> change ...
+                                          |
+                                   local data tree <- local read
 
-provider:  claim + subscribe (local);  edit -> change (own data) -> reply ok
+provider:  register (owner, subscriber, local);  edit -> change (own data) -> reply ok
 ```
 
 The tree holds the current values. It is not a history, and it does not hold events
@@ -44,7 +45,7 @@ How the data of a provider gets into the tree:
 | | Approach | Result |
 |---|---|---|
 | **Chosen** | Only from a local subscription | The tree has what the hub stored. One message comes back for each write. |
-| Kept claim | The peer applies its own edit when the hub replies `ok` | No message comes back. But the tree misses what the hub removes for `when` or `choice` (RFC 7950 §8.2), a new owner of the path, and an edit whose reply timed out. |
+| Kept edit | The peer applies its own edit when the hub replies `ok` | No message comes back. But the tree misses what the hub removes for `when` or `choice` (RFC 7950 §8.2), a new owner of the path, and an edit whose reply timed out. |
 
 A `local` notification for each change was also considered. The owner did not accept it,
 because it does not fit the kinds of notification.
@@ -56,12 +57,12 @@ with a schema gets them from the schema. A datastore without one gets them from 
 of the writes. The merge code reads the tags, not the schema. Today the hub removes the
 tags when it sends data, and the IPC codec refuses a message with a tag.
 
-The `subscribe` request gets the field `tags`, with the default `true` (owner). Then the
-payload of each `change` of the subscription has the tags:
+A `register` request with the role `subscriber` has the field `tags`, with the default `true`
+(owner). Then the payload of each `change` of the subscription has the tags:
 
 ```yaml
 type: notify
-sub: 1
+reg: 1
 kind: change
 edit: merge
 datastore: main
@@ -91,15 +92,15 @@ In Rust:
 
 | Item | Meaning |
 |---|---|
-| `Peer::subscribe(datastore, pattern, SubOptions::local())` | A subscription with the content of now, kept in the local tree |
-| `local: bool` in `Request::Subscribe` | The same for `Peer::start` |
+| `Peer::register(datastore, pattern, Registration { local: true, ..Registration::subscriber() })` | A subscription with the content of now, kept in the local tree |
+| `local: bool` in the `Registration` of `Request::Register` | The same for `Peer::start` |
 | `Peer::read(datastore, path)` | Read the local tree. No message goes to the hub. |
 
 `read` takes a path without a wildcard. It returns the content as YAML, or nothing if
 there is no data, and the stale paths that touch the path. It has no version. If no local subscription touches
 the path, it is an error. So a program can tell "no data" from "not kept".
 
-When the hub accepts an `unsubscribe`, the peer removes the data of that subscription.
+When the hub accepts an `unregister`, the peer removes the data of that subscription.
 
 A subscription without `local` works as today.
 
@@ -113,8 +114,8 @@ A subscription without `local` works as today.
   so the peer cuts off the rest. The key leaves of a list entry stay. A read of a path
   above the matched data gives only the kept part.
 - A local subscription always asks for the content of now and for tags. It is complete
-  after `synced`. The function `subscribe` returns then, so a read directly after it has
-  the data. A subscribe that does not block (`start`) has the data after the event
+  after `synced`. The function `register` returns then, so a read directly after it has
+  the data. A `register` that does not block (`start`) has the data after the event
   `Synced`. The program gets the events as it does without `local`.
 - A `change` merges its payload at its path, or deletes the path. A large content comes as
   more than one `change` ([ipc-design.md](ipc-design.md), "Content in parts").
@@ -135,15 +136,15 @@ A subscription without `local` works as today.
 
 | | Local subscription | Local read |
 |---|---|---|
-| C | flag `YDBX_LOCAL` of `ydbx_subscribe` and of `ydbx_request` | `ydbx_read` |
-| C++ | member `local` of `SubOptions` and of `Request` | `read` |
-| Python | argument `local` of `subscribe` and of `start` | `read` |
-| Go | field `Local` of `SubOptions` and of `Request` | `Read` |
-| Node | option `local` of `subscribe` | `read` |
+| C | flag `YDBX_REG_LOCAL` of a `ydbx_registration`, for `ydbx_register` and for a `ydbx_request` | `ydbx_read` |
+| C++ | member `local` of `Registration`, for `register_` and for a `Request` | `read` |
+| Python | argument `local` of `register` and of `start` | `read` |
+| Go | field `Local` of `Registration`, for `Register` and for a `Request` | `Read` |
+| Node | option `local` of `register` | `read` |
 
-`ydbx_subscribe` takes flags in place of `initial`: 0 gives the content of now, and
-`YDBX_NO_INITIAL` does not. A `ydbx_request` has the same flags and no member `initial`.
-So `YDBX_ABI_VERSION` changed (the header has its value). In Node the worker thread holds
+A `ydbx_registration` has `flags` and no member `initial`: 0 gives the content of now, and
+`YDBX_REG_NO_INITIAL` does not. `ydbx_register` and a `ydbx_request` take the same
+`ydbx_registration`. In Node the worker thread holds
 the data, so `read` gives a `Promise`.
 
 `get` reads the hub and waits for a reply. `read` reads the local tree and does not wait.
@@ -161,7 +162,7 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 1. Done: a tree without a schema merges tagged data as the hub tree does
    (`ydb/tests/tagged_merge.rs`).
 2. Done: the IPC codec reads and writes the tags of a payload.
-3. Done: the hub has the field `tags` of `subscribe`, and sends payloads with tags.
+3. Done: the hub has the field `tags` of `register`, and sends payloads with tags.
 4. Done: `Peer` has the tree, local subscriptions and `read` (`ydb/src/ipc/local.rs`).
 5. Done: `libydbx` and the packages.
 
@@ -177,7 +178,7 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 - A write below a stale mark leaves the whole mark in the peer. The hub splits it.
 - No option that gives the tags to the program. The parsers of other languages refuse
   a tag that they do not know: PyYAML 6.0.1 `safe_load` fails on `!ydb!list:name`.
-- A kept claim, as a later way to save the message that comes back for each write.
+- A kept edit ("Approaches"), as a later way to save the message that comes back for each write.
 - No limit on the size of the local tree.
 - No save of the local tree to disk.
 - Without the option `reconnect`, the data stays stale after a loss.

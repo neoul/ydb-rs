@@ -18,7 +18,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -101,6 +100,9 @@ template <class T, void (*Free)(T *)> using Owned = std::unique_ptr<T, Deleter<T
 } // namespace detail
 
 enum class OnLost { Remove, Stale, Keep };
+// The state of an owner at its path: it waits behind another owner, or it is the first.
+// None: the event is not of the kind Owner.
+enum class OwnerState { None, Waiting, First };
 // None changes nothing, and the node must exist (RFC 6241 §7.2).
 enum class Op { Merge, Replace, Create, Delete, Remove, None };
 enum class Kind {
@@ -108,8 +110,8 @@ enum class Kind {
     Refresh // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
 };
 enum class RequestKind {
-    Claim, Unclaim, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Subscribe,
-    Unsubscribe, Get, Call, ListPeers
+    Register, Unregister, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Get, Call,
+    ListPeers
 };
 
 struct Options {
@@ -118,8 +120,8 @@ struct Options {
     std::chrono::milliseconds lease{0}; // 0: the hub decides
     std::chrono::milliseconds connect_timeout{5000};
     std::size_t max_frame = 0; // 0: 16 MiB
-    // The peer connects again after the connection is lost. It claims and subscribes
-    // again, and writes the data of its claims again from its local data. poll() gives
+    // The peer connects again after the connection is lost. It registers again, and
+    // writes the data of its owners again from its local data. poll() gives
     // the events Kind::Lost and Kind::Connected.
     bool reconnect = false;
     // The most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit
@@ -157,35 +159,65 @@ struct PeerSummary {
     std::map<std::string, std::string> info;
 };
 
-// The options of subscribe(). The default has the content of now first, and keeps no data
-// in the peer.
-struct SubOptions {
-    bool initial = true; // the content of now comes first, then Synced
-    bool local = false;  // the peer keeps what the pattern matches, for read()
-    // Only what changes from now on.
-    static SubOptions without_initial() { return {false, false}; }
-    // The peer keeps the data. The content of now always comes first then.
-    static SubOptions with_local() { return {true, true}; }
-    unsigned flags() const {
-        return (initial ? 0u : YDBX_NO_INITIAL) | (local ? YDBX_LOCAL : 0u);
+// What a peer does at a path: the argument of register_() (docs/register-design.md). The
+// default has no role. Start from as_subscriber() or as_owner().
+struct Registration {
+    bool subscriber = false; // the peer gets what changes at the path, which can be a pattern
+    bool owner = false;      // the peer writes the data at the path and below it
+    // The requests that an owner answers.
+    bool handle_call = false;    // Kind::Call: a call at the path or below it
+    bool handle_refresh = false; // Kind::Refresh: fresh data before a get
+    std::int64_t priority = 0;   // of the owners of a path, the higher priority owns the data
+    OnLost on_lost = OnLost::Stale; // what the hub does with the data of a lost owner
+    // False: the owner that the peer registers again after a loss does not take the path from
+    // an owner that is alive. An event of Kind::Owner tells the state. A hub that started a
+    // short time ago follows the priority (see YDBX_REG_NO_PREEMPT).
+    bool preempt = true;
+    // With handle_refresh: a get asks the owner for fresh data at most once in this time.
+    // An owner with handle_refresh must give it: with 0 the hub answers bad_value.
+    std::chrono::milliseconds refresh{0};
+    bool initial = true; // a subscriber: the content of now comes first, then Synced
+    bool local = false;  // a subscriber: the peer keeps what the pattern matches, for read()
+
+    static Registration as_subscriber() {
+        Registration r;
+        r.subscriber = true;
+        return r;
+    }
+    static Registration as_owner(std::int64_t priority = 0) {
+        Registration r;
+        r.owner = true;
+        r.priority = priority;
+        return r;
+    }
+    // The registration for the C library. It is valid while this object is.
+    ydbx_registration c() const {
+        if (refresh.count() < 0)
+            throw Invalid(YDBX_INVALID, "`refresh` must be 0 or more");
+        static const char *const names[] = {"remove", "stale", "keep"};
+        ydbx_registration r{};
+        r.roles = (subscriber ? YDBX_ROLE_SUBSCRIBER : 0u) | (owner ? YDBX_ROLE_OWNER : 0u);
+        r.handles = (handle_call ? YDBX_HANDLE_CALL : 0u) |
+                    (handle_refresh ? YDBX_HANDLE_REFRESH : 0u);
+        r.priority = priority;
+        r.on_lost = names[static_cast<int>(on_lost)];
+        r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? YDBX_REG_LOCAL : 0u) |
+                  (preempt ? 0u : YDBX_REG_NO_PREEMPT);
+        r.refresh_ms = static_cast<std::uint64_t>(refresh.count());
+        return r;
     }
 };
 
 // A request that does not block. ydbx.h says which members each kind uses.
 struct Request {
     RequestKind kind;
-    std::string datastore{}, path{}; // path: the pattern of Subscribe
+    std::string datastore{}, path{};
     std::optional<std::string> yaml{}, name{}, if_version{};
-    std::int64_t priority = 0;
-    OnLost on_lost = OnLost::Stale;
+    Registration registration{}; // of Register
     std::vector<Change> changes{};
     bool ignore_not_owner = false;
-    bool initial = true;
-    bool local = false; // Subscribe: keep the data in the peer, for read()
-    std::uint64_t sub = 0;
+    std::uint64_t reg = 0; // of Unregister
     std::chrono::milliseconds timeout{5000};
-    // Claim: a get asks this peer for fresh data, at most once in this time.
-    std::optional<std::chrono::milliseconds> refresh{};
 };
 
 // The reply to a Request.
@@ -200,14 +232,14 @@ struct Reply {
 // What arrived. `kind` says which members are set (ydbx_event_kind of ydbx.h).
 struct Event {
     Kind kind = Kind::Synced;
-    std::uint64_t sub = 0;
+    std::uint64_t reg = 0; // the number of the registration
     std::uint64_t id = 0;
     std::chrono::milliseconds timeout{0};
     std::string from, datastore, path;
     std::optional<std::string> yaml;
     std::string code, message;
     std::optional<ydbx::Reply> reply; // of Kind::Reply
-    bool owner = false;               // of Kind::Owner: the peer owns `path` in `datastore`
+    OwnerState state = OwnerState::None; // of Kind::Owner, for `path` in `datastore`
     // of Kind::Change: `yaml` is a part of a change that is too large for one message, and
     // the next part comes after it. The change is complete with the first event that has
     // false here.
@@ -252,9 +284,9 @@ inline Reply reply(const ydbx_reply &r) {
 }
 
 inline Event event(const ydbx_event &e) {
-    Event out{static_cast<Kind>(e.kind), e.sub, e.id, std::chrono::milliseconds(e.timeout_ms),
+    Event out{static_cast<Kind>(e.kind), e.reg, e.id, std::chrono::milliseconds(e.timeout_ms),
               text(e.from), text(e.datastore), text(e.path), optional(e.yaml), text(e.code),
-              text(e.message), std::nullopt, e.owner != 0, e.more != 0};
+              text(e.message), std::nullopt, static_cast<OwnerState>(e.state), e.more != 0};
     if (e.reply)
         out.reply = reply(*e.reply);
     return out;
@@ -269,13 +301,6 @@ struct Slot : std::enable_shared_from_this<Slot> {
     bool of_peer = false;
 };
 
-// `path` is `at` or below it.
-inline bool below(const std::string &path, const std::string &at) {
-    return at == "/" || path == at ||
-           (path.size() > at.size() && path.compare(0, at.size(), at) == 0 &&
-            path[at.size()] == '/');
-}
-
 // The Callbacks of one Peer. It keeps a Callback while the C library can call it, so it
 // follows the routes of the C library (ydbx/src/serve.rs).
 struct Callbacks {
@@ -287,12 +312,11 @@ struct Callbacks {
     struct Started {
         std::shared_ptr<Slot> slot;
         RequestKind kind;
-        std::uint64_t sub;
-        std::string datastore, path;
+        std::uint64_t reg;
     };
     std::map<std::uint64_t, Started> started;
-    std::map<std::uint64_t, std::shared_ptr<Slot>> subs;
-    std::vector<std::tuple<std::string, std::string, std::shared_ptr<Slot>>> claims;
+    // The Callback of each registration that has one.
+    std::map<std::uint64_t, std::shared_ptr<Slot>> regs;
     std::map<std::pair<std::string, std::uint64_t>, std::shared_ptr<Slot>> calls;
     // The C library finds the routes of all events before the first Callback. So a route
     // that a Callback removes stays until serve() returns.
@@ -309,21 +333,12 @@ struct Callbacks {
         if (s && serving)
             dropped.push_back(std::move(s));
     }
-    void forget_sub(std::uint64_t sub) {
-        auto it = subs.find(sub);
-        if (it != subs.end()) {
+    // The registration `reg` ended, or the hub refused it.
+    void forget(std::uint64_t reg) {
+        auto it = regs.find(reg);
+        if (it != regs.end()) {
             drop(std::move(it->second));
-            subs.erase(it);
-        }
-    }
-    void forget_claim(const std::string &datastore, const std::string &path) {
-        for (auto it = claims.begin(); it != claims.end();) {
-            if (std::get<0>(*it) == datastore && std::get<1>(*it) == path) {
-                drop(std::move(std::get<2>(*it)));
-                it = claims.erase(it);
-            } else {
-                ++it;
-            }
+            regs.erase(it);
         }
     }
     // An answer to a call or a refresh was sent, or the call was cancelled.
@@ -334,25 +349,11 @@ struct Callbacks {
             calls.erase(it);
         }
     }
-    // The claim with the longest path that contains `path`.
-    std::shared_ptr<Slot> claim_of(const std::string &datastore, const std::string &path) const {
-        const std::tuple<std::string, std::string, std::shared_ptr<Slot>> *found = nullptr;
-        for (const auto &c : claims)
-            if (std::get<0>(c) == datastore && below(path, std::get<1>(c)) &&
-                (!found || std::get<1>(c).size() > std::get<1>(*found).size()))
-                found = &c;
-        return found ? std::get<2>(*found) : nullptr;
-    }
     void start(std::uint64_t id, const Request &r, std::shared_ptr<Slot> s) {
-        if (r.kind == RequestKind::Subscribe && s)
-            subs[id] = s;
-        if (r.kind == RequestKind::Claim) {
-            forget_claim(r.datastore, r.path);
-            if (s)
-                claims.emplace_back(r.datastore, r.path, s);
-        }
+        if (r.kind == RequestKind::Register && s)
+            regs[id] = s;
         if (s)
-            started[id] = {std::move(s), r.kind, r.sub, r.datastore, r.path};
+            started[id] = {std::move(s), r.kind, r.reg};
     }
     // Keep the routes as the C library does. `to` is the Slot that the C library called,
     // or null for an event of poll().
@@ -362,8 +363,9 @@ struct Callbacks {
             if (to) {
                 if (!to->of_peer)
                     calls[{e.from, e.id}] = to->shared_from_this();
-            } else if (auto c = claim_of(e.datastore, e.path)) {
-                calls[{e.from, e.id}] = c;
+            } else if (auto c = regs.find(e.reg); c != regs.end()) {
+                // the hub tells the registration of the owner
+                calls[{e.from, e.id}] = c->second;
             }
             break;
         case Kind::Cancelled: answered(e.from, e.id); break;
@@ -374,14 +376,10 @@ struct Callbacks {
             Started s = std::move(it->second);
             started.erase(it);
             const bool ok = e.reply && e.reply->ok();
-            if (s.kind == RequestKind::Subscribe && !ok)
-                forget_sub(e.id);
-            else if (s.kind == RequestKind::Claim && !ok)
-                forget_claim(s.datastore, s.path);
-            else if (s.kind == RequestKind::Unsubscribe && ok)
-                forget_sub(s.sub);
-            else if (s.kind == RequestKind::Unclaim && ok)
-                forget_claim(s.datastore, s.path);
+            if (s.kind == RequestKind::Register && !ok)
+                forget(e.id);
+            else if (s.kind == RequestKind::Unregister && ok)
+                forget(s.reg);
             drop(std::move(s.slot));
             break;
         }
@@ -468,29 +466,22 @@ public:
         return std::chrono::milliseconds(ydbx_lease_ms(open()));
     }
 
-    // With `preempt` false, the claim that the peer makes again after a loss does not take
-    // the path from an owner that is alive. An event of Kind::Owner tells the state. A hub
-    // that started a short time ago follows the priority (see YDBX_NO_PREEMPT).
-    void claim(const std::string &datastore, const std::string &path, std::int64_t priority = 0,
-               OnLost on_lost = OnLost::Stale, bool preempt = true) {
-        detail::check(ydbx_claim(peer_.get(), detail::c(datastore), detail::c(path), priority,
-                                 static_cast<int>(on_lost), preempt ? 0u : YDBX_NO_PREEMPT));
+    // Register at `path`. The number that comes back tags the events of the registration,
+    // and unregister() takes it. With `owner`, the peer writes the data at `path` and below
+    // it. With `subscriber`, the peer gets what changes at `path`, which can be a pattern.
+    // (`register` is a word of the language, so the name has `_`.)
+    std::uint64_t register_(const std::string &datastore, const std::string &path,
+                            const Registration &registration) {
+        const ydbx_registration r = registration.c();
+        std::uint64_t reg = 0;
+        detail::check(
+            ydbx_register(peer_.get(), detail::c(datastore), detail::c(path), &r, &reg));
+        return reg;
     }
-    // claim(), and a get of the data asks this peer for fresh data first, at most once in
-    // `every`. An event of Kind::Refresh asks: write the data, then respond().
-    void claim_refresh(const std::string &datastore, const std::string &path,
-                       std::chrono::milliseconds every, std::int64_t priority = 0,
-                       OnLost on_lost = OnLost::Stale, bool preempt = true) {
-        if (every.count() < 0)
-            throw Invalid(YDBX_INVALID, "`every` must be 0 or more");
-        detail::check(ydbx_claim_refresh(peer_.get(), detail::c(datastore), detail::c(path),
-                                         priority, static_cast<int>(on_lost),
-                                         preempt ? 0u : YDBX_NO_PREEMPT,
-                                         static_cast<std::uint64_t>(every.count())));
-    }
-    void unclaim(const std::string &datastore, const std::string &path) {
-        detail::check(ydbx_unclaim(peer_.get(), detail::c(datastore), detail::c(path)));
-        state_->forget_claim(datastore, path);
+    // End a registration. What happens to the data of an owner is its on_lost.
+    void unregister(std::uint64_t reg) {
+        detail::check(ydbx_unregister(peer_.get(), reg));
+        state_->forget(reg);
     }
     void lock(const std::string &datastore) {
         detail::check(ydbx_lock(peer_.get(), detail::c(datastore)));
@@ -567,27 +558,14 @@ public:
         detail::check(ydbx_event_send(peer_.get(), detail::c(datastore), detail::c(path),
                                       detail::c(yaml)));
     }
-    std::uint64_t subscribe(const std::string &datastore, const std::string &pattern,
-                            SubOptions options = {}) {
-        std::uint64_t sub = 0;
-        const unsigned flags = options.flags();
-        detail::check(ydbx_subscribe(peer_.get(), detail::c(datastore), detail::c(pattern),
-                                     flags, &sub));
-        return sub;
-    }
     // The data that the peer keeps at `path`. No message goes to the hub. It throws
-    // Invalid if no local subscription has the path.
+    // Invalid if no local registration has the path.
     Content read(const std::string &datastore, const std::string &path) {
         ydbx_content *out = nullptr;
         detail::check(ydbx_read(peer_.get(), detail::c(datastore), detail::c(path), &out));
         detail::Owned<ydbx_content, ydbx_content_free> found(out);
         return detail::content(*found);
     }
-    void unsubscribe(std::uint64_t sub) {
-        detail::check(ydbx_unsubscribe(peer_.get(), sub));
-        state_->forget_sub(sub);
-    }
-
     // Ask the owner of `path`. The reply is YAML text, or none.
     std::optional<std::string> call(
         const std::string &datastore, const std::string &path,
@@ -611,11 +589,11 @@ public:
     }
 
     // Send a request and return its id at once. The reply is an event of Kind::Reply
-    // from poll(). The id of a Subscribe request is the number of the subscription.
+    // from poll(). The id of a Register request is the number of the registration.
     std::uint64_t start(const Request &request) { return start(request, Callback()); }
     // start(), and serve() calls `callback` for the events of the request: the reply, the
-    // events of a subscription, and the calls, refreshes and owner events of a claim at its
-    // path or below (the claim with the longest path gets them). An empty `callback` is
+    // events of a registration, and the calls and refreshes of an owner at its path or
+    // below (the owner with the longest path gets them). An empty `callback` is
     // none: the Callback of the peer gets the events. The Peer keeps `callback` while the
     // request can get events.
     std::uint64_t start(const Request &request, Callback callback) {
@@ -627,22 +605,18 @@ public:
         r.yaml = detail::c(request.yaml);
         r.name = detail::c(request.name);
         r.if_version = detail::c(request.if_version);
-        r.priority = request.priority;
-        r.on_lost = static_cast<int>(request.on_lost);
+        const ydbx_registration registration = request.registration.c();
+        if (request.kind == RequestKind::Register)
+            r.registration = &registration;
         r.changes = list.data();
         r.change_count = list.size();
-        r.flags = flags(request.ignore_not_owner) | SubOptions{request.initial, request.local}.flags();
-        r.sub = request.sub;
+        r.flags = flags(request.ignore_not_owner);
+        r.reg = request.reg;
         r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());
-        if (request.refresh) {
-            if (request.refresh->count() <= 0)
-                throw Invalid(YDBX_INVALID, "`refresh` must be 1 ms or more, or none");
-            r.refresh_ms = static_cast<std::uint64_t>(request.refresh->count());
-        }
         std::shared_ptr<detail::Slot> slot;
         if (callback)
             slot = state_->slot(std::move(callback));
-        else if (request.kind == RequestKind::Unsubscribe || request.kind == RequestKind::Unclaim)
+        else if (request.kind == RequestKind::Unregister)
             slot = state_->slot({}); // the Peer sees the reply, so it can drop the old route
         if (slot) {
             r.callback = detail::serve_event;

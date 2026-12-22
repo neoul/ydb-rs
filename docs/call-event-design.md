@@ -41,7 +41,8 @@ wrong, and a message is not data of a datastore.
 - If an `action` removed its own node, the hub cannot check the output. It sends the reply as
   it is.
 - The hub does not change a payload. It adds no default (see "Remaining work").
-- The claims decide who gets a `call`, as before. An `rpc` needs a claim on its path.
+- The owner registrations decide who gets a `call`, as before. An `rpc` needs an owner with
+  `call` in `handles` on its path.
 
 ## What XPath reads
 

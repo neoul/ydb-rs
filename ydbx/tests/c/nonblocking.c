@@ -71,17 +71,19 @@ static void refused(ydbx_peer *p, ydbx_request r, const char *code) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 8);
+    CHECK(ydbx_abi_version() == 9);
     ydbx_peer *p = join(argv[1], "p");
     ydbx_peer *ui = join(argv[1], "ui");
     uint64_t id = 0;
 
     ydbx_request r;
     ydbx_request_init(&r, YDBX_REQ_CALL);
-    CHECK(r.kind == YDBX_REQ_CALL && r.on_lost == YDBX_ON_LOST_STALE && r.flags == 0);
+    CHECK(r.kind == YDBX_REQ_CALL && r.registration == NULL && r.flags == 0);
     CHECK(r.timeout_ms == 5000);
 
-    done(p, on(YDBX_REQ_CLAIM, "main", "/x"));
+    r = on(YDBX_REQ_REGISTER, "main", "/x");
+    r.registration = OWNER();
+    done(p, r);
     ydbx_change changes[] = {{YDBX_EDIT_MERGE, "/x/y", "1"}};
     r = on(YDBX_REQ_EDIT, "main", NULL);
     r.changes = changes;
@@ -108,13 +110,14 @@ int main(int argc, char **argv) {
     CHECK(a->answer == YDBX_ANSWER_PEERS && a->peers && a->peers->count == 1);
     CHECK(strcmp(a->peers->items[0].id, ydbx_id(ui)) == 0);
 
-    /* a subscription has the id of its request */
-    r = on(YDBX_REQ_SUBSCRIBE, "main", "/x/**");
+    /* a registration has the id of its request */
+    r = on(YDBX_REQ_REGISTER, "main", "/x/**");
+    r.registration = SUBSCRIBER();
     uint64_t sub = start(ui, &r);
     CHECK(reply(ui, sub)->status == YDBX_OK);
-    CHECK(next(ui, YDBX_EVENT_SYNCED, 0)->sub == sub);
-    r = on(YDBX_REQ_UNSUBSCRIBE, NULL, NULL);
-    r.sub = sub;
+    CHECK(next(ui, YDBX_EVENT_SYNCED, 0)->reg == sub);
+    r = on(YDBX_REQ_UNREGISTER, NULL, NULL);
+    r.reg = sub;
     done(ui, r);
 
     /* two calls at once, answered in the other order */
@@ -177,8 +180,9 @@ int main(int argc, char **argv) {
     r = on(YDBX_REQ_EVENT, "main", "/x");
     r.yaml = "[";
     FAILS(ydbx_start(p, &r, &id), YDBX_INVALID, NULL);
-    r = on(YDBX_REQ_CLAIM, "main", "/x");
-    r.on_lost = 9;
+    r = on(YDBX_REQ_REGISTER, "main", "/y");
+    FAILS(ydbx_start(p, &r, &id), YDBX_INVALID, NULL); /* no registration */
+    r.registration = OWNER(.on_lost = "forget");
     FAILS(ydbx_start(p, &r, &id), YDBX_INVALID, NULL);
     r = on(YDBX_REQ_EDIT, "main", NULL);
     r.change_count = 1; /* with no changes */
@@ -192,7 +196,7 @@ int main(int argc, char **argv) {
     small.send_queue = 4096;
     ydbx_peer *q = NULL;
     OK(ydbx_connect(argv[1], &small, &q));
-    OK(ydbx_claim(q, "main", "/q", 0, YDBX_ON_LOST_STALE, 0));
+    OK(ydbx_register(q, "main", "/q", OWNER(), &reg_));
     static char big[8192];
     memset(big, 'v', sizeof big - 1);
     FAILS(ydbx_merge(q, "main", "/q/v", big, 0), YDBX_QUEUE_FULL, NULL);

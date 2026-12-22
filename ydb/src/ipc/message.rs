@@ -5,7 +5,7 @@
 //! The session messages (`hello`, `welcome`, `error`, `ping`) are in
 //! [`super::session`]; [`Message::from_text`] reads those too.
 
-use super::op::{num, opt_num, opt_text, s, Operation};
+use super::op::{num, opt_num, opt_text, s, Operation, OwnerState};
 use super::session::{Invalid, Session};
 use super::wire::{self, Limits, Value};
 use crate::error::{of_code, ErrorDetail, Layer};
@@ -194,12 +194,11 @@ pub(crate) enum Notice {
         nodes: Option<Value>,
         more: bool,
     },
-    /// The peer is, or is not, the owner of the path of one of its claims
-    /// (docs/preempt-design.md). It belongs to no subscription: `sub` is 0.
+    /// The state of the owner of a registration at its path (docs/preempt-design.md).
     Owner {
         datastore: String,
         path: String,
-        owner: bool,
+        state: OwnerState,
     },
 }
 
@@ -219,9 +218,9 @@ pub(crate) enum Message {
         to: Option<String>,
         reply: Reply,
     },
-    /// Hub to peer, for the subscription `sub`.
+    /// Hub to peer, for the registration `reg`.
     Notify {
-        sub: u64,
+        reg: u64,
         notice: Notice,
     },
 }
@@ -349,10 +348,10 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
         "owner" => Notice::Owner {
             datastore: need("datastore")?,
             path: need("path")?,
-            owner: match need("owner")?.as_str() {
-                "true" => true,
-                "false" => false,
-                o => return Err(format!("`owner` is true or false, not `{o}`")),
+            state: match need("state")?.as_str() {
+                "first" => OwnerState::First,
+                "waiting" => OwnerState::Waiting,
+                o => return Err(format!("`state` is first or waiting, not `{o}`")),
             },
         },
         o => {
@@ -378,7 +377,7 @@ fn message_from(ty: &str, v: &Value) -> Result<Message, String> {
             reply: reply_from(v)?,
         },
         _ => Message::Notify {
-            sub: num(v, "sub")?,
+            reg: num(v, "reg")?,
             notice: notice_from(v)?,
         },
     })
@@ -442,9 +441,9 @@ impl Message {
                     m.push(("unrefreshed".into(), Value::List(l.collect())));
                 }
             }
-            Message::Notify { sub, notice } => {
+            Message::Notify { reg, notice } => {
                 m.push(s("type", "notify"));
-                m.push(s("sub", sub));
+                m.push(s("reg", reg));
                 match notice {
                     Notice::Change {
                         datastore,
@@ -492,11 +491,11 @@ impl Message {
                     Notice::Owner {
                         datastore,
                         path,
-                        owner,
+                        state,
                     } => {
                         m.push(s("kind", "owner"));
                         at(&mut m, datastore, path);
-                        m.push(s("owner", owner));
+                        m.push(s("state", state.as_str()));
                     }
                 }
             }
@@ -556,7 +555,7 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::op::{Ack, Change, EditKind, OnLost};
+    use crate::ipc::op::{Ack, Change, EditKind};
     use crate::ipc::session::ErrorCode;
 
     fn doc() -> Value {
@@ -600,27 +599,8 @@ mod tests {
                 unrefreshed: Vec::new(),
             },
         };
-        let notify = |notice| Message::Notify { sub: 4, notice };
+        let notify = |notice| Message::Notify { reg: 4, notice };
         vec![
-            request(
-                Some(1),
-                Operation::Claim {
-                    datastore: ds(),
-                    path: p("/system/fan"),
-                    priority: -3,
-                    on_lost: OnLost::Remove,
-                    preempt: false,
-                    restore: true,
-                    refresh_ms: None,
-                },
-            ),
-            request(
-                None,
-                Operation::Unclaim {
-                    datastore: ds(),
-                    path: p("/system/fan"),
-                },
-            ),
             request(
                 Some(2),
                 edit(
@@ -637,17 +617,6 @@ mod tests {
                 ),
             ),
             request(None, edit(Vec::new(), Ack::Back2Back, false)),
-            request(
-                Some(5),
-                Operation::Subscribe {
-                    datastore: ds(),
-                    path: p("/a/**"),
-                    initial: false,
-                    tags: false,
-                    schema: None,
-                },
-            ),
-            request(Some(6), Operation::Unsubscribe { sub: 5 }),
             request(
                 Some(8),
                 Operation::ListPeers {
@@ -689,6 +658,7 @@ mod tests {
                 id: Some(7),
                 from: Some(p("a.1234")),
                 op: Operation::Call {
+                    reg: Some(3),
                     datastore: ds(),
                     path: p("/system/fan"),
                     timeout_ms: Some(4990),
@@ -696,18 +666,6 @@ mod tests {
                 },
             },
             request(None, Operation::Cancel { target: 7 }),
-            request(
-                Some(10),
-                Operation::Claim {
-                    datastore: ds(),
-                    path: p("/if"),
-                    priority: 0,
-                    on_lost: OnLost::Stale,
-                    preempt: true,
-                    restore: false,
-                    refresh_ms: Some(1000),
-                },
-            ),
             request(
                 Some(11),
                 Operation::Get {
@@ -720,6 +678,7 @@ mod tests {
                 id: Some(12),
                 from: Some(p("hub.1")),
                 op: Operation::Refresh {
+                    reg: Some(4),
                     datastore: ds(),
                     path: p("/if/eth0"),
                     timeout_ms: 200,
@@ -775,16 +734,6 @@ mod tests {
                 path: p("/a"),
             }),
             notify(Notice::Synced),
-            request(
-                Some(4),
-                Operation::Subscribe {
-                    datastore: ds(),
-                    path: p("/a/**"),
-                    initial: true,
-                    tags: true,
-                    schema: Some(p("true")),
-                },
-            ),
             notify(Notice::Schema {
                 digest: p("5d41402abc4b2a76"),
                 nodes: Some(Value::List(vec![doc()])),
@@ -803,7 +752,7 @@ mod tests {
             notify(Notice::Owner {
                 datastore: ds(),
                 path: p("/a"),
-                owner: false,
+                state: OwnerState::Waiting,
             }),
             Message::Session(Session::Ping { mid: Some(3) }),
         ]
@@ -830,7 +779,7 @@ mod tests {
     #[test]
     fn the_field_edit_says_how_data_changes() {
         let change = |delete| Message::Notify {
-            sub: 1,
+            reg: 1,
             notice: Notice::Change {
                 datastore: "main".into(),
                 path: "/a".into(),
@@ -867,37 +816,37 @@ mod tests {
     fn bad_fields_are_refused_with_bad_request() {
         for t in [
             "type: request\n",
-            "type: request\nop: claim\ndatastore: main\n",
-            "type: request\nop: claim\ndatastore: main\npath: /a\npriority: high\n",
-            "type: request\nop: claim\ndatastore: main\npath: /a\non_lost: forget\n",
-            "type: request\nop: claim\ndatastore: main\npath: /a\npreempt: maybe\n",
+            "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\n",
+            "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\npriority: high\n",
+            "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\non_lost: forget\n",
+            "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\npreempt: maybe\n",
             "type: request\nop: edit\ndatastore: main\nedits: []\nbefore: maybe\n",
-            "type: request\nop: claim\ndatastore: main\npath: /a\nrestore: 1\n",
-            "type: request\nop: claim\ndatastore: main\npath: /a\nrefresh_ms: soon\n",
+            "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\nrestore: 1\n",
+            "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\nrefresh_ms: soon\n",
             "type: request\nid: 1\nop: get\ndatastore: main\npath: /a\ntimeout_ms: -1\n",
             "type: request\nop: refresh\ndatastore: main\npath: /a\ntimeout_ms: 5\n",
             "type: request\nid: 1\nop: refresh\ndatastore: main\npath: /a\n",
             "type: reply\nid: 1\nstatus: ok\nunrefreshed: /a\n",
             "type: reply\nid: 1\nstatus: ok\nunrefreshed: [[/a]]\n",
-            "type: notify\nsub: 0\nkind: owner\ndatastore: main\npath: /a\n",
-            "type: notify\nsub: 1\nkind: schema\ndigest: d1\nmore: true\n",
-            "type: notify\nsub: 1\nkind: change\nedit: delete\ndatastore: main\npath: /a\nmore: true\n",
-            "type: notify\nsub: 1\nkind: change\nedit: merge\ndatastore: main\npath: /a\nmore: 1\npayload: {a: 1}\n",
-            "type: notify\nsub: 1\nkind: schema\ndigest: d1\nmore: some\nnodes: []\n",
+            "type: notify\nreg: 0\nkind: owner\ndatastore: main\npath: /a\n",
+            "type: notify\nreg: 1\nkind: schema\ndigest: d1\nmore: true\n",
+            "type: notify\nreg: 1\nkind: change\nedit: delete\ndatastore: main\npath: /a\nmore: true\n",
+            "type: notify\nreg: 1\nkind: change\nedit: merge\ndatastore: main\npath: /a\nmore: 1\npayload: {a: 1}\n",
+            "type: notify\nreg: 1\nkind: schema\ndigest: d1\nmore: some\nnodes: []\n",
             "type: request\nop: edit\ndatastore: main\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{path: /a}]\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{edit: erase, path: /a}]\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{edit: merge}]\n",
             "type: request\nop: edit\ndatastore: main\nedits: [{op: delete, path: /a}]\n",
-            "type: notify\nsub: 1\nkind: change\ndatastore: main\npath: /a\npayload: 1\n",
+            "type: notify\nreg: 1\nkind: change\ndatastore: main\npath: /a\npayload: 1\n",
             "type: request\nop: edit\ndatastore: main\nedits: []\nack: none\n",
             "type: request\nop: edit\ndatastore: main\nedits: []\non_not_owner: shout\n",
             "type: request\nid: x\nop: edit\ndatastore: main\nedits: []\n",
-            "type: request\nop: subscribe\ndatastore: main\npath: /a\n",
-            "type: request\nid: 1\nop: subscribe\ndatastore: main\npath: /a\ninitial: maybe\n",
-            "type: request\nid: 1\nop: subscribe\ndatastore: main\npath: /a\nschema: [a]\n",
-            "type: notify\nsub: 1\nkind: schema\nnodes: []\n",
-            "type: notify\nsub: 1\nkind: schema\ndigest: ab\nnodes: 3\n",
+            "type: request\nop: register\nreg: 1\nroles: [subscriber]\ndatastore: main\npath: /a\n",
+            "type: request\nid: 1\nop: register\nreg: 1\nroles: [subscriber]\ndatastore: main\npath: /a\ninitial: maybe\n",
+            "type: request\nid: 1\nop: register\nreg: 1\nroles: [subscriber]\ndatastore: main\npath: /a\nschema: [a]\n",
+            "type: notify\nreg: 1\nkind: schema\nnodes: []\n",
+            "type: notify\nreg: 1\nkind: schema\ndigest: ab\nnodes: 3\n",
             "type: request\nid: -1\nop: call\ndatastore: main\npath: /a\n",
             "type: request\nid: 1\nop: call\ndatastore: main\npath: /a\ntimeout_ms: soon\n",
             "type: request\nop: call\ndatastore: main\npath: /a\n",
@@ -917,9 +866,121 @@ mod tests {
             "type: reply\nid: 1\nstatus: ok\nstale: /a\n",
             "type: reply\nid: 1\nstatus: ok\nstale: [{a: b}]\n",
             "type: notify\nkind: synced\n",
-            "type: notify\nsub: 1\nkind: gone\n",
-            "type: notify\nsub: 1\nkind: change\npath: /a\n",
-            "type: notify\nsub: 1\nkind: change\ndatastore: main\npath: /a\nedit: erase\n",
+            "type: notify\nreg: 1\nkind: gone\n",
+            "type: notify\nreg: 1\nkind: change\npath: /a\n",
+            "type: notify\nreg: 1\nkind: change\ndatastore: main\npath: /a\nedit: erase\n",
+        ] {
+            assert_eq!(read(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_notice_has_the_number_of_its_registration() {
+        let text = |m: Message| String::from_utf8(m.to_bytes().to_vec()).unwrap();
+        let synced = text(Message::Notify {
+            reg: 5,
+            notice: Notice::Synced,
+        });
+        assert!(
+            synced.contains("reg: 5") && !synced.contains("sub"),
+            "{synced}"
+        );
+        let waiting = Message::Notify {
+            reg: 5,
+            notice: Notice::Owner {
+                datastore: "main".into(),
+                path: "/a".into(),
+                state: OwnerState::Waiting,
+            },
+        };
+        let written = text(waiting.clone());
+        assert!(written.contains("state: waiting"), "{written}");
+        let limits = Limits::default();
+        assert_eq!(Message::from_text(&written, &limits).unwrap(), waiting);
+        // the key `sub` and the field `owner` are not there
+        for old in [
+            "type: notify\nsub: 5\nkind: synced\n",
+            "type: notify\nreg: 5\nkind: owner\ndatastore: main\npath: /a\nowner: true\n",
+            "type: notify\nreg: 5\nkind: owner\ndatastore: main\npath: /a\nstate: dance\n",
+        ] {
+            assert!(Message::from_text(old, &limits).is_err(), "{old}");
+        }
+    }
+
+    #[test]
+    fn a_register_survives_writing_and_reading() {
+        use crate::ipc::op::{Handle, LostMark, Role};
+        let full = Operation::Register {
+            reg: 7,
+            datastore: "main".into(),
+            path: "/system/fan".into(),
+            roles: vec![Role::Subscriber, Role::Owner],
+            handles: vec![Handle::Call, Handle::Refresh, Handle::Check, Handle::Apply],
+            priority: -3,
+            on_lost: vec![LostMark::Remove, LostMark::Refuse],
+            preempt: false,
+            restore: true,
+            refresh_ms: Some(500),
+            initial: false,
+            tags: false,
+            schema: Some("true".into()),
+        };
+        let small = Operation::Register {
+            reg: 1,
+            datastore: "main".into(),
+            path: "/a/**".into(),
+            roles: vec![Role::Subscriber],
+            handles: vec![],
+            priority: 0,
+            on_lost: vec![],
+            preempt: true,
+            restore: false,
+            refresh_ms: None,
+            initial: true,
+            tags: true,
+            schema: None,
+        };
+        for op in [full, small.clone(), Operation::Unregister { reg: 7 }] {
+            let m = request(Some(3), op);
+            let text = wire::emit(&m.to_value());
+            assert_eq!(read(&text).unwrap(), m, "{text}");
+        }
+        // only the four fields that a registration needs
+        let t = "type: request\nid: 3\nop: register\nreg: 1\ndatastore: main\npath: /a/**\nroles: [subscriber]\n";
+        assert_eq!(read(t).unwrap(), request(Some(3), small));
+        // `on_lost` is a list on the wire
+        let t = "type: request\nid: 3\nop: register\nreg: 1\ndatastore: main\npath: /a\nroles: [owner]\non_lost: [keep]\n";
+        assert!(matches!(
+            read(t).unwrap(),
+            Message::Request { op: Operation::Register { on_lost, .. }, .. } if on_lost == [LostMark::Keep]
+        ));
+    }
+
+    #[test]
+    fn a_bad_register_is_refused_with_bad_request() {
+        let head = "type: request\nid: 3\nop: register\nreg: 1\ndatastore: main\npath: /a\n";
+        for rest in [
+            "",
+            "roles: []\n",
+            "roles: owner\n",
+            "roles: [king]\n",
+            "roles: [owner, owner]\n",
+            "roles: [owner]\nhandles: [dance]\n",
+            "roles: [owner]\nhandles: call\n",
+            "roles: [owner]\non_lost: stale\n",
+            "roles: [owner]\non_lost: [forget]\n",
+            "roles: [owner]\non_lost: [stale, keep]\n",
+            "roles: [owner]\npriority: high\n",
+            "roles: [owner]\nrefresh_ms: soon\n",
+            "roles: [subscriber]\ninitial: maybe\n",
+        ] {
+            let t = format!("{head}{rest}");
+            assert_eq!(read(&t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
+        }
+        for t in [
+            "type: request\nop: register\nreg: 1\ndatastore: main\npath: /a\nroles: [owner]\n",
+            "type: request\nid: 3\nop: register\ndatastore: main\npath: /a\nroles: [owner]\n",
+            "type: request\nid: 3\nop: unregister\n",
         ] {
             assert_eq!(read(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
         }

@@ -15,14 +15,14 @@ int main(int argc, char **argv) {
     ydbx_content *c = NULL;
     uint64_t sub = 0, other = 0;
 
-    OK(ydbx_claim(p, "main", "/x", 0, YDBX_ON_LOST_STALE, 0));
+    OK(ydbx_register(p, "main", "/x", OWNER(), &reg_));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
 
     /* nothing is kept yet */
     FAILS(ydbx_read(p, "main", "/x", &c), YDBX_INVALID, NULL);
     CHECK(c == NULL);
 
-    OK(ydbx_subscribe(p, "main", "/x/**", YDBX_LOCAL, &sub));
+    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &sub));
     CHECK(sub != 0);
     CHECK(has(p, "/x/if[name=e0]/mtu", "1500"));
     /* the data is there when the edit returns */
@@ -33,12 +33,12 @@ int main(int argc, char **argv) {
     CHECK(has(p, "/x/if[name=e1]", NULL));
 
     /* what it refuses */
-    FAILS(ydbx_subscribe(p, "main", "/x/if", YDBX_LOCAL, &other), YDBX_INVALID, NULL);
-    FAILS(ydbx_subscribe(p, "main", "/x/*/z", YDBX_LOCAL, &other), YDBX_INVALID, NULL);
-    FAILS(ydbx_subscribe(p, "nothing", "/y", YDBX_LOCAL, &other), YDBX_REMOTE, "bad_value");
-    FAILS(ydbx_subscribe(p, "main", NULL, YDBX_LOCAL, &other), YDBX_INVALID, NULL);
-    FAILS(ydbx_subscribe(p, "main", "/y", YDBX_LOCAL, NULL), YDBX_INVALID, NULL);
-    FAILS(ydbx_subscribe(NULL, "main", "/y", YDBX_LOCAL, &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(p, "main", "/x/if", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(p, "main", "/x/*/z", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(p, "nothing", "/y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_REMOTE, "bad_value");
+    FAILS(ydbx_register(p, "main", NULL, SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(p, "main", "/y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), NULL), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(NULL, "main", "/y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
     FAILS(ydbx_read(p, "main", "/y", &c), YDBX_INVALID, NULL);
     FAILS(ydbx_read(p, "main", "/x/*", &c), YDBX_INVALID, NULL);
     FAILS(ydbx_read(p, "main", NULL, &c), YDBX_INVALID, NULL);
@@ -47,10 +47,10 @@ int main(int argc, char **argv) {
 
     /* a request that does not block keeps data too */
     ydbx_request r;
-    ydbx_request_init(&r, YDBX_REQ_SUBSCRIBE);
+    ydbx_request_init(&r, YDBX_REQ_REGISTER);
     r.datastore = "main";
     r.path = "/z";
-    r.flags = YDBX_LOCAL;
+    r.registration = SUBSCRIBER(.flags = YDBX_REG_LOCAL);
     uint64_t id = 0;
     OK(ydbx_start(p, &r, &id));
     int synced = 0;
@@ -58,13 +58,13 @@ int main(int argc, char **argv) {
         ydbx_events *events = NULL;
         OK(ydbx_poll(p, 5000, &events));
         for (size_t i = 0; i < events->count; i++)
-            synced |= events->items[i].kind == YDBX_EVENT_SYNCED && events->items[i].sub == id;
+            synced |= events->items[i].kind == YDBX_EVENT_SYNCED && events->items[i].reg == id;
         ydbx_events_free(events);
     }
     CHECK(has(p, "/z", NULL));
 
     /* the end of the subscription removes the data */
-    OK(ydbx_unsubscribe(p, sub));
+    OK(ydbx_unregister(p, sub));
     FAILS(ydbx_read(p, "main", "/x", &c), YDBX_INVALID, NULL);
 
     ydbx_close(p);

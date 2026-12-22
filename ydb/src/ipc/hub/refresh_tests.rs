@@ -6,9 +6,9 @@ use super::*;
 type Asked = (String, u64, String, u64);
 
 impl Sim {
-    /// A claim of `path` that the hub refreshes at most each `refresh_ms`.
-    fn claim_refresh(&mut self, c: u64, path: &str, prio: i64, refresh_ms: u64) {
-        let op = Operation::Claim {
+    /// An owner registration of `path` that the hub refreshes at most each `refresh_ms`.
+    fn own_refresh(&mut self, c: u64, path: &str, prio: i64, refresh_ms: u64) {
+        let op = own(Own {
             datastore: "main".into(),
             path: path.into(),
             priority: prio,
@@ -16,9 +16,9 @@ impl Sim {
             preempt: true,
             restore: false,
             refresh_ms: Some(refresh_ms),
-        };
+        });
         self.ask(c, Some(1), op);
-        self.ack_claim(c, 1);
+        self.ack_owner(c, 1);
     }
 
     fn get(&mut self, c: u64, id: u64, path: &str, timeout_ms: Option<u64>) {
@@ -39,6 +39,7 @@ impl Sim {
                 from: Some(from),
                 op:
                     Operation::Refresh {
+                        reg: _,
                         datastore,
                         path,
                         timeout_ms,
@@ -81,17 +82,17 @@ impl Sim {
 fn setup() -> (Sim, u64, u64) {
     let mut s = Sim::new();
     let (p, _) = s.provider("stats");
-    s.claim_refresh(p, "/if", 0, 1000);
+    s.own_refresh(p, "/if", 0, 1000);
     let (c, _) = s.consumer("reader");
     (s, p, c)
 }
 
 #[test]
-fn a_get_without_a_refresh_claim_reads_the_store_at_once() {
+fn a_get_without_a_refresh_owner_reads_the_store_at_once() {
     let mut s = Sim::new();
     let (p, _) = s.provider("stats");
-    s.claim(p, 1, "/if", 0, OnLost::Stale);
-    s.ack_claim(p, 1);
+    s.add_owner(p, 1, "/if", 0, OnLost::Stale);
+    s.ack_owner(p, 1);
     s.write(p, None, "/if/eth0", "rx: 1");
     let (c, _) = s.consumer("reader");
     s.get(c, 7, "/if/eth0", None);
@@ -117,7 +118,7 @@ fn a_get_asks_the_owner_and_answers_after_its_edit() {
 }
 
 #[test]
-fn a_get_above_the_claim_asks_for_the_path_of_the_claim() {
+fn a_get_above_the_owner_asks_for_the_path_of_the_owner() {
     let (mut s, p, c) = setup();
     s.get(c, 7, "/", None);
     assert_eq!(s.refresh(p).2, "/if");
@@ -238,12 +239,12 @@ fn a_lost_owner_marks_the_path() {
 fn a_get_asks_each_owner_below_it_and_waits_for_all() {
     let mut s = Sim::new();
     let (a, _) = s.provider("a");
-    s.claim_refresh(a, "/a", 0, 1000);
+    s.own_refresh(a, "/a", 0, 1000);
     let (b, _) = s.provider("b");
-    s.claim_refresh(b, "/b", 0, 1000);
+    s.own_refresh(b, "/b", 0, 1000);
     let (n, _) = s.provider("n");
-    s.claim(n, 1, "/n", 0, OnLost::Stale);
-    s.ack_claim(n, 1);
+    s.add_owner(n, 1, "/n", 0, OnLost::Stale);
+    s.ack_owner(n, 1);
     let (c, _) = s.consumer("reader");
     s.get(c, 7, "/", None);
     let qa = s.refresh(a);
@@ -257,13 +258,13 @@ fn a_get_asks_each_owner_below_it_and_waits_for_all() {
 }
 
 #[test]
-fn a_claim_that_is_not_the_owner_is_not_asked() {
+fn a_owner_that_is_not_the_owner_is_not_asked() {
     let mut s = Sim::new();
     let (hi, _) = s.provider("hi");
-    s.claim(hi, 1, "/if", 5, OnLost::Stale);
-    s.ack_claim(hi, 1);
+    s.add_owner(hi, 1, "/if", 5, OnLost::Stale);
+    s.ack_owner(hi, 1);
     let (lo, _) = s.provider("lo");
-    s.claim_refresh(lo, "/if", 1, 1000);
+    s.own_refresh(lo, "/if", 1, 1000);
     s.owner_notice(lo, "/if", false);
     let (c, _) = s.consumer("reader");
     s.get(c, 7, "/if", None);
@@ -276,7 +277,7 @@ fn a_claim_that_is_not_the_owner_is_not_asked() {
 fn the_hub_keeps_the_shortest_interval() {
     let mut s = Sim::new();
     let (p, _) = s.provider("stats");
-    s.claim_refresh(p, "/if", 0, 1);
+    s.own_refresh(p, "/if", 0, 1);
     let (c, _) = s.consumer("reader");
     s.get(c, 7, "/if", None);
     let asked = s.refresh(p);
@@ -292,10 +293,10 @@ fn the_hub_keeps_the_shortest_interval() {
 }
 
 #[test]
-fn a_claim_with_refresh_ms_zero_is_refused() {
+fn a_owner_with_refresh_ms_zero_is_refused() {
     let mut s = Sim::new();
     let (p, _) = s.provider("stats");
-    let op = Operation::Claim {
+    let op = own(Own {
         datastore: "main".into(),
         path: "/if".into(),
         priority: 0,
@@ -303,7 +304,7 @@ fn a_claim_with_refresh_ms_zero_is_refused() {
         preempt: true,
         restore: false,
         refresh_ms: Some(0),
-    };
+    });
     s.ask(p, Some(1), op);
     assert_eq!(s.ack_err(p, 1), Code::BadValue);
 }
@@ -322,6 +323,7 @@ fn a_get_with_a_timeout_out_of_range_is_refused() {
 fn a_peer_cannot_send_a_refresh_to_the_hub() {
     let (mut s, _p, c) = setup();
     let op = Operation::Refresh {
+        reg: None,
         datastore: "main".into(),
         path: "/if".into(),
         timeout_ms: 100,
@@ -368,9 +370,9 @@ fn the_hub_does_not_ask_the_peer_that_reads() {
 fn the_end_of_a_short_interval_keeps_the_time_of_a_long_one() {
     let mut s = Sim::new();
     let (a, _) = s.provider("a");
-    s.claim_refresh(a, "/a", 0, 60_000);
+    s.own_refresh(a, "/a", 0, 60_000);
     let (b, _) = s.provider("b");
-    s.claim_refresh(b, "/b", 0, 100);
+    s.own_refresh(b, "/b", 0, 100);
     let (c, _) = s.consumer("reader");
     s.get(c, 7, "/a", None);
     let qa = s.refresh(a);

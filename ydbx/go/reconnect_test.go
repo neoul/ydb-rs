@@ -17,8 +17,8 @@ func TestAPeerConnectsAgainAndKeepsItsData(t *testing.T) {
 	if !p.Connected() {
 		t.Fatal("not connected")
 	}
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
-	_, err = p.Subscribe("main", "/x/**", ydbx.SubOptions{Local: true})
+	register(t, p, "/x", asOwner())
+	_, err = p.Register("main", "/x/**", ydbx.Registration{Subscriber: true, Local: true})
 	ok(t, err)
 	ok(t, p.Merge("main", "/x/if[name=e0]/mtu", "1500"))
 
@@ -72,7 +72,7 @@ func TestACallWithoutAnAnswerIsCancelledBeforeTheLossIsTold(t *testing.T) {
 	p, err := ydbx.Connect(h.addr, "p", &ydbx.Options{Reconnect: true})
 	ok(t, err)
 	t.Cleanup(p.Close)
-	ok(t, p.Claim("main", "/x", 0, ydbx.OnLostStale))
+	register(t, p, "/x", asOwner())
 	done := start(context.Background(), h.peer(t, "ui"))
 	call := next(t, p, ydbx.Called)
 	h.stop()
@@ -96,18 +96,18 @@ func TestACallWithoutAnAnswerIsCancelledBeforeTheLossIsTold(t *testing.T) {
 	}
 }
 
-func TestAClaimBehindAnotherOneLearnsItsState(t *testing.T) {
+func TestAnOwnerBehindAnotherOneLearnsItsState(t *testing.T) {
 	h := startHub(t)
 	first, second := h.peer(t, "first"), h.peer(t, "second")
-	ok(t, first.Claim("main", "/x", 10, ydbx.OnLostStale))
-	ok(t, second.ClaimWith("main", "/x", ydbx.ClaimOptions{Priority: 5, NoPreempt: true}))
+	register(t, first, "/x", ydbx.Registration{Owner: true, Priority: 10})
+	register(t, second, "/x", ydbx.Registration{Owner: true, Priority: 5, NoPreempt: true})
 	told := next(t, second, ydbx.Owner)
-	if told.Owner || told.Datastore != "main" || told.Path != "/x" {
+	if told.State != ydbx.OwnerWaiting || told.Datastore != "main" || told.Path != "/x" {
 		t.Fatalf("%+v", told)
 	}
 	refused(t, second.Merge("main", "/x/v", "1"), ydbx.ErrRemote, "not_owner")
 	first.Close()
-	if !next(t, second, ydbx.Owner).Owner {
+	if next(t, second, ydbx.Owner).State != ydbx.OwnerFirst {
 		t.Fatal("not the owner after the first one is gone")
 	}
 	ok(t, second.Merge("main", "/x/v", "1"))

@@ -5,11 +5,20 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 8
+ABI_VERSION = 9
 IGNORE_NOT_OWNER = 1
-LOCAL = 2
-NO_INITIAL = 4
-NO_PREEMPT = 8
+ROLE_SUBSCRIBER = 1
+ROLE_OWNER = 2
+HANDLE_CALL = 1
+HANDLE_REFRESH = 2
+REG_LOCAL = 2
+REG_NO_INITIAL = 4
+REG_NO_PREEMPT = 8
+
+
+class ydbx_registration(ctypes.Structure):
+    _fields_ = [("roles", c_uint32), ("handles", c_uint32), ("priority", ctypes.c_int64),
+                ("on_lost", c_char_p), ("flags", c_uint32), ("refresh_ms", c_uint64)]
 
 
 class ydbx_change(ctypes.Structure):
@@ -36,19 +45,20 @@ class ydbx_content(ctypes.Structure):
 
 
 class ydbx_event(ctypes.Structure):
-    _fields_ = [("kind", c_int), ("sub", c_uint64), ("id", c_uint64),
+    _fields_ = [("kind", c_int), ("reg", c_uint64), ("id", c_uint64),
                 ("timeout_ms", c_uint64), ("from", c_char_p), ("datastore", c_char_p),
                 ("path", c_char_p), ("yaml", c_char_p), ("code", c_char_p),
-                ("message", c_char_p), ("reply", c_void_p), ("owner", c_int),
+                ("message", c_char_p), ("reply", c_void_p), ("state", c_int),
                 ("more", c_int)]
 
 
 class ydbx_request(ctypes.Structure):
     _fields_ = [("kind", c_int), ("datastore", c_char_p), ("path", c_char_p),
-                ("yaml", c_char_p), ("name", c_char_p), ("priority", ctypes.c_int64),
-                ("on_lost", c_int), ("changes", POINTER(ydbx_change)),
+                ("yaml", c_char_p), ("name", c_char_p),
+                ("registration", POINTER(ydbx_registration)),
+                ("changes", POINTER(ydbx_change)),
                 ("change_count", c_size_t), ("if_version", c_char_p), ("flags", c_uint),
-                ("sub", c_uint64), ("timeout_ms", c_uint64), ("refresh_ms", c_uint64),
+                ("reg", c_uint64), ("timeout_ms", c_uint64),
                 # the callback of ydbx_serve: the package does not use it
                 ("callback", c_void_p), ("arg", c_void_p)]
 
@@ -87,7 +97,7 @@ class ydbx_reply(ctypes.Structure):
                 ("peers", POINTER(ydbx_peers))]
 
 
-STRUCTS = [ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_event, ydbx_events,
+STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_event, ydbx_events,
            ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_peer_summary, ydbx_peers]
 
 
@@ -119,9 +129,8 @@ for _name, _args in {
     "ydbx_connect": (_S, POINTER(ydbx_options), _OUT(c_void_p)),
     "ydbx_get_datastores": (_P, _OUT(POINTER(ydbx_datastores))),
     "ydbx_list_peers": (_P, _S, _OUT(POINTER(ydbx_peers))),
-    "ydbx_claim": (_P, _S, _S, ctypes.c_int64, c_int, c_uint),
-    "ydbx_claim_refresh": (_P, _S, _S, ctypes.c_int64, c_int, c_uint, c_uint64),
-    "ydbx_unclaim": (_P, _S, _S),
+    "ydbx_register": (_P, _S, _S, POINTER(ydbx_registration), _OUT(c_uint64)),
+    "ydbx_unregister": (_P, c_uint64),
     "ydbx_lock": (_P, _S),
     "ydbx_unlock": (_P, _S),
     "ydbx_commit": (_P, _S),
@@ -134,9 +143,7 @@ for _name, _args in {
     "ydbx_get": (_P, _S, _S, _OUT(POINTER(ydbx_content))),
     "ydbx_get_within": (_P, _S, _S, c_uint64, _OUT(POINTER(ydbx_content))),
     "ydbx_event_send": (_P, _S, _S, _S),
-    "ydbx_subscribe": (_P, _S, _S, c_uint, _OUT(c_uint64)),
     "ydbx_read": (_P, _S, _S, _OUT(POINTER(ydbx_content))),
-    "ydbx_unsubscribe": (_P, c_uint64),
     "ydbx_call": (_P, _S, _S, _S, c_uint64, _OUT(c_void_p)),
     "ydbx_respond": (_P, _S, c_uint64, _S),
     "ydbx_respond_error": (_P, _S, c_uint64, _S, _S),

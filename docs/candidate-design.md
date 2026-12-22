@@ -1,6 +1,7 @@
 # `candidate`, `commit`, `discard` and `validate` in the hub
 
-Status: approved and built on 2026-12-13. The owner chose approach A.
+Status: approved and built on 2026-12-13 with approach A. The owner chose approach B on
+2026-12-21. B is not built.
 
 Sources: RFC 6241 §7.5 (`lock`), §7.6 (`unlock`), §8.3 (candidate), §8.6 (validate) and
 RFC 8342 §5.1.
@@ -17,7 +18,11 @@ applies all of the change at one time.
 | **A** | When `running` has the new content | possible with the hub as it is | the client reads `operational` to see if the device applied it |
 | B | When each program applied it. Else `running` goes back. | the client gets one answer | needs a reply from each program, a time limit and a way back |
 
-The owner chose A on 2026-12-13.
+The owner chose A on 2026-12-13, and it is built. On 2026-12-21 the owner chose B, for `commit`
+and for `edit`. The programs apply the change before `running` changes, so `running` does not go
+back. The design is in
+[change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
+of ydb-stack.
 
 ## Settings
 
@@ -80,6 +85,9 @@ hub.
 
 ## Remaining work
 
+- The owner decided on 2026-12-22 that the candidate becomes a shared transaction
+  ([transaction-design.md](transaction-design.md)). The settings and the operations of this
+  document stay. Not built.
 - **A `commit` does not wait for the device (RFC 6241 §8.3.4.1).** The section says:
   - `commit` tells the device to implement the configuration in the candidate.
   - If the device cannot commit all of the changes, `running` MUST stay as it was.
@@ -89,7 +97,7 @@ hub.
   With approach A the hub keeps this for its own checks and its own storage. It does not
   keep it for a program that cannot apply the change later: `running` stays changed, and
   only `operational` shows the difference. `netconfd` must not claim more than this until
-  approach B or an equal one exists.
+  approach B is built.
 - Confirmed commit (RFC 6241 §8.4) is not read and not built.
 - `copy` between configuration datastores (§7.3) is second in order. `startup` is not
   planned, because `persist` keeps `running`.

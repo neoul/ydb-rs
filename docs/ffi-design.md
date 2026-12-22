@@ -46,8 +46,8 @@ typedef struct ydbx_peer ydbx_peer;          /* opaque */
 ydbx_status ydbx_connect(const char *addr, const ydbx_options *opts, ydbx_peer **out);
 void        ydbx_close(ydbx_peer *peer);
 
-ydbx_status ydbx_claim(ydbx_peer *, const char *datastore, const char *path,
-                       int64_t priority, ydbx_on_lost on_lost, uint32_t flags);
+ydbx_status ydbx_register(ydbx_peer *, const char *datastore, const char *path,
+                          const ydbx_registration *registration, uint64_t *reg);
 ydbx_status ydbx_merge(ydbx_peer *, const char *datastore, const char *path,
                        const char *yaml, unsigned flags);
 ydbx_status ydbx_edit(ydbx_peer *, const char *datastore, const ydbx_change *changes,
@@ -64,7 +64,9 @@ void        ydbx_events_free(ydbx_events *);
 ```
 
 The other methods of `Peer` have a function of the same name. `event` is `ydbx_event_send` and `datastores` is `ydbx_get_datastores`, because a type has the
-shorter name. `ydbx_claim_refresh` is `claim_refresh_with`: its `flags` carry `preempt`. `ydbx_respond` takes `from` and `id` of the call. `ydbx_start` takes one struct
+shorter name. `ydbx_register` takes a `ydbx_registration` for the `Registration` of
+`Peer::register`: bits for the roles and for `handles`, and `flags` for `local`, `initial` and
+`preempt`. `ydbx_respond` takes `from` and `id` of the call. `ydbx_start` takes one struct
 for all requests, and the reply is an event ([nonblocking-design.md](nonblocking-design.md)).
 
 ### Data and memory

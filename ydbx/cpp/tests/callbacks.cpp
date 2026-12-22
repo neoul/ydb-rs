@@ -61,6 +61,13 @@ static Request on(RequestKind kind, const std::string &path) {
     return r;
 }
 
+// A request that registers at `path`.
+static Request reg(const ydbx::Registration &registration, const std::string &path) {
+    Request r = on(RequestKind::Register, path);
+    r.registration = registration;
+    return r;
+}
+
 // Serve the peers, as a loop does, until `done` is true, or 5 s.
 template <class F> static void serve_until(const std::vector<Peer *> &peers, F done) {
     const std::time_t end = std::time(nullptr) + 5;
@@ -110,24 +117,24 @@ int main() {
 
     // subscriptions: the reply, synced and the changes. Both subscriptions get a change.
     Seen sub, wide, bad;
-    p.claim("main", "/x");
-    ui.start(on(RequestKind::Subscribe, "/x/**"), note(sub));
-    ui.start(on(RequestKind::Subscribe, "/**"), note(wide));
+    p.register_("main", "/x", as_owner());
+    ui.start(reg(as_subscriber(), "/x/**"), note(sub));
+    ui.start(reg(as_subscriber(), "/**"), note(wide));
     serve_until(both(), [&] { return sub.synced == 1 && wide.synced == 1; });
     CHECK(sub.replies == 1 && sub.ok);
     p.merge("main", "/x/y", "7");
     serve_until(both(), [&] { return sub.changes == 1 && wide.changes == 1; });
     CHECK(sub.path == "/x/y" && sub.yaml.find('7') != std::string::npos);
-    ui.start(on(RequestKind::Subscribe, "bad"), note(bad));
+    ui.start(reg(as_subscriber(), "bad"), note(bad));
     serve_until(both(), [&] { return bad.replies == 1; });
     CHECK(!bad.ok && bad.code == "bad_value");
 
-    // a claim gets the calls at its path and below, and answers in the callback. The
-    // longer claim wins.
+    // an owner gets the calls at its path and below, and answers in the callback. The
+    // longer path wins.
     Seen svc, deep, call;
     svc.respond = deep.respond = true;
-    p.start(on(RequestKind::Claim, "/svc"), note(svc));
-    p.start(on(RequestKind::Claim, "/svc/deep"), note(deep));
+    p.start(reg(as_owner(), "/svc"), note(svc));
+    p.start(reg(as_owner(), "/svc/deep"), note(deep));
     serve_until(both(), [&] { return svc.replies == 1 && deep.replies == 1; });
     ui.start(on(RequestKind::Call, "/svc/reset"), note(call));
     serve_until(both(), [&] { return call.replies == 1; });
@@ -145,11 +152,10 @@ int main() {
     serve_until(both(), [&] { return svc.cancelled == 1 && call.replies == 3; });
     CHECK(svc.calls == 2 && call.code == "timeout");
 
-    // a claim with a refresh gets the refresh of a get
+    // an owner that handles refresh gets the refresh of a get
     Seen stats, read;
     stats.respond = true;
-    Request fresh = on(RequestKind::Claim, "/stats");
-    fresh.refresh = std::chrono::milliseconds(1);
+    Request fresh = reg(as_refresher(std::chrono::milliseconds(1)), "/stats");
     p.start(fresh, note(stats));
     serve_until(both(), [&] { return stats.replies == 1; });
     ui.start(on(RequestKind::Get, "/stats"), note(read));
@@ -158,7 +164,7 @@ int main() {
 
     // a call that no callback gets: the answer is no_handler at once
     Seen orphan;
-    p.claim("main", "/bare");
+    p.register_("main", "/bare", as_owner());
     ui.start(on(RequestKind::Call, "/bare"), note(orphan));
     serve_until(both(), [&] { return orphan.replies == 1; });
     CHECK(!orphan.ok && orphan.code == "no_handler");
@@ -168,7 +174,7 @@ int main() {
     ui.start(on(RequestKind::Get, "/x"), [&](Peer &peer, const Event &) {
         THROWS(peer.get("main", "/x"), ydbx::InCallback, "");
         THROWS(peer.merge("main", "/x", "1"), ydbx::InCallback, "");
-        THROWS(peer.subscribe("main", "/x"), ydbx::InCallback, "");
+        THROWS(peer.register_("main", "/x", as_subscriber()), ydbx::InCallback, "");
         THROWS(peer.serve(), ydbx::InCallback, "");
         THROWS(peer.poll(), ydbx::InCallback, "");
         peer.start(on(RequestKind::Get, "/x"));
@@ -218,30 +224,31 @@ int main() {
     ui.start(on(RequestKind::Get, "/x"), token(once));
     CHECK(!once.expired());
     serve_until(both(), [&] { return once.expired(); }); // after its reply
-    const std::uint64_t watch = ui.start(on(RequestKind::Subscribe, "/x/**"), token(kept));
-    ui.start(on(RequestKind::Subscribe, "bad"), token(gone));
+    const std::uint64_t watch = ui.start(reg(as_subscriber(), "/x/**"), token(kept));
+    ui.start(reg(as_subscriber(), "bad"), token(gone));
     serve_until(both(), [&] { return gone.expired(); }); // after a failed reply
     wait_readable(ui);
     ui.serve();
     CHECK(!kept.expired()); // a subscription stays after its reply
-    ui.unsubscribe(watch);
+    ui.unregister(watch);
     CHECK(kept.expired());
-    Request stop = on(RequestKind::Unsubscribe, "");
-    stop.sub = ui.start(on(RequestKind::Subscribe, "/x/**"), token(kept));
+    Request stop = on(RequestKind::Unregister, "");
+    stop.reg = ui.start(reg(as_subscriber(), "/x/**"), token(kept));
     ui.start(stop);
-    serve_until(both(), [&] { return kept.expired(); }); // after the unsubscribe
-    p.start(on(RequestKind::Claim, "/own"), token(kept));
+    serve_until(both(), [&] { return kept.expired(); }); // after the unregister
+    const std::uint64_t own = p.start(reg(as_owner(), "/own"), token(kept));
     wait_readable(p);
     p.serve();
-    CHECK(!kept.expired()); // a claim stays after its reply
-    p.unclaim("main", "/own");
+    CHECK(!kept.expired()); // an owner stays after its reply
+    p.unregister(own);
     CHECK(kept.expired());
-    // the reply of an unclaim without a callback goes to the Callback of the peer
+    // the reply of an unregister without a callback goes to the Callback of the peer
     Seen mine;
     p.set_callback(note(mine));
-    p.start(on(RequestKind::Claim, "/own"), token(kept));
-    p.start(on(RequestKind::Unclaim, "/own"));
-    serve_until(both(), [&] { return kept.expired(); }); // after the unclaim
+    Request end = on(RequestKind::Unregister, "");
+    end.reg = p.start(reg(as_owner(), "/own"), token(kept));
+    p.start(end);
+    serve_until(both(), [&] { return kept.expired(); }); // after the unregister
     CHECK(mine.replies == 1 && mine.ok);
     p.set_callback({});
     ui.set_callback(token(kept));

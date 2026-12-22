@@ -1,7 +1,10 @@
 # The configuration executor
 
 Status: proposal (2026-12-13). Not built. The owner chose a rule file apart from the YANG
-modules (approach A). The other points are a proposal.
+modules (approach A). On 2026-12-21 the owner decided how a change comes to the executor, and what
+it does after a failure (P2, P4 and P7). That design is in
+[change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
+of ydb-stack. The other points are a proposal.
 
 ## Intent
 
@@ -55,16 +58,19 @@ rules:
 
 ## Behavior
 
-- **Old values.** The executor keeps the data that it applied last. A delete notice has no
-  value, and `no ip address` needs the old values.
+- **Old values.** The change set of an `apply` has the old and the new values. `no ip address`
+  uses the old values.
 - **Order.** Deletes come first, lower nodes before upper nodes. Then the new and changed
   nodes follow, upper nodes first. Rules of the same depth run in the order of the file.
 - **A changed value** of a `set` rule runs `delete` with the old values, then `set`.
 - **Start.** The executor applies all of `running`. A command must be safe to run again. The
   executor does not remove what the device has and `running` does not have.
 - **Failure.** When the output of a command matches `error`, the executor stops the batch. It
-  records the failure. It does not undo the commands that ran, and `running` does not change
-  ([architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack, O2).
+  takes back the commands that ran: it runs the commands of the same changes with the old and
+  the new values swapped. Then it records the failure and replies to `apply` with an error that
+  has the output of the command.
+- **Revert.** When another program fails, the hub sends `revert`. The executor runs the commands
+  of the swapped change set.
 
 ## Values in a command line
 
@@ -103,29 +109,27 @@ executor:
 
 A later success at the same path replaces the entry.
 
-## A change in the hub
+## What the hub sends
 
-The hub sends one `notify` for each entry of an `edit`, with the value that was written. A
-`replace` of data that exists sends a delete and then a write. A `commit` uses `replace` for a
-changed value. Nothing tells where one `commit` ends. The executor needs that, to run one batch
-for one `commit`, and to join a delete and a write into one change. So the hub sends a new
-notice, `applied`, after the last change of each `edit` or `commit` to each subscriber that got
-one.
+The executor is an applier. The hub sends one `apply` for each `edit` or `commit`, with the
+difference. One `apply` is one batch. The executor needs no notice for the end of a batch
+([change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
+of ydb-stack).
 
 ## Proposals to confirm
 
-The owner chose approach A only. Each row that follows is a proposal of the writer. Confirm or
-change it before the work starts.
+The owner chose approach A, and P2, P4 and P7. Each other row is a proposal of the writer.
+Confirm or change it before the work starts.
 
 | # | Point | Proposal | Other choices |
 |---|---|---|---|
 | P1 | program | a new peer, `yexec`, with `--print` and `--exec` | a mode of `ypeer`, or a library that a daemon uses |
-| P2 | delete | the executor keeps the data that it applied last | the hub sends the old value with a delete |
+| P2 | old values | decided: the hub sends them in the change set | |
 | P3 | order | deletes first, lower nodes first. Then changes, upper nodes first. | an order that each rule gives, from its dependencies |
-| P4 | failure | stop the batch and record it. No undo. | undo commands in the rules, or continue with the next command |
-| P5 | results | `/executor/result` in `operational` | a notification, or the reply of `commit` ([architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack, O2) |
+| P4 | failure | decided: stop the batch, take back what ran, reply with an error | |
+| P5 | results | `/executor/result` in `operational`, also when the client gets the error | a notification |
 | P6 | values | refuse control characters and `?`. No shell reads a line. | an allowed pattern for each value |
-| P7 | end of a batch | the new notice `applied` from the hub | a quiet time after the last change |
+| P7 | end of a batch | decided: one `apply` is one batch | |
 
 ## Tests
 
@@ -135,9 +139,10 @@ use `--print` or a program that records its input, through a real hub.
 ## Remaining work
 
 - A `call` with CLI text from `gnmid` ([datastores.md](datastores.md), section 3). This design does
-  not say what the executor claims or how it answers.
+  not say what the executor owns or how it answers.
 - All of the design above.
-- Undo of commands, and what the client gets when a command fails (O2 of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack).
+- A command without a reverse, for example `reload`. The rules have no form for it.
+- The executor can refuse a value of P6 in a `check`, before a command runs. This is not designed.
 - A device that changes its configuration by itself. The executor does not read it back.
 - The order between two lists that depend on each other, for example a VLAN before an
   interface that uses it. The order of the rules in the file is the only control.

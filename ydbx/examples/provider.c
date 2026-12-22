@@ -32,7 +32,10 @@ int main(int argc, char **argv) {
     check(ydbx_connect(addr, &options, &peer), "connect");
 
     /* the data goes when this program goes */
-    check(ydbx_claim(peer, "main", "/demo", 0, YDBX_ON_LOST_REMOVE, 0), "claim");
+    ydbx_registration owner = {.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_CALL,
+                               .on_lost = "remove"};
+    uint64_t reg = 0;
+    check(ydbx_register(peer, "main", "/demo", &owner, &reg), "register");
     check(ydbx_merge(peer, "main", "/demo", "{level: 1}", 0), "merge");
     puts("ready");
     fflush(stdout);
