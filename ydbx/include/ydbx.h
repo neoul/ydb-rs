@@ -54,8 +54,8 @@ typedef enum {
     YDBX_QUEUE_FULL     /* the send queue is full. The connection is there: try again later */
 } ydbx_status;
 
-/* The state of an owner at its path. */
-typedef enum { YDBX_OWNER_WAITING = 0, YDBX_OWNER_FIRST } ydbx_owner_state;
+/* The state of an owner at its path. YDBX_OWNER_NONE: the event is not of the kind owner. */
+typedef enum { YDBX_OWNER_NONE = 0, YDBX_OWNER_WAITING, YDBX_OWNER_FIRST } ydbx_owner_state;
 
 /* What a peer does at a path. All fields 0 except `roles` is a usable registration. */
 typedef struct ydbx_registration {

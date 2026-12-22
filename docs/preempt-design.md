@@ -142,7 +142,7 @@ must write its data when it becomes the owner.
 
 | | Registration | Event |
 |---|---|---|
-| C | `ydbx_registration` has `uint32_t flags` with `YDBX_REG_NO_PREEMPT` | `YDBX_EVENT_OWNER`, members `reg` and `state` of `ydbx_event` (`YDBX_OWNER_FIRST`, `YDBX_OWNER_WAITING`) |
+| C | `ydbx_registration` has `uint32_t flags` with `YDBX_REG_NO_PREEMPT` | `YDBX_EVENT_OWNER`, members `reg` and `state` of `ydbx_event` (`YDBX_OWNER_FIRST`, `YDBX_OWNER_WAITING`. `YDBX_OWNER_NONE`, which is 0, is for the other kinds of event) |
 | C++ | `Registration::preempt` (default `true`) | `Kind::Owner`, `Event::reg`, `Event::state` (`OwnerState::First`, `OwnerState::Waiting`) |
 | Python | `register(..., preempt=True)` | `"owner"`, `Event.reg`, `Event.state` (`"first"`, `"waiting"`) |
 | Go | `Register(..., Registration{NoPreempt})` | `Owner`, `Event.Reg`, `Event.State` (`OwnerFirst`, `OwnerWaiting`) |

@@ -46,7 +46,8 @@ export type ErrorKind =
 // The values of ydbx.h are the positions in these lists.
 export const ON_LOST: readonly OnLost[] = ["remove", "stale", "keep"];
 // ydbx_owner_state
-export const OWNER_STATES: readonly OwnerState[] = ["waiting", "first"];
+// By ydbx_owner_state. 0 is no state.
+export const OWNER_STATES: readonly (OwnerState | null)[] = [null, "waiting", "first"];
 // YDBX_HANDLE_CALL and YDBX_HANDLE_REFRESH
 export const HANDLES: Readonly<Record<Handle, number>> = { call: 1, refresh: 2 };
 export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remove", "none"];

@@ -158,7 +158,7 @@ _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "r
 _REQUESTS = ["register", "unregister", "lock", "unlock", "commit", "discard", "validate",
              "edit", "event", "get", "call", "list_peers"]
 # in the order of `ydbx_owner_state`
-_OWNER_STATES = ["waiting", "first"]
+_OWNER_STATES = [None, "waiting", "first"]  # by ydbx_owner_state. 0 is no state.
 _HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH}
 
 
@@ -475,7 +475,7 @@ class Peer:
             Event(_KINDS[e.kind], e.reg, e.id, e.timeout_ms, _text(getattr(e, "from")),
                   _text(e.datastore), _text(e.path), _text(e.yaml), _text(e.code),
                   _text(e.message), Peer._reply(e.reply),
-                  _OWNER_STATES[e.state] if _KINDS[e.kind] == "owner" else None,
+                  _OWNER_STATES[e.state],
                   bool(e.more))
             for e in found.items[:found.count]
         ]

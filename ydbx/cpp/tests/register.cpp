@@ -46,6 +46,8 @@ int main() {
     p.merge("main", "/x/y", "1");
     auto e = next(ui, ydbx::Kind::Change);
     CHECK(e.reg == watch && e.path == "/x/y");
+    // only an event of the kind Owner has a state
+    CHECK(e.state == ydbx::OwnerState::None);
     THROWS(ui.merge("main", "/x/y", "2"), ydbx::Remote, "not_owner");
 
     // a call goes only to an owner that handles calls

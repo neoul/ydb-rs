@@ -101,7 +101,8 @@ template <class T, void (*Free)(T *)> using Owned = std::unique_ptr<T, Deleter<T
 
 enum class OnLost { Remove, Stale, Keep };
 // The state of an owner at its path: it waits behind another owner, or it is the first.
-enum class OwnerState { Waiting, First };
+// None: the event is not of the kind Owner.
+enum class OwnerState { None, Waiting, First };
 // None changes nothing, and the node must exist (RFC 6241 §7.2).
 enum class Op { Merge, Replace, Create, Delete, Remove, None };
 enum class Kind {
@@ -238,7 +239,7 @@ struct Event {
     std::optional<std::string> yaml;
     std::string code, message;
     std::optional<ydbx::Reply> reply; // of Kind::Reply
-    OwnerState state = OwnerState::Waiting; // of Kind::Owner, for `path` in `datastore`
+    OwnerState state = OwnerState::None; // of Kind::Owner, for `path` in `datastore`
     // of Kind::Change: `yaml` is a part of a change that is too large for one message, and
     // the next part comes after it. The change is complete with the first event that has
     // false here.

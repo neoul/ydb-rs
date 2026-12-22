@@ -129,6 +129,8 @@ const (
 type OwnerState int
 
 const (
+	// OwnerNone: the event is not of the kind Owner.
+	OwnerNone OwnerState = C.YDBX_OWNER_NONE
 	// OwnerWaiting: another owner with a higher priority, or an earlier one, is the first.
 	OwnerWaiting OwnerState = C.YDBX_OWNER_WAITING
 	// OwnerFirst: the peer owns the data at the path.
