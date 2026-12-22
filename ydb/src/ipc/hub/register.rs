@@ -50,6 +50,11 @@ impl Hub {
                 return Err(bad(format!("registration {reg} exists")));
             }
             self.known(&datastore)?;
+            // the subscription must not fail after the owner registration is there
+            let sub = match subscriber {
+                true => Some(self.checked_sub(conn, reg, &datastore, &path, tags)?),
+                false => None,
+            };
             if !owner {
                 let none = handles.is_empty() && on_lost.is_empty() && refresh_ms.is_none();
                 if !none || priority != 0 || !preempt || restore {
@@ -57,7 +62,7 @@ impl Hub {
                              `refresh_ms` are for the role `owner`";
                     return Err(bad(m));
                 }
-                return Ok(None);
+                return Ok((sub, None));
             }
             self.owner_only(&datastore)?;
             if handles.contains(&Handle::Check) || handles.contains(&Handle::Apply) {
@@ -76,11 +81,6 @@ impl Hub {
                     "the peer owns `{path}` with another registration"
                 )));
             }
-            if subscriber {
-                // the subscription must not fail after the owner registration is there
-                let pattern = path::parse_pattern(&path).map_err(bad)?;
-                self.in_schema(&datastore, &pattern)?;
-            }
             let on_lost = match on_lost.first() {
                 Some(LostMark::Remove) => OnLost::Remove,
                 Some(LostMark::Keep) => OnLost::Keep,
@@ -89,10 +89,10 @@ impl Hub {
             if refreshes && refresh_ms.is_none() {
                 return Err(bad("`refresh` in `handles` needs `refresh_ms`"));
             }
-            Ok(Some((p, on_lost, refresh_ms)))
+            Ok((sub, Some((p, on_lost, refresh_ms))))
         })();
-        let owner_reg = match checked {
-            Ok(owner_reg) => owner_reg,
+        let (sub, owner_reg) = match checked {
+            Ok(parts) => parts,
             Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
         };
         if let Some((p, on_lost, refresh_ms)) = owner_reg {
@@ -121,16 +121,16 @@ impl Hub {
             // The state of the owner comes before the reply. So a peer that registers
             // again knows the state when all the replies are there.
             self.tell_owners(out, told, now);
-            if !subscriber {
-                return self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
-            }
         }
+        let Some(sub) = sub else {
+            return self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
+        };
         let options = read::SubOptions {
             initial,
             tags,
             schema,
         };
-        self.subscribe(out, conn, id, reg, &datastore, &path, options, now);
+        self.subscribe(out, id, sub, &path, options, now);
     }
 
     /// End the registration `reg` of the connection: its owner registration and its subscription.
