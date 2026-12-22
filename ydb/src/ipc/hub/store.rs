@@ -154,6 +154,9 @@ pub(crate) trait Backend: Send {
         guard: Option<&Guard>,
         before: bool,
     ) -> Result<Vec<Done>, EditError>;
+    /// The content after `entries`. The datastore does not change: the entries are taken
+    /// back (docs/transaction-design.md).
+    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Value, EditError>;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
     /// All the content, each text as it is.
@@ -1001,6 +1004,37 @@ impl Backend for TreeStore {
                 Err(EditError::Invalid(m, d))
             }
             r => r,
+        }
+    }
+
+    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Value, EditError> {
+        for (kind, path, value) in entries {
+            if let (true, Some(v)) = (kind.has_payload(), value) {
+                self.refuse_state(path, v)?;
+            }
+        }
+        let root = self.db.root().clone();
+        let stale = self.stale.clone();
+        let version = self.version;
+        let settles = matches!(self.checks, Checks::Full { settles: true });
+        let mut r = self.apply(entries, None, None, before);
+        if matches!(self.checks, Checks::Full { .. }) {
+            r = r.and_then(|mut done| {
+                self.check_all(settles.then_some(&root), &mut done)?;
+                Ok(done)
+            });
+        }
+        let content = r.map(|_| self.content());
+        self.go_back(Back {
+            tree: Ok(root),
+            stale,
+            version,
+        });
+        match content {
+            Err(EditError::Bad(m, d)) if self.checks != Checks::None => {
+                Err(EditError::Invalid(m, d))
+            }
+            content => content,
         }
     }
 

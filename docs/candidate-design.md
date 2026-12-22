@@ -85,9 +85,6 @@ hub.
 
 ## Remaining work
 
-- The owner decided on 2026-12-22 that the candidate becomes a shared transaction
-  ([transaction-design.md](transaction-design.md)). The settings and the operations of this
-  document stay. Not built.
 - **A `commit` does not wait for the device (RFC 6241 §8.3.4.1).** The section says:
   - `commit` tells the device to implement the configuration in the candidate.
   - If the device cannot commit all of the changes, `running` MUST stay as it was.

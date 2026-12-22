@@ -10,6 +10,60 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Python, Go and Node give the changes to examine and to apply** (docs/transaction-design.md).
+  Python: `handles=["check", "apply"]`, the event kinds `"check"` and `"apply"`, `Event.old`,
+  `Event.new`, `Event.changes` (a list of `Delta`), and `timeout=` of `Peer.edit` and
+  `Peer.commit`. Go: `HandleCheck`, `HandleApply`, the kinds `Checked` and `Applied`, `Event.Old`,
+  `Event.New`, `Event.HasOld`, `Event.HasNew`, `Event.Changes` (`[]Delta`), `Peer.EditWithin` and
+  `Peer.CommitWithin`. Node: `handles: ["check", "apply"]`, the kinds `"check"` and `"apply"`,
+  `old`, `new`, `changes`, and `timeoutMs` of `edit`, `merge` and `commit`.
+
+- **`libydbx`, C and C++ give the changes to examine and to apply** (docs/transaction-design.md), ABI 11.
+  C: `YDBX_HANDLE_CHECK` and `YDBX_HANDLE_APPLY` in `handles`, the events `YDBX_EVENT_CHECK` and
+  `YDBX_EVENT_APPLY` with the members `old_yaml`, `new_yaml`, `deltas` and `delta_count` of
+  `ydbx_event`, `ydbx_delta`, `ydbx_edit_within` and `ydbx_commit_within`. `timeout_ms` of a
+  `ydbx_request` is also the time of the owners for `YDBX_REQ_EDIT` and `YDBX_REQ_COMMIT`.
+  `ydbx_serve` answers a check or an apply that no function gets with `no_handler`. C++:
+  `Registration::handle_check` and `handle_apply`, `Kind::Check` and `Kind::Apply`, `Delta`,
+  `Event::old_yaml`, `Event::new_yaml`, `Event::deltas`, and a `timeout` of `Peer::edit` and
+  `Peer::commit`.
+
+- **`Peer` gives a program the changes to examine and to apply** (docs/transaction-design.md).
+  `Handle::Check` and `Handle::Apply` in a `Registration` ask for them. The program gets
+  `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`: the request to answer with
+  `Peer::respond` or `Peer::respond_error`, the content at the path of the registration before
+  and after the change (`old`, `new`), and the list of their differences (`changes`, with
+  `Delta`: `op`, `path`, `old`, `new`). When the hub takes a change back, the program gets
+  `Incoming::Apply` again, with `old` and `new` the other way. `EditOptions::timeout`,
+  `Peer::commit_within`, and `timeout` of `Request::Edit` and `Request::Commit` give the time
+  that the owners have.
+
+- **`ypeer apply PATH COMMAND [--check COMMAND]`** (docs/transaction-design.md). It owns `PATH` and runs
+  `COMMAND` for each change. The input of the command is YAML with `old` and `new`, the content
+  at `PATH` before and after the change. Status 0 accepts the change. Another status refuses it
+  with the first line of stderr. When the hub takes a change back, `COMMAND` runs again with the
+  two contents the other way. `-T MS` of `ypeer merge`, `delete`, `remove` and `commit` is the
+  time that the owners have.
+
+- **The owners of a path examine and apply a change before the datastore has it**
+  (docs/transaction-design.md). In a datastore with `write_permission=any` and a schema, an owner
+  registers with `check` or `apply` in `handles`. An `edit` with all its entries, or a `commit`
+  into the datastore, is then one change. The hub sends `check` to each owner that examines,
+  then `apply` to the owners that apply, the highest `priority` first. Each request has the
+  content at the path of the owner before and after the change (`old`, `new`), with the tags of
+  the schema. The tag `!ydb!presence` marks a container with presence. A member of another module
+  than the node above it has the name of its module. When each owner answered
+  `ok`, the datastore changes and the client gets its reply. After an error, the owners that
+  applied get `apply` with `old` and `new` the other way, and the client gets the error of the
+  owner. An owner that does not answer in the time gives `timeout`, and an owner whose
+  connection ends gives `owner_lost`. Another change of the datastore, and a `lock` of it,
+  during the change is `in_use`. A `check` or an `apply` that is larger than the largest message
+  of an owner is `bad_value`. The peer that sends the change is not asked.
+
+- **`yhub --txn-timeout MS` and `timeout_ms` of an `edit` and a `commit`** (docs/transaction-design.md).
+  The time that the owners of a path have to examine and apply a change: 4000 by default, 1 to
+  60000. Another value is `bad_value`, and the hub does not start with one.
+
 - **`register` and `unregister`** (docs/register-design.md). One operation of the hub says what a
   peer does at a path: the roles `subscriber` and `owner`, and the requests that an owner answers
   (`handles`: `call`, `refresh`). `Peer::register` takes a `Registration` and returns the number
@@ -264,6 +318,21 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+
+- **A request of `Peer.start` (Python) and `Peer.Start` (Go) for an edit or a commit has no time
+  of 5 s.** Without a `timeout`, the owners have the time of the hub. In Python, the default
+  `timeout` of `Peer.start` is `None`: a `"get"` and a `"call"` keep 5 s.
+
+- **`ydbx_request_init` sets `timeout_ms` to 0 for `YDBX_REQ_EDIT` and `YDBX_REQ_COMMIT`**, which is
+  the time of the hub. The other kinds keep 5000. In C++, `Request::timeout` is an optional
+  value: none is 5 s for `Get` and `Call`, and the time of the hub for `Edit` and `Commit`.
+  The ABI version of `libydbx` is 10: `ydbx_event` has more members at its end.
+
+- **An owner registers in a datastore with `write_permission=any`** (docs/transaction-design.md). The
+  error "has no owners" is gone. There the owner answers a `call` at its path, and it does not
+  keep another peer from a write. It gets no `owner` notice. `refresh` in `handles`,
+  `refresh_ms`, `on_lost` and `preempt: false` are `bad_value` there. A `call` at a
+  path without an owner is `no_owner`, not `bad_value`.
 
 - **A notice has the key `reg`** in place of `sub`. `Incoming::Change`, `Event`, `Stale` and
   `Synced` have the field `reg`. The notice `owner` has `state` (`first` or `waiting`) in place of

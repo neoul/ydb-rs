@@ -331,6 +331,9 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen", "carrier-pigeon://x"],
         &["--max-frame", "10"],
         &["--max-frame", "33554433"],
+        &["--txn-timeout", "soon"],
+        &["--txn-timeout", "0"],
+        &["--txn-timeout", "60001"],
     ] {
         let o = run(args);
         assert!(!o.status.success(), "{args:?} succeeded");
@@ -341,7 +344,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
     }
     assert!(run(&["--help"]).status.success());
     // an option with a good value starts the hub
-    let _h = hub(&d, &["--preempt-grace", "0"]);
+    let _h = hub(&d, &["--preempt-grace", "0", "--txn-timeout", "60000"]);
     let o = run(&["--listen", &d.sock()]);
     assert!(!o.status.success(), "the address is taken");
 }
@@ -799,4 +802,231 @@ fn ypeer_provide_replaces_the_data_with_the_output() {
     assert!(!err(&o).contains("unrefreshed"), "{}", err(&o));
     let _ = s.kill();
     let _ = s.wait();
+}
+
+/// A hub with the datastore `running`, which each peer writes, its candidate, and the
+/// module `t` (docs/transaction-design.md).
+fn apply_hub(d: &Dir) -> Hub {
+    let file = d.path("t.yang");
+    std::fs::write(
+        &file,
+        "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; }
+           list port { key name; leaf name { type string; } leaf-list tag { type string; } } } }",
+    )
+    .unwrap();
+    let schema = format!("device={}", file.display());
+    let settings = "schema=device,write_permission=any,content=config";
+    let running = format!("running:{settings}");
+    let candidate = format!("candidate:{settings},commit_to=running");
+    hub(d, &["--schema", &schema, "-D", &running, "-D", &candidate])
+}
+
+/// `ypeer apply` with `args`, as a program that runs.
+fn applier(d: &Dir, args: &[&str]) -> Child {
+    let c = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "apply"])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    c
+}
+
+fn stop(mut c: Child) {
+    let _ = c.kill();
+    let _ = c.wait();
+}
+
+#[test]
+fn ypeer_apply_runs_its_command_for_a_change() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("cat >> {0}; echo end >> {0}", log.display());
+    let a = applier(&d, &["/sys", &command]);
+    // content that is new has no old content
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text, "new:\n  level: 5\nend\n");
+    let o = peer(&d, &["merge", "/sys/level", "6"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.ends_with("old:\n  level: 5\nnew:\n  level: 6\nend\n"),
+        "{text}"
+    );
+    assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "6");
+    // content that goes has no new content
+    let o = peer(&d, &["delete", "/sys/level"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.ends_with("end\nold:\n  level: 6\nend\n"), "{text}");
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_answers_the_error_of_a_command_that_fails() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let a = applier(
+        &d,
+        &[
+            "/sys",
+            "echo 'the fan is broken' >&2; echo more >&2; exit 3",
+        ],
+    );
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    assert!(
+        e.contains("invalid") && e.contains("the fan is broken"),
+        "{e}"
+    );
+    assert!(!e.contains("more"), "{e}");
+    assert!(!peer(&d, &["get", "/sys/level"]).status.success());
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_runs_its_check_command_before_the_command() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("echo applied >> {}", log.display());
+    let check = "if grep -q 'level: 9'; then echo 'no nine' >&2; exit 1; fi";
+    let a = applier(&d, &["/sys", &command, "--check", check]);
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["merge", "/sys/level", "9"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("no nine"), "{}", err(&o));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "applied\n");
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_runs_its_command_again_with_the_content_the_other_way() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("cat >> {0}; echo end >> {0}", log.display());
+    let first = applier(&d, &["/sys", &command, "--priority", "10"]);
+    let last = applier(&d, &["/sys", "exit 1", "--priority", "1"]);
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(!o.status.success());
+    // the hub takes the change back: the command runs again, with the new content as old
+    let want = "new:\n  level: 5\nend\nold:\n  level: 5\nend\n";
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text == want {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(text, want);
+    stop(first);
+    stop(last);
+}
+
+#[test]
+fn ypeer_merge_and_commit_take_a_time_limit_for_the_owners() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let a = applier(&d, &["/sys", "sleep 0.7"]);
+    let o = peer(&d, &["-T", "100", "merge", "/sys/level", "5"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("timeout"), "{}", err(&o));
+    std::thread::sleep(Duration::from_millis(1500));
+    let o = peer(&d, &["-T", "5000", "merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["-T", "0", "merge", "/sys/level", "6"]);
+    assert!(err(&o).contains("bad_value"), "{}", err(&o));
+    // a commit
+    let o = peer(&d, &["-D", "candidate", "merge", "/sys/level", "7"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["-D", "candidate", "-T", "100", "commit"]);
+    assert!(err(&o).contains("timeout"), "{}", err(&o));
+    std::thread::sleep(Duration::from_millis(1500));
+    let o = peer(&d, &["-D", "candidate", "-T", "5000", "commit"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        out(&peer(&d, &["-D", "running", "get", "/sys/level"])).trim(),
+        "7"
+    );
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_needs_a_path_and_a_command() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    for args in [&["apply"][..], &["apply", "/sys"]] {
+        let o = peer(&d, args);
+        assert!(!o.status.success(), "{args:?}");
+        assert!(err(&o).contains("apply needs"), "{}", err(&o));
+    }
+    // a datastore without a schema has no owners that apply
+    let o = peer(&d, &["-D", "candidate", "apply", "/nothing", "true"]);
+    assert!(err(&o).contains("bad_value"), "{}", err(&o));
+}
+
+#[test]
+fn ypeer_apply_gives_a_value_with_members_below_its_name() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("cat >> {}", log.display());
+    let a = applier(&d, &["/sys", &command]);
+    // a list entry with one member: `new: name: a` in one line is not YAML
+    let o = peer(&d, &["merge", "/sys/port[name=a]", "{name: a}"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text, "new:\n  port:\n    - name: a\n");
+    std::fs::remove_file(&log).unwrap();
+    let o = peer(&d, &["merge", "/sys/port[name=b]", "{name: b, tag: [x]}"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.starts_with("old:\n  port:\n    - name: a\nnew:\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("    - name: b\n      tag:\n        - x\n"),
+        "{text}"
+    );
+    // an owner of a leaf gets a value of one line after the name
+    std::fs::remove_file(&log).unwrap();
+    let leaf = applier(&d, &["/sys/level", &command]);
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["merge", "/sys/level", "6"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("old: 5\nnew: 6\n"), "{text}");
+    stop(leaf);
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_answers_when_its_command_leaves_a_process_that_runs() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    // the process in the background keeps the pipes of the command open
+    let a = applier(&d, &["/sys", "sleep 6 &"]);
+    let begin = std::time::Instant::now();
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        begin.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        begin.elapsed()
+    );
+    // and the program serves the next change
+    let o = peer(&d, &["merge", "/sys/level", "6"]);
+    assert!(o.status.success(), "{}", err(&o));
+    stop(a);
 }

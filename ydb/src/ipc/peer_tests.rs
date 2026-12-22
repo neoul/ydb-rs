@@ -912,6 +912,95 @@ fn a_owner_made_again_keeps_its_refresh() {
     );
 }
 
+#[test]
+fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
+    let (l, addr) = listen("apply-contents");
+    let ask = |id: u64, op: Operation| Message::Request {
+        id: Some(id),
+        from: Some("hub".into()),
+        op,
+    };
+    let tagged = |tag: &str, v: Value| Value::Tagged(tag.into(), Box::new(v));
+    let entry = |name: &str| Value::Map(vec![("name".into(), Value::scalar(name))]);
+    let content = |names: &[&str], log: bool| {
+        let list = Value::List(names.iter().map(|n| entry(n)).collect());
+        let mut m = vec![("port".to_owned(), tagged("!ydb!list:name", list))];
+        if log {
+            let level = Value::Map(vec![("level".into(), Value::scalar("3"))]);
+            m.push(("log".into(), tagged("!ydb!presence", level)));
+        }
+        Value::Map(m)
+    };
+    let apply = move |old: Option<Value>, new: Option<Value>| Operation::Apply {
+        reg: 1,
+        datastore: "running".into(),
+        path: "/t:a".into(),
+        timeout_ms: 1000,
+        old,
+        new,
+    };
+    let (was, now) = (content(&["p1"], false), content(&["p1", "p2"], true));
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT);
+        c.send(&ask(6, apply(Some(was.clone()), Some(now.clone()))));
+        // the hub takes the change back: the two contents the other way
+        c.send(&ask(7, apply(Some(now.clone()), Some(was))));
+        // content that goes
+        c.send(&ask(8, apply(Some(now), None)));
+        c
+    });
+    let mut p = again(&addr);
+    let registration = Registration {
+        handles: vec![Handle::Apply],
+        ..Registration::owner(0)
+    };
+    p.register("running", "/a", registration).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        assert!(Instant::now() < end, "{seen:?}");
+        let got = p.poll(Duration::from_millis(20)).unwrap();
+        seen.extend(got.into_iter().filter_map(|i| match i {
+            Incoming::Apply(c) => Some(c),
+            _ => None,
+        }));
+    }
+    let _c = hub.join().unwrap();
+    let entries = |c: &IncomingChange| -> Vec<(DeltaOp, String)> {
+        c.changes.iter().map(|d| (d.op, d.path.clone())).collect()
+    };
+    let (first, back, gone) = (&seen[0], &seen[1], &seen[2]);
+    // the request has the path of the registration, and the entries that of the hub
+    assert_eq!((first.request.id, first.request.path.as_str()), (6, "/a"));
+    let old = first.old.as_deref().unwrap();
+    let new = first.new.as_deref().unwrap();
+    assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
+    assert_eq!(
+        value_of(new).unwrap(),
+        value_of("{port: [{name: p1}, {name: p2}], log: {level: 3}}").unwrap()
+    );
+    assert_eq!(
+        entries(first),
+        [
+            (DeltaOp::Created, "/t:a/port[name=p2]".to_owned()),
+            (DeltaOp::Created, "/t:a/log".to_owned()),
+        ]
+    );
+    // a change that the hub takes back is an event of its own
+    assert_eq!((&back.old, &back.new), (&first.new, &first.old));
+    assert_eq!(
+        entries(back),
+        [
+            (DeltaOp::Deleted, "/t:a/port[name=p2]".to_owned()),
+            (DeltaOp::Deleted, "/t:a/log".to_owned()),
+        ]
+    );
+    assert_eq!(gone.new, None);
+    assert!(entries(gone).iter().all(|(op, _)| *op == DeltaOp::Deleted));
+}
+
 // The payloads of `get_library` and `get_module` (docs/yang-library-design.md).
 
 fn payload(yaml: &str) -> Option<Value> {

@@ -15,6 +15,8 @@ mod refresh;
 
 #[path = "register_tests.rs"]
 mod register;
+#[path = "txn_tests.rs"]
+mod txn;
 
 struct Sim {
     hub: Hub,
@@ -173,7 +175,7 @@ impl Sim {
             match o {
                 Out::Send(c, b) => {
                     let text = std::str::from_utf8(&b).unwrap();
-                    let m = Message::from_text(text, &Limits::default().with_tags())
+                    let m = Message::from_text(text, &Limits::default().with_owner_tags())
                         .unwrap_or_else(|e| panic!("hub sent {text:?}: {}", e.message));
                     self.inbox.entry(c).or_default().push_back(m);
                 }
@@ -495,6 +497,7 @@ fn merge(path: &str, yaml: &str) -> Change {
 
 fn edit(datastore: &str, edits: Vec<Change>, ignore: bool) -> Operation {
     Operation::Edit {
+        timeout_ms: None,
         before: false,
         if_version: None,
         datastore: datastore.into(),
@@ -1712,17 +1715,8 @@ fn each_peer_writes_an_any_datastore_and_the_others_see_it() {
 }
 
 #[test]
-fn owner_event_and_call_are_only_for_owner_datastores() {
+fn an_event_is_only_for_owner_datastores_and_a_call_needs_an_owner() {
     let (mut s, a, _) = shared();
-    let owner_reg = own(Own {
-        datastore: "running".into(),
-        path: "/sys".into(),
-        priority: 0,
-        on_lost: OnLost::Stale,
-        preempt: true,
-        restore: false,
-        refresh_ms: None,
-    });
     let end_owner = disown("running", "/sys");
     let event = Operation::Event {
         datastore: "running".into(),
@@ -1736,10 +1730,12 @@ fn owner_event_and_call_are_only_for_owner_datastores() {
         timeout_ms: None,
         payload: None,
     };
-    for (id, op) in [(1, owner_reg), (2, end_owner), (3, event), (4, call)] {
+    for (id, op) in [(2, end_owner), (3, event)] {
         s.ask(a, Some(id), op);
         assert_eq!(s.ack_err(a, id), Code::BadValue);
     }
+    s.ask(a, Some(4), call);
+    assert_eq!(s.ack_err(a, 4), Code::NoOwner);
 }
 
 #[test]
@@ -3610,6 +3606,7 @@ fn edit_before(edits: Vec<Change>, before: bool) -> Operation {
         unreachable!()
     };
     Operation::Edit {
+        timeout_ms: None,
         datastore,
         edits,
         ack,

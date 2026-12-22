@@ -71,7 +71,7 @@ const BOTH: &[RegRole] = &[RegRole::Subscriber, RegRole::Owner];
 
 impl Sim {
     /// The numbers of the notices that wait for `c`, up to `synced`.
-    fn notices_to_synced(&mut self, c: u64) -> Vec<u64> {
+    pub(super) fn notices_to_synced(&mut self, c: u64) -> Vec<u64> {
         let mut subs = Vec::new();
         loop {
             match self.take(c) {
@@ -210,9 +210,13 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         // an owner has a fixed path
         reg(2, "/a/*", OWNER),
         reg(2, "/a/**", BOTH),
-        // an `any` datastore has no owners
-        with(reg(2, "/a", OWNER), |f| f.datastore = "cfg".into()),
+        // a datastore that the hub does not have
         reg(2, "/a", OWNER).tap_datastore("nowhere"),
+        // the fields for the data of an owner, in a datastore that each peer writes
+        with(reg(2, "/a", OWNER), |f| {
+            f.datastore = "cfg".into();
+            f.preempt = false;
+        }),
         // the fields of an owner, without `owner`
         with(reg(2, "/a", SUBSCRIBER), |f| f.handles = vec![Handle::Call]),
         with(reg(2, "/a", SUBSCRIBER), |f| f.priority = 1),
@@ -222,9 +226,10 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         with(reg(2, "/a", SUBSCRIBER), |f| f.preempt = false),
         with(reg(2, "/a", SUBSCRIBER), |f| f.restore = true),
         with(reg(2, "/a", SUBSCRIBER), |f| f.refresh_ms = Some(5)),
-        // not built yet (docs/register-design.md)
+        // `check` and `apply` are not for a datastore that only the owner writes
         with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Check]),
         with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Apply]),
+        // not built yet (docs/register-design.md)
         with(reg(2, "/a", OWNER), |f| f.on_lost = vec![LostMark::Refuse]),
         // `refresh_ms` is for an owner that handles `refresh`
         with(reg(2, "/a", OWNER), |f| f.refresh_ms = Some(5)),

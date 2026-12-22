@@ -1,6 +1,8 @@
 export type OnLost = "remove" | "stale" | "keep";
-// A request that an owner answers: an event of the kind "call" or "refresh".
-export type Handle = "call" | "refresh";
+// A request that an owner answers: an event of the kind "call", "refresh", "check" or
+// "apply". "check" and "apply" are for a datastore that each peer writes and that has a
+// schema (docs/transaction-design.md).
+export type Handle = "call" | "refresh" | "check" | "apply";
 // The state of an owner at its path: it waits behind another owner, or it is the first.
 export type OwnerState = "waiting" | "first";
 
@@ -33,10 +35,12 @@ export interface Registration {
 export type Op = "merge" | "replace" | "create" | "delete" | "remove" | "none";
 // "lost" and "connected" come only with the option `reconnect`. "owner" tells the state of
 // an owner registration of the peer. "refresh" asks for fresh data: write it, then respond
-// (docs/pull-read-design.md).
+// (docs/pull-read-design.md). "check" and "apply" are a change at the path of an owner,
+// before the datastore has it: examine it or apply it, then respond (docs/transaction-design.md).
 export type Kind =
   | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
-  | "owner" | "refresh";
+  | "owner" | "refresh" | "check" | "apply";
+export type DeltaOp = "created" | "modified" | "deleted";
 // "in_callback" comes only from the C library: the package does not use callbacks.
 // "queue_full": the send queue of the peer is full. The connection is there: try again later.
 export type ErrorKind =
@@ -49,12 +53,13 @@ export const ON_LOST: readonly OnLost[] = ["remove", "stale", "keep"];
 // By ydbx_owner_state. 0 is no state.
 export const OWNER_STATES: readonly (OwnerState | null)[] = [null, "waiting", "first"];
 // YDBX_HANDLE_CALL and YDBX_HANDLE_REFRESH
-export const HANDLES: Readonly<Record<Handle, number>> = { call: 1, refresh: 2 };
+export const HANDLES: Readonly<Record<Handle, number>> = { call: 1, refresh: 2, check: 4, apply: 8 };
+export const DELTA_OPS: readonly DeltaOp[] = ["created", "modified", "deleted"];
 export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remove", "none"];
 // null: the reply to a request, which is no event
 export const KINDS: readonly (Kind | null)[] = [
   "change", "event", "stale", "synced", "call", "cancelled", "error", null, "lost", "connected",
-  "owner", "refresh",
+  "owner", "refresh", "check", "apply",
 ];
 // ydbx_request_kind
 export const REQUESTS: readonly string[] = [
@@ -83,6 +88,18 @@ export interface Options {
 export interface EditOptions {
   ifVersion?: string;
   ignoreNotOwner?: boolean;
+  // The time that the owners have to examine and to apply the change, 1 or more
+  // (docs/transaction-design.md). Without it, they have the time of the hub.
+  timeoutMs?: number;
+}
+
+// One entry of a change that an owner examines or applies: a leaf, an entry of a leaf-list
+// or of a list, or a container with presence.
+export interface Delta {
+  op: DeltaOp;
+  path: string; // the full path of the entry
+  old: string | null; // the value before the change. null for "created"
+  new: string | null; // the value after the change. null for "deleted"
 }
 
 export interface Change {
@@ -117,6 +134,12 @@ export interface Event {
   // and the next part comes after it. The change is complete with the first event that
   // has false here.
   more: boolean;
+  // of the kinds "check" and "apply": the content at the path of the registration before
+  // and after the change (null is no content), and the differences of the two. If a change
+  // fails at another owner, a second "apply" has `old` and `new` the other way.
+  old: string | null;
+  new: string | null;
+  changes: Delta[];
 }
 
 export interface Datastore {

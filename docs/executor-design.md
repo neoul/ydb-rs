@@ -58,7 +58,8 @@ rules:
 
 ## Behavior
 
-- **Old values.** The change set of an `apply` has the old and the new values. `no ip address`
+- **Old values.** An `apply` has the old and the new content, and the library gives their
+  differences. `no ip address`
   uses the old values.
 - **Order.** Deletes come first, lower nodes before upper nodes. Then the new and changed
   nodes follow, upper nodes first. Rules of the same depth run in the order of the file.
@@ -69,8 +70,8 @@ rules:
   takes back the commands that ran: it runs the commands of the same changes with the old and
   the new values swapped. Then it records the failure and replies to `apply` with an error that
   has the output of the command.
-- **Revert.** When another program fails, the hub sends `revert`. The executor runs the commands
-  of the swapped change set.
+- **A change that the hub takes back.** When another program fails, the hub sends `apply` with
+  the old and the new content the other way. The executor handles it as each other `apply`.
 
 ## Values in a command line
 
@@ -124,7 +125,7 @@ Confirm or change it before the work starts.
 | # | Point | Proposal | Other choices |
 |---|---|---|---|
 | P1 | program | a new peer, `yexec`, with `--print` and `--exec` | a mode of `ypeer`, or a library that a daemon uses |
-| P2 | old values | decided: the hub sends them in the change set | |
+| P2 | old values | decided: the hub sends the old and the new content | |
 | P3 | order | deletes first, lower nodes first. Then changes, upper nodes first. | an order that each rule gives, from its dependencies |
 | P4 | failure | decided: stop the batch, take back what ran, reply with an error | |
 | P5 | results | `/executor/result` in `operational`, also when the client gets the error | a notification |

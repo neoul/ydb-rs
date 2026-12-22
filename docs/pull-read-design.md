@@ -93,7 +93,8 @@ The code is in `ydb/src/ipc/hub/refresh.rs`.
   of a refresh that a `get` caused, as each other change.
 - **The local data of a peer** (`Peer::read`) does not cause a refresh. Its reads do not go
   to the hub.
-- An `any` datastore has no owners, so it has no refresh.
+- An owner in an `any` datastore has no data of its own, so it has no refresh
+  ([any-datastore-design.md](any-datastore-design.md)).
 
 ## Remaining work
 

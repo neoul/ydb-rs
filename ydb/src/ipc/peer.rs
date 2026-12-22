@@ -18,6 +18,7 @@ use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
+use super::delta;
 use super::hub::path;
 use super::local::{Local, Refused};
 use super::message::{Code, Message, Notice, Reply};
@@ -165,9 +166,58 @@ pub struct IncomingCall {
     pub payload: Option<String>,
 }
 
+/// What happens to the node of a [`Delta`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeltaOp {
+    /// The node is new.
+    Created,
+    /// The node has another value.
+    Modified,
+    /// The node goes away.
+    Deleted,
+}
+
+/// One entry of a change that an owner examines or applies: a leaf, an entry of a
+/// leaf-list, an entry of a list or a presence container (docs/transaction-design.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delta {
+    /// What happens to the node.
+    pub op: DeltaOp,
+    /// The path of the node.
+    pub path: String,
+    /// The value before as YAML. `None` for [`DeltaOp::Created`].
+    pub old: Option<String>,
+    /// The value after as YAML. `None` for [`DeltaOp::Deleted`].
+    pub new: Option<String>,
+}
+
+/// A change that an owner examines ([`Incoming::Check`]) or applies ([`Incoming::Apply`]).
+/// Answer `request` with [`Peer::respond`] or [`Peer::respond_error`]
+/// (docs/transaction-design.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingChange {
+    /// The request to answer. Its `path` is the path of the registration.
+    pub request: IncomingCall,
+    /// The content at the path of the registration before the change, as YAML. `None` is
+    /// no content.
+    pub old: Option<String>,
+    /// The content there after the change, as YAML. `None` is no content.
+    pub new: Option<String>,
+    /// The differences between `old` and `new`, which the library computes: the entries
+    /// that delete first, a lower node before an upper node, then the other entries.
+    pub changes: Vec<Delta>,
+}
+
 /// What the hub sends that no call was waiting for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Incoming {
+    /// The hub asks the owner if a change is good. The owner changes nothing. A
+    /// registration with [`Handle::Check`] gets it.
+    Check(IncomingChange),
+    /// The hub asks the owner to apply a change. A registration with [`Handle::Apply`] gets
+    /// it. If the change fails at another owner, the hub sends a second one with `old` and
+    /// `new` the other way, which takes the change back.
+    Apply(IncomingChange),
     /// A change under a registration with the role `subscriber`.
     Change {
         /// The registration (the number [`Peer::register`] returned).
@@ -259,6 +309,12 @@ pub enum Handle {
     /// A request for fresh data before a `get`: the peer gets [`Incoming::Refresh`]
     /// (docs/pull-read-design.md).
     Refresh,
+    /// A change at the path or below it, before the datastore has it: the peer gets
+    /// [`Incoming::Check`] and says if the change is good (docs/transaction-design.md).
+    Check,
+    /// A change at the path or below it, before the datastore has it: the peer gets
+    /// [`Incoming::Apply`] and applies it.
+    Apply,
 }
 
 /// What a peer does at a path: the argument of [`Peer::register`]
@@ -362,6 +418,8 @@ pub enum Request {
     Commit {
         /// The candidate datastore.
         datastore: String,
+        /// As `timeout` of [`EditOptions`].
+        timeout: Option<Duration>,
     },
     /// [`Peer::discard`].
     Discard {
@@ -386,6 +444,8 @@ pub enum Request {
         /// Judge each change against the datastore before the edit (RFC 6241 §7.2,
         /// docs/ipc-design.md).
         before: bool,
+        /// As `timeout` of [`EditOptions`].
+        timeout: Option<Duration>,
     },
     /// [`Peer::event`].
     Event {
@@ -525,6 +585,8 @@ impl RegRecord {
         let handle = |h: &Handle| match h {
             Handle::Call => op::Handle::Call,
             Handle::Refresh => op::Handle::Refresh,
+            Handle::Check => op::Handle::Check,
+            Handle::Apply => op::Handle::Apply,
         };
         let on_lost = match r.on_lost {
             // the default of the wire
@@ -599,6 +661,9 @@ pub struct EditOptions {
     /// for `<edit-config>`. For example, a `delete` after a `replace` of its parent finds
     /// the node that was there (docs/ipc-design.md).
     pub before: bool,
+    /// The time that the owners of the paths have to examine and apply the change, 1 ms
+    /// to 60 s (docs/transaction-design.md). `None`: the time of the hub.
+    pub timeout: Option<Duration>,
 }
 
 /// The answer of [`Peer::get`].
@@ -941,6 +1006,7 @@ impl Peer {
                 payload: held,
             };
             let op = Operation::Edit {
+                timeout_ms: None,
                 datastore: c.datastore.clone(),
                 edits: vec![change],
                 ack: Ack::Back2Back,
@@ -1171,7 +1237,7 @@ impl Peer {
             self.last_heard = Instant::now();
             let text = std::str::from_utf8(&r)
                 .map_err(|_| Error::Protocol("the hub sent text that is not UTF-8".into()))?;
-            match Message::from_text(text, &wire::Limits::frame(self.max_frame).with_tags()) {
+            match Message::from_text(text, &wire::Limits::frame(self.max_frame).with_owner_tags()) {
                 Ok(Message::Session(Session::Ping { .. })) => {}
                 Ok(m) => out.push(m),
                 Err(e) => return Err(Error::Protocol(e.message)),
@@ -1292,6 +1358,14 @@ impl Peer {
                 timeout_ms,
                 payload: None,
             }),
+            Message::Request {
+                id: Some(id),
+                from,
+                op: op @ (Operation::Check { .. } | Operation::Apply { .. }),
+            } => match self.change(from.unwrap_or_default(), id, op) {
+                Some(i) => i,
+                None => return,
+            },
             Message::Request {
                 from,
                 op: Operation::Cancel { target },
@@ -1686,6 +1760,16 @@ impl Peer {
     pub fn commit(&mut self, candidate: &str) -> Result<()> {
         self.run(Request::Commit {
             datastore: candidate.into(),
+            timeout: None,
+        })
+    }
+
+    /// Like [`Peer::commit`]. The owners of the paths have `timeout` to examine and apply
+    /// the change, 1 ms to 60 s (docs/transaction-design.md).
+    pub fn commit_within(&mut self, candidate: &str, timeout: Duration) -> Result<()> {
+        self.run(Request::Commit {
+            datastore: candidate.into(),
+            timeout: Some(timeout),
         })
     }
 
@@ -1716,6 +1800,7 @@ impl Peer {
             ignore,
             if_version: if_version.map(str::to_owned),
             before: false,
+            timeout: None,
         })
     }
 
@@ -1780,6 +1865,7 @@ impl Peer {
             ignore: options.ignore,
             if_version: options.if_version.clone(),
             before: options.before,
+            timeout: options.timeout,
         })
     }
 
@@ -1860,6 +1946,57 @@ impl Peer {
             Answer::Call(reply) => Ok(reply),
             _ => Err(Error::Protocol("`call` answered without a reply".into())),
         }
+    }
+
+    /// The event for `op`, which is a `check` or an `apply` of the hub with the request id
+    /// `id`.
+    fn change(&mut self, from: String, id: u64, op: Operation) -> Option<Incoming> {
+        let check = matches!(op, Operation::Check { .. });
+        let (Operation::Check {
+            reg,
+            datastore,
+            path,
+            timeout_ms,
+            old,
+            new,
+        }
+        | Operation::Apply {
+            reg,
+            datastore,
+            path,
+            timeout_ms,
+            old,
+            new,
+        }) = op
+        else {
+            return None;
+        };
+        // the entries have the path of the hub, and the request that of the registration
+        let changes = match crate::Path::parse(&path) {
+            Ok(at) => deltas_of(&delta::deltas(&at, old.as_ref(), new.as_ref())),
+            Err(_) => Vec::new(),
+        };
+        let registered = self.regs.iter().find(|r| r.reg == reg);
+        let request = IncomingCall {
+            from,
+            id,
+            reg,
+            datastore,
+            path: registered.map(|r| r.path.clone()).unwrap_or_default(),
+            timeout_ms,
+            payload: None,
+        };
+        self.calls.push((request.from.clone(), id));
+        let change = IncomingChange {
+            request,
+            old: yaml_of(&old),
+            new: yaml_of(&new),
+            changes,
+        };
+        Some(match check {
+            true => Incoming::Check(change),
+            false => Incoming::Apply(change),
+        })
     }
 
     fn answer_call(
@@ -1997,7 +2134,13 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
         Request::Unregister { reg } => done(Operation::Unregister { reg }),
         Request::Lock { datastore } => done(Operation::Lock { datastore }),
         Request::Unlock { datastore } => done(Operation::Unlock { datastore }),
-        Request::Commit { datastore } => done(Operation::Commit { datastore }),
+        Request::Commit { datastore, timeout } => {
+            let op = Operation::Commit {
+                datastore,
+                timeout_ms: timeout.map(millis),
+            };
+            Ok((op, Kind::Done, change_wait(timeout)))
+        }
         Request::Discard { datastore } => done(Operation::Discard { datastore }),
         Request::Validate { datastore } => done(Operation::Validate { datastore }),
         Request::Edit {
@@ -2006,14 +2149,19 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             ignore,
             if_version,
             before,
-        } => done(Operation::Edit {
-            datastore,
-            edits: changes(&edits)?,
-            ack: Ack::Back2Back,
-            ignore,
-            if_version,
-            before,
-        }),
+            timeout,
+        } => {
+            let op = Operation::Edit {
+                timeout_ms: timeout.map(millis),
+                datastore,
+                edits: changes(&edits)?,
+                ack: Ack::Back2Back,
+                ignore,
+                if_version,
+                before,
+            };
+            Ok((op, Kind::Done, change_wait(timeout)))
+        }
         Request::Event {
             datastore,
             path,
@@ -2061,6 +2209,29 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             REPLY_TIMEOUT,
         )),
     }
+}
+
+/// How long the peer waits for the reply to a change with the limit `timeout` for the
+/// owners. The hub uses the limit once for `check` and `apply`, and once more to take a change back.
+fn change_wait(timeout: Option<Duration>) -> Duration {
+    timeout.map_or(REPLY_TIMEOUT, |t| {
+        t.saturating_mul(2).saturating_add(CALL_MARGIN)
+    })
+}
+
+/// The entries of a change as a program gets them.
+fn deltas_of(changes: &[delta::Delta]) -> Vec<Delta> {
+    let one = |d: &delta::Delta| Delta {
+        op: match d.op {
+            delta::DeltaOp::Created => DeltaOp::Created,
+            delta::DeltaOp::Modified => DeltaOp::Modified,
+            delta::DeltaOp::Deleted => DeltaOp::Deleted,
+        },
+        path: path::to_string(&d.path),
+        old: yaml_of(&d.old),
+        new: yaml_of(&d.new),
+    };
+    changes.iter().map(one).collect()
 }
 
 /// `d` in whole milliseconds, as the wire has it.

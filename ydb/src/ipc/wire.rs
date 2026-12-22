@@ -99,6 +99,9 @@ pub(crate) struct Limits {
     /// Accept the `!ydb!` tag of a list or a mapping. Only a peer does, for the payloads
     /// of the hub.
     pub tags: bool,
+    /// Accept the tag `!ydb!presence` of a mapping too. Only a peer does, for the content
+    /// of a `check` and an `apply`.
+    pub presence: bool,
 }
 
 impl Default for Limits {
@@ -108,6 +111,7 @@ impl Default for Limits {
             depth: 64,
             nodes: 100_000,
             tags: false,
+            presence: false,
         }
     }
 }
@@ -123,9 +127,19 @@ impl Limits {
         }
     }
 
-    /// The same limits, and tags are accepted.
+    /// The same limits, and the tags of the lists are accepted.
     pub(crate) fn with_tags(self) -> Self {
         Limits { tags: true, ..self }
+    }
+
+    /// The same limits, and each tag that the hub sends to an owner is accepted: those of
+    /// the lists and that of a container with presence.
+    pub(crate) fn with_owner_tags(self) -> Self {
+        Limits {
+            tags: true,
+            presence: true,
+            ..self
+        }
     }
 }
 
@@ -171,10 +185,18 @@ impl std::error::Error for Rejected {}
 /// The `!ydb!` tags that a message can have: those of a list and of a leaf-list.
 const LIST_TAGS: [&str; 4] = ["list:", "user-list:", "leaf-list", "user-leaf-list"];
 
-/// The tag as the tree writes it (`!ydb!list:name`), if a message can have it.
-fn list_tag(t: &Tag) -> Option<String> {
+/// The `!ydb!` tag of the mapping of a container with presence. Only `check` and `apply`
+/// have it (docs/transaction-design.md).
+const PRESENCE: &str = "presence";
+
+/// The tag as the tree writes it (`!ydb!list:name`), if a message can have it on a
+/// sequence (`is_seq`) or on a mapping.
+fn list_tag(t: &Tag, is_seq: bool, presence: bool) -> Option<String> {
     let name = format!("{}{}", t.handle, t.suffix);
     let name = name.strip_prefix(crate::yaml::YDB_PREFIX)?;
+    if name == PRESENCE {
+        return (presence && !is_seq).then(|| format!("!ydb!{name}"));
+    }
     let known = LIST_TAGS.iter().any(|k| {
         if k.ends_with(':') {
             name.starts_with(k)
@@ -253,10 +275,12 @@ impl Reader {
         }
         let tag = match tag {
             None => None,
-            Some(t) => match list_tag(&t).filter(|_| self.limits.tags) {
-                Some(t) => Some(t),
-                None => return self.fail(Rejected::Tag),
-            },
+            Some(t) => {
+                match list_tag(&t, is_seq, self.limits.presence).filter(|_| self.limits.tags) {
+                    Some(t) => Some(t),
+                    None => return self.fail(Rejected::Tag),
+                }
+            }
         };
         if !self.open() {
             return;
@@ -695,6 +719,34 @@ mod tests {
     }
 
     #[test]
+    fn the_tag_of_a_presence_container_is_read_and_written_on_a_mapping() {
+        let head = format!("%TAG !ydb! {}\n---\n", crate::yaml::YDB_PREFIX);
+        let presence = |v| Value::Tagged("!ydb!presence".into(), Box::new(v));
+        let level = Value::Map(vec![("level".into(), Value::scalar("3"))]);
+        let v = Value::Map(vec![
+            ("log".into(), presence(level)),
+            ("ssh".into(), presence(Value::Map(vec![]))),
+        ]);
+        let text = emit(&v);
+        assert!(text.contains("log: !ydb!presence\n"), "{text}");
+        assert!(text.contains("ssh: !ydb!presence {}\n"), "{text}");
+        let owner = Limits::default().with_owner_tags();
+        assert_eq!(parse(&text, &owner).unwrap(), v, "{text}");
+        // Not where tags are not accepted. Not where only the tags of the lists are: the
+        // hub reads an edit so. Not on a list and not on a leaf.
+        let on_map = format!("{head}a: !ydb!presence {{}}\n");
+        assert_eq!(rejected(&on_map), Rejected::Tag);
+        assert_eq!(tagged(&on_map).unwrap_err(), Rejected::Tag);
+        for bad in ["a: !ydb!presence []\n", "a: !ydb!presence 5\n"] {
+            let r = parse(&format!("{head}{bad}"), &owner);
+            assert_eq!(r.unwrap_err(), Rejected::Tag, "{bad}");
+        }
+        // the tags of the lists are accepted with it
+        let list = format!("{head}a: !ydb!list:name []\n");
+        assert!(parse(&list, &owner).is_ok());
+    }
+
+    #[test]
     fn exactly_one_document_is_accepted() {
         assert_eq!(rejected("a: 1\n---\nb: 2\n"), Rejected::Documents(2));
         assert!(matches!(
@@ -718,6 +770,7 @@ mod tests {
             depth: 3,
             nodes: 6,
             tags: false,
+            presence: false,
         };
         assert_eq!(
             parse("a: 1234567890123456789012345\n", &small),

@@ -12,7 +12,7 @@ use crate::schema::{Found, SKind, SchemaSet};
 
 impl Hub {
     /// The `commit_to` of `datastore`.
-    fn target(&self, datastore: &str) -> Option<String> {
+    pub(super) fn target(&self, datastore: &str) -> Option<String> {
         let d = self.cfg.datastores.iter().find(|d| d.name == datastore)?;
         d.commit_to.clone()
     }
@@ -59,20 +59,34 @@ impl Hub {
         out: &mut Vec<Out>,
         peer: &str,
         candidate: &str,
+        asks: txn::Client,
         now: Instant,
-    ) -> Result<(), Fault> {
+    ) -> Result<bool, Fault> {
         let target = self.need_target(candidate)?;
         self.unlocked_for(peer, candidate)?;
         self.unlocked_for(peer, &target)?;
+        // the candidate and its target
+        self.txn_free(candidate)?;
         self.validate(candidate)?;
         let list = self.difference(candidate, &target);
         if !list.is_empty() {
+            let then = txn::After::Commit {
+                candidate: candidate.to_owned(),
+            };
+            if self.txn_start(out, asks, peer, &target, &list, then, now)? {
+                return Ok(true);
+            }
             self.apply(out, &target, &list, None, false, now)?;
         }
+        self.committed(out, candidate, now);
+        Ok(false)
+    }
+
+    /// The target has the content of `candidate`.
+    pub(super) fn committed(&mut self, out: &mut Vec<Out>, candidate: &str, now: Instant) {
         self.dirty.remove(candidate);
         // the checks of the target can remove data (RFC 7950 §8.2)
         self.drop_changes(out, candidate, now);
-        Ok(())
     }
 
     pub(super) fn discard(
@@ -84,6 +98,8 @@ impl Hub {
     ) -> Result<(), Fault> {
         self.need_target(candidate)?;
         self.unlocked_for(peer, candidate)?;
+        // the candidate and its target
+        self.txn_free(candidate)?;
         self.dirty.remove(candidate);
         self.drop_changes(out, candidate, now);
         Ok(())

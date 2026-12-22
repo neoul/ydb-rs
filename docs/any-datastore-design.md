@@ -30,7 +30,9 @@ datastore. The `welcome` message shows the permission.
 |---|---|
 | `get`, `register` as a subscriber, `unregister` | as in an `owner` datastore |
 | `edit` | each peer can send it, but see the lock. All entries apply, or none. `on_not_owner` has no effect. |
-| `register` with the role `owner`, `event`, `call` | `bad_value`: only for `owner` |
+| `register` with the role `owner` | The owner does not write the data, and it does not keep other peers from a write. It answers `call`, and with a schema `check` and `apply` ([ipc-design.md](ipc-design.md), "A change that the owners apply"). The fields for the data of an owner are `bad_value`. |
+| `call` | goes to the owner of the path, as in an `owner` datastore |
+| `event` | `bad_value`: only for `owner` |
 | `lock`, `unlock` | In an `owner` datastore: `bad_value`. |
 
 ```yaml
@@ -49,6 +51,7 @@ The lock follows RFC 6241 §7.5 and §7.6:
 | `unlock` by the holder | the lock is free |
 | `unlock`, no lock exists or another peer holds it | `lock_denied` |
 | `edit` by a peer that is not the holder | `in_use`. The message names the holder. Nothing changes. |
+| `lock` while the owners examine or apply a change of the datastore | `in_use` ([ipc-design.md](ipc-design.md), "A change that the owners apply") |
 | the connection of the holder ends | the lock is free |
 
 [errors.md](errors.md) has the codes `lock_denied` and `in_use`.
@@ -79,5 +82,9 @@ Not built:
 - a session id for the lock holder (O3 of [datastores.md](datastores.md))
 - `copy` (see [candidate-design.md](candidate-design.md))
 - events in an `any` datastore
-- `register` with the role `owner`, `event` and `call` in an `any` datastore with a schema: a proposal is in
-  [datastore-pair-design.md](datastore-pair-design.md) ("The combined datastore").
+- The setting `write_permission` tells who can send an `edit`: only the owner of the path, or
+  each peer. It does not tell if a datastore has owners. The owner asked on 2026-12-22 to keep
+  the name for now, and to decide it with the combined datastore
+  ([datastore-pair-design.md](datastore-pair-design.md), "The combined datastore").
+- An owner that writes state, `event` and `refresh` in an `any` datastore: they come with the
+  combined datastore.

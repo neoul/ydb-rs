@@ -5,10 +5,12 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreInfo, Edit, Handle, Incoming, IncomingCall, OnLost, Peer, PeerOptions, Registration,
+    DatastoreInfo, Edit, EditOptions, Handle, Incoming, IncomingCall, IncomingChange, OnLost, Peer,
+    PeerOptions, Registration,
 };
 
 const USAGE: &str = "\
@@ -28,6 +30,13 @@ commands:
   provide PATH COMMAND       own PATH. When a peer reads it, run COMMAND with `sh -c`.
                              Its output (YAML) replaces the data at PATH. No output
                              removes the data
+  apply PATH COMMAND         own PATH of an `any` datastore with a schema. Before a change
+                             at PATH gets into the datastore, run COMMAND with `sh -c`.
+                             Its input is YAML: `old`, the content at PATH before the
+                             change, and `new`, the content after it. Status 0 accepts
+                             the change. Another status refuses it with the first line
+                             of stderr. To take a change back, COMMAND runs again with
+                             the two contents the other way
   lock                       lock the `any` datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
@@ -41,9 +50,13 @@ options:
                              what happens to the data when this peer is lost
                              (merge: default keep; serve: default stale)
       --no-initial           watch: do not print the current content first
-  -c, --count N              watch, serve, provide: stop after N messages
+  -c, --count N              watch, serve, provide, apply: stop after N messages
   -T, --timeout MS           call, get: time out (default 5000). get: the longest
-                             time that the hub waits for fresh data
+                             time that the hub waits for fresh data. merge, delete,
+                             remove, commit: the time that the owners have to apply
+                             the change (default: the time of the hub)
+      --check COMMAND        apply: run COMMAND first, for all the owners. It says if
+                             the change is good, and it changes nothing
       --refresh MS           provide: run COMMAND at most once in this time (default 1000)
       --max-frame BYTES      largest message (default 16777216, at most 33554432)
   -h, --help";
@@ -85,7 +98,8 @@ struct Opts {
     on_lost: Option<String>,
     initial: bool,
     count: Option<usize>,
-    timeout: u64,
+    timeout: Option<u64>,
+    check: Option<String>,
     refresh: u64,
     max_frame: Option<usize>,
 }
@@ -120,7 +134,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         on_lost: None,
         initial: true,
         count: None,
-        timeout: 5000,
+        timeout: None,
+        check: None,
         refresh: 1000,
         max_frame: None,
     };
@@ -144,8 +159,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 o.max_frame = Some(val()?.parse().map_err(|_| "max-frame must be a number")?)
             }
             "-T" | "--timeout" => {
-                o.timeout = val()?.parse().map_err(|_| "timeout must be a number")?
+                o.timeout = Some(val()?.parse().map_err(|_| "timeout must be a number")?)
             }
+            "--check" => o.check = Some(val()?),
             "--refresh" => o.refresh = val()?.parse().map_err(|_| "refresh must be a number")?,
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -185,6 +201,13 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         .datastores()
         .iter()
         .any(|d| d.name == inst && d.write_permission == "any");
+    // the time of a `call` and of a `get`
+    let wait = Duration::from_millis(o.timeout.unwrap_or(5000));
+    // the time that the owners have for a change
+    let limit = EditOptions {
+        timeout: o.timeout.map(Duration::from_millis),
+        ..EditOptions::default()
+    };
     match cmd.as_str() {
         "info" => {
             println!("peer: {}", p.id());
@@ -224,7 +247,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "get" => {
-            let c = p.get_within(&inst, arg(0, "PATH")?, Duration::from_millis(o.timeout))?;
+            let c = p.get_within(&inst, arg(0, "PATH")?, wait)?;
             for path in &c.stale {
                 eprintln!("ypeer: stale: {path}");
             }
@@ -248,7 +271,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     },
                 )?;
             }
-            p.merge(&inst, path, yaml, false)?;
+            p.edit_with(&inst, &[Edit::merge(path, yaml)], &limit)?;
         }
         "delete" | "remove" => {
             let path = arg(0, "PATH")?;
@@ -260,11 +283,11 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 true => Some(p.register(&inst, path, keep)?),
                 false => None,
             };
-            if cmd == "delete" {
-                p.delete(&inst, path)?;
-            } else {
-                p.remove(&inst, path)?;
-            }
+            let edit = match cmd.as_str() {
+                "delete" => Edit::delete(path),
+                _ => Edit::remove(path),
+            };
+            p.edit_with(&inst, &[edit], &limit)?;
             if let Some(reg) = reg {
                 p.unregister(reg)?;
             }
@@ -288,7 +311,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
             p.unlock(&inst)?;
         }
-        "commit" => p.commit(&inst)?,
+        "commit" => match limit.timeout {
+            Some(t) => p.commit_within(&inst, t)?,
+            None => p.commit(&inst)?,
+        },
         "discard" => p.discard(&inst)?,
         "validate" => p.validate(&inst)?,
         "watch" => {
@@ -386,12 +412,45 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        "apply" => {
+            let (path, command) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
+            let mut handles = vec![Handle::Apply];
+            handles.extend(o.check.is_some().then_some(Handle::Check));
+            p.register(
+                &inst,
+                path,
+                Registration {
+                    handles,
+                    ..Registration::owner(o.priority)
+                },
+            )?;
+            let mut n = 0usize;
+            // the requests that arrived while a command ran
+            let mut queue = VecDeque::new();
+            while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
+                if queue.is_empty() {
+                    queue.extend(p.poll(Duration::from_millis(200))?);
+                }
+                let (check, change) = match queue.pop_front() {
+                    Some(Incoming::Check(c)) => (true, c),
+                    Some(Incoming::Apply(c)) => (false, c),
+                    _ => continue,
+                };
+                n += 1;
+                println!("{}", if check { "check" } else { "apply" });
+                let command = match check {
+                    true => o.check.as_deref().unwrap_or("true"),
+                    false => command,
+                };
+                apply_once(&mut p, command, &change, &mut queue)?;
+            }
+        }
         "call" => {
             let a = p.call(
                 &inst,
                 arg(0, "PATH")?,
                 args.get(1).map(String::as_str),
-                Duration::from_millis(o.timeout),
+                wait,
             )?;
             if let Some(y) = a {
                 print!("{y}");
@@ -400,6 +459,138 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         other => return Err(format!("unknown command {other}\n{USAGE}").into()),
     }
     Ok(())
+}
+
+/// The two contents of a change as YAML: a mapping with `old` and `new`. A content that
+/// is missing has no line.
+fn contents_yaml(change: &IncomingChange) -> String {
+    let mut text = String::new();
+    // A scalar of one line goes after its name. A value with members goes below it:
+    // `new: name: a` in one line is not YAML.
+    let mut value = |name: &str, yaml: &Option<String>| {
+        let Some(yaml) = yaml else {
+            return;
+        };
+        let yaml = yaml.trim_end();
+        let scalar = ydb::Node::from_yaml(yaml).is_ok_and(|n| n.is_scalar());
+        if scalar && !yaml.contains('\n') {
+            return text.push_str(&format!("{name}: {yaml}\n"));
+        }
+        text.push_str(&format!("{name}:\n"));
+        for line in yaml.lines().filter(|l| !l.trim().is_empty()) {
+            text.push_str(&format!("  {line}\n"));
+        }
+    };
+    value("old", &change.old);
+    value("new", &change.new);
+    text
+}
+
+/// Wait for `child`, which runs for the request `r`. While it runs, the peer serves its
+/// connection, so it keeps its lease, and `other` gets each event that is not the cancel
+/// of `r`. The command stops at the time-out of the request, at its cancel and at SIGTERM.
+/// The result is the status of the command, and `None` if it was stopped. The second value
+/// says if the hub cancelled the request.
+fn wait_child(
+    p: &mut Peer,
+    child: &mut std::process::Child,
+    r: &IncomingCall,
+    mut other: impl FnMut(Incoming),
+) -> Result<(Option<std::process::ExitStatus>, bool), Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_millis(r.timeout_ms);
+    let mut cancelled = false;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break Some(s);
+        }
+        if cancelled || STOP.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            break None;
+        }
+        for i in p.poll(Duration::from_millis(20))? {
+            match i {
+                Incoming::Cancelled { from, id } if from == r.from && id == r.id => {
+                    cancelled = true
+                }
+                i => other(i),
+            }
+        }
+    };
+    if status.is_none() {
+        let pid = libc::pid_t::try_from(child.id())?;
+        // SAFETY: the process group of the command, which `process_group(0)` made
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        let _ = child.wait();
+    }
+    Ok((status, cancelled))
+}
+
+/// Run `command` for `change` with the entries as YAML on its input, then answer. Status
+/// 0 answers `ok`. Another status answers `invalid` with the first line that the command
+/// wrote to stderr. The requests that arrive while the command runs go to `queue`.
+fn apply_once(
+    p: &mut Peer,
+    command: &str,
+    change: &IncomingChange,
+    queue: &mut VecDeque<Incoming>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let r = &change.request;
+    let mut run = Command::new("sh");
+    run.args(["-c", command])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::piped())
+        .process_group(0); // to stop the command with its children
+    let mut child = match run.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let m = format!("the command did not start: {e}");
+            eprintln!("ypeer: {m}");
+            return Ok(p.respond_error(r, "invalid", &m)?);
+        }
+    };
+    // threads write the input and read the errors, so a large text does not stop the command
+    let mut stdin = child.stdin.take().ok_or("no input of the command")?;
+    let input = contents_yaml(change);
+    let writer = std::thread::spawn(move || {
+        let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
+    });
+    let mut stderr = child.stderr.take().ok_or("no errors of the command")?;
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let reader = {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            let mut part = [0u8; 4096];
+            while let Ok(n @ 1..) = stderr.read(&mut part) {
+                said.lock().unwrap().extend_from_slice(&part[..n]);
+            }
+        })
+    };
+    let (status, cancelled) = wait_child(p, &mut child, r, |i| queue.push_back(i))?;
+    // A process that the command left in the background can keep the pipes open. So the
+    // threads get a short time only, and the answer does not wait for that process.
+    let end = Instant::now() + Duration::from_millis(200);
+    while !(reader.is_finished() && writer.is_finished()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let errors = String::from_utf8_lossy(&said.lock().unwrap()).into_owned();
+    eprint!("{errors}");
+    let Some(status) = status else {
+        if !STOP.load(Ordering::SeqCst) && !cancelled {
+            let m = "the command did not end in the time of the request";
+            eprintln!("ypeer: {m}");
+            p.respond_error(r, "timeout", m)?;
+        }
+        return Ok(());
+    };
+    if status.success() {
+        return Ok(p.respond(r, None)?);
+    }
+    let first = errors.lines().next().unwrap_or_default().trim();
+    let m = match first.is_empty() {
+        true => format!("the command failed: {status}"),
+        false => first.to_owned(),
+    };
+    Ok(p.respond_error(r, "invalid", &m)?)
 }
 
 /// Run `command` for the refresh `r`, put its output at `path`, then answer. While the
@@ -436,30 +627,12 @@ fn provide_once(
         let _ = stdout.read_to_end(&mut b);
         b
     });
-    let deadline = Instant::now() + Duration::from_millis(r.timeout_ms);
-    let mut cancelled = false;
-    let status = loop {
-        if let Some(s) = child.try_wait()? {
-            break Some(s);
+    let (status, cancelled) = wait_child(p, &mut child, r, |i| {
+        if let Incoming::Refresh(x) = i {
+            queue.push_back(x);
         }
-        if cancelled || STOP.load(Ordering::SeqCst) || Instant::now() >= deadline {
-            break None;
-        }
-        for i in p.poll(Duration::from_millis(20))? {
-            match i {
-                Incoming::Refresh(x) => queue.push_back(x),
-                Incoming::Cancelled { from, id } if from == r.from && id == r.id => {
-                    cancelled = true
-                }
-                _ => {}
-            }
-        }
-    };
+    })?;
     let Some(status) = status else {
-        let pid = libc::pid_t::try_from(child.id())?;
-        // SAFETY: the process group of the command, which `process_group(0)` made
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-        let _ = child.wait();
         if !STOP.load(Ordering::SeqCst) && !cancelled {
             let m = "the command did not end in the time of the refresh";
             eprintln!("ypeer: {m}");

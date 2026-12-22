@@ -55,7 +55,7 @@ test("a registration that cannot be", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
   await refused(p.register("main", "/a", {}), "invalid"); // no role
-  await refused(p.register("main", "/a", { owner: true, handles: ["apply" as never] }), "invalid");
+  await refused(p.register("main", "/a", { owner: true, handles: ["revert" as never] }), "invalid");
   await refused(p.register("main", "/a", { owner: true, onLost: "forget" as never }), "invalid");
   await refused(p.register("main", "/a", { owner: true, priority: 1.5 }), "invalid");
   await refused(p.register("main", "/a", { owner: true, handles: ["refresh"], refreshMs: -1 }), "invalid");

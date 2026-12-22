@@ -5,7 +5,7 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 
 import { array, koffi, load } from "./abi.ts";
 import {
-  ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS,
+  DELTA_OPS, ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS,
   type Change, type EditOptions, type Event, type Failure, type Options, type Registration,
 } from "./types.ts";
 import { wait, type Pipe } from "./wake.ts";
@@ -120,9 +120,10 @@ function fields(op: string, args: any[]): Record<string, unknown> {
         },
       };
     }
+    case "commit":
+      return { datastore: text(datastore), timeout_ms: count(args[1] ?? 0) };
     case "lock":
     case "unlock":
-    case "commit":
     case "discard":
     case "validate":
       return { datastore: text(datastore) };
@@ -143,6 +144,7 @@ function fields(op: string, args: any[]): Record<string, unknown> {
         change_count: list.length,
         if_version: optional(options.ifVersion),
         flags: options.ignoreNotOwner ? 1 : 0,
+        timeout_ms: count(options.timeoutMs ?? 0),
       };
     }
     case "sendEvent":
@@ -264,6 +266,14 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           message: e.message ?? "",
           state: OWNER_STATES[e.state] ?? null,
           more: e.more !== 0,
+          old: e.old_yaml,
+          new: e.new_yaml,
+          changes: array(e.deltas, "ydbx_delta", e.delta_count).map((d) => ({
+            op: DELTA_OPS[d.op]!,
+            path: d.path ?? "",
+            old: d.old_yaml,
+            new: d.new_yaml,
+          })),
         });
       }
       return list;

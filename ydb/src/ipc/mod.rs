@@ -3,6 +3,9 @@
 
 /// Channel addresses.
 pub mod addr;
+pub(crate) mod delta;
+#[cfg(test)]
+mod delta_tests;
 #[allow(dead_code)] // used by the hub, built in the next step
 pub(crate) mod directory;
 #[allow(dead_code)] // used by the hub, built in the next step

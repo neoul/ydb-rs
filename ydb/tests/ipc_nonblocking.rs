@@ -168,6 +168,7 @@ fn add_owner(path: &str) -> Request {
 
 fn merge(path: &str, yaml: &str) -> Request {
     Request::Edit {
+        timeout: None,
         datastore: "main".into(),
         edits: vec![Edit::merge(path, yaml)],
         ignore: false,
@@ -232,6 +233,7 @@ fn each_request_gets_its_answer() {
 
     let id = p
         .start(Request::Commit {
+            timeout: None,
             datastore: "main".into(),
         })
         .unwrap();

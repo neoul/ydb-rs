@@ -43,7 +43,9 @@ impl Hub {
         format!("{}-{}", self.run, self.stores[datastore].version())
     }
 
-    /// Apply the entries of an `edit`: all of them, or none.
+    /// Apply the entries of an `edit`: all of them, or none. `Ok(true)`: the owners of the
+    /// paths examine and apply the change first, and the reply to `asks` comes later
+    /// (docs/transaction-design.md).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn edit(
         &mut self,
@@ -54,8 +56,9 @@ impl Hub {
         ignore: bool,
         if_version: Option<&str>,
         before: bool,
+        asks: txn::Client,
         now: Instant,
-    ) -> Result<(), Fault> {
+    ) -> Result<bool, Fault> {
         self.known(datastore)?;
         let bad = |m: String| (Code::BadValue, m);
         if edits.is_empty() {
@@ -80,7 +83,7 @@ impl Hub {
         } else {
             for (_, p, _) in &list {
                 if let Err(e) = self.may_write(peer, datastore, p, false) {
-                    return if ignore { Ok(()) } else { Err(e) };
+                    return if ignore { Ok(false) } else { Err(e) };
                 }
             }
             owner = Some((peer, ignore));
@@ -90,10 +93,17 @@ impl Hub {
             let m = format!("`{datastore}` changed since the version of the edit");
             return Err((Code::VersionMismatch, m).into());
         }
+        if owner.is_none() {
+            self.txn_free(datastore)?;
+            let then = txn::After::Edit { before };
+            if self.txn_start(out, asks, peer, datastore, &list, then, now)? {
+                return Ok(true);
+            }
+        }
         if self.apply(out, datastore, &list, owner, before, now)? {
             self.changed(out, datastore, now);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Change the store, and tell the subscribers. True if something changed.

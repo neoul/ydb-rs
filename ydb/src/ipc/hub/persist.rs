@@ -60,6 +60,7 @@ fn limits() -> Limits {
         nodes: usize::MAX,
         // an edit can have the tag of a list
         tags: true,
+        presence: false,
     }
 }
 

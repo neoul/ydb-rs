@@ -509,6 +509,9 @@ pub struct HubOptions {
     /// The shortest time between two refreshes of a path for a `get`
     /// (docs/pull-read-design.md). 100 by default.
     pub refresh_min_ms: u64,
+    /// How long the owners have to examine and apply a change, if the request gives no
+    /// time: 4000 by default, 1 to 60000 (docs/transaction-design.md).
+    pub txn_timeout_ms: u64,
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
     /// uses the smaller of this value and the value of the peer.
     pub max_frame: usize,
@@ -546,6 +549,7 @@ impl Default for HubOptions {
             heartbeat_ms: d.heartbeat_ms,
             preempt_grace_ms: d.preempt_grace_ms,
             refresh_min_ms: d.refresh_min_ms,
+            txn_timeout_ms: d.txn_timeout_ms,
             max_frame: d.max_frame,
             persist_thread: PersistThread::Off,
             io_threads: 0,
@@ -578,6 +582,11 @@ impl HubServer {
             ));
         }
         crate::ipc::session::check_max_frame(opts.max_frame)?;
+        if !(1..=super::requests::MAX_TIMEOUT_MS).contains(&opts.txn_timeout_ms) {
+            let max = super::requests::MAX_TIMEOUT_MS;
+            let m = format!("txn_timeout_ms must be 1..{max}");
+            return Err(crate::Error::InvalidValue(m));
+        }
         let mut opts = opts;
         // for a trial and for the tests: the environment sets the options that are off
         if opts.io_threads == 0 {
@@ -634,6 +643,7 @@ impl HubServer {
             heartbeat_ms: opts.heartbeat_ms,
             preempt_grace_ms: opts.preempt_grace_ms,
             refresh_min_ms: opts.refresh_min_ms,
+            txn_timeout_ms: opts.txn_timeout_ms,
             max_frame: opts.max_frame,
             datastores: opts
                 .datastores

@@ -663,6 +663,7 @@ fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
         // a request without a wait gets its reply from `poll`
         let id = p
             .start(Request::Edit {
+                timeout: None,
                 datastore: "main".into(),
                 edits: vec![Edit::merge("/ifs/new", "tag: !ydb!leaf-list [a]")],
                 ignore: false,

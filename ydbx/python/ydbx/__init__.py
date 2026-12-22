@@ -11,13 +11,13 @@ system finds. Data is YAML text. One thread uses a `Peer` at a time.
 
 import ctypes
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from . import _abi
 from ._abi import lib
 
-__all__ = ["Peer", "Change", "Content", "Event", "Reply", "Datastore", "PeerSummary", "YdbxError",
+__all__ = ["Peer", "Change", "Content", "Delta", "Event", "Reply", "Datastore", "PeerSummary", "YdbxError",
            "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic", "InCallback",
            "QueueFull"]
 
@@ -105,6 +105,16 @@ def _milliseconds(seconds):
     return int(seconds * 1000)
 
 
+def _limit(seconds):
+    """The time that the owners have for a change, for the library. `None` is 0, which is
+    the time of the hub."""
+    if seconds is None:
+        return 0
+    if seconds <= 0:
+        raise Invalid("timeout must be more than 0")
+    return max(1, int(seconds * 1000))
+
+
 @dataclass
 class Change:
     """One change of an `edit`: merge, replace, create, delete, remove or none.
@@ -153,13 +163,16 @@ def _peers(found):
 
 # in the order of `ydbx_event_kind`
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
-          "lost", "connected", "owner", "refresh"]
+          "lost", "connected", "owner", "refresh", "check", "apply"]
+# in the order of `ydbx_delta_op`
+_DELTA_OPS = ["created", "modified", "deleted"]
 # in the order of `ydbx_request_kind`
 _REQUESTS = ["register", "unregister", "lock", "unlock", "commit", "discard", "validate",
              "edit", "event", "get", "call", "list_peers"]
 # in the order of `ydbx_owner_state`
 _OWNER_STATES = [None, "waiting", "first"]  # by ydbx_owner_state. 0 is no state.
-_HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH}
+_HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH,
+            "check": _abi.HANDLE_CHECK, "apply": _abi.HANDLE_APPLY}
 
 
 def _registration(subscriber, owner, handles, priority, on_lost, preempt, refresh, initial,
@@ -202,10 +215,29 @@ class Reply:
 
 
 @dataclass
+class Delta:
+    """One entry of a change that an owner examines or applies: a leaf, an entry of a
+    leaf-list or of a list, or a container with presence. `op` is `"created"`,
+    `"modified"` or `"deleted"`. `old` is the value before the change (`None` for
+    `"created"`), and `new` the value after it (`None` for `"deleted"`)."""
+
+    op: str
+    path: str
+    old: Optional[str] = None
+    new: Optional[str] = None
+
+
+@dataclass
 class Event:
     """What arrived. `kind` says which fields are set (`ydbx_event_kind` of `ydbx.h`).
     `sender` is the `from` of a call. `reg` is the number of the registration. `state` is
-    of `"owner"`: `"first"` or `"waiting"`."""
+    of `"owner"`: `"first"` or `"waiting"`.
+
+    `"check"` and `"apply"` are a change at the path of an owner, before the datastore
+    has it (docs/transaction-design.md): `old` and `new` are the content at the path of the
+    registration before and after the change (`None` is no content), and `changes` are the
+    differences of the two. Answer with `Peer.respond(event)` or `Peer.respond_error`. If
+    a change fails at another owner, a second `"apply"` has `old` and `new` the other way."""
 
     kind: str
     reg: int = 0
@@ -220,6 +252,9 @@ class Event:
     reply: Optional[Reply] = None
     state: Optional[str] = None
     more: bool = False
+    old: Optional[str] = None
+    new: Optional[str] = None
+    changes: List[Delta] = field(default_factory=list)
 
 
 @dataclass
@@ -360,8 +395,11 @@ class Peer:
     def unlock(self, datastore):
         self._call(lib.ydbx_unlock, _bytes(datastore))
 
-    def commit(self, candidate):
-        self._call(lib.ydbx_commit, _bytes(candidate))
+    def commit(self, candidate, timeout=None):
+        """Put the content of `candidate` in its target. With `timeout`, the owners have
+        that number of seconds to examine and to apply the change (docs/transaction-design.md).
+        `None` is the time of the hub."""
+        self._call(lib.ydbx_commit_within, _bytes(candidate), _limit(timeout))
 
     def discard(self, candidate):
         self._call(lib.ydbx_discard, _bytes(candidate))
@@ -379,12 +417,15 @@ class Peer:
     def remove(self, datastore, path):
         self._call(lib.ydbx_remove, _bytes(datastore), _bytes(path))
 
-    def edit(self, datastore, changes, if_version=None, ignore_not_owner=False):
-        """All `changes` apply, or none. With `if_version`, only at that version."""
+    def edit(self, datastore, changes, if_version=None, ignore_not_owner=False,
+             timeout=None):
+        """All `changes` apply, or none. With `if_version`, only at that version. With
+        `timeout`, the owners have that number of seconds to examine and to apply the
+        change (docs/transaction-design.md). `None` is the time of the hub."""
         array = _changes(changes)
-        self._call(lib.ydbx_edit, _bytes(datastore), array, len(changes),
+        self._call(lib.ydbx_edit_within, _bytes(datastore), array, len(changes),
                    _bytes(if_version),
-                   _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0)
+                   _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0, _limit(timeout))
 
     def get(self, datastore, path, timeout=None):
         """The content at `path`. The hub waits up to `timeout` seconds (default 5) for
@@ -427,11 +468,13 @@ class Peer:
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               subscriber=False, owner=False, handles=(), priority=0, on_lost="stale",
               changes=(), if_version=None, ignore_not_owner=False, initial=True,
-              local=False, reg=0, timeout=5.0, preempt=True, refresh=None):
+              local=False, reg=0, timeout=None, preempt=True, refresh=None):
         """Send a request and return its id at once. `kind` is the name of a method
         (`"get"`, `"call"`, `"register"`, ...). The reply is an event of kind `"reply"`
         from `poll()`. The id of a `"register"` request is the number of the
-        registration, and `"unregister"` takes it as `reg`."""
+        registration, and `"unregister"` takes it as `reg`. `timeout` is a number of
+        seconds. Without it, a `"get"` and a `"call"` have 5 s, and the owners have the
+        time of the hub for an `"edit"` and a `"commit"`."""
         number = _index(_REQUESTS, kind, "request")
         array = _changes(changes)
         request = _abi.ydbx_request()
@@ -449,7 +492,8 @@ class Peer:
         request.if_version = _bytes(if_version)
         request.flags = _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0
         request.reg = reg
-        request.timeout_ms = _milliseconds(timeout)
+        if timeout is not None:
+            request.timeout_ms = _milliseconds(timeout)
         id = ctypes.c_uint64()
         self._call(lib.ydbx_start, ctypes.byref(request), ctypes.byref(id))
         return id.value
@@ -476,7 +520,9 @@ class Peer:
                   _text(e.datastore), _text(e.path), _text(e.yaml), _text(e.code),
                   _text(e.message), Peer._reply(e.reply),
                   _OWNER_STATES[e.state],
-                  bool(e.more))
+                  bool(e.more), _text(e.old_yaml), _text(e.new_yaml),
+                  [Delta(_DELTA_OPS[d.op], _text(d.path), _text(d.old_yaml),
+                         _text(d.new_yaml)) for d in e.deltas[:e.delta_count]])
             for e in found.items[:found.count]
         ]
 

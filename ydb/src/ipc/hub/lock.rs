@@ -17,16 +17,12 @@ pub(super) enum Permission {
 }
 
 impl Hub {
-    /// The role `owner` of `register`, `event` and `call` are for `owner` datastores.
-    pub(super) fn owner_only(&self, datastore: &str) -> Result<(), (Code, String)> {
-        self.known(datastore)?;
-        match self.permissions.get(datastore) {
-            Some(Permission::Any { .. }) => Err((
-                Code::BadValue,
-                format!("`{datastore}` has no owners: its write permission is `any`"),
-            )),
-            _ => Ok(()),
-        }
+    /// If each peer writes `datastore`.
+    pub(super) fn each_peer_writes(&self, datastore: &str) -> bool {
+        matches!(
+            self.permissions.get(datastore),
+            Some(Permission::Any { .. })
+        )
     }
 
     /// The holder of the lock of an `any` datastore.
@@ -64,6 +60,9 @@ impl Hub {
     }
 
     pub(super) fn lock(&mut self, peer: &str, datastore: &str) -> Result<(), Fault> {
+        // The owners apply a change that the datastore gets when they answer. The holder
+        // of a lock must not see that change (RFC 6241 §7.5).
+        self.txn_free(datastore)?;
         // RFC 6241 §7.5: not a candidate with changes
         if self.dirty.contains(datastore) && self.holder(datastore)?.is_none() {
             let m = format!("`{datastore}` has changes that are not committed");

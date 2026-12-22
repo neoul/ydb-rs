@@ -5,12 +5,14 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 9
+ABI_VERSION = 11
 IGNORE_NOT_OWNER = 1
 ROLE_SUBSCRIBER = 1
 ROLE_OWNER = 2
 HANDLE_CALL = 1
 HANDLE_REFRESH = 2
+HANDLE_CHECK = 4
+HANDLE_APPLY = 8
 REG_LOCAL = 2
 REG_NO_INITIAL = 4
 REG_NO_PREEMPT = 8
@@ -44,12 +46,18 @@ class ydbx_content(ctypes.Structure):
                 ("unrefreshed", POINTER(c_char_p)), ("unrefreshed_count", c_size_t)]
 
 
+class ydbx_delta(ctypes.Structure):
+    _fields_ = [("op", c_int), ("path", c_char_p), ("old_yaml", c_char_p),
+                ("new_yaml", c_char_p)]
+
+
 class ydbx_event(ctypes.Structure):
     _fields_ = [("kind", c_int), ("reg", c_uint64), ("id", c_uint64),
                 ("timeout_ms", c_uint64), ("from", c_char_p), ("datastore", c_char_p),
                 ("path", c_char_p), ("yaml", c_char_p), ("code", c_char_p),
                 ("message", c_char_p), ("reply", c_void_p), ("state", c_int),
-                ("more", c_int)]
+                ("more", c_int), ("old_yaml", c_char_p), ("new_yaml", c_char_p),
+                ("deltas", POINTER(ydbx_delta)), ("delta_count", c_size_t)]
 
 
 class ydbx_request(ctypes.Structure):
@@ -97,7 +105,7 @@ class ydbx_reply(ctypes.Structure):
                 ("peers", POINTER(ydbx_peers))]
 
 
-STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_event, ydbx_events,
+STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_delta, ydbx_event, ydbx_events,
            ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_peer_summary, ydbx_peers]
 
 
@@ -134,12 +142,14 @@ for _name, _args in {
     "ydbx_lock": (_P, _S),
     "ydbx_unlock": (_P, _S),
     "ydbx_commit": (_P, _S),
+    "ydbx_commit_within": (_P, _S, c_uint64),
     "ydbx_discard": (_P, _S),
     "ydbx_validate": (_P, _S),
     "ydbx_merge": (_P, _S, _S, _S, c_uint),
     "ydbx_delete": (_P, _S, _S),
     "ydbx_remove": (_P, _S, _S),
     "ydbx_edit": (_P, _S, POINTER(ydbx_change), c_size_t, _S, c_uint),
+    "ydbx_edit_within": (_P, _S, POINTER(ydbx_change), c_size_t, _S, c_uint, c_uint64),
     "ydbx_get": (_P, _S, _S, _OUT(POINTER(ydbx_content))),
     "ydbx_get_within": (_P, _S, _S, c_uint64, _OUT(POINTER(ydbx_content))),
     "ydbx_event_send": (_P, _S, _S, _S),

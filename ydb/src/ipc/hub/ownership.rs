@@ -20,7 +20,7 @@ impl Hub {
     pub(super) fn add_owner(&mut self, owner_reg: OwnerReg) -> Result<Vec<Held>, (Code, String)> {
         let (peer, datastore) = (owner_reg.peer.clone(), owner_reg.datastore.clone());
         let (peer, datastore) = (peer.as_str(), datastore.as_str());
-        self.owner_only(datastore)?;
+        self.known(datastore)?;
         if owner_reg.refresh_ms == Some(0) {
             return Err((Code::BadValue, "`refresh_ms` must be 1 or more".into()));
         }
@@ -67,6 +67,10 @@ impl Hub {
     pub(super) fn tell_owners(&mut self, out: &mut Vec<Out>, before: Vec<Held>, now: Instant) {
         for held in before {
             let (datastore, path) = (&held.datastore, &held.path);
+            // an owner does not own the data of a datastore that each peer writes
+            if self.each_peer_writes(datastore) {
+                continue;
+            }
             let owner = self
                 .owner_regs
                 .holder(datastore, path)
@@ -107,7 +111,7 @@ impl Hub {
         path: &str,
         now: Instant,
     ) -> Result<Vec<Held>, (Code, String)> {
-        self.owner_only(datastore)?;
+        self.known(datastore)?;
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         let held = Held {
             datastore: datastore.to_owned(),

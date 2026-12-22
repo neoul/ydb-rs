@@ -39,7 +39,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [event-loop.md](event-loop.md) | how an application connects a peer to its event loop, with requests that do not block |
 | [ffi-design.md](ffi-design.md) | `libydbx`: the C ABI of a peer, and the plan for C++, Python, Go and TypeScript |
 | [any-datastore-design.md](any-datastore-design.md) | the `any` write permission and its lock |
-| [transaction-design.md](transaction-design.md) | transactions: `begin`, `edit`, `commit` and `discard` by a client, and the candidate as a shared transaction (decided, not built) |
+| [transaction-design.md](transaction-design.md) | a change of configuration and its owners: what the hub does for one `edit` or `commit`, and why `check` and `apply` have the old and the new content of the path |
 | [candidate-design.md](candidate-design.md) | `candidate`, `commit`, `discard` and `validate` in the hub |
 | [schema-datastore-design.md](schema-datastore-design.md) | the YANG schema of a hub datastore |
 | [call-event-design.md](call-event-design.md) | the schema checks of `call` and `event` |

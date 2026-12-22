@@ -533,6 +533,9 @@ pub(crate) struct HubConfig {
     pub preempt_grace_ms: u64,
     /// The shortest time between two refreshes of a path (docs/pull-read-design.md).
     pub refresh_min_ms: u64,
+    /// How long the owners have to examine and apply a change, if the request gives no
+    /// time (docs/transaction-design.md).
+    pub txn_timeout_ms: u64,
     pub max_frame: usize,
     pub features: Vec<String>,
     pub datastores: Vec<Datastore>,
@@ -550,6 +553,7 @@ impl Default for HubConfig {
             heartbeat_ms: 3_000,
             preempt_grace_ms: 10_000,
             refresh_min_ms: 100,
+            txn_timeout_ms: 4_000,
             max_frame: STANDARD_MAX_FRAME,
             features: Vec::new(),
             datastores: Vec::new(),

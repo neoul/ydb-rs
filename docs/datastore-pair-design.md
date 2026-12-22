@@ -96,8 +96,9 @@ it applied.
 Status: a proposal (2026-12-21). The owner asked for this text and did not confirm it. Not built.
 
 Today a management daemon and a provider cannot write the same datastore. In an `owner`
-datastore only the owner of a path writes, so `netconfd` cannot write the configuration. An `any`
-datastore refuses a `register` with the role `owner`, so a daemon cannot own its state. The
+datastore only the owner of a path writes, so `netconfd` cannot write the configuration. In an
+`any` datastore an owner examines and applies the configuration, but it has no data of its own
+([any-datastore-design.md](any-datastore-design.md)). So a daemon cannot own its state. The
 arrangement with one datastore thus works only without a management daemon.
 
 The proposal is one rule: **state always has an owner, and `write_permission` tells who writes
@@ -154,6 +155,9 @@ Limits of the combined datastore:
 
 ## Remaining work
 
+- The name of the setting `write_permission`. An `any` datastore has owners now, so the name
+  tells only who can send an `edit`. The owner decides the name with the combined datastore
+  (2026-12-22).
 - The combined datastore: all of it. Open points: `create` and `delete` of a list entry that has
   only state, the form of the owner registration of a path that has no state node, and a candidate
   for a combined datastore.
