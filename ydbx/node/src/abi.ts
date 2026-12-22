@@ -121,6 +121,7 @@ export const STRUCTS = {
   ydbx_error,
   ydbx_change,
   ydbx_content,
+  ydbx_delta,
   ydbx_event,
   ydbx_events: list("ydbx_events"),
   ydbx_datastore,

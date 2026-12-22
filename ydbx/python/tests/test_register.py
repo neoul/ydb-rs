@@ -73,7 +73,7 @@ class RegisterTest(HubTest):
         self.refused(ydbx.Invalid, None, p.register, "main", "/a")  # no role
         self.refused(ydbx.Invalid, None, p.start, "register", "main", "/a")
         self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,
-                     handles=["apply"])
+                     handles=["revert"])
         self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,
                      on_lost="forget")
         self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,

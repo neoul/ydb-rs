@@ -123,6 +123,14 @@ const (
 	HandleCall Handle = C.YDBX_HANDLE_CALL
 	// HandleRefresh: an event of the kind Refresh, for fresh data before a get.
 	HandleRefresh Handle = C.YDBX_HANDLE_REFRESH
+	// HandleCheck and HandleApply are for a datastore that each peer writes and that has
+	// a schema (docs/apply-plan.md). The owner gets a change at its path before the
+	// datastore has it.
+	// HandleCheck: an event of the kind Checked. The owner says if the change is good.
+	HandleCheck Handle = C.YDBX_HANDLE_CHECK
+	// HandleApply: an event of the kind Applied. The owner applies the change, or takes it
+	// back.
+	HandleApply Handle = C.YDBX_HANDLE_APPLY
 )
 
 // OwnerState is the state of an owner at its path.
@@ -262,7 +270,35 @@ const (
 	// Refresh asks for fresh data at Path, because a peer reads it. Write the data, then
 	// answer with Respond or RespondError. Only an owner with HandleRefresh gets it.
 	Refresh Kind = C.YDBX_EVENT_REFRESH
+	// Checked asks if a change at the path of the owner is good, before the datastore has
+	// it: Txn and Changes. Change nothing, and answer with Respond or RespondError. Only
+	// an owner with HandleCheck gets it (docs/apply-plan.md).
+	Checked Kind = C.YDBX_EVENT_CHECK
+	// Applied asks the owner to apply a change: Txn, Changes and Revert. Answer with
+	// Respond or RespondError. An error stops the change for all the owners. Only an
+	// owner with HandleApply gets it.
+	Applied Kind = C.YDBX_EVENT_APPLY
 )
+
+// DeltaOp is what a change does to one entry.
+type DeltaOp int
+
+const (
+	DeltaCreated  DeltaOp = C.YDBX_DELTA_CREATED
+	DeltaModified DeltaOp = C.YDBX_DELTA_MODIFIED
+	DeltaDeleted  DeltaOp = C.YDBX_DELTA_DELETED
+)
+
+// Delta is one entry of a change that an owner examines or applies: a leaf, an entry of
+// a leaf-list or of a list, or a container with presence.
+type Delta struct {
+	Op   DeltaOp
+	Path string // the full path of the entry
+	// Old is the value before the change, and New the value after it. HasOld is false
+	// for DeltaCreated, and HasNew is false for DeltaDeleted.
+	Old, New       string
+	HasOld, HasNew bool
+}
 
 // Event is what arrived without a call.
 type Event struct {
@@ -278,6 +314,13 @@ type Event struct {
 	// message, and the next part comes after it. The change is complete with the first
 	// event that has false here.
 	More bool
+	// Txn and Changes are of the kinds Checked and Applied: the number of the transaction
+	// in the hub, and the entries of the change.
+	Txn     uint64
+	Changes []Delta
+	// Revert is of the kind Applied: the owner takes back a change that it applied. The
+	// entries are in the reverse order, and Old and New of each entry are the other way.
+	Revert bool
 }
 
 // RequestKind is what a Request of Start does.
@@ -308,8 +351,10 @@ type Request struct {
 	Registration          Registration // ReqRegister
 	Changes               []Change
 	IgnoreNotOwner        bool
-	Reg                   uint64        // ReqUnregister
-	Timeout               time.Duration // ReqCall and ReqGet, 0: 5 s
+	Reg                   uint64 // ReqUnregister
+	// Timeout of ReqCall and ReqGet: 0 is 5 s. Of ReqEdit and ReqCommit, it is the time
+	// that the owners have to examine and to apply the change: 0 is the time of the hub.
+	Timeout time.Duration
 }
 
 // Reply is the reply to a Request. Err is nil when the request did what it says.
@@ -457,6 +502,22 @@ func (p *Peer) own(addr, name string, opts Options, connected chan<- error) {
 	}
 }
 
+// deltasOf gives the entries of a check or of an apply.
+func deltasOf(e C.ydbx_event) []Delta {
+	if e.delta_count == 0 {
+		return nil
+	}
+	list := make([]Delta, 0, int(e.delta_count))
+	for _, d := range unsafe.Slice(e.deltas, e.delta_count) {
+		list = append(list, Delta{
+			Op: DeltaOp(d.op), Path: C.GoString(d.path),
+			Old: C.GoString(d.old_yaml), New: C.GoString(d.new_yaml),
+			HasOld: d.old_yaml != nil, HasNew: d.new_yaml != nil,
+		})
+	}
+	return list
+}
+
 // receive moves what arrived to the inbox. False: the connection is lost.
 func (p *Peer) receive(peer *C.ydbx_peer) bool {
 	var out *C.ydbx_events
@@ -476,6 +537,7 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
 				State: OwnerState(e.state),
 				More:  e.more != 0,
+				Txn:   uint64(e.txn), Changes: deltasOf(e), Revert: e.revert != 0,
 			})
 		}
 		C.ydbx_events_free(out)
@@ -563,7 +625,7 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 // Start sends a request and does not wait for the reply. The channel gets one Reply and
 // is then closed. The id of a ReqRegister is the number of the registration.
 func (p *Peer) Start(r Request) (uint64, <-chan Reply, error) {
-	if r.Timeout == 0 {
+	if r.Timeout == 0 && r.Kind != ReqEdit && r.Kind != ReqCommit {
 		r.Timeout = callTimeout
 	}
 	return p.start(context.Background(), r, nil)
@@ -818,6 +880,27 @@ func (p *Peer) Commit(candidate string) error {
 	})
 }
 
+// limit is the time that the owners have for a change, for the library. The library reads
+// 0 as the time of the hub, so a time below 1 ms is refused.
+func limit(timeout time.Duration) (C.uint64_t, error) {
+	if timeout < time.Millisecond {
+		return 0, invalid("the time is 1 ms or more")
+	}
+	return C.uint64_t(timeout.Milliseconds()), nil
+}
+
+// CommitWithin is Commit that gives the owners timeout to examine and to apply the change
+// (docs/apply-plan.md). Commit gives them the time of the hub.
+func (p *Peer) CommitWithin(candidate string, timeout time.Duration) error {
+	ms, err := limit(timeout)
+	if err != nil {
+		return err
+	}
+	return p.on1(candidate, func(peer *C.ydbx_peer, d *C.char) C.ydbx_status {
+		return C.ydbx_commit_within(peer, d, ms)
+	})
+}
+
 // Discard drops the changes of a candidate datastore.
 func (p *Peer) Discard(candidate string) error {
 	return p.on1(candidate, func(peer *C.ydbx_peer, d *C.char) C.ydbx_status {
@@ -853,6 +936,23 @@ func (p *Peer) Remove(datastore, path string) error {
 
 // Edit applies all changes, or none.
 func (p *Peer) Edit(datastore string, changes []Change, opts ...EditOption) error {
+	return p.edit(datastore, changes, 0, opts)
+}
+
+// EditWithin is Edit that gives the owners timeout to examine and to apply the change
+// (docs/apply-plan.md). Edit gives them the time of the hub.
+func (p *Peer) EditWithin(datastore string, changes []Change, timeout time.Duration,
+	opts ...EditOption) error {
+	ms, err := limit(timeout)
+	if err != nil {
+		return err
+	}
+	return p.edit(datastore, changes, ms, opts)
+}
+
+// edit is Edit. With ms 0, the owners have the time of the hub.
+func (p *Peer) edit(datastore string, changes []Change, ms C.uint64_t,
+	opts []EditOption) error {
 	var o editOptions
 	for _, opt := range opts {
 		opt(&o)
@@ -872,8 +972,8 @@ func (p *Peer) Edit(datastore string, changes []Change, opts ...EditOption) erro
 		return s.err()
 	}
 	return p.do(func(peer *C.ydbx_peer) error {
-		return failure(C.ydbx_edit(peer, d, unsafe.SliceData(list), C.size_t(len(list)),
-			version, o.flags))
+		return failure(C.ydbx_edit_within(peer, d, unsafe.SliceData(list), C.size_t(len(list)),
+			version, o.flags, ms))
 	})
 }
 
@@ -1031,10 +1131,20 @@ func (p *Peer) call(ctx context.Context, datastore, path, yaml string,
 	return "", ctx.Err()
 }
 
-// Respond answers a Called event. An empty yaml is a reply without data.
+// answerable says if an event has an answer.
+func answerable(e Event) error {
+	switch e.Kind {
+	case Called, Refresh, Checked, Applied:
+		return nil
+	}
+	return invalid("the event is not a call, a refresh, a check or an apply")
+}
+
+// Respond answers a Called, Refresh, Checked or Applied event. An empty yaml is a reply
+// without data.
 func (p *Peer) Respond(call Event, yaml string) error {
-	if call.Kind != Called && call.Kind != Refresh {
-		return invalid("the event is not a call or a refresh")
+	if err := answerable(call); err != nil {
+		return err
 	}
 	var s cstrings
 	defer s.free()
@@ -1047,10 +1157,10 @@ func (p *Peer) Respond(call Event, yaml string) error {
 	})
 }
 
-// RespondError answers a Called event with a failure.
+// RespondError answers a Called, Refresh, Checked or Applied event with a failure.
 func (p *Peer) RespondError(call Event, code, message string) error {
-	if call.Kind != Called && call.Kind != Refresh {
-		return invalid("the event is not a call or a refresh")
+	if err := answerable(call); err != nil {
+		return err
 	}
 	var s cstrings
 	defer s.free()

@@ -48,6 +48,10 @@ interface Waiter {
   resolve: (event: Event | null) => void;
 }
 
+// The kinds of event that have an answer.
+const ANSWERED: readonly Event["kind"][] = ["call", "refresh", "check", "apply"];
+const NOT_ANSWERED = "the event is not a call, a refresh, a check or an apply";
+
 export class Peer {
   id = "";
   hubId = "";
@@ -231,8 +235,14 @@ export class Peer {
   unlock(datastore: string): Promise<void> {
     return this.#do("unlock", [datastore]);
   }
-  commit(candidate: string): Promise<void> {
-    return this.#do("commit", [candidate]);
+  // With `timeoutMs` (1 or more), the owners have that time to examine and to apply the
+  // change (docs/apply-plan.md). Without it, they have the time of the hub.
+  commit(candidate: string, options: { timeoutMs?: number } = {}): Promise<void> {
+    const { timeoutMs } = options;
+    if (timeoutMs !== undefined && !(timeoutMs >= 1)) {
+      return Promise.reject(refuse("invalid", "timeoutMs must be 1 or more"));
+    }
+    return this.#do("commit", [candidate, timeoutMs ?? 0]);
   }
   discard(candidate: string): Promise<void> {
     return this.#do("discard", [candidate]);
@@ -252,6 +262,10 @@ export class Peer {
   }
   // All changes apply, or none.
   edit(datastore: string, changes: Change[], options: EditOptions = {}): Promise<void> {
+    const { timeoutMs } = options;
+    if (timeoutMs !== undefined && !(timeoutMs >= 1)) {
+      return Promise.reject(refuse("invalid", "timeoutMs must be 1 or more"));
+    }
     return this.#do("edit", [datastore, changes, options]);
   }
 
@@ -290,15 +304,16 @@ export class Peer {
   ): Promise<string | null> {
     return this.#do("call", [datastore, path, yaml, options.timeoutMs ?? 5000], options.signal);
   }
+  // Answer an event of the kind "call", "refresh", "check" or "apply".
   respond(call: Event, yaml: string | null = null): Promise<void> {
-    if (call.kind !== "call" && call.kind !== "refresh") {
-      return Promise.reject(refuse("invalid", "the event is not a call or a refresh"));
+    if (!ANSWERED.includes(call.kind)) {
+      return Promise.reject(refuse("invalid", NOT_ANSWERED));
     }
     return this.#do("respond", [call.from, call.id, yaml]);
   }
   respondError(call: Event, code: string, message: string): Promise<void> {
-    if (call.kind !== "call" && call.kind !== "refresh") {
-      return Promise.reject(refuse("invalid", "the event is not a call or a refresh"));
+    if (!ANSWERED.includes(call.kind)) {
+      return Promise.reject(refuse("invalid", NOT_ANSWERED));
     }
     return this.#do("respondError", [call.from, call.id, code, message]);
   }

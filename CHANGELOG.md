@@ -10,6 +10,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **Python, Go and Node give the changes to examine and to apply** (docs/apply-plan.md).
+  Python: `handles=["check", "apply"]`, the event kinds `"check"` and `"apply"`, `Event.txn`,
+  `Event.changes` (a list of `Delta`), `Event.revert`, and `timeout=` of `Peer.edit` and
+  `Peer.commit`. Go: `HandleCheck`, `HandleApply`, the kinds `Checked` and `Applied`, `Event.Txn`,
+  `Event.Changes` (`[]Delta`), `Event.Revert`, `Peer.EditWithin` and `Peer.CommitWithin`. Node:
+  `handles: ["check", "apply"]`, the kinds `"check"` and `"apply"`, `txn`, `changes`, `revert`, and
+  `timeoutMs` of `edit`, `merge` and `commit`.
+
 - **`libydbx`, C and C++ give the changes to examine and to apply** (docs/apply-plan.md), ABI 10.
   C: `YDBX_HANDLE_CHECK` and `YDBX_HANDLE_APPLY` in `handles`, the events `YDBX_EVENT_CHECK` and
   `YDBX_EVENT_APPLY` with the members `txn`, `deltas`, `delta_count` and `revert` of `ydbx_event`,
@@ -305,6 +313,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+
+- **A request of `Peer.start` (Python) and `Peer.Start` (Go) for an edit or a commit has no time
+  of 5 s.** Without a `timeout`, the owners have the time of the hub. In Python, the default
+  `timeout` of `Peer.start` is `None`: a `"get"` and a `"call"` keep 5 s.
 
 - **`ydbx_request_init` sets `timeout_ms` to 0 for `YDBX_REQ_EDIT` and `YDBX_REQ_COMMIT`**, which is
   the time of the hub. The other kinds keep 5000. In C++, `Request::timeout` is an optional
