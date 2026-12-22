@@ -26,6 +26,9 @@ In this plan:
 
 - The change set: `created`, `modified` and `deleted` entries with `old` and `new`.
 - `check` and `apply` in `handles`, in a datastore with `write_permission=any` and a schema.
+- An owner registration in a datastore with `write_permission=any`. The rule "such a datastore
+  has no owners" goes away.
+- `timeout_ms` of an `edit` and of a `commit`.
 - The transaction of one step for an `edit` and for a `commit` of a candidate: `check`, `apply`
   by `priority`, `revert`, the time limit, and a lost owner during the transaction.
 - `Peer`, `ypeer`, `libydbx` and the four bindings.
@@ -43,18 +46,20 @@ Not in this plan:
 
 ## Decisions of this plan
 
-The design leaves these points open. This plan decides them. The owner did not confirm them.
+The design leaves these points open. This plan decides them. The owner confirmed P4, P8 and
+P10 on 2026-12-22. The owner did not confirm the others.
 
 | # | Point | Decision | Cost if wrong |
 |---|---|---|---|
 | P1 | level of an entry (E2 of the design) | a leaf, a leaf-list entry, a list entry and a presence container. A list entry or a container that is created or deleted is one entry with its whole value. | a change of the function that makes the entries |
 | P2 | which entries an owner gets | the difference of the content at its path and below it. An owner with an empty difference takes no part. | the same |
 | P3 | `txn` | a number that the hub counts up. It is not the version of the datastore: a transaction that fails must not share its number with the next one. | a change of one field |
-| P4 | time limit | `txn_timeout_ms` of the hub, default 4000, `yhub --txn-timeout MS`. It is for `check` and all `apply` requests together, and one more time for the `revert` requests. A client waits 10 s. | a change of a default |
+| P4 | time limit | the client gives `timeout_ms` in the `edit` or the `commit` (1 to 60000). Without it, `txn_timeout_ms` of the hub applies (default 4000, `yhub --txn-timeout MS`). The time is for `check` and all `apply` requests together, and one more time for the `revert` requests. `Peer` waits two times the limit and 2 s for the reply. | a change of a default |
 | P5 | the peer that sends the edit owns the path | the hub does not ask it. It knows its own change. | that peer needs a second connection |
 | P6 | another change of the datastore during a transaction | `in_use`. The queue of [transaction-design.md](transaction-design.md) comes with `begin`. | a client tries again |
 | P7 | the error for the client | the code, the message and the detail of the owner that refused. `timeout` if it did not answer. `owner_lost` if its connection ended. | a change of the codes |
-| P8 | an owner in a datastore with `write_permission=any` | valid only with `check` or `apply` in `handles`. `call`, `refresh`, `on_lost`, `preempt` and `restore` are `bad_value` there. It gets no notice `owner`. | more rules to remove later |
+| P8 | an owner in a datastore with `write_permission=any` | valid. The setting tells who can send an `edit`: only the owner, or each peer. In an `any` datastore the owner does not keep other peers from a write. It handles `check`, `apply` and `call`. The fields for state are `bad_value` there: `refresh` in `handles`, `refresh_ms`, `on_lost`, `preempt: false` and `restore`. It gets no notice `owner`. The setting keeps its name until the owner decides the combined datastore ([datastore-pair-design.md](datastore-pair-design.md)). | a change of the rules of `register` |
+| P10 | a `check` or an `apply` that is larger than the `max_frame` of the owner | the edit fails with `bad_value`, as a `call` does. The hub does not cut the change set into parts. | a client makes smaller edits |
 | P9 | `revert` in the library | `Peer` keeps the change set of the newest `txn` of each registration. A `revert` gives the program `Apply` with `revert: true`, the entries in the reverse order, and `old` and `new` swapped. | the program gets one more function |
 
 ## Global Constraints
@@ -82,6 +87,8 @@ The design leaves these points open. This plan decides them. The owner did not c
   its own part only.
 - A `revert` for an `apply` that the owner refused, or that it did not get: the hub does not
   send it.
+- A `timeout_ms` longer than 10 s: the client waits for the reply, and does not stop first.
+- A change set that is larger than the `max_frame` of one owner: no owner gets an `apply`.
 - The client that sent the edit loses its connection during the transaction: the transaction
   ends as usual, and no reply goes out.
 
@@ -134,7 +141,8 @@ lower node.
 ### Task 2: The messages `check`, `apply` and `revert`
 
 **Files:** `ydb/src/ipc/op.rs`, `ydb/src/ipc/message.rs`, `ydb/src/ipc/hub/register.rs`,
-`ydb/src/ipc/hub/register_tests.rs`, `ydb/src/ipc/hub/config.rs`, `ydb/src/bin/yhub.rs`.
+`ydb/src/ipc/hub/register_tests.rs`, `ydb/src/ipc/hub/config.rs`, `ydb/src/bin/yhub.rs`,
+`ydb/src/ipc/hub/lock.rs`, `ydb/src/ipc/hub/delivery.rs`, `ydb/src/ipc/hub/tests.rs`.
 
 **Consumes:** `Delta` of Task 1.
 
@@ -144,6 +152,8 @@ lower node.
 Operation::Check  { reg: u64, txn: u64, datastore: String, timeout_ms: u64, changes: Vec<Delta> }
 Operation::Apply  { reg: u64, txn: u64, datastore: String, timeout_ms: u64, changes: Vec<Delta> }
 Operation::Revert { reg: u64, txn: u64, datastore: String, timeout_ms: u64 }
+Operation::Edit   { .., timeout_ms: Option<u64> }
+Operation::Commit { datastore: String, timeout_ms: Option<u64> }
 HubConfig::txn_timeout_ms: u64   // default 4000
 ```
 
@@ -162,15 +172,27 @@ changes:
 
 Rules of `register` (P8):
 
+- An owner registration is valid in a datastore with `write_permission=any`. `Hub::owner_only`
+  and its message "has no owners" go away.
 - `check` and `apply` in `handles` need a datastore with `write_permission=any` and a schema.
   In another datastore they are `bad_value`.
-- An owner in a datastore with `write_permission=any` needs `check` or `apply`. Without them it
-  is `bad_value`, as now.
-- With them, `call`, `refresh`, `on_lost`, `preempt: false` and `restore` are `bad_value`.
+- In a datastore with `write_permission=any`, `refresh` in `handles`, `refresh_ms`, `on_lost`,
+  `preempt: false` and `restore` are `bad_value`.
+- A `call` at a path of such a datastore goes to the owner of the path with `call` in
+  `handles`, as in an `owner` datastore.
+- An `edit` of such a datastore needs no owner, as now. An owner does not refuse the write of
+  another peer.
+
+Rules of `timeout_ms` (P4): an `edit` and a `commit` take 1 to 60000. Another value is
+`bad_value`. An `edit` of a datastore with `write_permission=owner` ignores it.
 
 - [ ] **Step 1: Write the failing tests.** In `message.rs`: the three messages keep their
-  content through bytes. In `op.rs`: a `changes` entry without `op` or `path`, and an unknown
-  `op`, are `bad_request`. In `register_tests.rs`: each rule above, one success and one failure.
+  content through bytes, and an `edit` and a `commit` keep `timeout_ms`. In `op.rs`: a `changes`
+  entry without `op` or `path`, and an unknown `op`, are `bad_request`. In `register_tests.rs`:
+  each rule above, one success and one failure. In `tests.rs`: a `call` reaches the owner of a
+  path in an `any` datastore, an `edit` of another peer at that path succeeds, and
+  `timeout_ms: 0` of an `edit` is `bad_value`. Change the tests that expect `bad_value` for an
+  owner in an `any` datastore.
   Remove `check` and `apply` from the list "not built yet" of
   `a_registration_that_breaks_a_rule_is_refused_and_changes_nothing`.
 - [ ] **Step 2: Run** `cargo test -p ydb --lib`. Expected: FAIL, the messages are unknown and
@@ -204,8 +226,8 @@ impl Hub {
     /// Start the transaction of `list`. `Ok(true)`: the owners are asked, and the reply of
     /// the request `id` of `conn` comes later. `Ok(false)`: no owner takes part.
     fn txn_start(&mut self, out: &mut Vec<Out>, conn: u64, id: Option<u64>, peer: &str,
-                 datastore: &str, list: Vec<Entry>, then: After, now: Instant)
-                 -> Result<bool, Fault>;
+                 datastore: &str, list: Vec<Entry>, then: After, timeout_ms: Option<u64>,
+                 now: Instant) -> Result<bool, Fault>;
     /// The reply of an owner to a request of a transaction.
     fn txn_reply(&mut self, out: &mut Vec<Out>, conn: u64, id: u64,
                  result: Result<(), Fault>, now: Instant);
@@ -239,6 +261,10 @@ Other rules:
 - The id of each request to an owner comes from the counter of the refreshes, and `from` is the
   id of the hub.
 - At the time limit, the hub sends `cancel` to each owner that did not answer.
+- The time limit is `timeout_ms` of the request, or `txn_timeout_ms` (P4). Each request to an
+  owner has the time that is left as its `timeout_ms`.
+- Before the first request goes out, the hub makes the bytes of each `check` and each `apply`.
+  If one is larger than the `max_frame` of its owner, the edit fails with `bad_value` (P10).
 
 - [ ] **Step 1: Write the failing tests** in `txn_tests.rs` with the `Sim` of `tests.rs`:
   - `an_edit_without_an_owner_that_applies_works_as_before`
@@ -256,6 +282,8 @@ Other rules:
   - `an_applier_that_does_not_answer_in_time_is_cancelled_and_the_edit_is_timeout`
   - `an_applier_whose_connection_ends_gives_owner_lost_and_the_others_revert`
   - `a_late_reply_is_ignored`
+  - `the_time_limit_of_the_request_replaces_that_of_the_hub`
+  - `a_change_set_larger_than_the_frame_of_an_owner_is_bad_value_and_asks_no_owner`
   - `the_client_that_leaves_does_not_stop_the_transaction`
   - `a_commit_of_a_candidate_asks_the_owners_of_the_target`
   - `a_commit_that_an_owner_refuses_keeps_the_candidate_and_the_target`
@@ -295,6 +323,11 @@ Incoming::Apply(IncomingChange)
 - A `revert` for a `txn` that the peer does not have gets the answer `ok` from `Peer`. The
   program gets no event.
 - After a reconnection, `Peer` registers again with `check` and `apply` in `handles`.
+- `EditOptions::timeout: Option<Duration>` of `Peer::edit_with`, and
+  `Peer::commit_within(candidate, timeout)`, give `timeout_ms`. `Request::Edit` and
+  `Request::Commit` have `timeout: Option<Duration>`. For an `edit` and a `commit`, `Peer` waits
+  two times the limit and 2 s for the reply. Without a limit it waits 10 s, as now.
+- `ypeer edit` and `ypeer commit` take `--timeout MS`.
 - `ypeer apply PATH COMMAND [--check COMMAND] [--priority N]` registers as owner with `apply`.
   For each `Apply` it runs `COMMAND` with the changes as YAML on stdin, and the environment
   variable `YDB_REVERT=1` for a revert. Exit status 0 answers `ok`. Another status answers
@@ -306,6 +339,8 @@ Incoming::Apply(IncomingChange)
   - `a_revert_comes_as_an_apply_with_old_and_new_swapped`
   - `a_checker_refuses_and_no_applier_is_asked`
   - `an_applier_is_there_again_after_a_reconnection`
+  - `an_edit_with_a_long_limit_waits_for_a_slow_applier`
+  - `an_edit_with_a_short_limit_is_timeout_and_the_data_stays`
   In `ipc_cli.rs`: `ypeer_apply_runs_its_command_for_a_change`, and
   `ypeer_apply_answers_the_error_of_a_command_that_fails`.
 - [ ] **Step 2: Run** `cargo test -p ydb --test ipc_apply`. Expected: it does not build,
@@ -338,6 +373,9 @@ uint64_t txn; const ydbx_delta *deltas; size_t delta_count; int revert;
   `ydbx_respond_error`.
 - An event that no function gets is answered `no_handler`, as a call.
 - They go to the callback of their registration, by `reg`.
+- `ydbx_edit_within(peer, datastore, changes, count, if_version, flags, timeout_ms)` and
+  `ydbx_commit_within(peer, candidate, timeout_ms)`. `timeout_ms` of `ydbx_request` is also for
+  `YDBX_REQ_EDIT` and `YDBX_REQ_COMMIT`. 0 is the limit of the hub.
 - C++: `Registration::handle_check`, `handle_apply`, `Kind::Check`, `Kind::Apply`,
   `struct Delta { DeltaOp op; std::string path; std::optional<std::string> old_yaml, new_yaml; }`,
   `Event::txn`, `Event::deltas`, `Event::revert`.
@@ -365,6 +403,9 @@ uint64_t txn; const ydbx_delta *deltas; size_t delta_count; int revert;
   `Event.Changes []Delta`, `Event.Revert`.
 - Node: `handles: ["check", "apply"]`, the kinds `"check"` and `"apply"`, `txn`, `changes`,
   `revert`.
+- The time limit of an edit and of a commit: Python `edit(.., timeout=)` and
+  `commit(.., timeout=)`, Go `EditWithin` and `CommitWithin`, Node `{timeoutMs}`. C++ has
+  `edit(.., timeout)` and `commit(.., timeout)` in Task 5.
 
 - [ ] **Step 1: Write the failing tests**, the same cases as `apply.c`, in each language.
 - [ ] **Step 2: Run** `make test-bindings`. Expected: FAIL, `"apply"` is not a handle.
@@ -375,7 +416,8 @@ uint64_t txn; const ydbx_delta *deltas; size_t delta_count; int revert;
 ### Task 7: The documents
 
 **Files:** `docs/ipc-design.md`, `docs/register-design.md`, `docs/transaction-design.md`,
-`docs/errors.md`, `docs/callback-design.md`, `docs/ffi-design.md`, `docs/README.md`, `README.md`,
+`docs/errors.md`, `docs/callback-design.md`, `docs/ffi-design.md`, `docs/any-datastore-design.md`,
+`docs/datastore-pair-design.md`, `docs/README.md`, `README.md`,
 `CHANGELOG.md`, and `docs/change-delivery-design.md` of ydb-stack on a branch `apply` there.
 Delete `docs/apply-plan.md`.
 
@@ -384,7 +426,11 @@ Delete `docs/apply-plan.md`.
 - [ ] **Step 2:** `register-design.md` and `transaction-design.md`: say what is built, and
   update "Remaining work". Add each item of "Not in this plan", and P1 to P9 as decisions that
   the owner did not confirm, unless the owner confirmed them.
-- [ ] **Step 3:** ydb-stack `change-delivery-design.md`: the status, E2 as built, and
+- [ ] **Step 3:** `any-datastore-design.md`: the setting `write_permission` tells who can send
+  an `edit`. An `any` datastore can have owners, and they examine and apply. The name of the
+  setting stays until the owner decides the combined datastore. Write this in "Remaining work"
+  of `datastore-pair-design.md` too.
+- [ ] **Step 3b:** ydb-stack `change-delivery-design.md`: the status, E2 as built, and
   "Remaining work".
 - [ ] **Step 4: Run** `make check-docs`. Expected: PASS.
 - [ ] **Step 5: Commit** "Describe check, apply and revert, and remove the plan".
