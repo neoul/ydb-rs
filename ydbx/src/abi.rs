@@ -2,12 +2,14 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 
-pub const YDBX_ABI_VERSION: u32 = 9;
+pub const YDBX_ABI_VERSION: u32 = 10;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_ROLE_SUBSCRIBER: u32 = 1;
 pub const YDBX_ROLE_OWNER: u32 = 2;
 pub const YDBX_HANDLE_CALL: u32 = 1;
 pub const YDBX_HANDLE_REFRESH: u32 = 2;
+pub const YDBX_HANDLE_CHECK: u32 = 4;
+pub const YDBX_HANDLE_APPLY: u32 = 8;
 pub const YDBX_REG_LOCAL: u32 = 2;
 pub const YDBX_REG_NO_INITIAL: u32 = 4;
 pub const YDBX_REG_NO_PREEMPT: u32 = 8;
@@ -41,6 +43,24 @@ pub enum ydbx_event_kind {
     YDBX_EVENT_CONNECTED,
     YDBX_EVENT_OWNER,
     YDBX_EVENT_REFRESH,
+    YDBX_EVENT_CHECK,
+    YDBX_EVENT_APPLY,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ydbx_delta_op {
+    YDBX_DELTA_CREATED,
+    YDBX_DELTA_MODIFIED,
+    YDBX_DELTA_DELETED,
+}
+
+#[repr(C)]
+pub struct ydbx_delta {
+    pub op: ydbx_delta_op,
+    pub path: *const c_char,
+    pub old_yaml: *const c_char,
+    pub new_yaml: *const c_char,
 }
 
 #[repr(C)]
@@ -165,6 +185,10 @@ pub struct ydbx_event {
     pub reply: *const ydbx_reply,
     pub state: c_int,
     pub more: c_int,
+    pub txn: u64,
+    pub deltas: *const ydbx_delta,
+    pub delta_count: usize,
+    pub revert: c_int,
 }
 
 #[repr(C)]

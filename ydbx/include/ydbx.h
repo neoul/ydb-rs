@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 9
+#define YDBX_ABI_VERSION 10
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -32,6 +32,10 @@ extern "C" {
 /* The requests that an owner answers. */
 #define YDBX_HANDLE_CALL 1u    /* YDBX_EVENT_CALL: a call at the path or below it */
 #define YDBX_HANDLE_REFRESH 2u /* YDBX_EVENT_REFRESH: fresh data before a get */
+/* The two below are for a datastore that each peer writes and that has a schema
+ * (docs/apply-plan.md). The owner gets a change at its path before the datastore has it. */
+#define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
+#define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
 /* flags of a registration */
 #define YDBX_REG_LOCAL 2u      /* a subscriber keeps the data in the peer, for ydbx_read */
 #define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now (not with YDBX_REG_LOCAL) */
@@ -60,7 +64,7 @@ typedef enum { YDBX_OWNER_NONE = 0, YDBX_OWNER_WAITING, YDBX_OWNER_FIRST } ydbx_
 /* What a peer does at a path. All fields 0 except `roles` is a usable registration. */
 typedef struct ydbx_registration {
     uint32_t roles;      /* YDBX_ROLE_SUBSCRIBER | YDBX_ROLE_OWNER, one or the two */
-    uint32_t handles;    /* an owner: YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH */
+    uint32_t handles;    /* an owner: YDBX_HANDLE_CALL, _REFRESH, _CHECK, _APPLY together */
     int64_t priority;    /* an owner: the higher priority owns the data */
     /* An owner: what the hub does with the data when the owner is lost. "stale", "remove",
      * "keep", or NULL for "stale". */
@@ -86,6 +90,17 @@ typedef struct {
     const char *path;
     const char *yaml; /* NULL for delete and remove */
 } ydbx_change;
+
+typedef enum { YDBX_DELTA_CREATED = 0, YDBX_DELTA_MODIFIED, YDBX_DELTA_DELETED } ydbx_delta_op;
+
+/* One entry of a change that an owner examines or applies: a leaf, an entry of a leaf-list
+ * or of a list, or a container with presence. */
+typedef struct {
+    ydbx_delta_op op;
+    const char *path;     /* the full path of the entry */
+    const char *old_yaml; /* the value before the change. NULL for YDBX_DELTA_CREATED */
+    const char *new_yaml; /* the value after the change. NULL for YDBX_DELTA_DELETED */
+} ydbx_delta;
 
 typedef struct {
     const char *name;
@@ -139,7 +154,17 @@ typedef enum {
     /* reg (of the owner), from, id, datastore, path, timeout_ms: a get wants fresh data at
      * path. Write it, then answer with ydbx_respond (yaml NULL) or ydbx_respond_error
      * (docs/pull-read-design.md). Only an owner with YDBX_HANDLE_REFRESH gets it. */
-    YDBX_EVENT_REFRESH
+    YDBX_EVENT_REFRESH,
+    /* reg (of the owner), from, id, datastore, timeout_ms, txn, deltas, delta_count: a change
+     * at the path of the owner, before the datastore has it. Say if the change is good, and
+     * change nothing: answer with ydbx_respond (yaml NULL) or ydbx_respond_error. Only an
+     * owner with YDBX_HANDLE_CHECK gets it (docs/apply-plan.md). */
+    YDBX_EVENT_CHECK,
+    /* The members of YDBX_EVENT_CHECK, and revert. Apply the change, then answer. An error
+     * answer stops the change for all the owners. With revert 1, the hub takes back a change
+     * that the owner applied: the entries are in the reverse order, and old_yaml and new_yaml
+     * of each entry are the other way. Only an owner with YDBX_HANDLE_APPLY gets it. */
+    YDBX_EVENT_APPLY
 } ydbx_event_kind;
 
 struct ydbx_reply;
@@ -161,6 +186,12 @@ typedef struct {
      * and the next part comes after it. The change is complete with the first event that
      * has 0 here. */
     int more;
+    /* YDBX_EVENT_CHECK and YDBX_EVENT_APPLY: the number of the transaction in the hub, the
+     * entries of the change, and 1 if the owner takes the change back. */
+    uint64_t txn;
+    const ydbx_delta *deltas;
+    size_t delta_count;
+    int revert;
 } ydbx_event;
 
 typedef struct {
@@ -254,6 +285,9 @@ ydbx_status ydbx_unregister(ydbx_peer *peer, uint64_t reg);
 ydbx_status ydbx_lock(ydbx_peer *peer, const char *datastore);
 ydbx_status ydbx_unlock(ydbx_peer *peer, const char *datastore);
 ydbx_status ydbx_commit(ydbx_peer *peer, const char *candidate);
+/* ydbx_commit that gives the owners `timeout_ms` (1 to 60000) to examine and to apply the
+ * change. 0 is the time of the hub (docs/apply-plan.md). */
+ydbx_status ydbx_commit_within(ydbx_peer *peer, const char *candidate, uint64_t timeout_ms);
 ydbx_status ydbx_discard(ydbx_peer *peer, const char *candidate);
 ydbx_status ydbx_validate(ydbx_peer *peer, const char *datastore);
 
@@ -264,6 +298,11 @@ ydbx_status ydbx_remove(ydbx_peer *peer, const char *datastore, const char *path
 /* All changes apply, or none. With `if_version` (or NULL), only at that version. */
 ydbx_status ydbx_edit(ydbx_peer *peer, const char *datastore, const ydbx_change *changes,
                       size_t count, const char *if_version, unsigned flags);
+/* ydbx_edit that gives the owners `timeout_ms` (1 to 60000) to examine and to apply the
+ * change. 0 is the time of the hub (docs/apply-plan.md). */
+ydbx_status ydbx_edit_within(ydbx_peer *peer, const char *datastore,
+                             const ydbx_change *changes, size_t count,
+                             const char *if_version, unsigned flags, uint64_t timeout_ms);
 ydbx_status ydbx_get(ydbx_peer *peer, const char *datastore, const char *path,
                      ydbx_content **out);
 /* ydbx_get that waits up to `timeout_ms` (1 to 60000) for fresh data from the owners.
@@ -310,10 +349,10 @@ typedef enum {
     YDBX_REQ_UNREGISTER,   /* reg */
     YDBX_REQ_LOCK,        /* datastore */
     YDBX_REQ_UNLOCK,      /* datastore */
-    YDBX_REQ_COMMIT,      /* datastore */
+    YDBX_REQ_COMMIT,      /* datastore, timeout_ms (0: the time of the hub) */
     YDBX_REQ_DISCARD,     /* datastore */
     YDBX_REQ_VALIDATE,    /* datastore */
-    YDBX_REQ_EDIT,        /* datastore, changes, change_count, if_version, flags */
+    YDBX_REQ_EDIT,        /* datastore, changes, change_count, if_version, flags, timeout_ms */
     YDBX_REQ_EVENT,       /* datastore, path, yaml */
     YDBX_REQ_GET,         /* datastore, path, timeout_ms */
     YDBX_REQ_CALL,        /* datastore, path, yaml or NULL, timeout_ms */
@@ -335,7 +374,7 @@ typedef struct {
     uint64_t timeout_ms;
     /* ydbx_serve calls `callback` with `arg` for each event of the request: its reply, and
      * for a registration its change, event, stale, synced and owner events, and the call,
-     * refresh and cancelled events at the path of an owner. NULL: the events go to the
+     * refresh, check, apply and cancelled events at the path of an owner. NULL: the events go to the
      * callback of ydbx_set_callback. */
     ydbx_callback callback;
     void *arg;
@@ -359,8 +398,8 @@ typedef struct ydbx_reply {
     const ydbx_peers *peers;
 } ydbx_reply;
 
-/* Set the defaults of a request of `kind`: flags 0, timeout_ms 5000, registration,
- * callback and arg NULL. */
+/* Set the defaults of a request of `kind`: flags 0, timeout_ms 5000 (0 for YDBX_REQ_EDIT
+ * and YDBX_REQ_COMMIT, which is the time of the hub), registration, callback and arg NULL. */
 void ydbx_request_init(ydbx_request *request, int kind);
 /* Send a request and return at once. `*id` names it. The reply arrives from ydbx_poll as
  * YDBX_EVENT_REPLY. The id of a request of YDBX_REQ_REGISTER is the number of the
@@ -376,7 +415,7 @@ ydbx_status ydbx_cancel(ydbx_peer *peer, uint64_t id);
 ydbx_status ydbx_set_callback(ydbx_peer *peer, ydbx_callback callback, void *arg);
 /* Call the callbacks for at most `max` events that arrived (0: all). It does not wait.
  * `*served` (if not NULL) is the number of events. An event that no function gets is
- * dropped. A dropped call or refresh gets the error answer `no_handler`. In a callback,
+ * dropped. A dropped call, refresh, check or apply gets the error answer `no_handler`. In a callback,
  * the blocking functions, ydbx_serve and ydbx_poll are YDBX_IN_CALLBACK. ydbx_close in a
  * callback closes the peer when ydbx_serve returns. */
 ydbx_status ydbx_serve(ydbx_peer *peer, size_t max, size_t *served);

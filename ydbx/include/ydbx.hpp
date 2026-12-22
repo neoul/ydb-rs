@@ -107,8 +107,12 @@ enum class OwnerState { None, Waiting, First };
 enum class Op { Merge, Replace, Create, Delete, Remove, None };
 enum class Kind {
     Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected, Owner,
-    Refresh // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
+    Refresh, // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
+    // A change at the path of an owner, before the datastore has it (docs/apply-plan.md).
+    Check, // say if the change is good, and change nothing: respond() or respond_error()
+    Apply  // apply the change, or with `revert` take it back, then respond()
 };
+enum class DeltaOp { Created, Modified, Deleted };
 enum class RequestKind {
     Register, Unregister, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Get, Call,
     ListPeers
@@ -133,6 +137,15 @@ struct Change {
     Op op;
     std::string path;
     std::optional<std::string> yaml; // none for Delete, Remove and None
+};
+
+// One entry of a change that an owner examines or applies: a leaf, an entry of a leaf-list
+// or of a list, or a container with presence.
+struct Delta {
+    DeltaOp op;
+    std::string path;                  // the full path of the entry
+    std::optional<std::string> old_yaml; // the value before the change. None for Created
+    std::optional<std::string> new_yaml; // the value after the change. None for Deleted
 };
 
 struct Content {
@@ -167,6 +180,9 @@ struct Registration {
     // The requests that an owner answers.
     bool handle_call = false;    // Kind::Call: a call at the path or below it
     bool handle_refresh = false; // Kind::Refresh: fresh data before a get
+    // For a datastore that each peer writes and that has a schema (docs/apply-plan.md).
+    bool handle_check = false; // Kind::Check: say if a change at the path is good
+    bool handle_apply = false; // Kind::Apply: apply a change at the path, or take it back
     std::int64_t priority = 0;   // of the owners of a path, the higher priority owns the data
     OnLost on_lost = OnLost::Stale; // what the hub does with the data of a lost owner
     // False: the owner that the peer registers again after a loss does not take the path from
@@ -198,7 +214,9 @@ struct Registration {
         ydbx_registration r{};
         r.roles = (subscriber ? YDBX_ROLE_SUBSCRIBER : 0u) | (owner ? YDBX_ROLE_OWNER : 0u);
         r.handles = (handle_call ? YDBX_HANDLE_CALL : 0u) |
-                    (handle_refresh ? YDBX_HANDLE_REFRESH : 0u);
+                    (handle_refresh ? YDBX_HANDLE_REFRESH : 0u) |
+                    (handle_check ? YDBX_HANDLE_CHECK : 0u) |
+                    (handle_apply ? YDBX_HANDLE_APPLY : 0u);
         r.priority = priority;
         r.on_lost = names[static_cast<int>(on_lost)];
         r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? YDBX_REG_LOCAL : 0u) |
@@ -217,7 +235,9 @@ struct Request {
     std::vector<Change> changes{};
     bool ignore_not_owner = false;
     std::uint64_t reg = 0; // of Unregister
-    std::chrono::milliseconds timeout{5000};
+    // Get and Call: none is 5 s. Edit and Commit: the time that the owners have to examine
+    // and to apply the change, and none is the time of the hub.
+    std::optional<std::chrono::milliseconds> timeout{};
 };
 
 // The reply to a Request.
@@ -244,6 +264,13 @@ struct Event {
     // the next part comes after it. The change is complete with the first event that has
     // false here.
     bool more = false;
+    // of Kind::Check and Kind::Apply: the number of the transaction in the hub, and the
+    // entries of the change
+    std::uint64_t txn = 0;
+    std::vector<Delta> deltas{};
+    // of Kind::Apply: the owner takes back a change that it applied. The entries are in the
+    // reverse order, and old_yaml and new_yaml of each entry are the other way.
+    bool revert = false;
 };
 
 class Peer;
@@ -289,6 +316,13 @@ inline Event event(const ydbx_event &e) {
               text(e.message), std::nullopt, static_cast<OwnerState>(e.state), e.more != 0};
     if (e.reply)
         out.reply = reply(*e.reply);
+    out.txn = e.txn;
+    out.revert = e.revert != 0;
+    for (std::size_t i = 0; i < e.delta_count; i++) {
+        const ydbx_delta &d = e.deltas[i];
+        out.deltas.push_back({static_cast<DeltaOp>(d.op), text(d.path), optional(d.old_yaml),
+                              optional(d.new_yaml)});
+    }
     return out;
 }
 
@@ -341,7 +375,7 @@ struct Callbacks {
             regs.erase(it);
         }
     }
-    // An answer to a call or a refresh was sent, or the call was cancelled.
+    // An answer to a call, a refresh, a check or an apply was sent, or it was cancelled.
     void answered(const std::string &from, std::uint64_t id) {
         auto it = calls.find({from, id});
         if (it != calls.end()) {
@@ -360,6 +394,8 @@ struct Callbacks {
     void route(const Event &e, Slot *to) {
         switch (e.kind) {
         case Kind::Call:
+        case Kind::Check:
+        case Kind::Apply:
             if (to) {
                 if (!to->of_peer)
                     calls[{e.from, e.id}] = to->shared_from_this();
@@ -489,8 +525,11 @@ public:
     void unlock(const std::string &datastore) {
         detail::check(ydbx_unlock(peer_.get(), detail::c(datastore)));
     }
-    void commit(const std::string &candidate) {
-        detail::check(ydbx_commit(peer_.get(), detail::c(candidate)));
+    // With `timeout`, the owners have that time to examine and to apply the change. None
+    // is the time of the hub (docs/apply-plan.md).
+    void commit(const std::string &candidate,
+                std::optional<std::chrono::milliseconds> timeout = std::nullopt) {
+        detail::check(ydbx_commit_within(peer_.get(), detail::c(candidate), limit(timeout)));
     }
     void discard(const std::string &candidate) {
         detail::check(ydbx_discard(peer_.get(), detail::c(candidate)));
@@ -511,13 +550,17 @@ public:
     void remove(const std::string &datastore, const std::string &path) {
         detail::check(ydbx_remove(peer_.get(), detail::c(datastore), detail::c(path)));
     }
-    // All changes apply, or none. With `if_version`, only at that version.
+    // All changes apply, or none. With `if_version`, only at that version. With `timeout`,
+    // the owners have that time to examine and to apply the change. None is the time of the
+    // hub (docs/apply-plan.md).
     void edit(const std::string &datastore, const std::vector<Change> &changes,
               const std::optional<std::string> &if_version = std::nullopt,
-              bool ignore_not_owner = false) {
+              bool ignore_not_owner = false,
+              std::optional<std::chrono::milliseconds> timeout = std::nullopt) {
         const std::vector<ydbx_change> list = detail::changes(changes);
-        detail::check(ydbx_edit(peer_.get(), detail::c(datastore), list.data(), list.size(),
-                                detail::c(if_version), flags(ignore_not_owner)));
+        detail::check(ydbx_edit_within(peer_.get(), detail::c(datastore), list.data(),
+                                       list.size(), detail::c(if_version),
+                                       flags(ignore_not_owner), limit(timeout)));
     }
 
     // The hub waits up to `timeout` (default 5 s) for fresh data from the owners.
@@ -612,7 +655,8 @@ public:
         r.change_count = list.size();
         r.flags = flags(request.ignore_not_owner);
         r.reg = request.reg;
-        r.timeout_ms = static_cast<std::uint64_t>(request.timeout.count());
+        if (request.timeout)
+            r.timeout_ms = static_cast<std::uint64_t>(request.timeout->count());
         std::shared_ptr<detail::Slot> slot;
         if (callback)
             slot = state_->slot(std::move(callback));
@@ -645,7 +689,8 @@ public:
     }
 
     // The Callback of the events that no request gets. An empty one is none: serve() drops
-    // those events, and answers a call or a refresh with the error no_handler.
+    // those events, and answers a call, a refresh, a check or an apply with the error
+    // no_handler.
     void set_callback(Callback callback) {
         ydbx_peer *peer = open();
         std::shared_ptr<detail::Slot> slot;
@@ -684,9 +729,17 @@ public:
 
 private:
     static const char *caller(const Event &call) {
-        if (call.kind != Kind::Call && call.kind != Kind::Refresh)
-            throw Invalid(YDBX_INVALID, "the event is not a call or a refresh");
+        if (call.kind != Kind::Call && call.kind != Kind::Refresh &&
+            call.kind != Kind::Check && call.kind != Kind::Apply)
+            throw Invalid(YDBX_INVALID,
+                          "the event is not a call, a refresh, a check or an apply");
         return detail::c(call.from);
+    }
+    // The time that the owners have for a change. 0 is the time of the hub.
+    static std::uint64_t limit(const std::optional<std::chrono::milliseconds> &timeout) {
+        if (timeout && timeout->count() <= 0)
+            throw Invalid(YDBX_INVALID, "`timeout` must be more than 0");
+        return timeout ? static_cast<std::uint64_t>(timeout->count()) : 0;
     }
     static unsigned flags(bool ignore_not_owner) {
         return ignore_not_owner ? YDBX_IGNORE_NOT_OWNER : 0u;

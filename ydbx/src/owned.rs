@@ -3,7 +3,7 @@
 
 use std::ffi::{c_char, CString};
 
-use ydb::{Answer, Content, DatastoreInfo, Incoming, PeerSummary, ReplyError};
+use ydb::{Answer, Content, DatastoreInfo, DeltaOp, Incoming, PeerSummary, ReplyError};
 
 use super::abi::*;
 use super::{c_string, Fail};
@@ -146,12 +146,14 @@ impl Replies {
 }
 
 /// The arrays of a list of events.
-pub(crate) type EventItems = (Vec<ydbx_event>, Replies);
+pub(crate) type EventItems = (Vec<ydbx_event>, Replies, Vec<Vec<ydbx_delta>>);
 
 pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     use ydbx_event_kind::*;
     let mut a = Arena::default();
     let mut replies = Replies::default();
+    // the entries of each check and apply. A `Vec` keeps its items in place when it moves.
+    let mut deltas: Vec<Vec<ydbx_delta>> = Vec::new();
     let mut items = Vec::with_capacity(list.len());
     for i in list {
         let null = std::ptr::null();
@@ -169,6 +171,10 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             reply: std::ptr::null(),
             state: 0,
             more: 0,
+            txn: 0,
+            deltas: std::ptr::null(),
+            delta_count: 0,
+            revert: 0,
         };
         match i {
             Incoming::Change {
@@ -240,8 +246,37 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                     ydb::OwnerState::First => 2,
                 };
             }
-            // the C library cannot register for them yet
-            Incoming::Check(_) | Incoming::Apply(_) => continue,
+            Incoming::Check(c) | Incoming::Apply(c) => {
+                e.kind = match i {
+                    Incoming::Check(_) => YDBX_EVENT_CHECK,
+                    _ => YDBX_EVENT_APPLY,
+                };
+                e.id = c.request.id;
+                e.reg = c.request.reg;
+                e.timeout_ms = c.request.timeout_ms;
+                e.from = a.text(&c.request.from);
+                e.datastore = a.text(&c.request.datastore);
+                e.path = a.text(&c.request.path);
+                e.txn = c.txn;
+                e.revert = i32::from(c.revert);
+                let entries: Vec<ydbx_delta> = c
+                    .changes
+                    .iter()
+                    .map(|d| ydbx_delta {
+                        op: match d.op {
+                            DeltaOp::Created => ydbx_delta_op::YDBX_DELTA_CREATED,
+                            DeltaOp::Modified => ydbx_delta_op::YDBX_DELTA_MODIFIED,
+                            DeltaOp::Deleted => ydbx_delta_op::YDBX_DELTA_DELETED,
+                        },
+                        path: a.text(&d.path),
+                        old_yaml: a.opt(d.old.as_deref()),
+                        new_yaml: a.opt(d.new.as_deref()),
+                    })
+                    .collect();
+                e.deltas = entries.as_ptr();
+                e.delta_count = entries.len();
+                deltas.push(entries);
+            }
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,
             Incoming::Error { code, message } => {
@@ -256,7 +291,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         items: items.as_ptr(),
         count: items.len(),
     };
-    Owned::new(head, a, (items, replies)).give()
+    Owned::new(head, a, (items, replies, deltas)).give()
 }
 
 pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {

@@ -166,7 +166,7 @@ int main(int argc, char **argv) {
     FAILS(ydbx_register(p, "main", "/a", &owner, NULL), YDBX_INVALID, NULL);
     ydbx_registration bad = {.roles = 4};
     FAILS(ydbx_register(p, "main", "/a", &bad, &own), YDBX_INVALID, NULL);
-    bad = (ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = 4};
+    bad = (ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = 16};
     FAILS(ydbx_register(p, "main", "/a", &bad, &own), YDBX_INVALID, NULL);
     bad = (ydbx_registration){.roles = YDBX_ROLE_OWNER, .on_lost = "forget"};
     FAILS(ydbx_register(p, "main", "/a", &bad, &own), YDBX_INVALID, NULL);

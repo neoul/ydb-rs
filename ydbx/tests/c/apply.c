@@ -1,0 +1,198 @@
+/* The owners of a path examine and apply a change before the datastore has it
+ * (docs/apply-plan.md). */
+#include <pthread.h>
+#include <unistd.h>
+
+#include "check.h"
+
+/* The registration of an owner that applies, with more fields. */
+#define APPLIER(...)                                                          \
+    (&(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_APPLY, __VA_ARGS__})
+
+/* An owner in its own thread, and what it got last. */
+typedef struct {
+    ydbx_peer *p;
+    uint64_t reg;
+    volatile int stop;
+    volatile int refuse;  /* answer `invalid` to a check and to an apply */
+    volatile int slow_ms; /* wait before each answer */
+    volatile int checks, applies, reverts;
+    uint64_t txn;
+    size_t count;
+    int op;
+    char path[64], old_yaml[64], new_yaml[64];
+} owner;
+
+static void copy(char *to, const char *from) {
+    snprintf(to, 64, "%s", from ? from : "(null)");
+}
+
+static void *serve_owner(void *arg) {
+    owner *o = arg;
+    while (!o->stop) {
+        ydbx_events *ev = NULL;
+        OK(ydbx_poll(o->p, 20, &ev));
+        for (size_t k = 0; k < ev->count; k++) {
+            ydbx_event e = ev->items[k];
+            if (e.kind != YDBX_EVENT_CHECK && e.kind != YDBX_EVENT_APPLY) {
+                continue;
+            }
+            CHECK(e.reg == o->reg && strcmp(e.datastore, "running") == 0);
+            CHECK(e.timeout_ms > 0 && strlen(e.from) > 0 && e.txn > 0);
+            CHECK(e.delta_count > 0 && e.deltas != NULL);
+            CHECK(e.kind == YDBX_EVENT_APPLY || e.revert == 0);
+            o->txn = e.txn;
+            o->count = e.delta_count;
+            o->op = e.deltas[0].op;
+            copy(o->path, e.deltas[0].path);
+            copy(o->old_yaml, e.deltas[0].old_yaml);
+            copy(o->new_yaml, e.deltas[0].new_yaml);
+            usleep(o->slow_ms * 1000);
+            if (o->refuse && !e.revert) {
+                OK(ydbx_respond_error(o->p, e.from, e.id, "invalid", "no such host"));
+            } else {
+                OK(ydbx_respond(o->p, e.from, e.id, NULL));
+            }
+            if (e.kind == YDBX_EVENT_CHECK) {
+                o->checks++;
+            } else if (e.revert) {
+                o->reverts++;
+            } else {
+                o->applies++;
+            }
+        }
+        ydbx_events_free(ev);
+    }
+    return NULL;
+}
+
+/* An owner of /sys in `running` with `registration`, served by the thread `t`. */
+static void own(owner *o, const char *addr, const char *name,
+                const ydbx_registration *registration, pthread_t *t) {
+    memset(o, 0, sizeof *o);
+    o->p = join(addr, name);
+    OK(ydbx_register(o->p, "running", "/sys", registration, &o->reg));
+    CHECK(pthread_create(t, NULL, serve_owner, o) == 0);
+}
+
+static void wait_for(volatile int *n, int want) {
+    for (int k = 0; k < 500 && *n < want; k++) {
+        usleep(10 * 1000);
+    }
+    CHECK(*n == want);
+}
+
+/* An owner without a function for its events. */
+static void *serve_nothing(void *arg) {
+    owner *o = arg;
+    while (!o->stop) {
+        OK(ydbx_serve(o->p, 0, NULL));
+        usleep(10 * 1000);
+    }
+    return NULL;
+}
+
+static void host_is(ydbx_peer *ui, const char *want) {
+    ydbx_content *c = NULL;
+    OK(ydbx_get(ui, "running", "/sys/host", &c));
+    CHECK(c->yaml && strstr(c->yaml, want));
+    ydbx_content_free(c);
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    CHECK(ydbx_abi_version() == 10 && YDBX_ABI_VERSION == 10);
+    ydbx_peer *ui = join(argv[1], "c-ui");
+
+    /* an applier gets the entries of a change, and the edit waits for its answer */
+    owner a, b, c, n;
+    pthread_t ta, tb, tc, tn;
+    own(&a, argv[1], "c-apply", APPLIER(), &ta);
+    OK(ydbx_merge(ui, "running", "/sys/host", "r1", 0));
+    CHECK(a.applies == 1 && a.count == 1 && a.op == YDBX_DELTA_CREATED);
+    CHECK(strcmp(a.path, "/s:sys/host") == 0);
+    CHECK(strcmp(a.old_yaml, "(null)") == 0 && strstr(a.new_yaml, "r1"));
+    uint64_t first = a.txn;
+    OK(ydbx_merge(ui, "running", "/sys/host", "r2", 0));
+    CHECK(a.applies == 2 && a.op == YDBX_DELTA_MODIFIED && a.txn > first);
+    CHECK(strstr(a.old_yaml, "r1") && strstr(a.new_yaml, "r2"));
+
+    /* An error of an applier is the error of the edit. The applier that applied before
+     * it gets the change again with the mark `revert` and the values the other way. */
+    own(&b, argv[1], "c-refuse", APPLIER(.priority = -1), &tb);
+    b.refuse = 1;
+    FAILS(ydbx_merge(ui, "running", "/sys/host", "r3", 0), YDBX_REMOTE, "invalid");
+    CHECK(strstr(ydbx_last_error()->message, "no such host"));
+    wait_for(&a.reverts, 1);
+    CHECK(a.applies == 3 && a.op == YDBX_DELTA_MODIFIED);
+    CHECK(strstr(a.old_yaml, "r3") && strstr(a.new_yaml, "r2"));
+    CHECK(b.applies == 1 && b.reverts == 0);
+    host_is(ui, "r2");
+    b.refuse = 0;
+
+    /* an owner that examines: its error ends the edit before an apply */
+    own(&c, argv[1], "c-check",
+        &(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_CHECK}, &tc);
+    c.refuse = 1;
+    FAILS(ydbx_merge(ui, "running", "/sys/host", "r4", 0), YDBX_REMOTE, "invalid");
+    CHECK(c.checks == 1 && a.applies == 3 && a.reverts == 1);
+    c.refuse = 0;
+    OK(ydbx_merge(ui, "running", "/sys/host", "r4", 0));
+    CHECK(c.checks == 2 && c.applies == 0 && a.applies == 4 && b.applies == 2);
+    CHECK(c.txn == a.txn);
+
+    /* the time that the owners have */
+    ydbx_change change = {YDBX_EDIT_MERGE, "/sys/host", "r5"};
+    a.slow_ms = 500;
+    FAILS(ydbx_edit_within(ui, "running", &change, 1, NULL, 0, 100), YDBX_REMOTE, "timeout");
+    usleep(1000 * 1000);
+    host_is(ui, "r4");
+    OK(ydbx_edit_within(ui, "running", &change, 1, NULL, 0, 5000));
+    host_is(ui, "r5");
+    FAILS(ydbx_edit_within(ui, "running", &change, 1, NULL, 0, 60001), YDBX_REMOTE,
+          "bad_value");
+    OK(ydbx_merge(ui, "candidate", "/sys/host", "r6", 0));
+    FAILS(ydbx_commit_within(ui, "candidate", 100), YDBX_REMOTE, "timeout");
+    usleep(1000 * 1000);
+    OK(ydbx_commit_within(ui, "candidate", 5000));
+    host_is(ui, "r6");
+    a.slow_ms = 0;
+    /* 0 is the time of the hub */
+    OK(ydbx_merge(ui, "candidate", "/sys/host", "r7", 0));
+    OK(ydbx_commit_within(ui, "candidate", 0));
+    change.yaml = "r8";
+    OK(ydbx_edit_within(ui, "running", &change, 1, NULL, 0, 0));
+    host_is(ui, "r8");
+    /* a request that does not block has the time too, and 0 is its default */
+    ydbx_request r;
+    ydbx_request_init(&r, YDBX_REQ_EDIT);
+    CHECK(r.timeout_ms == 0);
+    ydbx_request_init(&r, YDBX_REQ_COMMIT);
+    CHECK(r.timeout_ms == 0);
+    ydbx_request_init(&r, YDBX_REQ_GET);
+    CHECK(r.timeout_ms == 5000);
+
+    /* a handle that the library does not know */
+    ydbx_registration bad = {.roles = YDBX_ROLE_OWNER, .handles = 16};
+    FAILS(ydbx_register(ui, "running", "/sys", &bad, &reg_), YDBX_INVALID, NULL);
+    /* `apply` is for a datastore that each peer writes, with a schema */
+    FAILS(ydbx_register(ui, "main", "/sys", APPLIER(), &reg_), YDBX_REMOTE, "bad_value");
+
+    /* an apply that no function gets: the answer is no_handler at once */
+    memset(&n, 0, sizeof n);
+    n.p = join(argv[1], "c-nobody");
+    OK(ydbx_register(n.p, "running", "/sys", APPLIER(.priority = 5), &n.reg));
+    CHECK(pthread_create(&tn, NULL, serve_nothing, &n) == 0);
+    FAILS(ydbx_merge(ui, "running", "/sys/host", "r9", 0), YDBX_REMOTE, "no_handler");
+    host_is(ui, "r8");
+
+    owner *all[] = {&a, &b, &c, &n};
+    pthread_t threads[] = {ta, tb, tc, tn};
+    for (int k = 0; k < 4; k++) {
+        all[k]->stop = 1;
+        CHECK(pthread_join(threads[k], NULL) == 0);
+        ydbx_close(all[k]->p);
+    }
+    ydbx_close(ui);
+    return 0;
+}

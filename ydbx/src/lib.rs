@@ -18,8 +18,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
 use ydb::{
-    Edit, EditOp, Error, Handle, Incoming, IncomingCall, OnLost, Peer, PeerOptions, Registration,
-    Request,
+    Edit, EditOp, EditOptions, Error, Handle, Incoming, IncomingCall, OnLost, Peer, PeerOptions,
+    Registration, Request,
 };
 
 pub use abi::*;
@@ -383,7 +383,8 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
             r.roles
         )));
     }
-    if r.handles & !(YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH) != 0 {
+    let known = YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH | YDBX_HANDLE_CHECK | YDBX_HANDLE_APPLY;
+    if r.handles & !known != 0 {
         return Err(invalid(format!("unknown `handles` {}", r.handles)));
     }
     if r.flags & !(YDBX_REG_LOCAL | YDBX_REG_NO_INITIAL | YDBX_REG_NO_PREEMPT) != 0 {
@@ -392,6 +393,8 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
     let mut handles = Vec::new();
     handles.extend((r.handles & YDBX_HANDLE_CALL != 0).then_some(Handle::Call));
     handles.extend((r.handles & YDBX_HANDLE_REFRESH != 0).then_some(Handle::Refresh));
+    handles.extend((r.handles & YDBX_HANDLE_CHECK != 0).then_some(Handle::Check));
+    handles.extend((r.handles & YDBX_HANDLE_APPLY != 0).then_some(Handle::Apply));
     let on_lost = match optional(r.on_lost, "on_lost")? {
         Some(name) => name.parse::<OnLost>()?,
         None => OnLost::Stale,
@@ -527,6 +530,11 @@ unsafe fn edits_of(changes: *const ydbx_change, count: usize) -> Result<Vec<Edit
     changes.iter().map(|c| change(c)).collect()
 }
 
+/// The time that the owners have for a change. 0 is the time of the hub.
+fn limit(timeout_ms: u64) -> Option<Duration> {
+    (timeout_ms > 0).then(|| Duration::from_millis(timeout_ms))
+}
+
 unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
     use ydbx_request_kind::*;
     const KINDS: [ydbx_request_kind; 12] = [
@@ -564,7 +572,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         },
         YDBX_REQ_COMMIT => Request::Commit {
             datastore: datastore()?,
-            timeout: None,
+            timeout: limit(r.timeout_ms),
         },
         YDBX_REQ_DISCARD => Request::Discard {
             datastore: datastore()?,
@@ -578,7 +586,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             ignore: r.flags & YDBX_IGNORE_NOT_OWNER != 0,
             if_version: optional(r.if_version, "if_version")?.map(str::to_owned),
             before: false,
-            timeout: None,
+            timeout: limit(r.timeout_ms),
         },
         YDBX_REQ_EVENT => Request::Event {
             datastore: datastore()?,
@@ -617,7 +625,12 @@ pub unsafe extern "C" fn ydbx_request_init(r: *mut ydbx_request, kind: c_int) {
             if_version: std::ptr::null(),
             flags: 0,
             reg: 0,
-            timeout_ms: 5000,
+            // an edit and a commit use the time of the hub
+            timeout_ms: match kind {
+                k if k == ydbx_request_kind::YDBX_REQ_EDIT as c_int => 0,
+                k if k == ydbx_request_kind::YDBX_REQ_COMMIT as c_int => 0,
+                _ => 5000,
+            },
             callback: None,
             arg: std::ptr::null_mut(),
         };
@@ -670,13 +683,44 @@ pub unsafe extern "C" fn ydbx_edit(
     if_version: *const c_char,
     flags: c_uint,
 ) -> ydbx_status {
+    ydbx_edit_within(peer, datastore, changes, count, if_version, flags, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_edit_within(
+    peer: *mut ydbx_peer,
+    datastore: *const c_char,
+    changes: *const ydbx_change,
+    count: usize,
+    if_version: *const c_char,
+    flags: c_uint,
+    timeout_ms: u64,
+) -> ydbx_status {
     blocking(peer, "ydbx_edit", |p| {
         let datastore = text(datastore, "datastore")?;
         let edits = edits_of(changes, count)?;
-        let ignore = flags & YDBX_IGNORE_NOT_OWNER != 0;
-        match optional(if_version, "if_version")? {
-            Some(v) => p.edit_if(datastore, v, &edits, ignore)?,
-            None => p.edit(datastore, &edits, ignore)?,
+        let options = EditOptions {
+            ignore: flags & YDBX_IGNORE_NOT_OWNER != 0,
+            if_version: optional(if_version, "if_version")?.map(str::to_owned),
+            timeout: limit(timeout_ms),
+            ..EditOptions::default()
+        };
+        p.edit_with(datastore, &edits, &options)?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_commit_within(
+    peer: *mut ydbx_peer,
+    candidate: *const c_char,
+    timeout_ms: u64,
+) -> ydbx_status {
+    blocking(peer, "ydbx_commit", |p| {
+        let candidate = text(candidate, "datastore")?;
+        match limit(timeout_ms) {
+            Some(t) => p.commit_within(candidate, t)?,
+            None => p.commit(candidate)?,
         }
         Ok(())
     })
@@ -900,7 +944,12 @@ pub unsafe extern "C" fn ydbx_serve(
         match routes[k].or((*peer).routes.peer) {
             Some(c) => (c.f)(peer, items.add(k), c.arg),
             None => {
-                if let Incoming::Call(call) | Incoming::Refresh(call) = event {
+                let unanswered = match event {
+                    Incoming::Call(call) | Incoming::Refresh(call) => Some(call),
+                    Incoming::Check(c) | Incoming::Apply(c) => Some(&c.request),
+                    _ => None,
+                };
+                if let Some(call) = unanswered {
                     // nobody answers it, so the caller does not wait for the time-out
                     let _ = with(peer, |p| {
                         p.respond_error(call, "no_handler", "the peer has no callback for it")?;

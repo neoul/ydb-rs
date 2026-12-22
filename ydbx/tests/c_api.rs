@@ -174,6 +174,11 @@ fn a_c_program_provides_fresh_data_on_get() {
 }
 
 #[test]
+fn a_c_program_examines_and_applies_changes() {
+    run("apply");
+}
+
+#[test]
 fn a_c_program_gets_its_events_in_callbacks() {
     run("callbacks");
 }

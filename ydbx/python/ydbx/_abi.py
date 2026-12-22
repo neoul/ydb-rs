@@ -5,7 +5,7 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 9
+ABI_VERSION = 10
 IGNORE_NOT_OWNER = 1
 ROLE_SUBSCRIBER = 1
 ROLE_OWNER = 2
@@ -44,12 +44,18 @@ class ydbx_content(ctypes.Structure):
                 ("unrefreshed", POINTER(c_char_p)), ("unrefreshed_count", c_size_t)]
 
 
+class ydbx_delta(ctypes.Structure):
+    _fields_ = [("op", c_int), ("path", c_char_p), ("old_yaml", c_char_p),
+                ("new_yaml", c_char_p)]
+
+
 class ydbx_event(ctypes.Structure):
     _fields_ = [("kind", c_int), ("reg", c_uint64), ("id", c_uint64),
                 ("timeout_ms", c_uint64), ("from", c_char_p), ("datastore", c_char_p),
                 ("path", c_char_p), ("yaml", c_char_p), ("code", c_char_p),
                 ("message", c_char_p), ("reply", c_void_p), ("state", c_int),
-                ("more", c_int)]
+                ("more", c_int), ("txn", c_uint64), ("deltas", POINTER(ydbx_delta)),
+                ("delta_count", c_size_t), ("revert", c_int)]
 
 
 class ydbx_request(ctypes.Structure):

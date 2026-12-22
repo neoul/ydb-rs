@@ -10,6 +10,15 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`libydbx`, C and C++ give the changes to examine and to apply** (docs/apply-plan.md), ABI 10.
+  C: `YDBX_HANDLE_CHECK` and `YDBX_HANDLE_APPLY` in `handles`, the events `YDBX_EVENT_CHECK` and
+  `YDBX_EVENT_APPLY` with the members `txn`, `deltas`, `delta_count` and `revert` of `ydbx_event`,
+  `ydbx_delta`, `ydbx_edit_within` and `ydbx_commit_within`. `timeout_ms` of a `ydbx_request` is
+  also the time of the owners for `YDBX_REQ_EDIT` and `YDBX_REQ_COMMIT`. `ydbx_serve` answers a
+  check or an apply that no function gets with `no_handler`. C++: `Registration::handle_check`
+  and `handle_apply`, `Kind::Check` and `Kind::Apply`, `Delta`, `Event::txn`, `Event::deltas`,
+  `Event::revert`, and a `timeout` of `Peer::edit` and `Peer::commit`.
+
 - **`Peer` gives a program the changes to examine and to apply** (docs/apply-plan.md).
   `Handle::Check` and `Handle::Apply` in a `Registration` ask for them. The program gets
   `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`: the request to answer with
@@ -296,6 +305,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+
+- **`ydbx_request_init` sets `timeout_ms` to 0 for `YDBX_REQ_EDIT` and `YDBX_REQ_COMMIT`**, which is
+  the time of the hub. The other kinds keep 5000. In C++, `Request::timeout` is an optional
+  value: none is 5 s for `Get` and `Call`, and the time of the hub for `Edit` and `Commit`.
+  The ABI version of `libydbx` is 10: `ydbx_event` has more members at its end.
 
 - **An owner registers in a datastore with `write_permission=any`** (docs/apply-plan.md). The
   error "has no owners" is gone. There the owner answers a `call` at its path, and it does not

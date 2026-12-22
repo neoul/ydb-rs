@@ -32,7 +32,8 @@ pub(crate) struct Routes {
     started: HashMap<u64, (Option<Callback>, Effect)>,
     /// The function of each registration with a callback.
     regs: HashMap<u64, Callback>,
-    /// The calls that went to an owner and wait for the answer: from and id.
+    /// The calls, checks and applies that went to an owner and wait for the answer: from
+    /// and id.
     calls: HashMap<(String, u64), Callback>,
 }
 
@@ -80,7 +81,13 @@ impl Routes {
                 found
             }
             Incoming::Refresh(c) => self.regs.get(&c.reg).copied(),
-            Incoming::Check(c) | Incoming::Apply(c) => self.regs.get(&c.request.reg).copied(),
+            Incoming::Check(c) | Incoming::Apply(c) => {
+                let found = self.regs.get(&c.request.reg).copied();
+                if let Some(f) = found {
+                    self.calls.insert((c.request.from.clone(), c.request.id), f);
+                }
+                found
+            }
             Incoming::Cancelled { from, id } => self.calls.remove(&(from.clone(), *id)),
             Incoming::Reply { id, result } => {
                 let (callback, effect) = self.started.remove(id)?;
@@ -158,6 +165,36 @@ mod tests {
             function_of(routes.route(&at)),
             Some(second as *const () as usize)
         );
+    }
+
+    fn change(reg: u64) -> ydb::IncomingChange {
+        ydb::IncomingChange {
+            request: call(reg, "/a"),
+            txn: 4,
+            changes: Vec::new(),
+            revert: false,
+        }
+    }
+
+    #[test]
+    fn a_check_an_apply_and_their_cancel_go_to_the_function_of_their_registration() {
+        let mut routes = Routes::default();
+        routes.started(1, &owner("/a"), Some(callback(first)));
+        routes.started(2, &owner("/a"), Some(callback(second)));
+        let want = Some(second as *const () as usize);
+        assert_eq!(function_of(routes.route(&Incoming::Check(change(2)))), want);
+        assert_eq!(function_of(routes.route(&Incoming::Apply(change(2)))), want);
+        let cancel = Incoming::Cancelled {
+            from: "ui.1".into(),
+            id: 9,
+        };
+        assert_eq!(function_of(routes.route(&cancel)), want);
+        // the cancel of a request that got its answer goes to no registration
+        routes.route(&Incoming::Apply(change(2)));
+        routes.answered("ui.1", 9);
+        assert!(routes.route(&cancel).is_none());
+        // a registration without a function
+        assert!(routes.route(&Incoming::Apply(change(3))).is_none());
     }
 
     #[test]
