@@ -51,7 +51,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   into the datastore, is then one change. The hub sends `check` to each owner that examines,
   then `apply` to the owners that apply, the highest `priority` first. Each request has the
   content at the path of the owner before and after the change (`old`, `new`), with the tags of
-  the schema. The tag `!ydb!presence` marks a container with presence. When each owner answered
+  the schema. The tag `!ydb!presence` marks a container with presence. A member of another module
+  than the node above it has the name of its module. When each owner answered
   `ok`, the datastore changes and the client gets its reply. After an error, the owners that
   applied get `apply` with `old` and `new` the other way, and the client gets the error of the
   owner. An owner that does not answer in the time gives `timeout`, and an owner whose

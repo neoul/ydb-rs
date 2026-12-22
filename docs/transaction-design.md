@@ -38,7 +38,7 @@ that changes its target, as an `edit` does.
 | 1 | a list of differences: `created`, `modified` or `deleted`, the path, the old and the new value | small messages | the owner does not have the new content. It must read the datastore and join the list to it. `revert` needs a message and a number of its own. |
 | **2** | two trees: the content at the path of the registration before and after the change | the owner reads each value that it needs. To take a change back is the same request with the two trees the other way. | larger messages. A change of one leaf sends all of the content at the path two times. |
 
-The owner chose 2 (2026-12-22). Approach 1 is the form in the code now.
+The owner chose 2 (2026-12-22).
 
 ### Who makes the new content
 
@@ -111,6 +111,13 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 
 - A change of one leaf sends all of the content at the path of the registration two times. The
   cost is not measured. A form with only the changed list entries in each tree is not designed.
+- The two contents of one request must fit into the largest message of the owner. If they do
+  not, each change at the path fails with `bad_value`. With the default of 64 MiB this needs
+  about 32 MiB of content at the path of one registration.
+- The list of differences goes into the members of an `anydata` node, and of each mapping that
+  the schema does not know. No tag marks them as one entry.
+- `Peer` gives an empty list of differences if it cannot read the `path` of a request. A correct
+  hub sends no such path.
 - `check` and `apply` are not sent in parts. The `change` notices are
   ([ipc-design.md](ipc-design.md), "Content in parts").
 - An `apply` that takes a change back has no mark. If an owner needs one is not decided.

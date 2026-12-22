@@ -416,7 +416,7 @@ apply a change before the datastore has it. The reasons are in
 of ydb-stack. One `edit` with all its entries, or one `commit` of a candidate, is one change.
 
 ```yaml
-%TAG !ydb! tag:github.com/neoul/libydb/
+%TAG !ydb! tag:github.com/neoul/ydb-rs/
 ---
 type: request
 id: 31
@@ -447,7 +447,11 @@ new:                    # the content at the path after the change
   way. There is no other request and no mark for it. An owner needs no memory of a change.
 - The two contents have the values that the datastore has. A leaf with the value of its default
   is there only if the datastore holds it.
-- A container without presence that has no members is no content.
+- A container without presence that has no members is no content, and so is a list or a
+  leaf-list without entries. The two contents do not have them, at each level.
+- A member has the name of its module (`module:name`) if the node above it is of another module,
+  and at the first level below `/`. So a path that a program makes from the names is in the
+  form of a notice.
 - The hub puts the tags of the schema into the two contents ("YAML tags"): the tags of a list
   and of a leaf-list, and `!ydb!presence` on a container with presence. Only `check` and `apply`
   have the tag `!ydb!presence`. In an `edit` it is `bad_request`.

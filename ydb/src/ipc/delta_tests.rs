@@ -88,7 +88,7 @@ fn a_changed_leaf_is_one_modified_entry_with_old_and_new() {
     let got = changes(&[merge("/sys", BASE)], &[merge("/sys/mtu", "9000")]);
     let want = (
         DeltaOp::Modified,
-        "/sys/mtu".to_owned(),
+        "/d:sys/mtu".to_owned(),
         Some(v("1500")),
         Some(v("9000")),
     );
@@ -106,13 +106,13 @@ fn a_new_leaf_is_created_and_a_leaf_that_goes_is_deleted() {
         vec![
             (
                 DeltaOp::Deleted,
-                "/sys/mtu".to_owned(),
+                "/d:sys/mtu".to_owned(),
                 Some(v("1500")),
                 None
             ),
             (
                 DeltaOp::Created,
-                "/sys/tag[.=a]".to_owned(),
+                "/d:sys/tag[.=a]".to_owned(),
                 None,
                 Some(v("a"))
             ),
@@ -133,7 +133,7 @@ fn a_new_list_entry_is_one_created_entry_with_its_whole_value() {
     let (op, path, old, new) = &got[0];
     assert_eq!(
         (*op, path.as_str(), old),
-        (DeltaOp::Created, "/ports/port[name=p1]", &None)
+        (DeltaOp::Created, "/d:ports/port[name=p1]", &None)
     );
     assert_eq!(
         new,
@@ -152,7 +152,7 @@ fn a_deleted_list_entry_is_one_deleted_entry_with_its_whole_value() {
     );
     let want = (
         DeltaOp::Deleted,
-        "/ports/port[name=p1]".to_owned(),
+        "/d:ports/port[name=p1]".to_owned(),
         Some(v("{id: 1, name: p1}")),
         None,
     );
@@ -170,13 +170,13 @@ fn a_leaf_list_entry_is_created_and_deleted_alone() {
         vec![
             (
                 DeltaOp::Deleted,
-                "/sys/tag[.=a]".to_owned(),
+                "/d:sys/tag[.=a]".to_owned(),
                 Some(v("a")),
                 None
             ),
             (
                 DeltaOp::Created,
-                "/sys/tag[.=c]".to_owned(),
+                "/d:sys/tag[.=c]".to_owned(),
                 None,
                 Some(v("c"))
             ),
@@ -190,7 +190,7 @@ fn a_presence_container_is_created_and_deleted_as_one_entry() {
     let got = changes(&base, &[merge("/sys/log", "{level: 3}")]);
     let created = (
         DeltaOp::Created,
-        "/sys/log".to_owned(),
+        "/d:sys/log".to_owned(),
         None,
         Some(v("{level: 3}")),
     );
@@ -199,7 +199,7 @@ fn a_presence_container_is_created_and_deleted_as_one_entry() {
     let got = changes(&with, &[delete("/sys/log")]);
     let deleted = (
         DeltaOp::Deleted,
-        "/sys/log".to_owned(),
+        "/d:sys/log".to_owned(),
         Some(v("{level: 3}")),
         None,
     );
@@ -224,7 +224,7 @@ fn a_changed_leaf_in_a_list_entry_that_stays_is_modified_at_the_leaf() {
     );
     let want = (
         DeltaOp::Modified,
-        "/ports/port[name=p1]/address[ip=10.0.0.1]/len".to_owned(),
+        "/d:ports/port[name=p1]/address[ip=10.0.0.1]/len".to_owned(),
         Some(v("24")),
         Some(v("25")),
     );
@@ -254,24 +254,24 @@ fn deletes_come_first_and_lower_nodes_first() {
         vec![
             (
                 DeltaOp::Deleted,
-                "/ports/port[name=p1]/address[ip=10.0.0.1]"
+                "/d:ports/port[name=p1]/address[ip=10.0.0.1]"
             ),
-            (DeltaOp::Deleted, "/sys/mtu"),
-            (DeltaOp::Created, "/ports/port[name=p2]"),
-            (DeltaOp::Modified, "/sys/name"),
+            (DeltaOp::Deleted, "/d:sys/mtu"),
+            (DeltaOp::Created, "/d:ports/port[name=p2]"),
+            (DeltaOp::Modified, "/d:sys/name"),
         ]
     );
 }
 
 #[test]
 fn the_differences_at_a_path_have_only_the_entries_at_it_and_below() {
-    let at = Path::parse("/sys/mtu").unwrap();
+    let at = Path::parse("/d:sys/mtu").unwrap();
     let (was, now) = (v("1500"), v("9000"));
     let found = deltas(&at, Some(&was), Some(&now));
     assert_eq!(found.len(), 1);
     assert_eq!(
         (found[0].op, to_string(&found[0].path)),
-        (DeltaOp::Modified, "/sys/mtu".into())
+        (DeltaOp::Modified, "/d:sys/mtu".into())
     );
     // a node that was not there, and a node that goes
     let found = deltas(&at, None, Some(&now));
@@ -295,15 +295,15 @@ fn the_differences_below_a_path_start_with_that_path() {
 #[test]
 fn a_mapping_without_a_tag_in_one_tree_gives_the_entries_of_its_members() {
     // the same content as a presence container, but no tag tells that it is one
-    let old = v("{sys: {name: r1}}");
-    let new = v("{sys: {name: r1, log: {level: 3}}}");
+    let old = v("{'d:sys': {name: r1}}");
+    let new = v("{'d:sys': {name: r1, log: {level: 3}}}");
     let got: Vec<Row> = deltas(&Path::root(), Some(&old), Some(&new))
         .into_iter()
         .map(row)
         .collect();
     let want = (
         DeltaOp::Created,
-        "/sys/log/level".to_owned(),
+        "/d:sys/log/level".to_owned(),
         None,
         Some(v("3")),
     );
@@ -318,7 +318,7 @@ fn a_user_ordered_list_that_changes_is_one_modified_entry() {
     );
     let want = (
         DeltaOp::Modified,
-        "/ports/rule".to_owned(),
+        "/d:ports/rule".to_owned(),
         Some(v("[{act: permit, id: a}]")),
         Some(v("[{act: permit, id: a}, {act: deny, id: b}]")),
     );
@@ -357,7 +357,9 @@ fn a_key_with_special_characters_gives_the_path_of_the_hub() {
         let got = changes(&[merge("/sys", BASE)], &then);
         assert_eq!(got.len(), 1, "{key:?}: {got:?}");
         // the path of the entry is the path that the hub reads as the same node
-        assert_eq!(parse_path(&got[0].1).unwrap(), entry, "{key:?}");
+        let shown = parse_path(&got[0].1).unwrap();
+        assert_eq!(shown[0], "d:ports", "{key:?}");
+        assert_eq!(shown[1..], entry[1..], "{key:?}");
         assert_eq!(got[0].0, DeltaOp::Created);
         let name = got[0].3.as_ref().and_then(|e| e.get("name")).cloned();
         assert_eq!(name, Some(Value::scalar(key)), "{key:?}");
@@ -375,17 +377,17 @@ fn the_value_at_a_path_is_found_in_the_content() {
         ],
     );
     let at = |path: &str| value_at(&all, &Path::parse(path).unwrap()).map(Value::untagged);
-    assert_eq!(at("/sys/name"), Some(v("r1")));
     assert_eq!(at("/d:sys/name"), Some(v("r1")));
-    assert_eq!(at("/ports/port[name=p1]/id"), Some(v("1")));
-    assert_eq!(at("/ports/port[name=p1]"), Some(v("{id: 1, name: p1}")));
-    assert_eq!(at("/sys/tag[.=b]"), Some(v("b")));
+    assert_eq!(at("/d:sys/name"), Some(v("r1")));
+    assert_eq!(at("/d:ports/port[name=p1]/id"), Some(v("1")));
+    assert_eq!(at("/d:ports/port[name=p1]"), Some(v("{id: 1, name: p1}")));
+    assert_eq!(at("/d:sys/tag[.=b]"), Some(v("b")));
     assert_eq!(at("/"), Some(all.untagged()));
     // a node that the content does not have
-    assert_eq!(at("/sys/mtu"), None);
-    assert_eq!(at("/ports/port[name=p2]"), None);
-    assert_eq!(at("/sys/tag[.=c]"), None);
-    assert_eq!(at("/sys/name/deeper"), None);
+    assert_eq!(at("/d:sys/mtu"), None);
+    assert_eq!(at("/d:ports/port[name=p2]"), None);
+    assert_eq!(at("/d:sys/tag[.=c]"), None);
+    assert_eq!(at("/d:sys/name/deeper"), None);
 }
 
 #[test]
@@ -406,13 +408,13 @@ fn the_value_at_a_path_keeps_its_tag() {
 
 #[test]
 fn an_entry_of_a_list_that_is_the_whole_content_is_one_entry() {
-    let at = Path::parse("/ports/port[name=p1]").unwrap();
+    let at = Path::parse("/d:ports/port[name=p1]").unwrap();
     let entry = v("{id: 1, name: p1}");
     let found: Vec<Row> = deltas(&at, Some(&entry), None)
         .into_iter()
         .map(row)
         .collect();
-    let path = "/ports/port[name=p1]".to_owned();
+    let path = "/d:ports/port[name=p1]".to_owned();
     assert_eq!(
         found,
         vec![(DeltaOp::Deleted, path.clone(), Some(entry.clone()), None)]

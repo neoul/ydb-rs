@@ -1077,7 +1077,7 @@ fn the_content_for_an_owner_has_the_tags_of_its_lists_and_presence_containers() 
     };
     let new = asked.new.as_ref().unwrap();
     assert_eq!(
-        tag(new.get("ports").and_then(|p| p.get("port"))),
+        tag(new.get("d:ports").and_then(|p| p.get("port"))),
         "!ydb!list:name"
     );
     // the content without tags is the content of the datastore
@@ -1102,4 +1102,26 @@ fn a_container_without_presence_that_is_empty_is_no_content() {
     let asked = s.asked_to(a, "apply");
     assert_eq!(asked.old, None, "{asked:?}");
     assert_eq!(asked.contents().1, Some(v("{mtu: 1400}")));
+}
+
+#[test]
+fn a_list_without_entries_is_no_content() {
+    let (mut s, ui) = base();
+    s.put(ui, 2, "running", "/ports", "{port: [{name: p1}]}");
+    s.ack_ok(ui, 2);
+    let a = s.taker("a", "/ports", APPLY, 0);
+    s.ask(
+        ui,
+        Some(3),
+        edit(
+            "running",
+            vec![change(EditKind::Delete, "/ports/port[name=p1]", None)],
+            false,
+        ),
+    );
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(asked.new, None, "{asked:?}");
+    assert_eq!(asked.entries().len(), 1);
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 3);
 }

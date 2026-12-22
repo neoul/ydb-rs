@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use super::owner_regs::OwnerReg;
 use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
-use super::tags::with_schema_tags;
+use super::tags::content;
 use super::*;
 use crate::ipc::delta::value_at;
 use crate::ipc::message::Fault;
@@ -219,13 +219,7 @@ impl Hub {
             let Ok(at) = Path::parse(&path::to_string(&shown)) else {
                 continue;
             };
-            // A mapping without members and without the tag of presence is an empty
-            // container without presence: that is no content.
-            let empty = |v: &Value| matches!(v, Value::Map(m) if m.is_empty());
-            let tagged = |v: Option<&Value>| {
-                v.map(|v| with_schema_tags(schema, &at, v))
-                    .filter(|v| !empty(v))
-            };
+            let tagged = |v: Option<&Value>| v.and_then(|v| content(schema, &at, v));
             let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
             // an owner whose content stays takes no part
             if was == now {
