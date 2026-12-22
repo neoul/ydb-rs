@@ -45,7 +45,8 @@ static int owner_is(ydbx_peer *p, int owner) {
             connected |= e->kind == YDBX_EVENT_CONNECTED;
             if (e->kind != YDBX_EVENT_OWNER)
                 continue;
-            CHECK(!strcmp(e->datastore, "main") && !strcmp(e->path, "/y") && e->state == owner);
+            int state = owner ? YDBX_OWNER_FIRST : YDBX_OWNER_WAITING;
+            CHECK(!strcmp(e->datastore, "main") && !strcmp(e->path, "/y") && e->state == state);
             found = 1;
         }
         ydbx_events_free(events);
