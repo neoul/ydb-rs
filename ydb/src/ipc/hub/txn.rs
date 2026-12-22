@@ -84,9 +84,29 @@ pub(super) struct PathsReg {
     pub datastore: String,
     pub reg: u64,
     pub priority: i64,
+    pub calls: bool,
     pub checks: bool,
     pub applies: bool,
     pub paths: Vec<Vec<Pat>>,
+}
+
+/// How exact a path of a registration is, for a request at a path below it: a fixed step
+/// comes before a pattern step, then the longer path (docs/register-design.md). The
+/// greater value is the more exact one.
+pub(super) type Exact = Vec<bool>;
+
+/// How exact `pattern` is for `path`. `None` if the pattern does not match the path or a
+/// path above it.
+fn exact(pattern: &[Pat], path: &[String]) -> Option<Exact> {
+    if pattern.len() > path.len() {
+        return None;
+    }
+    let step = |(p, level): (&Pat, &String)| match p {
+        Pat::Lit(l) => super::path::same(l, level).then_some(true),
+        Pat::One => Some(false),
+        Pat::Any => None,
+    };
+    pattern.iter().zip(path).map(step).collect()
 }
 
 /// An owner registration that can take part in a change: its paths as patterns.
@@ -118,6 +138,27 @@ impl Txns {
 
     pub(crate) fn add(&mut self, reg: PathsReg) {
         self.regs.push(reg);
+    }
+
+    /// The registration with paths that gets a `call` at `path`, and how exact its path is:
+    /// the most exact one, then the highest `priority`, then the first one.
+    pub(crate) fn caller(&self, datastore: &str, path: &[String]) -> Option<(Exact, &PathsReg)> {
+        let mut best: Option<(Exact, &PathsReg)> = None;
+        for r in self
+            .regs
+            .iter()
+            .filter(|r| r.calls && r.datastore == datastore)
+        {
+            for e in r.paths.iter().filter_map(|p| exact(p, path)) {
+                let better = best
+                    .as_ref()
+                    .is_none_or(|(b, old)| (&e, r.priority) > (b, old.priority));
+                if better {
+                    best = Some((e, r));
+                }
+            }
+        }
+        best
     }
 
     /// If `peer` has the registration `reg` with paths.

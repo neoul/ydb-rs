@@ -194,7 +194,7 @@ struct Registration {
     std::chrono::milliseconds refresh{0};
     bool initial = true; // a subscriber: the content of now comes first, then Synced
     bool local = false;  // a subscriber: the peer keeps what the pattern matches, for read()
-    // More paths of an owner that only has handle_check or handle_apply. Such an owner can
+    // More paths of an owner that only has handle_call, handle_check or handle_apply. Such an owner can
     // also have `[key=*]` and `*` in a path. It gets only the nodes that its paths match and
     // that change.
     std::vector<std::string> more_paths{};

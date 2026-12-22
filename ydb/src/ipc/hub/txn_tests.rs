@@ -16,6 +16,7 @@ const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
       key name;
       leaf name { type string; }
       leaf id { type uint32; }
+      action reset;
     }
   }
 }";
@@ -1319,9 +1320,9 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
         owner_of(
             1,
             &["/sys/mtu", "/sys/name"],
-            &[Handle::Apply, Handle::Call],
+            &[Handle::Apply, Handle::Refresh],
         ),
-        owner_of(1, &["/ports/port[name=*]"], &[Handle::Call]),
+        owner_of(1, &["/ports/port[name=*]"], &[Handle::Refresh]),
         // only the role `owner`
         with(two(), &|op| {
             if let Operation::Register { roles, .. } = op {
@@ -1395,4 +1396,99 @@ fn a_registration_with_paths_ends_with_unregister_and_with_the_connection() {
     s.put(ui, 2, "running", "/sys/mtu", "9000");
     s.ack_ok(ui, 2);
     s.none(a);
+}
+
+// -- a call to an owner with a pattern (docs/register-design.md) -----------------------
+
+impl Sim {
+    /// A peer with one registration of `running` at `paths` with `handles` and `priority`.
+    fn owner_with_paths(&mut self, name: &str, paths: &[&str], handles: &[Handle], p: i64) -> u64 {
+        let (c, _) = self.provider(name);
+        let mut op = owner_of(1, paths, handles);
+        if let Operation::Register { priority, .. } = &mut op {
+            *priority = p;
+        }
+        self.ask(c, Some(1), op);
+        self.ack_ok(c, 1);
+        c
+    }
+
+    /// The next message for `c` is a call at `path`.
+    #[track_caller]
+    fn called(&mut self, c: u64, path: &str) {
+        let m = self.take(c);
+        let found = match &m {
+            Message::Request {
+                op: Operation::Call { reg, path, .. },
+                ..
+            } => Some((*reg, path.clone())),
+            _ => None,
+        };
+        assert_eq!(found, Some((Some(1), path.to_owned())), "{m:?}");
+    }
+}
+
+const CALL: &[Handle] = &[Handle::Call];
+
+/// `base` with the ports `p1` and `p2`. An action needs its list entry.
+fn with_ports() -> (Sim, u64) {
+    let (mut s, ui) = base();
+    let ports = "{port: [{name: p1, id: 1}, {name: p2, id: 2}]}";
+    s.put(ui, 90, "running", "/ports", ports);
+    s.ack_ok(ui, 90);
+    (s, ui)
+}
+
+#[test]
+fn a_call_goes_to_an_owner_with_a_pattern() {
+    let (mut s, ui) = with_ports();
+    let a = s.owner_with_paths("a", &["/ports/port[name=*]"], CALL, 0);
+    s.ask(ui, Some(2), call("running", "/ports/port[name=p1]/reset"));
+    s.called(a, "/d:ports/port[name=p1]/reset");
+    s.ask(ui, Some(3), call("running", "/ports/port[name=p2]/reset"));
+    s.called(a, "/d:ports/port[name=p2]/reset");
+    // the pattern does not match the list
+    s.ask(ui, Some(4), call("running", "/ports/port"));
+    assert_eq!(s.ack_err(ui, 4), Code::NoOwner);
+    // an owner with a pattern and without `call` gets no call
+    let (mut s, ui) = with_ports();
+    let b = s.owner_with_paths("b", &["/ports/port[name=*]"], APPLY, 0);
+    s.ask(ui, Some(2), call("running", "/ports/port[name=p1]/reset"));
+    assert_eq!(s.ack_err(ui, 2), Code::NoOwner);
+    s.none(b);
+}
+
+#[test]
+fn a_call_goes_to_the_owner_with_the_most_exact_path() {
+    let (mut s, ui) = with_ports();
+    let list = s.owner_with_paths("list", &["/ports"], CALL, 9);
+    let each = s.owner_with_paths("each", &["/ports/port[name=*]"], CALL, 0);
+    let low = s.owner_with_paths("low", &["/ports/port[name=*]"], CALL, -1);
+    let one = s.owner_with_paths("one", &["/ports/port[name=p1]"], CALL, -5);
+    // a fixed step comes before a pattern step
+    s.ask(ui, Some(2), call("running", "/ports/port[name=p1]/reset"));
+    s.called(one, "/d:ports/port[name=p1]/reset");
+    // the longer path comes before the shorter one, then the higher priority
+    s.ask(ui, Some(3), call("running", "/ports/port[name=p2]/reset"));
+    s.called(each, "/d:ports/port[name=p2]/reset");
+    s.none(low);
+    s.none(list);
+    // without the owner, the next one gets the call
+    s.ask(each, Some(5), Operation::Unregister { reg: 1 });
+    s.ack_ok(each, 5);
+    s.ask(ui, Some(6), call("running", "/ports/port[name=p2]/reset"));
+    s.called(low, "/d:ports/port[name=p2]/reset");
+    s.closed_conn(low);
+    s.ask(ui, Some(7), call("running", "/ports/port[name=p2]/reset"));
+    s.called(list, "/d:ports/port[name=p2]/reset");
+}
+
+#[test]
+fn an_owner_with_a_pattern_and_without_call_hides_no_owner_from_a_call() {
+    let (mut s, ui) = with_ports();
+    let list = s.owner_with_paths("list", &["/ports"], CALL, 0);
+    let each = s.owner_with_paths("each", &["/ports/port[name=*]"], APPLY, 0);
+    s.ask(ui, Some(2), call("running", "/ports/port[name=p1]/reset"));
+    s.called(list, "/d:ports/port[name=p1]/reset");
+    s.none(each);
 }

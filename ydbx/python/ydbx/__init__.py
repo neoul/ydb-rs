@@ -394,7 +394,7 @@ class Peer:
         take the path from an owner that is alive. An event of kind `"owner"` tells the
         state.
 
-        An owner that only has `"check"` or `"apply"` can have `more_paths`, and
+        An owner that only has `"call"`, `"check"` or `"apply"` can have `more_paths`, and
         `[key=*]` and `*` in a path. It gets only the nodes that its paths match and that
         change.
 

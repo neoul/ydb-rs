@@ -196,10 +196,10 @@ impl Hub {
         if !roles_of_peer.is_some_and(|r| r.contains(&Role::Provider)) {
             return Err((Code::Denied, "the peer did not say it is a provider".into()));
         }
-        let only = |h: &Handle| matches!(h, Handle::Check | Handle::Apply);
+        let only = |h: &Handle| matches!(h, Handle::Call | Handle::Check | Handle::Apply);
         if roles.contains(&RegRole::Subscriber) || handles.is_empty() || !handles.iter().all(only) {
             let m = "an owner with more than one path, or with a pattern, has the role \
-                     `owner` only, and `check` or `apply` in `handles` only";
+                     `owner` only, and `call`, `check` or `apply` in `handles` only";
             return Err(bad(m));
         }
         if !(self.each_peer_writes(datastore) && self.schema_for(datastore).is_some()) {
@@ -233,6 +233,7 @@ impl Hub {
             datastore: datastore.to_owned(),
             reg,
             priority,
+            calls: handles.contains(&Handle::Call),
             checks: handles.contains(&Handle::Check),
             applies: handles.contains(&Handle::Apply),
             paths: all,

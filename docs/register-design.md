@@ -137,7 +137,7 @@ the second registration to that datastore. So a program has one call for both ar
 
 ## The paths of an owner that examines or applies
 
-Step 1 of "Order of the work" is built (owner, 2026-12-23). Steps 2 and 3 are not built.
+Steps 1 and 2 of "Order of the work" are built (owner, 2026-12-23). Step 3 is not built.
 
 An owner registration with `check` or `apply` can name more than one path, and a path can be a
 pattern.
@@ -162,7 +162,7 @@ handles: [apply]
 | two paths of one registration that can match the same node | `bad_value`. Example: `/a` and `/a/b`. |
 | an owner with a pattern and an owner with a fixed path at the same node | each takes part. The order is the order of `priority`, as in "More than one owner of a path". |
 | `path` | the short form of `paths` with one path |
-| `call` and state writes | An owner with a pattern takes them too (owner, 2026-12-23, as the plan reads the answer). The owner with the most exact path gets them: a fixed step comes before a pattern step, then the longer path, then `priority`. |
+| `call` and state writes | An owner with a pattern takes them too (owner, 2026-12-23). The owner with the most exact path gets them: a fixed step comes before a pattern step, then the longer path, then `priority`. |
 
 Order of the work:
 
@@ -247,11 +247,13 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 - No operation changes `priority`, `on_lost` or `refresh_ms` of an owner registration. A peer
   ends the registration and registers again, and the end follows `on_lost`. An update, or a
   `register` with the same `reg` and path as an update, is not decided.
-- An owner with more than one path, or with a pattern, gets no `call` and writes no state
-  ("The paths of an owner that examines or applies", steps 2 and 3). The hub refuses `call` and
-  `refresh` in its `handles`, and the role `subscriber`, with `bad_value`.
-- If an owner with a pattern takes `call` and state writes too is the reading of the plan of
-  the answer of the owner. The owner did not confirm it in words.
+- An owner with more than one path, or with a pattern, writes no state and gets no `refresh`
+  ("The paths of an owner that examines or applies", step 3). It is only for a datastore with
+  the write permission `any` and a schema. The hub refuses `refresh` in its `handles`, and the
+  role `subscriber`, with `bad_value`.
+- An owner with a pattern and without `call` hides no other owner from a `call`. An owner with
+  one fixed path and without `call` does ([ipc-design.md](ipc-design.md), "Registrations").
+  The two rules are not the same. This is a decision of the plan.
 - The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
   registration is not decided. An owner needs the handshake role provider now.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no

@@ -13,8 +13,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **An owner that examines or applies can name more than one path, and patterns**
   (docs/register-design.md). `register` takes `paths`, a list of paths, in place of `path`. A path
   of an owner with only `check` or `apply` in `handles` can have `*` and `[key=*]`. The hub
-  sends such an owner only the nodes that its paths match and that change. `**`, two paths that
-  can match the same node, and a `call` or `refresh` handle are `bad_value`.
+  sends such an owner only the nodes that its paths match and that change. With `call` in
+  `handles`, it also gets a `call` at or below a node of its paths: the owner with the most
+  exact path gets it. `**`, two paths that can match the same node, and a `refresh` handle
+  are `bad_value`.
   `Registration::more_paths` of `Peer`, `more_paths` and `more_path_count` of
   `ydbx_registration`, `Registration::more_paths` in C++, `more_paths=` in Python,
   `Registration.MorePaths` in Go and `morePaths` in Node give the paths after the first one.

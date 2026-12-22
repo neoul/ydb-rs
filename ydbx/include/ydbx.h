@@ -74,7 +74,7 @@ typedef struct ydbx_registration {
      * time (docs/pull-read-design.md). An owner with YDBX_HANDLE_REFRESH must give it: with
      * 0 the hub answers bad_value. */
     uint64_t refresh_ms;
-    /* More paths of an owner that only has YDBX_HANDLE_CHECK or YDBX_HANDLE_APPLY. Such
+    /* More paths of an owner that only has YDBX_HANDLE_CALL, _CHECK or _APPLY. Such
      * an owner can also have `[key=*]` and `*` in a path. It gets only the nodes that its
      * paths match and that change (docs/register-design.md). */
     const char *const *more_paths;

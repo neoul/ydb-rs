@@ -166,7 +166,7 @@ type Registration struct {
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
 	Local     bool // a subscriber: keep what the pattern matches in the peer, for Read
-	// MorePaths are more paths of an owner that only has HandleCheck or HandleApply. Such
+	// MorePaths are more paths of an owner that only has HandleCall, HandleCheck or HandleApply. Such
 	// an owner can also have `[key=*]` and `*` in a path. It gets only the nodes that its
 	// paths match and that change (docs/register-design.md).
 	MorePaths []string

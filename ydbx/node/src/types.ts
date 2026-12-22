@@ -26,7 +26,7 @@ export interface Registration {
   // With the handle "refresh": a get asks the owner for fresh data at most once in this
   // time (docs/pull-read-design.md). An owner with "refresh" must give it (1 or more).
   refreshMs?: number;
-  // More paths of an owner that only has the handle "check" or "apply". Such an owner can
+  // More paths of an owner that only has the handles "call", "check" or "apply". Such an owner can
   // also have `[key=*]` and `*` in a path. It gets only the nodes that its paths match and
   // that change (docs/register-design.md).
   morePaths?: string[];

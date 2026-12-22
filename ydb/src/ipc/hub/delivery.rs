@@ -72,8 +72,18 @@ impl Hub {
             );
         }
         // an owner that does not handle a `call` is no owner for it (docs/register-design.md)
-        let owner = self.owner_regs.owner(datastore, &p).filter(|c| c.calls);
-        let Some((owner, reg)) = owner.map(|c| (c.peer.clone(), c.reg)) else {
+        let fixed = self.owner_regs.owner(datastore, &p);
+        // An owner with a pattern gets the call if its path is more exact than the path of
+        // the owner without a pattern.
+        let with_pattern = self.txns.caller(datastore, &p);
+        let owner = match (fixed, with_pattern) {
+            (Some(f), Some((exact, r))) if exact > vec![true; f.path.len()] => {
+                Some((r.peer.clone(), r.reg))
+            }
+            (None, Some((_, r))) => Some((r.peer.clone(), r.reg)),
+            (f, _) => f.filter(|c| c.calls).map(|c| (c.peer.clone(), c.reg)),
+        };
+        let Some((owner, reg)) = owner else {
             return refuse(
                 self,
                 out,

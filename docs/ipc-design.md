@@ -377,12 +377,17 @@ priority: 10
 
 - With `owner`, the path is one fixed path. The peer has the handshake role provider (`denied`
   if not).
-- An owner with only `check` or `apply` in `handles` can have more than one path, and `*` and
-  `[key=*]` in a path. It has the role `owner` only. `**`, two paths that can match the same
-  node, a path that the schema does not have, and the fields `on_lost`, `refresh_ms` and
+- An owner with only `call`, `check` or `apply` in `handles` can have more than one path, and
+  `*` and `[key=*]` in a path. It has the role `owner` only, in a datastore with the write
+  permission `any` and a schema. `**`, two paths that can match the same node, a path that the
+  schema does not have, `refresh` in `handles`, and the fields `on_lost`, `refresh_ms` and
   `preempt: false` are `bad_value`. Such an owner gets only the nodes that its paths match and
-  that change ("A change that the owners apply"). It gets no `call`, and it does not own the
-  data of its paths.
+  that change ("A change that the owners apply"). It does not own the data of its paths.
+- A `call` goes to the owner with the most exact path at or above the path of the call. A
+  fixed step comes before a pattern step: `/ports/port[name=p1]` comes before
+  `/ports/port[name=*]`. Then the longer path comes first: `/ports/port[name=*]` comes before
+  `/ports`. Then the higher `priority`. An owner with more than one path or with a pattern
+  takes part only if it has `call` in `handles`. Without `call` it hides no other owner.
 - In a datastore with the write permission `owner`, the owner writes the data at its path. In a
   datastore with the write permission `any`, each peer writes the data. The owner there answers
   `call`, `check` and `apply`. It gets no notice `owner`, and its end changes no data.
