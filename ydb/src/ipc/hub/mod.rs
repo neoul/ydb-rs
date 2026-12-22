@@ -24,6 +24,8 @@ mod persist;
 #[cfg(test)]
 mod persist_tests;
 mod read;
+#[allow(dead_code)] // the hub uses it in the next step
+pub(crate) mod tags;
 mod txn;
 pub(crate) use read::digest_of;
 mod refresh;

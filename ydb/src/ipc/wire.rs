@@ -171,10 +171,18 @@ impl std::error::Error for Rejected {}
 /// The `!ydb!` tags that a message can have: those of a list and of a leaf-list.
 const LIST_TAGS: [&str; 4] = ["list:", "user-list:", "leaf-list", "user-leaf-list"];
 
-/// The tag as the tree writes it (`!ydb!list:name`), if a message can have it.
-fn list_tag(t: &Tag) -> Option<String> {
+/// The `!ydb!` tag of the mapping of a container with presence. Only `check` and `apply`
+/// have it (docs/transaction-design.md).
+const PRESENCE: &str = "presence";
+
+/// The tag as the tree writes it (`!ydb!list:name`), if a message can have it on a
+/// sequence (`is_seq`) or on a mapping.
+fn list_tag(t: &Tag, is_seq: bool) -> Option<String> {
     let name = format!("{}{}", t.handle, t.suffix);
     let name = name.strip_prefix(crate::yaml::YDB_PREFIX)?;
+    if name == PRESENCE {
+        return (!is_seq).then(|| format!("!ydb!{name}"));
+    }
     let known = LIST_TAGS.iter().any(|k| {
         if k.ends_with(':') {
             name.starts_with(k)
@@ -253,7 +261,7 @@ impl Reader {
         }
         let tag = match tag {
             None => None,
-            Some(t) => match list_tag(&t).filter(|_| self.limits.tags) {
+            Some(t) => match list_tag(&t, is_seq).filter(|_| self.limits.tags) {
                 Some(t) => Some(t),
                 None => return self.fail(Rejected::Tag),
             },
@@ -692,6 +700,28 @@ mod tests {
             tagged("a: !<tag:x,2000:list:name> []\n").unwrap_err(),
             Rejected::Tag
         );
+    }
+
+    #[test]
+    fn the_tag_of_a_presence_container_is_read_and_written_on_a_mapping() {
+        let head = format!("%TAG !ydb! {}\n---\n", crate::yaml::YDB_PREFIX);
+        let presence = |v| Value::Tagged("!ydb!presence".into(), Box::new(v));
+        let level = Value::Map(vec![("level".into(), Value::scalar("3"))]);
+        let v = Value::Map(vec![
+            ("log".into(), presence(level)),
+            ("ssh".into(), presence(Value::Map(vec![]))),
+        ]);
+        let text = emit(&v);
+        assert!(text.contains("log: !ydb!presence\n"), "{text}");
+        assert!(text.contains("ssh: !ydb!presence {}\n"), "{text}");
+        assert_eq!(tagged(&text).unwrap(), v, "{text}");
+        // not where tags are not accepted, not on a list and not on a leaf
+        let on_map = format!("{head}a: !ydb!presence {{}}\n");
+        assert_eq!(rejected(&on_map), Rejected::Tag);
+        for bad in ["a: !ydb!presence []\n", "a: !ydb!presence 5\n"] {
+            let r = tagged(&format!("{head}{bad}"));
+            assert_eq!(r.unwrap_err(), Rejected::Tag, "{bad}");
+        }
     }
 
     #[test]
