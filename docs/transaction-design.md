@@ -1,11 +1,8 @@
 # A change of configuration and its owners
 
-Status: the owner decided on 2026-12-22 that an owner gets the old and the new content of its
-path, and that a client does not open a transaction. This replaces the decision of the same day
-that a client opens and closes a transaction. The code has the form before this decision: the
-hub sends a list of differences (the change set), the number `txn` and the request `revert`.
-[ipc-design.md](ipc-design.md) ("A change that the owners apply") has the messages as they are
-built. "The messages for an owner" below is decided and not built.
+Status: built. The owner decided on 2026-12-22 that an owner gets the old and the new content of
+its path, and that a client does not open a transaction.
+[ipc-design.md](ipc-design.md) ("A change that the owners apply") has the messages.
 
 Sources: RFC 6241 §8.3 (candidate), as read for [candidate-design.md](candidate-design.md).
 
@@ -66,34 +63,27 @@ commit `48e4c1b614ae2388a51787ca0d758b73285f42eb` of <https://github.com/FRRouti
 
 ## The messages for an owner
 
-Decided, not built.
+The messages and their fields are in [ipc-design.md](ipc-design.md) ("A change that the owners
+apply"). The reasons for their form:
 
-```yaml
-type: request
-id: 31
-op: apply                  # or check
-datastore: running
-reg: 1
-timeout_ms: 4000
-old: {mtu: 1500, type: ethernet}     # the content at the path of the registration before the change
-new: {mtu: 9000, type: ethernet}     # the content there after the change
-```
-
-- `check` asks the owner to examine the change. `apply` asks it to apply the change to the
-  device. The reply is `ok` or an error.
-- `old` is missing if the path had no content before the change. `new` is missing if the path
-  has no content after it.
+- `check` and `apply` have `old` and `new`, the content at the path of the registration before
+  and after the change. The owner makes the configuration of the device from the new content,
+  and it does not read the datastore for it.
 - To take a change back, the hub sends `apply` again with `old` and `new` the other way. There is
   no request `revert`. The owner needs no memory of the change that it applied.
 - There is no number `txn`. The `id` of the request joins a request, its reply and its `cancel`.
-- An owner whose two trees are equal gets no request.
-- The library gives the two trees to the program. A function of the library gives the list of
-  differences of two trees, for a program that handles one node after the other. The code of
-  `ydb/src/ipc/hub/delta.rs` moves into the library for this.
+- An owner whose two contents are equal gets no request.
+- The library gives the two contents to the program. It also gives the list of their
+  differences, for a program that handles one node after the other
+  (`ydb/src/ipc/delta.rs`).
+- The library makes the list without a schema. So the hub puts the tags of the schema into the
+  two contents. The tag `!ydb!presence` (owner, 2026-12-23) tells a container with presence from
+  a container without it. Without the tag, a container with presence that is created is not an
+  entry of its own.
 
 ## What the hub does for one change
 
-Built, but for the form of the messages. No message shows this to a client.
+No message shows this to a client.
 
 1. The hub applies the entries of the request to the store, reads the new content, and takes
    the change back (`Backend::trial`). The datastore does not change yet.
@@ -119,17 +109,11 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 
 ## Remaining work
 
-- The messages of "The messages for an owner" are not built. The code sends `changes` and `txn`
-  in `check` and `apply`, and it sends `revert`. This is so in the hub, `Peer`, `ypeer apply`,
-  `libydbx` and the four bindings.
-- When the messages change, these parts go away: the number `txn`, the request `revert`, and the
-  entries that `Peer` keeps for a `revert`.
 - A change of one leaf sends all of the content at the path of the registration two times. The
   cost is not measured. A form with only the changed list entries in each tree is not designed.
 - `check` and `apply` are not sent in parts. The `change` notices are
   ([ipc-design.md](ipc-design.md), "Content in parts").
-- If an owner must get a mark that an `apply` takes a change back is not decided. `ypeer apply`
-  gives its command such a mark now.
+- An `apply` that takes a change back has no mark. If an owner needs one is not decided.
 - The mark `refuse` in `on_lost` is `bad_value` ([register-design.md](register-design.md)).
 - An owner with `initial` does not get all of the configuration as its first `apply`. With two
   trees this is an `apply` without `old`. Not built.

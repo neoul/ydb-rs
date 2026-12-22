@@ -147,7 +147,7 @@ a lock or the registration of an owner ends.
 | lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
 | registration | `register`, `unregister` | tell what the peer does at a path: it owns the path, it watches the content, or both ("Registrations"). No content changes, but `unregister` of an owner follows `on_lost`. |
 | refresh | `refresh` | the hub asks an owner for fresh data before it answers a `get` ([pull-read-design.md](pull-read-design.md)). Only the hub sends it. |
-| change | `check`, `apply`, `revert` | the hub asks the owners of a path to examine a change, to apply it, or to take it back, before the datastore has it ("A change that the owners apply"). Only the hub sends them. |
+| change | `check`, `apply` | the hub asks the owners of a path to examine a change or to apply it, before the datastore has it ("A change that the owners apply"). Only the hub sends them. |
 | library | `get_library`, `get_module` | give the YANG modules of the schemas of the hub, and their texts ([yang-library-design.md](yang-library-design.md)) |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
 
@@ -165,8 +165,7 @@ a lock or the registration of an owner ends.
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
 | `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | `owner` |
 | `lock`, `unlock` | `datastore` | needed | hub | `any` |
-| `check`, `apply` | `datastore`, `reg`, `txn`, `timeout_ms`, `changes` | needed | owner of the path, to the hub | `any`, with a schema |
-| `revert` | `datastore`, `reg`, `txn`, `timeout_ms` | needed | owner of the path, to the hub | `any`, with a schema |
+| `check`, `apply` | `datastore`, `reg`, `path`, `timeout_ms`, `old`, `new` | needed | owner of the path, to the hub | `any`, with a schema |
 | `commit` | `datastore`, `timeout_ms` | needed | hub | `any` (a candidate) |
 | `discard` | `datastore` | needed | hub | `any` (a candidate) |
 | `validate` | `datastore` | needed | hub | both, with a schema |
@@ -414,24 +413,87 @@ In a datastore with the write permission `any` and a schema, the owners of a pat
 apply a change before the datastore has it. The reasons are in
 [transaction-design.md](transaction-design.md) and in
 [change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
-of ydb-stack. One `edit`, or one `commit` of a candidate, is one transaction.
+of ydb-stack. One `edit` with all its entries, or one `commit` of a candidate, is one change.
 
 ```yaml
+%TAG !ydb! tag:github.com/neoul/libydb/
+---
 type: request
 id: 31
 op: apply               # or check
 from: yhub
 datastore: running
 reg: 1                  # the registration of the owner
-txn: 42                 # the number of the transaction
+path: /if:interfaces    # the path of the registration
 timeout_ms: 4000
-changes:
-  - {op: deleted,  path: "/if:interfaces/interface[name=eth1]", old: {name: eth1, mtu: 1500}}
-  - {op: modified, path: "/if:interfaces/interface[name=eth0]/mtu", old: 1500, new: 9000}
-  - {op: created,  path: "/if:interfaces/interface[name=eth0]/enabled", new: true}
+old:                    # the content at the path before the change
+  interface: !ydb!list:name
+    - {name: eth0, mtu: 1500}
+    - {name: eth1, mtu: 1500}
+new:                    # the content at the path after the change
+  interface: !ydb!list:name
+    - {name: eth0, mtu: 9000, enabled: true}
 ```
 
-The change set (`changes`):
+| Field | Meaning |
+|---|---|
+| `path` | the path of the registration, in the form of a notice. `old` and `new` are the content at this path. |
+| `old` | the content before the change. Missing if the path had no content. |
+| `new` | the content after the change. Missing if the path has no content after it. |
+
+- `check` asks the owner to examine the change. `apply` asks it to apply the change. An owner
+  with `check` and `apply` gets the two contents in each of the two requests.
+- To take a change back, the hub sends `apply` with a new `id` and with `old` and `new` the other
+  way. There is no other request and no mark for it. An owner needs no memory of a change.
+- The two contents have the values that the datastore has. A leaf with the value of its default
+  is there only if the datastore holds it.
+- A container without presence that has no members is no content.
+- The hub puts the tags of the schema into the two contents ("YAML tags"): the tags of a list
+  and of a leaf-list, and `!ydb!presence` on a container with presence. Only `check` and `apply`
+  have the tag `!ydb!presence`. In an `edit` it is `bad_request`.
+
+Who takes part: each owner registration with `check` or `apply` in `handles` whose path is at,
+above or below a path of the entries of the `edit`, and whose two contents are not equal. The
+peer that sends the change takes no part. If no owner takes part, the `edit` works as it does
+without owners, with the same messages.
+
+The order of one change:
+
+1. The hub does its own checks, and makes the new content. The datastore does not change.
+2. The owners with `check` get `check` at the same time. If one answers with an error, the
+   change fails. No owner got an `apply`, so the hub takes nothing back.
+3. The owners with `apply` get `apply`: first those with the highest `priority`, at the same
+   time. When all of them answered `ok`, the next lower `priority` follows.
+4. When each owner answered `ok`, the datastore gets the change, the subscribers get the
+   notices, and the client gets `ok`.
+5. After an error, the hub sends `cancel` for each request without a reply. Each owner that got
+   an `apply` and did not refuse it gets the `apply` the other way, all at the same time. The
+   client gets the error after the replies to these. The datastore stays as it was.
+
+| Case | Result for the client |
+|---|---|
+| an owner answers with an error | the code, the message and the other fields of that error |
+| no answer in the time | `timeout` |
+| the connection of an owner ends before its reply, or before it got its `apply` | `owner_lost` |
+| the connection of an owner ends after its `ok` | none. The change goes on. After an error of another owner, this owner gets no `apply` the other way. |
+| a `check` or an `apply` is larger than the largest message of an owner | `bad_value`. No owner gets a request. |
+| the hub cannot save the change after the last `apply` | the error of the hub. Each owner gets the `apply` the other way. With `--persist-thread` the write comes later: the client gets `storage_failed`, and the owners get nothing more. |
+| another `edit`, `commit`, `discard` or `lock` of the datastore, or of its candidate, during the change | that request gets `in_use` |
+
+- The time is `timeout_ms` of the `edit` or of the `commit` (1 to 60000, else `bad_value`).
+  Without it, the time is `txn_timeout_ms` of the hub (default 4000, `yhub --txn-timeout MS`).
+  It is for `check` and all `apply` requests together. The requests that take a change back have
+  the same time once more.
+- The hub does not stop while it waits. A `get` reads the content before the change.
+- The change does not stop when the connection of the client ends. No reply goes out.
+- A reply that comes after the end of the change is dropped.
+
+`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`: `old`
+and `new` as YAML without tags, and `changes`, the list of differences of the two. `Peer` makes
+the list from the tags, without a schema. The program answers with `Peer::respond` or
+`Peer::respond_error`.
+
+The list of differences (`changes`, a list of `Delta`):
 
 | Field | Meaning |
 |---|---|
@@ -448,57 +510,9 @@ The change set (`changes`):
 - Order: the `deleted` entries first, a lower node before an upper node. Then the other entries,
   an upper node before a lower node. The nodes of one level come in the order of their names,
   not in the order of the schema.
-- The change set has the values that the content has. A leaf that gets the value of its default
-  is a `created` entry, and a `deleted` leaf has no entry for the default that applies then.
-- An owner gets the difference of the content at its path and below it. An owner with `check`
-  and `apply` gets the change set in each of the two requests. `revert` has no change set: it
-  names the `txn` of the `apply`.
 
-Who takes part: each owner registration with `check` or `apply` in `handles` whose path is at,
-above or below a path of the entries of the `edit`, and whose difference is not empty. The peer
-that sends the change takes no part. If no owner takes part, the `edit` works as it does without
-owners, with the same messages.
-
-The order of one transaction:
-
-1. The hub does its own checks, and makes the new content and the change set of each owner. The
-   datastore does not change.
-2. The owners with `check` get `check` at the same time. If one answers with an error, the
-   change fails. No owner got an `apply`, so there is no `revert`.
-3. The owners with `apply` get `apply`: first those with the highest `priority`, at the same
-   time. When all of them answered `ok`, the next lower `priority` follows.
-4. When each owner answered `ok`, the datastore gets the change, the subscribers get the
-   notices, and the client gets `ok`.
-5. After an error, the hub sends `cancel` for each request without a reply. Each owner that got
-   an `apply` and did not refuse it gets `revert`, all at the same time. The client gets the
-   error after the replies to `revert`. The datastore stays as it was.
-
-| Case | Result for the client |
-|---|---|
-| an owner answers with an error | the code, the message and the other fields of that error |
-| no answer in the time | `timeout` |
-| the connection of an owner ends before its reply, or before it got its `apply` | `owner_lost` |
-| the connection of an owner ends after its `ok` | none. The transaction goes on. After an error of another owner, this owner gets no `revert`. |
-| a `check` or an `apply` is larger than the largest message of an owner | `bad_value`. No owner gets a request. |
-| the hub cannot save the change after the last `apply` | the error of the hub. Each owner gets `revert`. With `--persist-thread` the write comes later: the client gets `storage_failed`, and the owners get no `revert`. |
-| another `edit`, `commit`, `discard` or `lock` of the datastore, or of its candidate, during the transaction | that request gets `in_use` |
-
-- The time is `timeout_ms` of the `edit` or of the `commit` (1 to 60000, else `bad_value`).
-  Without it, the time is `txn_timeout_ms` of the hub (default 4000, `yhub --txn-timeout MS`).
-  It is for `check` and all `apply` requests together. The `revert` requests have the same time
-  once more.
-- The hub does not stop while it waits. A `get` reads the content before the change.
-- The transaction does not stop when the connection of the client ends. No reply goes out.
-- A reply that comes after the end of the transaction is dropped.
-- `txn` is a number that the hub counts up. It is not the version of the datastore.
-
-`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with the entries. The program
-answers with `Peer::respond` or `Peer::respond_error`. `Peer` keeps the entries of the newest
-`apply` of each registration. For a `revert`, the program gets `Incoming::Apply` with `revert`:
-the same entries in the reverse order, each with `old` and `new` the other way. So a program has
-one function for the two directions. A `revert` for a transaction that `Peer` does not have gets
-`ok`, and the program gets no event. `ypeer apply PATH COMMAND [--check COMMAND]` runs a command
-for each request, with the entries as YAML on its input.
+`ypeer apply PATH COMMAND [--check COMMAND]` runs a command for each request. The input of the
+command is YAML with `old` and `new`, without tags.
 
 ## Ownership
 
@@ -885,7 +899,7 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
   keys, JSON does not); a key that is a list or a map (`? [a, b]`) is rejected (my call;
   `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
-- no tags, with two exceptions. The tags are those of a list and of a leaf-list
+- no tags, with three exceptions. The tags are those of a list and of a leaf-list
   (`!ydb!list:name`, `!ydb!leaf-list`), and such a message starts with one `%TAG` directive:
   - the payload of a `change` that the hub sends has the tag of each list and leaf-list, if
     the subscription did not send `tags: false`. Only a peer reads these tags
@@ -895,6 +909,9 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
     keys. Without the tag it is a plain sequence, and a merge adds entries to it. A peer
     writes its data again with these tags ([reconnect-design.md](reconnect-design.md)). A
     subscription with `tags: false` gets the payload without them;
+  - `old` and `new` of a `check` and of an `apply` have them, and the tag `!ydb!presence` on the
+    mapping of a container with presence ("A change that the owners apply"). Only the hub
+    sends this tag, and only a peer reads it;
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
   an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
   and `1e3` mean what the field says; this is how `Node` already holds scalars;

@@ -69,7 +69,7 @@ The tasks of an owner follow from the kind of the node
 
 | At its path | The owner |
 |---|---|
-| another peer writes configuration | examines it (`check`) and applies it to the device (`apply`, `revert`) |
+| another peer writes configuration | examines it (`check`) and applies it to the device (`apply`) |
 | state | writes it, and sends events |
 | a `call` or a `refresh` comes | answers it |
 
@@ -79,7 +79,7 @@ means to apply it.
 
 - `roles` has one role or both.
 - `handles` lists the requests that the owner answers: `check`, `apply`, `call`, `refresh`. The
-  hub sends an owner only these requests, and waits only for them. `revert` comes with `apply`.
+  hub sends an owner only these requests, and waits only for them.
 - `unregister` with `reg` ends the registration. It replaces `unclaim` and `unsubscribe`.
 - A notice has `reg` in place of `sub`.
 - A peer can have more than one registration.
@@ -108,7 +108,7 @@ More than one peer can own the same path, as in FRR (owner, 2026-12-21).
 |---|---|
 | `check` | each owner that handles it, at the same time |
 | `apply` | each owner that handles it, in the order of `priority`: `ifd`, then `ospfd` |
-| `revert` | the reverse order |
+| an `apply` that takes a change back | each owner that applied, at the same time |
 | state writes | the owner with the highest `priority`: `ifd` |
 | `call`, `refresh` | the owner with the highest `priority` that handles the request |
 
@@ -183,7 +183,7 @@ on_lost: [stale, refuse]
 
 ## Requests of the hub to a peer
 
-`call`, `refresh`, `check`, `apply` and `revert` have one form: a request with an id, a time
+`call`, `refresh`, `check` and `apply` have one form: a request with an id, a time
 limit, a reply with `ok` or an error, and `cancel` at the time limit. A peer without a function
 for the request answers `no_handler`.
 
