@@ -185,11 +185,6 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
                 *preempt = false;
             }
         }),
-        with(apply(), &|op| {
-            if let Operation::Register { restore, .. } = op {
-                *restore = true;
-            }
-        }),
         // not built (docs/register-design.md)
         with(apply(), &|op| {
             if let Operation::Register { on_lost, .. } = op {
@@ -205,8 +200,16 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
         assert_eq!(s.ack_err(a, 8), Code::BadValue, "{text}");
         s.none(a);
     }
-    s.ask(a, Some(1), apply());
+    // A peer that connects again sets `restore` for each owner registration. It does not
+    // know the write permission of the datastore, so the hub accepts `restore` here.
+    let again = with(apply(), &|op| {
+        if let Operation::Register { restore, .. } = op {
+            *restore = true;
+        }
+    });
+    s.ask(a, Some(1), again);
     s.ack_ok(a, 1);
+    s.none(a);
 }
 
 #[test]

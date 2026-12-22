@@ -79,10 +79,12 @@ impl Hub {
                 return Err(bad(m));
             }
             let state = refreshes || refresh_ms.is_some() || !on_lost.is_empty();
-            if shared && (state || !preempt || restore) {
+            // `restore` is not refused: a peer that connects again sets it, and the peer
+            // does not know the write permission. It does nothing here.
+            if shared && (state || !preempt) {
                 let m = format!(
-                    "`refresh`, `refresh_ms`, `on_lost`, `preempt: false` and `restore` are \
-                     not for `{datastore}`: its write permission is `any`"
+                    "`refresh`, `refresh_ms`, `on_lost` and `preempt: false` are not for \
+                     `{datastore}`: its write permission is `any`"
                 );
                 return Err(bad(m));
             }

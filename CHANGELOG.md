@@ -10,6 +10,21 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`Peer` gives a program the changes to examine and to apply** (docs/apply-plan.md).
+  `Handle::Check` and `Handle::Apply` in a `Registration` ask for them. The program gets
+  `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`: the request to answer with
+  `Peer::respond` or `Peer::respond_error`, the number of the transaction (`txn`) and the
+  entries (`Delta`: `op`, `path`, `old`, `new`). When the hub asks for a revert, the program
+  gets `Incoming::Apply` with `revert: true`, the entries in the reverse order and each with
+  `old` and `new` the other way. `EditOptions::timeout`, `Peer::commit_within`, and `timeout` of
+  `Request::Edit` and `Request::Commit` give the time that the owners have.
+
+- **`ypeer apply PATH COMMAND [--check COMMAND]`** (docs/apply-plan.md). It owns `PATH` and runs
+  `COMMAND` for each change, with the entries as YAML on its input. Status 0 accepts the
+  change. Another status refuses it with the first line of stderr. For a revert, `COMMAND` runs
+  with `YDB_REVERT=1`. `-T MS` of `ypeer merge`, `delete`, `remove` and `commit` is the time
+  that the owners have.
+
 - **The owners of a path examine and apply a change before the datastore has it**
   (docs/apply-plan.md). In a datastore with `write_permission=any` and a schema, an owner
   registers with `check` or `apply` in `handles`. An `edit`, or a `commit` into the datastore,
@@ -285,7 +300,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **An owner registers in a datastore with `write_permission=any`** (docs/apply-plan.md). The
   error "has no owners" is gone. There the owner answers a `call` at its path, and it does not
   keep another peer from a write. It gets no `owner` notice. `refresh` in `handles`,
-  `refresh_ms`, `on_lost`, `preempt: false` and `restore` are `bad_value` there. A `call` at a
+  `refresh_ms`, `on_lost` and `preempt: false` are `bad_value` there. A `call` at a
   path without an owner is `no_owner`, not `bad_value`.
 
 - **A notice has the key `reg`** in place of `sub`. `Incoming::Change`, `Event`, `Stale` and

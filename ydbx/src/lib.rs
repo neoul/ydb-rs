@@ -564,6 +564,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         },
         YDBX_REQ_COMMIT => Request::Commit {
             datastore: datastore()?,
+            timeout: None,
         },
         YDBX_REQ_DISCARD => Request::Discard {
             datastore: datastore()?,
@@ -577,6 +578,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             ignore: r.flags & YDBX_IGNORE_NOT_OWNER != 0,
             if_version: optional(r.if_version, "if_version")?.map(str::to_owned),
             before: false,
+            timeout: None,
         },
         YDBX_REQ_EVENT => Request::Event {
             datastore: datastore()?,

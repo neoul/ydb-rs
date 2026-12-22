@@ -803,3 +803,170 @@ fn ypeer_provide_replaces_the_data_with_the_output() {
     let _ = s.kill();
     let _ = s.wait();
 }
+
+/// A hub with the datastore `running`, which each peer writes, its candidate, and the
+/// module `t` (docs/apply-plan.md).
+fn apply_hub(d: &Dir) -> Hub {
+    let file = d.path("t.yang");
+    std::fs::write(
+        &file,
+        "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; } } }",
+    )
+    .unwrap();
+    let schema = format!("device={}", file.display());
+    let settings = "schema=device,write_permission=any,content=config";
+    let running = format!("running:{settings}");
+    let candidate = format!("candidate:{settings},commit_to=running");
+    hub(d, &["--schema", &schema, "-D", &running, "-D", &candidate])
+}
+
+/// `ypeer apply` with `args`, as a program that runs.
+fn applier(d: &Dir, args: &[&str]) -> Child {
+    let c = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "apply"])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    c
+}
+
+fn stop(mut c: Child) {
+    let _ = c.kill();
+    let _ = c.wait();
+}
+
+#[test]
+fn ypeer_apply_runs_its_command_for_a_change() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("cat >> {0}; echo revert=$YDB_REVERT. >> {0}", log.display());
+    let a = applier(&d, &["/sys", &command]);
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text,
+        "- op: created\n  path: \"/t:sys/level\"\n  new: 5\nrevert=.\n"
+    );
+    let o = peer(&d, &["merge", "/sys/level", "6"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.ends_with("- op: modified\n  path: \"/t:sys/level\"\n  old: 5\n  new: 6\nrevert=.\n"),
+        "{text}"
+    );
+    assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "6");
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_answers_the_error_of_a_command_that_fails() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let a = applier(
+        &d,
+        &[
+            "/sys",
+            "echo 'the fan is broken' >&2; echo more >&2; exit 3",
+        ],
+    );
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    assert!(
+        e.contains("invalid") && e.contains("the fan is broken"),
+        "{e}"
+    );
+    assert!(!e.contains("more"), "{e}");
+    assert!(!peer(&d, &["get", "/sys/level"]).status.success());
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_runs_its_check_command_before_the_command() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("echo applied >> {}", log.display());
+    let check = "if grep -q 'new: 9'; then echo 'no nine' >&2; exit 1; fi";
+    let a = applier(&d, &["/sys", &command, "--check", check]);
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["merge", "/sys/level", "9"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("no nine"), "{}", err(&o));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "applied\n");
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_runs_its_command_with_ydb_revert_for_a_revert() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("cat >> {0}; echo revert=$YDB_REVERT. >> {0}", log.display());
+    let first = applier(&d, &["/sys", &command, "--priority", "10"]);
+    let last = applier(&d, &["/sys", "exit 1", "--priority", "1"]);
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(!o.status.success());
+    // the revert runs after the answer to the client
+    let want = "- op: created\n  path: \"/t:sys/level\"\n  new: 5\nrevert=.\n\
+                - op: deleted\n  path: \"/t:sys/level\"\n  old: 5\nrevert=1.\n";
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text == want {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(text, want);
+    stop(first);
+    stop(last);
+}
+
+#[test]
+fn ypeer_merge_and_commit_take_a_time_limit_for_the_owners() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let a = applier(&d, &["/sys", "sleep 0.7"]);
+    let o = peer(&d, &["-T", "100", "merge", "/sys/level", "5"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("timeout"), "{}", err(&o));
+    std::thread::sleep(Duration::from_millis(1500));
+    let o = peer(&d, &["-T", "5000", "merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["-T", "0", "merge", "/sys/level", "6"]);
+    assert!(err(&o).contains("bad_value"), "{}", err(&o));
+    // a commit
+    let o = peer(&d, &["-D", "candidate", "merge", "/sys/level", "7"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["-D", "candidate", "-T", "100", "commit"]);
+    assert!(err(&o).contains("timeout"), "{}", err(&o));
+    std::thread::sleep(Duration::from_millis(1500));
+    let o = peer(&d, &["-D", "candidate", "-T", "5000", "commit"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        out(&peer(&d, &["-D", "running", "get", "/sys/level"])).trim(),
+        "7"
+    );
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_needs_a_path_and_a_command() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    for args in [&["apply"][..], &["apply", "/sys"]] {
+        let o = peer(&d, args);
+        assert!(!o.status.success(), "{args:?}");
+        assert!(err(&o).contains("apply needs"), "{}", err(&o));
+    }
+    // a datastore without a schema has no owners that apply
+    let o = peer(&d, &["-D", "candidate", "apply", "/nothing", "true"]);
+    assert!(err(&o).contains("bad_value"), "{}", err(&o));
+}

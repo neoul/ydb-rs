@@ -165,9 +165,58 @@ pub struct IncomingCall {
     pub payload: Option<String>,
 }
 
+/// What happens to the node of a [`Delta`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeltaOp {
+    /// The node is new.
+    Created,
+    /// The node has another value.
+    Modified,
+    /// The node goes away.
+    Deleted,
+}
+
+/// One entry of a change that an owner examines or applies: a leaf, an entry of a
+/// leaf-list, an entry of a list or a presence container (docs/apply-plan.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delta {
+    /// What happens to the node.
+    pub op: DeltaOp,
+    /// The path of the node.
+    pub path: String,
+    /// The value before as YAML. `None` for [`DeltaOp::Created`].
+    pub old: Option<String>,
+    /// The value after as YAML. `None` for [`DeltaOp::Deleted`].
+    pub new: Option<String>,
+}
+
+/// A change that an owner examines ([`Incoming::Check`]) or applies ([`Incoming::Apply`]).
+/// Answer `request` with [`Peer::respond`] or [`Peer::respond_error`]
+/// (docs/apply-plan.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingChange {
+    /// The request to answer. Its `path` is the path of the registration.
+    pub request: IncomingCall,
+    /// The number of the transaction. A `check`, an `apply` and a revert of one change
+    /// have the same number.
+    pub txn: u64,
+    /// The entries of the change at the path of the registration and below it.
+    pub changes: Vec<Delta>,
+    /// Only for [`Incoming::Apply`]: the transaction failed, and the owner takes back the
+    /// change that it applied. The entries are those of the change in the reverse order,
+    /// each with `old` and `new` the other way.
+    pub revert: bool,
+}
+
 /// What the hub sends that no call was waiting for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Incoming {
+    /// The hub asks the owner if a change is good. The owner changes nothing. A
+    /// registration with [`Handle::Check`] gets it.
+    Check(IncomingChange),
+    /// The hub asks the owner to apply a change, or to take it back. A registration with
+    /// [`Handle::Apply`] gets it.
+    Apply(IncomingChange),
     /// A change under a registration with the role `subscriber`.
     Change {
         /// The registration (the number [`Peer::register`] returned).
@@ -259,6 +308,12 @@ pub enum Handle {
     /// A request for fresh data before a `get`: the peer gets [`Incoming::Refresh`]
     /// (docs/pull-read-design.md).
     Refresh,
+    /// A change at the path or below it, before the datastore has it: the peer gets
+    /// [`Incoming::Check`] and says if the change is good (docs/apply-plan.md).
+    Check,
+    /// A change at the path or below it, before the datastore has it: the peer gets
+    /// [`Incoming::Apply`] and applies it.
+    Apply,
 }
 
 /// What a peer does at a path: the argument of [`Peer::register`]
@@ -362,6 +417,8 @@ pub enum Request {
     Commit {
         /// The candidate datastore.
         datastore: String,
+        /// As `timeout` of [`EditOptions`].
+        timeout: Option<Duration>,
     },
     /// [`Peer::discard`].
     Discard {
@@ -386,6 +443,8 @@ pub enum Request {
         /// Judge each change against the datastore before the edit (RFC 6241 §7.2,
         /// docs/ipc-design.md).
         before: bool,
+        /// As `timeout` of [`EditOptions`].
+        timeout: Option<Duration>,
     },
     /// [`Peer::event`].
     Event {
@@ -525,6 +584,8 @@ impl RegRecord {
         let handle = |h: &Handle| match h {
             Handle::Call => op::Handle::Call,
             Handle::Refresh => op::Handle::Refresh,
+            Handle::Check => op::Handle::Check,
+            Handle::Apply => op::Handle::Apply,
         };
         let on_lost = match r.on_lost {
             // the default of the wire
@@ -599,6 +660,9 @@ pub struct EditOptions {
     /// for `<edit-config>`. For example, a `delete` after a `replace` of its parent finds
     /// the node that was there (docs/ipc-design.md).
     pub before: bool,
+    /// The time that the owners of the paths have to examine and apply the change, 1 ms
+    /// to 60 s (docs/apply-plan.md). `None`: the time of the hub.
+    pub timeout: Option<Duration>,
 }
 
 /// The answer of [`Peer::get`].
@@ -701,6 +765,9 @@ pub struct Peer {
     regs: Vec<RegRecord>,
     /// The calls that the program did not answer yet: the caller and its request id.
     calls: Vec<(String, u64)>,
+    /// The change that each registration applied last: the transaction and its entries.
+    /// A `revert` of the hub names the transaction (docs/apply-plan.md).
+    applied: HashMap<u64, (u64, Vec<Delta>)>,
 }
 
 /// The YAML for a program. It has no tags: the parsers of other languages refuse them.
@@ -780,6 +847,7 @@ impl Peer {
             wait: FIRST_WAIT,
             regs: Vec::new(),
             calls: Vec::new(),
+            applied: HashMap::new(),
         };
         peer.hello()?;
         let deadline = Instant::now() + peer.opts.connect_timeout;
@@ -1294,6 +1362,15 @@ impl Peer {
                 payload: None,
             }),
             Message::Request {
+                id: Some(id),
+                from,
+                op:
+                    op @ (Operation::Check { .. } | Operation::Apply { .. } | Operation::Revert { .. }),
+            } => match self.change(from.unwrap_or_default(), id, op) {
+                Some(i) => i,
+                None => return,
+            },
+            Message::Request {
                 from,
                 op: Operation::Cancel { target },
                 ..
@@ -1687,6 +1764,16 @@ impl Peer {
     pub fn commit(&mut self, candidate: &str) -> Result<()> {
         self.run(Request::Commit {
             datastore: candidate.into(),
+            timeout: None,
+        })
+    }
+
+    /// Like [`Peer::commit`]. The owners of the paths have `timeout` to examine and apply
+    /// the change, 1 ms to 60 s (docs/apply-plan.md).
+    pub fn commit_within(&mut self, candidate: &str, timeout: Duration) -> Result<()> {
+        self.run(Request::Commit {
+            datastore: candidate.into(),
+            timeout: Some(timeout),
         })
     }
 
@@ -1717,6 +1804,7 @@ impl Peer {
             ignore,
             if_version: if_version.map(str::to_owned),
             before: false,
+            timeout: None,
         })
     }
 
@@ -1781,6 +1869,7 @@ impl Peer {
             ignore: options.ignore,
             if_version: options.if_version.clone(),
             before: options.before,
+            timeout: options.timeout,
         })
     }
 
@@ -1861,6 +1950,74 @@ impl Peer {
             Answer::Call(reply) => Ok(reply),
             _ => Err(Error::Protocol("`call` answered without a reply".into())),
         }
+    }
+
+    /// The event for `op`, which is a `check`, an `apply` or a `revert` of the hub with the
+    /// request id `id`. A `revert` of a change that the peer does not have gets its answer
+    /// here, and the program gets no event.
+    fn change(&mut self, from: String, id: u64, op: Operation) -> Option<Incoming> {
+        let (reg, txn, datastore, timeout_ms) = match &op {
+            Operation::Check {
+                reg,
+                txn,
+                datastore,
+                timeout_ms,
+                ..
+            }
+            | Operation::Apply {
+                reg,
+                txn,
+                datastore,
+                timeout_ms,
+                ..
+            }
+            | Operation::Revert {
+                reg,
+                txn,
+                datastore,
+                timeout_ms,
+            } => (*reg, *txn, datastore.clone(), *timeout_ms),
+            _ => return None,
+        };
+        let path = self.regs.iter().find(|r| r.reg == reg);
+        let request = IncomingCall {
+            from,
+            id,
+            reg,
+            datastore,
+            path: path.map(|r| r.path.clone()).unwrap_or_default(),
+            timeout_ms,
+            payload: None,
+        };
+        let (check, changes, revert) = match op {
+            Operation::Check { changes, .. } => (true, deltas_of(&changes), false),
+            Operation::Apply { changes, .. } => {
+                let changes = deltas_of(&changes);
+                // the newest change of the registration, for its revert
+                self.applied.insert(reg, (txn, changes.clone()));
+                (false, changes, false)
+            }
+            _ => match self.applied.remove(&reg) {
+                Some((applied, changes)) if applied == txn => (false, reverted(&changes), true),
+                other => {
+                    self.applied.extend(other.map(|o| (reg, o)));
+                    log::debug!("ypeer: a revert of transaction {txn}, which is not applied");
+                    let _ = self.answer_call(&request, Ok(None));
+                    return None;
+                }
+            },
+        };
+        self.calls.push((request.from.clone(), id));
+        let change = IncomingChange {
+            request,
+            txn,
+            changes,
+            revert,
+        };
+        Some(match check {
+            true => Incoming::Check(change),
+            false => Incoming::Apply(change),
+        })
     }
 
     fn answer_call(
@@ -1998,10 +2155,13 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
         Request::Unregister { reg } => done(Operation::Unregister { reg }),
         Request::Lock { datastore } => done(Operation::Lock { datastore }),
         Request::Unlock { datastore } => done(Operation::Unlock { datastore }),
-        Request::Commit { datastore } => done(Operation::Commit {
-            datastore,
-            timeout_ms: None,
-        }),
+        Request::Commit { datastore, timeout } => {
+            let op = Operation::Commit {
+                datastore,
+                timeout_ms: timeout.map(millis),
+            };
+            Ok((op, Kind::Done, change_wait(timeout)))
+        }
         Request::Discard { datastore } => done(Operation::Discard { datastore }),
         Request::Validate { datastore } => done(Operation::Validate { datastore }),
         Request::Edit {
@@ -2010,15 +2170,19 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             ignore,
             if_version,
             before,
-        } => done(Operation::Edit {
-            timeout_ms: None,
-            datastore,
-            edits: changes(&edits)?,
-            ack: Ack::Back2Back,
-            ignore,
-            if_version,
-            before,
-        }),
+            timeout,
+        } => {
+            let op = Operation::Edit {
+                timeout_ms: timeout.map(millis),
+                datastore,
+                edits: changes(&edits)?,
+                ack: Ack::Back2Back,
+                ignore,
+                if_version,
+                before,
+            };
+            Ok((op, Kind::Done, change_wait(timeout)))
+        }
         Request::Event {
             datastore,
             path,
@@ -2066,6 +2230,44 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             REPLY_TIMEOUT,
         )),
     }
+}
+
+/// How long the peer waits for the reply to a change with the limit `timeout` for the
+/// owners. The hub uses the limit once for `check` and `apply`, and once more for `revert`.
+fn change_wait(timeout: Option<Duration>) -> Duration {
+    timeout.map_or(REPLY_TIMEOUT, |t| {
+        t.saturating_mul(2).saturating_add(CALL_MARGIN)
+    })
+}
+
+/// The entries of a change as a program gets them.
+fn deltas_of(changes: &[super::hub::delta::Delta]) -> Vec<Delta> {
+    let one = |d: &super::hub::delta::Delta| Delta {
+        op: match d.op {
+            super::hub::delta::DeltaOp::Created => DeltaOp::Created,
+            super::hub::delta::DeltaOp::Modified => DeltaOp::Modified,
+            super::hub::delta::DeltaOp::Deleted => DeltaOp::Deleted,
+        },
+        path: path::to_string(&d.path),
+        old: yaml_of(&d.old),
+        new: yaml_of(&d.new),
+    };
+    changes.iter().map(one).collect()
+}
+
+/// The entries that take `changes` back: the reverse order, and each entry the other way.
+fn reverted(changes: &[Delta]) -> Vec<Delta> {
+    let back = |d: &Delta| Delta {
+        op: match d.op {
+            DeltaOp::Created => DeltaOp::Deleted,
+            DeltaOp::Modified => DeltaOp::Modified,
+            DeltaOp::Deleted => DeltaOp::Created,
+        },
+        path: d.path.clone(),
+        old: d.new.clone(),
+        new: d.old.clone(),
+    };
+    changes.iter().rev().map(back).collect()
 }
 
 /// `d` in whole milliseconds, as the wire has it.

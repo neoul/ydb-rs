@@ -80,6 +80,7 @@ impl Routes {
                 found
             }
             Incoming::Refresh(c) => self.regs.get(&c.reg).copied(),
+            Incoming::Check(c) | Incoming::Apply(c) => self.regs.get(&c.request.reg).copied(),
             Incoming::Cancelled { from, id } => self.calls.remove(&(from.clone(), *id)),
             Incoming::Reply { id, result } => {
                 let (callback, effect) = self.started.remove(id)?;

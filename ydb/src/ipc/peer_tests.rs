@@ -912,6 +912,98 @@ fn a_owner_made_again_keeps_its_refresh() {
     );
 }
 
+#[test]
+fn a_revert_of_a_change_that_the_peer_does_not_have_is_answered_without_an_event() {
+    use crate::ipc::hub::delta::{Delta as WireDelta, DeltaOp as WireOp};
+    let (l, addr) = listen("revert-unknown");
+    let ask = |id: u64, op: Operation| Message::Request {
+        id: Some(id),
+        from: Some("hub".into()),
+        op,
+    };
+    let revert = |txn: u64| Operation::Revert {
+        reg: 1,
+        txn,
+        datastore: "running".into(),
+        timeout_ms: 1000,
+    };
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT);
+        // a revert before an apply, and a revert of another transaction
+        c.send(&ask(5, revert(9)));
+        let first = c.next(Duration::from_secs(5));
+        let apply = Operation::Apply {
+            reg: 1,
+            txn: 3,
+            datastore: "running".into(),
+            timeout_ms: 1000,
+            changes: vec![WireDelta {
+                op: WireOp::Created,
+                path: path::parse_path("/a").unwrap(),
+                old: None,
+                new: Some(Value::scalar("1")),
+            }],
+        };
+        c.send(&ask(6, apply));
+        c.send(&ask(7, revert(4)));
+        let second = c.next(Duration::from_secs(5));
+        // the revert of the change that the peer has
+        c.send(&ask(8, revert(3)));
+        // the same revert again: the peer does not have the change now
+        c.send(&ask(9, revert(3)));
+        let third = c.next(Duration::from_secs(5));
+        (first, second, third, c)
+    });
+    let mut p = again(&addr);
+    let registration = Registration {
+        handles: vec![Handle::Apply],
+        ..Registration::owner(0)
+    };
+    p.register("running", "/a", registration).unwrap();
+    let (first, second, third, _c) = {
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        while !hub.is_finished() {
+            assert!(Instant::now() < end, "{seen:?}");
+            seen.extend(p.poll(Duration::from_millis(20)).unwrap());
+        }
+        seen.extend(p.poll(Duration::from_millis(50)).unwrap());
+        // the program gets the apply and its revert, and no other request
+        let changes: Vec<(u64, u64, bool)> = seen
+            .iter()
+            .filter_map(|i| match i {
+                Incoming::Apply(c) => Some((c.request.id, c.txn, c.revert)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes, [(6, 3, false), (8, 3, true)], "{seen:?}");
+        let Some(Incoming::Apply(back)) = seen
+            .iter()
+            .find(|i| matches!(i, Incoming::Apply(c) if c.revert))
+        else {
+            panic!("no revert");
+        };
+        let d = &back.changes[0];
+        assert_eq!((d.op, d.path.as_str()), (DeltaOp::Deleted, "/a"));
+        assert_eq!(
+            (d.old.as_deref().map(str::trim), &d.new),
+            (Some("1"), &None)
+        );
+        assert_eq!(back.request.path, "/a");
+        hub.join().unwrap()
+    };
+    // the peer answered `ok` to each revert that it does not have
+    for (reply, id) in [(first, 5), (second, 7), (third, 9)] {
+        let ok = matches!(
+            &reply,
+            Some(Message::Reply { to: Some(to), reply }) if to == "hub" && reply.id == id && reply.result.is_ok()
+        );
+        assert!(ok, "{id}: {reply:?}");
+    }
+}
+
 // The payloads of `get_library` and `get_module` (docs/yang-library-design.md).
 
 fn payload(yaml: &str) -> Option<Value> {

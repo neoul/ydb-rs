@@ -240,6 +240,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                     ydb::OwnerState::First => 2,
                 };
             }
+            // the C library cannot register for them yet
+            Incoming::Check(_) | Incoming::Apply(_) => continue,
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,
             Incoming::Error { code, message } => {
