@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::delta::{deltas, Delta, DeltaOp};
+use super::delta::{deltas, value_at, Delta, DeltaOp};
 use super::path::{parse_path, to_string};
 use super::store::{Backend, Entry, TreeStore};
 use crate::ipc::op::EditKind;
@@ -278,4 +278,28 @@ fn the_change_set_at_a_path_has_only_the_entries_at_it_and_below() {
     assert_eq!((found[0].op, &found[0].old), (DeltaOp::Deleted, &Some(was)));
     assert!(deltas(&schema, &at, None, None).is_empty());
     let _ = (old, new);
+}
+
+#[test]
+fn the_value_at_a_path_is_found_in_the_content() {
+    let schema = schema();
+    let all = content(
+        &schema,
+        &[
+            merge("/sys", "{name: r1, tag: [a, b]}"),
+            merge("/ports/port[name=p1]", "{id: 1}"),
+        ],
+    );
+    let at = |path: &str| value_at(&all, &Path::parse(path).unwrap()).cloned();
+    assert_eq!(at("/sys/name"), Some(v("r1")));
+    assert_eq!(at("/d:sys/name"), Some(v("r1")));
+    assert_eq!(at("/ports/port[name=p1]/id"), Some(v("1")));
+    assert_eq!(at("/ports/port[name=p1]"), Some(v("{id: 1, name: p1}")));
+    assert_eq!(at("/sys/tag[.=b]"), Some(v("b")));
+    assert_eq!(at("/"), Some(all.clone()));
+    // a node that the content does not have
+    assert_eq!(at("/sys/mtu"), None);
+    assert_eq!(at("/ports/port[name=p2]"), None);
+    assert_eq!(at("/sys/tag[.=c]"), None);
+    assert_eq!(at("/sys/name/deeper"), None);
 }

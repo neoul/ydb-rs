@@ -10,6 +10,19 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **The owners of a path examine and apply a change before the datastore has it**
+  (docs/apply-plan.md). In a datastore with `write_permission=any` and a schema, an owner
+  registers with `check` or `apply` in `handles`. An `edit`, or a `commit` into the datastore,
+  is then one transaction. The hub sends `check` to each owner that examines, then `apply` to
+  the owners that apply, the highest `priority` first. Each request has the number of the
+  transaction (`txn`) and the entries of the change at the path of the owner, each with its old
+  and its new value. When each owner answered `ok`, the datastore changes and the client gets
+  its reply. After an error, the owners that applied get `revert`, and the client gets the
+  error of the owner. An owner that does not answer in the time gives `timeout`, and an owner
+  whose connection ends gives `owner_lost`. Another change of the datastore during the
+  transaction is `in_use`. A change set that is larger than the largest message of an owner is
+  `bad_value`. The peer that sends the change is not asked.
+
 - **`yhub --txn-timeout MS` and `timeout_ms` of an `edit` and a `commit`** (docs/apply-plan.md).
   The time that the owners of a path have to examine and apply a change: 4000 by default, 1 to
   60000. Another value is `bad_value`, and the hub does not start with one.

@@ -23,6 +23,10 @@ pub(crate) struct OwnerReg {
     pub reg: u64,
     /// The owner answers a `call`.
     pub calls: bool,
+    /// The owner examines a change (docs/apply-plan.md).
+    pub checks: bool,
+    /// The owner applies a change.
+    pub applies: bool,
     /// The owner registration is behind each owner registration on its path that does not wait
     /// (docs/preempt-design.md).
     pub(crate) waits: bool,
@@ -292,6 +296,15 @@ impl OwnerRegs {
             .collect()
     }
 
+    /// The owners with `check` or `apply` at `path`, above it or below it.
+    pub(crate) fn takers(&self, datastore: &str, path: &[String]) -> Vec<&OwnerReg> {
+        let near = |c: &OwnerReg| starts_with(&c.path, path) || starts_with(path, &c.path);
+        self.list
+            .iter()
+            .filter(|c| c.datastore == datastore && (c.checks || c.applies) && near(c))
+            .collect()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.list.len()
     }
@@ -316,9 +329,30 @@ mod tests {
             refresh_ms: None,
             reg: 0,
             calls: true,
+            checks: false,
+            applies: prio == 7,
             waits: false,
             seq: 0,
         });
+    }
+
+    #[test]
+    fn the_takers_of_a_path_are_the_appliers_at_it_above_it_and_below_it() {
+        let mut c = OwnerRegs::default();
+        // priority 7 makes an owner that applies
+        add(&mut c, "above", "/a", 7);
+        add(&mut c, "at", "/a/b", 7);
+        add(&mut c, "below", "/a/b/c", 7);
+        add(&mut c, "beside", "/a/x", 7);
+        add(&mut c, "plain", "/a/b", 0);
+        let names = |c: &OwnerRegs, datastore: &str, path: &str| -> Vec<String> {
+            let takers = c.takers(datastore, &p(path));
+            takers.iter().map(|t| t.peer.clone()).collect()
+        };
+        assert_eq!(names(&c, "main", "/a/b"), ["above", "at", "below"]);
+        assert_eq!(names(&c, "main", "/a/x/y"), ["above", "beside"]);
+        assert!(names(&c, "main", "/other").is_empty());
+        assert!(names(&c, "running", "/a/b").is_empty());
     }
 
     fn owner<'a>(c: &'a OwnerRegs, path: &str) -> Option<&'a str> {

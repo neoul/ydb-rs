@@ -182,6 +182,8 @@ pub(crate) struct Hub {
     lazy: bool,
     /// The refreshes in flight and the `get`s that wait for them (docs/pull-read-design.md).
     refreshes: refresh::Refreshes,
+    /// The changes that the owners examine and apply now (docs/apply-plan.md).
+    txns: txn::Txns,
 }
 
 /// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
@@ -325,6 +327,7 @@ impl Hub {
             asked: None,
             lazy: false,
             refreshes: refresh::Refreshes::default(),
+            txns: txn::Txns::default(),
         };
         hub.fill_candidates()?;
         Ok(hub)
@@ -636,10 +639,20 @@ impl Hub {
                 ..
             } => {
                 let want = if_version.as_deref();
+                let asks = txn::Client {
+                    conn,
+                    id,
+                    timeout_ms,
+                };
                 let r = self.txn_time(&datastore, timeout_ms).and_then(|_| {
-                    self.edit(out, peer, &datastore, edits, ignore, want, before, now)
+                    self.edit(
+                        out, peer, &datastore, edits, ignore, want, before, asks, now,
+                    )
                 });
-                self.reply(out, conn, id, r.map(|_| None), now);
+                // with `Ok(true)`, the reply comes when the owners answered
+                if !matches!(r, Ok(true)) {
+                    self.reply(out, conn, id, r.map(|_| None), now);
+                }
             }
             Operation::Event {
                 datastore,
@@ -700,10 +713,17 @@ impl Hub {
                 datastore,
                 timeout_ms,
             } => {
+                let asks = txn::Client {
+                    conn,
+                    id,
+                    timeout_ms,
+                };
                 let r = self
                     .txn_time(&datastore, timeout_ms)
-                    .and_then(|_| self.commit(out, peer, &datastore, now));
-                self.reply(out, conn, id, r.map(|_| None), now);
+                    .and_then(|_| self.commit(out, peer, &datastore, asks, now));
+                if !matches!(r, Ok(true)) {
+                    self.reply(out, conn, id, r.map(|_| None), now);
+                }
             }
             Operation::Discard { datastore } => {
                 let r = self.discard(out, peer, &datastore, now);
@@ -798,6 +818,7 @@ impl Hub {
             self.send(&mut out, p.requester_conn, &m, now);
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
+        self.txn_peer_closed(&mut out, conn, now);
         let before = self.holders_for(&peer);
         let owner_regs = self.owner_regs.remove_peer(&peer);
         self.released(&mut out, owner_regs, now);
@@ -825,6 +846,7 @@ impl Hub {
             self.send(&mut out, p.owner_conn, &c, now);
         }
         self.refresh_tick(&mut out, now);
+        self.txn_tick(&mut out, now);
         let heartbeat = Duration::from_millis(self.cfg.heartbeat_ms);
         let mut slow = Vec::new();
         let mut silent = Vec::new();
@@ -881,6 +903,7 @@ impl Hub {
             .reqs_deadlines()
             .into_iter()
             .chain(self.refreshes.deadlines())
+            .chain(self.txns.deadlines())
         {
             wait = wait.min(p.saturating_duration_since(now));
         }

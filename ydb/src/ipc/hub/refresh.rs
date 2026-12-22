@@ -61,6 +61,12 @@ struct Target {
 }
 
 impl Refreshes {
+    /// The id of the next request that the hub sends to a peer.
+    pub(super) fn next_id(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
     pub(crate) fn has(&self, id: u64) -> bool {
         self.flights.contains_key(&id)
     }
@@ -186,8 +192,7 @@ impl Hub {
         deadline: Instant,
         now: Instant,
     ) -> u64 {
-        self.refreshes.next += 1;
-        let id = self.refreshes.next;
+        let id = self.refreshes.next_id();
         let timeout_ms = deadline.saturating_duration_since(now).as_millis();
         let m = Message::Request {
             id: Some(id),

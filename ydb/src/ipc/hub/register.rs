@@ -127,6 +127,8 @@ impl Hub {
                 refresh_ms,
                 reg,
                 calls: handles.contains(&Handle::Call),
+                checks: handles.contains(&Handle::Check),
+                applies: handles.contains(&Handle::Apply),
                 waits: yields,
                 seq: 0,
             };

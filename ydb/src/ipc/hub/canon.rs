@@ -112,7 +112,7 @@ fn entry<'a>(list: &'a SNode, keys: &[String], seg: &str) -> Option<(At<'a>, Str
 }
 
 /// The one form of `path`, if the modules have it.
-fn one_form(schema: &SchemaSet, path: &[String]) -> Option<Vec<String>> {
+pub(super) fn one_form(schema: &SchemaSet, path: &[String]) -> Option<Vec<String>> {
     let mut at = At::Root;
     path.iter()
         .map(|seg| {

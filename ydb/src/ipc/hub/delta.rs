@@ -1,8 +1,6 @@
 //! The change set: the entries that make one content from another, each with the old and
 //! the new value (docs/apply-plan.md).
 
-// The hub does not use it yet (docs/apply-plan.md).
-#![allow(dead_code)]
 use super::path;
 use crate::ipc::wire::Value;
 use crate::path::{Path, Seg};
@@ -68,6 +66,33 @@ fn plain(value: &Value) -> &Value {
         Value::Tagged(_, inner) => plain(inner),
         other => other,
     }
+}
+
+/// The value at `at` in `root`, which is the content of a datastore.
+pub(crate) fn value_at<'v>(root: &'v Value, at: &Path) -> Option<&'v Value> {
+    // a name of a path can have its module, and a name of the content can have it too
+    let bare = |name: &str| name.rsplit_once(':').map_or(name, |(_, n)| n).to_owned();
+    let mut value = plain(root);
+    for seg in at.segments() {
+        let next = match (seg, value) {
+            (Seg::Key(k), Value::Map(m)) => {
+                let exact = m.iter().find(|(name, _)| name == k);
+                let found = exact.or_else(|| m.iter().find(|(name, _)| bare(name) == bare(k)));
+                &found?.1
+            }
+            (Seg::Keys(keys), Value::List(entries)) => entries.iter().find(|e| {
+                let e = plain(e);
+                keys.iter().all(|(k, want)| match k.as_str() {
+                    "." => e.as_str() == Some(want),
+                    _ => e.get(k).and_then(Value::as_str) == Some(want),
+                })
+            })?,
+            (Seg::Index(i), Value::List(entries)) => entries.get(*i)?,
+            _ => return None,
+        };
+        value = plain(next);
+    }
+    Some(value)
 }
 
 /// The parts of the node at `at`, if the change set has an entry for each part and not
