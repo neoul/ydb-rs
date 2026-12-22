@@ -14,7 +14,11 @@ impl Hub {
         payload: Option<Value>,
         now: Instant,
     ) -> Result<(), Fault> {
-        self.owner_only(datastore)?;
+        self.known(datastore)?;
+        if self.each_peer_writes(datastore) {
+            let m = format!("`{datastore}` has no events: its write permission is `any`");
+            return Err((Code::BadValue, m).into());
+        }
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         self.may_write(peer, datastore, &p, true)?;
         let payload = self.check_message(datastore, &p, Part::Event, payload.as_ref())?;
@@ -51,7 +55,7 @@ impl Hub {
         let refuse = |hub: &mut Hub, out: &mut Vec<Out>, code, msg: String| {
             hub.send(out, conn, &reply_to(id, Err((code, msg).into())), now);
         };
-        if let Err((c, m)) = self.owner_only(datastore) {
+        if let Err((c, m)) = self.known(datastore) {
             return refuse(self, out, c, m);
         }
         let p = match path::parse_path(path_text) {

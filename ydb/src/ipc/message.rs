@@ -581,6 +581,7 @@ mod tests {
             payload,
         };
         let edit = |edits, ack, ignore| Operation::Edit {
+            timeout_ms: None,
             before: ignore,
             if_version: None,
             datastore: "main".into(),
@@ -795,6 +796,7 @@ mod tests {
         let request = request(
             Some(1),
             Operation::Edit {
+                timeout_ms: None,
                 before: false,
                 if_version: None,
                 datastore: "main".into(),
@@ -954,6 +956,109 @@ mod tests {
             read(t).unwrap(),
             Message::Request { op: Operation::Register { on_lost, .. }, .. } if on_lost == [LostMark::Keep]
         ));
+    }
+
+    #[test]
+    fn check_apply_and_revert_keep_their_content() {
+        use crate::ipc::hub::delta::{Delta, DeltaOp};
+        let path = |s: &str| crate::ipc::hub::path::parse_path(s).unwrap();
+        let changes = vec![
+            Delta {
+                op: DeltaOp::Deleted,
+                path: path("/if[name=e0]/mtu"),
+                old: Some(Value::scalar("1500")),
+                new: None,
+            },
+            Delta {
+                op: DeltaOp::Modified,
+                path: path("/if[name=e1]/up"),
+                old: Some(Value::scalar("true")),
+                new: Some(Value::scalar("false")),
+            },
+            Delta {
+                op: DeltaOp::Created,
+                path: path("/if[name=e2]"),
+                old: None,
+                new: Some(Value::Map(vec![("name".into(), Value::scalar("e2"))])),
+            },
+        ];
+        let (reg, txn, timeout_ms) = (1, 42, 4000);
+        let datastore = || "running".to_owned();
+        let ops = [
+            Operation::Check {
+                reg,
+                txn,
+                datastore: datastore(),
+                timeout_ms,
+                changes: changes.clone(),
+            },
+            Operation::Apply {
+                reg,
+                txn,
+                datastore: datastore(),
+                timeout_ms,
+                changes,
+            },
+            Operation::Revert {
+                reg,
+                txn,
+                datastore: datastore(),
+                timeout_ms,
+            },
+            Operation::Commit {
+                datastore: datastore(),
+                timeout_ms: Some(9000),
+            },
+        ];
+        for op in ops {
+            let m = Message::Request {
+                id: Some(7),
+                from: Some("hub.1".into()),
+                op,
+            };
+            let text = String::from_utf8(m.to_bytes().to_vec()).unwrap();
+            assert_eq!(read(&text).unwrap(), m, "{text}");
+        }
+        let text = "type: request\nid: 3\nop: edit\ndatastore: main\ntimeout_ms: 9000\n\
+                    edits:\n  - {edit: delete, path: /a}\n";
+        let Message::Request { op, .. } = read(text).unwrap() else {
+            panic!("no request");
+        };
+        assert!(
+            matches!(
+                op,
+                Operation::Edit {
+                    timeout_ms: Some(9000),
+                    ..
+                }
+            ),
+            "{op:?}"
+        );
+    }
+
+    #[test]
+    fn a_bad_check_or_apply_is_refused_with_bad_request() {
+        let head =
+            "type: request\nid: 3\nop: apply\nreg: 1\ntxn: 2\ndatastore: main\ntimeout_ms: 9\n";
+        for rest in [
+            "",
+            "changes: none\n",
+            "changes:\n  - {path: /a, old: 1}\n",
+            "changes:\n  - {op: deleted, old: 1}\n",
+            "changes:\n  - {op: moved, path: /a}\n",
+            "changes:\n  - {op: deleted, path: a, old: 1}\n",
+        ] {
+            let t = format!("{head}{rest}");
+            assert_eq!(read(&t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
+        }
+        for t in [
+            "type: request\nid: 3\nop: revert\nreg: 1\ndatastore: main\ntimeout_ms: 9\n",
+            "type: request\nid: 3\nop: check\ntxn: 1\ndatastore: main\ntimeout_ms: 9\nchanges: []\n",
+            "type: request\nop: revert\nreg: 1\ntxn: 1\ndatastore: main\ntimeout_ms: 9\n",
+            "type: request\nid: 3\nop: commit\ndatastore: main\ntimeout_ms: soon\n",
+        ] {
+            assert_eq!(read(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
+        }
     }
 
     #[test]

@@ -331,6 +331,9 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen", "carrier-pigeon://x"],
         &["--max-frame", "10"],
         &["--max-frame", "33554433"],
+        &["--txn-timeout", "soon"],
+        &["--txn-timeout", "0"],
+        &["--txn-timeout", "60001"],
     ] {
         let o = run(args);
         assert!(!o.status.success(), "{args:?} succeeded");
@@ -341,7 +344,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
     }
     assert!(run(&["--help"]).status.success());
     // an option with a good value starts the hub
-    let _h = hub(&d, &["--preempt-grace", "0"]);
+    let _h = hub(&d, &["--preempt-grace", "0", "--txn-timeout", "60000"]);
     let o = run(&["--listen", &d.sock()]);
     assert!(!o.status.success(), "the address is taken");
 }

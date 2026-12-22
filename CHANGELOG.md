@@ -10,6 +10,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`yhub --txn-timeout MS` and `timeout_ms` of an `edit` and a `commit`** (docs/apply-plan.md).
+  The time that the owners of a path have to examine and apply a change: 4000 by default, 1 to
+  60000. Another value is `bad_value`, and the hub does not start with one.
+
 - **`register` and `unregister`** (docs/register-design.md). One operation of the hub says what a
   peer does at a path: the roles `subscriber` and `owner`, and the requests that an owner answers
   (`handles`: `call`, `refresh`). `Peer::register` takes a `Registration` and returns the number
@@ -264,6 +268,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+
+- **An owner registers in a datastore with `write_permission=any`** (docs/apply-plan.md). The
+  error "has no owners" is gone. There the owner answers a `call` at its path, and it does not
+  keep another peer from a write. It gets no `owner` notice. `refresh` in `handles`,
+  `refresh_ms`, `on_lost`, `preempt: false` and `restore` are `bad_value` there. A `call` at a
+  path without an owner is `no_owner`, not `bad_value`.
 
 - **A notice has the key `reg`** in place of `sub`. `Incoming::Change`, `Event`, `Stale` and
   `Synced` have the field `reg`. The notice `owner` has `state` (`first` or `waiting`) in place of

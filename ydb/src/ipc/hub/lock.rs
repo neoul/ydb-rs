@@ -17,16 +17,12 @@ pub(super) enum Permission {
 }
 
 impl Hub {
-    /// The role `owner` of `register`, `event` and `call` are for `owner` datastores.
-    pub(super) fn owner_only(&self, datastore: &str) -> Result<(), (Code, String)> {
-        self.known(datastore)?;
-        match self.permissions.get(datastore) {
-            Some(Permission::Any { .. }) => Err((
-                Code::BadValue,
-                format!("`{datastore}` has no owners: its write permission is `any`"),
-            )),
-            _ => Ok(()),
-        }
+    /// If each peer writes `datastore`.
+    pub(super) fn each_peer_writes(&self, datastore: &str) -> bool {
+        matches!(
+            self.permissions.get(datastore),
+            Some(Permission::Any { .. })
+        )
     }
 
     /// The holder of the lock of an `any` datastore.

@@ -941,6 +941,7 @@ impl Peer {
                 payload: held,
             };
             let op = Operation::Edit {
+                timeout_ms: None,
                 datastore: c.datastore.clone(),
                 edits: vec![change],
                 ack: Ack::Back2Back,
@@ -1997,7 +1998,10 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
         Request::Unregister { reg } => done(Operation::Unregister { reg }),
         Request::Lock { datastore } => done(Operation::Lock { datastore }),
         Request::Unlock { datastore } => done(Operation::Unlock { datastore }),
-        Request::Commit { datastore } => done(Operation::Commit { datastore }),
+        Request::Commit { datastore } => done(Operation::Commit {
+            datastore,
+            timeout_ms: None,
+        }),
         Request::Discard { datastore } => done(Operation::Discard { datastore }),
         Request::Validate { datastore } => done(Operation::Validate { datastore }),
         Request::Edit {
@@ -2007,6 +2011,7 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             if_version,
             before,
         } => done(Operation::Edit {
+            timeout_ms: None,
             datastore,
             edits: changes(&edits)?,
             ack: Ack::Back2Back,

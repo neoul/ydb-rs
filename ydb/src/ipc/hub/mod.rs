@@ -24,6 +24,7 @@ mod persist;
 #[cfg(test)]
 mod persist_tests;
 mod read;
+mod txn;
 pub(crate) use read::digest_of;
 mod refresh;
 mod register;
@@ -631,10 +632,13 @@ impl Hub {
                 ignore,
                 if_version,
                 before,
+                timeout_ms,
                 ..
             } => {
                 let want = if_version.as_deref();
-                let r = self.edit(out, peer, &datastore, edits, ignore, want, before, now);
+                let r = self.txn_time(&datastore, timeout_ms).and_then(|_| {
+                    self.edit(out, peer, &datastore, edits, ignore, want, before, now)
+                });
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
             Operation::Event {
@@ -659,8 +663,14 @@ impl Hub {
                 path,
                 timeout_ms,
             } => self.get(out, conn, asked, &datastore, &path, timeout_ms, now),
-            Operation::Refresh { .. } => {
-                let e = (Code::BadRequest, "only the hub sends `refresh`".to_owned());
+            op @ (Operation::Refresh { .. }
+            | Operation::Check { .. }
+            | Operation::Apply { .. }
+            | Operation::Revert { .. }) => {
+                let e = (
+                    Code::BadRequest,
+                    format!("only the hub sends `{}`", op.name()),
+                );
                 self.reply(out, conn, id, Err(e), now);
             }
             Operation::Cancel { target } => self.cancel(out, peer, target, now),
@@ -686,8 +696,13 @@ impl Hub {
                 }
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
-            Operation::Commit { datastore } => {
-                let r = self.commit(out, peer, &datastore, now);
+            Operation::Commit {
+                datastore,
+                timeout_ms,
+            } => {
+                let r = self
+                    .txn_time(&datastore, timeout_ms)
+                    .and_then(|_| self.commit(out, peer, &datastore, now));
                 self.reply(out, conn, id, r.map(|_| None), now);
             }
             Operation::Discard { datastore } => {

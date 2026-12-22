@@ -18,7 +18,7 @@ pub(crate) enum DeltaOp {
 
 /// One entry of a change set: a leaf, an entry of a leaf-list, an entry of a list or a
 /// presence container.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Delta {
     pub op: DeltaOp,
     /// The path of the node.

@@ -1,6 +1,8 @@
 //! The operation layer (docs/ipc-design.md, "Operations"): what a `request` asks for,
 //! as the field `op` and its parameters.
 
+use super::hub::delta::{Delta, DeltaOp};
+use super::hub::path::{parse_path, to_string};
 use super::wire::Value;
 
 /// What the hub does with the data of a lost owner (docs/ipc-design.md,
@@ -244,6 +246,9 @@ pub(crate) enum Operation {
         if_version: Option<String>,
         /// Judge each entry against the datastore before the edit (RFC 6241 §7.2).
         before: bool,
+        /// How long the hub waits for the owners that examine and apply the change
+        /// (docs/apply-plan.md).
+        timeout_ms: Option<u64>,
     },
     /// Tell the subscribers that something happened; the hub does not store it.
     Event {
@@ -276,7 +281,35 @@ pub(crate) enum Operation {
     /// Give up the lock (RFC 6241 §7.6).
     Unlock { datastore: String },
     /// Give the datastore of `commit_to` the content of the candidate (RFC 6241 §8.3.4.1).
-    Commit { datastore: String },
+    Commit {
+        datastore: String,
+        /// As `timeout_ms` of an `edit`.
+        timeout_ms: Option<u64>,
+    },
+    /// The hub asks an owner to examine the change set of the transaction `txn`. The owner
+    /// changes nothing (docs/apply-plan.md). Only the hub sends it.
+    Check {
+        reg: u64,
+        txn: u64,
+        datastore: String,
+        timeout_ms: u64,
+        changes: Vec<Delta>,
+    },
+    /// The hub asks an owner to apply the change set of the transaction `txn`.
+    Apply {
+        reg: u64,
+        txn: u64,
+        datastore: String,
+        timeout_ms: u64,
+        changes: Vec<Delta>,
+    },
+    /// The hub asks an owner to take back what it applied for the transaction `txn`.
+    Revert {
+        reg: u64,
+        txn: u64,
+        datastore: String,
+        timeout_ms: u64,
+    },
     /// Give the candidate the content of its `commit_to` again (§8.3.4.2).
     Discard { datastore: String },
     /// Check all of a datastore against its schema (§8.6.4.1).
@@ -349,6 +382,49 @@ fn change_from(v: &Value) -> Result<Change, String> {
     })
 }
 
+const DELTA_OPS: [(&str, DeltaOp); 3] = [
+    ("created", DeltaOp::Created),
+    ("modified", DeltaOp::Modified),
+    ("deleted", DeltaOp::Deleted),
+];
+
+fn delta_from(v: &Value) -> Result<Delta, String> {
+    let name = text(v, "op")?;
+    let found = DELTA_OPS.iter().find(|(n, _)| *n == name);
+    let (_, op) =
+        found.ok_or_else(|| format!("`op` is created, modified or deleted, not `{name}`"))?;
+    Ok(Delta {
+        op: *op,
+        path: parse_path(&text(v, "path")?)?,
+        old: v.get("old").cloned(),
+        new: v.get("new").cloned(),
+    })
+}
+
+fn deltas_from(v: &Value) -> Result<Vec<Delta>, String> {
+    let list = v.get("changes").and_then(Value::as_list);
+    let list = list.ok_or("`changes` must be a list")?;
+    list.iter().map(delta_from).collect()
+}
+
+/// The entries of a change set as a value of the wire.
+fn deltas_to(changes: &[Delta]) -> Value {
+    let one = |d: &Delta| {
+        let name = DELTA_OPS
+            .iter()
+            .find(|(_, op)| *op == d.op)
+            .map(|(n, _)| *n);
+        let mut e = vec![
+            s("op", name.unwrap_or_default()),
+            s("path", to_string(&d.path)),
+        ];
+        e.extend(d.old.clone().map(|v| ("old".to_owned(), v)));
+        e.extend(d.new.clone().map(|v| ("new".to_owned(), v)));
+        Value::Map(e)
+    };
+    Value::List(changes.iter().map(one).collect())
+}
+
 pub(super) fn s(k: &str, v: impl ToString) -> (String, Value) {
     (k.to_string(), Value::scalar(v.to_string()))
 }
@@ -371,6 +447,9 @@ impl Operation {
             Operation::Lock { .. } => "lock",
             Operation::Unlock { .. } => "unlock",
             Operation::Commit { .. } => "commit",
+            Operation::Check { .. } => "check",
+            Operation::Apply { .. } => "apply",
+            Operation::Revert { .. } => "revert",
             Operation::Discard { .. } => "discard",
             Operation::Validate { .. } => "validate",
             Operation::Unknown { name } => name,
@@ -391,6 +470,9 @@ impl Operation {
                 | Operation::Lock { .. }
                 | Operation::Unlock { .. }
                 | Operation::Commit { .. }
+                | Operation::Check { .. }
+                | Operation::Apply { .. }
+                | Operation::Revert { .. }
                 | Operation::Discard { .. }
                 | Operation::Validate { .. }
         )
@@ -445,6 +527,7 @@ impl Operation {
                 revision: opt_text(v, "revision")?,
             },
             "edit" => Operation::Edit {
+                timeout_ms: opt_num(v, "timeout_ms")?,
                 before: flag(v, "before")?.unwrap_or(false),
                 datastore: datastore()?,
                 if_version: opt_text(v, "if_version")?,
@@ -497,6 +580,27 @@ impl Operation {
             },
             "commit" => Operation::Commit {
                 datastore: datastore()?,
+                timeout_ms: opt_num(v, "timeout_ms")?,
+            },
+            "check" => Operation::Check {
+                reg: num(v, "reg")?,
+                txn: num(v, "txn")?,
+                datastore: datastore()?,
+                timeout_ms: num(v, "timeout_ms")?,
+                changes: deltas_from(v)?,
+            },
+            "apply" => Operation::Apply {
+                reg: num(v, "reg")?,
+                txn: num(v, "txn")?,
+                datastore: datastore()?,
+                timeout_ms: num(v, "timeout_ms")?,
+                changes: deltas_from(v)?,
+            },
+            "revert" => Operation::Revert {
+                reg: num(v, "reg")?,
+                txn: num(v, "txn")?,
+                datastore: datastore()?,
+                timeout_ms: num(v, "timeout_ms")?,
             },
             "discard" => Operation::Discard {
                 datastore: datastore()?,
@@ -613,8 +717,12 @@ impl Operation {
                 ignore,
                 if_version,
                 before,
+                timeout_ms,
             } => {
                 m.push(s("datastore", datastore));
+                if let Some(t) = timeout_ms {
+                    m.push(s("timeout_ms", t));
+                }
                 if *before {
                     m.push(s("before", "true"));
                 }
@@ -661,9 +769,48 @@ impl Operation {
                 }
                 body(m, payload);
             }
+            Operation::Commit {
+                datastore,
+                timeout_ms,
+            } => {
+                m.push(s("datastore", datastore));
+                if let Some(t) = timeout_ms {
+                    m.push(s("timeout_ms", t));
+                }
+            }
+            Operation::Check {
+                reg,
+                txn,
+                datastore,
+                timeout_ms,
+                changes,
+            }
+            | Operation::Apply {
+                reg,
+                txn,
+                datastore,
+                timeout_ms,
+                changes,
+            } => {
+                m.push(s("reg", reg));
+                m.push(s("txn", txn));
+                m.push(s("datastore", datastore));
+                m.push(s("timeout_ms", timeout_ms));
+                m.push(("changes".into(), deltas_to(changes)));
+            }
+            Operation::Revert {
+                reg,
+                txn,
+                datastore,
+                timeout_ms,
+            } => {
+                m.push(s("reg", reg));
+                m.push(s("txn", txn));
+                m.push(s("datastore", datastore));
+                m.push(s("timeout_ms", timeout_ms));
+            }
             Operation::Lock { datastore }
             | Operation::Unlock { datastore }
-            | Operation::Commit { datastore }
             | Operation::Discard { datastore }
             | Operation::Validate { datastore } => {
                 m.push(s("datastore", datastore));

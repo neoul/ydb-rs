@@ -173,7 +173,7 @@ fn no_node(path: String) -> (Code, String) {
 }
 
 impl Hub {
-    fn schema_for(&self, datastore: &str) -> Option<&SchemaSet> {
+    pub(super) fn schema_for(&self, datastore: &str) -> Option<&SchemaSet> {
         self.stores.get(datastore).and_then(|s| s.schema())
     }
 

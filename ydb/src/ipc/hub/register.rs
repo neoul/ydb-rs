@@ -64,14 +64,28 @@ impl Hub {
                 }
                 return Ok((sub, None));
             }
-            self.owner_only(&datastore)?;
-            if handles.contains(&Handle::Check) || handles.contains(&Handle::Apply) {
-                return Err(bad("`check` and `apply` in `handles` are not built"));
-            }
             if on_lost.contains(&LostMark::Refuse) {
                 return Err(bad("`refuse` in `on_lost` is not built"));
             }
             let refreshes = handles.contains(&Handle::Refresh);
+            let changes = handles.contains(&Handle::Check) || handles.contains(&Handle::Apply);
+            // The owner of a path in a datastore that each peer writes examines and applies
+            // the changes. It does not write the data, so the fields for its data are not
+            // for it (docs/apply-plan.md).
+            let shared = self.each_peer_writes(&datastore);
+            if changes && !(shared && self.schema_for(&datastore).is_some()) {
+                let m = "`check` and `apply` in `handles` need a datastore with a schema \
+                         and the write permission `any`";
+                return Err(bad(m));
+            }
+            let state = refreshes || refresh_ms.is_some() || !on_lost.is_empty();
+            if shared && (state || !preempt || restore) {
+                let m = format!(
+                    "`refresh`, `refresh_ms`, `on_lost`, `preempt: false` and `restore` are \
+                     not for `{datastore}`: its write permission is `any`"
+                );
+                return Err(bad(m));
+            }
             if refresh_ms.is_some() && !refreshes {
                 return Err(bad("`refresh_ms` needs `refresh` in `handles`"));
             }
@@ -84,6 +98,8 @@ impl Hub {
             let on_lost = match on_lost.first() {
                 Some(LostMark::Remove) => OnLost::Remove,
                 Some(LostMark::Keep) => OnLost::Keep,
+                // the data is not the data of the owner
+                None if shared => OnLost::Keep,
                 _ => OnLost::Stale,
             };
             if refreshes && refresh_ms.is_none() {
