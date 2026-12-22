@@ -247,7 +247,7 @@ pub(crate) enum Operation {
         /// Judge each entry against the datastore before the edit (RFC 6241 §7.2).
         before: bool,
         /// How long the hub waits for the owners that examine and apply the change
-        /// (docs/apply-plan.md).
+        /// (docs/transaction-design.md).
         timeout_ms: Option<u64>,
     },
     /// Tell the subscribers that something happened; the hub does not store it.
@@ -287,7 +287,7 @@ pub(crate) enum Operation {
         timeout_ms: Option<u64>,
     },
     /// The hub asks an owner to examine the change set of the transaction `txn`. The owner
-    /// changes nothing (docs/apply-plan.md). Only the hub sends it.
+    /// changes nothing (docs/transaction-design.md). Only the hub sends it.
     Check {
         reg: u64,
         txn: u64,

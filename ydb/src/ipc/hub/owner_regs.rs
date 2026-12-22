@@ -23,7 +23,7 @@ pub(crate) struct OwnerReg {
     pub reg: u64,
     /// The owner answers a `call`.
     pub calls: bool,
-    /// The owner examines a change (docs/apply-plan.md).
+    /// The owner examines a change (docs/transaction-design.md).
     pub checks: bool,
     /// The owner applies a change.
     pub applies: bool,

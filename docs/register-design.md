@@ -2,8 +2,9 @@
 
 Status: the owner decided on 2026-12-21 that `register` replaces `claim` and `subscribe`, and on
 2026-12-22 that it has the two roles `subscriber` and `owner`. The owner accepted the fields and
-the other sections on 2026-12-22. The operation with the roles, `handles` with `call` and
-`refresh`, and `unregister` are built: the hub, `Peer`, `ypeer`, `libydbx` and the four bindings.
+the other sections on 2026-12-22. The operation with the roles, `handles` with `call`,
+`refresh`, `check` and `apply`, and `unregister` are built: the hub, `Peer`, `ypeer`, `libydbx`
+and the four bindings.
 [ipc-design.md](ipc-design.md) has the fields and the rules as they are built. This document
 keeps the reasons and the parts that are not built ("Remaining work").
 
@@ -193,11 +194,15 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 
 ## Remaining work
 
-- `check`, `apply` and `revert` in `handles`, the mark `refuse` in `on_lost`, more than one active
-  owner of a path and the state `active`. They come with the delivery of a change
-  ([change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
-  of ydb-stack). The hub answers `bad_value` to `check`, `apply` and `refuse` now. Only the owner
-  with the highest `priority` of a path is active now, also among peers with different names.
+- The mark `refuse` in `on_lost`, and the state `active`. The hub answers `bad_value` to
+  `refuse` now. For `call`, `refresh` and state writes, only the owner with the highest
+  `priority` of a path is active now, also among peers with different names. For `check` and
+  `apply`, each owner registration takes part, also among peers with the same name
+  ([transaction-design.md](transaction-design.md)).
+- In a datastore with the write permission `any`, an owner has no state: `refresh`,
+  `refresh_ms`, `on_lost` and `preempt: false` are `bad_value` there, and the owner gets no
+  notice `owner`. The combined datastore changes this
+  ([datastore-pair-design.md](datastore-pair-design.md)).
 - `on_lost` is a list on the wire, and the hub uses its first mark. The libraries give one mark.
 - The library does not take the roles from functions ("The library"). `Peer` gets events from
   `poll`, and a program gives the roles and `handles` itself. `libydbx` has callbacks, and it
@@ -210,4 +215,4 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 - The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
   registration is not decided. An owner needs the handshake role provider now.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
-  earlier edit to refuse if it fails. The result goes to `operational`.
+  earlier edit to refuse if it fails. The result goes to `operational`. This is not built.

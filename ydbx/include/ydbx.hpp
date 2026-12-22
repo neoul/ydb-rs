@@ -108,7 +108,7 @@ enum class Op { Merge, Replace, Create, Delete, Remove, None };
 enum class Kind {
     Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected, Owner,
     Refresh, // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
-    // A change at the path of an owner, before the datastore has it (docs/apply-plan.md).
+    // A change at the path of an owner, before the datastore has it (docs/transaction-design.md).
     Check, // say if the change is good, and change nothing: respond() or respond_error()
     Apply  // apply the change, or with `revert` take it back, then respond()
 };
@@ -180,7 +180,7 @@ struct Registration {
     // The requests that an owner answers.
     bool handle_call = false;    // Kind::Call: a call at the path or below it
     bool handle_refresh = false; // Kind::Refresh: fresh data before a get
-    // For a datastore that each peer writes and that has a schema (docs/apply-plan.md).
+    // For a datastore that each peer writes and that has a schema (docs/transaction-design.md).
     bool handle_check = false; // Kind::Check: say if a change at the path is good
     bool handle_apply = false; // Kind::Apply: apply a change at the path, or take it back
     std::int64_t priority = 0;   // of the owners of a path, the higher priority owns the data
@@ -526,7 +526,7 @@ public:
         detail::check(ydbx_unlock(peer_.get(), detail::c(datastore)));
     }
     // With `timeout`, the owners have that time to examine and to apply the change. None
-    // is the time of the hub (docs/apply-plan.md).
+    // is the time of the hub (docs/transaction-design.md).
     void commit(const std::string &candidate,
                 std::optional<std::chrono::milliseconds> timeout = std::nullopt) {
         detail::check(ydbx_commit_within(peer_.get(), detail::c(candidate), limit(timeout)));
@@ -552,7 +552,7 @@ public:
     }
     // All changes apply, or none. With `if_version`, only at that version. With `timeout`,
     // the owners have that time to examine and to apply the change. None is the time of the
-    // hub (docs/apply-plan.md).
+    // hub (docs/transaction-design.md).
     void edit(const std::string &datastore, const std::vector<Change> &changes,
               const std::optional<std::string> &if_version = std::nullopt,
               bool ignore_not_owner = false,

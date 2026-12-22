@@ -177,7 +177,7 @@ pub enum DeltaOp {
 }
 
 /// One entry of a change that an owner examines or applies: a leaf, an entry of a
-/// leaf-list, an entry of a list or a presence container (docs/apply-plan.md).
+/// leaf-list, an entry of a list or a presence container (docs/transaction-design.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delta {
     /// What happens to the node.
@@ -192,7 +192,7 @@ pub struct Delta {
 
 /// A change that an owner examines ([`Incoming::Check`]) or applies ([`Incoming::Apply`]).
 /// Answer `request` with [`Peer::respond`] or [`Peer::respond_error`]
-/// (docs/apply-plan.md).
+/// (docs/transaction-design.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IncomingChange {
     /// The request to answer. Its `path` is the path of the registration.
@@ -309,7 +309,7 @@ pub enum Handle {
     /// (docs/pull-read-design.md).
     Refresh,
     /// A change at the path or below it, before the datastore has it: the peer gets
-    /// [`Incoming::Check`] and says if the change is good (docs/apply-plan.md).
+    /// [`Incoming::Check`] and says if the change is good (docs/transaction-design.md).
     Check,
     /// A change at the path or below it, before the datastore has it: the peer gets
     /// [`Incoming::Apply`] and applies it.
@@ -661,7 +661,7 @@ pub struct EditOptions {
     /// the node that was there (docs/ipc-design.md).
     pub before: bool,
     /// The time that the owners of the paths have to examine and apply the change, 1 ms
-    /// to 60 s (docs/apply-plan.md). `None`: the time of the hub.
+    /// to 60 s (docs/transaction-design.md). `None`: the time of the hub.
     pub timeout: Option<Duration>,
 }
 
@@ -766,7 +766,7 @@ pub struct Peer {
     /// The calls that the program did not answer yet: the caller and its request id.
     calls: Vec<(String, u64)>,
     /// The change that each registration applied last: the transaction and its entries.
-    /// A `revert` of the hub names the transaction (docs/apply-plan.md).
+    /// A `revert` of the hub names the transaction (docs/transaction-design.md).
     applied: HashMap<u64, (u64, Vec<Delta>)>,
 }
 
@@ -1769,7 +1769,7 @@ impl Peer {
     }
 
     /// Like [`Peer::commit`]. The owners of the paths have `timeout` to examine and apply
-    /// the change, 1 ms to 60 s (docs/apply-plan.md).
+    /// the change, 1 ms to 60 s (docs/transaction-design.md).
     pub fn commit_within(&mut self, candidate: &str, timeout: Duration) -> Result<()> {
         self.run(Request::Commit {
             datastore: candidate.into(),

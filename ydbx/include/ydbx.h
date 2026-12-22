@@ -33,7 +33,7 @@ extern "C" {
 #define YDBX_HANDLE_CALL 1u    /* YDBX_EVENT_CALL: a call at the path or below it */
 #define YDBX_HANDLE_REFRESH 2u /* YDBX_EVENT_REFRESH: fresh data before a get */
 /* The two below are for a datastore that each peer writes and that has a schema
- * (docs/apply-plan.md). The owner gets a change at its path before the datastore has it. */
+ * (docs/transaction-design.md). The owner gets a change at its path before the datastore has it. */
 #define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
 #define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
 /* flags of a registration */
@@ -158,7 +158,7 @@ typedef enum {
     /* reg (of the owner), from, id, datastore, timeout_ms, txn, deltas, delta_count: a change
      * at the path of the owner, before the datastore has it. Say if the change is good, and
      * change nothing: answer with ydbx_respond (yaml NULL) or ydbx_respond_error. Only an
-     * owner with YDBX_HANDLE_CHECK gets it (docs/apply-plan.md). */
+     * owner with YDBX_HANDLE_CHECK gets it (docs/transaction-design.md). */
     YDBX_EVENT_CHECK,
     /* The members of YDBX_EVENT_CHECK, and revert. Apply the change, then answer. An error
      * answer stops the change for all the owners. With revert 1, the hub takes back a change
@@ -286,7 +286,7 @@ ydbx_status ydbx_lock(ydbx_peer *peer, const char *datastore);
 ydbx_status ydbx_unlock(ydbx_peer *peer, const char *datastore);
 ydbx_status ydbx_commit(ydbx_peer *peer, const char *candidate);
 /* ydbx_commit that gives the owners `timeout_ms` (1 to 60000) to examine and to apply the
- * change. 0 is the time of the hub (docs/apply-plan.md). */
+ * change. 0 is the time of the hub (docs/transaction-design.md). */
 ydbx_status ydbx_commit_within(ydbx_peer *peer, const char *candidate, uint64_t timeout_ms);
 ydbx_status ydbx_discard(ydbx_peer *peer, const char *candidate);
 ydbx_status ydbx_validate(ydbx_peer *peer, const char *datastore);
@@ -299,7 +299,7 @@ ydbx_status ydbx_remove(ydbx_peer *peer, const char *datastore, const char *path
 ydbx_status ydbx_edit(ydbx_peer *peer, const char *datastore, const ydbx_change *changes,
                       size_t count, const char *if_version, unsigned flags);
 /* ydbx_edit that gives the owners `timeout_ms` (1 to 60000) to examine and to apply the
- * change. 0 is the time of the hub (docs/apply-plan.md). */
+ * change. 0 is the time of the hub (docs/transaction-design.md). */
 ydbx_status ydbx_edit_within(ydbx_peer *peer, const char *datastore,
                              const ydbx_change *changes, size_t count,
                              const char *if_version, unsigned flags, uint64_t timeout_ms);

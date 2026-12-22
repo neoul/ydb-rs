@@ -1,7 +1,7 @@
 export type OnLost = "remove" | "stale" | "keep";
 // A request that an owner answers: an event of the kind "call", "refresh", "check" or
 // "apply". "check" and "apply" are for a datastore that each peer writes and that has a
-// schema (docs/apply-plan.md).
+// schema (docs/transaction-design.md).
 export type Handle = "call" | "refresh" | "check" | "apply";
 // The state of an owner at its path: it waits behind another owner, or it is the first.
 export type OwnerState = "waiting" | "first";
@@ -36,7 +36,7 @@ export type Op = "merge" | "replace" | "create" | "delete" | "remove" | "none";
 // "lost" and "connected" come only with the option `reconnect`. "owner" tells the state of
 // an owner registration of the peer. "refresh" asks for fresh data: write it, then respond
 // (docs/pull-read-design.md). "check" and "apply" are a change at the path of an owner,
-// before the datastore has it: examine it or apply it, then respond (docs/apply-plan.md).
+// before the datastore has it: examine it or apply it, then respond (docs/transaction-design.md).
 export type Kind =
   | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
   | "owner" | "refresh" | "check" | "apply";
@@ -89,7 +89,7 @@ export interface EditOptions {
   ifVersion?: string;
   ignoreNotOwner?: boolean;
   // The time that the owners have to examine and to apply the change, 1 or more
-  // (docs/apply-plan.md). Without it, they have the time of the hub.
+  // (docs/transaction-design.md). Without it, they have the time of the hub.
   timeoutMs?: number;
 }
 

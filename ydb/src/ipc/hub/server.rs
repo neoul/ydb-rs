@@ -510,7 +510,7 @@ pub struct HubOptions {
     /// (docs/pull-read-design.md). 100 by default.
     pub refresh_min_ms: u64,
     /// How long the owners have to examine and apply a change, if the request gives no
-    /// time: 4000 by default, 1 to 60000 (docs/apply-plan.md).
+    /// time: 4000 by default, 1 to 60000 (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
     /// uses the smaller of this value and the value of the peer.

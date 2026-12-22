@@ -53,11 +53,11 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | protocol | `busy` | the peer has 1024 pending requests. Nothing was forwarded. Try again later | `resource-denied` |
 | protocol | `timeout` | no answer in `timeout_ms` | `operation-failed` |
 | protocol | `no_owner` | nobody owns the path | `operation-failed` |
-| protocol | `no_handler` | the owner has no callback for the call or the refresh ([callback-design.md](callback-design.md)) | `operation-not-supported` |
-| protocol | `owner_lost` | the owner was lost while the request was pending | `operation-failed` |
+| protocol | `no_handler` | the owner has no callback for the call, the refresh, the check or the apply ([callback-design.md](callback-design.md)) | `operation-not-supported` |
+| protocol | `owner_lost` | the owner was lost while the request was pending, or while it applied a change | `operation-failed` |
 | protocol | `storage_failed` | the hub could not save the change | `operation-failed` |
 | protocol | `lock_denied` | the lock is not free, the peer does not hold it, or the candidate has changes | `lock-denied` |
-| protocol | `in_use` | another peer holds the lock | `in-use`, app tag `locked` |
+| protocol | `in_use` | another peer holds the lock, or the owners examine or apply another change of the datastore | `in-use`, app tag `locked` |
 | protocol | `version_mismatch` | the datastore changed since the `if_version` of an `edit` | `operation-failed` |
 | data | `exists` | a `create` found the data | `data-exists` |
 | data | `missing` | the data that the request needs is not there | `data-missing` |

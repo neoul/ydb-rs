@@ -1,5 +1,5 @@
 //! The change set: the entries that make one content from another, each with the old and
-//! the new value (docs/apply-plan.md).
+//! the new value (docs/transaction-design.md).
 
 use super::path;
 use crate::ipc::wire::Value;

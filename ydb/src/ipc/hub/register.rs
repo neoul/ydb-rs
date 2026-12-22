@@ -71,7 +71,7 @@ impl Hub {
             let changes = handles.contains(&Handle::Check) || handles.contains(&Handle::Apply);
             // The owner of a path in a datastore that each peer writes examines and applies
             // the changes. It does not write the data, so the fields for its data are not
-            // for it (docs/apply-plan.md).
+            // for it (docs/transaction-design.md).
             let shared = self.each_peer_writes(&datastore);
             if changes && !(shared && self.schema_for(&datastore).is_some()) {
                 let m = "`check` and `apply` in `handles` need a datastore with a schema \

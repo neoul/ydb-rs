@@ -234,7 +234,7 @@ class Event:
     of `"owner"`: `"first"` or `"waiting"`.
 
     `"check"` and `"apply"` are a change at the path of an owner, before the datastore
-    has it (docs/apply-plan.md): `txn` is the number of the transaction in the hub and
+    has it (docs/transaction-design.md): `txn` is the number of the transaction in the hub and
     `changes` its entries. Answer with `Peer.respond(event)` or `Peer.respond_error`. With
     `revert`, an `"apply"` takes back a change that the owner applied: the entries are in
     the reverse order, and `old` and `new` of each entry are the other way."""
@@ -397,7 +397,7 @@ class Peer:
 
     def commit(self, candidate, timeout=None):
         """Put the content of `candidate` in its target. With `timeout`, the owners have
-        that number of seconds to examine and to apply the change (docs/apply-plan.md).
+        that number of seconds to examine and to apply the change (docs/transaction-design.md).
         `None` is the time of the hub."""
         self._call(lib.ydbx_commit_within, _bytes(candidate), _limit(timeout))
 
@@ -421,7 +421,7 @@ class Peer:
              timeout=None):
         """All `changes` apply, or none. With `if_version`, only at that version. With
         `timeout`, the owners have that number of seconds to examine and to apply the
-        change (docs/apply-plan.md). `None` is the time of the hub."""
+        change (docs/transaction-design.md). `None` is the time of the hub."""
         array = _changes(changes)
         self._call(lib.ydbx_edit_within, _bytes(datastore), array, len(changes),
                    _bytes(if_version),

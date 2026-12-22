@@ -10,7 +10,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
-- **Python, Go and Node give the changes to examine and to apply** (docs/apply-plan.md).
+- **Python, Go and Node give the changes to examine and to apply** (docs/transaction-design.md).
   Python: `handles=["check", "apply"]`, the event kinds `"check"` and `"apply"`, `Event.txn`,
   `Event.changes` (a list of `Delta`), `Event.revert`, and `timeout=` of `Peer.edit` and
   `Peer.commit`. Go: `HandleCheck`, `HandleApply`, the kinds `Checked` and `Applied`, `Event.Txn`,
@@ -18,7 +18,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `handles: ["check", "apply"]`, the kinds `"check"` and `"apply"`, `txn`, `changes`, `revert`, and
   `timeoutMs` of `edit`, `merge` and `commit`.
 
-- **`libydbx`, C and C++ give the changes to examine and to apply** (docs/apply-plan.md), ABI 10.
+- **`libydbx`, C and C++ give the changes to examine and to apply** (docs/transaction-design.md), ABI 10.
   C: `YDBX_HANDLE_CHECK` and `YDBX_HANDLE_APPLY` in `handles`, the events `YDBX_EVENT_CHECK` and
   `YDBX_EVENT_APPLY` with the members `txn`, `deltas`, `delta_count` and `revert` of `ydbx_event`,
   `ydbx_delta`, `ydbx_edit_within` and `ydbx_commit_within`. `timeout_ms` of a `ydbx_request` is
@@ -27,7 +27,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   and `handle_apply`, `Kind::Check` and `Kind::Apply`, `Delta`, `Event::txn`, `Event::deltas`,
   `Event::revert`, and a `timeout` of `Peer::edit` and `Peer::commit`.
 
-- **`Peer` gives a program the changes to examine and to apply** (docs/apply-plan.md).
+- **`Peer` gives a program the changes to examine and to apply** (docs/transaction-design.md).
   `Handle::Check` and `Handle::Apply` in a `Registration` ask for them. The program gets
   `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`: the request to answer with
   `Peer::respond` or `Peer::respond_error`, the number of the transaction (`txn`) and the
@@ -36,14 +36,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `old` and `new` the other way. `EditOptions::timeout`, `Peer::commit_within`, and `timeout` of
   `Request::Edit` and `Request::Commit` give the time that the owners have.
 
-- **`ypeer apply PATH COMMAND [--check COMMAND]`** (docs/apply-plan.md). It owns `PATH` and runs
+- **`ypeer apply PATH COMMAND [--check COMMAND]`** (docs/transaction-design.md). It owns `PATH` and runs
   `COMMAND` for each change, with the entries as YAML on its input. Status 0 accepts the
   change. Another status refuses it with the first line of stderr. For a revert, `COMMAND` runs
   with `YDB_REVERT=1`. `-T MS` of `ypeer merge`, `delete`, `remove` and `commit` is the time
   that the owners have.
 
 - **The owners of a path examine and apply a change before the datastore has it**
-  (docs/apply-plan.md). In a datastore with `write_permission=any` and a schema, an owner
+  (docs/transaction-design.md). In a datastore with `write_permission=any` and a schema, an owner
   registers with `check` or `apply` in `handles`. An `edit`, or a `commit` into the datastore,
   is then one transaction. The hub sends `check` to each owner that examines, then `apply` to
   the owners that apply, the highest `priority` first. Each request has the number of the
@@ -55,7 +55,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   transaction is `in_use`. A change set that is larger than the largest message of an owner is
   `bad_value`. The peer that sends the change is not asked.
 
-- **`yhub --txn-timeout MS` and `timeout_ms` of an `edit` and a `commit`** (docs/apply-plan.md).
+- **`yhub --txn-timeout MS` and `timeout_ms` of an `edit` and a `commit`** (docs/transaction-design.md).
   The time that the owners of a path have to examine and apply a change: 4000 by default, 1 to
   60000. Another value is `bad_value`, and the hub does not start with one.
 
@@ -323,7 +323,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   value: none is 5 s for `Get` and `Call`, and the time of the hub for `Edit` and `Commit`.
   The ABI version of `libydbx` is 10: `ydbx_event` has more members at its end.
 
-- **An owner registers in a datastore with `write_permission=any`** (docs/apply-plan.md). The
+- **An owner registers in a datastore with `write_permission=any`** (docs/transaction-design.md). The
   error "has no owners" is gone. There the owner answers a `call` at its path, and it does not
   keep another peer from a write. It gets no `owner` notice. `refresh` in `handles`,
   `refresh_ms`, `on_lost` and `preempt: false` are `bad_value` there. A `call` at a

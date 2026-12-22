@@ -182,7 +182,7 @@ pub(crate) struct Hub {
     lazy: bool,
     /// The refreshes in flight and the `get`s that wait for them (docs/pull-read-design.md).
     refreshes: refresh::Refreshes,
-    /// The changes that the owners examine and apply now (docs/apply-plan.md).
+    /// The changes that the owners examine and apply now (docs/transaction-design.md).
     txns: txn::Txns,
 }
 

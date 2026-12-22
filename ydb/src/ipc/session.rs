@@ -534,7 +534,7 @@ pub(crate) struct HubConfig {
     /// The shortest time between two refreshes of a path (docs/pull-read-design.md).
     pub refresh_min_ms: u64,
     /// How long the owners have to examine and apply a change, if the request gives no
-    /// time (docs/apply-plan.md).
+    /// time (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
     pub max_frame: usize,
     pub features: Vec<String>,

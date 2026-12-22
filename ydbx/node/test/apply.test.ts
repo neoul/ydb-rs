@@ -1,5 +1,5 @@
 // The owners of a path examine and apply a change before the datastore has it
-// (docs/apply-plan.md).
+// (docs/transaction-design.md).
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";

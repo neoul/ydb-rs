@@ -155,7 +155,7 @@ pub(crate) trait Backend: Send {
         before: bool,
     ) -> Result<Vec<Done>, EditError>;
     /// The content after `entries`. The datastore does not change: the entries are taken
-    /// back (docs/apply-plan.md).
+    /// back (docs/transaction-design.md).
     fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Value, EditError>;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);

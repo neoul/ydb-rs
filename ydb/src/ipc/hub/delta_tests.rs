@@ -1,4 +1,4 @@
-//! The change set of two contents (docs/apply-plan.md).
+//! The change set of two contents (docs/transaction-design.md).
 
 use std::sync::Arc;
 

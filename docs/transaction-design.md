@@ -1,7 +1,11 @@
 # Transactions in the hub
 
-Status: the owner decided on 2026-12-22 that a client can open and close a transaction. Nothing
-is built. The details are a proposal.
+Status: the owner decided on 2026-12-22 that a client can open and close a transaction. The
+transaction of one step is built: an `edit` or a `commit` asks the owners of the changed paths
+with `check`, `apply` and `revert`, in the hub, `Peer`, `ypeer`, `libydbx` and the four bindings.
+[ipc-design.md](ipc-design.md) ("A change that the owners apply") has the messages and the rules
+as they are built. `begin`, and each section from "The operations" on, is a proposal that is not
+built.
 
 Sources: RFC 6241 §8.3 (candidate), as read for [candidate-design.md](candidate-design.md). Not
 read: the private candidate draft of the NETCONF working group, and the documents of Junos about
@@ -36,6 +40,30 @@ commit `48e4c1b614ae2388a51787ca0d758b73285f42eb` of <https://github.com/FRRouti
   Each session has its own changes. This is approach B.
 - `mgmtd` of FRR creates a transaction at its backends with `TXN_REQ`, and each later message has
   its number.
+
+## The transaction of one step
+
+This part is built. The hub opens a transaction for one `edit`, or for one `commit` of a
+candidate, and closes it with the reply. A client does not see it. The owner told to build it on
+2026-12-22 with the plan of that day. The owner confirmed P4, P8 and P10 in words. The other
+points are decisions of the plan.
+
+| # | Point | Decision |
+|---|---|---|
+| P1 | the level of an entry of the change set | a leaf, a leaf-list entry, a list entry and a container with presence |
+| P2 | which entries an owner gets | the difference of the content at its path and below it. An owner with an empty difference takes no part. |
+| P3 | `txn` | a number that the hub counts up. A transaction that fails must not share its number with the next one, so it is not the version of the datastore. |
+| P4 | the time limit | the client gives `timeout_ms`. Without it, the setting `txn_timeout_ms` of the hub applies. `Peer` waits two times the limit and 2 s for the reply, because the `revert` requests have the time once more. |
+| P5 | the peer that sends the change owns the path | the hub does not ask it. It knows its own change, and a peer that waits for a reply cannot answer an `apply`. |
+| P6 | another change of the datastore during a transaction | `in_use`. The queue of "The states" comes with `begin`. |
+| P7 | the error for the client | that of the owner that refused, `timeout`, or `owner_lost` |
+| P8 | an owner in a datastore with `write_permission=any` | valid. The setting tells who can send an `edit`. The owner there does not write the data. It handles `check`, `apply` and `call`. |
+| P9 | `revert` in the library | `Peer` keeps the entries of the newest `apply` of each registration, and gives a `revert` as an `apply` the other way |
+| P10 | a `check` or an `apply` that is larger than the largest message of an owner | the change fails with `bad_value`. The hub does not cut the change set into parts. |
+
+How the hub makes the change set: it applies the entries of the `edit` to the store, reads the
+new content, and takes the change back (`Backend::trial`). Then it compares the old and the new
+content at the path of each owner (`ydb/src/ipc/hub/delta.rs`).
 
 ## The operations
 
@@ -124,8 +152,36 @@ goes away.
 
 ## Remaining work
 
-- All of this document. Nothing is built.
-- The owner chose approach B only. Each other point is a proposal.
+- `begin`, a transaction that a client opens, the queue of the commits, the conflict rule and
+  the candidate as a shared transaction. Only the transaction of one step is built.
+- The owner chose approach B, and confirmed P4, P8 and P10. Each other point is a proposal or a
+  decision of the plan.
+- The mark `refuse` in `on_lost` is `bad_value` ([register-design.md](register-design.md)).
+- An owner with `initial` does not get all of the configuration as its first `apply`. A program
+  that starts reads the content with `get` or with the role `subscriber`.
+- Among copies of one program (peers with the same name), each owner registration takes part.
+  The design names one active copy ([register-design.md](register-design.md)).
+- An `ordered-by user` list or leaf-list that changes is one `modified` entry with the whole
+  value. The `moved` entry is not designed.
+- Only the owners at, above or below a path of the entries of the `edit` take part. A change
+  that the hub makes at another path as a result, such as the removal of a node whose `when`
+  becomes false, reaches no owner of that path.
+- For each transaction with owners, the hub copies the content of the datastore two times (the
+  old and the new content) and applies the entries two times. The cost for a large datastore is
+  not measured.
+- An owner that loses its connection after its `apply` gets no `revert`. After it connects
+  again, the library does not compare what the program applied with the datastore.
+- The reply to a `revert` is not used: after an error or after the time, the client gets the
+  first error, and the hub tells nobody that a `revert` failed.
+- `Peer` waits 10 s for the reply to a change without `timeout_ms`. With a `txn_timeout_ms` of
+  the hub above 4000, a client gives `timeout_ms`, or its wait can end before the reply.
+- The `change` notices of a commit do not have the `txn`, and no notice marks the end of one
+  change.
+- `Peer` has no callbacks: a program gets `Incoming::Check` and `Incoming::Apply` from `poll`.
+  The stub tool and the executor on the change set are not built
+  ([change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
+  of ydb-stack).
+- The Go package does not compare `YDBX_ABI_VERSION` with the library when it connects.
 - The form in which a transaction keeps its changes (the edits, or the changed nodes), and how
   the candidate with `overwrite` keeps its content. The cost is not measured.
 - Two commits at the same time, for changes that have no relation. First the queue must be too
@@ -140,6 +196,5 @@ goes away.
   of ydb-stack).
 - Confirmed commit (RFC 6241 §8.4) is not read. A transaction with a time limit after `applies`
   can be its base.
-- The functions of `Peer`, `ypeer` and the bindings.
-- The order of the work: the transaction of one step
-  with `check` and `apply`, then `begin`, then the candidate on it.
+- The functions of `Peer`, `ypeer` and the bindings for `begin`.
+- The order of the work that is left: `begin`, then the candidate on it.

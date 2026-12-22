@@ -111,7 +111,7 @@ The **write permission** of a datastore tells who can change its content.
 | `write_permission` | Who can write | Also used here | Built |
 |---|---|---|---|
 | `owner` | only the peer that owns the path by a registration | the role `owner` of `register`, `event`, `call` | yes |
-| `any` | each permitted peer. If there is a lock, only the holder of the lock. | `lock`, `unlock` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit`, `discard` and `validate` are built ([candidate-design.md](candidate-design.md)). |
+| `any` | each permitted peer. If there is a lock, only the holder of the lock. The owner of a path does not write the data. It examines and applies the changes ("A change that the owners apply"). | `lock`, `unlock`, the role `owner` of `register`, `call` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit`, `discard` and `validate` are built ([candidate-design.md](candidate-design.md)). |
 
 | Setting | Values | Default | Rule |
 |---|---|---|---|
@@ -131,7 +131,8 @@ options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore`
 `main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--io-threads` and `--persist-thread`
 ([hub-threads-design.md](hub-threads-design.md)), `--daemon`, `--pid-file`,
 `--log-file`, `--verbose`, `--preempt-grace`, `--refresh-min`
-([pull-read-design.md](pull-read-design.md)) and the lease and heartbeat options. `yhub --help` shows all of them.
+([pull-read-design.md](pull-read-design.md)), `--txn-timeout` ("A change that the owners
+apply") and the lease and heartbeat options. `yhub --help` shows all of them.
 
 ### Operations
 
@@ -146,6 +147,7 @@ a lock or the registration of an owner ends.
 | lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
 | registration | `register`, `unregister` | tell what the peer does at a path: it owns the path, it watches the content, or both ("Registrations"). No content changes, but `unregister` of an owner follows `on_lost`. |
 | refresh | `refresh` | the hub asks an owner for fresh data before it answers a `get` ([pull-read-design.md](pull-read-design.md)). Only the hub sends it. |
+| change | `check`, `apply`, `revert` | the hub asks the owners of a path to examine a change, to apply it, or to take it back, before the datastore has it ("A change that the owners apply"). Only the hub sends them. |
 | library | `get_library`, `get_module` | give the YANG modules of the schemas of the hub, and their texts ([yang-library-design.md](yang-library-design.md)) |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
 
@@ -155,15 +157,18 @@ a lock or the registration of an owner ends.
 | `list_peers` | `name` | needed | hub | no datastore |
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |
-| `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version`, `before` | optional | hub | both |
-| `register` | `reg`, `datastore`, `path`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `initial`, `tags`, `schema` | needed | hub | both. The role `owner` needs `owner`. |
+| `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version`, `before`, `timeout_ms` | optional | hub | both |
+| `register` | `reg`, `datastore`, `path`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
 | `unregister` | `reg` | optional | hub | both |
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
-| `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | `owner` |
-| `cancel` | `target` (the `id` of the call) | not used | none | `owner` |
+| `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | both |
+| `cancel` | `target` (the `id` of the call) | not used | none | both |
 | `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | `owner` |
 | `lock`, `unlock` | `datastore` | needed | hub | `any` |
-| `commit`, `discard` | `datastore` | needed | hub | `any` (a candidate) |
+| `check`, `apply` | `datastore`, `reg`, `txn`, `timeout_ms`, `changes` | needed | owner of the path, to the hub | `any`, with a schema |
+| `revert` | `datastore`, `reg`, `txn`, `timeout_ms` | needed | owner of the path, to the hub | `any`, with a schema |
+| `commit` | `datastore`, `timeout_ms` | needed | hub | `any` (a candidate) |
+| `discard` | `datastore` | needed | hub | `any` (a candidate) |
 | `validate` | `datastore` | needed | hub | both, with a schema |
 
 An `op` that the hub does not know gets the error code `unknown_op`.
@@ -361,7 +366,7 @@ priority: 10
 |---|---|---|---|
 | `reg` | a number | all | the number of the registration. Each notification of it has this number, and `unregister` takes it. |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
-| `handles` | a list of `call`, `refresh` | `owner` | the requests that the owner answers |
+| `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
 | `priority` | a number, default 0 | `owner` | the higher value owns the data ("Ownership") |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
 | `preempt`, `restore` | `true`, `false` | `owner` | [preempt-design.md](preempt-design.md) |
@@ -370,8 +375,11 @@ priority: 10
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
 | `schema` | a digest | `subscriber` | [peer-schema-design.md](peer-schema-design.md) |
 
-- With `owner`, the path is one fixed path, and the datastore has the write permission `owner`.
-  The peer has the handshake role provider (`denied` if not).
+- With `owner`, the path is one fixed path. The peer has the handshake role provider (`denied`
+  if not).
+- In a datastore with the write permission `owner`, the owner writes the data at its path. In a
+  datastore with the write permission `any`, each peer writes the data. The owner there answers
+  `call`, `check` and `apply`. It gets no notice `owner`, and its end changes no data.
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
 - A `call` goes to the first owner of the path, and only if it has `call` in `handles`. If it
@@ -389,12 +397,103 @@ answers `bad_value` to a `register` in these cases:
 
 - The peer has a registration with this `reg`.
 - The peer owns the path with another registration.
-- `owner` with a pattern, or in a datastore with the write permission `any`.
+- `owner` with a pattern.
 - `handles`, `priority`, `on_lost`, `preempt`, `restore` or `refresh_ms` without `owner`.
 - `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
   `refresh_ms: 0`.
-- `check` or `apply` in `handles`, or `refuse` in `on_lost`. They are not built
-  ([register-design.md](register-design.md)).
+- `check` or `apply` in `handles` in a datastore without a schema, or with the write permission
+  `owner`.
+- `refresh` in `handles`, `refresh_ms`, `on_lost` or `preempt: false` in a datastore with the
+  write permission `any`. The hub accepts `restore` there and does nothing with it, because a
+  peer that connects again sets it.
+- `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
+
+## A change that the owners apply
+
+In a datastore with the write permission `any` and a schema, the owners of a path examine and
+apply a change before the datastore has it. The reasons are in
+[transaction-design.md](transaction-design.md) and in
+[change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
+of ydb-stack. One `edit`, or one `commit` of a candidate, is one transaction.
+
+```yaml
+type: request
+id: 31
+op: apply               # or check
+from: yhub
+datastore: running
+reg: 1                  # the registration of the owner
+txn: 42                 # the number of the transaction
+timeout_ms: 4000
+changes:
+  - {op: deleted,  path: "/if:interfaces/interface[name=eth1]", old: {name: eth1, mtu: 1500}}
+  - {op: modified, path: "/if:interfaces/interface[name=eth0]/mtu", old: 1500, new: 9000}
+  - {op: created,  path: "/if:interfaces/interface[name=eth0]/enabled", new: true}
+```
+
+The change set (`changes`):
+
+| Field | Meaning |
+|---|---|
+| `op` | `created`, `modified` or `deleted` |
+| `path` | the full path of the entry, in the form of a notice |
+| `old` | the value before the change. Not in a `created` entry. |
+| `new` | the value after the change. Not in a `deleted` entry. |
+
+- An entry is a leaf, an entry of a leaf-list, an entry of a list, or a container with presence.
+  A list entry or a container with presence that is created or deleted is one entry with its
+  whole value. A leaf that changes in a list entry that stays is one `modified` entry.
+- A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
+  whole value.
+- Order: the `deleted` entries first, a lower node before an upper node. Then the other entries,
+  an upper node before a lower node.
+- An owner gets the difference of the content at its path and below it. `revert` has no change
+  set: it names the `txn` of the `apply`.
+
+Who takes part: each owner registration with `check` or `apply` in `handles` whose path is at,
+above or below a path of the entries of the `edit`, and whose difference is not empty. The peer
+that sends the change takes no part. If no owner takes part, the `edit` works as it does without
+owners, with the same messages.
+
+The order of one transaction:
+
+1. The hub does its own checks, and makes the new content and the change set of each owner. The
+   datastore does not change.
+2. The owners with `check` get `check` at the same time. If one answers with an error, the
+   change fails. No owner got an `apply`, so there is no `revert`.
+3. The owners with `apply` get `apply`: first those with the highest `priority`, at the same
+   time. When all of them answered `ok`, the next lower `priority` follows.
+4. When each owner answered `ok`, the datastore gets the change, the subscribers get the
+   notices, and the client gets `ok`.
+5. After an error, the hub sends `cancel` for each request without a reply. Each owner that got
+   an `apply` and did not refuse it gets `revert`, all at the same time. The client gets the
+   error after the replies to `revert`. The datastore stays as it was.
+
+| Case | Result for the client |
+|---|---|
+| an owner answers with an error | the code, the message and the other fields of that error |
+| no answer in the time | `timeout` |
+| the connection of an owner ends before its reply, or after its `apply` | `owner_lost` |
+| a `check` or an `apply` is larger than the largest message of an owner | `bad_value`. No owner gets a request. |
+| the hub cannot save the change after the last `apply` | the error of the hub. Each owner gets `revert`. |
+| another `edit`, `commit` or `discard` of the datastore, or of its candidate, during the transaction | that request gets `in_use` |
+
+- The time is `timeout_ms` of the `edit` or of the `commit` (1 to 60000, else `bad_value`).
+  Without it, the time is `txn_timeout_ms` of the hub (default 4000, `yhub --txn-timeout MS`).
+  It is for `check` and all `apply` requests together. The `revert` requests have the same time
+  once more.
+- The hub does not stop while it waits. A `get` reads the content before the change.
+- The transaction does not stop when the connection of the client ends. No reply goes out.
+- A reply that comes after the end of the transaction is dropped.
+- `txn` is a number that the hub counts up. It is not the version of the datastore.
+
+`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with the entries. The program
+answers with `Peer::respond` or `Peer::respond_error`. `Peer` keeps the entries of the newest
+`apply` of each registration. For a `revert`, the program gets `Incoming::Apply` with `revert`:
+the same entries in the reverse order, each with `old` and `new` the other way. So a program has
+one function for the two directions. A `revert` for a transaction that `Peer` does not have gets
+`ok`, and the program gets no event. `ypeer apply PATH COMMAND [--check COMMAND]` runs a command
+for each request, with the entries as YAML on its input.
 
 ## Ownership
 

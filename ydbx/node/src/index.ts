@@ -236,7 +236,7 @@ export class Peer {
     return this.#do("unlock", [datastore]);
   }
   // With `timeoutMs` (1 or more), the owners have that time to examine and to apply the
-  // change (docs/apply-plan.md). Without it, they have the time of the hub.
+  // change (docs/transaction-design.md). Without it, they have the time of the hub.
   commit(candidate: string, options: { timeoutMs?: number } = {}): Promise<void> {
     const { timeoutMs } = options;
     if (timeoutMs !== undefined && !(timeoutMs >= 1)) {

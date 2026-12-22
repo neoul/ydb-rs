@@ -805,7 +805,7 @@ fn ypeer_provide_replaces_the_data_with_the_output() {
 }
 
 /// A hub with the datastore `running`, which each peer writes, its candidate, and the
-/// module `t` (docs/apply-plan.md).
+/// module `t` (docs/transaction-design.md).
 fn apply_hub(d: &Dir) -> Hub {
     let file = d.path("t.yang");
     std::fs::write(

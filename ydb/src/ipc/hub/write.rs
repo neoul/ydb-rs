@@ -45,7 +45,7 @@ impl Hub {
 
     /// Apply the entries of an `edit`: all of them, or none. `Ok(true)`: the owners of the
     /// paths examine and apply the change first, and the reply to `asks` comes later
-    /// (docs/apply-plan.md).
+    /// (docs/transaction-design.md).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn edit(
         &mut self,

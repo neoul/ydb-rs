@@ -124,7 +124,7 @@ const (
 	// HandleRefresh: an event of the kind Refresh, for fresh data before a get.
 	HandleRefresh Handle = C.YDBX_HANDLE_REFRESH
 	// HandleCheck and HandleApply are for a datastore that each peer writes and that has
-	// a schema (docs/apply-plan.md). The owner gets a change at its path before the
+	// a schema (docs/transaction-design.md). The owner gets a change at its path before the
 	// datastore has it.
 	// HandleCheck: an event of the kind Checked. The owner says if the change is good.
 	HandleCheck Handle = C.YDBX_HANDLE_CHECK
@@ -272,7 +272,7 @@ const (
 	Refresh Kind = C.YDBX_EVENT_REFRESH
 	// Checked asks if a change at the path of the owner is good, before the datastore has
 	// it: Txn and Changes. Change nothing, and answer with Respond or RespondError. Only
-	// an owner with HandleCheck gets it (docs/apply-plan.md).
+	// an owner with HandleCheck gets it (docs/transaction-design.md).
 	Checked Kind = C.YDBX_EVENT_CHECK
 	// Applied asks the owner to apply a change: Txn, Changes and Revert. Answer with
 	// Respond or RespondError. An error stops the change for all the owners. Only an
@@ -890,7 +890,7 @@ func limit(timeout time.Duration) (C.uint64_t, error) {
 }
 
 // CommitWithin is Commit that gives the owners timeout to examine and to apply the change
-// (docs/apply-plan.md). Commit gives them the time of the hub.
+// (docs/transaction-design.md). Commit gives them the time of the hub.
 func (p *Peer) CommitWithin(candidate string, timeout time.Duration) error {
 	ms, err := limit(timeout)
 	if err != nil {
@@ -940,7 +940,7 @@ func (p *Peer) Edit(datastore string, changes []Change, opts ...EditOption) erro
 }
 
 // EditWithin is Edit that gives the owners timeout to examine and to apply the change
-// (docs/apply-plan.md). Edit gives them the time of the hub.
+// (docs/transaction-design.md). Edit gives them the time of the hub.
 func (p *Peer) EditWithin(datastore string, changes []Change, timeout time.Duration,
 	opts ...EditOption) error {
 	ms, err := limit(timeout)

@@ -1,5 +1,5 @@
 //! The owners of a path examine and apply a change, through a real hub
-//! (docs/apply-plan.md).
+//! (docs/transaction-design.md).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};

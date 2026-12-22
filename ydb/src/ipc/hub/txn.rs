@@ -1,5 +1,5 @@
 //! The owners of a path examine and apply a change before the datastore has it
-//! (docs/apply-plan.md).
+//! (docs/transaction-design.md).
 //!
 //! A change of a datastore that each peer writes is one transaction. The hub makes the
 //! change set of each owner, sends `check` to the owners that examine, then `apply` to the
