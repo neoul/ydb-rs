@@ -19,7 +19,7 @@ struct Owner {
     Peer peer;
     std::uint64_t reg = 0;
     std::atomic<bool> stop{false}, refuse{false};
-    std::atomic<int> slow_ms{0}, checks{0}, applies{0}, reverts{0};
+    std::atomic<int> slow_ms{0}, checks{0}, applies{0};
     Event last;
     std::thread thread;
 
@@ -42,15 +42,15 @@ struct Owner {
                 if (e.kind != Kind::Check && e.kind != Kind::Apply)
                     continue;
                 CHECK(e.reg == reg && e.datastore == "running" && e.timeout.count() > 0);
-                CHECK(e.txn > 0 && !e.deltas.empty() && !e.from.empty());
-                CHECK(e.kind == Kind::Apply || !e.revert);
+                CHECK(!e.deltas.empty() && !e.from.empty() && e.path == "/sys");
+                CHECK(e.old_yaml || e.new_yaml);
                 last = e;
                 usleep(slow_ms * 1000);
-                if (refuse && !e.revert)
+                if (refuse)
                     peer.respond_error(e, "invalid", "no such host");
                 else
                     peer.respond(e);
-                (e.kind == Kind::Check ? checks : e.revert ? reverts : applies)++;
+                (e.kind == Kind::Check ? checks : applies)++;
             }
         }
     }
@@ -67,29 +67,35 @@ static bool host_is(Peer &ui, const char *want) {
 }
 
 int main() {
-    CHECK(ydbx_abi_version() == 10);
+    CHECK(ydbx_abi_version() == 11);
     Hub hub("apply");
     Peer ui(hub.addr, "cpp-ui");
 
-    // an applier gets the entries of a change, and the edit waits for its answer
+    // An applier gets the content of its path before and after a change, and their
+    // differences. The edit waits for its answer.
     Owner a(hub.addr, "cpp-apply", false, true);
     ui.merge("running", "/sys/host", "r1");
     CHECK(a.applies == 1 && a.last.deltas.size() == 1);
     Delta d = a.last.deltas[0];
     CHECK(d.op == DeltaOp::Created && d.path == "/s:sys/host");
     CHECK(!d.old_yaml && d.new_yaml && d.new_yaml->find("r1") != std::string::npos);
-    const std::uint64_t first = a.last.txn;
+    // the path had no content before
+    CHECK(!a.last.old_yaml && a.last.new_yaml->find("host: r1") != std::string::npos);
     ui.merge("running", "/sys/host", "r2");
     d = a.last.deltas[0];
-    CHECK(a.applies == 2 && d.op == DeltaOp::Modified && a.last.txn > first);
+    CHECK(a.applies == 2 && d.op == DeltaOp::Modified);
     CHECK(d.old_yaml->find("r1") != std::string::npos);
+    CHECK(a.last.old_yaml->find("host: r1") != std::string::npos);
+    CHECK(a.last.new_yaml->find("host: r2") != std::string::npos);
     ui.remove("running", "/sys/host");
     d = a.last.deltas[0];
     CHECK(a.applies == 3 && d.op == DeltaOp::Deleted && d.old_yaml && !d.new_yaml);
+    // and it has none after
+    CHECK(a.last.old_yaml && !a.last.new_yaml);
     ui.merge("running", "/sys/host", "r2");
 
     // An error of an applier is the error of the edit. The applier that applied before it
-    // gets the change again with the mark `revert` and the values the other way.
+    // gets a second apply, with the two contents the other way.
     {
         Owner b(hub.addr, "cpp-refuse", false, true, -1);
         b.refuse = true;
@@ -100,12 +106,14 @@ int main() {
             CHECK(e.code == "invalid");
             CHECK(std::string(e.what()).find("no such host") != std::string::npos);
         }
-        wait_for(a.reverts, 1);
+        wait_for(a.applies, 6);
         d = a.last.deltas[0];
-        CHECK(a.applies == 5 && a.last.revert && d.op == DeltaOp::Modified);
+        CHECK(d.op == DeltaOp::Modified);
         CHECK(d.old_yaml->find("r3") != std::string::npos);
         CHECK(d.new_yaml->find("r2") != std::string::npos);
-        CHECK(b.applies == 1 && b.reverts == 0 && host_is(ui, "r2"));
+        CHECK(a.last.old_yaml->find("host: r3") != std::string::npos);
+        CHECK(a.last.new_yaml->find("host: r2") != std::string::npos);
+        CHECK(b.applies == 1 && host_is(ui, "r2"));
     }
 
     // an owner that examines: its error ends the edit before an apply
@@ -113,10 +121,11 @@ int main() {
         Owner c(hub.addr, "cpp-check", true, false);
         c.refuse = true;
         THROWS(ui.merge("running", "/sys/host", "r4"), ydbx::Remote, "invalid");
-        CHECK(c.checks == 1 && a.applies == 5);
+        CHECK(c.checks == 1 && a.applies == 6);
         c.refuse = false;
         ui.merge("running", "/sys/host", "r4");
-        CHECK(c.checks == 2 && c.applies == 0 && a.applies == 6 && c.last.txn == a.last.txn);
+        CHECK(c.checks == 2 && c.applies == 0 && a.applies == 7);
+        CHECK(c.last.new_yaml == a.last.new_yaml && c.last.old_yaml == a.last.old_yaml);
     }
 
     // the time that the owners have

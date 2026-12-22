@@ -234,10 +234,10 @@ class Event:
     of `"owner"`: `"first"` or `"waiting"`.
 
     `"check"` and `"apply"` are a change at the path of an owner, before the datastore
-    has it (docs/transaction-design.md): `txn` is the number of the transaction in the hub and
-    `changes` its entries. Answer with `Peer.respond(event)` or `Peer.respond_error`. With
-    `revert`, an `"apply"` takes back a change that the owner applied: the entries are in
-    the reverse order, and `old` and `new` of each entry are the other way."""
+    has it (docs/transaction-design.md): `old` and `new` are the content at the path of the
+    registration before and after the change (`None` is no content), and `changes` are the
+    differences of the two. Answer with `Peer.respond(event)` or `Peer.respond_error`. If
+    a change fails at another owner, a second `"apply"` has `old` and `new` the other way."""
 
     kind: str
     reg: int = 0
@@ -252,9 +252,9 @@ class Event:
     reply: Optional[Reply] = None
     state: Optional[str] = None
     more: bool = False
-    txn: int = 0
+    old: Optional[str] = None
+    new: Optional[str] = None
     changes: List[Delta] = field(default_factory=list)
-    revert: bool = False
 
 
 @dataclass
@@ -520,10 +520,9 @@ class Peer:
                   _text(e.datastore), _text(e.path), _text(e.yaml), _text(e.code),
                   _text(e.message), Peer._reply(e.reply),
                   _OWNER_STATES[e.state],
-                  bool(e.more), e.txn,
+                  bool(e.more), _text(e.old_yaml), _text(e.new_yaml),
                   [Delta(_DELTA_OPS[d.op], _text(d.path), _text(d.old_yaml),
-                         _text(d.new_yaml)) for d in e.deltas[:e.delta_count]],
-                  bool(e.revert))
+                         _text(d.new_yaml)) for d in e.deltas[:e.delta_count]])
             for e in found.items[:found.count]
         ]
 

@@ -32,33 +32,35 @@ class Owner:
                 if e.kind not in ("check", "apply"):
                     continue
                 time.sleep(self.slow)
-                if self.refuse and not e.revert:
+                if self.refuse:
                     self.peer.respond_error(e, "invalid", "no such host")
                 else:
                     self.peer.respond(e)
                 self.got.append(e)
 
-    def count(self, kind, revert=False):
-        return len([e for e in self.got if e.kind == kind and e.revert == revert])
+    def count(self, kind):
+        return len([e for e in self.got if e.kind == kind])
 
-    def wait(self, kind, revert, want):
+    def wait(self, kind, want):
         deadline = time.monotonic() + 5
-        while self.count(kind, revert) < want and time.monotonic() < deadline:
+        while self.count(kind) < want and time.monotonic() < deadline:
             time.sleep(0.01)
-        return self.count(kind, revert) == want
+        return self.count(kind) == want
 
 
 class ApplyTest(HubTest):
     def host(self, ui):
         return ui.get("running", "/sys/host").yaml.strip()
 
-    def test_an_applier_gets_the_entries_of_a_change(self):
+    def test_an_applier_gets_the_old_and_the_new_content_and_their_differences(self):
         ui = self.peer("ui")
         a = Owner(self, "a", ["apply"])
         ui.merge("running", "/sys/host", "r1")
         e = a.got[-1]
-        self.assertEqual((e.kind, e.reg, e.datastore, e.revert), ("apply", a.reg, "running", False))
-        self.assertTrue(e.txn > 0 and e.timeout_ms > 0 and e.sender)
+        self.assertEqual((e.kind, e.reg, e.datastore, e.path), ("apply", a.reg, "running", "/sys"))
+        self.assertTrue(e.timeout_ms > 0 and e.sender)
+        # the path had no content before
+        self.assertEqual((e.old, e.new.strip()), (None, "host: r1"))
         self.assertEqual(len(e.changes), 1)
         d = e.changes[0]
         self.assertIsInstance(d, ydbx.Delta)
@@ -67,12 +69,16 @@ class ApplyTest(HubTest):
         ui.merge("running", "/sys/host", "r2")
         d = a.got[-1].changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new.strip()), ("modified", "r1", "r2"))
-        self.assertGreater(a.got[-1].txn, e.txn)
+        e = a.got[-1]
+        self.assertEqual((e.old.strip(), e.new.strip()), ("host: r1", "host: r2"))
         ui.remove("running", "/sys/host")
         d = a.got[-1].changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new), ("deleted", "r2", None))
+        # and it has none after
+        e = a.got[-1]
+        self.assertEqual((e.old.strip(), e.new), ("host: r2", None))
 
-    def test_an_error_of_an_applier_is_the_error_of_the_edit_and_the_others_revert(self):
+    def test_an_error_of_an_applier_is_the_error_of_the_edit_and_the_others_take_it_back(self):
         ui = self.peer("ui")
         a = Owner(self, "a", ["apply"])
         b = Owner(self, "b", ["apply"], priority=-1)
@@ -82,12 +88,14 @@ class ApplyTest(HubTest):
             ui.merge("running", "/sys/host", "r3")
         self.assertEqual(raised.exception.code, "invalid")
         self.assertIn("no such host", raised.exception.message)
-        self.assertTrue(a.wait("apply", True, 1))
-        e = a.got[-1]
-        self.assertTrue(e.revert)
+        # a second apply, with the two contents the other way
+        self.assertTrue(a.wait("apply", 3))
+        first, e = a.got[-2], a.got[-1]
+        self.assertEqual((e.old, e.new), (first.new, first.old))
+        self.assertEqual((e.old.strip(), e.new.strip()), ("host: r3", "host: r2"))
         d = e.changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new.strip()), ("modified", "r3", "r2"))
-        self.assertEqual(b.count("apply", True), 0)
+        self.assertEqual(b.count("apply"), 2)
         self.assertEqual(self.host(ui), "r2")
 
     def test_an_owner_that_examines_ends_the_edit_before_an_apply(self):
@@ -102,8 +110,7 @@ class ApplyTest(HubTest):
         c.refuse = False
         ui.merge("running", "/sys/host", "r1")
         self.assertEqual((c.count("check"), c.count("apply"), a.count("apply")), (2, 0, 1))
-        self.assertEqual(c.got[-1].txn, a.got[-1].txn)
-        self.assertFalse(c.got[-1].revert)
+        self.assertEqual((c.got[-1].old, c.got[-1].new), (a.got[-1].old, a.got[-1].new))
 
     def test_an_edit_and_a_commit_take_the_time_that_the_owners_have(self):
         ui = self.peer("ui")

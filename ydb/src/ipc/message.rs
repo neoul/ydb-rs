@@ -775,6 +775,11 @@ mod tests {
         Message::from_text(t, &Limits::default())
     }
 
+    /// Read a message that can have tags, as a peer does.
+    fn read_tagged(t: &str) -> Result<Message, Invalid> {
+        Message::from_text(t, &Limits::default().with_owner_tags())
+    }
+
     /// The field `edit` says how data changes, in a request and in a notification. It is
     /// always there.
     #[test]
@@ -959,52 +964,46 @@ mod tests {
     }
 
     #[test]
-    fn check_apply_and_revert_keep_their_content() {
-        use crate::ipc::hub::delta::{Delta, DeltaOp};
-        let path = |s: &str| crate::ipc::hub::path::parse_path(s).unwrap();
-        let changes = vec![
-            Delta {
-                op: DeltaOp::Deleted,
-                path: path("/if[name=e0]/mtu"),
-                old: Some(Value::scalar("1500")),
-                new: None,
-            },
-            Delta {
-                op: DeltaOp::Modified,
-                path: path("/if[name=e1]/up"),
-                old: Some(Value::scalar("true")),
-                new: Some(Value::scalar("false")),
-            },
-            Delta {
-                op: DeltaOp::Created,
-                path: path("/if[name=e2]"),
-                old: None,
-                new: Some(Value::Map(vec![("name".into(), Value::scalar("e2"))])),
-            },
-        ];
-        let (reg, txn, timeout_ms) = (1, 42, 4000);
+    fn check_and_apply_keep_their_content() {
+        let tagged = |tag: &str, v| Value::Tagged(tag.into(), Box::new(v));
+        let entry = |name: &str| Value::Map(vec![("name".into(), Value::scalar(name))]);
+        let content = |names: &[&str]| {
+            let list = Value::List(names.iter().map(|n| entry(n)).collect());
+            Value::Map(vec![
+                ("if".into(), tagged("!ydb!list:name", list)),
+                ("log".into(), tagged("!ydb!presence", Value::Map(vec![]))),
+            ])
+        };
+        let (reg, timeout_ms) = (1, 4000);
         let datastore = || "running".to_owned();
+        let change = |old: Option<Value>, new: Option<Value>, check: bool| {
+            let (path, datastore) = ("/d:sys".to_owned(), datastore());
+            match check {
+                true => Operation::Check {
+                    reg,
+                    datastore,
+                    path,
+                    timeout_ms,
+                    old,
+                    new,
+                },
+                false => Operation::Apply {
+                    reg,
+                    datastore,
+                    path,
+                    timeout_ms,
+                    old,
+                    new,
+                },
+            }
+        };
+        let (was, now) = (content(&["e0"]), content(&["e0", "e1"]));
         let ops = [
-            Operation::Check {
-                reg,
-                txn,
-                datastore: datastore(),
-                timeout_ms,
-                changes: changes.clone(),
-            },
-            Operation::Apply {
-                reg,
-                txn,
-                datastore: datastore(),
-                timeout_ms,
-                changes,
-            },
-            Operation::Revert {
-                reg,
-                txn,
-                datastore: datastore(),
-                timeout_ms,
-            },
+            change(Some(was.clone()), Some(now.clone()), true),
+            change(Some(was.clone()), Some(now.clone()), false),
+            // content that is new, and content that goes
+            change(None, Some(now), false),
+            change(Some(was), None, false),
             Operation::Commit {
                 datastore: datastore(),
                 timeout_ms: Some(9000),
@@ -1017,7 +1016,7 @@ mod tests {
                 op,
             };
             let text = String::from_utf8(m.to_bytes().to_vec()).unwrap();
-            assert_eq!(read(&text).unwrap(), m, "{text}");
+            assert_eq!(read_tagged(&text).unwrap(), m, "{text}");
         }
         let text = "type: request\nid: 3\nop: edit\ndatastore: main\ntimeout_ms: 9000\n\
                     edits:\n  - {edit: delete, path: /a}\n";
@@ -1038,27 +1037,40 @@ mod tests {
 
     #[test]
     fn a_bad_check_or_apply_is_refused_with_bad_request() {
-        let head =
-            "type: request\nid: 3\nop: apply\nreg: 1\ntxn: 2\ndatastore: main\ntimeout_ms: 9\n";
+        let head = "type: request\nid: 3\nop: apply\nreg: 1\ndatastore: main\ntimeout_ms: 9\n";
         for rest in [
-            "",
-            "changes: none\n",
-            "changes:\n  - {path: /a, old: 1}\n",
-            "changes:\n  - {op: deleted, old: 1}\n",
-            "changes:\n  - {op: moved, path: /a}\n",
-            "changes:\n  - {op: deleted, path: a, old: 1}\n",
+            // no content before and none after
+            "path: /a\n",
+            // the list of differences is not a part of the message
+            "path: /a\nchanges:\n  - {op: deleted, path: /a, old: 1}\n",
+            "old: 1\nnew: 2\n",
+            "path: a\nold: 1\n",
         ] {
             let t = format!("{head}{rest}");
             assert_eq!(read(&t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
         }
         for t in [
-            "type: request\nid: 3\nop: revert\nreg: 1\ndatastore: main\ntimeout_ms: 9\n",
-            "type: request\nid: 3\nop: check\ntxn: 1\ndatastore: main\ntimeout_ms: 9\nchanges: []\n",
-            "type: request\nop: revert\nreg: 1\ntxn: 1\ndatastore: main\ntimeout_ms: 9\n",
+            "type: request\nid: 3\nop: check\ndatastore: main\npath: /a\ntimeout_ms: 9\nold: 1\n",
+            "type: request\nid: 3\nop: check\nreg: 1\ndatastore: main\npath: /a\nold: 1\n",
+            "type: request\nop: apply\nreg: 1\ndatastore: main\npath: /a\ntimeout_ms: 9\nold: 1\n",
             "type: request\nid: 3\nop: commit\ndatastore: main\ntimeout_ms: soon\n",
         ] {
             assert_eq!(read(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
         }
+    }
+
+    #[test]
+    fn revert_is_not_an_operation() {
+        let t = "type: request\nid: 3\nop: revert\nreg: 1\ndatastore: main\ntimeout_ms: 9\n";
+        let Message::Request { op, .. } = read(t).unwrap() else {
+            panic!("no request");
+        };
+        assert_eq!(
+            op,
+            Operation::Unknown {
+                name: "revert".into()
+            }
+        );
     }
 
     #[test]

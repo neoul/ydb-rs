@@ -913,48 +913,43 @@ fn a_owner_made_again_keeps_its_refresh() {
 }
 
 #[test]
-fn a_revert_of_a_change_that_the_peer_does_not_have_is_answered_without_an_event() {
-    use crate::ipc::hub::delta::{Delta as WireDelta, DeltaOp as WireOp};
-    let (l, addr) = listen("revert-unknown");
+fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
+    let (l, addr) = listen("apply-contents");
     let ask = |id: u64, op: Operation| Message::Request {
         id: Some(id),
         from: Some("hub".into()),
         op,
     };
-    let revert = |txn: u64| Operation::Revert {
-        reg: 1,
-        txn,
-        datastore: "running".into(),
-        timeout_ms: 1000,
+    let tagged = |tag: &str, v: Value| Value::Tagged(tag.into(), Box::new(v));
+    let entry = |name: &str| Value::Map(vec![("name".into(), Value::scalar(name))]);
+    let content = |names: &[&str], log: bool| {
+        let list = Value::List(names.iter().map(|n| entry(n)).collect());
+        let mut m = vec![("port".to_owned(), tagged("!ydb!list:name", list))];
+        if log {
+            let level = Value::Map(vec![("level".into(), Value::scalar("3"))]);
+            m.push(("log".into(), tagged("!ydb!presence", level)));
+        }
+        Value::Map(m)
     };
+    let apply = move |old: Option<Value>, new: Option<Value>| Operation::Apply {
+        reg: 1,
+        datastore: "running".into(),
+        path: "/t:a".into(),
+        timeout_ms: 1000,
+        old,
+        new,
+    };
+    let (was, now) = (content(&["p1"], false), content(&["p1", "p2"], true));
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
         c.welcome();
         c.accept_requests(SHORT);
-        // a revert before an apply, and a revert of another transaction
-        c.send(&ask(5, revert(9)));
-        let first = c.next(Duration::from_secs(5));
-        let apply = Operation::Apply {
-            reg: 1,
-            txn: 3,
-            datastore: "running".into(),
-            timeout_ms: 1000,
-            changes: vec![WireDelta {
-                op: WireOp::Created,
-                path: path::parse_path("/a").unwrap(),
-                old: None,
-                new: Some(Value::scalar("1")),
-            }],
-        };
-        c.send(&ask(6, apply));
-        c.send(&ask(7, revert(4)));
-        let second = c.next(Duration::from_secs(5));
-        // the revert of the change that the peer has
-        c.send(&ask(8, revert(3)));
-        // the same revert again: the peer does not have the change now
-        c.send(&ask(9, revert(3)));
-        let third = c.next(Duration::from_secs(5));
-        (first, second, third, c)
+        c.send(&ask(6, apply(Some(was.clone()), Some(now.clone()))));
+        // the hub takes the change back: the two contents the other way
+        c.send(&ask(7, apply(Some(now.clone()), Some(was))));
+        // content that goes
+        c.send(&ask(8, apply(Some(now), None)));
+        c
     });
     let mut p = again(&addr);
     let registration = Registration {
@@ -962,46 +957,48 @@ fn a_revert_of_a_change_that_the_peer_does_not_have_is_answered_without_an_event
         ..Registration::owner(0)
     };
     p.register("running", "/a", registration).unwrap();
-    let (first, second, third, _c) = {
-        let end = Instant::now() + Duration::from_secs(10);
-        let mut seen = Vec::new();
-        while !hub.is_finished() {
-            assert!(Instant::now() < end, "{seen:?}");
-            seen.extend(p.poll(Duration::from_millis(20)).unwrap());
-        }
-        seen.extend(p.poll(Duration::from_millis(50)).unwrap());
-        // the program gets the apply and its revert, and no other request
-        let changes: Vec<(u64, u64, bool)> = seen
-            .iter()
-            .filter_map(|i| match i {
-                Incoming::Apply(c) => Some((c.request.id, c.txn, c.revert)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(changes, [(6, 3, false), (8, 3, true)], "{seen:?}");
-        let Some(Incoming::Apply(back)) = seen
-            .iter()
-            .find(|i| matches!(i, Incoming::Apply(c) if c.revert))
-        else {
-            panic!("no revert");
-        };
-        let d = &back.changes[0];
-        assert_eq!((d.op, d.path.as_str()), (DeltaOp::Deleted, "/a"));
-        assert_eq!(
-            (d.old.as_deref().map(str::trim), &d.new),
-            (Some("1"), &None)
-        );
-        assert_eq!(back.request.path, "/a");
-        hub.join().unwrap()
-    };
-    // the peer answered `ok` to each revert that it does not have
-    for (reply, id) in [(first, 5), (second, 7), (third, 9)] {
-        let ok = matches!(
-            &reply,
-            Some(Message::Reply { to: Some(to), reply }) if to == "hub" && reply.id == id && reply.result.is_ok()
-        );
-        assert!(ok, "{id}: {reply:?}");
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        assert!(Instant::now() < end, "{seen:?}");
+        let got = p.poll(Duration::from_millis(20)).unwrap();
+        seen.extend(got.into_iter().filter_map(|i| match i {
+            Incoming::Apply(c) => Some(c),
+            _ => None,
+        }));
     }
+    let _c = hub.join().unwrap();
+    let entries = |c: &IncomingChange| -> Vec<(DeltaOp, String)> {
+        c.changes.iter().map(|d| (d.op, d.path.clone())).collect()
+    };
+    let (first, back, gone) = (&seen[0], &seen[1], &seen[2]);
+    // the request has the path of the registration, and the entries that of the hub
+    assert_eq!((first.request.id, first.request.path.as_str()), (6, "/a"));
+    let old = first.old.as_deref().unwrap();
+    let new = first.new.as_deref().unwrap();
+    assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
+    assert_eq!(
+        value_of(new).unwrap(),
+        value_of("{port: [{name: p1}, {name: p2}], log: {level: 3}}").unwrap()
+    );
+    assert_eq!(
+        entries(first),
+        [
+            (DeltaOp::Created, "/t:a/port[name=p2]".to_owned()),
+            (DeltaOp::Created, "/t:a/log".to_owned()),
+        ]
+    );
+    // a change that the hub takes back is an event of its own
+    assert_eq!((&back.old, &back.new), (&first.new, &first.old));
+    assert_eq!(
+        entries(back),
+        [
+            (DeltaOp::Deleted, "/t:a/port[name=p2]".to_owned()),
+            (DeltaOp::Deleted, "/t:a/log".to_owned()),
+        ]
+    );
+    assert_eq!(gone.new, None);
+    assert!(entries(gone).iter().all(|(op, _)| *op == DeltaOp::Deleted));
 }
 
 // The payloads of `get_library` and `get_module` (docs/yang-library-design.md).

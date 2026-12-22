@@ -171,10 +171,10 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             reply: std::ptr::null(),
             state: 0,
             more: 0,
-            txn: 0,
+            old_yaml: std::ptr::null(),
+            new_yaml: std::ptr::null(),
             deltas: std::ptr::null(),
             delta_count: 0,
-            revert: 0,
         };
         match i {
             Incoming::Change {
@@ -257,8 +257,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.from = a.text(&c.request.from);
                 e.datastore = a.text(&c.request.datastore);
                 e.path = a.text(&c.request.path);
-                e.txn = c.txn;
-                e.revert = i32::from(c.revert);
+                e.old_yaml = c.old.as_deref().map_or(std::ptr::null(), |y| a.text(y));
+                e.new_yaml = c.new.as_deref().map_or(std::ptr::null(), |y| a.text(y));
                 let entries: Vec<ydbx_delta> = c
                     .changes
                     .iter()

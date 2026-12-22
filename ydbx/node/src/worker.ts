@@ -266,14 +266,14 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           message: e.message ?? "",
           state: OWNER_STATES[e.state] ?? null,
           more: e.more !== 0,
-          txn: Number(e.txn),
+          old: e.old_yaml,
+          new: e.new_yaml,
           changes: array(e.deltas, "ydbx_delta", e.delta_count).map((d) => ({
             op: DELTA_OPS[d.op]!,
             path: d.path ?? "",
             old: d.old_yaml,
             new: d.new_yaml,
           })),
-          revert: e.revert !== 0,
         });
       }
       return list;

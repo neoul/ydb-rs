@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreInfo, Delta, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingCall,
-    IncomingChange, OnLost, Peer, PeerOptions, Registration,
+    DatastoreInfo, Edit, EditOptions, Handle, Incoming, IncomingCall, IncomingChange, OnLost, Peer,
+    PeerOptions, Registration,
 };
 
 const USAGE: &str = "\
@@ -32,10 +32,11 @@ commands:
                              removes the data
   apply PATH COMMAND         own PATH of an `any` datastore with a schema. Before a change
                              at PATH gets into the datastore, run COMMAND with `sh -c`.
-                             Its input is the change as YAML: a list of op, path, old,
-                             new. Status 0 accepts the change. Another status refuses
-                             it with the first line of stderr. To take a change back,
-                             COMMAND runs with YDB_REVERT=1
+                             Its input is YAML: `old`, the content at PATH before the
+                             change, and `new`, the content after it. Status 0 accepts
+                             the change. Another status refuses it with the first line
+                             of stderr. To take a change back, COMMAND runs again with
+                             the two contents the other way
   lock                       lock the `any` datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
@@ -436,12 +437,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     _ => continue,
                 };
                 n += 1;
-                let what = match (check, change.revert) {
-                    (true, _) => "check",
-                    (false, false) => "apply",
-                    (false, true) => "revert",
-                };
-                println!("{what} {}", change.txn);
+                println!("{}", if check { "check" } else { "apply" });
                 let command = match check {
                     true => o.check.as_deref().unwrap_or("true"),
                     false => command,
@@ -465,36 +461,28 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The entries of a change as YAML: a list of mappings with `op`, `path`, `old` and `new`.
-fn changes_yaml(changes: &[Delta]) -> String {
+/// The two contents of a change as YAML: a mapping with `old` and `new`. A content that
+/// is missing has no line.
+fn contents_yaml(change: &IncomingChange) -> String {
     let mut text = String::new();
     // A scalar of one line goes after its name. A value with members goes below it:
     // `new: name: a` in one line is not YAML.
-    let value = |text: &mut String, name: &str, yaml: &Option<String>| {
+    let mut value = |name: &str, yaml: &Option<String>| {
         let Some(yaml) = yaml else {
             return;
         };
         let yaml = yaml.trim_end();
         let scalar = ydb::Node::from_yaml(yaml).is_ok_and(|n| n.is_scalar());
         if scalar && !yaml.contains('\n') {
-            return text.push_str(&format!("  {name}: {yaml}\n"));
+            return text.push_str(&format!("{name}: {yaml}\n"));
         }
-        text.push_str(&format!("  {name}:\n"));
+        text.push_str(&format!("{name}:\n"));
         for line in yaml.lines().filter(|l| !l.trim().is_empty()) {
-            text.push_str(&format!("    {line}\n"));
+            text.push_str(&format!("  {line}\n"));
         }
     };
-    for d in changes {
-        let op = match d.op {
-            DeltaOp::Created => "created",
-            DeltaOp::Modified => "modified",
-            DeltaOp::Deleted => "deleted",
-        };
-        let path = d.path.replace('\\', "\\\\").replace('"', "\\\"");
-        text.push_str(&format!("- op: {op}\n  path: \"{path}\"\n"));
-        value(&mut text, "old", &d.old);
-        value(&mut text, "new", &d.new);
-    }
+    value("old", &change.old);
+    value("new", &change.new);
     text
 }
 
@@ -552,11 +540,6 @@ fn apply_once(
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped())
         .process_group(0); // to stop the command with its children
-    if change.revert {
-        run.env("YDB_REVERT", "1");
-    } else {
-        run.env_remove("YDB_REVERT");
-    }
     let mut child = match run.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -567,7 +550,7 @@ fn apply_once(
     };
     // threads write the input and read the errors, so a large text does not stop the command
     let mut stdin = child.stdin.take().ok_or("no input of the command")?;
-    let input = changes_yaml(&change.changes);
+    let input = contents_yaml(change);
     let writer = std::thread::spawn(move || {
         let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
     });

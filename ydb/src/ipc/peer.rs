@@ -18,6 +18,7 @@ use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
+use super::delta;
 use super::hub::path;
 use super::local::{Local, Refused};
 use super::message::{Code, Message, Notice, Reply};
@@ -197,15 +198,14 @@ pub struct Delta {
 pub struct IncomingChange {
     /// The request to answer. Its `path` is the path of the registration.
     pub request: IncomingCall,
-    /// The number of the transaction. A `check`, an `apply` and a revert of one change
-    /// have the same number.
-    pub txn: u64,
-    /// The entries of the change at the path of the registration and below it.
+    /// The content at the path of the registration before the change, as YAML. `None` is
+    /// no content.
+    pub old: Option<String>,
+    /// The content there after the change, as YAML. `None` is no content.
+    pub new: Option<String>,
+    /// The differences between `old` and `new`, which the library computes: the entries
+    /// that delete first, a lower node before an upper node, then the other entries.
     pub changes: Vec<Delta>,
-    /// Only for [`Incoming::Apply`]: the transaction failed, and the owner takes back the
-    /// change that it applied. The entries are those of the change in the reverse order,
-    /// each with `old` and `new` the other way.
-    pub revert: bool,
 }
 
 /// What the hub sends that no call was waiting for.
@@ -214,8 +214,9 @@ pub enum Incoming {
     /// The hub asks the owner if a change is good. The owner changes nothing. A
     /// registration with [`Handle::Check`] gets it.
     Check(IncomingChange),
-    /// The hub asks the owner to apply a change, or to take it back. A registration with
-    /// [`Handle::Apply`] gets it.
+    /// The hub asks the owner to apply a change. A registration with [`Handle::Apply`] gets
+    /// it. If the change fails at another owner, the hub sends a second one with `old` and
+    /// `new` the other way, which takes the change back.
     Apply(IncomingChange),
     /// A change under a registration with the role `subscriber`.
     Change {
@@ -765,9 +766,6 @@ pub struct Peer {
     regs: Vec<RegRecord>,
     /// The calls that the program did not answer yet: the caller and its request id.
     calls: Vec<(String, u64)>,
-    /// The change that each registration applied last: the transaction and its entries.
-    /// A `revert` of the hub names the transaction (docs/transaction-design.md).
-    applied: HashMap<u64, (u64, Vec<Delta>)>,
 }
 
 /// The YAML for a program. It has no tags: the parsers of other languages refuse them.
@@ -847,7 +845,6 @@ impl Peer {
             wait: FIRST_WAIT,
             regs: Vec::new(),
             calls: Vec::new(),
-            applied: HashMap::new(),
         };
         peer.hello()?;
         let deadline = Instant::now() + peer.opts.connect_timeout;
@@ -1240,7 +1237,7 @@ impl Peer {
             self.last_heard = Instant::now();
             let text = std::str::from_utf8(&r)
                 .map_err(|_| Error::Protocol("the hub sent text that is not UTF-8".into()))?;
-            match Message::from_text(text, &wire::Limits::frame(self.max_frame).with_tags()) {
+            match Message::from_text(text, &wire::Limits::frame(self.max_frame).with_owner_tags()) {
                 Ok(Message::Session(Session::Ping { .. })) => {}
                 Ok(m) => out.push(m),
                 Err(e) => return Err(Error::Protocol(e.message)),
@@ -1364,8 +1361,7 @@ impl Peer {
             Message::Request {
                 id: Some(id),
                 from,
-                op:
-                    op @ (Operation::Check { .. } | Operation::Apply { .. } | Operation::Revert { .. }),
+                op: op @ (Operation::Check { .. } | Operation::Apply { .. }),
             } => match self.change(from.unwrap_or_default(), id, op) {
                 Some(i) => i,
                 None => return,
@@ -1952,67 +1948,50 @@ impl Peer {
         }
     }
 
-    /// The event for `op`, which is a `check`, an `apply` or a `revert` of the hub with the
-    /// request id `id`. A `revert` of a change that the peer does not have gets its answer
-    /// here, and the program gets no event.
+    /// The event for `op`, which is a `check` or an `apply` of the hub with the request id
+    /// `id`.
     fn change(&mut self, from: String, id: u64, op: Operation) -> Option<Incoming> {
-        let (reg, txn, datastore, timeout_ms) = match &op {
-            Operation::Check {
-                reg,
-                txn,
-                datastore,
-                timeout_ms,
-                ..
-            }
-            | Operation::Apply {
-                reg,
-                txn,
-                datastore,
-                timeout_ms,
-                ..
-            }
-            | Operation::Revert {
-                reg,
-                txn,
-                datastore,
-                timeout_ms,
-            } => (*reg, *txn, datastore.clone(), *timeout_ms),
-            _ => return None,
+        let check = matches!(op, Operation::Check { .. });
+        let (Operation::Check {
+            reg,
+            datastore,
+            path,
+            timeout_ms,
+            old,
+            new,
+        }
+        | Operation::Apply {
+            reg,
+            datastore,
+            path,
+            timeout_ms,
+            old,
+            new,
+        }) = op
+        else {
+            return None;
         };
-        let path = self.regs.iter().find(|r| r.reg == reg);
+        // the entries have the path of the hub, and the request that of the registration
+        let changes = match crate::Path::parse(&path) {
+            Ok(at) => deltas_of(&delta::deltas(&at, old.as_ref(), new.as_ref())),
+            Err(_) => Vec::new(),
+        };
+        let registered = self.regs.iter().find(|r| r.reg == reg);
         let request = IncomingCall {
             from,
             id,
             reg,
             datastore,
-            path: path.map(|r| r.path.clone()).unwrap_or_default(),
+            path: registered.map(|r| r.path.clone()).unwrap_or_default(),
             timeout_ms,
             payload: None,
-        };
-        let (check, changes, revert) = match op {
-            Operation::Check { changes, .. } => (true, deltas_of(&changes), false),
-            Operation::Apply { changes, .. } => {
-                let changes = deltas_of(&changes);
-                // the newest change of the registration, for its revert
-                self.applied.insert(reg, (txn, changes.clone()));
-                (false, changes, false)
-            }
-            _ => match self.applied.remove(&reg) {
-                Some((applied, changes)) if applied == txn => (false, reverted(&changes), true),
-                other => {
-                    self.applied.extend(other.map(|o| (reg, o)));
-                    log::debug!("ypeer: a revert of transaction {txn}, which is not applied");
-                    let _ = self.answer_call(&request, Ok(None));
-                    return None;
-                }
-            },
         };
         self.calls.push((request.from.clone(), id));
         let change = IncomingChange {
             request,
-            txn,
+            old: yaml_of(&old),
+            new: yaml_of(&new),
             changes,
-            revert,
         };
         Some(match check {
             true => Incoming::Check(change),
@@ -2233,7 +2212,7 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
 }
 
 /// How long the peer waits for the reply to a change with the limit `timeout` for the
-/// owners. The hub uses the limit once for `check` and `apply`, and once more for `revert`.
+/// owners. The hub uses the limit once for `check` and `apply`, and once more to take a change back.
 fn change_wait(timeout: Option<Duration>) -> Duration {
     timeout.map_or(REPLY_TIMEOUT, |t| {
         t.saturating_mul(2).saturating_add(CALL_MARGIN)
@@ -2241,33 +2220,18 @@ fn change_wait(timeout: Option<Duration>) -> Duration {
 }
 
 /// The entries of a change as a program gets them.
-fn deltas_of(changes: &[super::hub::delta::Delta]) -> Vec<Delta> {
-    let one = |d: &super::hub::delta::Delta| Delta {
+fn deltas_of(changes: &[delta::Delta]) -> Vec<Delta> {
+    let one = |d: &delta::Delta| Delta {
         op: match d.op {
-            super::hub::delta::DeltaOp::Created => DeltaOp::Created,
-            super::hub::delta::DeltaOp::Modified => DeltaOp::Modified,
-            super::hub::delta::DeltaOp::Deleted => DeltaOp::Deleted,
+            delta::DeltaOp::Created => DeltaOp::Created,
+            delta::DeltaOp::Modified => DeltaOp::Modified,
+            delta::DeltaOp::Deleted => DeltaOp::Deleted,
         },
         path: path::to_string(&d.path),
         old: yaml_of(&d.old),
         new: yaml_of(&d.new),
     };
     changes.iter().map(one).collect()
-}
-
-/// The entries that take `changes` back: the reverse order, and each entry the other way.
-fn reverted(changes: &[Delta]) -> Vec<Delta> {
-    let back = |d: &Delta| Delta {
-        op: match d.op {
-            DeltaOp::Created => DeltaOp::Deleted,
-            DeltaOp::Modified => DeltaOp::Modified,
-            DeltaOp::Deleted => DeltaOp::Created,
-        },
-        path: d.path.clone(),
-        old: d.new.clone(),
-        new: d.old.clone(),
-    };
-    changes.iter().rev().map(back).collect()
 }
 
 /// `d` in whole milliseconds, as the wire has it.

@@ -9,9 +9,6 @@ mod candidate;
 mod canon;
 mod config;
 mod delivery;
-pub(crate) mod delta;
-#[cfg(test)]
-mod delta_tests;
 mod hold;
 mod io;
 mod library;
@@ -24,7 +21,6 @@ mod persist;
 #[cfg(test)]
 mod persist_tests;
 mod read;
-#[allow(dead_code)] // the hub uses it in the next step
 pub(crate) mod tags;
 mod txn;
 pub(crate) use read::digest_of;
@@ -678,10 +674,8 @@ impl Hub {
                 path,
                 timeout_ms,
             } => self.get(out, conn, asked, &datastore, &path, timeout_ms, now),
-            op @ (Operation::Refresh { .. }
-            | Operation::Check { .. }
-            | Operation::Apply { .. }
-            | Operation::Revert { .. }) => {
+            op
+            @ (Operation::Refresh { .. } | Operation::Check { .. } | Operation::Apply { .. }) => {
                 let e = (
                     Code::BadRequest,
                     format!("only the hub sends `{}`", op.name()),

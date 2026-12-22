@@ -226,7 +226,7 @@ fn mtu(p: &mut Peer, datastore: &str) -> Option<String> {
 const P1_MTU: &str = "/pair:ports/port[name=p1]/mtu";
 
 #[test]
-fn an_applier_gets_the_change_and_the_edit_returns_after_its_answer() {
+fn an_owner_gets_the_old_and_the_new_content_and_the_list_of_differences() {
     let hub = Hub::start();
     let mut ui = hub.peer("ui");
     ui.merge("running", "/ports/port[name=p1]", "mtu: 1500", false)
@@ -241,7 +241,15 @@ fn an_applier_gets_the_change_and_the_edit_returns_after_its_answer() {
     assert_eq!(seen.len(), 1, "{seen:?}");
     let (kind, change) = &seen[0];
     assert_eq!(*kind, "apply");
-    assert!(!change.revert && change.txn > 0, "{change:?}");
+    // all of the content at the path of the registration, before and after
+    let content = |yaml: &str| ydb::Node::from_yaml(yaml).unwrap().to_json();
+    let (old, new) = (
+        change.old.as_deref().unwrap(),
+        change.new.as_deref().unwrap(),
+    );
+    assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
+    assert_eq!(content(old), content("port: [{mtu: 1500, name: p1}]"));
+    assert_eq!(content(new), content("port: [{mtu: 9000, name: p1}]"));
     assert_eq!(change.request.reg, owner.reg);
     assert_eq!(change.request.datastore, "running");
     let want = (
@@ -273,13 +281,13 @@ fn an_error_of_an_applier_is_the_error_of_the_edit_and_the_data_stays() {
     assert!(e.to_string().contains("the port has no such mtu"), "{e}");
     assert_eq!(code(Err::<(), _>(e)), "invalid");
     assert_eq!(mtu(&mut ui, "running"), None);
-    // the owner refused, so it gets no revert
+    // the owner refused, so it does not take the change back
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(owner.seen().len(), 1);
 }
 
 #[test]
-fn a_revert_comes_as_an_apply_with_old_and_new_swapped() {
+fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
     let hub = Hub::start();
     let mut ui = hub.peer("ui");
     ui.merge("running", "/ports/port[name=p1]", "mtu: 1500", false)
@@ -298,8 +306,8 @@ fn a_revert_comes_as_an_apply_with_old_and_new_swapped() {
     let seen = high.wait_for(2);
     let (first, back) = (&seen[0].1, &seen[1].1);
     assert_eq!((seen[0].0, seen[1].0), ("apply", "apply"));
-    assert!(!first.revert && back.revert, "{seen:?}");
-    assert_eq!(first.txn, back.txn);
+    assert_eq!((&back.old, &back.new), (&first.new, &first.old), "{seen:?}");
+    assert_ne!(first.request.id, back.request.id);
     let applied = entries(first);
     let p2 = "/pair:ports/port[name=p2]".to_owned();
     assert_eq!(applied.len(), 2, "{applied:?}");
@@ -313,7 +321,7 @@ fn a_revert_comes_as_an_apply_with_old_and_new_swapped() {
         )
     );
     assert_eq!((applied[1].0, &applied[1].1), (DeltaOp::Created, &p2));
-    // the entries in the reverse order, each with its values the other way
+    // the differences of the two contents the other way: the entry that deletes first
     let reverted = entries(back);
     assert_eq!(reverted.len(), 2, "{reverted:?}");
     assert_eq!((reverted[0].0, &reverted[0].1), (DeltaOp::Deleted, &p2));
@@ -347,7 +355,7 @@ fn a_checker_refuses_and_no_applier_is_asked() {
         .unwrap();
     assert_eq!(judge.seen()[0].0, "check");
     assert_eq!(fwd.seen().len(), 1);
-    assert_eq!(judge.seen()[0].1.txn, fwd.seen()[0].1.txn);
+    assert_eq!(judge.seen()[0].1.new, fwd.seen()[0].1.new);
     // a change that it refuses
     let r = ui.merge("running", "/ports/port[name=p1]/mtu", "9999", false);
     assert_eq!(code(r), "invalid");
@@ -430,7 +438,8 @@ fn an_edit_with_a_short_limit_is_timeout_and_the_data_stays() {
     assert_eq!(mtu(&mut ui, "running"), None);
     // the owner takes the change back
     let seen = owner.wait_for(2);
-    assert!(seen[1].1.revert, "{seen:?}");
+    assert_eq!(seen[1].1.new, seen[0].1.old, "{seen:?}");
+    assert_eq!(seen[0].1.old, None, "{seen:?}");
     // a commit with a short limit, and a limit that the hub refuses
     std::thread::sleep(slow * 2);
     ui.merge("candidate", "/ports/port[name=p1]/mtu", "1400", false)

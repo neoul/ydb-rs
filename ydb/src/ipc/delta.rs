@@ -215,8 +215,11 @@ impl Walk {
 /// lower node.
 pub(crate) fn deltas(at: &Path, old: Option<&Value>, new: Option<&Value>) -> Vec<Delta> {
     let mut walk = Walk::default();
+    // the path of an entry of a list: that entry is one entry of the differences
+    let entry = matches!(at.segments().last(), Some(Seg::Keys(_)));
     match (old, new) {
         (None, None) => {}
+        (Some(v), None) | (None, Some(v)) if entry => walk.one(at, v, old.is_none()),
         (Some(old), None) => walk.alone(at, old, false),
         (None, Some(new)) => walk.alone(at, new, true),
         (Some(old), Some(new)) => walk.both(at, old, new),

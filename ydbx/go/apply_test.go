@@ -34,7 +34,7 @@ func own(t *testing.T, h *hub, name string, priority int64, handles ...ydbx.Hand
 				continue
 			}
 			time.Sleep(time.Duration(a.slow.Load()) * time.Millisecond)
-			if a.refuse.Load() && !e.Revert {
+			if a.refuse.Load() {
 				_ = a.peer.RespondError(e, "invalid", "no such host")
 			} else {
 				_ = a.peer.Respond(e, "")
@@ -48,12 +48,12 @@ func own(t *testing.T, h *hub, name string, priority int64, handles ...ydbx.Hand
 }
 
 // count is the number of events of kind that the applier answered.
-func (a *applier) count(kind ydbx.Kind, revert bool) int {
+func (a *applier) count(kind ydbx.Kind) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	n := 0
 	for _, e := range a.got {
-		if e.Kind == kind && e.Revert == revert {
+		if e.Kind == kind {
 			n++
 		}
 	}
@@ -77,14 +77,18 @@ func host(t *testing.T, ui *ydbx.Peer) string {
 	return strings.TrimSpace(c.YAML)
 }
 
-func TestAnApplierGetsTheEntriesOfAChange(t *testing.T) {
+func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
 	a := own(t, h, "a", 0, ydbx.HandleApply)
 	ok(t, ui.Merge("running", "/sys/host", "r1"))
 	e := a.last(t)
-	if e.Kind != ydbx.Applied || e.Reg != a.reg || e.Datastore != "running" || e.Revert ||
-		e.Txn == 0 || e.Timeout <= 0 || e.From == "" || len(e.Changes) != 1 {
+	if e.Kind != ydbx.Applied || e.Reg != a.reg || e.Datastore != "running" ||
+		e.Path != "/sys" || e.Timeout <= 0 || e.From == "" || len(e.Changes) != 1 {
+		t.Fatalf("%+v", e)
+	}
+	// the path had no content before
+	if e.HasOld || e.Old != "" || !e.HasNew || strings.TrimSpace(e.New) != "host: r1" {
 		t.Fatalf("%+v", e)
 	}
 	d := e.Changes[0]
@@ -95,17 +99,25 @@ func TestAnApplierGetsTheEntriesOfAChange(t *testing.T) {
 	ok(t, ui.Merge("running", "/sys/host", "r2"))
 	d = a.last(t).Changes[0]
 	if d.Op != ydbx.DeltaModified || strings.TrimSpace(d.Old) != "r1" ||
-		strings.TrimSpace(d.New) != "r2" || a.last(t).Txn <= e.Txn {
+		strings.TrimSpace(d.New) != "r2" {
 		t.Fatalf("%+v", d)
+	}
+	e = a.last(t)
+	if strings.TrimSpace(e.Old) != "host: r1" || strings.TrimSpace(e.New) != "host: r2" {
+		t.Fatalf("%+v", e)
 	}
 	ok(t, ui.Remove("running", "/sys/host"))
 	d = a.last(t).Changes[0]
 	if d.Op != ydbx.DeltaDeleted || !d.HasOld || d.HasNew || strings.TrimSpace(d.Old) != "r2" {
 		t.Fatalf("%+v", d)
 	}
+	// and it has none after
+	if e = a.last(t); !e.HasOld || e.HasNew || e.New != "" {
+		t.Fatalf("%+v", e)
+	}
 }
 
-func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersRevert(t *testing.T) {
+func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
 	a := own(t, h, "a", 0, ydbx.HandleApply)
@@ -116,19 +128,24 @@ func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersRevert(t *testing.T) {
 	if !strings.Contains(e.Message, "no such host") {
 		t.Fatalf("%+v", e)
 	}
-	for end := time.Now().Add(5 * time.Second); a.count(ydbx.Applied, true) < 1; {
+	// a second apply, with the two contents the other way
+	for end := time.Now().Add(5 * time.Second); a.count(ydbx.Applied) < 3; {
 		if time.Now().After(end) {
-			t.Fatal("no revert")
+			t.Fatal("no second apply")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	d := a.last(t).Changes[0]
-	if !a.last(t).Revert || d.Op != ydbx.DeltaModified || strings.TrimSpace(d.Old) != "r3" ||
+	back := a.last(t)
+	if strings.TrimSpace(back.Old) != "host: r3" || strings.TrimSpace(back.New) != "host: r2" {
+		t.Fatalf("%+v", back)
+	}
+	d := back.Changes[0]
+	if d.Op != ydbx.DeltaModified || strings.TrimSpace(d.Old) != "r3" ||
 		strings.TrimSpace(d.New) != "r2" {
 		t.Fatalf("%+v", d)
 	}
-	if b.count(ydbx.Applied, true) != 0 || host(t, ui) != "r2" {
-		t.Fatalf("%d %q", b.count(ydbx.Applied, true), host(t, ui))
+	if b.count(ydbx.Applied) != 2 || host(t, ui) != "r2" {
+		t.Fatalf("%d %q", b.count(ydbx.Applied), host(t, ui))
 	}
 }
 
@@ -139,13 +156,13 @@ func TestAnOwnerThatExaminesEndsTheEditBeforeAnApply(t *testing.T) {
 	c := own(t, h, "c", 0, ydbx.HandleCheck)
 	c.refuse.Store(true)
 	refused(t, ui.Merge("running", "/sys/host", "r1"), ydbx.ErrRemote, "invalid")
-	if c.count(ydbx.Checked, false) != 1 || a.count(ydbx.Applied, false) != 0 {
-		t.Fatalf("%d %d", c.count(ydbx.Checked, false), a.count(ydbx.Applied, false))
+	if c.count(ydbx.Checked) != 1 || a.count(ydbx.Applied) != 0 {
+		t.Fatalf("%d %d", c.count(ydbx.Checked), a.count(ydbx.Applied))
 	}
 	c.refuse.Store(false)
 	ok(t, ui.Merge("running", "/sys/host", "r1"))
-	if c.count(ydbx.Checked, false) != 2 || c.count(ydbx.Applied, false) != 0 ||
-		a.count(ydbx.Applied, false) != 1 || c.last(t).Txn != a.last(t).Txn {
+	if c.count(ydbx.Checked) != 2 || c.count(ydbx.Applied) != 0 ||
+		a.count(ydbx.Applied) != 1 || c.last(t).New != a.last(t).New {
 		t.Fatalf("%+v %+v", c.last(t), a.last(t))
 	}
 }

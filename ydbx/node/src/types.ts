@@ -134,13 +134,12 @@ export interface Event {
   // and the next part comes after it. The change is complete with the first event that
   // has false here.
   more: boolean;
-  // of the kinds "check" and "apply": the number of the transaction in the hub, and the
-  // entries of the change
-  txn: number;
+  // of the kinds "check" and "apply": the content at the path of the registration before
+  // and after the change (null is no content), and the differences of the two. If a change
+  // fails at another owner, a second "apply" has `old` and `new` the other way.
+  old: string | null;
+  new: string | null;
   changes: Delta[];
-  // of the kind "apply": the owner takes back a change that it applied. The entries are in
-  // the reverse order, and `old` and `new` of each entry are the other way.
-  revert: boolean;
 }
 
 export interface Datastore {

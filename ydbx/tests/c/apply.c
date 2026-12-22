@@ -16,11 +16,12 @@ typedef struct {
     volatile int stop;
     volatile int refuse;  /* answer `invalid` to a check and to an apply */
     volatile int slow_ms; /* wait before each answer */
-    volatile int checks, applies, reverts;
-    uint64_t txn;
+    volatile int checks, applies;
     size_t count;
     int op;
+    /* the first entry of the differences, then the two contents of the event */
     char path[64], old_yaml[64], new_yaml[64];
+    char old_all[64], new_all[64];
 } owner;
 
 static void copy(char *to, const char *from) {
@@ -38,25 +39,25 @@ static void *serve_owner(void *arg) {
                 continue;
             }
             CHECK(e.reg == o->reg && strcmp(e.datastore, "running") == 0);
-            CHECK(e.timeout_ms > 0 && strlen(e.from) > 0 && e.txn > 0);
+            CHECK(e.timeout_ms > 0 && strlen(e.from) > 0);
             CHECK(e.delta_count > 0 && e.deltas != NULL);
-            CHECK(e.kind == YDBX_EVENT_APPLY || e.revert == 0);
-            o->txn = e.txn;
+            CHECK(e.old_yaml != NULL || e.new_yaml != NULL);
+            CHECK(strcmp(e.path, "/sys") == 0);
+            copy(o->old_all, e.old_yaml);
+            copy(o->new_all, e.new_yaml);
             o->count = e.delta_count;
             o->op = e.deltas[0].op;
             copy(o->path, e.deltas[0].path);
             copy(o->old_yaml, e.deltas[0].old_yaml);
             copy(o->new_yaml, e.deltas[0].new_yaml);
             usleep(o->slow_ms * 1000);
-            if (o->refuse && !e.revert) {
+            if (o->refuse) {
                 OK(ydbx_respond_error(o->p, e.from, e.id, "invalid", "no such host"));
             } else {
                 OK(ydbx_respond(o->p, e.from, e.id, NULL));
             }
             if (e.kind == YDBX_EVENT_CHECK) {
                 o->checks++;
-            } else if (e.revert) {
-                o->reverts++;
             } else {
                 o->applies++;
             }
@@ -101,10 +102,11 @@ static void host_is(ydbx_peer *ui, const char *want) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 10 && YDBX_ABI_VERSION == 10);
+    CHECK(ydbx_abi_version() == 11 && YDBX_ABI_VERSION == 11);
     ydbx_peer *ui = join(argv[1], "c-ui");
 
-    /* an applier gets the entries of a change, and the edit waits for its answer */
+    /* An applier gets the content of its path before and after a change, and their
+     * differences. The edit waits for its answer. */
     owner a, b, c, n;
     pthread_t ta, tb, tc, tn;
     own(&a, argv[1], "c-apply", APPLIER(), &ta);
@@ -112,21 +114,24 @@ int main(int argc, char **argv) {
     CHECK(a.applies == 1 && a.count == 1 && a.op == YDBX_DELTA_CREATED);
     CHECK(strcmp(a.path, "/s:sys/host") == 0);
     CHECK(strcmp(a.old_yaml, "(null)") == 0 && strstr(a.new_yaml, "r1"));
-    uint64_t first = a.txn;
+    /* the path had no content before */
+    CHECK(strcmp(a.old_all, "(null)") == 0 && strstr(a.new_all, "host: r1"));
     OK(ydbx_merge(ui, "running", "/sys/host", "r2", 0));
-    CHECK(a.applies == 2 && a.op == YDBX_DELTA_MODIFIED && a.txn > first);
+    CHECK(a.applies == 2 && a.op == YDBX_DELTA_MODIFIED);
     CHECK(strstr(a.old_yaml, "r1") && strstr(a.new_yaml, "r2"));
+    CHECK(strstr(a.old_all, "host: r1") && strstr(a.new_all, "host: r2"));
 
     /* An error of an applier is the error of the edit. The applier that applied before
-     * it gets the change again with the mark `revert` and the values the other way. */
+     * it gets a second apply, with the two contents the other way. */
     own(&b, argv[1], "c-refuse", APPLIER(.priority = -1), &tb);
     b.refuse = 1;
     FAILS(ydbx_merge(ui, "running", "/sys/host", "r3", 0), YDBX_REMOTE, "invalid");
     CHECK(strstr(ydbx_last_error()->message, "no such host"));
-    wait_for(&a.reverts, 1);
-    CHECK(a.applies == 3 && a.op == YDBX_DELTA_MODIFIED);
+    wait_for(&a.applies, 4);
+    CHECK(a.op == YDBX_DELTA_MODIFIED);
     CHECK(strstr(a.old_yaml, "r3") && strstr(a.new_yaml, "r2"));
-    CHECK(b.applies == 1 && b.reverts == 0);
+    CHECK(strstr(a.old_all, "host: r3") && strstr(a.new_all, "host: r2"));
+    CHECK(b.applies == 1);
     host_is(ui, "r2");
     b.refuse = 0;
 
@@ -135,11 +140,11 @@ int main(int argc, char **argv) {
         &(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_CHECK}, &tc);
     c.refuse = 1;
     FAILS(ydbx_merge(ui, "running", "/sys/host", "r4", 0), YDBX_REMOTE, "invalid");
-    CHECK(c.checks == 1 && a.applies == 3 && a.reverts == 1);
+    CHECK(c.checks == 1 && a.applies == 4);
     c.refuse = 0;
     OK(ydbx_merge(ui, "running", "/sys/host", "r4", 0));
-    CHECK(c.checks == 2 && c.applies == 0 && a.applies == 4 && b.applies == 2);
-    CHECK(c.txn == a.txn);
+    CHECK(c.checks == 2 && c.applies == 0 && a.applies == 5 && b.applies == 2);
+    CHECK(strcmp(c.new_all, a.new_all) == 0 && strcmp(c.old_all, a.old_all) == 0);
 
     /* the time that the owners have */
     ydbx_change change = {YDBX_EDIT_MERGE, "/sys/host", "r5"};

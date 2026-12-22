@@ -110,7 +110,7 @@ enum class Kind {
     Refresh, // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
     // A change at the path of an owner, before the datastore has it (docs/transaction-design.md).
     Check, // say if the change is good, and change nothing: respond() or respond_error()
-    Apply  // apply the change, or with `revert` take it back, then respond()
+    Apply  // apply the change, then respond()
 };
 enum class DeltaOp { Created, Modified, Deleted };
 enum class RequestKind {
@@ -264,13 +264,11 @@ struct Event {
     // the next part comes after it. The change is complete with the first event that has
     // false here.
     bool more = false;
-    // of Kind::Check and Kind::Apply: the number of the transaction in the hub, and the
-    // entries of the change
-    std::uint64_t txn = 0;
+    // of Kind::Check and Kind::Apply: the content at the path of the registration before and
+    // after the change (nullopt is no content), and the differences of the two. If a change
+    // fails at another owner, a second Kind::Apply has the two contents the other way.
+    std::optional<std::string> old_yaml{}, new_yaml{};
     std::vector<Delta> deltas{};
-    // of Kind::Apply: the owner takes back a change that it applied. The entries are in the
-    // reverse order, and old_yaml and new_yaml of each entry are the other way.
-    bool revert = false;
 };
 
 class Peer;
@@ -316,8 +314,8 @@ inline Event event(const ydbx_event &e) {
               text(e.message), std::nullopt, static_cast<OwnerState>(e.state), e.more != 0};
     if (e.reply)
         out.reply = reply(*e.reply);
-    out.txn = e.txn;
-    out.revert = e.revert != 0;
+    out.old_yaml = optional(e.old_yaml);
+    out.new_yaml = optional(e.new_yaml);
     for (std::size_t i = 0; i < e.delta_count; i++) {
         const ydbx_delta &d = e.deltas[i];
         out.deltas.push_back({static_cast<DeltaOp>(d.op), text(d.path), optional(d.old_yaml),

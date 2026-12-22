@@ -2,7 +2,7 @@
 //! (docs/transaction-design.md).
 
 use super::*;
-use crate::ipc::hub::delta::{Delta, DeltaOp};
+use crate::ipc::delta::{deltas, Delta, DeltaOp};
 use crate::ipc::op::{Handle, LostMark, Role as RegRole};
 
 const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
@@ -297,17 +297,30 @@ struct Asked {
     id: u64,
     from: String,
     reg: u64,
-    txn: u64,
     datastore: String,
+    /// The path of the registration, in the one form of the hub.
+    path: String,
     timeout_ms: u64,
-    changes: Vec<Delta>,
+    /// The content at the path before and after the change, with its tags.
+    old: Option<Value>,
+    new: Option<Value>,
 }
 
 impl Asked {
-    /// Each entry as text: the operation, the path, the old and the new value.
+    /// The differences that a peer computes from the two contents, each as text: the
+    /// operation, the path, the old and the new value without tags.
     fn entries(&self) -> Vec<(DeltaOp, String, Option<Value>, Option<Value>)> {
-        let text = |d: &Delta| (d.op, path::to_string(&d.path), d.old.clone(), d.new.clone());
-        self.changes.iter().map(text).collect()
+        let at = crate::path::Path::parse(&self.path).unwrap();
+        let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
+        let text = |d: &Delta| (d.op, path::to_string(&d.path), plain(&d.old), plain(&d.new));
+        let all = deltas(&at, self.old.as_ref(), self.new.as_ref());
+        all.iter().map(text).collect()
+    }
+
+    /// The two contents without tags.
+    fn contents(&self) -> (Option<Value>, Option<Value>) {
+        let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
+        (plain(&self.old), plain(&self.new))
     }
 }
 
@@ -330,7 +343,7 @@ impl Sim {
         self.ack_ok(c, reg);
     }
 
-    /// The next message for `c`, which is a `check`, an `apply` or a `revert`.
+    /// The next message for `c`, which is a `check` or an `apply`.
     #[track_caller]
     fn asked(&mut self, c: u64) -> Asked {
         let m = self.take(c);
@@ -345,50 +358,49 @@ impl Sim {
         let name = match &op {
             Operation::Check { .. } => "check",
             Operation::Apply { .. } => "apply",
-            Operation::Revert { .. } => "revert",
             other => panic!("not for a change: {other:?}"),
         };
-        match op {
-            Operation::Check {
-                reg,
-                txn,
-                datastore,
-                timeout_ms,
-                changes,
-            }
-            | Operation::Apply {
-                reg,
-                txn,
-                datastore,
-                timeout_ms,
-                changes,
-            } => Asked {
-                op: name,
-                id,
-                from,
-                reg,
-                txn,
-                datastore,
-                timeout_ms,
-                changes,
-            },
-            Operation::Revert {
-                reg,
-                txn,
-                datastore,
-                timeout_ms,
-            } => Asked {
-                op: name,
-                id,
-                from,
-                reg,
-                txn,
-                datastore,
-                timeout_ms,
-                changes: Vec::new(),
-            },
-            _ => unreachable!(),
+        let (Operation::Check {
+            reg,
+            datastore,
+            path,
+            timeout_ms,
+            old,
+            new,
         }
+        | Operation::Apply {
+            reg,
+            datastore,
+            path,
+            timeout_ms,
+            old,
+            new,
+        }) = op
+        else {
+            unreachable!()
+        };
+        Asked {
+            op: name,
+            id,
+            from,
+            reg,
+            datastore,
+            path,
+            timeout_ms,
+            old,
+            new,
+        }
+    }
+
+    /// The next message for `c`, which takes the change of `first` back: an `apply` with
+    /// the two contents of `first` the other way.
+    #[track_caller]
+    fn taken_back(&mut self, c: u64, first: &Asked) -> Asked {
+        let back = self.asked_to(c, "apply");
+        assert_ne!(back.id, first.id);
+        assert_eq!((back.reg, &back.path), (first.reg, &first.path));
+        assert_eq!((&back.old, &back.new), (&first.new, &first.old), "{back:?}");
+        back
     }
 
     /// [`Sim::asked`], which must be `op`.
@@ -483,7 +495,11 @@ fn an_owner_gets_apply_with_old_and_new_and_the_edit_waits_for_its_ok() {
     let asked = s.asked_to(a, "apply");
     assert_eq!((asked.reg, asked.datastore.as_str()), (1, "running"));
     assert_eq!(asked.from, s.hub.cfg.hub_id);
-    assert!(asked.txn > 0);
+    assert_eq!(asked.path, "/d:sys");
+    // all of the content at the path, also the leaf that stays
+    let (old, new) = asked.contents();
+    assert_eq!(old, Some(v("{mtu: 1500, name: r1}")));
+    assert_eq!(new, Some(v("{mtu: 9000, name: r1}")));
     assert!((1..=4000).contains(&asked.timeout_ms), "{asked:?}");
     let want = (
         DeltaOp::Modified,
@@ -496,10 +512,6 @@ fn an_owner_gets_apply_with_old_and_new_and_the_edit_waits_for_its_ok() {
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
     s.none(a);
-    // the next transaction has another number
-    s.put(ui, 3, "running", "/sys/mtu", "1400");
-    let next = s.asked_to(a, "apply");
-    assert!(next.txn > asked.txn);
 }
 
 #[test]
@@ -529,7 +541,6 @@ fn appliers_get_apply_in_the_order_of_priority() {
     s.says(high, &first, Ok(()));
     s.none(ui);
     let second = s.asked_to(low, "apply");
-    assert_eq!(second.txn, first.txn);
     s.says(low, &second, Ok(()));
     s.ack_ok(ui, 2);
 }
@@ -550,7 +561,7 @@ fn appliers_with_the_same_priority_get_apply_at_the_same_time() {
 }
 
 #[test]
-fn an_error_of_an_applier_reverts_the_others_and_reaches_the_client() {
+fn an_error_of_an_applier_takes_the_change_back_from_the_others_and_reaches_the_client() {
     let (mut s, ui) = base();
     let high = s.taker("high", "/sys", APPLY, 10);
     let same = s.taker("same", "/sys", APPLY, 5);
@@ -568,9 +579,8 @@ fn an_error_of_an_applier_reverts_the_others_and_reaches_the_client() {
     );
     // the owner that did not answer gives up its apply, then takes it back
     s.cancelled(same, &to_same);
-    let back_same = s.asked_to(same, "revert");
-    let back_high = s.asked_to(high, "revert");
-    assert_eq!((back_same.txn, back_high.txn), (first.txn, first.txn));
+    let back_same = s.taken_back(same, &to_same);
+    let back_high = s.taken_back(high, &first);
     s.none(ui);
     s.says(same, &back_same, Ok(()));
     s.none(ui);
@@ -590,7 +600,7 @@ fn an_error_of_an_applier_reverts_the_others_and_reaches_the_client() {
 }
 
 #[test]
-fn an_applier_that_refused_gets_no_revert() {
+fn an_applier_that_refused_does_not_take_the_change_back() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/sys", APPLY, 0);
     s.put(ui, 2, "running", "/sys/mtu", "9000");
@@ -601,7 +611,7 @@ fn an_applier_that_refused_gets_no_revert() {
 }
 
 #[test]
-fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_without_a_revert() {
+fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_with_no_apply() {
     let (mut s, ui) = base();
     let both = s.taker("both", "/sys", &[Handle::Check, Handle::Apply], 0);
     let judge = s.taker("judge", "/sys", &[Handle::Check], 9);
@@ -613,7 +623,7 @@ fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_without_a_revert(
     s.none(both);
     s.says(judge, &c2, Ok(()));
     let apply = s.asked_to(both, "apply");
-    assert_eq!(apply.txn, c1.txn);
+    assert_eq!((&apply.old, &apply.new), (&c1.old, &c1.new));
     s.none(judge);
     s.says(both, &apply, Ok(()));
     s.ack_ok(ui, 2);
@@ -733,18 +743,17 @@ fn an_applier_that_does_not_answer_in_time_is_cancelled_and_the_edit_is_timeout(
     s.none(a);
     s.advance(1);
     s.cancelled(a, &asked);
-    let back = s.asked_to(a, "revert");
-    assert_eq!(back.txn, asked.txn);
+    let back = s.taken_back(a, &asked);
     s.none(ui);
     s.says(a, &back, Ok(()));
     assert_eq!(s.ack_err(ui, 2), Code::Timeout);
     assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
-    // an owner that does not answer the revert: the client waits for the time once more
+    // an owner that does not answer the second apply: the client waits for the time once more
     s.put(ui, 3, "running", "/sys/mtu", "9000");
     let asked = s.asked_to(a, "apply");
     s.advance(400);
     s.cancelled(a, &asked);
-    let back = s.asked_to(a, "revert");
+    let back = s.taken_back(a, &asked);
     s.advance(399);
     s.none(ui);
     s.advance(1);
@@ -753,7 +762,7 @@ fn an_applier_that_does_not_answer_in_time_is_cancelled_and_the_edit_is_timeout(
 }
 
 #[test]
-fn an_applier_whose_connection_ends_gives_owner_lost_and_the_others_revert() {
+fn an_applier_whose_connection_ends_gives_owner_lost_and_the_others_take_the_change_back() {
     let (mut s, ui) = base();
     let high = s.taker("high", "/sys", APPLY, 10);
     let low = s.taker("low", "/sys", APPLY, 5);
@@ -762,7 +771,7 @@ fn an_applier_whose_connection_ends_gives_owner_lost_and_the_others_revert() {
     s.says(high, &first, Ok(()));
     s.asked_to(low, "apply");
     s.closed_conn(low);
-    let back = s.asked_to(high, "revert");
+    let back = s.taken_back(high, &first);
     s.none(ui);
     s.says(high, &back, Ok(()));
     assert_eq!(s.ack_err(ui, 2), Code::OwnerLost);
@@ -777,7 +786,7 @@ fn a_late_reply_is_ignored() {
     let asked = s.asked_to(a, "apply");
     s.advance(400);
     s.cancelled(a, &asked);
-    let back = s.asked_to(a, "revert");
+    let back = s.taken_back(a, &asked);
     // the reply to the apply comes after its time
     s.says(a, &asked, Ok(()));
     s.none(ui);
@@ -818,7 +827,7 @@ fn the_time_limit_of_the_request_replaces_that_of_the_hub() {
     assert_eq!(asked.timeout_ms, 100);
     s.advance(100);
     s.cancelled(a, &asked);
-    let back = s.asked_to(a, "revert");
+    let back = s.taken_back(a, &asked);
     assert_eq!(back.timeout_ms, 100);
 }
 
@@ -1000,4 +1009,97 @@ fn a_change_that_the_disk_refuses_after_the_applies_gives_the_client_storage_fai
     assert_eq!(s.ack_err(ui, 2), Code::StorageFailed);
     assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_owner_path_without_content_before_gets_no_old() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/ports", APPLY, 0);
+    let b = s.taker("b", "/ports", APPLY, -1);
+    s.put(ui, 2, "running", "/ports/port[name=p1]", "{id: 1}");
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(asked.old, None);
+    let (_, new) = asked.contents();
+    assert_eq!(new, Some(v("{port: [{id: 1, name: p1}]}")));
+    let ops: Vec<DeltaOp> = asked.entries().iter().map(|e| e.0).collect();
+    assert_eq!(ops, [DeltaOp::Created]);
+    // the owner that takes it back gets no new content
+    s.says(a, &asked, Ok(()));
+    let to_b = s.asked_to(b, "apply");
+    s.says(b, &to_b, Err((Code::Invalid, "no")));
+    let back = s.taken_back(a, &asked);
+    assert_eq!(back.new, None);
+    s.says(a, &back, Ok(()));
+    assert_eq!(s.ack_err(ui, 2), Code::Invalid);
+}
+
+#[test]
+fn an_owner_path_without_content_after_gets_no_new() {
+    let (mut s, ui) = base();
+    s.put(ui, 2, "running", "/ports/port[name=p1]", "{id: 1}");
+    s.ack_ok(ui, 2);
+    let a = s.taker("a", "/ports/port[name=p1]", APPLY, 0);
+    let delete = change(EditKind::Delete, "/ports/port[name=p1]", None);
+    s.ask(ui, Some(3), edit("running", vec![delete], false));
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(asked.new, None);
+    let (old, _) = asked.contents();
+    assert_eq!(old, Some(v("{id: 1, name: p1}")));
+    let ops: Vec<DeltaOp> = asked.entries().iter().map(|e| e.0).collect();
+    assert_eq!(ops, [DeltaOp::Deleted]);
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn an_owner_whose_content_stays_gets_no_request() {
+    let (mut s, ui) = base();
+    let near = s.taker("near", "/sys/name", APPLY, 0);
+    let ports = s.taker("ports", "/ports", APPLY, 0);
+    let above = s.taker("above", "/sys", APPLY, 0);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let asked = s.asked_to(above, "apply");
+    s.none(near);
+    s.none(ports);
+    s.says(above, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn the_content_for_an_owner_has_the_tags_of_its_lists_and_presence_containers() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/", APPLY, 0);
+    s.put(ui, 2, "running", "/ports/port[name=p1]", "{id: 1}");
+    let asked = s.asked_to(a, "apply");
+    let tag = |v: Option<&Value>| match v {
+        Some(Value::Tagged(tag, _)) => tag.clone(),
+        other => panic!("no tag: {other:?}"),
+    };
+    let new = asked.new.as_ref().unwrap();
+    assert_eq!(
+        tag(new.get("ports").and_then(|p| p.get("port"))),
+        "!ydb!list:name"
+    );
+    // the content without tags is the content of the datastore
+    assert!(!asked.old.as_ref().unwrap().has_tag());
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn a_container_without_presence_that_is_empty_is_no_content() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/sys", APPLY, 0);
+    let all = change(EditKind::Delete, "/sys/name", None);
+    let rest = change(EditKind::Delete, "/sys/mtu", None);
+    s.ask(ui, Some(2), edit("running", vec![all, rest], false));
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(asked.new, None, "{asked:?}");
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+    // and the first leaf of it has no old content
+    s.put(ui, 3, "running", "/sys/mtu", "1400");
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(asked.old, None, "{asked:?}");
+    assert_eq!(asked.contents().1, Some(v("{mtu: 1400}")));
 }

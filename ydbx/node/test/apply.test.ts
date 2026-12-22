@@ -28,14 +28,14 @@ class Owner {
     for await (const e of this.peer.events()) {
       if (e.kind !== "check" && e.kind !== "apply") continue;
       if (this.slowMs > 0) await sleep(this.slowMs);
-      if (this.refuse && !e.revert) await this.peer.respondError(e, "invalid", "no such host");
+      if (this.refuse) await this.peer.respondError(e, "invalid", "no such host");
       else await this.peer.respond(e);
       this.got.push(e);
     }
   }
 
-  count(kind: Event["kind"], revert = false): number {
-    return this.got.filter((e) => e.kind === kind && e.revert === revert).length;
+  count(kind: Event["kind"]): number {
+    return this.got.filter((e) => e.kind === kind).length;
   }
 
   get last(): Event {
@@ -47,27 +47,31 @@ async function host(ui: Peer): Promise<string> {
   return ((await ui.get("running", "/sys/host")).yaml ?? "").trim();
 }
 
-test("an applier gets the entries of a change", async (t) => {
+test("an applier gets the old and the new content and their differences", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
   const a = await Owner.start(t, hub, "a", ["apply"]);
   await ui.merge("running", "/sys/host", "r1");
   const e = a.last;
-  assert.deepEqual([e.kind, e.reg, e.datastore, e.revert], ["apply", a.reg, "running", false]);
-  assert.ok(e.txn > 0 && e.timeoutMs > 0 && e.from !== "");
+  assert.deepEqual([e.kind, e.reg, e.datastore, e.path], ["apply", a.reg, "running", "/sys"]);
+  assert.ok(e.timeoutMs > 0 && e.from !== "");
+  // the path had no content before
+  assert.deepEqual([e.old, e.new!.trim()], [null, "host: r1"]);
   assert.equal(e.changes.length, 1);
   let d = e.changes[0]!;
   assert.deepEqual([d.op, d.path, d.old, d.new!.trim()], ["created", "/s:sys/host", null, "r1"]);
   await ui.merge("running", "/sys/host", "r2");
   d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new!.trim()], ["modified", "r1", "r2"]);
-  assert.ok(a.last.txn > e.txn);
+  assert.deepEqual([a.last.old!.trim(), a.last.new!.trim()], ["host: r1", "host: r2"]);
   await ui.remove("running", "/sys/host");
   d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new], ["deleted", "r2", null]);
+  // and it has none after
+  assert.deepEqual([a.last.old!.trim(), a.last.new], ["host: r2", null]);
 });
 
-test("an error of an applier is the error of the edit, and the others revert", async (t) => {
+test("an error of an applier is the error of the edit, and the others take it back", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
   const a = await Owner.start(t, hub, "a", ["apply"]);
@@ -79,11 +83,13 @@ test("an error of an applier is the error of the edit, and the others revert", a
     assert.match(error.message, /no such host/);
     return true;
   });
-  for (let k = 0; k < 500 && a.count("apply", true) < 1; k++) await sleep(10);
-  assert.equal(a.count("apply", true), 1);
+  // a second apply, with the two contents the other way
+  for (let k = 0; k < 500 && a.count("apply") < 3; k++) await sleep(10);
+  assert.equal(a.count("apply"), 3);
+  assert.deepEqual([a.last.old!.trim(), a.last.new!.trim()], ["host: r3", "host: r2"]);
   const d = a.last.changes[0]!;
-  assert.deepEqual([a.last.revert, d.op, d.old!.trim(), d.new!.trim()], [true, "modified", "r3", "r2"]);
-  assert.equal(b.count("apply", true), 0);
+  assert.deepEqual([d.op, d.old!.trim(), d.new!.trim()], ["modified", "r3", "r2"]);
+  assert.equal(b.count("apply"), 2);
   assert.equal(await host(ui), "r2");
 });
 
@@ -98,7 +104,7 @@ test("an owner that examines ends the edit before an apply", async (t) => {
   c.refuse = false;
   await ui.merge("running", "/sys/host", "r1");
   assert.deepEqual([c.count("check"), c.count("apply"), a.count("apply")], [2, 0, 1]);
-  assert.equal(c.last.txn, a.last.txn);
+  assert.deepEqual([c.last.old, c.last.new], [a.last.old, a.last.new]);
 });
 
 test("an edit and a commit take the time that the owners have", async (t) => {

@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 10
+#define YDBX_ABI_VERSION 11
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -155,15 +155,16 @@ typedef enum {
      * path. Write it, then answer with ydbx_respond (yaml NULL) or ydbx_respond_error
      * (docs/pull-read-design.md). Only an owner with YDBX_HANDLE_REFRESH gets it. */
     YDBX_EVENT_REFRESH,
-    /* reg (of the owner), from, id, datastore, timeout_ms, txn, deltas, delta_count: a change
-     * at the path of the owner, before the datastore has it. Say if the change is good, and
-     * change nothing: answer with ydbx_respond (yaml NULL) or ydbx_respond_error. Only an
-     * owner with YDBX_HANDLE_CHECK gets it (docs/transaction-design.md). */
+    /* reg (of the owner), from, id, datastore, path, timeout_ms, old_yaml, new_yaml, deltas,
+     * delta_count: a change at the path of the owner, before the datastore has it. Say if
+     * the change is good, and change nothing: answer with ydbx_respond (yaml NULL) or
+     * ydbx_respond_error. Only an owner with YDBX_HANDLE_CHECK gets it
+     * (docs/transaction-design.md). */
     YDBX_EVENT_CHECK,
-    /* The members of YDBX_EVENT_CHECK, and revert. Apply the change, then answer. An error
-     * answer stops the change for all the owners. With revert 1, the hub takes back a change
-     * that the owner applied: the entries are in the reverse order, and old_yaml and new_yaml
-     * of each entry are the other way. Only an owner with YDBX_HANDLE_APPLY gets it. */
+    /* The members of YDBX_EVENT_CHECK. Apply the change, then answer. An error answer stops
+     * the change for all the owners. If the change fails at another owner, the hub takes it
+     * back: the owner gets a second event with old_yaml and new_yaml the other way. Only an
+     * owner with YDBX_HANDLE_APPLY gets it. */
     YDBX_EVENT_APPLY
 } ydbx_event_kind;
 
@@ -186,12 +187,13 @@ typedef struct {
      * and the next part comes after it. The change is complete with the first event that
      * has 0 here. */
     int more;
-    /* YDBX_EVENT_CHECK and YDBX_EVENT_APPLY: the number of the transaction in the hub, the
-     * entries of the change, and 1 if the owner takes the change back. */
-    uint64_t txn;
+    /* YDBX_EVENT_CHECK and YDBX_EVENT_APPLY: the content at the path of the registration
+     * before and after the change. NULL is no content. Then the differences of the two,
+     * which the library computes. */
+    const char *old_yaml;
+    const char *new_yaml;
     const ydbx_delta *deltas;
     size_t delta_count;
-    int revert;
 } ydbx_event;
 
 typedef struct {

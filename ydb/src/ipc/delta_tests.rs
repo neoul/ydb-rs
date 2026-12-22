@@ -403,3 +403,23 @@ fn the_value_at_a_path_keeps_its_tag() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].op, DeltaOp::Deleted);
 }
+
+#[test]
+fn an_entry_of_a_list_that_is_the_whole_content_is_one_entry() {
+    let at = Path::parse("/ports/port[name=p1]").unwrap();
+    let entry = v("{id: 1, name: p1}");
+    let found: Vec<Row> = deltas(&at, Some(&entry), None)
+        .into_iter()
+        .map(row)
+        .collect();
+    let path = "/ports/port[name=p1]".to_owned();
+    assert_eq!(
+        found,
+        vec![(DeltaOp::Deleted, path.clone(), Some(entry.clone()), None)]
+    );
+    let found: Vec<Row> = deltas(&at, None, Some(&entry))
+        .into_iter()
+        .map(row)
+        .collect();
+    assert_eq!(found, vec![(DeltaOp::Created, path, None, Some(entry))]);
+}

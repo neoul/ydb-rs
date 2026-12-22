@@ -102,7 +102,11 @@ mod tests {
     /// A text with `!ydb!` tags, without its `%TAG` line.
     fn tagged(s: &str) -> Value {
         let text = format!("%TAG !ydb! {}\n---\n{s}", crate::yaml::YDB_PREFIX);
-        parse(&text, &crate::ipc::wire::Limits::default().with_tags()).unwrap()
+        parse(
+            &text,
+            &crate::ipc::wire::Limits::default().with_owner_tags(),
+        )
+        .unwrap()
     }
 
     #[test]

@@ -1,18 +1,20 @@
 //! The owners of a path examine and apply a change before the datastore has it
 //! (docs/transaction-design.md).
 //!
-//! A change of a datastore that each peer writes is one transaction. The hub makes the
-//! change set of each owner, sends `check` to the owners that examine, then `apply` to the
-//! owners that apply, the highest priority first. When each owner answered `ok`, the
-//! datastore gets the change. After an error, the owners that applied get `revert`.
+//! For a change of a datastore that each peer writes, the hub gives each owner the content
+//! of its path before and after the change. It sends `check` to the owners that examine,
+//! then `apply` to the owners that apply, the highest priority first. When each owner
+//! answered `ok`, the datastore gets the change. After an error, the owners that applied
+//! get `apply` again, with the two contents the other way.
 
 use std::collections::HashMap;
 
-use super::delta::{deltas, value_at, Delta};
 use super::owner_regs::OwnerReg;
 use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
+use super::tags::with_schema_tags;
 use super::*;
+use crate::ipc::delta::value_at;
 use crate::ipc::message::Fault;
 use crate::path::Path;
 
@@ -46,22 +48,26 @@ struct Taker {
     priority: i64,
     checks: bool,
     applies: bool,
-    /// The change set at the path of the owner.
-    changes: Vec<Delta>,
+    /// The path of the registration, in the one form of the hub.
+    path: String,
+    /// The content at the path before and after the change, with its tags. `None` is no
+    /// content.
+    old: Option<Value>,
+    new: Option<Value>,
     /// The owner got `apply`.
     asked: bool,
-    /// The owner got `apply` and did not refuse it. A failure sends it `revert`.
+    /// The owner got `apply` and did not refuse it. After a failure it takes the change
+    /// back.
     applied: bool,
     /// The connection of the owner ended.
     gone: bool,
 }
 
 struct Txn {
-    number: u64,
     client: Client,
     list: Vec<Entry>,
     after: After,
-    /// The time for `check` and all `apply` requests, and once more for `revert`.
+    /// The time for `check` and all `apply` requests, and once more to take a change back.
     limit: Duration,
     deadline: Instant,
     takers: Vec<Taker>,
@@ -72,10 +78,9 @@ struct Txn {
     error: Option<Fault>,
 }
 
-/// The transaction in flight of each datastore, and the counter of the transactions.
+/// The transaction in flight of each datastore.
 #[derive(Default)]
 pub(super) struct Txns {
-    next: u64,
     flights: HashMap<String, Txn>,
 }
 
@@ -101,38 +106,37 @@ impl Txns {
     }
 }
 
-/// The request of `stage` to the owner `k`.
+/// The request of `stage` to the owner `k`. To take a change back is an `apply` with the
+/// two contents the other way.
 fn request(
     id: u64,
     hub: &str,
     stage: Stage,
     k: &Taker,
-    txn: u64,
     datastore: &str,
     timeout_ms: u64,
 ) -> Message {
-    let datastore = datastore.to_owned();
-    let (reg, changes) = (k.reg, k.changes.clone());
+    let (reg, datastore, path) = (k.reg, datastore.to_owned(), k.path.clone());
+    let (old, new) = match stage {
+        Stage::Check | Stage::Apply => (k.old.clone(), k.new.clone()),
+        Stage::Revert => (k.new.clone(), k.old.clone()),
+    };
     let op = match stage {
         Stage::Check => Operation::Check {
             reg,
-            txn,
             datastore,
+            path,
             timeout_ms,
-            changes,
+            old,
+            new,
         },
-        Stage::Apply => Operation::Apply {
+        Stage::Apply | Stage::Revert => Operation::Apply {
             reg,
-            txn,
             datastore,
+            path,
             timeout_ms,
-            changes,
-        },
-        Stage::Revert => Operation::Revert {
-            reg,
-            txn,
-            datastore,
-            timeout_ms,
+            old,
+            new,
         },
     };
     Message::Request {
@@ -215,15 +219,17 @@ impl Hub {
             let Ok(at) = Path::parse(&path::to_string(&shown)) else {
                 continue;
             };
-            let mut changes = deltas(schema, &at, value_at(&old, &at), value_at(&new, &at));
-            if changes.is_empty() {
+            // A mapping without members and without the tag of presence is an empty
+            // container without presence: that is no content.
+            let empty = |v: &Value| matches!(v, Value::Map(m) if m.is_empty());
+            let tagged = |v: Option<&Value>| {
+                v.map(|v| with_schema_tags(schema, &at, v))
+                    .filter(|v| !empty(v))
+            };
+            let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
+            // an owner whose content stays takes no part
+            if was == now {
                 continue;
-            }
-            // each path in the one form, as in a notice
-            for d in &mut changes {
-                if let Some(one) = canon::one_form(schema, &d.path) {
-                    d.path = one;
-                }
             }
             takers.push(Taker {
                 conn,
@@ -231,7 +237,9 @@ impl Hub {
                 priority: c.priority,
                 checks: c.checks,
                 applies: c.applies,
-                changes,
+                path: path::to_string(&shown),
+                old: was,
+                new: now,
                 asked: false,
                 applied: false,
                 gone: false,
@@ -241,7 +249,6 @@ impl Hub {
             return Ok(false);
         }
         let limit = self.txn_time(datastore, asks.timeout_ms)?;
-        let number = self.txns.next + 1;
         // An owner cannot read a message that is larger than the largest message of its
         // connection. The id and the time of the real request are not longer than these.
         for k in &takers {
@@ -249,16 +256,14 @@ impl Hub {
             let stages = [(Stage::Check, k.checks), (Stage::Apply, k.applies)];
             for (stage, _) in stages.into_iter().filter(|(_, on)| *on) {
                 let hub = &self.cfg.hub_id;
-                let m = request(u64::MAX, hub, stage, k, number, datastore, MAX_TIMEOUT_MS);
+                let m = request(u64::MAX, hub, stage, k, datastore, MAX_TIMEOUT_MS);
                 if m.to_bytes().len() > max {
                     let m = "the change is larger than the largest message of an owner";
                     return Err((Code::BadValue, m.to_owned()).into());
                 }
             }
         }
-        self.txns.next = number;
         let mut t = Txn {
-            number,
             client: asks,
             list: list.to_vec(),
             after: then,
@@ -292,7 +297,7 @@ impl Hub {
         let left = t.deadline.saturating_duration_since(now).as_millis();
         let left = u64::try_from(left).unwrap_or(u64::MAX).max(1);
         let k = &t.takers[i];
-        let m = request(id, &self.cfg.hub_id, stage, k, t.number, datastore, left);
+        let m = request(id, &self.cfg.hub_id, stage, k, datastore, left);
         self.send(out, k.conn, &m, now);
         t.waiting.insert(id, i);
     }
@@ -349,7 +354,7 @@ impl Hub {
     }
 
     /// The transaction fails with `fault`. The owners that did not answer give up their
-    /// requests. The owners that applied get `revert`, the lowest priority first.
+    /// requests. The owners that applied take the change back, the lowest priority first.
     fn txn_fail(
         &mut self,
         out: &mut Vec<Out>,
@@ -421,11 +426,8 @@ impl Hub {
         match (t.stage, result) {
             (Stage::Revert, r) => {
                 if let Err(f) = r {
-                    let n = t.number;
-                    log::warn!(
-                        "ydb hub: an owner did not revert transaction {n}: {}",
-                        f.message
-                    );
+                    let m = &f.message;
+                    log::warn!("ydb hub: an owner did not take a change back: {m}");
                 }
                 self.txn_go(out, &datastore, t, now);
             }

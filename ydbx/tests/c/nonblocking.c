@@ -71,7 +71,7 @@ static void refused(ydbx_peer *p, ydbx_request r, const char *code) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 10);
+    CHECK(ydbx_abi_version() == 11);
     ydbx_peer *p = join(argv[1], "p");
     ydbx_peer *ui = join(argv[1], "ui");
     uint64_t id = 0;

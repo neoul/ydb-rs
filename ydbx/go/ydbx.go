@@ -271,12 +271,13 @@ const (
 	// answer with Respond or RespondError. Only an owner with HandleRefresh gets it.
 	Refresh Kind = C.YDBX_EVENT_REFRESH
 	// Checked asks if a change at the path of the owner is good, before the datastore has
-	// it: Txn and Changes. Change nothing, and answer with Respond or RespondError. Only
+	// it: Old, New and Changes. Change nothing, and answer with Respond or RespondError. Only
 	// an owner with HandleCheck gets it (docs/transaction-design.md).
 	Checked Kind = C.YDBX_EVENT_CHECK
-	// Applied asks the owner to apply a change: Txn, Changes and Revert. Answer with
-	// Respond or RespondError. An error stops the change for all the owners. Only an
-	// owner with HandleApply gets it.
+	// Applied asks the owner to apply a change: Old, New and Changes. Answer with Respond
+	// or RespondError. An error stops the change for all the owners. If the change fails
+	// at another owner, a second event has Old and New the other way. Only an owner with
+	// HandleApply gets it.
 	Applied Kind = C.YDBX_EVENT_APPLY
 )
 
@@ -314,13 +315,13 @@ type Event struct {
 	// message, and the next part comes after it. The change is complete with the first
 	// event that has false here.
 	More bool
-	// Txn and Changes are of the kinds Checked and Applied: the number of the transaction
-	// in the hub, and the entries of the change.
-	Txn     uint64
-	Changes []Delta
-	// Revert is of the kind Applied: the owner takes back a change that it applied. The
-	// entries are in the reverse order, and Old and New of each entry are the other way.
-	Revert bool
+	// Old, New and Changes are of the kinds Checked and Applied. Old and New are the
+	// content at the path of the registration before and after the change, as YAML.
+	// HasOld and HasNew are false if there is no content. Changes are the differences of
+	// the two.
+	Old, New       string
+	HasOld, HasNew bool
+	Changes        []Delta
 }
 
 // RequestKind is what a Request of Start does.
@@ -537,7 +538,9 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
 				State: OwnerState(e.state),
 				More:  e.more != 0,
-				Txn:   uint64(e.txn), Changes: deltasOf(e), Revert: e.revert != 0,
+				Old:   C.GoString(e.old_yaml), HasOld: e.old_yaml != nil,
+				New: C.GoString(e.new_yaml), HasNew: e.new_yaml != nil,
+				Changes: deltasOf(e),
 			})
 		}
 		C.ydbx_events_free(out)

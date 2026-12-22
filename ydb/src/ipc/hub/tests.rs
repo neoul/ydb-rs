@@ -175,7 +175,7 @@ impl Sim {
             match o {
                 Out::Send(c, b) => {
                     let text = std::str::from_utf8(&b).unwrap();
-                    let m = Message::from_text(text, &Limits::default().with_tags())
+                    let m = Message::from_text(text, &Limits::default().with_owner_tags())
                         .unwrap_or_else(|e| panic!("hub sent {text:?}: {}", e.message));
                     self.inbox.entry(c).or_default().push_back(m);
                 }
