@@ -39,14 +39,15 @@ of ydb-stack.
 | D2 | the form of `old` and `new` | the content at `path`, with the `!ydb!` tags of the lists and the leaf-lists, as a `change` notice with `tags: true` has them. A missing field is "no content". |
 | D3 | a change that the hub takes back | `apply` with a new `id`, and `old` and `new` the other way. No field marks it. |
 | D4 | where the list of differences is made | in `Peer`, from the two tagged trees. `IncomingChange.changes` has it. The hub makes none. |
-| D5 | the rules of the list without a schema | a tagged list of the system: one entry for each list entry. A tagged leaf-list of the system: one entry for each value. A list or a leaf-list with a `user-` tag: one `modified` entry with the whole value. A mapping that is in one tree only: the entries of its members, or one entry for the mapping if it has no members. Other values: one entry. |
+| D5 | the rules of the list without a schema | a tagged list of the system: one entry for each list entry. A tagged leaf-list of the system: one entry for each value. A list or a leaf-list with a `user-` tag: one `modified` entry with the whole value. A mapping with the tag `!ydb!presence` that is in one tree only: one entry with its whole value. A mapping without a tag that is in one tree only: the entries of its members. Other values: one entry. |
 | D6 | the path of an entry | `path` of the request, then the names and the keys of the content. The order of the entries is as now. |
 | D7 | what a program gets | `old` and `new` as YAML without tags, and `changes`. `txn` and `revert` go away. |
 | D8 | `ypeer apply` | the command gets `old:` and `new:` on its input. A missing content has no line. `ypeer` prints `check` or `apply`. `YDB_REVERT` goes away. |
+| D10 | a container with presence | the hub puts the tag `!ydb!presence` on its mapping in `old` and `new`. It reads the schema for this. Only `check` and `apply` have this tag. The tree of the hub and the `change` notices do not get it. A program gets YAML without it. |
 | D9 | an owner whose two trees are equal | takes no part, as now for an empty change set |
 
-D5 changes one result. A presence container with members that is created was one entry. It
-becomes the entries of its members. `Peer` cannot tell it from a container without presence.
+With D10 the list of differences is the list that the hub makes now (owner, 2026-12-23: add the
+tag).
 
 ## Review focus
 
@@ -74,10 +75,9 @@ becomes the entries of its members. `Peer` cannot tell it from a container witho
 
 - [ ] **Step 1: write the tests.** Copy the cases of `ipc/hub/delta_tests.rs` to
   `ipc/delta_tests.rs`. Make each content with the store of the hub and its schema as now, and
-  call the new `deltas` without the schema. Each expected list is the list of the old function,
-  but for `a_presence_container_is_created_and_deleted_as_one_entry`. Replace it with
-  `a_mapping_in_one_tree_gives_the_entries_of_its_members` and
-  `a_mapping_without_members_in_one_tree_is_one_entry`. Add
+  call the new `deltas` without the schema. The content gets the tag of D10 from a helper that Task 2
+  moves into the hub. Each expected list is the list of the old function. Add
+  `a_mapping_without_a_tag_in_one_tree_gives_the_entries_of_its_members`,
   `a_user_ordered_list_that_changes_is_one_modified_entry`,
   `a_list_without_a_tag_that_changes_is_one_modified_entry` (the failure case: no keys), and
   `a_key_with_special_characters_gives_the_path_of_the_hub` (keys `a/b`, `x]y`, `it's`, `a b`),
@@ -117,7 +117,9 @@ becomes the entries of its members. `Peer` cannot tell it from a container witho
   `an_owner_whose_content_stays_gets_no_request`. Keep
   `a_change_larger_than_the_largest_message_of_an_owner_is_bad_value` with two large trees.
 - [ ] **Step 3: run** `cargo test -p ydb --lib hub::tests::txn`. Expected: it does not build.
-- [ ] **Step 4: change `op.rs` and `txn.rs`.** A `Taker` keeps `path`, `old` and `new` and no
+- [ ] **Step 4: change `wire.rs`, `op.rs` and `txn.rs`.** The codec accepts and writes the tag
+  `!ydb!presence` on a mapping, with a success and a failure test in `wire.rs` (the tag on a
+  list is refused). `ipc/hub/txn.rs` puts the tag on the two trees of each owner (D10). A `Taker` keeps `path`, `old` and `new` and no
   `changes`. An owner takes part if its two values are not equal. Remove `Txns::next`,
   `Txn::number` and `Operation::Revert`. The stage that takes a change back sends
   `Operation::Apply` with `old` and `new` the other way. Read the content with its tags. The
@@ -212,8 +214,7 @@ becomes the entries of its members. `Peer` cannot tell it from a container witho
 - [ ] **Step 1:** `ipc-design.md`: the table of the operations, "A change that the owners
   apply" with the fields of D1 and the rules of D5, and no `revert` and no `txn`.
 - [ ] **Step 2:** `transaction-design.md`: the status says "built". Add `path` to the message.
-  "Remaining work" loses what is built, and gets: a presence container with members that is
-  created gives the entries of its members.
+  "Remaining work" loses what is built.
 - [ ] **Step 3:** the other documents and the two `README.md`: each place that names `txn`,
   `revert` or the change set in a message.
 - [ ] **Step 4: run** `make check-docs`. Expected: all pass.
