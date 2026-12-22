@@ -187,13 +187,45 @@ Rules for each step:
 | Go (built) | `ydbx/go/` | package `ydbx` on `cgo`. One goroutine owns the peer on one OS thread, because the error detail is of the thread. Goroutines share the `Peer`, and it sends their requests one at a time. `Call` and `CallContext` do not make the others wait for a reply, and `Start` gives a channel for the reply. What arrives without a request is on the `Events()` channel. A failure is an `*Error` with `Code`, `ErrorTag` and `ErrorPath`, and `errors.Is` tells its kind. `CallContext` takes a `context.Context`: its deadline is the timeout, and a cancel also cancels a call that was sent. Tests with `go test -race`. | A program sets `CGO_LDFLAGS` to find `libydbx`. Go 1.27 is tested. |
 | Node (built) | `ydbx/node/` | TypeScript on `koffi`. Each peer lives in a worker thread, so no function blocks the event loop, and each function returns a `Promise`. The thread sends each request with `ydbx_start`, so the calls of one peer run at the same time. The thread waits in `poll(2)` on the fd and on a pipe that the main thread writes to. It does not use `koffi.node.poll`: with `koffi` 3.5.0, a thread that ends with such a watch open stops the process with a segmentation fault. Events come from `events()` or `nextEvent()`. An `AbortSignal` cancels a call. Tests with `node:test`. | `koffi` and TypeScript come from the npm registry. Node 24 on Linux with glibc is tested. |
 
+## The content of a change for a program
+
+Decided (owner, 2026-12-23), not built. Now a `check` or an `apply` gives a C program the two
+contents as YAML text (`old_yaml`, `new_yaml`) and the list of differences with values as text.
+A C program must read YAML itself to get a value. The aim is the form of the original libydb:
+a program writes with a format as `fprintf`, and reads values into its variables as `fscanf`.
+
+Two levels:
+
+1. In the ABI, without variable arguments: a handle of a tree for each content of an event, and
+   functions that read a value at a path below it. Each language can use this level.
+2. In each language, the form that fits the language.
+
+| Language | Write | Read in `check` and `apply` |
+|---|---|---|
+| C | `ydbx_printf(peer, datastore, "sys: {mtu: %u}", mtu)` | `ydbx_scanf(tree, "mtu: %u", &mtu)` |
+| C++ | the same format, or a value with its type at a path | `tree.get<std::uint32_t>("mtu")` |
+| Python | a `dict` in place of YAML text | `event.new["mtu"]`: a `dict` |
+| Go | a `struct` or a `map` | `event.New.Scan(&cfg)` with the tags of the `struct` |
+| Node | an object | `event.new.mtu`: an object |
+
+- The functions of C with a format are C code, because stable Rust cannot define a function
+  with variable arguments. They use the functions of level 1.
+- A function for each operation of an edit in one call: `ydbx_replace` and `ydbx_create` are
+  missing. `ydbx_merge`, `ydbx_delete` and `ydbx_remove` exist.
+- The YAML of a write can have the tags of a list and of a leaf-list. The hub reads them in an
+  `edit`. That the C functions pass them is not tested.
+
 ## Open questions
+
+- The grammar of the format of `ydbx_printf` and `ydbx_scanf`: which conversions, how a list
+  entry is named, and what a missing node gives.
 
 - How does a program get the library: a build from source, or binaries for some targets?
   A package for PyPI or npm needs binaries.
 
 ## Remaining work
 
+- "The content of a change for a program" is not built.
 - Node: for now the package is a sample in this repository (owner). Another project cannot
   install it, because Node does not run TypeScript under `node_modules`. A build step to
   JavaScript is a choice for later. It loads `libc.so.6`, so it needs Linux with

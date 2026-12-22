@@ -81,6 +81,49 @@ apply"). The reasons for their form:
   a container without it. Without the tag, a container with presence that is created is not an
   entry of its own.
 
+## The content for an owner with more than one path
+
+Decided (owner, 2026-12-23), not built. The paths of a registration are in
+[register-design.md](register-design.md) ("The paths of an owner that examines or applies").
+
+```yaml
+type: request
+id: 31
+op: apply                 # or check
+datastore: running
+reg: 1
+timeout_ms: 4000
+contents:
+  - path: "/if:interfaces/interface[name=eth0]/mtu"
+    old: 1500
+    new: 9000
+  - path: "/if:interfaces/interface[name=eth1]/ospf"
+    new: !ydb!presence {area: 0}
+```
+
+- `contents` has one entry for each node that a path of the registration matches and whose
+  content changes. An entry has the fixed path of the node, and `old` and `new` as now.
+- `contents` replaces `path`, `old` and `new` of the request. A registration with one fixed path
+  gets one entry. There is one form of the message.
+- The order of the entries is the order of the paths of the registration, then the order of the
+  content.
+- To take a change back, the hub sends the same entries with `old` and `new` the other way.
+- A registration takes part if it has one entry at least.
+- The limit of the size is for all entries together.
+- The list of differences of the library is that of all entries: the deleted entries first.
+- This is not the list of differences of approach 1. The program chooses the level. A program
+  that names a container or a list entry gets all of its content, also the members that did not
+  change. A program that names a leaf gets only the leaf.
+
+Approaches for a change of more than one node:
+
+| | Approach | Good | Bad |
+|---|---|---|---|
+| S | one request for each node | simple entries | The owner does not know where the change ends. It cannot examine a rule between two nodes, and an executor cannot run one batch for one `commit`. |
+| **T** | one request with a list of entries | one change is one request, as now | a new level in the message |
+
+The owner chose T (2026-12-23).
+
 ## What the hub does for one change
 
 No message shows this to a client.
@@ -118,6 +161,7 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
   the schema does not know. No tag marks them as one entry.
 - `Peer` gives an empty list of differences if it cannot read the `path` of a request. A correct
   hub sends no such path.
+- "The content for an owner with more than one path" is not built.
 - `check` and `apply` are not sent in parts. The `change` notices are
   ([ipc-design.md](ipc-design.md), "Content in parts").
 - An `apply` that takes a change back has no mark. If an owner needs one is not decided.

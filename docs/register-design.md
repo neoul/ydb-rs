@@ -135,6 +135,43 @@ If the datastore has `config_from` and the program gives `check` or `apply`, the
 the second registration to that datastore. So a program has one call for both arrangements.
 `Peer::claim`, `Peer::subscribe` and the functions like them in the bindings go away.
 
+## The paths of an owner that examines or applies
+
+Decided (owner, 2026-12-23), not built. Now an owner registration has one fixed path, and
+`check` and `apply` have all of the content at that path.
+
+An owner registration with `check` or `apply` can name more than one path, and a path can be a
+pattern.
+
+```yaml
+op: register
+reg: 1
+datastore: running
+paths:
+  - /if:interfaces/interface[name=*]/mtu
+  - /if:interfaces/interface[name=*]/ospf      # a container of this program in each interface
+roles: [owner]
+handles: [apply]
+```
+
+| Point | Decision |
+|---|---|
+| the reason | A program names only the nodes that it handles. The hub then sends only these nodes, and only those that change. A program that owns `/if:interfaces` gets the whole list two times for a change of one leaf. |
+| what a path names | a leaf, a container, a list, a list entry, or a leaf-list. The path does not have to end at a leaf. The content of a path is the node and all below it. |
+| the pattern | `*` for one level, and `[key=*]` for each entry of a list, as in a subscription. `**` is `bad_value`, because a path names the node and all below it. |
+| one change | The owner gets one `check` and one `apply` for one `edit` or `commit`, with one entry for each node that a path matches and that changes ([transaction-design.md](transaction-design.md)). So the owner knows where the change ends. |
+| two paths of one registration that can match the same node | `bad_value`. Example: `/a` and `/a/b`. |
+| an owner with a pattern and an owner with a fixed path at the same node | each takes part. The order is the order of `priority`, as in "More than one owner of a path". |
+| `path` | the short form of `paths` with one path |
+| `call` and state writes | An owner with a pattern takes them too (owner, 2026-12-23, as the plan reads the answer). The owner with the most exact path gets them: a fixed step comes before a pattern step, then the longer path, then `priority`. |
+
+Order of the work:
+
+1. `paths` and patterns for `check` and `apply`.
+2. `call` for an owner with a pattern.
+3. State writes for an owner with a pattern. This changes the rule of the longest prefix
+   ([ipc-design.md](ipc-design.md), "Ownership").
+
 ## Fields
 
 The aim is that a field has one meaning for all roles, and that few fields are for one role
@@ -211,7 +248,7 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 - No operation changes `priority`, `on_lost` or `refresh_ms` of an owner registration. A peer
   ends the registration and registers again, and the end follows `on_lost`. An update, or a
   `register` with the same `reg` and path as an update, is not decided.
-- An owner with a pattern as its path, for a program that applies only some leaves.
+- "The paths of an owner that examines or applies" is not built.
 - The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
   registration is not decided. An owner needs the handshake role provider now.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
