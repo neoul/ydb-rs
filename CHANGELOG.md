@@ -276,6 +276,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   message. `IncomingCall` has the field `reg`, and the events `YDBX_EVENT_CALL` and
   `YDBX_EVENT_REFRESH` have `reg` in C and in each package. `libydbx` and the C++ header use it
   to find the callback of the registration, and not the path of the call.
+- An event that is not of the kind owner has no owner state: `YDBX_OWNER_NONE` (0) in C,
+  `OwnerState::None` in C++ and `OwnerNone` in Go. `YDBX_OWNER_WAITING` is now 1 and
+  `YDBX_OWNER_FIRST` is 2.
 - Node: `register` with `local` resolves when the local data is complete. Before, it resolved
   at the reply of the hub.
 - **An owner with `refresh` in `handles` must give `refresh_ms`.** Without it the hub answers

@@ -262,7 +262,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           yaml: e.yaml,
           code: e.code ?? "",
           message: e.message ?? "",
-          state: kind === "owner" ? (OWNER_STATES[e.state] ?? null) : null,
+          state: OWNER_STATES[e.state] ?? null,
           more: e.more !== 0,
         });
       }

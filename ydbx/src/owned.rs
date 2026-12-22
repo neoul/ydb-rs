@@ -234,7 +234,11 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.kind = YDBX_EVENT_OWNER;
                 e.datastore = a.text(datastore);
                 e.path = a.text(path);
-                e.state = i32::from(*state == ydb::OwnerState::First);
+                // YDBX_OWNER_WAITING and YDBX_OWNER_FIRST. 0 is YDBX_OWNER_NONE.
+                e.state = match state {
+                    ydb::OwnerState::Waiting => 1,
+                    ydb::OwnerState::First => 2,
+                };
             }
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,

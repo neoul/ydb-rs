@@ -37,7 +37,8 @@ func TestAnOwnerAndASubscriber(t *testing.T) {
 	}
 	watch := register(t, ui, "/x/**", ydbx.Registration{Subscriber: true, NoInitial: true})
 	ok(t, p.Merge("main", "/x/y", "1"))
-	if e := next(t, ui, ydbx.Changed); e.Reg != watch || e.Path != "/x/y" {
+	// only an event of the kind Owner has a state
+	if e := next(t, ui, ydbx.Changed); e.Reg != watch || e.Path != "/x/y" || e.State != ydbx.OwnerNone {
 		t.Fatalf("%+v", e)
 	}
 	refused(t, ui.Merge("main", "/x/y", "2"), ydbx.ErrRemote, "not_owner")

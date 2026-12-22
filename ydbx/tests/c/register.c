@@ -78,6 +78,8 @@ int main(int argc, char **argv) {
     OK(ydbx_merge(p, "main", "/x/y", "1", 0));
     ydbx_event e = next(ui, YDBX_EVENT_CHANGE, &keep);
     CHECK(e.reg == watch && strcmp(e.path, "/x/y") == 0);
+    /* only an event of the kind owner has a state */
+    CHECK(e.state == YDBX_OWNER_NONE && YDBX_OWNER_NONE == 0);
     ydbx_events_free(keep);
     FAILS(ydbx_merge(ui, "main", "/x/y", "2", 0), YDBX_REMOTE, "not_owner");
 

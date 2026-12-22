@@ -238,14 +238,39 @@ impl Hub {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The subscription `sub` of `conn` to `pattern`, if the hub can accept it. This function
+    /// has each check of a subscription and changes nothing. So a caller can do other work
+    /// between the check and [`Hub::subscribe`], which cannot fail.
+    pub(super) fn checked_sub(
+        &self,
+        conn: u64,
+        sub: u64,
+        datastore: &str,
+        pattern: &str,
+        tags: bool,
+    ) -> Result<Sub, (Code, String)> {
+        self.known(datastore)?;
+        let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
+        self.in_schema(datastore, &pat)?;
+        if self.subs.has(conn, sub) {
+            return Err((Code::BadValue, format!("subscription {sub} exists")));
+        }
+        Ok(Sub {
+            conn,
+            id: sub,
+            datastore: datastore.to_owned(),
+            pattern: pat,
+            tags,
+        })
+    }
+
+    /// Add `entry`, which is from [`Hub::checked_sub`], and answer the request `id`.
+    /// `pattern` is the text of the pattern of the entry.
     pub(super) fn subscribe(
         &mut self,
         out: &mut Vec<Out>,
-        conn: u64,
         id: u64,
-        sub: u64,
-        datastore: &str,
+        entry: Sub,
         pattern: &str,
         options: SubOptions,
         now: Instant,
@@ -255,61 +280,42 @@ impl Hub {
             tags,
             schema,
         } = options;
-        let r = self.known(datastore).and_then(|_| {
-            let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
-            self.in_schema(datastore, &pat)?;
-            let entry = Sub {
-                conn,
-                id: sub,
-                datastore: datastore.to_owned(),
-                pattern: pat,
-                tags,
-            };
-            let root = entry.root();
-            if self.subs.add(entry) {
-                Ok(root)
-            } else {
-                Err((Code::BadValue, format!("subscription {sub} exists")))
+        let (conn, sub, root) = (entry.conn, entry.id, entry.root());
+        let datastore = &entry.datastore.clone();
+        self.subs.add(entry);
+        self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
+        if let Some(has) = schema {
+            self.send_subset(out, conn, sub, datastore, pattern, &has, now);
+        }
+        if initial {
+            let s = self.stores.get_mut(datastore).expect("known datastore");
+            if let Some(v) = s.get(&root) {
+                let v = if tags { s.tagged(&root, &v) } else { v };
+                let shown = self.shown(datastore, &root);
+                self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
             }
-        });
-        match r {
-            Err(e) => self.reply(out, conn, Some(id), Err(e), now),
-            Ok(root) => {
-                self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
-                if let Some(has) = schema {
-                    self.send_subset(out, conn, sub, datastore, pattern, &has, now);
-                }
-                if initial {
-                    let s = self.stores.get_mut(datastore).expect("known datastore");
-                    if let Some(v) = s.get(&root) {
-                        let v = if tags { s.tagged(&root, &v) } else { v };
-                        let shown = self.shown(datastore, &root);
-                        self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
-                    }
-                    // A new subscriber must learn which data is stale (the live
-                    // `stale` message reaches only those who subscribed before).
-                    for mark in s_marks(&self.stores, datastore, &root) {
-                        if self
-                            .subs
-                            .matching(datastore, &mark)
-                            .any(|s| s.conn == conn && s.id == sub)
-                        {
-                            let notice = Notice::Stale {
-                                datastore: datastore.to_owned(),
-                                path: self.shown(datastore, &mark),
-                            };
-                            let m = Message::Notify { reg: sub, notice };
-                            self.send(out, conn, &m, now);
-                        }
-                    }
-                    // the end of the content of now
-                    let synced = Message::Notify {
-                        reg: sub,
-                        notice: Notice::Synced,
+            // A new subscriber must learn which data is stale (the live
+            // `stale` message reaches only those who subscribed before).
+            for mark in s_marks(&self.stores, datastore, &root) {
+                if self
+                    .subs
+                    .matching(datastore, &mark)
+                    .any(|s| s.conn == conn && s.id == sub)
+                {
+                    let notice = Notice::Stale {
+                        datastore: datastore.to_owned(),
+                        path: self.shown(datastore, &mark),
                     };
-                    self.send(out, conn, &synced, now);
+                    let m = Message::Notify { reg: sub, notice };
+                    self.send(out, conn, &m, now);
                 }
             }
+            // the end of the content of now
+            let synced = Message::Notify {
+                reg: sub,
+                notice: Notice::Synced,
+            };
+            self.send(out, conn, &synced, now);
         }
     }
 
