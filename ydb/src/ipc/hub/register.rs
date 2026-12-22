@@ -29,6 +29,7 @@ impl Hub {
             reg,
             datastore,
             path,
+            more_paths,
             roles,
             handles,
             priority,
@@ -45,8 +46,30 @@ impl Hub {
         };
         let owner = roles.contains(&RegRole::Owner);
         let subscriber = roles.contains(&RegRole::Subscriber);
+        // An owner with more than one path, or with a pattern, only examines and applies.
+        if owner && (!more_paths.is_empty() || path::parse_path(&path).is_err()) {
+            let known = self.subs.has(conn, reg)
+                || self.owner_regs.registered(peer, reg).is_some()
+                || self.txns.registered(peer, reg);
+            let checked = match known {
+                true => Err(bad(format!("registration {reg} exists"))),
+                false => {
+                    let state = !on_lost.is_empty() || refresh_ms.is_some() || !preempt;
+                    let all = std::iter::once(&path).chain(&more_paths);
+                    self.paths_reg(
+                        peer, reg, &datastore, all, &roles, &handles, priority, state,
+                    )
+                }
+            };
+            let result = checked.map(|r| {
+                self.txns.add(r);
+                None
+            });
+            return self.reply(out, conn, Some(id), result, now);
+        }
         let checked = (|| {
-            if self.subs.has(conn, reg) || self.owner_regs.registered(peer, reg).is_some() {
+            let owned = self.owner_regs.registered(peer, reg).is_some();
+            if self.subs.has(conn, reg) || owned || self.txns.registered(peer, reg) {
                 return Err(bad(format!("registration {reg} exists")));
             }
             self.known(&datastore)?;
@@ -153,6 +176,69 @@ impl Hub {
         self.subscribe(out, id, sub, &path, options, now);
     }
 
+    /// The owner registration `reg` of `peer` with the paths `paths`, if it follows the rules
+    /// (docs/register-design.md). `state` tells that the request has a field for the data
+    /// of an owner.
+    #[allow(clippy::too_many_arguments)]
+    fn paths_reg<'p>(
+        &self,
+        peer: &str,
+        reg: u64,
+        datastore: &str,
+        paths: impl Iterator<Item = &'p String>,
+        roles: &[RegRole],
+        handles: &[Handle],
+        priority: i64,
+        state: bool,
+    ) -> Result<txn::PathsReg, Refusal> {
+        self.known(datastore)?;
+        let roles_of_peer = self.dir.get(peer).map(|r| &r.roles);
+        if !roles_of_peer.is_some_and(|r| r.contains(&Role::Provider)) {
+            return Err((Code::Denied, "the peer did not say it is a provider".into()));
+        }
+        let only = |h: &Handle| matches!(h, Handle::Check | Handle::Apply);
+        if roles.contains(&RegRole::Subscriber) || handles.is_empty() || !handles.iter().all(only) {
+            let m = "an owner with more than one path, or with a pattern, has the role \
+                     `owner` only, and `check` or `apply` in `handles` only";
+            return Err(bad(m));
+        }
+        if !(self.each_peer_writes(datastore) && self.schema_for(datastore).is_some()) {
+            let m = "`check` and `apply` in `handles` need a datastore with a schema \
+                     and the write permission `any`";
+            return Err(bad(m));
+        }
+        if state {
+            let m = "`refresh_ms`, `on_lost` and `preempt: false` are not for an owner that \
+                     only examines and applies";
+            return Err(bad(m));
+        }
+        let mut all: Vec<Vec<path::Seg>> = Vec::new();
+        for text in paths {
+            let pattern = path::parse_pattern(text).map_err(bad)?;
+            if pattern.contains(&path::Seg::Any) {
+                return Err(bad(format!(
+                    "`{text}`: `**` is not for an owner. A path names the node and all below it"
+                )));
+            }
+            self.in_schema(datastore, &pattern)?;
+            if all.iter().any(|p| nodes::overlap(p, &pattern)) {
+                return Err(bad(format!(
+                    "`{text}` can match a node of another path of the registration"
+                )));
+            }
+            all.push(pattern);
+        }
+        Ok(txn::PathsReg {
+            peer: peer.to_owned(),
+            datastore: datastore.to_owned(),
+            reg,
+            priority,
+            checks: handles.contains(&Handle::Check),
+            applies: handles.contains(&Handle::Apply),
+            paths: all,
+        })
+    }
+
     /// End the registration `reg` of the connection: its owner registration and its subscription.
     pub(super) fn unregister(
         &mut self,
@@ -162,6 +248,9 @@ impl Hub {
         reg: u64,
         now: Instant,
     ) -> Result<Vec<Held>, Refusal> {
+        if self.txns.unregister(peer, reg) {
+            return Ok(Vec::new());
+        }
         let subscribed = self.subs.remove(conn, reg);
         let owner_reg = self.owner_regs.registered(peer, reg);
         let at = owner_reg.map(|c| (c.datastore.clone(), path::to_string(&c.path)));

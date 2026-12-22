@@ -10,6 +10,16 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **An owner that examines or applies can name more than one path, and patterns**
+  (docs/register-design.md). `register` takes `paths`, a list of paths, in place of `path`. A path
+  of an owner with only `check` or `apply` in `handles` can have `*` and `[key=*]`. The hub
+  sends such an owner only the nodes that its paths match and that change. `**`, two paths that
+  can match the same node, and a `call` or `refresh` handle are `bad_value`.
+  `Registration::more_paths` of `Peer`, `more_paths` and `more_path_count` of
+  `ydbx_registration`, `Registration::more_paths` in C++, `more_paths=` in Python,
+  `Registration.MorePaths` in Go and `morePaths` in Node give the paths after the first one.
+  `ypeer apply PATH... COMMAND` takes more than one path.
+
 - **Python, Go and Node give the changes to examine and to apply** (docs/transaction-design.md).
   Python: `handles=["check", "apply"]`, the event kinds `"check"` and `"apply"`, `Event.old`,
   `Event.new`, `Event.changes` (a list of `Delta`), and `timeout=` of `Peer.edit` and
@@ -319,6 +329,15 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+
+- **`check` and `apply` have `contents`, a list of nodes** (docs/transaction-design.md), ABI 12.
+  Each entry has the `path` of one node and its `old` and `new` content. `contents` replaces
+  `path`, `old` and `new` of the request. An owner with one path without a pattern gets one
+  entry. `IncomingChange::contents` (a list of `ChangeContent`) replaces `old` and `new`. In
+  `libydbx`, `contents` and `content_count` of `ydbx_event` (`ydbx_change_content`) replace
+  `old_yaml` and `new_yaml`. C++: `Event::contents`. Python: `Event.contents`. Go:
+  `Event.Contents`. Node: `contents`. The input of the command of `ypeer apply` is a YAML list
+  with `path`, `old` and `new`.
 
 - **A request of `Peer.start` (Python) and `Peer.Start` (Go) for an edit or a commit has no time
   of 5 s.** Without a `timeout`, the owners have the time of the hub. In Python, the default

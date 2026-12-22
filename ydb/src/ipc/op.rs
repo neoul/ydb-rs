@@ -217,6 +217,9 @@ pub(crate) enum Operation {
         reg: u64,
         datastore: String,
         path: String,
+        /// The paths after the first one, for an owner that names more than one
+        /// (docs/register-design.md).
+        more_paths: Vec<String>,
         roles: Vec<Role>,
         /// The requests that the owner answers.
         handles: Vec<Handle>,
@@ -285,26 +288,22 @@ pub(crate) enum Operation {
         /// As `timeout_ms` of an `edit`.
         timeout_ms: Option<u64>,
     },
-    /// The hub asks an owner to examine a change: the content at `path`, the path of the
-    /// registration `reg`, before and after it. A content that is missing is no content.
-    /// The owner changes nothing (docs/transaction-design.md). Only the hub sends it.
+    /// The hub asks an owner to examine a change: the content of each node that a path of
+    /// the registration `reg` matches, before and after it. The owner changes nothing
+    /// (docs/transaction-design.md). Only the hub sends it.
     Check {
         reg: u64,
         datastore: String,
-        path: String,
         timeout_ms: u64,
-        old: Option<Value>,
-        new: Option<Value>,
+        contents: Vec<Content>,
     },
     /// The hub asks an owner to apply a change. To take a change back, the hub sends the
-    /// two contents the other way.
+    /// two contents of each entry the other way.
     Apply {
         reg: u64,
         datastore: String,
-        path: String,
         timeout_ms: u64,
-        old: Option<Value>,
-        new: Option<Value>,
+        contents: Vec<Content>,
     },
     /// Give the candidate the content of its `commit_to` again (§8.3.4.2).
     Discard { datastore: String },
@@ -378,16 +377,59 @@ fn change_from(v: &Value) -> Result<Change, String> {
     })
 }
 
-/// The path, the old and the new content of a `check` or an `apply`. One content at the
-/// least is there.
-fn contents_from(v: &Value) -> Result<(String, Option<Value>, Option<Value>), String> {
-    let path = text(v, "path")?;
-    parse_path(&path)?;
-    let (old, new) = (v.get("old").cloned(), v.get("new").cloned());
-    if old.is_none() && new.is_none() {
-        return Err("`old` or `new` must be there".into());
+/// One node of a `check` or of an `apply`: its path, and its content before and after the
+/// change. A content that is missing is no content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Content {
+    pub path: String,
+    pub old: Option<Value>,
+    pub new: Option<Value>,
+}
+
+/// The entries of a `check` or an `apply`: one at the least, each with a path and one
+/// content at the least.
+fn contents_from(v: &Value) -> Result<Vec<Content>, String> {
+    let Some(Value::List(list)) = v.get("contents") else {
+        return Err("`contents` must be a list".into());
+    };
+    if list.is_empty() {
+        return Err("`contents` needs one entry or more".into());
     }
-    Ok((path, old, new))
+    let one = |e: &Value| {
+        let path = text(e, "path")?;
+        parse_path(&path)?;
+        let (old, new) = (e.get("old").cloned(), e.get("new").cloned());
+        if old.is_none() && new.is_none() {
+            return Err("`old` or `new` must be there".to_owned());
+        }
+        Ok(Content { path, old, new })
+    };
+    list.iter().map(one).collect()
+}
+
+/// The paths of a `register`: `path`, or the list `paths` with one path or more.
+fn paths_from(v: &Value) -> Result<(String, Vec<String>), String> {
+    let Some(list) = v.get("paths") else {
+        return Ok((text(v, "path")?, Vec::new()));
+    };
+    if v.get("path").is_some() {
+        return Err("`path` and `paths` are not for one request".into());
+    }
+    let Value::List(list) = list else {
+        return Err("`paths` must be a list".into());
+    };
+    let one = |p: &Value| {
+        p.as_str()
+            .map(str::to_owned)
+            .ok_or("a path of `paths` must be a text")
+    };
+    let mut all = list
+        .iter()
+        .map(one)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter();
+    let first = all.next().ok_or("`paths` needs one path or more")?;
+    Ok((first, all.collect()))
 }
 
 pub(super) fn s(k: &str, v: impl ToString) -> (String, Value) {
@@ -462,10 +504,12 @@ impl Operation {
                 if on_lost.iter().filter(|m| **m != LostMark::Refuse).count() > 1 {
                     return Err("`on_lost` has one of remove, stale and keep".into());
                 }
+                let (path, more_paths) = paths_from(v)?;
                 Operation::Register {
                     reg: num(v, "reg")?,
                     datastore: datastore()?,
-                    path: path()?,
+                    path,
+                    more_paths,
                     roles,
                     handles: names(v, "handles", &HANDLES)?,
                     priority: signed(v, "priority")?.unwrap_or(0),
@@ -545,28 +589,18 @@ impl Operation {
                 datastore: datastore()?,
                 timeout_ms: opt_num(v, "timeout_ms")?,
             },
-            "check" => {
-                let (path, old, new) = contents_from(v)?;
-                Operation::Check {
-                    reg: num(v, "reg")?,
-                    datastore: datastore()?,
-                    path,
-                    timeout_ms: num(v, "timeout_ms")?,
-                    old,
-                    new,
-                }
-            }
-            "apply" => {
-                let (path, old, new) = contents_from(v)?;
-                Operation::Apply {
-                    reg: num(v, "reg")?,
-                    datastore: datastore()?,
-                    path,
-                    timeout_ms: num(v, "timeout_ms")?,
-                    old,
-                    new,
-                }
-            }
+            "check" => Operation::Check {
+                reg: num(v, "reg")?,
+                datastore: datastore()?,
+                timeout_ms: num(v, "timeout_ms")?,
+                contents: contents_from(v)?,
+            },
+            "apply" => Operation::Apply {
+                reg: num(v, "reg")?,
+                datastore: datastore()?,
+                timeout_ms: num(v, "timeout_ms")?,
+                contents: contents_from(v)?,
+            },
             "discard" => Operation::Discard {
                 datastore: datastore()?,
             },
@@ -620,6 +654,7 @@ impl Operation {
                 reg,
                 datastore,
                 path,
+                more_paths,
                 roles,
                 handles,
                 priority,
@@ -632,7 +667,14 @@ impl Operation {
                 schema,
             } => {
                 m.push(s("reg", reg));
-                at(m, datastore, path);
+                if more_paths.is_empty() {
+                    at(m, datastore, path);
+                } else {
+                    m.push(s("datastore", datastore));
+                    let all = std::iter::once(path).chain(more_paths);
+                    let all = all.map(|p| Value::scalar(p.as_str())).collect();
+                    m.push(("paths".into(), Value::List(all)));
+                }
                 write_names(m, "roles", &ROLES, roles);
                 // the defaults are not written
                 if !handles.is_empty() {
@@ -746,25 +788,28 @@ impl Operation {
             Operation::Check {
                 reg,
                 datastore,
-                path,
                 timeout_ms,
-                old,
-                new,
+                contents,
             }
             | Operation::Apply {
                 reg,
                 datastore,
-                path,
                 timeout_ms,
-                old,
-                new,
+                contents,
             } => {
                 m.push(s("reg", reg));
                 m.push(s("datastore", datastore));
-                m.push(s("path", path));
                 m.push(s("timeout_ms", timeout_ms));
-                m.extend(old.clone().map(|v| ("old".to_owned(), v)));
-                m.extend(new.clone().map(|v| ("new".to_owned(), v)));
+                let one = |c: &Content| {
+                    let mut e = vec![s("path", &c.path)];
+                    e.extend(c.old.clone().map(|v| ("old".to_owned(), v)));
+                    e.extend(c.new.clone().map(|v| ("new".to_owned(), v)));
+                    Value::Map(e)
+                };
+                m.push((
+                    "contents".into(),
+                    Value::List(contents.iter().map(one).collect()),
+                ));
             }
             Operation::Lock { datastore }
             | Operation::Unlock { datastore }

@@ -189,8 +189,10 @@ Rules for each step:
 
 ## The content of a change for a program
 
-Decided (owner, 2026-12-23), not built. Now a `check` or an `apply` gives a C program the two
-contents as YAML text (`old_yaml`, `new_yaml`) and the list of differences with values as text.
+Decided (owner, 2026-12-23), not built. Now a `check` or an `apply` gives a C program the
+nodes that change (`contents`, each with `path`, `old_yaml` and `new_yaml` as YAML text) and
+the list of differences with values as text. `ydbx_registration` has `more_paths` for an owner
+with more than one path (ABI 12).
 A C program must read YAML itself to get a value. The aim is the form of the original libydb:
 a program writes with a format as `fprintf`, and reads values into its variables as `fscanf`.
 

@@ -13,7 +13,7 @@ import ydbx
 ROOT = Path(__file__).resolve().parents[2]
 
 MODULE = """module s { namespace "urn:s"; prefix s;
-  container sys { leaf host { type string; } } }
+  container sys { leaf host { type string; } leaf note { type string; } } }
 """
 
 

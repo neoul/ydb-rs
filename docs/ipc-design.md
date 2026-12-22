@@ -158,14 +158,14 @@ a lock or the registration of an owner ends.
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version`, `before`, `timeout_ms` | optional | hub | both |
-| `register` | `reg`, `datastore`, `path`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
+| `register` | `reg`, `datastore`, `path` or `paths`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
 | `unregister` | `reg` | optional | hub | both |
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | both |
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
 | `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | `owner` |
 | `lock`, `unlock` | `datastore` | needed | hub | `any` |
-| `check`, `apply` | `datastore`, `reg`, `path`, `timeout_ms`, `old`, `new` | needed | owner of the path, to the hub | `any`, with a schema |
+| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `contents` | needed | owner of the path, to the hub | `any`, with a schema |
 | `commit` | `datastore`, `timeout_ms` | needed | hub | `any` (a candidate) |
 | `discard` | `datastore` | needed | hub | `any` (a candidate) |
 | `validate` | `datastore` | needed | hub | both, with a schema |
@@ -364,6 +364,7 @@ priority: 10
 | Field | Values | For | Meaning |
 |---|---|---|---|
 | `reg` | a number | all | the number of the registration. Each notification of it has this number, and `unregister` takes it. |
+| `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. More than one path is only for an owner that examines or applies (below). |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
 | `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
 | `priority` | a number, default 0 | `owner` | the higher value owns the data ("Ownership") |
@@ -376,6 +377,12 @@ priority: 10
 
 - With `owner`, the path is one fixed path. The peer has the handshake role provider (`denied`
   if not).
+- An owner with only `check` or `apply` in `handles` can have more than one path, and `*` and
+  `[key=*]` in a path. It has the role `owner` only. `**`, two paths that can match the same
+  node, a path that the schema does not have, and the fields `on_lost`, `refresh_ms` and
+  `preempt: false` are `bad_value`. Such an owner gets only the nodes that its paths match and
+  that change ("A change that the owners apply"). It gets no `call`, and it does not own the
+  data of its paths.
 - In a datastore with the write permission `owner`, the owner writes the data at its path. In a
   datastore with the write permission `any`, each peer writes the data. The owner there answers
   `call`, `check` and `apply`. It gets no notice `owner`, and its end changes no data.
@@ -424,27 +431,50 @@ op: apply               # or check
 from: yhub
 datastore: running
 reg: 1                  # the registration of the owner
-path: /if:interfaces    # the path of the registration
 timeout_ms: 4000
-old:                    # the content at the path before the change
-  interface: !ydb!list:name
-    - {name: eth0, mtu: 1500}
-    - {name: eth1, mtu: 1500}
-new:                    # the content at the path after the change
-  interface: !ydb!list:name
-    - {name: eth0, mtu: 9000, enabled: true}
+contents:               # the nodes of the registration that change
+  - path: /if:interfaces
+    old:                # the content of the node before the change
+      interface: !ydb!list:name
+        - {name: eth0, mtu: 1500}
+        - {name: eth1, mtu: 1500}
+    new:                # the content of the node after the change
+      interface: !ydb!list:name
+        - {name: eth0, mtu: 9000, enabled: true}
 ```
 
-| Field | Meaning |
+An owner with the paths `/if:interfaces/interface[name=*]/mtu` and
+`/if:interfaces/interface[name=*]/ospf` gets this for a change of two interfaces:
+
+```yaml
+contents:
+  - path: "/if:interfaces/interface[name=eth0]/mtu"
+    old: 1500
+    new: 9000
+  - path: "/if:interfaces/interface[name=eth1]/ospf"
+    new: !ydb!presence {area: 0}
+```
+
+| Field of an entry of `contents` | Meaning |
 |---|---|
-| `path` | the path of the registration, in the form of a notice. `old` and `new` are the content at this path. |
-| `old` | the content before the change. Missing if the path had no content. |
-| `new` | the content after the change. Missing if the path has no content after it. |
+| `path` | the path of one node, without a pattern, in the form of a notice |
+| `old` | the content of the node before the change. Missing if the node had no content. |
+| `new` | the content of the node after the change. Missing if the node has no content after it. |
+
+- `contents` has one entry for each node that a path of the registration matches and whose
+  content changes. A registration with one path without a pattern gets one entry. A request has
+  one entry at least.
+- The content of a node is the node and all below it. An owner of a list entry gets the whole
+  entry, also the members that did not change. An owner of a leaf gets only the leaf.
+- The order of the entries is the order of the paths of the registration. For one path, the
+  nodes of the new content come first, then the nodes that only the old content has.
+- `*` matches each member of a container and each entry of a list. It does not match the values
+  of a leaf-list: the leaf-list is the node.
 
 - `check` asks the owner to examine the change. `apply` asks it to apply the change. An owner
-  with `check` and `apply` gets the two contents in each of the two requests.
-- To take a change back, the hub sends `apply` with a new `id` and with `old` and `new` the other
-  way. There is no other request and no mark for it. An owner needs no memory of a change.
+  with `check` and `apply` gets the same entries in each of the two requests.
+- To take a change back, the hub sends `apply` with a new `id` and with `old` and `new` of each
+  entry the other way. There is no other request and no mark for it. An owner needs no memory of a change.
 - The two contents have the values that the datastore has. A leaf with the value of its default
   is there only if the datastore holds it.
 - A container without presence that has no members is no content, and so is a list or a
@@ -458,8 +488,9 @@ new:                    # the content at the path after the change
   and of a leaf-list, and `!ydb!presence` on a container with presence. Only `check` and `apply`
   have the tag `!ydb!presence`. In an `edit` it is `bad_request`.
 
-Who takes part: each owner registration with `check` or `apply` in `handles` whose path is at,
-above or below a path of the entries of the `edit`, and whose two contents are not equal. The
+Who takes part: each owner registration with `check` or `apply` in `handles` that has one node
+at least whose two contents are not equal. A registration with paths and a registration with
+one path at the same node each take part, in the order of `priority`. The
 peer that sends the change takes no part. If no owner takes part, the `edit` works as it does
 without owners, with the same messages.
 
@@ -494,9 +525,10 @@ The order of one change:
 - The change does not stop when the connection of the client ends. No reply goes out.
 - A reply that comes after the end of the change is dropped.
 
-`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`: `old`
-and `new` as YAML without tags, and `changes`, the list of differences of the two. `Peer` makes
-the list from the tags, without a schema. The program answers with `Peer::respond` or
+`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`:
+`contents`, a list of `ChangeContent` with `path`, and `old` and `new` as YAML without tags,
+and `changes`, the list of differences of all the nodes. `Peer` makes the list from the tags,
+without a schema. `Registration::more_paths` gives the paths after the first one. The program answers with `Peer::respond` or
 `Peer::respond_error`.
 
 The list of differences (`changes`, a list of `Delta`):
@@ -517,8 +549,9 @@ The list of differences (`changes`, a list of `Delta`):
   an upper node before a lower node. The nodes of one level come in the order of their names,
   not in the order of the schema.
 
-`ypeer apply PATH COMMAND [--check COMMAND]` runs a command for each request. The input of the
-command is YAML with `old` and `new`, without tags.
+`ypeer apply PATH... COMMAND [--check COMMAND]` runs a command for each request. The last
+argument is the command, and each argument before it is a path. The input of the command is a
+YAML list with `path`, `old` and `new` for each node, without tags.
 
 ## Ownership
 

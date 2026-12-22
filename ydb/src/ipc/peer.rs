@@ -196,16 +196,26 @@ pub struct Delta {
 /// (docs/transaction-design.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IncomingChange {
-    /// The request to answer. Its `path` is the path of the registration.
+    /// The request to answer. Its `path` is the first path of the registration.
     pub request: IncomingCall,
-    /// The content at the path of the registration before the change, as YAML. `None` is
-    /// no content.
-    pub old: Option<String>,
-    /// The content there after the change, as YAML. `None` is no content.
-    pub new: Option<String>,
-    /// The differences between `old` and `new`, which the library computes: the entries
-    /// that delete first, a lower node before an upper node, then the other entries.
+    /// The nodes that the paths of the registration match and that change. A registration
+    /// with one path without a pattern gives one node.
+    pub contents: Vec<ChangeContent>,
+    /// The differences of all the nodes, which the library computes: the entries that
+    /// delete first, a lower node before an upper node, then the other entries.
     pub changes: Vec<Delta>,
+}
+
+/// One node of a change, with its content before and after the change. To take a change
+/// back, the hub sends the two contents the other way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeContent {
+    /// The path of the node, in the form of a notice.
+    pub path: String,
+    /// The content before the change, as YAML. `None` is no content.
+    pub old: Option<String>,
+    /// The content after the change, as YAML. `None` is no content.
+    pub new: Option<String>,
 }
 
 /// What the hub sends that no call was waiting for.
@@ -328,6 +338,10 @@ pub struct Registration {
     pub owner: bool,
     /// The requests that the owner answers.
     pub handles: Vec<Handle>,
+    /// More paths of an owner that only examines and applies. Such an owner can also have
+    /// `[key=*]` and `*` in a path. It gets only the nodes that its paths match and that
+    /// change (docs/register-design.md).
+    pub more_paths: Vec<String>,
     /// Of the owners of a path, the higher priority owns the data.
     pub priority: i64,
     /// What the hub does with the data when the owner is lost.
@@ -356,6 +370,7 @@ impl Default for Registration {
             subscriber: false,
             owner: false,
             handles: Vec::new(),
+            more_paths: Vec::new(),
             priority: 0,
             on_lost: OnLost::Stale,
             preempt: true,
@@ -598,6 +613,7 @@ impl RegRecord {
             reg: self.reg,
             datastore: self.datastore.clone(),
             path: self.path.clone(),
+            more_paths: r.more_paths.clone(),
             roles,
             handles: r.handles.iter().map(handle).collect(),
             priority: r.priority,
@@ -1973,27 +1989,28 @@ impl Peer {
         let (Operation::Check {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         }
         | Operation::Apply {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         }) = op
         else {
             return None;
         };
-        // the entries have the path of the hub, and the request that of the registration
-        let changes = match crate::Path::parse(&path) {
-            Ok(at) => deltas_of(&delta::deltas(&at, old.as_ref(), new.as_ref())),
-            Err(_) => Vec::new(),
-        };
+        // the differences of all the nodes: the entries that delete come first
+        let mut found = Vec::new();
+        for c in &contents {
+            if let Ok(at) = crate::Path::parse(&c.path) {
+                found.extend(delta::deltas(&at, c.old.as_ref(), c.new.as_ref()));
+            }
+        }
+        let deleted = |d: &delta::Delta| d.op != delta::DeltaOp::Deleted;
+        found.sort_by_key(deleted);
+        let changes = deltas_of(&found);
         let registered = self.regs.iter().find(|r| r.reg == reg);
         let request = IncomingCall {
             from,
@@ -2007,8 +2024,14 @@ impl Peer {
         self.calls.push((request.from.clone(), id));
         let change = IncomingChange {
             request,
-            old: content_yaml(&old),
-            new: content_yaml(&new),
+            contents: contents
+                .iter()
+                .map(|c| ChangeContent {
+                    path: c.path.clone(),
+                    old: content_yaml(&c.old),
+                    new: content_yaml(&c.new),
+                })
+                .collect(),
             changes,
         };
         Some(match check {

@@ -12,10 +12,10 @@ from hub import HubTest
 class Owner:
     """An owner of /sys in `running` in its own thread, and what it got."""
 
-    def __init__(self, test, name, handles, priority=0):
+    def __init__(self, test, name, handles, priority=0, path="/sys", more_paths=()):
         self.peer = test.peer(name)
-        self.reg = self.peer.register("running", "/sys", owner=True, handles=handles,
-                                      priority=priority)
+        self.reg = self.peer.register("running", path, owner=True, handles=handles,
+                                      priority=priority, more_paths=more_paths)
         self.refuse, self.slow, self.stop = False, 0.0, False
         self.got = []
         self.thread = threading.Thread(target=self.run)
@@ -60,7 +60,7 @@ class ApplyTest(HubTest):
         self.assertEqual((e.kind, e.reg, e.datastore, e.path), ("apply", a.reg, "running", "/sys"))
         self.assertTrue(e.timeout_ms > 0 and e.sender)
         # the path had no content before
-        self.assertEqual((e.old, e.new.strip()), (None, "host: r1"))
+        self.assertEqual((e.contents[0].old, e.contents[0].new.strip()), (None, "host: r1"))
         self.assertEqual(len(e.changes), 1)
         d = e.changes[0]
         self.assertIsInstance(d, ydbx.Delta)
@@ -70,13 +70,13 @@ class ApplyTest(HubTest):
         d = a.got[-1].changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new.strip()), ("modified", "r1", "r2"))
         e = a.got[-1]
-        self.assertEqual((e.old.strip(), e.new.strip()), ("host: r1", "host: r2"))
+        self.assertEqual((e.contents[0].old.strip(), e.contents[0].new.strip()), ("host: r1", "host: r2"))
         ui.remove("running", "/sys/host")
         d = a.got[-1].changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new), ("deleted", "r2", None))
         # and it has none after
         e = a.got[-1]
-        self.assertEqual((e.old.strip(), e.new), ("host: r2", None))
+        self.assertEqual((e.contents[0].old.strip(), e.contents[0].new), ("host: r2", None))
 
     def test_an_error_of_an_applier_is_the_error_of_the_edit_and_the_others_take_it_back(self):
         ui = self.peer("ui")
@@ -91,12 +91,31 @@ class ApplyTest(HubTest):
         # a second apply, with the two contents the other way
         self.assertTrue(a.wait("apply", 3))
         first, e = a.got[-2], a.got[-1]
-        self.assertEqual((e.old, e.new), (first.new, first.old))
-        self.assertEqual((e.old.strip(), e.new.strip()), ("host: r3", "host: r2"))
+        self.assertEqual((e.contents[0].old, e.contents[0].new), (first.contents[0].new, first.contents[0].old))
+        self.assertEqual((e.contents[0].old.strip(), e.contents[0].new.strip()), ("host: r3", "host: r2"))
         d = e.changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new.strip()), ("modified", "r3", "r2"))
         self.assertEqual(b.count("apply"), 2)
         self.assertEqual(self.host(ui), "r2")
+
+    def test_an_owner_with_paths_gets_only_the_nodes_that_change(self):
+        ui = self.peer("ui")
+        two = Owner(self, "two", ["apply"], path="/sys/host", more_paths=["/sys/note"])
+        each = Owner(self, "each", ["apply"], path="/sys/*")
+        ui.merge("running", "/sys", "{host: r1, note: n1}")
+        self.assertTrue(two.wait("apply", 1) and each.wait("apply", 1))
+        for owner in (two, each):
+            nodes = [(c.path, c.old, c.new.strip()) for c in owner.got[-1].contents]
+            self.assertEqual(nodes, [("/s:sys/host", None, "r1"), ("/s:sys/note", None, "n1")])
+        ui.merge("running", "/sys/note", "n2")
+        self.assertTrue(two.wait("apply", 2))
+        nodes = [(c.path, c.old.strip(), c.new.strip()) for c in two.got[-1].contents]
+        self.assertEqual(nodes, [("/s:sys/note", "n1", "n2")])
+        # two paths that can match one node
+        with self.assertRaises(ydbx.Remote) as raised:
+            ui.register("running", "/sys/host", owner=True, handles=["apply"],
+                        more_paths=["/sys"])
+        self.assertEqual(raised.exception.code, "bad_value")
 
     def test_an_owner_that_examines_ends_the_edit_before_an_apply(self):
         ui = self.peer("ui")
@@ -110,7 +129,7 @@ class ApplyTest(HubTest):
         c.refuse = False
         ui.merge("running", "/sys/host", "r1")
         self.assertEqual((c.count("check"), c.count("apply"), a.count("apply")), (2, 0, 1))
-        self.assertEqual((c.got[-1].old, c.got[-1].new), (a.got[-1].old, a.got[-1].new))
+        self.assertEqual((c.got[-1].contents[0].old, c.got[-1].contents[0].new), (a.got[-1].contents[0].old, a.got[-1].contents[0].new))
 
     def test_an_edit_and_a_commit_take_the_time_that_the_owners_have(self):
         ui = self.peer("ui")

@@ -26,6 +26,10 @@ export interface Registration {
   // With the handle "refresh": a get asks the owner for fresh data at most once in this
   // time (docs/pull-read-design.md). An owner with "refresh" must give it (1 or more).
   refreshMs?: number;
+  // More paths of an owner that only has the handle "check" or "apply". Such an owner can
+  // also have `[key=*]` and `*` in a path. It gets only the nodes that its paths match and
+  // that change (docs/register-design.md).
+  morePaths?: string[];
   // A subscriber: the content of now comes first, then "synced". Default true.
   initial?: boolean;
   // A subscriber: the peer keeps what the pattern matches, for read().
@@ -102,6 +106,14 @@ export interface Delta {
   new: string | null; // the value after the change. null for "deleted"
 }
 
+// One node of a change that an owner examines or applies, with its content before and
+// after the change. null is no content.
+export interface ChangeContent {
+  path: string;
+  old: string | null;
+  new: string | null;
+}
+
 export interface Change {
   op: Op;
   path: string;
@@ -134,11 +146,11 @@ export interface Event {
   // and the next part comes after it. The change is complete with the first event that
   // has false here.
   more: boolean;
-  // of the kinds "check" and "apply": the content at the path of the registration before
-  // and after the change (null is no content), and the differences of the two. If a change
-  // fails at another owner, a second "apply" has `old` and `new` the other way.
-  old: string | null;
-  new: string | null;
+  // of the kinds "check" and "apply": the nodes that the path of the registration matches
+  // and that change, and the differences of all the nodes. A path without a pattern gives
+  // one node. If a change fails at another owner, a second "apply" has `old` and `new` of
+  // each node the other way.
+  contents: ChangeContent[];
   changes: Delta[];
 }
 

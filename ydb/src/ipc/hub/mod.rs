@@ -13,6 +13,7 @@ mod hold;
 mod io;
 mod library;
 mod lock;
+mod nodes;
 mod operation;
 pub(crate) mod owner_regs;
 mod ownership;
@@ -112,7 +113,7 @@ pub(crate) enum Arrived {
     /// The bytes of the message.
     Bytes(Vec<u8>),
     /// A message after the handshake that [`read_message`] read.
-    Read(Result<Message, (ErrorCode, String)>),
+    Read(Box<Result<Message, (ErrorCode, String)>>),
 }
 
 /// The send queue of a connection holds this number of messages of the `max_frame` of the
@@ -504,7 +505,7 @@ impl Hub {
         self.asked = None;
         let out = match message {
             Arrived::Bytes(bytes) => self.message_now(conn, &bytes, None, now),
-            Arrived::Read(read) => self.message_now(conn, &[], Some(read), now),
+            Arrived::Read(read) => self.message_now(conn, &[], Some(*read), now),
         };
         self.pass(out)
     }
@@ -816,6 +817,7 @@ impl Hub {
         self.refresh_peer_closed(&mut out, conn, &peer, now);
         self.txn_peer_closed(&mut out, conn, now);
         let before = self.holders_for(&peer);
+        self.txns.remove_peer(&peer);
         let owner_regs = self.owner_regs.remove_peer(&peer);
         self.released(&mut out, owner_regs, now);
         self.tell_owners(&mut out, before, now);

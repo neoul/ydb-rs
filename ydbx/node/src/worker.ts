@@ -107,6 +107,10 @@ function fields(op: string, args: any[]): Record<string, unknown> {
       }
       const onLost = r.onLost ?? "stale";
       position(ON_LOST, onLost);
+      if (r.morePaths !== undefined && !Array.isArray(r.morePaths)) {
+        throw invalid("morePaths must be a list of paths");
+      }
+      const morePaths = (r.morePaths ?? []).map(text);
       return {
         datastore: text(datastore),
         path: text(path),
@@ -117,6 +121,8 @@ function fields(op: string, args: any[]): Record<string, unknown> {
           on_lost: onLost,
           flags: (r.local ? 2 : 0) | (r.initial === false ? 4 : 0) | (r.preempt === false ? 8 : 0),
           refresh_ms: count(r.refreshMs ?? 0),
+          more_paths: morePaths.length > 0 ? morePaths : null,
+          more_path_count: morePaths.length,
         },
       };
     }
@@ -266,8 +272,11 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           message: e.message ?? "",
           state: OWNER_STATES[e.state] ?? null,
           more: e.more !== 0,
-          old: e.old_yaml,
-          new: e.new_yaml,
+          contents: array(e.contents, "ydbx_change_content", e.content_count).map((c) => ({
+            path: c.path ?? "",
+            old: c.old_yaml,
+            new: c.new_yaml,
+          })),
           changes: array(e.deltas, "ydbx_delta", e.delta_count).map((d) => ({
             op: DELTA_OPS[d.op]!,
             path: d.path ?? "",

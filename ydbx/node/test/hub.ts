@@ -9,7 +9,7 @@ import type { TestContext } from "node:test";
 import { Peer, type Event, type Options } from "../src/index.ts";
 
 const MODULE = `module s { namespace "urn:s"; prefix s;
-  container sys { leaf host { type string; } } }
+  container sys { leaf host { type string; } leaf note { type string; } } }
 `;
 
 let hubs = 0;

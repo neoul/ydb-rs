@@ -75,6 +75,7 @@ fn own(o: Own) -> Operation {
         reg: reg_of(&o.datastore, &o.path),
         datastore: o.datastore,
         path: o.path,
+        more_paths: Vec::new(),
         roles: vec![RegRole::Owner],
         handles,
         priority: o.priority,
@@ -112,6 +113,7 @@ fn watch(
         reg: 0,
         datastore: datastore.into(),
         path: pattern.into(),
+        more_paths: Vec::new(),
         roles: vec![RegRole::Subscriber],
         handles: vec![],
         priority: 0,
@@ -206,7 +208,7 @@ impl Sim {
         // as a thread for the sockets does it
         let outs = match self.active.get(&c) {
             Some(max) => {
-                let read = Arrived::Read(read_message(bytes, *max));
+                let read = Arrived::Read(Box::new(read_message(bytes, *max)));
                 self.hub.arrived(c, read, self.now)
             }
             None if threads() => self

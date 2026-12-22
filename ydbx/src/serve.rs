@@ -170,8 +170,11 @@ mod tests {
     fn change(reg: u64) -> ydb::IncomingChange {
         ydb::IncomingChange {
             request: call(reg, "/a"),
-            old: None,
-            new: Some("x: 1\n".into()),
+            contents: vec![ydb::ChangeContent {
+                path: "/a".into(),
+                old: None,
+                new: Some("x: 1\n".into()),
+            }],
             changes: Vec::new(),
         }
     }

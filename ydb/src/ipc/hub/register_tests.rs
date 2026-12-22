@@ -9,6 +9,7 @@ fn reg(n: u64, path: &str, roles: &[RegRole]) -> Operation {
         reg: n,
         datastore: "main".into(),
         path: path.into(),
+        more_paths: Vec::new(),
         roles: roles.to_vec(),
         handles: vec![],
         priority: 0,

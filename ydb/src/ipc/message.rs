@@ -555,6 +555,7 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ipc::op::Content;
     use crate::ipc::op::{Ack, Change, EditKind};
     use crate::ipc::session::ErrorCode;
 
@@ -921,6 +922,7 @@ mod tests {
             reg: 7,
             datastore: "main".into(),
             path: "/system/fan".into(),
+            more_paths: Vec::new(),
             roles: vec![Role::Subscriber, Role::Owner],
             handles: vec![Handle::Call, Handle::Refresh, Handle::Check, Handle::Apply],
             priority: -3,
@@ -936,6 +938,7 @@ mod tests {
             reg: 1,
             datastore: "main".into(),
             path: "/a/**".into(),
+            more_paths: Vec::new(),
             roles: vec![Role::Subscriber],
             handles: vec![],
             priority: 0,
@@ -977,23 +980,32 @@ mod tests {
         let (reg, timeout_ms) = (1, 4000);
         let datastore = || "running".to_owned();
         let change = |old: Option<Value>, new: Option<Value>, check: bool| {
-            let (path, datastore) = ("/d:sys".to_owned(), datastore());
+            let datastore = datastore();
+            // two nodes of one registration
+            let contents = vec![
+                Content {
+                    path: "/d:sys".to_owned(),
+                    old,
+                    new,
+                },
+                Content {
+                    path: "/d:ports/port[name=p1]/mtu".to_owned(),
+                    old: None,
+                    new: Some(Value::scalar("9000")),
+                },
+            ];
             match check {
                 true => Operation::Check {
                     reg,
                     datastore,
-                    path,
                     timeout_ms,
-                    old,
-                    new,
+                    contents,
                 },
                 false => Operation::Apply {
                     reg,
                     datastore,
-                    path,
                     timeout_ms,
-                    old,
-                    new,
+                    contents,
                 },
             }
         };
@@ -1036,23 +1048,72 @@ mod tests {
     }
 
     #[test]
+    fn a_register_keeps_one_path_or_a_list_of_paths() {
+        let head = "type: request\nid: 3\nop: register\nreg: 1\ndatastore: main\nroles: [owner]\n";
+        let paths = |t: &str| match read(&format!("{head}{t}")) {
+            Ok(Message::Request {
+                op: Operation::Register {
+                    path, more_paths, ..
+                },
+                ..
+            }) => Ok((path, more_paths)),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e.code),
+        };
+        assert_eq!(paths("path: /a\n"), Ok(("/a".into(), vec![])));
+        assert_eq!(paths("paths: [/a]\n"), Ok(("/a".into(), vec![])));
+        let two = paths("paths: ['/a/l[k=*]/x', /b]\n").unwrap();
+        assert_eq!(two, ("/a/l[k=*]/x".into(), vec!["/b".to_owned()]));
+        // the list is written as a list, and one path as `path`
+        let m = read(&format!("{head}paths: [/a, /b]\n")).unwrap();
+        let text = String::from_utf8(m.to_bytes().to_vec()).unwrap();
+        assert!(
+            text.contains("paths:") && !text.contains("path: "),
+            "{text}"
+        );
+        assert_eq!(read(&text).unwrap(), m);
+        let m = read(&format!("{head}paths: [/a]\n")).unwrap();
+        let text = String::from_utf8(m.to_bytes().to_vec()).unwrap();
+        assert!(
+            text.contains("path: /a") && !text.contains("paths"),
+            "{text}"
+        );
+        for bad in [
+            "",
+            "paths: []\n",
+            "paths: /a\n",
+            "path: /a\npaths: [/b]\n",
+            "paths: [{a: 1}]\n",
+        ] {
+            assert_eq!(paths(bad), Err(ErrorCode::BadRequest), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_bad_check_or_apply_is_refused_with_bad_request() {
         let head = "type: request\nid: 3\nop: apply\nreg: 1\ndatastore: main\ntimeout_ms: 9\n";
         for rest in [
+            // no entry
+            "",
+            "contents: []\n",
+            "contents: {path: /a, old: 1}\n",
+            // the form with one node is not a form of the message
+            "path: /a\nold: 1\n",
             // no content before and none after
-            "path: /a\n",
-            // the list of differences is not a part of the message
-            "path: /a\nchanges:\n  - {op: deleted, path: /a, old: 1}\n",
-            "old: 1\nnew: 2\n",
-            "path: a\nold: 1\n",
+            "contents:\n  - {path: /a}\n",
+            // an entry without a path, and a path that is not one
+            "contents:\n  - {old: 1, new: 2}\n",
+            "contents:\n  - {path: a, old: 1}\n",
+            "contents:\n  - {path: '/a/*', old: 1}\n",
+            "contents:\n  - {path: /a, old: 1}\n  - {path: /b}\n",
         ] {
             let t = format!("{head}{rest}");
             assert_eq!(read(&t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
         }
         for t in [
-            "type: request\nid: 3\nop: check\ndatastore: main\npath: /a\ntimeout_ms: 9\nold: 1\n",
-            "type: request\nid: 3\nop: check\nreg: 1\ndatastore: main\npath: /a\nold: 1\n",
-            "type: request\nop: apply\nreg: 1\ndatastore: main\npath: /a\ntimeout_ms: 9\nold: 1\n",
+            "type: request\nid: 3\nop: check\ndatastore: main\ntimeout_ms: 9\ncontents:\n  - {path: /a, old: 1}\n",
+            "type: request\nid: 3\nop: check\nreg: 1\ndatastore: main\ncontents:\n  - {path: /a, old: 1}\n",
+            "type: request\nop: apply\nreg: 1\ndatastore: main\ntimeout_ms: 9\ncontents:\n  - {path: /a, old: 1}\n",
             "type: request\nid: 3\nop: commit\ndatastore: main\ntimeout_ms: soon\n",
         ] {
             assert_eq!(read(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");

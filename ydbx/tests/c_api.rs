@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use ydb::{DatastoreSpec, HubOptions, HubServer, SchemaSpec};
 
 const MODULE: &str = "module s { namespace \"urn:s\"; prefix s;
-  container sys { leaf host { type string; } } }";
+  container sys { leaf host { type string; } leaf note { type string; } } }";
 
 static N: AtomicUsize = AtomicUsize::new(0);
 

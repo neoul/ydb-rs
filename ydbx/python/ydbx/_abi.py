@@ -5,7 +5,7 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 11
+ABI_VERSION = 12
 IGNORE_NOT_OWNER = 1
 ROLE_SUBSCRIBER = 1
 ROLE_OWNER = 2
@@ -20,7 +20,8 @@ REG_NO_PREEMPT = 8
 
 class ydbx_registration(ctypes.Structure):
     _fields_ = [("roles", c_uint32), ("handles", c_uint32), ("priority", ctypes.c_int64),
-                ("on_lost", c_char_p), ("flags", c_uint32), ("refresh_ms", c_uint64)]
+                ("on_lost", c_char_p), ("flags", c_uint32), ("refresh_ms", c_uint64),
+                ("more_paths", POINTER(c_char_p)), ("more_path_count", c_size_t)]
 
 
 class ydbx_change(ctypes.Structure):
@@ -51,12 +52,17 @@ class ydbx_delta(ctypes.Structure):
                 ("new_yaml", c_char_p)]
 
 
+class ydbx_change_content(ctypes.Structure):
+    _fields_ = [("path", c_char_p), ("old_yaml", c_char_p), ("new_yaml", c_char_p)]
+
+
 class ydbx_event(ctypes.Structure):
     _fields_ = [("kind", c_int), ("reg", c_uint64), ("id", c_uint64),
                 ("timeout_ms", c_uint64), ("from", c_char_p), ("datastore", c_char_p),
                 ("path", c_char_p), ("yaml", c_char_p), ("code", c_char_p),
                 ("message", c_char_p), ("reply", c_void_p), ("state", c_int),
-                ("more", c_int), ("old_yaml", c_char_p), ("new_yaml", c_char_p),
+                ("more", c_int), ("contents", POINTER(ydbx_change_content)),
+                ("content_count", c_size_t),
                 ("deltas", POINTER(ydbx_delta)), ("delta_count", c_size_t)]
 
 
@@ -105,7 +111,7 @@ class ydbx_reply(ctypes.Structure):
                 ("peers", POINTER(ydbx_peers))]
 
 
-STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_delta, ydbx_event, ydbx_events,
+STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_delta, ydbx_change_content, ydbx_event, ydbx_events,
            ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_peer_summary, ydbx_peers]
 
 

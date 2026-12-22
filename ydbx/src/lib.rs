@@ -399,10 +399,22 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
         Some(name) => name.parse::<OnLost>()?,
         None => OnLost::Stale,
     };
+    let mut more_paths = Vec::new();
+    if r.more_path_count > 0 {
+        if r.more_paths.is_null() {
+            return Err(invalid(
+                "`more_paths` is NULL and `more_path_count` is not 0",
+            ));
+        }
+        for p in std::slice::from_raw_parts(r.more_paths, r.more_path_count) {
+            more_paths.push(text(*p, "more_paths")?.to_owned());
+        }
+    }
     Ok(Registration {
         subscriber: r.roles & YDBX_ROLE_SUBSCRIBER != 0,
         owner: r.roles & YDBX_ROLE_OWNER != 0,
         handles,
+        more_paths,
         priority: r.priority,
         on_lost,
         preempt: r.flags & YDBX_REG_NO_PREEMPT == 0,

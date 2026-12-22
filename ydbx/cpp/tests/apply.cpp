@@ -21,15 +21,22 @@ struct Owner {
     std::atomic<bool> stop{false}, refuse{false};
     std::atomic<int> slow_ms{0}, checks{0}, applies{0};
     Event last;
+    std::string path = "/sys";
     std::thread thread;
 
+    // the two contents of the first node of the last event
+    std::optional<std::string> old_yaml() const { return last.contents[0].old_yaml; }
+    std::optional<std::string> new_yaml() const { return last.contents[0].new_yaml; }
+
     Owner(const std::string &addr, const char *name, bool check, bool apply,
-          std::int64_t priority = 0)
-        : peer(addr, name) {
+          std::int64_t priority = 0, std::string at = "/sys",
+          std::vector<std::string> more = {})
+        : peer(addr, name), path(std::move(at)) {
         auto r = ydbx::Registration::as_owner(priority);
         r.handle_check = check;
         r.handle_apply = apply;
-        reg = peer.register_("running", "/sys", r);
+        r.more_paths = std::move(more);
+        reg = peer.register_("running", path, r);
         thread = std::thread([this] { run(); });
     }
     ~Owner() {
@@ -42,8 +49,8 @@ struct Owner {
                 if (e.kind != Kind::Check && e.kind != Kind::Apply)
                     continue;
                 CHECK(e.reg == reg && e.datastore == "running" && e.timeout.count() > 0);
-                CHECK(!e.deltas.empty() && !e.from.empty() && e.path == "/sys");
-                CHECK(e.old_yaml || e.new_yaml);
+                CHECK(!e.deltas.empty() && !e.from.empty() && e.path == path);
+                CHECK(!e.contents.empty() && (e.contents[0].old_yaml || e.contents[0].new_yaml));
                 last = e;
                 usleep(slow_ms * 1000);
                 if (refuse)
@@ -67,7 +74,7 @@ static bool host_is(Peer &ui, const char *want) {
 }
 
 int main() {
-    CHECK(ydbx_abi_version() == 11);
+    CHECK(ydbx_abi_version() == 12);
     Hub hub("apply");
     Peer ui(hub.addr, "cpp-ui");
 
@@ -80,18 +87,19 @@ int main() {
     CHECK(d.op == DeltaOp::Created && d.path == "/s:sys/host");
     CHECK(!d.old_yaml && d.new_yaml && d.new_yaml->find("r1") != std::string::npos);
     // the path had no content before
-    CHECK(!a.last.old_yaml && a.last.new_yaml->find("host: r1") != std::string::npos);
+    CHECK(a.last.contents.size() == 1 && a.last.contents[0].path == "/s:sys");
+    CHECK(!a.old_yaml() && a.new_yaml()->find("host: r1") != std::string::npos);
     ui.merge("running", "/sys/host", "r2");
     d = a.last.deltas[0];
     CHECK(a.applies == 2 && d.op == DeltaOp::Modified);
     CHECK(d.old_yaml->find("r1") != std::string::npos);
-    CHECK(a.last.old_yaml->find("host: r1") != std::string::npos);
-    CHECK(a.last.new_yaml->find("host: r2") != std::string::npos);
+    CHECK(a.old_yaml()->find("host: r1") != std::string::npos);
+    CHECK(a.new_yaml()->find("host: r2") != std::string::npos);
     ui.remove("running", "/sys/host");
     d = a.last.deltas[0];
     CHECK(a.applies == 3 && d.op == DeltaOp::Deleted && d.old_yaml && !d.new_yaml);
     // and it has none after
-    CHECK(a.last.old_yaml && !a.last.new_yaml);
+    CHECK(a.old_yaml() && !a.new_yaml());
     ui.merge("running", "/sys/host", "r2");
 
     // An error of an applier is the error of the edit. The applier that applied before it
@@ -111,8 +119,8 @@ int main() {
         CHECK(d.op == DeltaOp::Modified);
         CHECK(d.old_yaml->find("r3") != std::string::npos);
         CHECK(d.new_yaml->find("r2") != std::string::npos);
-        CHECK(a.last.old_yaml->find("host: r3") != std::string::npos);
-        CHECK(a.last.new_yaml->find("host: r2") != std::string::npos);
+        CHECK(a.old_yaml()->find("host: r3") != std::string::npos);
+        CHECK(a.new_yaml()->find("host: r2") != std::string::npos);
         CHECK(b.applies == 1 && host_is(ui, "r2"));
     }
 
@@ -125,7 +133,26 @@ int main() {
         c.refuse = false;
         ui.merge("running", "/sys/host", "r4");
         CHECK(c.checks == 2 && c.applies == 0 && a.applies == 7);
-        CHECK(c.last.new_yaml == a.last.new_yaml && c.last.old_yaml == a.last.old_yaml);
+        CHECK(c.new_yaml() == a.new_yaml() && c.old_yaml() == a.old_yaml());
+    }
+
+    // An owner with more than one path, and with a pattern: it gets only the nodes that its
+    // paths match and that change, in one event.
+    {
+        Owner m(hub.addr, "cpp-paths", false, true, 0, "/sys/host", {"/sys/note"});
+        Owner all(hub.addr, "cpp-pattern", false, true, 0, "/sys/*");
+        ui.merge("running", "/sys", "{host: r40, note: n1}");
+        CHECK(m.applies == 1 && m.last.contents.size() == 2);
+        CHECK(m.last.contents[0].path == "/s:sys/host");
+        CHECK(m.last.contents[1].path == "/s:sys/note" && !m.last.contents[1].old_yaml);
+        CHECK(all.applies == 1 && all.last.contents.size() == 2);
+        ui.merge("running", "/sys/host", "r4");
+        CHECK(m.applies == 2 && m.last.contents.size() == 1);
+        // two paths that can match one node
+        auto bad = ydbx::Registration::as_owner();
+        bad.handle_apply = true;
+        bad.more_paths = {"/sys"};
+        THROWS(ui.register_("running", "/sys/host", bad), ydbx::Remote, "bad_value");
     }
 
     // the time that the owners have

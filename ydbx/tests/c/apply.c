@@ -22,6 +22,10 @@ typedef struct {
     /* the first entry of the differences, then the two contents of the event */
     char path[64], old_yaml[64], new_yaml[64];
     char old_all[64], new_all[64];
+    /* the number of nodes, and the path of the last node */
+    size_t nodes;
+    char last_path[64];
+    const char *want_path; /* the path of the event */
 } owner;
 
 static void copy(char *to, const char *from) {
@@ -41,10 +45,13 @@ static void *serve_owner(void *arg) {
             CHECK(e.reg == o->reg && strcmp(e.datastore, "running") == 0);
             CHECK(e.timeout_ms > 0 && strlen(e.from) > 0);
             CHECK(e.delta_count > 0 && e.deltas != NULL);
-            CHECK(e.old_yaml != NULL || e.new_yaml != NULL);
-            CHECK(strcmp(e.path, "/sys") == 0);
-            copy(o->old_all, e.old_yaml);
-            copy(o->new_all, e.new_yaml);
+            CHECK(e.content_count > 0 && e.contents != NULL);
+            CHECK(e.contents[0].old_yaml != NULL || e.contents[0].new_yaml != NULL);
+            CHECK(strcmp(e.path, o->want_path ? o->want_path : "/sys") == 0);
+            copy(o->old_all, e.contents[0].old_yaml);
+            copy(o->new_all, e.contents[0].new_yaml);
+            o->nodes = e.content_count;
+            copy(o->last_path, e.contents[e.content_count - 1].path);
             o->count = e.delta_count;
             o->op = e.deltas[0].op;
             copy(o->path, e.deltas[0].path);
@@ -102,7 +109,7 @@ static void host_is(ydbx_peer *ui, const char *want) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 11 && YDBX_ABI_VERSION == 11);
+    CHECK(ydbx_abi_version() == 12 && YDBX_ABI_VERSION == 12);
     ydbx_peer *ui = join(argv[1], "c-ui");
 
     /* An applier gets the content of its path before and after a change, and their
@@ -116,6 +123,7 @@ int main(int argc, char **argv) {
     CHECK(strcmp(a.old_yaml, "(null)") == 0 && strstr(a.new_yaml, "r1"));
     /* the path had no content before */
     CHECK(strcmp(a.old_all, "(null)") == 0 && strstr(a.new_all, "host: r1"));
+    CHECK(a.nodes == 1 && strcmp(a.last_path, "/s:sys") == 0);
     OK(ydbx_merge(ui, "running", "/sys/host", "r2", 0));
     CHECK(a.applies == 2 && a.op == YDBX_DELTA_MODIFIED);
     CHECK(strstr(a.old_yaml, "r1") && strstr(a.new_yaml, "r2"));
@@ -190,6 +198,39 @@ int main(int argc, char **argv) {
     CHECK(pthread_create(&tn, NULL, serve_nothing, &n) == 0);
     FAILS(ydbx_merge(ui, "running", "/sys/host", "r9", 0), YDBX_REMOTE, "no_handler");
     host_is(ui, "r8");
+
+    /* An owner with more than one path, and with a pattern: it gets only the nodes that
+     * its paths match and that change, in one event. */
+    n.stop = 1;
+    CHECK(pthread_join(tn, NULL) == 0);
+    ydbx_close(n.p);
+    const char *more[] = {"/sys/note"};
+    memset(&n, 0, sizeof n);
+    n.p = join(argv[1], "c-paths");
+    n.want_path = "/sys/*";
+    OK(ydbx_register(n.p, "running", "/sys/*", APPLIER(), &n.reg));
+    CHECK(pthread_create(&tn, NULL, serve_owner, &n) == 0);
+    OK(ydbx_merge(ui, "running", "/sys", "{host: r10, note: n1}", 0));
+    CHECK(n.applies == 1 && n.nodes == 2 && strcmp(n.last_path, "/s:sys/note") == 0);
+    CHECK(strstr(n.old_all, "r8") && strstr(n.new_all, "r10"));
+    n.stop = 1;
+    CHECK(pthread_join(tn, NULL) == 0);
+    ydbx_close(n.p);
+    memset(&n, 0, sizeof n);
+    n.p = join(argv[1], "c-two");
+    n.want_path = "/sys/host";
+    OK(ydbx_register(n.p, "running", "/sys/host",
+                     APPLIER(.more_paths = more, .more_path_count = 1), &n.reg));
+    CHECK(pthread_create(&tn, NULL, serve_owner, &n) == 0);
+    OK(ydbx_merge(ui, "running", "/sys/note", "n2", 0));
+    CHECK(n.applies == 1 && n.nodes == 1 && strcmp(n.last_path, "/s:sys/note") == 0);
+    /* two paths that can match one node, and a count without the paths */
+    const char *same[] = {"/sys"};
+    FAILS(ydbx_register(ui, "running", "/sys/host",
+                        APPLIER(.more_paths = same, .more_path_count = 1), &reg_),
+          YDBX_REMOTE, "bad_value");
+    FAILS(ydbx_register(ui, "running", "/sys/host", APPLIER(.more_path_count = 1), &reg_),
+          YDBX_INVALID, NULL);
 
     owner *all[] = {&a, &b, &c, &n};
     pthread_t threads[] = {ta, tb, tc, tn};

@@ -66,8 +66,8 @@ commit `48e4c1b614ae2388a51787ca0d758b73285f42eb` of <https://github.com/FRRouti
 The messages and their fields are in [ipc-design.md](ipc-design.md) ("A change that the owners
 apply"). The reasons for their form:
 
-- `check` and `apply` have `old` and `new`, the content at the path of the registration before
-  and after the change. The owner makes the configuration of the device from the new content,
+- `check` and `apply` have `old` and `new` for each node of the registration that changes: the
+  content of the node before and after the change. The owner makes the configuration of the device from the new content,
   and it does not read the datastore for it.
 - To take a change back, the hub sends `apply` again with `old` and `new` the other way. There is
   no request `revert`. The owner needs no memory of the change that it applied.
@@ -83,35 +83,18 @@ apply"). The reasons for their form:
 
 ## The content for an owner with more than one path
 
-Decided (owner, 2026-12-23), not built. The paths of a registration are in
-[register-design.md](register-design.md) ("The paths of an owner that examines or applies").
+Built (owner, 2026-12-23). The paths of a registration are in
+[register-design.md](register-design.md) ("The paths of an owner that examines or applies"),
+and the message is in [ipc-design.md](ipc-design.md) ("A change that the owners apply"). The
+reasons for its form:
 
-```yaml
-type: request
-id: 31
-op: apply                 # or check
-datastore: running
-reg: 1
-timeout_ms: 4000
-contents:
-  - path: "/if:interfaces/interface[name=eth0]/mtu"
-    old: 1500
-    new: 9000
-  - path: "/if:interfaces/interface[name=eth1]/ospf"
-    new: !ydb!presence {area: 0}
-```
-
-- `contents` has one entry for each node that a path of the registration matches and whose
-  content changes. An entry has the fixed path of the node, and `old` and `new` as now.
-- `contents` replaces `path`, `old` and `new` of the request. A registration with one fixed path
-  gets one entry. There is one form of the message.
-- The order of the entries is the order of the paths of the registration, then the order of the
-  content.
-- To take a change back, the hub sends the same entries with `old` and `new` the other way.
-- A registration takes part if it has one entry at least.
+- `contents` is a list for each registration, also for one with one path without a pattern.
+  So there is one form of the message.
+- An owner that names only its nodes gets only these nodes, and only those that change. A
+  change of one leaf no longer sends a whole list two times.
 - The limit of the size is for all entries together.
 - The list of differences of the library is that of all entries: the deleted entries first.
-- This is not the list of differences of approach 1. The program chooses the level. A program
+- This is not a list of differences made by the hub. The program chooses the level. A program
   that names a container or a list entry gets all of its content, also the members that did not
   change. A program that names a leaf gets only the leaf.
 
@@ -152,18 +135,20 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 
 ## Remaining work
 
-- A change of one leaf sends all of the content at the path of the registration two times. The
-  cost is not measured. A form with only the changed list entries in each tree is not designed.
-- The two contents of one request must fit into the largest message of the owner. If they do
-  not, each change at the path fails with `bad_value`. With the default of 64 MiB this needs
-  about 32 MiB of content at the path of one registration.
+- An owner of a large container or list gets all of its content two times for a change of one
+  leaf. The owner avoids this with paths to the nodes that it handles. The cost is not measured.
+- The contents of one request must fit into the largest message of the owner. If they do
+  not, the change fails with `bad_value`. With the default of 64 MiB this needs about 32 MiB of
+  content that changes at the nodes of one registration.
+- The hub looks for the nodes of each registration with paths in the old and in the new
+  content of the datastore, for each change. The cost for many registrations is not measured.
+- Two registrations of one peer that match the same node each get a request.
 - The list of differences goes into the members of an `anydata` node, and of each mapping that
   the schema does not know. No tag marks them as one entry.
 - `Peer` removes the text before `:` from each member name of `old` and `new`. A member of an
   `anydata` node with `:` in its name loses that part.
 - `Peer` gives an empty list of differences if it cannot read the `path` of a request. A correct
   hub sends no such path.
-- "The content for an owner with more than one path" is not built.
 - `check` and `apply` are not sent in parts. The `change` notices are
   ([ipc-design.md](ipc-design.md), "Content in parts").
 - An `apply` that takes a change back has no mark. If an owner needs one is not decided.

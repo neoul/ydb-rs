@@ -194,6 +194,10 @@ struct Registration {
     std::chrono::milliseconds refresh{0};
     bool initial = true; // a subscriber: the content of now comes first, then Synced
     bool local = false;  // a subscriber: the peer keeps what the pattern matches, for read()
+    // More paths of an owner that only has handle_check or handle_apply. Such an owner can
+    // also have `[key=*]` and `*` in a path. It gets only the nodes that its paths match and
+    // that change.
+    std::vector<std::string> more_paths{};
 
     static Registration as_subscriber() {
         Registration r;
@@ -222,8 +226,22 @@ struct Registration {
         r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? YDBX_REG_LOCAL : 0u) |
                   (preempt ? 0u : YDBX_REG_NO_PREEMPT);
         r.refresh_ms = static_cast<std::uint64_t>(refresh.count());
+        more_.clear();
+        for (const std::string &p : more_paths)
+            more_.push_back(p.c_str());
+        r.more_paths = more_.empty() ? nullptr : more_.data();
+        r.more_path_count = more_.size();
         return r;
     }
+    // The pointers of more_paths for c(). A program does not use it.
+    mutable std::vector<const char *> more_{};
+};
+
+// One node of a change that an owner examines or applies, with its content before and after
+// the change. nullopt is no content.
+struct ChangeContent {
+    std::string path;
+    std::optional<std::string> old_yaml, new_yaml;
 };
 
 // A request that does not block. ydbx.h says which members each kind uses.
@@ -264,10 +282,11 @@ struct Event {
     // the next part comes after it. The change is complete with the first event that has
     // false here.
     bool more = false;
-    // of Kind::Check and Kind::Apply: the content at the path of the registration before and
-    // after the change (nullopt is no content), and the differences of the two. If a change
-    // fails at another owner, a second Kind::Apply has the two contents the other way.
-    std::optional<std::string> old_yaml{}, new_yaml{};
+    // of Kind::Check and Kind::Apply: the nodes that the paths of the registration match and
+    // that change, and the differences of all the nodes. A registration with one path
+    // without a pattern gives one node. If a change fails at another owner, a second
+    // Kind::Apply has the two contents of each node the other way.
+    std::vector<ChangeContent> contents{};
     std::vector<Delta> deltas{};
 };
 
@@ -314,8 +333,10 @@ inline Event event(const ydbx_event &e) {
               text(e.message), std::nullopt, static_cast<OwnerState>(e.state), e.more != 0};
     if (e.reply)
         out.reply = reply(*e.reply);
-    out.old_yaml = optional(e.old_yaml);
-    out.new_yaml = optional(e.new_yaml);
+    for (std::size_t i = 0; i < e.content_count; i++) {
+        const ydbx_change_content &c = e.contents[i];
+        out.contents.push_back({text(c.path), optional(c.old_yaml), optional(c.new_yaml)});
+    }
     for (std::size_t i = 0; i < e.delta_count; i++) {
         const ydbx_delta &d = e.deltas[i];
         out.deltas.push_back({static_cast<DeltaOp>(d.op), text(d.path), optional(d.old_yaml),

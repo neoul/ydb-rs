@@ -850,12 +850,12 @@ fn ypeer_apply_runs_its_command_for_a_change() {
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(text, "new:\n  level: 5\nend\n");
+    assert_eq!(text, "- path: \"/t:sys\"\n  new:\n    level: 5\nend\n");
     let o = peer(&d, &["merge", "/sys/level", "6"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.ends_with("old:\n  level: 5\nnew:\n  level: 6\nend\n"),
+        text.ends_with("- path: \"/t:sys\"\n  old:\n    level: 5\n  new:\n    level: 6\nend\n"),
         "{text}"
     );
     assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "6");
@@ -863,7 +863,10 @@ fn ypeer_apply_runs_its_command_for_a_change() {
     let o = peer(&d, &["delete", "/sys/level"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.ends_with("end\nold:\n  level: 6\nend\n"), "{text}");
+    assert!(
+        text.ends_with("end\n- path: \"/t:sys\"\n  old:\n    level: 6\nend\n"),
+        "{text}"
+    );
     stop(a);
 }
 
@@ -878,9 +881,39 @@ fn ypeer_apply_at_the_root_gives_the_names_that_a_get_gives() {
     assert!(o.status.success(), "{}", err(&o));
     // no name of a module, as in the output of `get /`
     let text = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(text, "new:\n  sys:\n    level: 5\n");
+    assert_eq!(text, "- path: \"/\"\n  new:\n    sys:\n      level: 5\n");
     assert_eq!(out(&peer(&d, &["get", "/"])), "sys:\n  level: 5\n");
     stop(a);
+}
+
+#[test]
+fn ypeer_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let o = peer(
+        &d,
+        &["merge", "/sys", "{level: 1, port: [{name: a, tag: [x]}]}"],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    let log = d.path("log");
+    let command = format!("cat >> {}", log.display());
+    let a = applier(&d, &["/sys/port[name=*]/tag", "/sys/level", &command]);
+    // one command for one change, with the two nodes
+    let o = peer(
+        &d,
+        &["merge", "/sys", "{level: 2, port: [{name: b, tag: [up]}]}"],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text,
+        "- path: \"/t:sys/port[name=b]/tag\"\n  new:\n    - up\n\
+         - path: \"/t:sys/level\"\n  old: 1\n  new: 2\n"
+    );
+    stop(a);
+    // a path that is no path of the schema
+    let o = peer(&d, &["apply", "/sys/level", "/sys/nothing", "true"]);
+    assert!(err(&o).contains("bad_value"), "{}", err(&o));
 }
 
 #[test]
@@ -934,7 +967,8 @@ fn ypeer_apply_runs_its_command_again_with_the_content_the_other_way() {
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(!o.status.success());
     // the hub takes the change back: the command runs again, with the new content as old
-    let want = "new:\n  level: 5\nend\nold:\n  level: 5\nend\n";
+    let want = "- path: \"/t:sys\"\n  new:\n    level: 5\nend\n\
+                - path: \"/t:sys\"\n  old:\n    level: 5\nend\n";
     let mut text = String::new();
     for _ in 0..100 {
         text = std::fs::read_to_string(&log).unwrap_or_default();
@@ -1001,17 +1035,20 @@ fn ypeer_apply_gives_a_value_with_members_below_its_name() {
     let o = peer(&d, &["merge", "/sys/port[name=a]", "{name: a}"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(text, "new:\n  port:\n    - name: a\n");
+    assert_eq!(
+        text,
+        "- path: \"/t:sys\"\n  new:\n    port:\n      - name: a\n"
+    );
     std::fs::remove_file(&log).unwrap();
     let o = peer(&d, &["merge", "/sys/port[name=b]", "{name: b, tag: [x]}"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.starts_with("old:\n  port:\n    - name: a\nnew:\n"),
+        text.starts_with("- path: \"/t:sys\"\n  old:\n    port:\n      - name: a\n  new:\n"),
         "{text}"
     );
     assert!(
-        text.ends_with("    - name: b\n      tag:\n        - x\n"),
+        text.ends_with("      - name: b\n        tag:\n          - x\n"),
         "{text}"
     );
     // an owner of a leaf gets a value of one line after the name
@@ -1022,7 +1059,10 @@ fn ypeer_apply_gives_a_value_with_members_below_its_name() {
     let o = peer(&d, &["merge", "/sys/level", "6"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.contains("old: 5\nnew: 6\n"), "{text}");
+    assert!(
+        text.contains("- path: \"/t:sys/level\"\n  old: 5\n  new: 6\n"),
+        "{text}"
+    );
     stop(leaf);
     stop(a);
 }

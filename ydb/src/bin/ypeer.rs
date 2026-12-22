@@ -32,11 +32,14 @@ commands:
                              removes the data
   apply PATH COMMAND         own PATH of an `any` datastore with a schema. Before a change
                              at PATH gets into the datastore, run COMMAND with `sh -c`.
-                             Its input is YAML: `old`, the content at PATH before the
-                             change, and `new`, the content after it. Status 0 accepts
-                             the change. Another status refuses it with the first line
-                             of stderr. To take a change back, COMMAND runs again with
-                             the two contents the other way
+                             Its input is YAML: a list with `path`, `old` and `new`,
+                             the content of a node before and after the change.
+                             Status 0 accepts the change. Another status refuses it
+                             with the first line of stderr. To take a change back,
+                             COMMAND runs again with the two contents the other way.
+                             With more than one PATH before COMMAND, or with `[key=*]`
+                             or `*` in a PATH, the input has only the nodes that a
+                             PATH matches and that change
   lock                       lock the `any` datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
@@ -413,7 +416,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "apply" => {
-            let (path, command) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
+            // the last argument is the command, and each one before it is a path
+            let (path, _) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
+            let command = args[args.len() - 1].as_str();
+            let more_paths = args[1..args.len() - 1].to_vec();
             let mut handles = vec![Handle::Apply];
             handles.extend(o.check.is_some().then_some(Handle::Check));
             p.register(
@@ -421,6 +427,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 path,
                 Registration {
                     handles,
+                    more_paths,
                     ..Registration::owner(o.priority)
                 },
             )?;
@@ -461,28 +468,32 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The two contents of a change as YAML: a mapping with `old` and `new`. A content that
-/// is missing has no line.
+/// The nodes of a change as YAML: a list of mappings with `path`, `old` and `new`. A
+/// content that is missing has no line.
 fn contents_yaml(change: &IncomingChange) -> String {
     let mut text = String::new();
     // A scalar of one line goes after its name. A value with members goes below it:
     // `new: name: a` in one line is not YAML.
-    let mut value = |name: &str, yaml: &Option<String>| {
+    let value = |text: &mut String, name: &str, yaml: &Option<String>| {
         let Some(yaml) = yaml else {
             return;
         };
         let yaml = yaml.trim_end();
         let scalar = ydb::Node::from_yaml(yaml).is_ok_and(|n| n.is_scalar());
         if scalar && !yaml.contains('\n') {
-            return text.push_str(&format!("{name}: {yaml}\n"));
+            return text.push_str(&format!("  {name}: {yaml}\n"));
         }
-        text.push_str(&format!("{name}:\n"));
+        text.push_str(&format!("  {name}:\n"));
         for line in yaml.lines().filter(|l| !l.trim().is_empty()) {
-            text.push_str(&format!("  {line}\n"));
+            text.push_str(&format!("    {line}\n"));
         }
     };
-    value("old", &change.old);
-    value("new", &change.new);
+    for c in &change.contents {
+        let path = c.path.replace('\\', "\\\\").replace('"', "\\\"");
+        text.push_str(&format!("- path: \"{path}\"\n"));
+        value(&mut text, "old", &c.old);
+        value(&mut text, "new", &c.new);
+    }
     text
 }
 

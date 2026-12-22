@@ -244,8 +244,8 @@ fn an_owner_gets_the_old_and_the_new_content_and_the_list_of_differences() {
     // all of the content at the path of the registration, before and after
     let content = |yaml: &str| ydb::Node::from_yaml(yaml).unwrap().to_json();
     let (old, new) = (
-        change.old.as_deref().unwrap(),
-        change.new.as_deref().unwrap(),
+        change.contents[0].old.as_deref().unwrap(),
+        change.contents[0].new.as_deref().unwrap(),
     );
     assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
     assert_eq!(content(old), content("port: [{mtu: 1500, name: p1}]"));
@@ -306,7 +306,8 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
     let seen = high.wait_for(2);
     let (first, back) = (&seen[0].1, &seen[1].1);
     assert_eq!((seen[0].0, seen[1].0), ("apply", "apply"));
-    assert_eq!((&back.old, &back.new), (&first.new, &first.old), "{seen:?}");
+    let (was, now) = (&first.contents[0], &back.contents[0]);
+    assert_eq!((&now.old, &now.new), (&was.new, &was.old), "{seen:?}");
     assert_ne!(first.request.id, back.request.id);
     let applied = entries(first);
     let p2 = "/pair:ports/port[name=p2]".to_owned();
@@ -355,7 +356,7 @@ fn a_checker_refuses_and_no_applier_is_asked() {
         .unwrap();
     assert_eq!(judge.seen()[0].0, "check");
     assert_eq!(fwd.seen().len(), 1);
-    assert_eq!(judge.seen()[0].1.new, fwd.seen()[0].1.new);
+    assert_eq!(judge.seen()[0].1.contents, fwd.seen()[0].1.contents);
     // a change that it refuses
     let r = ui.merge("running", "/ports/port[name=p1]/mtu", "9999", false);
     assert_eq!(code(r), "invalid");
@@ -438,8 +439,11 @@ fn an_edit_with_a_short_limit_is_timeout_and_the_data_stays() {
     assert_eq!(mtu(&mut ui, "running"), None);
     // the owner takes the change back
     let seen = owner.wait_for(2);
-    assert_eq!(seen[1].1.new, seen[0].1.old, "{seen:?}");
-    assert_eq!(seen[0].1.old, None, "{seen:?}");
+    assert_eq!(
+        seen[1].1.contents[0].new, seen[0].1.contents[0].old,
+        "{seen:?}"
+    );
+    assert_eq!(seen[0].1.contents[0].old, None, "{seen:?}");
     // a commit with a short limit, and a limit that the hub refuses
     std::thread::sleep(slow * 2);
     ui.merge("candidate", "/ports/port[name=p1]/mtu", "1400", false)

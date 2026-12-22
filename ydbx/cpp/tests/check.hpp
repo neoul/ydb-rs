@@ -73,7 +73,7 @@ public:
     void start() {
         const std::string module = "/tmp/ydbx-cpp-" + std::to_string(getpid()) + ".yang";
         std::ofstream(module) << "module s { namespace \"urn:s\"; prefix s;"
-                                 " container sys { leaf host { type string; } } }\n";
+                                 " container sys { leaf host { type string; } leaf note { type string; } } }\n";
         const char *yhub = std::getenv("YHUB");
         CHECK(yhub);
         const std::string schema = "s=" + module;

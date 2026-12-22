@@ -23,9 +23,16 @@ type applier struct {
 
 func own(t *testing.T, h *hub, name string, priority int64, handles ...ydbx.Handle) *applier {
 	t.Helper()
+	return ownAt(t, h, name, []string{"/sys"}, priority, handles...)
+}
+
+// ownAt is an owner of paths: the first one is the path of the registration.
+func ownAt(t *testing.T, h *hub, name string, paths []string, priority int64,
+	handles ...ydbx.Handle) *applier {
+	t.Helper()
 	a := &applier{peer: h.peer(t, name)}
-	reg, err := a.peer.Register("running", "/sys",
-		ydbx.Registration{Owner: true, Handles: handles, Priority: priority})
+	reg, err := a.peer.Register("running", paths[0], ydbx.Registration{
+		Owner: true, Handles: handles, Priority: priority, MorePaths: paths[1:]})
 	ok(t, err)
 	a.reg = reg
 	go func() {
@@ -88,7 +95,7 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 	// the path had no content before
-	if e.HasOld || e.Old != "" || !e.HasNew || strings.TrimSpace(e.New) != "host: r1" {
+	if e.Contents[0].HasOld || e.Contents[0].Old != "" || !e.Contents[0].HasNew || strings.TrimSpace(e.Contents[0].New) != "host: r1" {
 		t.Fatalf("%+v", e)
 	}
 	d := e.Changes[0]
@@ -103,7 +110,7 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	e = a.last(t)
-	if strings.TrimSpace(e.Old) != "host: r1" || strings.TrimSpace(e.New) != "host: r2" {
+	if strings.TrimSpace(e.Contents[0].Old) != "host: r1" || strings.TrimSpace(e.Contents[0].New) != "host: r2" {
 		t.Fatalf("%+v", e)
 	}
 	ok(t, ui.Remove("running", "/sys/host"))
@@ -112,7 +119,7 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	// and it has none after
-	if e = a.last(t); !e.HasOld || e.HasNew || e.New != "" {
+	if e = a.last(t); !e.Contents[0].HasOld || e.Contents[0].HasNew || e.Contents[0].New != "" {
 		t.Fatalf("%+v", e)
 	}
 }
@@ -136,7 +143,7 @@ func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.
 		time.Sleep(10 * time.Millisecond)
 	}
 	back := a.last(t)
-	if strings.TrimSpace(back.Old) != "host: r3" || strings.TrimSpace(back.New) != "host: r2" {
+	if strings.TrimSpace(back.Contents[0].Old) != "host: r3" || strings.TrimSpace(back.Contents[0].New) != "host: r2" {
 		t.Fatalf("%+v", back)
 	}
 	d := back.Changes[0]
@@ -147,6 +154,32 @@ func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.
 	if b.count(ydbx.Applied) != 2 || host(t, ui) != "r2" {
 		t.Fatalf("%d %q", b.count(ydbx.Applied), host(t, ui))
 	}
+}
+
+func TestAnOwnerWithPathsGetsOnlyTheNodesThatChange(t *testing.T) {
+	h := startHub(t)
+	ui := h.peer(t, "ui")
+	two := ownAt(t, h, "two", []string{"/sys/host", "/sys/note"}, 0, ydbx.HandleApply)
+	each := ownAt(t, h, "each", []string{"/sys/*"}, 0, ydbx.HandleApply)
+	ok(t, ui.Merge("running", "/sys", "{host: r1, note: n1}"))
+	for _, owner := range []*applier{two, each} {
+		c := owner.last(t).Contents
+		if len(c) != 2 || c[0].Path != "/s:sys/host" || c[0].HasOld ||
+			strings.TrimSpace(c[0].New) != "r1" || c[1].Path != "/s:sys/note" ||
+			strings.TrimSpace(c[1].New) != "n1" {
+			t.Fatalf("%+v", c)
+		}
+	}
+	ok(t, ui.Merge("running", "/sys/note", "n2"))
+	c := two.last(t).Contents
+	if two.count(ydbx.Applied) != 2 || len(c) != 1 || c[0].Path != "/s:sys/note" ||
+		strings.TrimSpace(c[0].Old) != "n1" || strings.TrimSpace(c[0].New) != "n2" {
+		t.Fatalf("%+v", c)
+	}
+	// two paths that can match one node
+	_, err := ui.Register("running", "/sys/host", ydbx.Registration{
+		Owner: true, Handles: []ydbx.Handle{ydbx.HandleApply}, MorePaths: []string{"/sys"}})
+	refused(t, err, ydbx.ErrRemote, "bad_value")
 }
 
 func TestAnOwnerThatExaminesEndsTheEditBeforeAnApply(t *testing.T) {
@@ -162,7 +195,7 @@ func TestAnOwnerThatExaminesEndsTheEditBeforeAnApply(t *testing.T) {
 	c.refuse.Store(false)
 	ok(t, ui.Merge("running", "/sys/host", "r1"))
 	if c.count(ydbx.Checked) != 2 || c.count(ydbx.Applied) != 0 ||
-		a.count(ydbx.Applied) != 1 || c.last(t).New != a.last(t).New {
+		a.count(ydbx.Applied) != 1 || c.last(t).Contents[0].New != a.last(t).Contents[0].New {
 		t.Fatalf("%+v %+v", c.last(t), a.last(t))
 	}
 }

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ipc::delta::{deltas, Delta, DeltaOp};
+use crate::ipc::op::Content;
 use crate::ipc::op::{Handle, LostMark, Role as RegRole};
 
 const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
@@ -89,6 +90,7 @@ fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation
         reg,
         datastore: datastore.into(),
         path: path.into(),
+        more_paths: Vec::new(),
         roles: vec![RegRole::Owner],
         handles: handles.to_vec(),
         priority: 0,
@@ -304,16 +306,21 @@ struct Asked {
     /// The content at the path before and after the change, with its tags.
     old: Option<Value>,
     new: Option<Value>,
+    /// All the nodes of the request. `path`, `old` and `new` are of the first one.
+    contents: Vec<Content>,
 }
 
 impl Asked {
     /// The differences that a peer computes from the two contents, each as text: the
     /// operation, the path, the old and the new value without tags.
     fn entries(&self) -> Vec<(DeltaOp, String, Option<Value>, Option<Value>)> {
-        let at = crate::path::Path::parse(&self.path).unwrap();
         let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
         let text = |d: &Delta| (d.op, path::to_string(&d.path), plain(&d.old), plain(&d.new));
-        let all = deltas(&at, self.old.as_ref(), self.new.as_ref());
+        let mut all = Vec::new();
+        for c in &self.contents {
+            let at = crate::path::Path::parse(&c.path).unwrap();
+            all.extend(deltas(&at, c.old.as_ref(), c.new.as_ref()));
+        }
         all.iter().map(text).collect()
     }
 
@@ -363,32 +370,30 @@ impl Sim {
         let (Operation::Check {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         }
         | Operation::Apply {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         }) = op
         else {
             unreachable!()
         };
+        let first = contents[0].clone();
         Asked {
             op: name,
             id,
             from,
             reg,
             datastore,
-            path,
+            path: first.path,
             timeout_ms,
-            old,
-            new,
+            old: first.old,
+            new: first.new,
+            contents,
         }
     }
 
@@ -1124,4 +1129,270 @@ fn a_list_without_entries_is_no_content() {
     assert_eq!(asked.entries().len(), 1);
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 3);
+}
+
+// -- an owner with more than one path, or with a pattern (docs/register-design.md) -----
+
+/// An owner registration of `running` with `paths`.
+fn owner_of(reg: u64, paths: &[&str], handles: &[Handle]) -> Operation {
+    let mut op = owner(reg, "running", paths[0], handles);
+    if let Operation::Register { more_paths, .. } = &mut op {
+        *more_paths = paths[1..].iter().map(|p| (*p).to_owned()).collect();
+    }
+    op
+}
+
+impl Sim {
+    /// A peer that applies the changes at `paths` of `running`.
+    fn taker_with_paths(&mut self, name: &str, paths: &[&str]) -> u64 {
+        let (c, _) = self.provider(name);
+        self.ask(c, Some(1), owner_of(1, paths, APPLY));
+        self.ack_ok(c, 1);
+        c
+    }
+}
+
+/// The nodes of a request: the path, the old and the new content of each.
+fn nodes(asked: &Asked) -> Vec<(&str, Option<Value>, Option<Value>)> {
+    let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
+    let mut all = Vec::new();
+    for c in &asked.contents {
+        all.push((c.path.as_str(), plain(&c.old), plain(&c.new)));
+    }
+    all
+}
+
+#[test]
+fn an_owner_with_paths_gets_one_request_with_the_nodes_that_change() {
+    let (mut s, ui) = base();
+    s.put(
+        ui,
+        2,
+        "running",
+        "/ports",
+        "{port: [{name: p1, id: 1}, {name: p2, id: 2}]}",
+    );
+    s.ack_ok(ui, 2);
+    let a = s.taker_with_paths("a", &["/ports/port[name=*]/id", "/sys/mtu"]);
+    let list = vec![
+        change(EditKind::Merge, "/sys/name", Some("r2")),
+        change(EditKind::Merge, "/sys/mtu", Some("9000")),
+        change(EditKind::Merge, "/ports/port[name=p2]/id", Some("20")),
+        change(EditKind::Merge, "/ports/port[name=p3]", Some("{id: 3}")),
+    ];
+    s.ask(ui, Some(3), edit("running", list, false));
+    let asked = s.asked_to(a, "apply");
+    // The order is that of the paths of the registration. The name of the system and the
+    // entry `p1` are not there.
+    assert_eq!(
+        nodes(&asked),
+        [
+            ("/d:ports/port[name=p2]/id", Some(v("2")), Some(v("20"))),
+            ("/d:ports/port[name=p3]/id", None, Some(v("3"))),
+            ("/d:sys/mtu", Some(v("1500")), Some(v("9000"))),
+        ]
+    );
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn an_owner_with_paths_gets_no_request_for_a_change_of_other_nodes() {
+    let (mut s, ui) = base();
+    let a = s.taker_with_paths("a", &["/ports/port[name=*]/id", "/sys/mtu"]);
+    s.put(ui, 2, "running", "/sys/name", "r2");
+    s.ack_ok(ui, 2);
+    // an entry without the leaf of the path
+    s.put(ui, 3, "running", "/ports/port[name=p1]", "{}");
+    s.ack_ok(ui, 3);
+    s.none(a);
+}
+
+#[test]
+fn an_owner_of_each_entry_of_a_list_gets_the_whole_entry() {
+    let (mut s, ui) = base();
+    s.put(
+        ui,
+        2,
+        "running",
+        "/ports",
+        "{port: [{name: p1, id: 1}, {name: p2, id: 2}]}",
+    );
+    s.ack_ok(ui, 2);
+    let a = s.taker_with_paths("a", &["/ports/port[name=*]"]);
+    let list = vec![
+        change(EditKind::Merge, "/ports/port[name=p1]/id", Some("10")),
+        change(EditKind::Delete, "/ports/port[name=p2]", None),
+    ];
+    s.ask(ui, Some(3), edit("running", list, false));
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(
+        nodes(&asked),
+        [
+            (
+                "/d:ports/port[name=p1]",
+                Some(v("{id: 1, name: p1}")),
+                Some(v("{id: 10, name: p1}"))
+            ),
+            ("/d:ports/port[name=p2]", Some(v("{id: 2, name: p2}")), None),
+        ]
+    );
+    // the differences of all the nodes
+    let found: Vec<_> = asked.entries().into_iter().map(|e| (e.0, e.1)).collect();
+    assert!(found.contains(&(DeltaOp::Modified, "/d:ports/port[name=p1]/id".to_owned())));
+    assert!(found.contains(&(DeltaOp::Deleted, "/d:ports/port[name=p2]".to_owned())));
+    assert_eq!(found.len(), 2);
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn a_change_that_the_hub_takes_back_has_each_node_the_other_way() {
+    let (mut s, ui) = base();
+    let a = s.taker_with_paths("a", &["/sys/mtu", "/sys/name"]);
+    let last = s.taker("last", "/sys", APPLY, -1);
+    s.put(ui, 2, "running", "/sys", "{name: r2, mtu: 9000}");
+    let first = s.asked_to(a, "apply");
+    assert_eq!(first.contents.len(), 2);
+    s.says(a, &first, Ok(()));
+    let asked = s.asked_to(last, "apply");
+    s.says(last, &asked, Err((Code::Invalid, "no")));
+    let back = s.asked_to(a, "apply");
+    let swapped: Vec<Content> = first
+        .contents
+        .iter()
+        .map(|c| Content {
+            path: c.path.clone(),
+            old: c.new.clone(),
+            new: c.old.clone(),
+        })
+        .collect();
+    assert_eq!(back.contents, swapped);
+    s.says(a, &back, Ok(()));
+    assert_eq!(s.ack_err(ui, 2), Code::Invalid);
+}
+
+#[test]
+fn an_owner_with_paths_and_an_owner_of_a_path_take_part_in_the_order_of_priority() {
+    let (mut s, ui) = base();
+    let low = s.taker_with_paths("low", &["/sys/*"]);
+    let high = s.taker("high", "/sys", APPLY, 5);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let first = s.asked_to(high, "apply");
+    s.none(low);
+    s.says(high, &first, Ok(()));
+    let second = s.asked_to(low, "apply");
+    assert_eq!(
+        nodes(&second),
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
+    );
+    s.says(low, &second, Ok(()));
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
+    let mut s = sim();
+    let (a, _) = s.provider("a");
+    let with = |mut op: Operation, change: &dyn Fn(&mut Operation)| {
+        change(&mut op);
+        op
+    };
+    let two = || owner_of(1, &["/sys/mtu", "/sys/name"], APPLY);
+    let bad = [
+        // `**` names nothing more than the path before it
+        owner_of(1, &["/sys/**"], APPLY),
+        // two paths that can match one node
+        owner_of(1, &["/sys", "/sys/mtu"], APPLY),
+        owner_of(
+            1,
+            &["/ports/port[name=*]", "/ports/port[name=p1]/id"],
+            APPLY,
+        ),
+        owner_of(1, &["/sys/mtu", "/sys/mtu"], APPLY),
+        // a path that the schema does not have, and a text that is no path
+        owner_of(1, &["/sys/mtu", "/sys/other"], APPLY),
+        owner_of(1, &["/nothing[name=*]"], APPLY),
+        owner_of(1, &["/sys/mtu", "sys"], APPLY),
+        // only `check` and `apply`
+        owner_of(1, &["/sys/mtu", "/sys/name"], &[]),
+        owner_of(
+            1,
+            &["/sys/mtu", "/sys/name"],
+            &[Handle::Apply, Handle::Call],
+        ),
+        owner_of(1, &["/ports/port[name=*]"], &[Handle::Call]),
+        // only the role `owner`
+        with(two(), &|op| {
+            if let Operation::Register { roles, .. } = op {
+                roles.push(RegRole::Subscriber);
+            }
+        }),
+        // the fields for state
+        with(two(), &|op| {
+            if let Operation::Register { on_lost, .. } = op {
+                *on_lost = vec![LostMark::Keep];
+            }
+        }),
+        with(two(), &|op| {
+            if let Operation::Register { preempt, .. } = op {
+                *preempt = false;
+            }
+        }),
+        // a datastore that only the owner writes, and one without a schema
+        with(two(), &|op| {
+            if let Operation::Register { datastore, .. } = op {
+                *datastore = "main".into();
+            }
+        }),
+        with(two(), &|op| {
+            if let Operation::Register { datastore, .. } = op {
+                *datastore = "plain".into();
+            }
+        }),
+    ];
+    for op in bad {
+        let shown = format!("{op:?}");
+        s.ask(a, Some(1), op);
+        assert_eq!(s.ack_err(a, 1), Code::BadValue, "{shown}");
+    }
+    // a number of a registration is used one time
+    s.ask(a, Some(1), two());
+    s.ack_ok(a, 1);
+    s.ask(a, Some(1), two());
+    assert_eq!(s.ack_err(a, 1), Code::BadValue);
+    s.ask(a, Some(1), owner(1, "running", "/ports", APPLY));
+    assert_eq!(s.ack_err(a, 1), Code::BadValue);
+    // a path without a pattern in a list of one is a registration as before
+    s.ask(
+        a,
+        Some(2),
+        owner_of(2, &["/ports"], &[Handle::Apply, Handle::Call]),
+    );
+    s.ack_ok(a, 2);
+}
+
+#[test]
+fn a_registration_with_paths_needs_the_handshake_role_provider() {
+    let mut s = sim();
+    let (c, _) = s.consumer("c");
+    s.ask(c, Some(1), owner_of(1, &["/sys/mtu", "/sys/name"], APPLY));
+    assert_eq!(s.ack_err(c, 1), Code::Denied);
+    s.ask(c, Some(2), owner_of(2, &["/sys/*"], APPLY));
+    assert_eq!(s.ack_err(c, 2), Code::Denied);
+}
+
+#[test]
+fn a_registration_with_paths_ends_with_unregister_and_with_the_connection() {
+    let (mut s, ui) = base();
+    let a = s.taker_with_paths("a", &["/sys/mtu", "/sys/name"]);
+    let b = s.taker_with_paths("b", &["/sys/*"]);
+    s.ask(a, Some(5), Operation::Unregister { reg: 1 });
+    s.ack_ok(a, 5);
+    s.ask(a, Some(6), Operation::Unregister { reg: 1 });
+    assert_eq!(s.ack_err(a, 6), Code::BadValue);
+    s.closed_conn(b);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    s.ack_ok(ui, 2);
+    s.none(a);
 }

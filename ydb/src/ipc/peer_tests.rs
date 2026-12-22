@@ -934,10 +934,12 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
     let apply = move |old: Option<Value>, new: Option<Value>| Operation::Apply {
         reg: 1,
         datastore: "running".into(),
-        path: "/t:a".into(),
         timeout_ms: 1000,
-        old,
-        new,
+        contents: vec![op::Content {
+            path: "/t:a".into(),
+            old,
+            new,
+        }],
     };
     let (was, now) = (content(&["p1"], false), content(&["p1", "p2"], true));
     let hub = std::thread::spawn(move || {
@@ -974,8 +976,13 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
     let (first, back, gone) = (&seen[0], &seen[1], &seen[2]);
     // the request has the path of the registration, and the entries that of the hub
     assert_eq!((first.request.id, first.request.path.as_str()), (6, "/a"));
-    let old = first.old.as_deref().unwrap();
-    let new = first.new.as_deref().unwrap();
+    let node = |c: &IncomingChange| c.contents[0].clone();
+    assert_eq!(
+        (first.contents.len(), node(first).path.as_str()),
+        (1, "/t:a")
+    );
+    let (old, new) = (node(first).old.unwrap(), node(first).new.unwrap());
+    let (old, new) = (old.as_str(), new.as_str());
     assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
     assert_eq!(
         value_of(new).unwrap(),
@@ -989,7 +996,10 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
         ]
     );
     // a change that the hub takes back is an event of its own
-    assert_eq!((&back.old, &back.new), (&first.new, &first.old));
+    assert_eq!(
+        (node(back).old, node(back).new),
+        (node(first).new, node(first).old)
+    );
     assert_eq!(
         entries(back),
         [
@@ -997,7 +1007,7 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
             (DeltaOp::Deleted, "/t:a/log".to_owned()),
         ]
     );
-    assert_eq!(gone.new, None);
+    assert_eq!(node(gone).new, None);
     assert!(entries(gone).iter().all(|(op, _)| *op == DeltaOp::Deleted));
 }
 
@@ -1088,10 +1098,12 @@ fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_progra
             op: Operation::Apply {
                 reg: 1,
                 datastore: "running".into(),
-                path: "/".into(),
                 timeout_ms: 1000,
-                old: None,
-                new: Some(new),
+                contents: vec![op::Content {
+                    path: "/".into(),
+                    old: None,
+                    new: Some(new),
+                }],
             },
         });
         c
@@ -1115,7 +1127,7 @@ fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_progra
         }
     };
     // the content has the names that a `get` gives
-    let got = crate::Node::from_yaml(change.new.as_deref().unwrap()).unwrap();
+    let got = crate::Node::from_yaml(change.contents[0].new.as_deref().unwrap()).unwrap();
     let want = crate::Node::from_yaml("a: {name: r1, extra: e}").unwrap();
     assert_eq!(got.to_json(), want.to_json());
     // the paths are in the form of a notice

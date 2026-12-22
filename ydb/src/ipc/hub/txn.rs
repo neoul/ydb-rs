@@ -9,13 +9,14 @@
 
 use std::collections::HashMap;
 
-use super::owner_regs::OwnerReg;
+use super::path::Seg as Pat;
 use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
 use super::tags::content;
 use super::*;
 use crate::ipc::delta::value_at;
 use crate::ipc::message::Fault;
+use crate::ipc::op::Content;
 use crate::path::Path;
 
 /// The request that a transaction answers.
@@ -48,12 +49,10 @@ struct Taker {
     priority: i64,
     checks: bool,
     applies: bool,
-    /// The path of the registration, in the one form of the hub.
-    path: String,
-    /// The content at the path before and after the change, with its tags. `None` is no
-    /// content.
-    old: Option<Value>,
-    new: Option<Value>,
+    /// The nodes that the paths of the registration match and that change: the path of
+    /// each in the one form of the hub, and its content before and after the change, with
+    /// its tags.
+    contents: Vec<Content>,
     /// The owner got `apply`.
     asked: bool,
     /// The owner got `apply` and did not refuse it. After a failure it takes the change
@@ -78,10 +77,33 @@ struct Txn {
     error: Option<Fault>,
 }
 
-/// The transaction in flight of each datastore.
+/// An owner registration with more than one path, or with a pattern
+/// (docs/register-design.md). It is only for `check` and `apply`.
+pub(super) struct PathsReg {
+    pub peer: String,
+    pub datastore: String,
+    pub reg: u64,
+    pub priority: i64,
+    pub checks: bool,
+    pub applies: bool,
+    pub paths: Vec<Vec<Pat>>,
+}
+
+/// An owner registration that can take part in a change: its paths as patterns.
+struct Candidate {
+    peer: String,
+    reg: u64,
+    priority: i64,
+    checks: bool,
+    applies: bool,
+    paths: Vec<Vec<Pat>>,
+}
+
+/// The transaction in flight of each datastore, and the owner registrations with paths.
 #[derive(Default)]
 pub(super) struct Txns {
     flights: HashMap<String, Txn>,
+    regs: Vec<PathsReg>,
 }
 
 impl Txns {
@@ -92,6 +114,26 @@ impl Txns {
 
     pub(crate) fn deadlines(&self) -> Vec<Instant> {
         self.flights.values().map(|t| t.deadline).collect()
+    }
+
+    pub(crate) fn add(&mut self, reg: PathsReg) {
+        self.regs.push(reg);
+    }
+
+    /// If `peer` has the registration `reg` with paths.
+    pub(crate) fn registered(&self, peer: &str, reg: u64) -> bool {
+        self.regs.iter().any(|r| r.peer == peer && r.reg == reg)
+    }
+
+    /// End the registration `reg` of `peer`. False if there is none.
+    pub(crate) fn unregister(&mut self, peer: &str, reg: u64) -> bool {
+        let before = self.regs.len();
+        self.regs.retain(|r| !(r.peer == peer && r.reg == reg));
+        self.regs.len() < before
+    }
+
+    pub(crate) fn remove_peer(&mut self, peer: &str) {
+        self.regs.retain(|r| r.peer != peer);
     }
 
     /// If `id` is a request of a transaction without a reply.
@@ -116,27 +158,28 @@ fn request(
     datastore: &str,
     timeout_ms: u64,
 ) -> Message {
-    let (reg, datastore, path) = (k.reg, datastore.to_owned(), k.path.clone());
-    let (old, new) = match stage {
-        Stage::Check | Stage::Apply => (k.old.clone(), k.new.clone()),
-        Stage::Revert => (k.new.clone(), k.old.clone()),
+    let (reg, datastore) = (k.reg, datastore.to_owned());
+    let back = |c: &Content| Content {
+        path: c.path.clone(),
+        old: c.new.clone(),
+        new: c.old.clone(),
+    };
+    let contents = match stage {
+        Stage::Check | Stage::Apply => k.contents.clone(),
+        Stage::Revert => k.contents.iter().map(back).collect(),
     };
     let op = match stage {
         Stage::Check => Operation::Check {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         },
         Stage::Apply | Stage::Revert => Operation::Apply {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         },
     };
     Message::Request {
@@ -191,13 +234,33 @@ impl Hub {
         now: Instant,
     ) -> Result<bool, Fault> {
         // the owners at the paths of the entries, without the peer of the change
-        let mut regs: Vec<OwnerReg> = Vec::new();
+        let mut regs: Vec<Candidate> = Vec::new();
         for (_, p, _) in list {
             for c in self.owner_regs.takers(datastore, p) {
                 let known = regs.iter().any(|r| r.peer == c.peer && r.reg == c.reg);
                 if c.peer != peer && !known {
-                    regs.push(c.clone());
+                    regs.push(Candidate {
+                        peer: c.peer.clone(),
+                        reg: c.reg,
+                        priority: c.priority,
+                        checks: c.checks,
+                        applies: c.applies,
+                        paths: vec![c.path.iter().cloned().map(Pat::Lit).collect()],
+                    });
                 }
+            }
+        }
+        for c in &self.txns.regs {
+            let near = |p: &Vec<String>| c.paths.iter().any(|pat| path::relevant(pat, p));
+            if c.datastore == datastore && c.peer != peer && list.iter().any(|e| near(&e.1)) {
+                regs.push(Candidate {
+                    peer: c.peer.clone(),
+                    reg: c.reg,
+                    priority: c.priority,
+                    checks: c.checks,
+                    applies: c.applies,
+                    paths: c.paths.clone(),
+                });
             }
         }
         if regs.is_empty() {
@@ -215,14 +278,35 @@ impl Hub {
             let Some(&conn) = self.by_peer.get(&c.peer) else {
                 continue;
             };
-            let shown = canon::one_form(schema, &c.path).unwrap_or_else(|| c.path.clone());
-            let Ok(at) = Path::parse(&path::to_string(&shown)) else {
-                continue;
-            };
-            let tagged = |v: Option<&Value>| v.and_then(|v| content(schema, &at, v));
-            let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
+            // each node that a path matches before or after the change
+            let mut nodes: Vec<Vec<String>> = Vec::new();
+            for pattern in &c.paths {
+                let found = nodes::matched(schema, &new, pattern);
+                let was = nodes::matched(schema, &old, pattern);
+                for node in found.into_iter().chain(was) {
+                    if !nodes.iter().any(|n| path::same_path(n, &node)) {
+                        nodes.push(node);
+                    }
+                }
+            }
+            let mut contents = Vec::new();
+            for node in nodes {
+                let shown = canon::one_form(schema, &node).unwrap_or(node);
+                let Ok(at) = Path::parse(&path::to_string(&shown)) else {
+                    continue;
+                };
+                let tagged = |v: Option<&Value>| v.and_then(|v| content(schema, &at, v));
+                let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
+                if was != now {
+                    contents.push(Content {
+                        path: path::to_string(&shown),
+                        old: was,
+                        new: now,
+                    });
+                }
+            }
             // an owner whose content stays takes no part
-            if was == now {
+            if contents.is_empty() {
                 continue;
             }
             takers.push(Taker {
@@ -231,9 +315,7 @@ impl Hub {
                 priority: c.priority,
                 checks: c.checks,
                 applies: c.applies,
-                path: path::to_string(&shown),
-                old: was,
-                new: now,
+                contents,
                 asked: false,
                 applied: false,
                 gone: false,

@@ -16,10 +16,23 @@ class Owner {
   slowMs = 0;
   got: Event[] = [];
 
-  static async start(t: TestContext, hub: Hub, name: string, handles: Handle[], priority = 0): Promise<Owner> {
+  static async start(
+    t: TestContext,
+    hub: Hub,
+    name: string,
+    handles: Handle[],
+    priority = 0,
+    path = "/sys",
+    morePaths: string[] = [],
+  ): Promise<Owner> {
     const owner = new Owner();
     owner.peer = await hub.peer(t, name);
-    owner.reg = await owner.peer.register("running", "/sys", { owner: true, handles, priority });
+    owner.reg = await owner.peer.register("running", path, {
+      owner: true,
+      handles,
+      priority,
+      morePaths,
+    });
     void owner.#serve();
     return owner;
   }
@@ -56,19 +69,19 @@ test("an applier gets the old and the new content and their differences", async 
   assert.deepEqual([e.kind, e.reg, e.datastore, e.path], ["apply", a.reg, "running", "/sys"]);
   assert.ok(e.timeoutMs > 0 && e.from !== "");
   // the path had no content before
-  assert.deepEqual([e.old, e.new!.trim()], [null, "host: r1"]);
+  assert.deepEqual([e.contents[0].old, e.contents[0].new!.trim()], [null, "host: r1"]);
   assert.equal(e.changes.length, 1);
   let d = e.changes[0]!;
   assert.deepEqual([d.op, d.path, d.old, d.new!.trim()], ["created", "/s:sys/host", null, "r1"]);
   await ui.merge("running", "/sys/host", "r2");
   d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new!.trim()], ["modified", "r1", "r2"]);
-  assert.deepEqual([a.last.old!.trim(), a.last.new!.trim()], ["host: r1", "host: r2"]);
+  assert.deepEqual([a.last.contents[0].old!.trim(), a.last.contents[0].new!.trim()], ["host: r1", "host: r2"]);
   await ui.remove("running", "/sys/host");
   d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new], ["deleted", "r2", null]);
   // and it has none after
-  assert.deepEqual([a.last.old!.trim(), a.last.new], ["host: r2", null]);
+  assert.deepEqual([a.last.contents[0].old!.trim(), a.last.contents[0].new], ["host: r2", null]);
 });
 
 test("an error of an applier is the error of the edit, and the others take it back", async (t) => {
@@ -86,11 +99,38 @@ test("an error of an applier is the error of the edit, and the others take it ba
   // a second apply, with the two contents the other way
   for (let k = 0; k < 500 && a.count("apply") < 3; k++) await sleep(10);
   assert.equal(a.count("apply"), 3);
-  assert.deepEqual([a.last.old!.trim(), a.last.new!.trim()], ["host: r3", "host: r2"]);
+  assert.deepEqual([a.last.contents[0].old!.trim(), a.last.contents[0].new!.trim()], ["host: r3", "host: r2"]);
   const d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new!.trim()], ["modified", "r3", "r2"]);
   assert.equal(b.count("apply"), 2);
   assert.equal(await host(ui), "r2");
+});
+
+test("an owner with paths gets only the nodes that change", async (t) => {
+  const hub = await Hub.start(t);
+  const ui = await hub.peer(t, "ui");
+  const two = await Owner.start(t, hub, "two", ["apply"], 0, "/sys/host", ["/sys/note"]);
+  const each = await Owner.start(t, hub, "each", ["apply"], 0, "/sys/*");
+  await ui.merge("running", "/sys", "{host: r1, note: n1}");
+  for (const owner of [two, each]) {
+    const nodes = owner.last.contents.map((c) => [c.path, c.old, c.new!.trim()]);
+    assert.deepEqual(nodes, [
+      ["/s:sys/host", null, "r1"],
+      ["/s:sys/note", null, "n1"],
+    ]);
+  }
+  await ui.merge("running", "/sys/note", "n2");
+  assert.equal(two.count("apply"), 2);
+  assert.deepEqual(
+    two.last.contents.map((c) => [c.path, c.old!.trim(), c.new!.trim()]),
+    [["/s:sys/note", "n1", "n2"]],
+  );
+  // two paths that can match one node
+  await refused(
+    ui.register("running", "/sys/host", { owner: true, handles: ["apply"], morePaths: ["/sys"] }),
+    "remote",
+    "bad_value",
+  );
 });
 
 test("an owner that examines ends the edit before an apply", async (t) => {
@@ -104,7 +144,7 @@ test("an owner that examines ends the edit before an apply", async (t) => {
   c.refuse = false;
   await ui.merge("running", "/sys/host", "r1");
   assert.deepEqual([c.count("check"), c.count("apply"), a.count("apply")], [2, 0, 1]);
-  assert.deepEqual([c.last.old, c.last.new], [a.last.old, a.last.new]);
+  assert.deepEqual([c.last.contents[0].old, c.last.contents[0].new], [a.last.contents[0].old, a.last.contents[0].new]);
 });
 
 test("an edit and a commit take the time that the owners have", async (t) => {

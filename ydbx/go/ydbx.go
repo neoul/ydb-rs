@@ -166,6 +166,10 @@ type Registration struct {
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
 	Local     bool // a subscriber: keep what the pattern matches in the peer, for Read
+	// MorePaths are more paths of an owner that only has HandleCheck or HandleApply. Such
+	// an owner can also have `[key=*]` and `*` in a path. It gets only the nodes that its
+	// paths match and that change (docs/register-design.md).
+	MorePaths []string
 }
 
 // c gives the registration in C memory, because a request points at it. The caller frees
@@ -197,6 +201,16 @@ func (r Registration) c(s *cstrings) (*C.ydbx_registration, error) {
 		c.flags |= C.YDBX_REG_NO_PREEMPT
 	}
 	c.refresh_ms = C.uint64_t(refreshMs(r.Refresh))
+	if n := len(r.MorePaths); n > 0 {
+		// The array is in C memory, and `s` frees it with the strings.
+		array := C.calloc(C.size_t(n), C.size_t(unsafe.Sizeof((*C.char)(nil))))
+		s.all = append(s.all, (*C.char)(array))
+		for i, p := range r.MorePaths {
+			unsafe.Slice((**C.char)(array), n)[i] = s.add(p)
+		}
+		c.more_paths = (**C.char)(array)
+		c.more_path_count = C.size_t(n)
+	}
 	return c, nil
 }
 
@@ -271,13 +285,13 @@ const (
 	// answer with Respond or RespondError. Only an owner with HandleRefresh gets it.
 	Refresh Kind = C.YDBX_EVENT_REFRESH
 	// Checked asks if a change at the path of the owner is good, before the datastore has
-	// it: Old, New and Changes. Change nothing, and answer with Respond or RespondError. Only
+	// it: Contents and Changes. Change nothing, and answer with Respond or RespondError. Only
 	// an owner with HandleCheck gets it (docs/transaction-design.md).
 	Checked Kind = C.YDBX_EVENT_CHECK
-	// Applied asks the owner to apply a change: Old, New and Changes. Answer with Respond
+	// Applied asks the owner to apply a change: Contents and Changes. Answer with Respond
 	// or RespondError. An error stops the change for all the owners. If the change fails
-	// at another owner, a second event has Old and New the other way. Only an owner with
-	// HandleApply gets it.
+	// at another owner, a second event has Old and New of each node the other way. Only an
+	// owner with HandleApply gets it.
 	Applied Kind = C.YDBX_EVENT_APPLY
 )
 
@@ -315,13 +329,20 @@ type Event struct {
 	// message, and the next part comes after it. The change is complete with the first
 	// event that has false here.
 	More bool
-	// Old, New and Changes are of the kinds Checked and Applied. Old and New are the
-	// content at the path of the registration before and after the change, as YAML.
-	// HasOld and HasNew are false if there is no content. Changes are the differences of
-	// the two.
+	// Contents and Changes are of the kinds Checked and Applied. Contents has the nodes
+	// that the path of the registration matches and that change. A path without a pattern
+	// gives one node. Changes are the differences of all the nodes.
+	Contents []ChangeContent
+	Changes  []Delta
+}
+
+// ChangeContent is one node of a change that an owner examines or applies.
+type ChangeContent struct {
+	Path string // the full path of the node
+	// Old is the content before the change, and New the content after it, as YAML.
+	// HasOld and HasNew are false if there is no content.
 	Old, New       string
 	HasOld, HasNew bool
-	Changes        []Delta
 }
 
 // RequestKind is what a Request of Start does.
@@ -503,6 +524,22 @@ func (p *Peer) own(addr, name string, opts Options, connected chan<- error) {
 	}
 }
 
+// contentsOf gives the nodes of a check or of an apply.
+func contentsOf(e C.ydbx_event) []ChangeContent {
+	if e.content_count == 0 {
+		return nil
+	}
+	list := make([]ChangeContent, 0, int(e.content_count))
+	for _, c := range unsafe.Slice(e.contents, e.content_count) {
+		list = append(list, ChangeContent{
+			Path: C.GoString(c.path),
+			Old:  C.GoString(c.old_yaml), New: C.GoString(c.new_yaml),
+			HasOld: c.old_yaml != nil, HasNew: c.new_yaml != nil,
+		})
+	}
+	return list
+}
+
 // deltasOf gives the entries of a check or of an apply.
 func deltasOf(e C.ydbx_event) []Delta {
 	if e.delta_count == 0 {
@@ -538,9 +575,7 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
 				State: OwnerState(e.state),
 				More:  e.more != 0,
-				Old:   C.GoString(e.old_yaml), HasOld: e.old_yaml != nil,
-				New: C.GoString(e.new_yaml), HasNew: e.new_yaml != nil,
-				Changes: deltasOf(e),
+				Contents: contentsOf(e), Changes: deltasOf(e),
 			})
 		}
 		C.ydbx_events_free(out)

@@ -14,7 +14,7 @@ import (
 )
 
 const module = `module s { namespace "urn:s"; prefix s;
-  container sys { leaf host { type string; } } }
+  container sys { leaf host { type string; } leaf note { type string; } } }
 `
 
 var hubs atomic.Int32

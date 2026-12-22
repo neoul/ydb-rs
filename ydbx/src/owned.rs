@@ -154,6 +154,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     let mut replies = Replies::default();
     // the entries of each check and apply. A `Vec` keeps its items in place when it moves.
     let mut deltas: Vec<Vec<ydbx_delta>> = Vec::new();
+    let mut contents: Vec<Vec<ydbx_change_content>> = Vec::new();
     let mut items = Vec::with_capacity(list.len());
     for i in list {
         let null = std::ptr::null();
@@ -171,8 +172,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             reply: std::ptr::null(),
             state: 0,
             more: 0,
-            old_yaml: std::ptr::null(),
-            new_yaml: std::ptr::null(),
+            contents: std::ptr::null(),
+            content_count: 0,
             deltas: std::ptr::null(),
             delta_count: 0,
         };
@@ -257,8 +258,18 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.from = a.text(&c.request.from);
                 e.datastore = a.text(&c.request.datastore);
                 e.path = a.text(&c.request.path);
-                e.old_yaml = c.old.as_deref().map_or(std::ptr::null(), |y| a.text(y));
-                e.new_yaml = c.new.as_deref().map_or(std::ptr::null(), |y| a.text(y));
+                let nodes: Vec<ydbx_change_content> = c
+                    .contents
+                    .iter()
+                    .map(|n| ydbx_change_content {
+                        path: a.text(&n.path),
+                        old_yaml: a.opt(n.old.as_deref()),
+                        new_yaml: a.opt(n.new.as_deref()),
+                    })
+                    .collect();
+                e.contents = nodes.as_ptr();
+                e.content_count = nodes.len();
+                contents.push(nodes);
                 let entries: Vec<ydbx_delta> = c
                     .changes
                     .iter()
@@ -291,7 +302,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         items: items.as_ptr(),
         count: items.len(),
     };
-    Owned::new(head, a, (items, replies, deltas)).give()
+    Owned::new(head, a, (items, replies, deltas, contents)).give()
 }
 
 pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {
