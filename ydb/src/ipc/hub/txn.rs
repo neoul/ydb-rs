@@ -335,6 +335,12 @@ impl Hub {
                     After::Edit { .. } => {}
                     After::Commit { candidate } => self.committed(out, candidate, now),
                 }
+                // If another thread saves and its write fails, the request of this step
+                // gets `storage_failed`. The step is a reply of an owner or a tick, so
+                // name the request of the client.
+                if let Some(id) = t.client.id {
+                    self.asked = Some((t.client.conn, id));
+                }
                 self.txn_answer(out, &t, Ok(()), now);
             }
             // the store refuses now: each owner takes its change back

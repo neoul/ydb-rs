@@ -60,6 +60,9 @@ impl Hub {
     }
 
     pub(super) fn lock(&mut self, peer: &str, datastore: &str) -> Result<(), Fault> {
+        // The owners apply a change that the datastore gets when they answer. The holder
+        // of a lock must not see that change (RFC 6241 §7.5).
+        self.txn_free(datastore)?;
         // RFC 6241 §7.5: not a candidate with changes
         if self.dirty.contains(datastore) && self.holder(datastore)?.is_none() {
             let m = format!("`{datastore}` has changes that are not committed");

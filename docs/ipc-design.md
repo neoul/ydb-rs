@@ -446,9 +446,13 @@ The change set (`changes`):
 - A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
   whole value.
 - Order: the `deleted` entries first, a lower node before an upper node. Then the other entries,
-  an upper node before a lower node.
-- An owner gets the difference of the content at its path and below it. `revert` has no change
-  set: it names the `txn` of the `apply`.
+  an upper node before a lower node. The nodes of one level come in the order of their names,
+  not in the order of the schema.
+- The change set has the values that the content has. A leaf that gets the value of its default
+  is a `created` entry, and a `deleted` leaf has no entry for the default that applies then.
+- An owner gets the difference of the content at its path and below it. An owner with `check`
+  and `apply` gets the change set in each of the two requests. `revert` has no change set: it
+  names the `txn` of the `apply`.
 
 Who takes part: each owner registration with `check` or `apply` in `handles` whose path is at,
 above or below a path of the entries of the `edit`, and whose difference is not empty. The peer
@@ -473,10 +477,11 @@ The order of one transaction:
 |---|---|
 | an owner answers with an error | the code, the message and the other fields of that error |
 | no answer in the time | `timeout` |
-| the connection of an owner ends before its reply, or after its `apply` | `owner_lost` |
+| the connection of an owner ends before its reply, or before it got its `apply` | `owner_lost` |
+| the connection of an owner ends after its `ok` | none. The transaction goes on. After an error of another owner, this owner gets no `revert`. |
 | a `check` or an `apply` is larger than the largest message of an owner | `bad_value`. No owner gets a request. |
-| the hub cannot save the change after the last `apply` | the error of the hub. Each owner gets `revert`. |
-| another `edit`, `commit` or `discard` of the datastore, or of its candidate, during the transaction | that request gets `in_use` |
+| the hub cannot save the change after the last `apply` | the error of the hub. Each owner gets `revert`. With `--persist-thread` the write comes later: the client gets `storage_failed`, and the owners get no `revert`. |
+| another `edit`, `commit`, `discard` or `lock` of the datastore, or of its candidate, during the transaction | that request gets `in_use` |
 
 - The time is `timeout_ms` of the `edit` or of the `commit` (1 to 60000, else `bad_value`).
   Without it, the time is `txn_timeout_ms` of the hub (default 4000, `yhub --txn-timeout MS`).

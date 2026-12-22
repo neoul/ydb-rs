@@ -51,8 +51,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   and its new value. When each owner answered `ok`, the datastore changes and the client gets
   its reply. After an error, the owners that applied get `revert`, and the client gets the
   error of the owner. An owner that does not answer in the time gives `timeout`, and an owner
-  whose connection ends gives `owner_lost`. Another change of the datastore during the
-  transaction is `in_use`. A change set that is larger than the largest message of an owner is
+  whose connection ends gives `owner_lost`. Another change of the datastore, and a
+  `lock` of it, during the transaction is `in_use`. A change set that is larger than the largest message of an owner is
   `bad_value`. The peer that sends the change is not asked.
 
 - **`yhub --txn-timeout MS` and `timeout_ms` of an `edit` and a `commit`** (docs/transaction-design.md).

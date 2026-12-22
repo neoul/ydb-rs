@@ -51,6 +51,7 @@ The lock follows RFC 6241 §7.5 and §7.6:
 | `unlock` by the holder | the lock is free |
 | `unlock`, no lock exists or another peer holds it | `lock_denied` |
 | `edit` by a peer that is not the holder | `in_use`. The message names the holder. Nothing changes. |
+| `lock` while the owners examine or apply a change of the datastore | `in_use` ([ipc-design.md](ipc-design.md), "A change that the owners apply") |
 | the connection of the holder ends | the lock is free |
 
 [errors.md](errors.md) has the codes `lock_denied` and `in_use`.

@@ -171,6 +171,15 @@ goes away.
   not measured.
 - An owner that loses its connection after its `apply` gets no `revert`. After it connects
   again, the library does not compare what the program applied with the datastore.
+- The owners get `revert` at the same time. The design names the reverse order of `priority`.
+- The entries of one level of the change set come in the order of their names. The design names
+  the order of the schema.
+- The change set does not tell the default that applies after a leaf is deleted. An owner that
+  applies must know the defaults of its schema.
+- With `--persist-thread`, a write that fails after the last `apply` gives the client
+  `storage_failed`, and the owners keep the change. They get no `revert`.
+- `ypeer apply` and `ypeer provide` read the errors of their command in a thread. `ypeer provide`
+  waits for a process that its command left in the background. `ypeer apply` does not wait.
 - The reply to a `revert` is not used: after an error or after the time, the client gets the
   first error, and the hub tells nobody that a `revert` failed.
 - `Peer` waits 10 s for the reply to a change without `timeout_ms`. With a `txn_timeout_ms` of

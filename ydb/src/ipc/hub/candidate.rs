@@ -65,7 +65,8 @@ impl Hub {
         let target = self.need_target(candidate)?;
         self.unlocked_for(peer, candidate)?;
         self.unlocked_for(peer, &target)?;
-        self.txn_free(&target)?;
+        // the candidate and its target
+        self.txn_free(candidate)?;
         self.validate(candidate)?;
         let list = self.difference(candidate, &target);
         if !list.is_empty() {
@@ -95,9 +96,10 @@ impl Hub {
         candidate: &str,
         now: Instant,
     ) -> Result<(), Fault> {
-        let target = self.need_target(candidate)?;
+        self.need_target(candidate)?;
         self.unlocked_for(peer, candidate)?;
-        self.txn_free(&target)?;
+        // the candidate and its target
+        self.txn_free(candidate)?;
         self.dirty.remove(candidate);
         self.drop_changes(out, candidate, now);
         Ok(())

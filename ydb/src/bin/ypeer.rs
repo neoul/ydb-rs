@@ -5,6 +5,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ydb::{
@@ -467,17 +468,19 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 /// The entries of a change as YAML: a list of mappings with `op`, `path`, `old` and `new`.
 fn changes_yaml(changes: &[Delta]) -> String {
     let mut text = String::new();
-    // a value of one line goes after its name, and a longer value below it
+    // A scalar of one line goes after its name. A value with members goes below it:
+    // `new: name: a` in one line is not YAML.
     let value = |text: &mut String, name: &str, yaml: &Option<String>| {
         let Some(yaml) = yaml else {
             return;
         };
         let yaml = yaml.trim_end();
-        if !yaml.contains('\n') {
+        let scalar = ydb::Node::from_yaml(yaml).is_ok_and(|n| n.is_scalar());
+        if scalar && !yaml.contains('\n') {
             return text.push_str(&format!("  {name}: {yaml}\n"));
         }
         text.push_str(&format!("  {name}:\n"));
-        for line in yaml.lines() {
+        for line in yaml.lines().filter(|l| !l.trim().is_empty()) {
             text.push_str(&format!("    {line}\n"));
         }
     };
@@ -569,14 +572,24 @@ fn apply_once(
         let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
     });
     let mut stderr = child.stderr.take().ok_or("no errors of the command")?;
-    let reader = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stderr.read_to_end(&mut b);
-        b
-    });
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let reader = {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            let mut part = [0u8; 4096];
+            while let Ok(n @ 1..) = stderr.read(&mut part) {
+                said.lock().unwrap().extend_from_slice(&part[..n]);
+            }
+        })
+    };
     let (status, cancelled) = wait_child(p, &mut child, r, |i| queue.push_back(i))?;
-    let _ = writer.join();
-    let errors = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    // A process that the command left in the background can keep the pipes open. So the
+    // threads get a short time only, and the answer does not wait for that process.
+    let end = Instant::now() + Duration::from_millis(200);
+    while !(reader.is_finished() && writer.is_finished()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let errors = String::from_utf8_lossy(&said.lock().unwrap()).into_owned();
     eprint!("{errors}");
     let Some(status) = status else {
         if !STOP.load(Ordering::SeqCst) && !cancelled {

@@ -810,7 +810,8 @@ fn apply_hub(d: &Dir) -> Hub {
     let file = d.path("t.yang");
     std::fs::write(
         &file,
-        "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; } } }",
+        "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; }
+           list port { key name; leaf name { type string; } leaf-list tag { type string; } } } }",
     )
     .unwrap();
     let schema = format!("device={}", file.display());
@@ -969,4 +970,50 @@ fn ypeer_apply_needs_a_path_and_a_command() {
     // a datastore without a schema has no owners that apply
     let o = peer(&d, &["-D", "candidate", "apply", "/nothing", "true"]);
     assert!(err(&o).contains("bad_value"), "{}", err(&o));
+}
+
+#[test]
+fn ypeer_apply_gives_a_value_with_members_below_its_name() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("cat >> {}", log.display());
+    let a = applier(&d, &["/sys", &command]);
+    // a list entry with one member: `new: name: a` in one line is not YAML
+    let o = peer(&d, &["merge", "/sys/port[name=a]", "{name: a}"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text,
+        "- op: created\n  path: \"/t:sys/port[name=a]\"\n  new:\n    name: a\n"
+    );
+    std::fs::remove_file(&log).unwrap();
+    let o = peer(&d, &["merge", "/sys/port[name=b]", "{name: b, tag: [x]}"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text,
+        "- op: created\n  path: \"/t:sys/port[name=b]\"\n  new:\n    name: b\n    tag:\n      - x\n"
+    );
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_answers_when_its_command_leaves_a_process_that_runs() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    // the process in the background keeps the pipes of the command open
+    let a = applier(&d, &["/sys", "sleep 6 &"]);
+    let begin = std::time::Instant::now();
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        begin.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        begin.elapsed()
+    );
+    // and the program serves the next change
+    let o = peer(&d, &["merge", "/sys/level", "6"]);
+    assert!(o.status.success(), "{}", err(&o));
+    stop(a);
 }
