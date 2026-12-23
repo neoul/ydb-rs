@@ -179,39 +179,18 @@ datastore where an edit of a state node has no rule.
 - A candidate needs `content=config` in its `commit_to`. So a combined datastore has no candidate
   at first.
 
-### Decisions for the owner
+### Decision
 
-Three decisions are open. Step 3 of [register-design.md](register-design.md) waits for the
-first one.
-
-**1. What decides who writes a node.**
-
-| | Rule | For | Against |
-|---|---|---|---|
-| **A (proposed)** | the kind of the node, in a datastore with a schema | one datastore works with a management daemon. Step 3 is built one time. | the write check reads the schema for each node of an edit |
-| B | the datastore, as now | no change of the write check | one datastore for configuration and state stays not possible with a management daemon. Step 3 is only for `owner` datastores. |
-
-**2. A datastore without a schema.** It has no kinds of nodes.
-
-| | Rule | For | Against |
-|---|---|---|---|
-| **A (proposed)** | `write_permission` is for all nodes, as now | the tests and a hub without YANG work as now | two behaviors of one setting: with a schema and without one |
-| B | `write_permission=any` needs a schema | one behavior | a hub without YANG has only `owner` datastores. Each peer must own what it writes. |
-
-**3. The setting `write_permission`.** It cannot go away: `operational` needs `owner` for its
-configuration nodes, because the providers write the values in use there.
-
-| | Rule | For | Against |
-|---|---|---|---|
-| **A (proposed)** | keep the name and the values `owner` and `any`. The documents say: who writes the configuration nodes. | no change of `welcome`, `DatastoreSpec`, libydbx and the bindings | the name does not say "configuration" |
-| B | a new name, for example `config_writer: owner \| any` | the name says what it decides | a change in each layer and in ydb-netconf, for a name only |
+The owner decided on 2026-12-23 that the setting `write_permission` goes away and that the
+registrations decide who writes a node. [write-rule-design.md](write-rule-design.md) has the
+design. With it, each datastore with a schema is a combined datastore, and this section is
+history until that design is built.
 
 ## Remaining work
 
-- The combined datastore: all of it. "Decisions for the owner" has the three decisions that
-  come first. Open points after them: `create` and `delete` of a list entry that has only state,
-  the form of the owner registration of a path that has no state node, and a candidate for a
-  combined datastore.
+- The combined datastore: see [write-rule-design.md](write-rule-design.md). Open points there
+  and here: `create` and `delete` of a list entry that has only state, and a candidate for a
+  datastore with state.
 - The origin of an entry (RFC 8342 §5.3.4) in one datastore. With two datastores the
   configuration datastore has no entry that a state write made.
 - `netconfd` must define which datastore `<get>` and `<get-config>` read.

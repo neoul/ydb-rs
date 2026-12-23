@@ -137,10 +137,9 @@ the second registration to that datastore. So a program has one call for both ar
 
 ## The paths of an owner that examines or applies
 
-Steps 1 and 2 of "Order of the work" are built (owner, 2026-12-23). Step 3 is not built. It waits for
-the first decision of "The combined datastore" in
-[datastore-pair-design.md](datastore-pair-design.md): that decision tells if the write rule of
-state follows the node or the datastore.
+Steps 1 and 2 of "Order of the work" are built (owner, 2026-12-23). Step 3 is not built. It is step 3
+of [write-rule-design.md](write-rule-design.md) now: the fields `exclusive` and `group` come
+first.
 
 An owner registration with `check` or `apply` can name more than one path, and a path can be a
 pattern.
