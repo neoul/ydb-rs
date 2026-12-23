@@ -77,15 +77,15 @@ int main(int argc, char **argv) {
     const char *first_id = ydbx_id(p);
     uint64_t sub = 0;
     OK(ydbx_register(p, "main", "/x", OWNER(), &reg_));
-    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &sub));
+    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(), &sub));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
     /* two owner registrations on one path: the second one learns that it is not the owner */
-    OK(ydbx_register(p, "main", "/y", OWNER(.priority = 10, .flags = YDBX_REG_NO_PREEMPT), &reg_));
+    OK(ydbx_register(p, "main", "/y", OWNER(.priority = 10, .group = "y"), &reg_));
     ydbx_options_init(&o, "c-backup");
     o.reconnect = 1;
     ydbx_peer *backup = NULL;
     OK(ydbx_connect(argv[1], &o, &backup));
-    OK(ydbx_register(backup, "main", "/y", OWNER(.priority = 5), &reg_));
+    OK(ydbx_register(backup, "main", "/y", OWNER(.priority = 5, .group = "y"), &reg_));
     owner_is(backup, 0);
     /* a call that the peer does not answer */
     ydbx_request r;
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
     FAILS(ydbx_delete(p, "main", "/x/none"), YDBX_REMOTE, "missing");
 
     step("lost"); /* a new hub is there now */
-    /* the backup connects first, and the owner registration without preempt does not take /y back */
+    /* the backup connects first, so it is the active peer of the group, and the first peer waits */
     wait_for(backup, YDBX_EVENT_CONNECTED);
     if (!owner_is(p, 0))
         wait_for(p, YDBX_EVENT_CONNECTED);

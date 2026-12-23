@@ -49,8 +49,8 @@ ydb stack은 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 
 | 용어 | 뜻 |
 |---|---|
-| datastore | hub가 이름을 붙여 보관하는 data tree 하나입니다. write permission과 schema(선택)를 가집니다. |
-| write permission | `owner`는 path의 owner로 등록한 provider만 씁니다. `any`는 허용된 모든 peer가 씁니다. |
+| datastore | hub가 이름을 붙여 보관하는 data tree 하나입니다. schema(선택)를 가집니다. |
+| 쓰기 규칙 | state node(`config false`)는 그 path의 owner로 등록한 peer만 씁니다. configuration node(`config true`)는 허용된 모든 peer가 씁니다. |
 | `running` | 장비에 적용하려는 현재 설정입니다. |
 | `candidate` | `running`에 넣기 전에 설정을 미리 고쳐 보는 곳입니다. |
 | `operational` | 장비가 지금 실제로 사용하는 설정과 상태입니다. |
@@ -66,7 +66,7 @@ ydb stack은 가운데에 hub를 둡니다. 모두가 hub에만 연결합니다.
 | `register` | path에서 맡는 role을 알립니다. `subscriber`는 현재 내용을 받고 그 뒤의 변경을 계속 받습니다. `owner`는 그 path에 씁니다. |
 | `edit` | 데이터를 쓰거나 지웁니다. 여러 변경은 모두 반영되거나 하나도 반영되지 않습니다. |
 | `commit` / `discard` | `candidate`의 내용을 `running`에 반영하거나 버립니다. |
-| lock | `any` datastore를 한 peer만 고칠 수 있게 잠급니다. |
+| lock | datastore를 한 peer만 고칠 수 있게 잠급니다. owner가 자기 state를 쓰는 것은 막지 않습니다. |
 | `call` | path를 맡은 provider에게 동작을 요청합니다. 예: port 재시작 |
 | `event` (notification) | 일어난 일을 구독자에게 알립니다. 저장하지 않습니다. |
 

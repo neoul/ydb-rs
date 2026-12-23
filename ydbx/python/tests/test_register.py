@@ -33,7 +33,7 @@ class RegisterTest(HubTest):
         self.refused(ydbx.Remote, "not_owner", ui.merge, "main", "/x/y", "2")
         p.unregister(own)
         self.refused(ydbx.Remote, "bad_value", p.unregister, own)
-        self.refused(ydbx.Remote, "not_owner", p.merge, "main", "/x/y", "3")
+        self.refused(ydbx.Remote, "not_owner", p.event, "main", "/x", "alarm")
         ui.unregister(watch)
         self.refused(ydbx.Remote, "bad_value", ui.unregister, watch)
 
@@ -66,7 +66,7 @@ class RegisterTest(HubTest):
         ended = p.start("unregister", reg=reg)
         done = self.next(p, "reply")
         self.assertEqual((done.id, done.reply.error), (ended, None))
-        self.refused(ydbx.Remote, "not_owner", p.merge, "main", "/both/z", "2")
+        self.refused(ydbx.Remote, "not_owner", p.event, "main", "/both", "alarm")
 
     def test_a_registration_that_cannot_be(self):
         p = self.peer("p")

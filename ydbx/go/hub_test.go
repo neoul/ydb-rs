@@ -14,7 +14,7 @@ import (
 )
 
 const module = `module s { namespace "urn:s"; prefix s;
-  container sys { leaf host { type string; } } }
+  container sys { leaf host { type string; } leaf note { type string; } } }
 `
 
 var hubs atomic.Int32
@@ -42,9 +42,9 @@ func startHub(t *testing.T) *hub {
 func (h *hub) start(t *testing.T) {
 	t.Helper()
 	file := h.file
-	config := "write_permission=any,schema=s,content=config"
+	config := "schema=s,content=config"
 	h.cmd = exec.Command(os.Getenv("YHUB"), "-l", h.addr, "--schema", "s="+file,
-		"-D", "main", "-D", "shared:write_permission=any", "-D", "running:"+config,
+		"-D", "main", "-D", "shared", "-D", "running:"+config,
 		"-D", "candidate:"+config+",commit_to=running")
 	// the hub does not stay when the test program ends without cleanup
 	h.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}

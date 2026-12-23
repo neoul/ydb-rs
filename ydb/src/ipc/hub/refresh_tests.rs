@@ -13,9 +13,8 @@ impl Sim {
             path: path.into(),
             priority: prio,
             on_lost: OnLost::Stale,
-            preempt: true,
-            restore: false,
             refresh_ms: Some(refresh_ms),
+            group: None,
         });
         self.ask(c, Some(1), op);
         self.ack_owner(c, 1);
@@ -26,6 +25,7 @@ impl Sim {
             datastore: "main".into(),
             path: path.into(),
             timeout_ms,
+            content: crate::ipc::op::Nodes::All,
         };
         self.ask(c, Some(id), op);
     }
@@ -81,20 +81,20 @@ impl Sim {
 /// A provider of `/if` with `refresh_ms` 1000, and a consumer.
 fn setup() -> (Sim, u64, u64) {
     let mut s = Sim::new();
-    let (p, _) = s.provider("stats");
+    let (p, _) = s.join("stats");
     s.own_refresh(p, "/if", 0, 1000);
-    let (c, _) = s.consumer("reader");
+    let (c, _) = s.join("reader");
     (s, p, c)
 }
 
 #[test]
 fn a_get_without_a_refresh_owner_reads_the_store_at_once() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("stats");
+    let (p, _) = s.join("stats");
     s.add_owner(p, 1, "/if", 0, OnLost::Stale);
     s.ack_owner(p, 1);
     s.write(p, None, "/if/eth0", "rx: 1");
-    let (c, _) = s.consumer("reader");
+    let (c, _) = s.join("reader");
     s.get(c, 7, "/if/eth0", None);
     let (payload, unrefreshed) = s.content_for(c, 7);
     assert_eq!(payload, Some(v("rx: 1")));
@@ -155,7 +155,7 @@ fn a_refresh_of_a_path_above_covers_the_paths_below_it() {
 #[test]
 fn a_get_joins_a_refresh_in_flight() {
     let (mut s, p, c) = setup();
-    let (c2, _) = s.consumer("other");
+    let (c2, _) = s.join("other");
     s.get(c, 7, "/if", None);
     s.get(c2, 3, "/if/eth0", None);
     let asked = s.refresh(p);
@@ -238,14 +238,14 @@ fn a_lost_owner_marks_the_path() {
 #[test]
 fn a_get_asks_each_owner_below_it_and_waits_for_all() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
+    let (a, _) = s.join("a");
     s.own_refresh(a, "/a", 0, 1000);
-    let (b, _) = s.provider("b");
+    let (b, _) = s.join("b");
     s.own_refresh(b, "/b", 0, 1000);
-    let (n, _) = s.provider("n");
+    let (n, _) = s.join("n");
     s.add_owner(n, 1, "/n", 0, OnLost::Stale);
     s.ack_owner(n, 1);
-    let (c, _) = s.consumer("reader");
+    let (c, _) = s.join("reader");
     s.get(c, 7, "/", None);
     let qa = s.refresh(a);
     let qb = s.refresh(b);
@@ -260,13 +260,23 @@ fn a_get_asks_each_owner_below_it_and_waits_for_all() {
 #[test]
 fn a_owner_that_is_not_the_owner_is_not_asked() {
     let mut s = Sim::new();
-    let (hi, _) = s.provider("hi");
-    s.add_owner(hi, 1, "/if", 5, OnLost::Stale);
+    let (hi, _) = s.join("hi");
+    s.add_copy(hi, 1, "/if", OnLost::Stale);
     s.ack_owner(hi, 1);
-    let (lo, _) = s.provider("lo");
-    s.own_refresh(lo, "/if", 1, 1000);
+    // a copy of the program that waits
+    let (lo, _) = s.join("lo");
+    let op = own(Own {
+        datastore: "main".into(),
+        path: "/if".into(),
+        priority: 1,
+        on_lost: OnLost::Stale,
+        refresh_ms: Some(1000),
+        group: Some("copies".into()),
+    });
+    s.ask(lo, Some(1), op);
+    s.ack_owner(lo, 1);
     s.owner_notice(lo, "/if", false);
-    let (c, _) = s.consumer("reader");
+    let (c, _) = s.join("reader");
     s.get(c, 7, "/if", None);
     s.content_for(c, 7);
     s.none(lo);
@@ -276,9 +286,9 @@ fn a_owner_that_is_not_the_owner_is_not_asked() {
 #[test]
 fn the_hub_keeps_the_shortest_interval() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("stats");
+    let (p, _) = s.join("stats");
     s.own_refresh(p, "/if", 0, 1);
-    let (c, _) = s.consumer("reader");
+    let (c, _) = s.join("reader");
     s.get(c, 7, "/if", None);
     let asked = s.refresh(p);
     s.refreshed(p, &asked);
@@ -295,15 +305,14 @@ fn the_hub_keeps_the_shortest_interval() {
 #[test]
 fn a_owner_with_refresh_ms_zero_is_refused() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("stats");
+    let (p, _) = s.join("stats");
     let op = own(Own {
         datastore: "main".into(),
         path: "/if".into(),
         priority: 0,
         on_lost: OnLost::Stale,
-        preempt: true,
-        restore: false,
         refresh_ms: Some(0),
+        group: None,
     });
     s.ask(p, Some(1), op);
     assert_eq!(s.ack_err(p, 1), Code::BadValue);
@@ -346,7 +355,7 @@ fn an_answer_from_another_connection_is_dropped() {
 #[test]
 fn a_requester_that_leaves_does_not_stop_the_refresh() {
     let (mut s, p, c) = setup();
-    let (c2, _) = s.consumer("other");
+    let (c2, _) = s.join("other");
     s.get(c, 7, "/if", None);
     let asked = s.refresh(p);
     s.closed_conn(c);
@@ -369,11 +378,11 @@ fn the_hub_does_not_ask_the_peer_that_reads() {
 #[test]
 fn the_end_of_a_short_interval_keeps_the_time_of_a_long_one() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
+    let (a, _) = s.join("a");
     s.own_refresh(a, "/a", 0, 60_000);
-    let (b, _) = s.provider("b");
+    let (b, _) = s.join("b");
     s.own_refresh(b, "/b", 0, 100);
-    let (c, _) = s.consumer("reader");
+    let (c, _) = s.join("reader");
     s.get(c, 7, "/a", None);
     let qa = s.refresh(a);
     s.refreshed(a, &qa);
@@ -392,7 +401,7 @@ fn the_end_of_a_short_interval_keeps_the_time_of_a_long_one() {
 #[test]
 fn a_list_entry_in_another_spelling_is_the_same_path() {
     let (mut s, p, c) = setup();
-    let (c2, _) = s.consumer("other");
+    let (c2, _) = s.join("other");
     s.get(c, 7, "/if/eth[name=e0]", None);
     // in flight: the other spelling waits for it
     s.get(c2, 3, "/if/eth/e0", None);

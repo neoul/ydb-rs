@@ -16,9 +16,8 @@ usage: yhub [options]
                           default unix-abstract://yhub)
   -D, --datastore NAME[:KEY=VALUE,...]
                           a datastore of the hub, repeatable (default main).
-                          Keys: write_permission=owner|any (default owner),
-                          schema=NAME (default none), validate=syntax|full
-                          (default syntax for owner, full for any), persist=DIR,
+                          Keys: schema=NAME (default none), validate=syntax|full
+                          (default full, syntax for a candidate), persist=DIR,
                           persist_content=all|config (default all), restore=current|stale,
                           content=all|config (default all), config_from=NAME,
                           message_defaults=keep|add (default keep), commit_to=NAME.
@@ -30,8 +29,6 @@ usage: yhub [options]
       --lease-min MS      shortest lease (default 1000)
       --lease-max MS      longest lease (default 60000)
       --heartbeat MS      ping a peer that heard nothing for this long (default 3000)
-      --preempt-grace MS  after the start, follow the priority of each owner_reg for this
-                          long: a owner_reg with preempt false does not wait (default 10000)
       --refresh-min MS    a get asks the owner of a path for fresh data at most once in
                           this time, also if its owner_reg asks for less (default 100)
       --txn-timeout MS    the owners examine and apply a change in this time, if the
@@ -144,10 +141,9 @@ fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
     if name.is_empty() {
         return Err(format!("datastore `{text}` has no name"));
     }
-    let mut d = DatastoreSpec::owner(name);
+    let mut d = DatastoreSpec::new(name);
     for item in rest.split(',').filter(|i| !i.is_empty()) {
         match item.split_once('=') {
-            Some(("write_permission", v)) => d.write_permission = v.to_owned(),
             Some(("schema", v)) => d.schema = Some(v.to_owned()),
             Some(("validate", v)) => d.validate = Some(v.to_owned()),
             Some(("content", v)) => d.content = Some(v.to_owned()),
@@ -205,7 +201,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--lease-min" => o.lease_min_ms = num(val()?)?,
             "--lease-max" => o.lease_max_ms = num(val()?)?,
             "--heartbeat" => o.heartbeat_ms = num(val()?)?,
-            "--preempt-grace" => o.preempt_grace_ms = num(val()?)?,
             "--refresh-min" => o.refresh_min_ms = num(val()?)?,
             "--txn-timeout" => o.txn_timeout_ms = num(val()?)?,
             "--max-frame" => o.max_frame = num(val()?)? as usize,
@@ -294,13 +289,11 @@ mod tests {
     #[test]
     fn a_datastore_option_has_a_name_and_optional_settings() {
         let d = parse_datastore("main").unwrap();
-        assert_eq!(
-            (d.name.as_str(), d.write_permission.as_str(), d.schema),
-            ("main", "owner", None)
-        );
-        let d = parse_datastore("running:write_permission=any,schema=device").unwrap();
+        assert_eq!((d.name.as_str(), d.schema), ("main", None));
+        // the registrations say who writes, not a setting (docs/write-rule-design.md)
+        assert!(parse_datastore("running:write_permission=any").is_err());
+        let d = parse_datastore("running:schema=device").unwrap();
         assert_eq!(d.name, "running");
-        assert_eq!(d.write_permission, "any");
         assert_eq!(d.schema.as_deref(), Some("device"));
         let d = parse_datastore("operational:content=all,config_from=running,message_defaults=add")
             .unwrap();

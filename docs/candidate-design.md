@@ -30,15 +30,15 @@ of ydb-stack.
 
 ```sh
 yhub --schema sys=sys.yang \
-  -D running:write_permission=any,schema=sys,content=config \
-  -D candidate:write_permission=any,schema=sys,content=config,commit_to=running \
+  -D running:schema=sys,content=config \
+  -D candidate:schema=sys,content=config,commit_to=running \
   -D operational:schema=sys,config_from=running
 ```
 
 The hub does not start in these cases:
 
 - `NAME` does not exist, or is the datastore itself, or has a `commit_to`.
-- The candidate or `NAME` does not have `write_permission=any` or `content=config`. The
+- The candidate or `NAME` does not have `content=config`. The
   conventional datastores share one schema and hold configuration only (RFC 8342 §5.1).
 - The two do not have the same schema.
 - Two datastores have the same `commit_to`.

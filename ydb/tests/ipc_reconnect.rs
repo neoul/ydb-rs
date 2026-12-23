@@ -5,6 +5,15 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// An owner registration of a program that can have copies: the peers of a test that own
+/// one path are in one group.
+fn copy(priority: i64) -> Registration {
+    Registration {
+        group: Some("copies".into()),
+        ..Registration::owner(priority)
+    }
+}
+
 use ydb::{
     DatastoreSpec, Edit, EditOptions, Error, Handle, HubOptions, HubServer, Incoming, OnLost,
     OwnerState, Peer, PeerOptions, Registration, ReplyError, Request, SchemaSpec,
@@ -51,7 +60,7 @@ impl Drop for Hub {
 
 fn owner() -> HubOptions {
     HubOptions {
-        datastores: vec![DatastoreSpec::owner("main")],
+        datastores: vec![DatastoreSpec::new("main")],
         ..HubOptions::default()
     }
 }
@@ -196,21 +205,18 @@ fn a_peer_tells_that_the_connection_is_lost_and_that_it_is_there_again() {
     assert!(p.connected());
     assert_eq!(p.fd(), fd);
     assert_eq!(p.get("main", "/a").unwrap().yaml, None);
-    // q lost its owner registration record? No: the peer owner registrations again
+    // q has its owner registration again: a peer of another group is refused there
     until(&mut q, connected);
     assert_eq!(
-        code(
-            p.register(
-                "main",
-                "/svc",
-                Registration {
-                    handles: vec![Handle::Call],
-                    ..Registration::owner(0)
-                }
-            )
-            .and_then(|_| p.merge("main", "/svc", "x: 1", false))
-        ),
-        "not_owner"
+        code(p.register(
+            "main",
+            "/svc",
+            Registration {
+                handles: vec![Handle::Call],
+                ..Registration::owner(0)
+            }
+        )),
+        "denied"
     );
 }
 
@@ -222,7 +228,7 @@ fn the_owners_and_the_subscriptions_are_there_again() {
     let saved = || HubOptions {
         datastores: vec![DatastoreSpec {
             persist: Some(dir.clone()),
-            ..DatastoreSpec::owner("main")
+            ..DatastoreSpec::new("main")
         }],
         ..HubOptions::default()
     };
@@ -284,7 +290,10 @@ fn the_owners_and_the_subscriptions_are_there_again() {
     // the owner registration: with its priority, and not the one that was given up
     p.merge("main", "/a/x", "1", false).unwrap();
     let mut w = peer(&addr, "w");
-    w.register("main", "/a", Registration::owner(2)).unwrap();
+    assert_eq!(
+        code(w.register("main", "/a", Registration::owner(2))),
+        "denied"
+    );
     assert_eq!(code(w.merge("main", "/a/x", "2", false)), "not_owner");
     w.register("main", "/gone", Registration::owner(0)).unwrap();
     w.merge("main", "/gone/x", "2", false).unwrap();
@@ -318,7 +327,7 @@ fn the_owners_and_the_subscriptions_are_there_again() {
 fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again() {
     let addr = address();
     let two = || HubOptions {
-        datastores: vec![DatastoreSpec::owner("main"), DatastoreSpec::owner("more")],
+        datastores: vec![DatastoreSpec::new("main"), DatastoreSpec::new("more")],
         ..HubOptions::default()
     };
     let hub = run(&addr, two());
@@ -358,7 +367,7 @@ fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again(
     // the datastore is there again, and the peer does not owner registration in it
     let _hub = run(&addr, two());
     assert_eq!(until(&mut p, connected), [Incoming::Connected]);
-    assert_eq!(code(p.merge("more", "/a/x", "1", false)), "not_owner");
+    assert_eq!(code(p.event("more", "/a", "x: 1")), "not_owner");
 }
 
 #[test]
@@ -371,7 +380,7 @@ fn the_data_of_a_provider_is_written_again_from_its_local_data() {
         let options = || HubOptions {
             datastores: vec![DatastoreSpec {
                 persist: kept.then(|| dir.clone()),
-                ..DatastoreSpec::owner("main")
+                ..DatastoreSpec::new("main")
             }],
             ..HubOptions::default()
         };
@@ -507,7 +516,7 @@ fn the_local_data_is_that_of_the_hub_if_another_provider_is_the_owner_now() {
     let addr = address();
     let hub = run(&addr, owner());
     let mut p = again(&addr, "p");
-    p.register("main", "/a", Registration::owner(0)).unwrap();
+    p.register("main", "/a", copy(0)).unwrap();
     let local = p
         .register(
             "main",
@@ -525,7 +534,7 @@ fn the_local_data_is_that_of_the_hub_if_another_provider_is_the_owner_now() {
     let _hub = run(&addr, owner());
     // the peer tries only when the program polls it, so q is first
     let mut q = peer(&addr, "q");
-    q.register("main", "/a", Registration::owner(5)).unwrap();
+    q.register("main", "/a", copy(5)).unwrap();
     q.merge("main", "/a/x", "2", false).unwrap();
     let events = until(
         &mut p,
@@ -588,8 +597,9 @@ fn with_module(dir: &std::path::Path, module: &str, validate: Option<&str>) -> H
         }],
         datastores: vec![DatastoreSpec {
             schema: Some("dev".into()),
-            validate: validate.map(str::to_owned),
-            ..DatastoreSpec::owner("main")
+            // the tests of this file write the values in use, which are not complete
+            validate: Some(validate.unwrap_or("syntax").to_owned()),
+            ..DatastoreSpec::new("main")
         }],
         ..HubOptions::default()
     }
@@ -634,7 +644,7 @@ fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
         let options = || HubOptions {
             datastores: vec![DatastoreSpec {
                 persist: kept.then(|| dir.clone()),
-                ..DatastoreSpec::owner("main")
+                ..DatastoreSpec::new("main")
             }],
             ..HubOptions::default()
         };
@@ -835,123 +845,47 @@ fn owner_of(i: &Incoming, state: bool) -> bool {
 }
 
 #[test]
-fn a_owner_without_preempt_does_not_take_the_path_back_after_a_loss() {
-    // the new hub lets an owner registration wait at once
-    let owner = || HubOptions {
-        preempt_grace_ms: 0,
-        ..owner()
-    };
-    for preempt in [false, true] {
-        let addr = address();
-        let hub = run(&addr, owner());
-        let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
-        primary
-            .register(
-                "main",
-                "/svc",
-                Registration {
-                    preempt,
-                    ..Registration::owner(10)
-                },
-            )
-            .unwrap();
-        backup
-            .register("main", "/svc", Registration::owner(5))
-            .unwrap();
-        // the owner registration with the lower priority learns that it is not the owner
-        let told = until(&mut backup, |i| owner_of(i, false));
-        assert_eq!(told.len(), 1, "{told:?}");
-        primary.merge("main", "/svc/by", "primary", false).unwrap();
-        assert_eq!(
-            code(backup.merge("main", "/svc/by", "backup", false)),
-            "not_owner"
-        );
-        drop(hub);
-        until(&mut primary, lost);
-        until(&mut backup, lost);
-
-        // the backup connects first, so it is the owner at the new hub
-        let _hub = run(&addr, owner());
-        let events = until(&mut backup, connected);
-        assert!(
-            !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
-            "{events:?}"
-        );
-        backup.merge("main", "/svc/by", "backup", false).unwrap();
-        let events = until(&mut primary, connected);
-        if preempt {
-            // the higher priority takes the path back
-            assert!(
-                !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
-                "{events:?}"
-            );
-            until(&mut backup, |i| owner_of(i, false));
-            primary.merge("main", "/svc/by", "primary", false).unwrap();
-            continue;
-        }
-        // the primary waits
-        assert!(events.iter().any(|i| owner_of(i, false)), "{events:?}");
-        assert_eq!(
-            code(primary.merge("main", "/svc/by", "primary", false)),
-            "not_owner"
-        );
-        assert_eq!(backup.poll(Duration::from_millis(100)).unwrap(), []);
-        // it takes over when the owner is lost
-        drop(backup);
-        let told = until(&mut primary, |i| owner_of(i, true));
-        assert_eq!(told.len(), 1, "{told:?}");
-        primary.merge("main", "/svc/by", "primary", false).unwrap();
-        let now = primary.get("main", "/svc/by").unwrap().yaml;
-        assert_eq!(now.as_deref(), Some("primary\n"));
-    }
-}
-
-#[test]
-fn a_hub_that_started_a_short_time_ago_gives_the_path_to_the_higher_priority() {
-    // The default: for 10 s after its start, the hub follows the priority.
+fn the_peer_of_a_group_that_connects_first_is_active_after_a_loss() {
     let addr = address();
     let hub = run(&addr, owner());
     let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
-    primary
-        .register(
-            "main",
-            "/svc",
-            Registration {
-                preempt: false,
-                ..Registration::owner(10)
-            },
-        )
-        .unwrap();
-    backup
-        .register(
-            "main",
-            "/svc",
-            Registration {
-                preempt: false,
-                ..Registration::owner(5)
-            },
-        )
-        .unwrap();
-    until(&mut backup, |i| owner_of(i, false));
-    drop(hub);
-    until(&mut primary, lost);
-    until(&mut backup, lost);
-
-    // the backup connects first, but the primary gets the path back
-    let _hub = run(&addr, owner());
-    until(&mut backup, connected);
-    backup.merge("main", "/svc/by", "backup", false).unwrap();
-    let events = until(&mut primary, connected);
-    assert!(
-        !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
-        "{events:?}"
-    );
-    until(&mut backup, |i| owner_of(i, false));
+    primary.register("main", "/svc", copy(10)).unwrap();
+    backup.register("main", "/svc", copy(5)).unwrap();
+    // the peer that came later learns that it is not the owner
+    let told = until(&mut backup, |i| owner_of(i, false));
+    assert_eq!(told.len(), 1, "{told:?}");
     primary.merge("main", "/svc/by", "primary", false).unwrap();
     assert_eq!(
         code(backup.merge("main", "/svc/by", "backup", false)),
         "not_owner"
     );
+    drop(hub);
+    until(&mut primary, lost);
+    until(&mut backup, lost);
+
+    // the backup connects first, so it is the active peer at the new hub
+    let _hub = run(&addr, owner());
+    let events = until(&mut backup, connected);
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Owner { .. })),
+        "{events:?}"
+    );
+    backup.merge("main", "/svc/by", "backup", false).unwrap();
+    // the primary waits, also with the higher priority
+    let events = until(&mut primary, connected);
+    assert!(events.iter().any(|i| owner_of(i, false)), "{events:?}");
+    assert_eq!(
+        code(primary.merge("main", "/svc/by", "primary", false)),
+        "not_owner"
+    );
+    assert_eq!(backup.poll(Duration::from_millis(100)).unwrap(), []);
+    // it is active when the active peer is lost
+    drop(backup);
+    let told = until(&mut primary, |i| owner_of(i, true));
+    assert_eq!(told.len(), 1, "{told:?}");
+    primary.merge("main", "/svc/by", "primary", false).unwrap();
+    let now = primary.get("main", "/svc/by").unwrap().yaml;
+    assert_eq!(now.as_deref(), Some("primary\n"));
 }
 
 const TYPES: &str = "module dev { yang-version 1.1; namespace \"urn:dev\"; prefix dev;
@@ -1510,7 +1444,7 @@ fn each_registration_is_there_again_with_its_number() {
     // the numbers that the program holds end the registrations
     p.unregister(own).unwrap();
     p.unregister(watch).unwrap();
-    assert_eq!(code(p.merge("main", "/svc/x", "2", false)), "not_owner");
+    assert_eq!(code(p.event("main", "/svc", "x: 2")), "not_owner");
     assert_eq!(code(p.unregister(own)), "bad_value");
     // a new registration does not get a number that was in use
     let new = p.register("main", "/svc", Registration::owner(0)).unwrap();
@@ -1546,4 +1480,36 @@ fn one_registration_with_the_two_roles_and_local_data_is_restored() {
     assert!(format!("{stored:?}").contains("x: 2"), "{stored:?}");
     // the peer is the owner again: another peer cannot write there
     assert_eq!(code(q.merge("main", "/svc/x", "3", false)), "not_owner");
+}
+
+#[test]
+fn two_local_subscriptions_with_the_same_data_have_the_data_of_the_new_hub() {
+    let addr = address();
+    let hub = run(&addr, owner());
+    let mut ui = again(&addr, "ui");
+    let local = || Registration {
+        local: true,
+        ..Registration::subscriber()
+    };
+    {
+        let mut p = peer(&addr, "p");
+        p.merge("main", "/a", "{b: {c: 1}, x: 1}", false).unwrap();
+        ui.register("main", "/a/**", local()).unwrap();
+        ui.register("main", "/a/b", local()).unwrap();
+    }
+    let kept = ui.read("main", "/a/b/c").unwrap();
+    assert_eq!(kept.yaml.as_deref(), Some("1\n"));
+    drop(hub);
+    until(&mut ui, lost);
+    // the new hub has other data: the old data goes away, also where the two meet
+    let _hub = run(&addr, owner());
+    let mut p = peer(&addr, "p");
+    p.merge("main", "/a/b/d", "2", false).unwrap();
+    until(&mut ui, connected);
+    for path in ["/a", "/a/b", "/a/b/c", "/a/b/d"] {
+        let hub = ui.get("main", path).unwrap();
+        let local = ui.read("main", path).unwrap();
+        assert_eq!(local.yaml, hub.yaml, "{path}");
+    }
+    assert_eq!(ui.read("main", "/a/b/c").unwrap().yaml, None);
 }

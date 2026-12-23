@@ -8,7 +8,11 @@ int main() {
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
 
     THROWS(p.read("main", "/x"), ydbx::Invalid, "");
-    auto sub = p.register_("main", "/x/**", as_subscriber(true, true));
+    // without `local`, the peer keeps nothing
+    const auto plain = p.register_("main", "/x/**", as_subscriber(true, false));
+    THROWS(p.read("main", "/x"), ydbx::Invalid, "");
+    p.unregister(plain);
+    auto sub = p.register_("main", "/x/**", as_subscriber());
     CHECK(sub != 0);
     CHECK(p.read("main", "/x/if[name=e0]/mtu").yaml->rfind("1500", 0) == 0);
     // the data is there when the edit returns
@@ -21,9 +25,12 @@ int main() {
     p.remove("main", "/x/if[name=e1]");
     CHECK(!p.read("main", "/x/if[name=e1]").yaml);
 
-    THROWS(p.register_("main", "/x/if", as_subscriber(true, true)), ydbx::Invalid, "");
-    THROWS(p.register_("main", "/x/*/z", as_subscriber(true, true)), ydbx::Invalid, "");
-    THROWS(p.register_("nothing", "/y", as_subscriber(true, true)), ydbx::Remote, "bad_value");
+    THROWS(p.register_("main", "y", as_subscriber()), ydbx::Invalid, "");
+    // a second registration can have the same data
+    const auto second = p.register_("main", "/x/if", as_subscriber());
+    p.unregister(second);
+    CHECK(p.read("main", "/x/if[name=e0]/mtu").yaml->rfind("1500", 0) == 0);
+    THROWS(p.register_("nothing", "/y", as_subscriber()), ydbx::Remote, "bad_value");
     THROWS(p.read("main", "/y"), ydbx::Invalid, "");
     THROWS(p.read("main", "/x/*"), ydbx::Invalid, "");
 
@@ -31,7 +38,7 @@ int main() {
     ydbx::Request r{ydbx::RequestKind::Register};
     r.datastore = "main";
     r.path = "/z";
-    r.registration = as_subscriber(true, true);
+    r.registration = as_subscriber();
     auto id = p.start(r);
     for (bool synced = false; !synced;)
         for (const auto &event : p.poll(std::chrono::milliseconds(5000)))

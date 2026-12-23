@@ -75,7 +75,7 @@ impl Later {
 
     /// A provider with the owner registration of `/a`.
     fn owner(&mut self) -> u64 {
-        let (p, _) = self.s.provider("p");
+        let (p, _) = self.s.join("p");
         self.s.add_owner(p, 1, "/a", 0, OnLost::Stale);
         self.s.ack_ok(p, 1);
         p
@@ -102,7 +102,7 @@ fn an_edit_gets_its_reply_when_its_record_is_on_the_disk() {
     let dir = std::mem::replace(&mut l.dir, dir());
     drop(l);
     let mut l = Later::open(dir);
-    let (ui, _) = l.s.consumer("ui");
+    let (ui, _) = l.s.join("ui");
     assert_eq!(content_of(&mut l.s, ui, "/a"), Some(v("x: 1")));
 }
 
@@ -110,7 +110,7 @@ fn an_edit_gets_its_reply_when_its_record_is_on_the_disk() {
 fn a_subscriber_hears_of_a_change_when_it_is_on_the_disk() {
     let mut l = Later::new();
     let p = l.owner();
-    let (ui, _) = l.s.consumer("ui");
+    let (ui, _) = l.s.join("ui");
     l.s.subscribe(ui, 3, "/**");
     while l
         .s
@@ -134,7 +134,7 @@ fn a_subscriber_hears_of_a_change_when_it_is_on_the_disk() {
 fn a_reply_of_get_waits_for_the_records_before_it() {
     let mut l = Later::new();
     let p = l.owner();
-    let (ui, _) = l.s.consumer("ui");
+    let (ui, _) = l.s.join("ui");
     l.s.write(p, Some(5), "/a/x", "1");
     get(&mut l.s, ui, 7, "main", "/a");
     // the reply has data that is not on the disk
@@ -147,7 +147,7 @@ fn a_reply_of_get_waits_for_the_records_before_it() {
 fn a_message_goes_at_once_when_no_record_waits() {
     let mut l = Later::new();
     let p = l.owner();
-    let (ui, _) = l.s.consumer("ui");
+    let (ui, _) = l.s.join("ui");
     assert_eq!(content_of(&mut l.s, ui, "/a"), None);
     l.s.write(p, Some(5), "/a/x", "1");
     l.write_out();
@@ -175,7 +175,7 @@ fn a_write_that_fails_gives_the_error_to_each_edit_that_waits() {
     l.s.write(p, Some(4), "/a/x", "1");
     l.write_out();
     l.s.ack_ok(p, 4);
-    let (ui, _) = l.s.consumer("ui");
+    let (ui, _) = l.s.join("ui");
     l.s.subscribe(ui, 3, "/**");
     while l
         .s
@@ -193,7 +193,7 @@ fn a_write_that_fails_gives_the_error_to_each_edit_that_waits() {
     // nobody heard of the changes, and the tree is that of the disk
     l.s.none(ui);
     assert!(l.s.closed.is_empty(), "{:?}", l.s.closed);
-    let (q, _) = l.s.consumer("q");
+    let (q, _) = l.s.join("q");
     assert_eq!(content_of(&mut l.s, q, "/a"), Some(v("x: 1")));
     // the datastore takes no more edits
     l.s.write(p, Some(8), "/a/x", "4");
@@ -204,7 +204,7 @@ fn a_write_that_fails_gives_the_error_to_each_edit_that_waits() {
 fn a_write_that_fails_closes_a_connection_that_waits_for_other_data() {
     let mut l = Later::new();
     let p = l.owner();
-    let (ui, _) = l.s.consumer("ui");
+    let (ui, _) = l.s.join("ui");
     l.break_log();
     l.s.write(p, Some(5), "/a/x", "2");
     // this reply has the data of the edit that fails
@@ -238,7 +238,7 @@ fn a_hub_that_saves_at_once_holds_no_message() {
 fn without_the_wait_an_edit_gets_its_reply_before_the_disk() {
     let mut l = Later::open_with(dir(), false);
     let p = l.owner();
-    let (ui, _) = l.s.consumer("ui");
+    let (ui, _) = l.s.join("ui");
     l.s.write(p, Some(5), "/a/x", "1");
     l.s.ack_ok(p, 5);
     assert!(!l.log().contains("/a/x"), "{}", l.log());
@@ -252,7 +252,7 @@ fn without_the_wait_an_edit_gets_its_reply_before_the_disk() {
 fn without_the_wait_a_write_that_fails_stops_the_datastore() {
     let mut l = Later::open_with(dir(), false);
     let p = l.owner();
-    let (ui, _) = l.s.consumer("ui");
+    let (ui, _) = l.s.join("ui");
     l.break_log();
     l.s.write(p, Some(5), "/a/x", "1");
     l.s.ack_ok(p, 5);

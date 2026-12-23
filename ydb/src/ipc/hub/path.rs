@@ -143,6 +143,15 @@ pub(crate) fn same_path(a: &[String], b: &[String]) -> bool {
 }
 
 /// A concrete path: no wildcards. `/` is the root (no segments).
+/// True if the two patterns are the same pattern.
+pub(crate) fn same_pattern(a: &[Seg], b: &[Seg]) -> bool {
+    let step = |(x, y): (&Seg, &Seg)| match (x, y) {
+        (Seg::Lit(x), Seg::Lit(y)) => same(x, y),
+        _ => x == y,
+    };
+    a.len() == b.len() && a.iter().zip(b).all(step)
+}
+
 pub(crate) fn parse_path(s: &str) -> Result<Vec<String>, String> {
     let segs = segments(s)?;
     if let Some(g) = segs
@@ -221,6 +230,11 @@ pub(crate) fn starts_with(path: &[String], prefix: &[String]) -> bool {
     path.len() >= prefix.len() && path.iter().zip(prefix).all(|(a, b)| same(a, b))
 }
 
+/// True if `path` is below `above` and is not the same node.
+pub(crate) fn deeper(path: &[String], above: &[String]) -> bool {
+    path.len() > above.len() && starts_with(path, above)
+}
+
 /// True if a change at `path` can concern a subscriber of `pat`: the path is
 /// above a node the pattern matches, on one, or below one.
 pub(crate) fn relevant(pat: &[Seg], path: &[String]) -> bool {
@@ -243,6 +257,17 @@ mod tests {
 
     fn p(s: &str) -> Vec<String> {
         parse_path(s).unwrap()
+    }
+
+    #[test]
+    fn a_path_is_deeper_than_a_path_above_it_only() {
+        assert!(deeper(&p("/a/b"), &p("/a")));
+        assert!(deeper(&p("/a/b[k=1]"), &p("/a/b")));
+        assert!(deeper(&p("/a"), &p("/")));
+        // the same node, a node above and a node at the side
+        assert!(!deeper(&p("/a/b"), &p("/a/b")));
+        assert!(!deeper(&p("/a"), &p("/a/b")));
+        assert!(!deeper(&p("/a/c"), &p("/a/b")));
     }
 
     #[test]

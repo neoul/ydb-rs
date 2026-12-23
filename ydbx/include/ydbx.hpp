@@ -119,8 +119,6 @@ enum class RequestKind {
 };
 
 struct Options {
-    bool provider = true;
-    bool consumer = true;
     std::chrono::milliseconds lease{0}; // 0: the hub decides
     std::chrono::milliseconds connect_timeout{5000};
     std::size_t max_frame = 0; // 0: 16 MiB
@@ -157,7 +155,7 @@ struct Content {
 };
 
 struct Datastore {
-    std::string name, write_permission;
+    std::string name;
     std::optional<std::string> schema;
     std::string content;
     std::optional<std::string> config_from;
@@ -165,11 +163,26 @@ struct Datastore {
     std::optional<std::string> commit_to;
 };
 
+// One registration of a peer, as Peer::list_peers gives it.
+struct RegistrationSummary {
+    std::uint64_t reg = 0;
+    std::string datastore;
+    std::vector<std::string> paths; // one path, or the paths of an owner with more than one
+    bool subscriber = false;
+    bool owner = false;
+    // The requests that the owner answers.
+    bool handle_call = false;
+    bool handle_refresh = false;
+    bool handle_check = false;
+    bool handle_apply = false;
+    std::int64_t priority = 0; // of the owner. 0 without the role owner
+};
+
 struct PeerSummary {
     std::string id, name;
-    std::vector<std::string> roles;
     std::string transport;
     std::map<std::string, std::string> info;
+    std::vector<RegistrationSummary> registrations; // what the peer does
 };
 
 // What a peer does at a path: the argument of register_() (docs/register-design.md). The
@@ -180,20 +193,26 @@ struct Registration {
     // The requests that an owner answers.
     bool handle_call = false;    // Kind::Call: a call at the path or below it
     bool handle_refresh = false; // Kind::Refresh: fresh data before a get
-    // For a datastore that each peer writes and that has a schema (docs/transaction-design.md).
+    // The owner gets a change of another peer at its path before the datastore has it
+    // (docs/transaction-design.md, docs/write-rule-design.md).
     bool handle_check = false; // Kind::Check: say if a change at the path is good
     bool handle_apply = false; // Kind::Apply: apply a change at the path, or take it back
-    std::int64_t priority = 0;   // of the owners of a path, the higher priority owns the data
+    // The order of apply between the owners of one change: the higher priority comes first.
+    std::int64_t priority = 0;
     OnLost on_lost = OnLost::Stale; // what the hub does with the data of a lost owner
-    // False: the owner that the peer registers again after a loss does not take the path from
-    // an owner that is alive. An event of Kind::Owner tells the state. A hub that started a
-    // short time ago follows the priority (see YDBX_REG_NO_PREEMPT).
-    bool preempt = true;
     // With handle_refresh: a get asks the owner for fresh data at most once in this time.
     // An owner with handle_refresh must give it: with 0 the hub answers bad_value.
     std::chrono::milliseconds refresh{0};
     bool initial = true; // a subscriber: the content of now comes first, then Synced
-    bool local = false;  // a subscriber: the peer keeps what the pattern matches, for read()
+    // A subscriber with `initial`: the peer keeps what the pattern matches, for read().
+    bool local = true;
+    // More paths of the registration. An owner can also have `[key=*]` and `*` in a path. It
+    // owns the nodes that its paths match, and for a change it gets only those that change.
+    // A subscriber gets the changes of each path.
+    std::vector<std::string> more_paths{};
+    // An owner: the peers with the same group are copies of one program. One path has the
+    // owners of one group only. Empty: the peer is a group of its own.
+    std::string group{};
 
     static Registration as_subscriber() {
         Registration r;
@@ -219,11 +238,25 @@ struct Registration {
                     (handle_apply ? YDBX_HANDLE_APPLY : 0u);
         r.priority = priority;
         r.on_lost = names[static_cast<int>(on_lost)];
-        r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? YDBX_REG_LOCAL : 0u) |
-                  (preempt ? 0u : YDBX_REG_NO_PREEMPT);
+        r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? 0u : YDBX_REG_NO_LOCAL);
         r.refresh_ms = static_cast<std::uint64_t>(refresh.count());
+        more_.clear();
+        for (const std::string &p : more_paths)
+            more_.push_back(p.c_str());
+        r.more_paths = more_.empty() ? nullptr : more_.data();
+        r.more_path_count = more_.size();
+        r.group = group.empty() ? nullptr : group.c_str();
         return r;
     }
+    // The pointers of more_paths for c(). A program does not use it.
+    mutable std::vector<const char *> more_{};
+};
+
+// One node of a change that an owner examines or applies, with its content before and after
+// the change. nullopt is no content.
+struct ChangeContent {
+    std::string path;
+    std::optional<std::string> old_yaml, new_yaml;
 };
 
 // A request that does not block. ydbx.h says which members each kind uses.
@@ -264,10 +297,11 @@ struct Event {
     // the next part comes after it. The change is complete with the first event that has
     // false here.
     bool more = false;
-    // of Kind::Check and Kind::Apply: the content at the path of the registration before and
-    // after the change (nullopt is no content), and the differences of the two. If a change
-    // fails at another owner, a second Kind::Apply has the two contents the other way.
-    std::optional<std::string> old_yaml{}, new_yaml{};
+    // of Kind::Check and Kind::Apply: the nodes that the paths of the registration match and
+    // that change, and the differences of all the nodes. A registration with one path
+    // without a pattern gives one node. If a change fails at another owner, a second
+    // Kind::Apply has the two contents of each node the other way.
+    std::vector<ChangeContent> contents{};
     std::vector<Delta> deltas{};
 };
 
@@ -288,9 +322,24 @@ inline std::vector<PeerSummary> peers(const ydbx_peers &found) {
     std::vector<PeerSummary> list;
     for (std::size_t i = 0; i < found.count; i++) {
         const ydbx_peer_summary &p = found.items[i];
-        PeerSummary s{p.id, p.name, {p.roles, p.roles + p.role_count}, p.transport, {}};
+        PeerSummary s{p.id, p.name, p.transport, {}, {}};
         for (std::size_t k = 0; k < p.info_count; k++)
             s.info.emplace(p.info[k].name, p.info[k].value);
+        for (std::size_t k = 0; k < p.registration_count; k++) {
+            const ydbx_registration_summary &r = p.registrations[k];
+            RegistrationSummary one;
+            one.reg = r.reg;
+            one.datastore = r.datastore;
+            one.paths.assign(r.paths, r.paths + r.path_count);
+            one.subscriber = (r.roles & YDBX_ROLE_SUBSCRIBER) != 0;
+            one.owner = (r.roles & YDBX_ROLE_OWNER) != 0;
+            one.handle_call = (r.handles & YDBX_HANDLE_CALL) != 0;
+            one.handle_refresh = (r.handles & YDBX_HANDLE_REFRESH) != 0;
+            one.handle_check = (r.handles & YDBX_HANDLE_CHECK) != 0;
+            one.handle_apply = (r.handles & YDBX_HANDLE_APPLY) != 0;
+            one.priority = r.priority;
+            s.registrations.push_back(std::move(one));
+        }
         list.push_back(std::move(s));
     }
     return list;
@@ -314,8 +363,10 @@ inline Event event(const ydbx_event &e) {
               text(e.message), std::nullopt, static_cast<OwnerState>(e.state), e.more != 0};
     if (e.reply)
         out.reply = reply(*e.reply);
-    out.old_yaml = optional(e.old_yaml);
-    out.new_yaml = optional(e.new_yaml);
+    for (std::size_t i = 0; i < e.content_count; i++) {
+        const ydbx_change_content &c = e.contents[i];
+        out.contents.push_back({text(c.path), optional(c.old_yaml), optional(c.new_yaml)});
+    }
     for (std::size_t i = 0; i < e.delta_count; i++) {
         const ydbx_delta &d = e.deltas[i];
         out.deltas.push_back({static_cast<DeltaOp>(d.op), text(d.path), optional(d.old_yaml),
@@ -460,8 +511,6 @@ public:
         state_->owner = this;
         ydbx_options o;
         ydbx_options_init(&o, detail::c(name));
-        o.provider = options.provider;
-        o.consumer = options.consumer;
         o.lease_ms = static_cast<std::uint64_t>(options.lease.count());
         o.connect_timeout_ms = static_cast<std::uint32_t>(options.connect_timeout.count());
         o.max_frame = options.max_frame;
@@ -581,7 +630,7 @@ public:
         std::vector<Datastore> list;
         for (std::size_t i = 0; i < found->count; i++) {
             const ydbx_datastore &d = found->items[i];
-            list.push_back({d.name, d.write_permission, detail::optional(d.schema), d.content,
+            list.push_back({d.name, detail::optional(d.schema), d.content,
                             detail::optional(d.config_from), d.message_defaults,
                             detail::optional(d.commit_to)});
         }

@@ -325,7 +325,7 @@ fn a_connection_that_ends_at_the_restore_is_not_told_as_connected() {
     assert!(p.connected());
     let restored = hub.join().unwrap();
     assert!(
-        matches!(&restored[..], [Operation::Register { restore: true, .. }]),
+        matches!(&restored[..], [Operation::Register { .. }]),
         "{restored:?}"
     );
 }
@@ -362,10 +362,7 @@ fn a_loss_after_the_restore_requests_keeps_the_records_for_the_next_try() {
     assert!(
         matches!(
             &restored[..],
-            [
-                Operation::Register { restore: true, .. },
-                Operation::Register { restore: false, .. }
-            ]
+            [Operation::Register { .. }, Operation::Register { .. }]
         ),
         "{restored:?}"
     );
@@ -479,10 +476,7 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
     assert!(
         matches!(
             &restored[..],
-            [
-                Operation::Register { restore: true, .. },
-                Operation::Register { restore: false, .. }
-            ]
+            [Operation::Register { .. }, Operation::Register { .. }]
         ),
         "{restored:?}"
     );
@@ -530,7 +524,7 @@ fn a_peer_on_tcp_sees_the_loss_by_the_silence_of_the_hub_and_connects_again() {
     told.send(()).unwrap();
     let restored = hub.join().unwrap();
     assert!(
-        matches!(&restored[..], [Operation::Register { restore: true, .. }]),
+        matches!(&restored[..], [Operation::Register { .. }]),
         "{restored:?}"
     );
 }
@@ -821,8 +815,11 @@ fn a_subscription_that_is_not_local_does_not_ask_for_the_subset() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.register("main", "/x/**", Registration::subscriber())
-        .unwrap();
+    let plain = Registration {
+        local: false,
+        ..Registration::subscriber()
+    };
+    p.register("main", "/x/**", plain).unwrap();
     let seen = hub.join().unwrap();
     assert!(
         matches!(&seen[..], [Operation::Register { schema: None, .. }]),
@@ -893,7 +890,6 @@ fn a_owner_made_again_keeps_its_refresh() {
             &first[..],
             [Operation::Register {
                 refresh_ms: Some(500),
-                restore: false,
                 ..
             }]
         ),
@@ -904,7 +900,6 @@ fn a_owner_made_again_keeps_its_refresh() {
             &restored[..],
             [Operation::Register {
                 refresh_ms: Some(500),
-                restore: true,
                 ..
             }]
         ),
@@ -934,10 +929,12 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
     let apply = move |old: Option<Value>, new: Option<Value>| Operation::Apply {
         reg: 1,
         datastore: "running".into(),
-        path: "/t:a".into(),
         timeout_ms: 1000,
-        old,
-        new,
+        contents: vec![op::Content {
+            path: "/t:a".into(),
+            old,
+            new,
+        }],
     };
     let (was, now) = (content(&["p1"], false), content(&["p1", "p2"], true));
     let hub = std::thread::spawn(move || {
@@ -974,8 +971,13 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
     let (first, back, gone) = (&seen[0], &seen[1], &seen[2]);
     // the request has the path of the registration, and the entries that of the hub
     assert_eq!((first.request.id, first.request.path.as_str()), (6, "/a"));
-    let old = first.old.as_deref().unwrap();
-    let new = first.new.as_deref().unwrap();
+    let node = |c: &IncomingChange| c.contents[0].clone();
+    assert_eq!(
+        (first.contents.len(), node(first).path.as_str()),
+        (1, "/t:a")
+    );
+    let (old, new) = (node(first).old.unwrap(), node(first).new.unwrap());
+    let (old, new) = (old.as_str(), new.as_str());
     assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
     assert_eq!(
         value_of(new).unwrap(),
@@ -989,7 +991,10 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
         ]
     );
     // a change that the hub takes back is an event of its own
-    assert_eq!((&back.old, &back.new), (&first.new, &first.old));
+    assert_eq!(
+        (node(back).old, node(back).new),
+        (node(first).new, node(first).old)
+    );
     assert_eq!(
         entries(back),
         [
@@ -997,7 +1002,7 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
             (DeltaOp::Deleted, "/t:a/log".to_owned()),
         ]
     );
-    assert_eq!(gone.new, None);
+    assert_eq!(node(gone).new, None);
     assert!(entries(gone).iter().all(|(op, _)| *op == DeltaOp::Deleted));
 }
 
@@ -1064,4 +1069,64 @@ fn a_module_payload_is_read_and_a_bad_one_is_a_protocol_error() {
         );
     }
     assert!(matches!(module_text(None), Err(ReplyError::Protocol(_))));
+}
+
+#[test]
+fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_program_gets() {
+    let (l, addr) = listen("apply-modules");
+    // The hub writes the module of a member that is of another module than the node above
+    // it, and of each member at the first level.
+    let new = Value::Map(vec![(
+        "t:a".into(),
+        Value::Map(vec![
+            ("name".into(), Value::scalar("r1")),
+            ("x:extra".into(), Value::scalar("e")),
+        ]),
+    )]);
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        c.accept_requests(SHORT);
+        c.send(&Message::Request {
+            id: Some(6),
+            from: Some("hub".into()),
+            op: Operation::Apply {
+                reg: 1,
+                datastore: "running".into(),
+                timeout_ms: 1000,
+                contents: vec![op::Content {
+                    path: "/".into(),
+                    old: None,
+                    new: Some(new),
+                }],
+            },
+        });
+        c
+    });
+    let mut p = again(&addr);
+    let registration = Registration {
+        handles: vec![Handle::Apply],
+        ..Registration::owner(0)
+    };
+    p.register("running", "/", registration).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let change = loop {
+        assert!(Instant::now() < end);
+        let got = p.poll(Duration::from_millis(20)).unwrap();
+        let found = got.into_iter().find_map(|i| match i {
+            Incoming::Apply(c) => Some(c),
+            _ => None,
+        });
+        if let Some(c) = found {
+            break c;
+        }
+    };
+    // the content has the names that a `get` gives
+    let got = crate::Node::from_yaml(change.contents[0].new.as_deref().unwrap()).unwrap();
+    let want = crate::Node::from_yaml("a: {name: r1, extra: e}").unwrap();
+    assert_eq!(got.to_json(), want.to_json());
+    // the paths are in the form of a notice
+    let paths: Vec<&str> = change.changes.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(paths, ["/t:a/name", "/t:a/x:extra"]);
+    drop(hub.join().unwrap());
 }

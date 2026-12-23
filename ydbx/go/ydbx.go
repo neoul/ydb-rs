@@ -76,12 +76,11 @@ func (e *Error) Unwrap() error { return e.Kind }
 
 func invalid(message string) error { return &Error{Kind: ErrInvalid, Message: message} }
 
-// Options of Connect. The zero value is a provider and consumer.
+// Options of Connect. The zero value gives the defaults.
 type Options struct {
-	NoProvider, NoConsumer bool
-	Lease                  time.Duration // 0: the hub decides
-	ConnectTimeout         time.Duration // 0: 5 s
-	MaxFrame               int           // 0: 16 MiB
+	Lease          time.Duration // 0: the hub decides
+	ConnectTimeout time.Duration // 0: 5 s
+	MaxFrame       int           // 0: 16 MiB
 	// Reconnect makes the peer connect again after the connection is lost. It registers
 	// again, and writes the data of its owners again from its local data.
 	// Events gives Lost and Connected, and stays open.
@@ -123,9 +122,10 @@ const (
 	HandleCall Handle = C.YDBX_HANDLE_CALL
 	// HandleRefresh: an event of the kind Refresh, for fresh data before a get.
 	HandleRefresh Handle = C.YDBX_HANDLE_REFRESH
-	// HandleCheck and HandleApply are for a datastore that each peer writes and that has
-	// a schema (docs/transaction-design.md). The owner gets a change at its path before the
-	// datastore has it.
+	// HandleCheck and HandleApply: the owner gets a change of another peer at its path
+	// before the datastore has it (docs/transaction-design.md). In a datastore without a
+	// schema, the other peers write at the path of an owner only if it has one of the two
+	// (docs/write-rule-design.md).
 	// HandleCheck: an event of the kind Checked. The owner says if the change is good.
 	HandleCheck Handle = C.YDBX_HANDLE_CHECK
 	// HandleApply: an event of the kind Applied. The owner applies the change, or takes it
@@ -154,18 +154,21 @@ type Registration struct {
 	Owner bool
 	// Handles lists the requests that an owner answers.
 	Handles  []Handle
-	Priority int64  // of the owners of a path, the higher priority owns the data
+	Priority int64  // the order of apply between the owners of one change: higher is first
 	OnLost   OnLost // the zero value is OnLostStale
-	// NoPreempt: the owner that the peer registers again after a loss does not take the path
-	// from an owner that is alive. An event of the kind Owner tells the state. A hub that
-	// started a short time ago follows the priority (YDBX_REG_NO_PREEMPT of ydbx.h).
-	NoPreempt bool
 	// Refresh is for HandleRefresh: a get asks the owner for fresh data at most once in this
 	// time (docs/pull-read-design.md). An owner with HandleRefresh must give it. A time
 	// below 1 ms is 1 ms.
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
-	Local     bool // a subscriber: keep what the pattern matches in the peer, for Read
+	NoLocal   bool // a subscriber: do not keep what the pattern matches in the peer
+	// MorePaths are more paths of the registration. An owner can also have `[key=*]` and `*`
+	// in a path. It owns the nodes that its paths match, and for a change it gets only those
+	// that change (docs/register-design.md). A subscriber gets the changes of each path.
+	MorePaths []string
+	// Group: the owners with the same group are copies of one program. One path has the
+	// owners of one group only. Empty: the peer is a group of its own.
+	Group string
 }
 
 // c gives the registration in C memory, because a request points at it. The caller frees
@@ -187,16 +190,26 @@ func (r Registration) c(s *cstrings) (*C.ydbx_registration, error) {
 	}
 	c.priority = C.int64_t(r.Priority)
 	c.on_lost = s.add(r.OnLost.name())
-	if r.Local {
-		c.flags |= C.YDBX_REG_LOCAL
+	if r.NoLocal {
+		c.flags |= C.YDBX_REG_NO_LOCAL
 	}
 	if r.NoInitial {
 		c.flags |= C.YDBX_REG_NO_INITIAL
 	}
-	if r.NoPreempt {
-		c.flags |= C.YDBX_REG_NO_PREEMPT
-	}
 	c.refresh_ms = C.uint64_t(refreshMs(r.Refresh))
+	if n := len(r.MorePaths); n > 0 {
+		// The array is in C memory, and `s` frees it with the strings.
+		array := C.calloc(C.size_t(n), C.size_t(unsafe.Sizeof((*C.char)(nil))))
+		s.all = append(s.all, (*C.char)(array))
+		for i, p := range r.MorePaths {
+			unsafe.Slice((**C.char)(array), n)[i] = s.add(p)
+		}
+		c.more_paths = (**C.char)(array)
+		c.more_path_count = C.size_t(n)
+	}
+	if r.Group != "" {
+		c.group = s.add(r.Group)
+	}
 	return c, nil
 }
 
@@ -271,13 +284,13 @@ const (
 	// answer with Respond or RespondError. Only an owner with HandleRefresh gets it.
 	Refresh Kind = C.YDBX_EVENT_REFRESH
 	// Checked asks if a change at the path of the owner is good, before the datastore has
-	// it: Old, New and Changes. Change nothing, and answer with Respond or RespondError. Only
+	// it: Contents and Changes. Change nothing, and answer with Respond or RespondError. Only
 	// an owner with HandleCheck gets it (docs/transaction-design.md).
 	Checked Kind = C.YDBX_EVENT_CHECK
-	// Applied asks the owner to apply a change: Old, New and Changes. Answer with Respond
+	// Applied asks the owner to apply a change: Contents and Changes. Answer with Respond
 	// or RespondError. An error stops the change for all the owners. If the change fails
-	// at another owner, a second event has Old and New the other way. Only an owner with
-	// HandleApply gets it.
+	// at another owner, a second event has Old and New of each node the other way. Only an
+	// owner with HandleApply gets it.
 	Applied Kind = C.YDBX_EVENT_APPLY
 )
 
@@ -315,13 +328,20 @@ type Event struct {
 	// message, and the next part comes after it. The change is complete with the first
 	// event that has false here.
 	More bool
-	// Old, New and Changes are of the kinds Checked and Applied. Old and New are the
-	// content at the path of the registration before and after the change, as YAML.
-	// HasOld and HasNew are false if there is no content. Changes are the differences of
-	// the two.
+	// Contents and Changes are of the kinds Checked and Applied. Contents has the nodes
+	// that the path of the registration matches and that change. A path without a pattern
+	// gives one node. Changes are the differences of all the nodes.
+	Contents []ChangeContent
+	Changes  []Delta
+}
+
+// ChangeContent is one node of a change that an owner examines or applies.
+type ChangeContent struct {
+	Path string // the full path of the node
+	// Old is the content before the change, and New the content after it, as YAML.
+	// HasOld and HasNew are false if there is no content.
 	Old, New       string
 	HasOld, HasNew bool
-	Changes        []Delta
 }
 
 // RequestKind is what a Request of Start does.
@@ -368,15 +388,25 @@ type Reply struct {
 
 // Datastore is one datastore of the hub. An empty string is a value that is not set.
 type Datastore struct {
-	Name, WritePermission, Schema, Content, ConfigFrom, MessageDefaults, CommitTo string
+	Name, Schema, Content, ConfigFrom, MessageDefaults, CommitTo string
+}
+
+// RegistrationSummary is one registration of a peer, as ListPeers gives it.
+type RegistrationSummary struct {
+	Reg               uint64
+	Datastore         string
+	Paths             []string // one path, or the paths of an owner with more than one
+	Subscriber, Owner bool
+	Handles           []Handle // the requests that the owner answers
+	Priority          int64    // of the owner. 0 without the role owner
 }
 
 // PeerSummary is one peer of the hub.
 type PeerSummary struct {
-	ID, Name  string
-	Roles     []string
-	Transport string
-	Info      map[string]string
+	ID, Name      string
+	Transport     string
+	Info          map[string]string
+	Registrations []RegistrationSummary // what the peer does
 }
 
 // Peer is a connection to the hub. Close it after use.
@@ -440,8 +470,6 @@ func connect(addr, name string, opts Options) (*C.ydbx_peer, error) {
 	defer s.free()
 	var o C.ydbx_options
 	C.ydbx_options_init(&o, s.add(name))
-	o.provider = cbool(!opts.NoProvider)
-	o.consumer = cbool(!opts.NoConsumer)
 	o.lease_ms = C.uint64_t(opts.Lease.Milliseconds())
 	o.connect_timeout_ms = C.uint32_t(opts.ConnectTimeout.Milliseconds())
 	o.max_frame = C.size_t(opts.MaxFrame)
@@ -503,6 +531,22 @@ func (p *Peer) own(addr, name string, opts Options, connected chan<- error) {
 	}
 }
 
+// contentsOf gives the nodes of a check or of an apply.
+func contentsOf(e C.ydbx_event) []ChangeContent {
+	if e.content_count == 0 {
+		return nil
+	}
+	list := make([]ChangeContent, 0, int(e.content_count))
+	for _, c := range unsafe.Slice(e.contents, e.content_count) {
+		list = append(list, ChangeContent{
+			Path: C.GoString(c.path),
+			Old:  C.GoString(c.old_yaml), New: C.GoString(c.new_yaml),
+			HasOld: c.old_yaml != nil, HasNew: c.new_yaml != nil,
+		})
+	}
+	return list
+}
+
 // deltasOf gives the entries of a check or of an apply.
 func deltasOf(e C.ydbx_event) []Delta {
 	if e.delta_count == 0 {
@@ -536,11 +580,9 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				From:    C.GoString(e.from), Datastore: C.GoString(e.datastore),
 				Path: C.GoString(e.path), YAML: C.GoString(e.yaml), HasYAML: e.yaml != nil,
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
-				State: OwnerState(e.state),
-				More:  e.more != 0,
-				Old:   C.GoString(e.old_yaml), HasOld: e.old_yaml != nil,
-				New: C.GoString(e.new_yaml), HasNew: e.new_yaml != nil,
-				Changes: deltasOf(e),
+				State:    OwnerState(e.state),
+				More:     e.more != 0,
+				Contents: contentsOf(e), Changes: deltasOf(e),
 			})
 		}
 		C.ydbx_events_free(out)
@@ -614,11 +656,26 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 	for _, q := range unsafe.Slice(found.items, found.count) {
 		summary := PeerSummary{
 			ID: C.GoString(q.id), Name: C.GoString(q.name),
-			Roles: texts(q.roles, q.role_count), Transport: C.GoString(q.transport),
-			Info: map[string]string{},
+			Transport: C.GoString(q.transport),
+			Info:      map[string]string{},
 		}
 		for _, pair := range unsafe.Slice(q.info, q.info_count) {
 			summary.Info[C.GoString(pair.name)] = C.GoString(pair.value)
+		}
+		for _, r := range unsafe.Slice(q.registrations, q.registration_count) {
+			one := RegistrationSummary{
+				Reg: uint64(r.reg), Datastore: C.GoString(r.datastore),
+				Paths:      texts(r.paths, r.path_count),
+				Subscriber: r.roles&C.YDBX_ROLE_SUBSCRIBER != 0,
+				Owner:      r.roles&C.YDBX_ROLE_OWNER != 0,
+				Priority:   int64(r.priority),
+			}
+			for _, h := range []Handle{HandleCall, HandleRefresh, HandleCheck, HandleApply} {
+				if Handle(r.handles)&h != 0 {
+					one.Handles = append(one.Handles, h)
+				}
+			}
+			summary.Registrations = append(summary.Registrations, one)
 		}
 		list = append(list, summary)
 	}
@@ -825,9 +882,8 @@ func (p *Peer) Lease() time.Duration {
 // the registration, and Unregister takes it. With Owner, the peer writes the data at path
 // and below it. If another owner is the first, an event of the kind Owner tells it. With
 // Subscriber, the peer gets the changes and events that match path, which can be a
-// pattern. The data of now comes first, then Synced, unless NoInitial is set. With Local,
-// the peer also keeps the data: the data of now always comes first then, and two local
-// registrations must not be able to have the same data.
+// pattern. The data of now comes first, then Synced, unless NoInitial is set. The
+// peer also keeps the data, for Read, unless NoLocal or NoInitial is set.
 func (p *Peer) Register(datastore, path string, r Registration) (uint64, error) {
 	var s cstrings
 	defer s.free()
@@ -1012,7 +1068,7 @@ func (p *Peer) Datastores() ([]Datastore, error) {
 		defer C.ydbx_datastores_free(out)
 		for _, d := range unsafe.Slice(out.items, out.count) {
 			list = append(list, Datastore{
-				Name: C.GoString(d.name), WritePermission: C.GoString(d.write_permission),
+				Name:   C.GoString(d.name),
 				Schema: C.GoString(d.schema), Content: C.GoString(d.content),
 				ConfigFrom: C.GoString(d.config_from), MessageDefaults: C.GoString(d.message_defaults),
 				CommitTo: C.GoString(d.commit_to),

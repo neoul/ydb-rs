@@ -246,12 +246,16 @@ impl Hub {
         conn: u64,
         sub: u64,
         datastore: &str,
-        pattern: &str,
+        texts: &[String],
         tags: bool,
     ) -> Result<Sub, (Code, String)> {
         self.known(datastore)?;
-        let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
-        self.in_schema(datastore, &pat)?;
+        let mut patterns = Vec::new();
+        for text in texts {
+            let pat = path::parse_pattern(text).map_err(|e| (Code::BadValue, e))?;
+            self.in_schema(datastore, &pat)?;
+            patterns.push(pat);
+        }
         if self.subs.has(conn, sub) {
             return Err((Code::BadValue, format!("subscription {sub} exists")));
         }
@@ -259,19 +263,18 @@ impl Hub {
             conn,
             id: sub,
             datastore: datastore.to_owned(),
-            pattern: pat,
+            patterns,
+            texts: texts.to_vec(),
             tags,
         })
     }
 
     /// Add `entry`, which is from [`Hub::checked_sub`], and answer the request `id`.
-    /// `pattern` is the text of the pattern of the entry.
     pub(super) fn subscribe(
         &mut self,
         out: &mut Vec<Out>,
         id: u64,
         entry: Sub,
-        pattern: &str,
         options: SubOptions,
         now: Instant,
     ) {
@@ -280,34 +283,42 @@ impl Hub {
             tags,
             schema,
         } = options;
-        let (conn, sub, root) = (entry.conn, entry.id, entry.root());
+        let (conn, sub, roots) = (entry.conn, entry.id, entry.roots());
         let datastore = &entry.datastore.clone();
+        // The subset of the schema is for one pattern. A peer with more than one path
+        // works as it does without a subset (docs/peer-schema-design.md).
+        let one = match entry.texts.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        };
         self.subs.add(entry);
         self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
-        if let Some(has) = schema {
-            self.send_subset(out, conn, sub, datastore, pattern, &has, now);
+        if let (Some(has), Some(pattern)) = (schema, one) {
+            self.send_subset(out, conn, sub, datastore, &pattern, &has, now);
         }
         if initial {
-            let s = self.stores.get_mut(datastore).expect("known datastore");
-            if let Some(v) = s.get(&root) {
-                let v = if tags { s.tagged(&root, &v) } else { v };
-                let shown = self.shown(datastore, &root);
-                self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
-            }
-            // A new subscriber must learn which data is stale (the live
-            // `stale` message reaches only those who subscribed before).
-            for mark in s_marks(&self.stores, datastore, &root) {
-                if self
-                    .subs
-                    .matching(datastore, &mark)
-                    .any(|s| s.conn == conn && s.id == sub)
-                {
-                    let notice = Notice::Stale {
-                        datastore: datastore.to_owned(),
-                        path: self.shown(datastore, &mark),
-                    };
-                    let m = Message::Notify { reg: sub, notice };
-                    self.send(out, conn, &m, now);
+            for root in &roots {
+                let s = self.stores.get_mut(datastore).expect("known datastore");
+                if let Some(v) = s.get(root) {
+                    let v = if tags { s.tagged(root, &v) } else { v };
+                    let shown = self.shown(datastore, root);
+                    self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
+                }
+                // A new subscriber must learn which data is stale (the live
+                // `stale` message reaches only those who subscribed before).
+                for mark in s_marks(&self.stores, datastore, root) {
+                    if self
+                        .subs
+                        .matching(datastore, &mark)
+                        .any(|s| s.conn == conn && s.id == sub)
+                    {
+                        let notice = Notice::Stale {
+                            datastore: datastore.to_owned(),
+                            path: self.shown(datastore, &mark),
+                        };
+                        let m = Message::Notify { reg: sub, notice };
+                        self.send(out, conn, &m, now);
+                    }
                 }
             }
             // the end of the content of now
@@ -331,7 +342,7 @@ impl Hub {
         id: u64,
         datastore: &str,
         path_text: &str,
-        timeout_ms: Option<u64>,
+        (timeout_ms, nodes): (Option<u64>, Nodes),
         now: Instant,
     ) {
         let timeout = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
@@ -339,6 +350,13 @@ impl Hub {
             .known(datastore)
             .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadValue, e)))
             .and_then(|p| self.path_in_schema(datastore, &p).map(|_| p))
+            .and_then(|p| match self.schema_for(datastore) {
+                None if nodes != Nodes::All => {
+                    let m = "`content` needs a datastore with a schema";
+                    Err((Code::BadValue, m.to_owned()))
+                }
+                _ => Ok(p),
+            })
             .and_then(|p| match timeout {
                 1..=MAX_TIMEOUT_MS => Ok(p),
                 _ => Err((
@@ -354,10 +372,10 @@ impl Hub {
             }
         };
         let deadline = now + Duration::from_millis(timeout);
-        if self.ask_refresh(out, conn, id, datastore, &p, deadline, now) {
+        if self.ask_refresh(out, conn, id, datastore, (&p, nodes), deadline, now) {
             return;
         }
-        self.send_content(out, conn, id, datastore, &p, Vec::new(), now);
+        self.send_content(out, conn, id, datastore, (&p, nodes), Vec::new(), now);
     }
 
     /// The reply to `get` `id`: the content of the datastore at `p` now.
@@ -368,7 +386,7 @@ impl Hub {
         conn: u64,
         id: u64,
         datastore: &str,
-        p: &[String],
+        (p, nodes): (&[String], Nodes),
         unrefreshed: Vec<String>,
         now: Instant,
     ) {
@@ -381,7 +399,7 @@ impl Hub {
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let reply = Reply {
             id,
-            result: Ok(s.get(&p)),
+            result: Ok(s.get_nodes(&p, nodes)),
             stale,
             version,
             detail: None,
@@ -401,6 +419,71 @@ impl Hub {
         self.send_made(out, conn, make, now);
     }
 
+    /// The registrations of a peer, for `list_peers` (docs/ipc-design.md): the number, the
+    /// datastore, the paths, the roles and, for an owner, the handles and the priority.
+    fn registrations(&self, peer: &str) -> Value {
+        struct Entry {
+            datastore: String,
+            paths: Vec<String>,
+            subscriber: bool,
+            owner: Option<(Vec<&'static str>, i64)>,
+        }
+        let names = |on: [(bool, &'static str); 4]| -> Vec<&'static str> {
+            on.iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect()
+        };
+        let mut all: std::collections::BTreeMap<u64, Entry> = Default::default();
+        for o in self.owner_regs.of(peer) {
+            let refresh = o.refresh_ms.is_some();
+            let handles = names([
+                (o.calls, "call"),
+                (refresh, "refresh"),
+                (o.checks, "check"),
+                (o.applies, "apply"),
+            ]);
+            let entry = Entry {
+                datastore: o.datastore.clone(),
+                paths: match o.fixed() {
+                    Some(p) => vec![path::to_string(&p)],
+                    None => o.texts.clone(),
+                },
+                subscriber: false,
+                owner: Some((handles, o.priority)),
+            };
+            all.insert(o.reg, entry);
+        }
+        let conn = self.by_peer.get(peer).copied();
+        for s in conn.into_iter().flat_map(|c| self.subs.on_conn(c)) {
+            let entry = all.entry(s.id).or_insert_with(|| Entry {
+                datastore: s.datastore.clone(),
+                paths: s.texts.clone(),
+                subscriber: false,
+                owner: None,
+            });
+            entry.subscriber = true;
+        }
+        let texts = |l: &[&str]| Value::List(l.iter().map(|t| Value::scalar(*t)).collect());
+        let list = all.into_iter().map(|(reg, e)| {
+            let paths: Vec<&str> = e.paths.iter().map(String::as_str).collect();
+            let mut roles = Vec::new();
+            roles.extend(e.subscriber.then_some("subscriber"));
+            roles.extend(e.owner.is_some().then_some("owner"));
+            let mut m = vec![
+                ("reg".to_string(), Value::scalar(reg)),
+                ("datastore".into(), Value::scalar(&e.datastore)),
+                ("paths".into(), texts(&paths)),
+                ("roles".into(), texts(&roles)),
+            ];
+            if let Some((handles, priority)) = e.owner {
+                if !handles.is_empty() {
+                    m.push(("handles".into(), texts(&handles)));
+                }
+                m.push(("priority".into(), Value::scalar(priority)));
+            }
+            Value::Map(m)
+        });
+        Value::List(list.collect())
+    }
+
     /// Answer `list_peers`: all the peers, or those called `name`.
     pub(super) fn list_peers(
         &mut self,
@@ -415,7 +498,13 @@ impl Hub {
             .list()
             .into_iter()
             .filter(|p| name.as_ref().is_none_or(|n| p.name == *n))
-            .map(|p| p.describe())
+            .map(|p| {
+                let Value::Map(mut m) = p.describe() else {
+                    unreachable!()
+                };
+                m.push(("registrations".into(), self.registrations(&p.id)));
+                Value::Map(m)
+            })
             .collect();
         let peers = Value::Map(vec![("peers".into(), Value::List(list))]);
         self.send(out, conn, &reply_to(id, Ok(Some(peers))), now);

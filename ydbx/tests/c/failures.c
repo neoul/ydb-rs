@@ -53,10 +53,8 @@ int main(int argc, char **argv) {
     ydbx_options_init(&o, "small");
     o.lease_ms = 2000;
     o.connect_timeout_ms = 1000;
-    o.provider = 0;
     OK(ydbx_connect(argv[1], &o, &none));
     CHECK(ydbx_lease_ms(none) == 2000);
-    FAILS(ydbx_register(none, "main", "/x", OWNER(), &reg_), YDBX_REMOTE, "denied");
     ydbx_close(none);
 
     ydbx_close(p);

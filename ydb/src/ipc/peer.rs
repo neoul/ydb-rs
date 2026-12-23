@@ -22,8 +22,8 @@ use super::delta;
 use super::hub::path;
 use super::local::{Local, Refused};
 use super::message::{Code, Message, Notice, Reply};
-use super::op::{self, Ack, Change, EditKind, LostMark, OnLost, Operation, OwnerState};
-use super::session::{Hello, Range, Role, Session};
+use super::op::{self, Ack, Change, EditKind, LostMark, Nodes, OnLost, Operation, OwnerState};
+use super::session::{Hello, Range, Session};
 use super::transport::{self, Channel, Limits, Queued};
 use super::wire::{self, Value};
 use crate::error::ErrorDetail;
@@ -36,10 +36,6 @@ use crate::{Edit, EditOp};
 pub struct PeerOptions {
     /// The name of the peer; several peers may share it.
     pub name: String,
-    /// The peer owns data and answers requests.
-    pub provider: bool,
-    /// The peer reads state and sends requests.
-    pub consumer: bool,
     /// The lease the peer asks for; the hub may change it.
     pub lease_ms: Option<u64>,
     /// How long to wait for the hub's `welcome`.
@@ -57,12 +53,10 @@ pub struct PeerOptions {
 }
 
 impl PeerOptions {
-    /// A provider and consumer called `name`.
+    /// A peer called `name`.
     pub fn new(name: impl Into<String>) -> PeerOptions {
         PeerOptions {
             name: name.into(),
-            provider: true,
-            consumer: true,
             lease_ms: None,
             connect_timeout: Duration::from_secs(5),
             max_frame: STANDARD_MAX_FRAME,
@@ -138,12 +132,31 @@ pub struct PeerSummary {
     pub id: String,
     /// The name the peer chose.
     pub name: String,
-    /// `provider` and/or `consumer`.
-    pub roles: Vec<String>,
     /// `unix`, `unix-abstract` or `tcp`.
     pub transport: String,
     /// What the transport knows: `address`, and `pid`, `uid`, `gid` for Unix sockets.
     pub info: Vec<(String, String)>,
+    /// What the peer does: its registrations, in the order of their numbers.
+    pub registrations: Vec<RegistrationSummary>,
+}
+
+/// One registration of a peer, as [`Peer::list_peers`] gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationSummary {
+    /// The number of the registration on the connection of its peer.
+    pub reg: u64,
+    /// The datastore of the registration.
+    pub datastore: String,
+    /// The path, or the paths of an owner with more than one.
+    pub paths: Vec<String>,
+    /// The registration has the role subscriber.
+    pub subscriber: bool,
+    /// The registration has the role owner.
+    pub owner: bool,
+    /// The requests that the owner answers.
+    pub handles: Vec<Handle>,
+    /// The priority of the owner. 0 without the role owner.
+    pub priority: i64,
 }
 
 /// A request to answer with [`Peer::respond`] or [`Peer::respond_error`].
@@ -196,16 +209,26 @@ pub struct Delta {
 /// (docs/transaction-design.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IncomingChange {
-    /// The request to answer. Its `path` is the path of the registration.
+    /// The request to answer. Its `path` is the first path of the registration.
     pub request: IncomingCall,
-    /// The content at the path of the registration before the change, as YAML. `None` is
-    /// no content.
-    pub old: Option<String>,
-    /// The content there after the change, as YAML. `None` is no content.
-    pub new: Option<String>,
-    /// The differences between `old` and `new`, which the library computes: the entries
-    /// that delete first, a lower node before an upper node, then the other entries.
+    /// The nodes that the paths of the registration match and that change. A registration
+    /// with one path without a pattern gives one node.
+    pub contents: Vec<ChangeContent>,
+    /// The differences of all the nodes, which the library computes: the entries that
+    /// delete first, a lower node before an upper node, then the other entries.
     pub changes: Vec<Delta>,
+}
+
+/// One node of a change, with its content before and after the change. To take a change
+/// back, the hub sends the two contents the other way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeContent {
+    /// The path of the node, in the form of a notice.
+    pub path: String,
+    /// The content before the change, as YAML. `None` is no content.
+    pub old: Option<String>,
+    /// The content after the change, as YAML. `None` is no content.
+    pub new: Option<String>,
 }
 
 /// What the hub sends that no call was waiting for.
@@ -328,15 +351,15 @@ pub struct Registration {
     pub owner: bool,
     /// The requests that the owner answers.
     pub handles: Vec<Handle>,
-    /// Of the owners of a path, the higher priority owns the data.
+    /// More paths of the registration. An owner can also have `[key=*]` and `*` in a path.
+    /// It owns the nodes that its paths match, and for a change it gets only those that
+    /// change (docs/register-design.md). A subscriber gets the changes of each path.
+    pub more_paths: Vec<String>,
+    /// The order of `apply` between the owners that one change goes to: the higher
+    /// priority comes first.
     pub priority: i64,
     /// What the hub does with the data when the owner is lost.
     pub on_lost: OnLost,
-    /// `false`: after the peer connected again, the owner does not take the path from an
-    /// owner that is alive. It waits until no other owner has the path. A hub that
-    /// started a short time ago (10 s, `preempt_grace_ms` of the hub) follows the
-    /// priority (docs/preempt-design.md).
-    pub preempt: bool,
     /// With [`Handle::Refresh`]: a `get` asks the owner for fresh data at most once in
     /// this time. An owner with [`Handle::Refresh`] must give it. The hub uses at least its
     /// own shortest time (100 ms).
@@ -344,10 +367,12 @@ pub struct Registration {
     /// The subscriber gets the current content first, then [`Incoming::Synced`].
     pub initial: bool,
     /// The peer keeps the data of the subscriber, for [`Peer::read`]
-    /// (docs/local-data-design.md). The current content always comes first then, the peer
-    /// keeps only what the pattern matches, and two local registrations of one datastore
-    /// must not be able to have the same data.
+    /// (docs/local-data-design.md). [`Registration::subscriber`] sets it. The peer keeps
+    /// only what the pattern matches. Without `initial`, the peer keeps nothing.
     pub local: bool,
+    /// The peers with the same group are copies of one program. One of them is active
+    /// (docs/write-rule-design.md).
+    pub group: Option<String>,
 }
 
 impl Default for Registration {
@@ -356,23 +381,32 @@ impl Default for Registration {
             subscriber: false,
             owner: false,
             handles: Vec::new(),
+            more_paths: Vec::new(),
             priority: 0,
             on_lost: OnLost::Stale,
-            preempt: true,
             refresh: None,
             initial: true,
             local: false,
+            group: None,
         }
     }
 }
 
 impl Registration {
-    /// The peer gets the current content, then what changes.
+    /// The peer gets the current content, then what changes. It keeps the data, for
+    /// [`Peer::read`].
     pub fn subscriber() -> Self {
         Registration {
             subscriber: true,
+            local: true,
             ..Registration::default()
         }
+    }
+
+    /// True if the peer keeps the data of the registration: a subscriber with `local`
+    /// that gets the current content. A copy needs that content.
+    pub(crate) fn keeps(&self) -> bool {
+        self.local && self.subscriber && self.initial
     }
 
     /// The peer owns the path with `priority`. It answers no request: see
@@ -464,6 +498,8 @@ pub enum Request {
         path: String,
         /// How long the hub waits for fresh data from the owners. `None`: 5 s.
         timeout: Option<Duration>,
+        /// The kind of the nodes of the answer.
+        content: Nodes,
     },
     /// [`Peer::call`]. Only this request can be cancelled.
     Call {
@@ -577,7 +613,7 @@ struct RegRecord {
 
 impl RegRecord {
     /// The wire operation of the registration.
-    fn operation(&self, restore: bool, schema: Option<String>) -> Operation {
+    fn operation(&self, schema: Option<String>) -> Operation {
         let r = &self.r;
         let mut roles = Vec::new();
         roles.extend(r.subscriber.then_some(op::Role::Subscriber));
@@ -598,14 +634,14 @@ impl RegRecord {
             reg: self.reg,
             datastore: self.datastore.clone(),
             path: self.path.clone(),
+            more_paths: r.more_paths.clone(),
             roles,
             handles: r.handles.iter().map(handle).collect(),
             priority: r.priority,
             on_lost,
-            preempt: r.preempt,
-            restore: restore && r.owner,
             refresh_ms: r.refresh.map(millis),
-            initial: r.initial || r.local,
+            group: r.group.clone(),
+            initial: r.initial,
             tags: true,
             schema,
         }
@@ -687,8 +723,6 @@ pub struct Content {
 pub struct DatastoreInfo {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// `owner` or `any`.
-    pub write_permission: String,
     /// The name of the schema of the datastore, if it has one.
     pub schema: Option<String>,
     /// `all`, or `config`: it holds no `config false` node.
@@ -771,6 +805,24 @@ pub struct Peer {
 /// The YAML for a program. It has no tags: the parsers of other languages refuse them.
 fn yaml_of(v: &Option<Value>) -> Option<String> {
     v.as_ref().map(|v| wire::emit(&v.untagged()))
+}
+
+/// A content of a `check` or of an `apply` as the program gets it: without tags, and each
+/// member with the name that a `get` gives. The hub writes the module of some members
+/// (`module:name`), and the paths of the differences need it (docs/ipc-design.md).
+fn content_yaml(v: &Option<Value>) -> Option<String> {
+    fn named(v: &Value) -> Value {
+        match v {
+            Value::Scalar(_) => v.clone(),
+            Value::List(l) => Value::List(l.iter().map(named).collect()),
+            Value::Tagged(_, inner) => named(inner),
+            Value::Map(m) => {
+                let bare = |k: &String| k.split_once(':').map_or(k.as_str(), |(_, n)| n).to_owned();
+                Value::Map(m.iter().map(|(k, v)| (bare(k), named(v))).collect())
+            }
+        }
+    }
+    v.as_ref().map(|v| wire::emit(&named(v)))
 }
 
 /// Read the YAML that a program gives. `send` checks the size of the message.
@@ -861,17 +913,9 @@ impl Peer {
     }
 
     fn hello(&mut self) -> Result<()> {
-        let mut roles = Vec::new();
-        if self.opts.provider {
-            roles.push(Role::Provider);
-        }
-        if self.opts.consumer {
-            roles.push(Role::Consumer);
-        }
         let hello = Hello {
             proto: Range { min: 1, max: 1 },
             name: self.opts.name.clone(),
-            roles,
             codecs: vec!["yaml".into()],
             lease_ms: self.opts.lease_ms,
             max_frame: self.opts.max_frame,
@@ -894,7 +938,6 @@ impl Peer {
                     .into_iter()
                     .map(|i| DatastoreInfo {
                         name: i.name,
-                        write_permission: i.write_permission,
                         schema: i.schema,
                         content: i.content,
                         config_from: i.config_from,
@@ -1041,7 +1084,7 @@ impl Peer {
     fn register_again(&mut self, c: RegRecord) -> bool {
         // the hub does not send a subset again that the peer has
         let digest = || self.local.digest(c.reg).unwrap_or("true".into());
-        let op = c.operation(true, c.r.local.then(digest));
+        let op = c.operation(c.r.keeps().then(digest));
         if c.r.subscriber {
             self.local.again(c.reg);
         }
@@ -1594,15 +1637,18 @@ impl Peer {
             _ => None,
         };
         if let Some(c) = record {
-            let kept = match c.r.local {
-                true => Some(self.local.pattern(&c.datastore, &c.path)?),
+            let kept = match c.r.keeps() {
+                true => {
+                    let paths = std::iter::once(&c.path).chain(&c.r.more_paths);
+                    Some(self.local.patterns(paths)?)
+                }
                 false => None,
             };
             // Only a peer that connects again writes without a connection. Another peer
             // does not use the subset of the schema, so it does not ask for it
             // (docs/peer-schema-design.md).
-            let schema = (c.r.local && self.opts.reconnect).then(|| "true".to_owned());
-            let op = c.operation(false, schema);
+            let schema = (c.r.keeps() && self.opts.reconnect).then(|| "true".to_owned());
+            let op = c.operation(schema);
             let (reg, datastore) = (c.reg, c.datastore.clone());
             let id = self.begin(Some(reg), op, Kind::Done, REPLY_TIMEOUT, Note::Register(c))?;
             self.next_id += 1;
@@ -1715,7 +1761,7 @@ impl Peer {
     /// `local`, the function returns when the content is in the peer. It also returns if
     /// the connection is lost before that, or after 10 s.
     pub fn register(&mut self, datastore: &str, path: &str, r: Registration) -> Result<u64> {
-        let local = r.local;
+        let local = r.keeps();
         let request = Request::Register {
             datastore: datastore.into(),
             path: path.into(),
@@ -1897,7 +1943,20 @@ impl Peer {
     /// names the stale paths that touch it. If an owner wants it, the hub first asks it for
     /// fresh data and waits up to 5 s ([`Handle::Refresh`]).
     pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
-        self.get_request(datastore, path, None)
+        self.get_request(datastore, path, None, Nodes::All)
+    }
+
+    /// [`Peer::get`] of the nodes of one kind: the configuration or the state of the
+    /// schema (docs/write-rule-design.md). The datastore must have a schema. `timeout` is
+    /// that of [`Peer::get_within`].
+    pub fn get_nodes(
+        &mut self,
+        datastore: &str,
+        path: &str,
+        nodes: Nodes,
+        timeout: Option<Duration>,
+    ) -> Result<Content> {
+        self.get_request(datastore, path, timeout, nodes)
     }
 
     /// [`Peer::get`] that waits up to `timeout` for fresh data from the owners (1 ms to
@@ -1908,7 +1967,7 @@ impl Peer {
         path: &str,
         timeout: Duration,
     ) -> Result<Content> {
-        self.get_request(datastore, path, Some(timeout))
+        self.get_request(datastore, path, Some(timeout), Nodes::All)
     }
 
     fn get_request(
@@ -1916,11 +1975,13 @@ impl Peer {
         datastore: &str,
         path: &str,
         timeout: Option<Duration>,
+        content: Nodes,
     ) -> Result<Content> {
         let request = Request::Get {
             datastore: datastore.into(),
             path: path.into(),
             timeout,
+            content,
         };
         match self.ask(request)?.1 {
             Answer::Content(content) => Ok(content),
@@ -1955,27 +2016,28 @@ impl Peer {
         let (Operation::Check {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         }
         | Operation::Apply {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         }) = op
         else {
             return None;
         };
-        // the entries have the path of the hub, and the request that of the registration
-        let changes = match crate::Path::parse(&path) {
-            Ok(at) => deltas_of(&delta::deltas(&at, old.as_ref(), new.as_ref())),
-            Err(_) => Vec::new(),
-        };
+        // the differences of all the nodes: the entries that delete come first
+        let mut found = Vec::new();
+        for c in &contents {
+            if let Ok(at) = crate::Path::parse(&c.path) {
+                found.extend(delta::deltas(&at, c.old.as_ref(), c.new.as_ref()));
+            }
+        }
+        let deleted = |d: &delta::Delta| d.op != delta::DeltaOp::Deleted;
+        found.sort_by_key(deleted);
+        let changes = deltas_of(&found);
         let registered = self.regs.iter().find(|r| r.reg == reg);
         let request = IncomingCall {
             from,
@@ -1989,8 +2051,14 @@ impl Peer {
         self.calls.push((request.from.clone(), id));
         let change = IncomingChange {
             request,
-            old: yaml_of(&old),
-            new: yaml_of(&new),
+            contents: contents
+                .iter()
+                .map(|c| ChangeContent {
+                    path: c.path.clone(),
+                    old: content_yaml(&c.old),
+                    new: content_yaml(&c.new),
+                })
+                .collect(),
             changes,
         };
         Some(match check {
@@ -2175,11 +2243,13 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             datastore,
             path,
             timeout,
+            content,
         } => Ok((
             Operation::Get {
                 datastore,
                 path,
                 timeout_ms: timeout.map(millis),
+                content,
             },
             Kind::Content,
             timeout.map_or(REPLY_TIMEOUT, |t| t.saturating_add(CALL_MARGIN)),
@@ -2228,8 +2298,8 @@ fn deltas_of(changes: &[delta::Delta]) -> Vec<Delta> {
             delta::DeltaOp::Deleted => DeltaOp::Deleted,
         },
         path: path::to_string(&d.path),
-        old: yaml_of(&d.old),
-        new: yaml_of(&d.new),
+        old: content_yaml(&d.old),
+        new: content_yaml(&d.new),
     };
     changes.iter().map(one).collect()
 }
@@ -2396,15 +2466,6 @@ fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, Re
         .map(|p| PeerSummary {
             id: s(p, "id"),
             name: s(p, "name"),
-            roles: p
-                .get("roles")
-                .and_then(Value::as_list)
-                .map(|l| {
-                    l.iter()
-                        .filter_map(|r| r.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default(),
             transport: s(p, "transport"),
             info: match p.get("info") {
                 Some(Value::Map(i)) => i
@@ -2413,8 +2474,38 @@ fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, Re
                     .collect(),
                 _ => Vec::new(),
             },
+            registrations: match p.get("registrations") {
+                Some(Value::List(l)) => l.iter().map(registration_summary).collect(),
+                _ => Vec::new(),
+            },
         })
         .collect())
+}
+
+fn registration_summary(v: &Value) -> RegistrationSummary {
+    let texts = |k: &str| -> Vec<String> {
+        let list = v.get(k).and_then(Value::as_list).unwrap_or(&[]);
+        let text = |t: &Value| t.as_str().map(str::to_owned);
+        list.iter().filter_map(text).collect()
+    };
+    let number = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+    let roles = texts("roles");
+    let handle = |h: &String| match h.as_str() {
+        "call" => Some(Handle::Call),
+        "refresh" => Some(Handle::Refresh),
+        "check" => Some(Handle::Check),
+        "apply" => Some(Handle::Apply),
+        _ => None,
+    };
+    RegistrationSummary {
+        reg: number("reg").parse().unwrap_or(0),
+        datastore: number("datastore").to_owned(),
+        paths: texts("paths"),
+        subscriber: roles.iter().any(|r| r == "subscriber"),
+        owner: roles.iter().any(|r| r == "owner"),
+        handles: texts("handles").iter().filter_map(handle).collect(),
+        priority: number("priority").parse().unwrap_or(0),
+    }
 }
 
 #[cfg(test)]

@@ -37,7 +37,7 @@ fn options(txn_timeout_ms: u64) -> HubOptions {
     let config = |name: &str| DatastoreSpec {
         schema: Some("sys".into()),
         content: Some("config".into()),
-        ..DatastoreSpec::any(name)
+        ..DatastoreSpec::new(name)
     };
     HubOptions {
         schemas: vec![SchemaSpec {
@@ -133,6 +133,38 @@ impl Owner {
         slow: Duration,
         answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
     ) -> Owner {
+        Owner::start_at(addr, name, &["/ports"], handles, priority, slow, answer)
+    }
+
+    /// [`Owner::start`] for an owner of `paths`.
+    fn start_at(
+        addr: &str,
+        name: &str,
+        paths: &[&str],
+        handles: &[Handle],
+        priority: i64,
+        slow: Duration,
+        answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
+    ) -> Owner {
+        Owner::start_in(
+            addr, name, "running", paths, handles, priority, slow, answer,
+        )
+    }
+
+    /// [`Owner::start_at`] for an owner in `datastore`.
+    #[allow(clippy::too_many_arguments)]
+    fn start_in(
+        addr: &str,
+        name: &str,
+        datastore: &str,
+        paths: &[&str],
+        handles: &[Handle],
+        priority: i64,
+        slow: Duration,
+        answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
+    ) -> Owner {
+        let datastore = datastore.to_owned();
+        let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
         let seen: Seen = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, is_ready) = mpsc::channel();
@@ -146,9 +178,10 @@ impl Owner {
             let mut p = Peer::connect(&addr, options).unwrap();
             let registration = Registration {
                 handles,
+                more_paths: paths[1..].to_vec(),
                 ..Registration::owner(priority)
             };
-            let reg = p.register("running", "/ports", registration).unwrap();
+            let reg = p.register(&datastore, &paths[0], registration).unwrap();
             ready.send(reg).unwrap();
             while !stop2.load(Ordering::SeqCst) {
                 for i in p.poll(Duration::from_millis(10)).unwrap_or_default() {
@@ -244,8 +277,8 @@ fn an_owner_gets_the_old_and_the_new_content_and_the_list_of_differences() {
     // all of the content at the path of the registration, before and after
     let content = |yaml: &str| ydb::Node::from_yaml(yaml).unwrap().to_json();
     let (old, new) = (
-        change.old.as_deref().unwrap(),
-        change.new.as_deref().unwrap(),
+        change.contents[0].old.as_deref().unwrap(),
+        change.contents[0].new.as_deref().unwrap(),
     );
     assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
     assert_eq!(content(old), content("port: [{mtu: 1500, name: p1}]"));
@@ -295,18 +328,24 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
     let ok = |_: &IncomingChange| Ok(());
     let refuse = |_: &IncomingChange| Err(("invalid", "no"));
     let apply = [Handle::Apply];
-    let high = Owner::start(&hub.addr, "high", &apply, 10, Duration::ZERO, ok);
-    let _low = Owner::start(&hub.addr, "low", &apply, 1, Duration::ZERO, refuse);
+    // one path has one owner, so each owner has its entries
+    let two = ["/ports/port[name=p1]", "/ports/port[name=p2]"];
+    let (addr, zero) = (&hub.addr, Duration::ZERO);
+    let high = Owner::start_at(addr, "high", &two, &apply, 10, zero, ok);
+    let three = ["/ports/port[name=p3]"];
+    let _low = Owner::start_at(addr, "low", &three, &apply, 1, zero, refuse);
     let edits = [
         Edit::merge("/ports/port[name=p1]/mtu", "9000"),
         Edit::merge("/ports/port[name=p2]", "mtu: 1400"),
+        Edit::merge("/ports/port[name=p3]", "mtu: 1300"),
     ];
     let r = ui.edit("running", &edits, false);
     assert_eq!(code(r), "invalid");
     let seen = high.wait_for(2);
     let (first, back) = (&seen[0].1, &seen[1].1);
     assert_eq!((seen[0].0, seen[1].0), ("apply", "apply"));
-    assert_eq!((&back.old, &back.new), (&first.new, &first.old), "{seen:?}");
+    let (was, now) = (&first.contents[0], &back.contents[0]);
+    assert_eq!((&now.old, &now.new), (&was.new, &was.old), "{seen:?}");
     assert_ne!(first.request.id, back.request.id);
     let applied = entries(first);
     let p2 = "/pair:ports/port[name=p2]".to_owned();
@@ -347,17 +386,24 @@ fn a_checker_refuses_and_no_applier_is_asked() {
         Some("9999") => Err(("invalid", "too large")),
         _ => Ok(()),
     };
-    let check = [Handle::Check];
-    let judge = Owner::start(&hub.addr, "judge", &check, 0, Duration::ZERO, refuse);
-    let fwd = Owner::applier(&hub.addr, "fwd");
+    let (check, apply) = ([Handle::Check], [Handle::Apply]);
+    let (addr, zero) = (&hub.addr, Duration::ZERO);
+    let one = ["/ports/port[name=p1]"];
+    let judge = Owner::start_at(addr, "judge", &one, &check, 0, zero, refuse);
+    let two = ["/ports/port[name=p2]"];
+    let fwd = Owner::start_at(addr, "fwd", &two, &apply, 0, zero, |_| Ok(()));
+    let both = |mtu: &str| {
+        [
+            Edit::merge("/ports/port[name=p1]/mtu", mtu),
+            Edit::merge("/ports/port[name=p2]/mtu", mtu),
+        ]
+    };
     // a change that the checker accepts
-    ui.merge("running", "/ports/port[name=p1]/mtu", "1500", false)
-        .unwrap();
+    ui.edit("running", &both("1500"), false).unwrap();
     assert_eq!(judge.seen()[0].0, "check");
     assert_eq!(fwd.seen().len(), 1);
-    assert_eq!(judge.seen()[0].1.new, fwd.seen()[0].1.new);
     // a change that it refuses
-    let r = ui.merge("running", "/ports/port[name=p1]/mtu", "9999", false);
+    let r = ui.edit("running", &both("9999"), false);
     assert_eq!(code(r), "invalid");
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(judge.seen().len(), 2);
@@ -438,8 +484,11 @@ fn an_edit_with_a_short_limit_is_timeout_and_the_data_stays() {
     assert_eq!(mtu(&mut ui, "running"), None);
     // the owner takes the change back
     let seen = owner.wait_for(2);
-    assert_eq!(seen[1].1.new, seen[0].1.old, "{seen:?}");
-    assert_eq!(seen[0].1.old, None, "{seen:?}");
+    assert_eq!(
+        seen[1].1.contents[0].new, seen[0].1.contents[0].old,
+        "{seen:?}"
+    );
+    assert_eq!(seen[0].1.contents[0].old, None, "{seen:?}");
     // a commit with a short limit, and a limit that the hub refuses
     std::thread::sleep(slow * 2);
     ui.merge("candidate", "/ports/port[name=p1]/mtu", "1400", false)
@@ -450,4 +499,32 @@ fn an_edit_with_a_short_limit_is_timeout_and_the_data_stays() {
     std::thread::sleep(slow * 2);
     let r = ui.commit_within("candidate", Duration::from_secs(61));
     assert_eq!(code(r), "bad_value");
+}
+
+#[test]
+fn an_owner_examines_and_applies_a_change_in_a_datastore_without_a_schema() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let addr = format!("unix-abstract://ydb-apply-plain-{}-{n}", std::process::id());
+    let hub = Hub::at(&addr, HubOptions::default());
+    let mut ui = hub.peer("ui");
+    ui.merge("main", "/sys", "mtu: 1500", false).unwrap();
+    let handles = [Handle::Check, Handle::Apply];
+    let answer = |c: &IncomingChange| match &c.contents[0].new {
+        Some(new) if new.contains("bad") => Err(("invalid", "no")),
+        _ => Ok(()),
+    };
+    let zero = Duration::ZERO;
+    let owner = Owner::start_in(&addr, "sysd", "main", &["/sys"], &handles, 0, zero, answer);
+    ui.merge("main", "/sys/note", "good", false).unwrap();
+    let seen = owner.wait_for(2);
+    assert_eq!((seen[0].0, seen[1].0), ("check", "apply"));
+    let content = &seen[1].1.contents[0];
+    assert_eq!(content.path, "/sys");
+    assert_eq!(content.old.as_deref(), Some("mtu: 1500\n"));
+    assert_eq!(content.new.as_deref(), Some("mtu: 1500\nnote: good\n"));
+    // the owner refuses the change: the datastore keeps its content
+    let r = ui.merge("main", "/sys/note", "bad", false);
+    assert_eq!(code(r), "invalid");
+    let now = ui.get("main", "/sys/note").unwrap();
+    assert_eq!(now.yaml.as_deref(), Some("good\n"));
 }

@@ -36,12 +36,10 @@
 
 // The registration of an owner that answers calls.
 inline ydbx::Registration as_owner(std::int64_t priority = 0,
-                                   ydbx::OnLost on_lost = ydbx::OnLost::Stale,
-                                   bool preempt = true) {
+                                   ydbx::OnLost on_lost = ydbx::OnLost::Stale) {
     auto r = ydbx::Registration::as_owner(priority);
     r.handle_call = true;
     r.on_lost = on_lost;
-    r.preempt = preempt;
     return r;
 }
 // An owner that answers calls and gives fresh data, at most once in `every`.
@@ -52,7 +50,7 @@ inline ydbx::Registration as_refresher(std::chrono::milliseconds every) {
     return r;
 }
 // The registration of a subscriber.
-inline ydbx::Registration as_subscriber(bool initial = true, bool local = false) {
+inline ydbx::Registration as_subscriber(bool initial = true, bool local = true) {
     auto r = ydbx::Registration::as_subscriber();
     r.initial = initial;
     r.local = local;
@@ -73,11 +71,11 @@ public:
     void start() {
         const std::string module = "/tmp/ydbx-cpp-" + std::to_string(getpid()) + ".yang";
         std::ofstream(module) << "module s { namespace \"urn:s\"; prefix s;"
-                                 " container sys { leaf host { type string; } } }\n";
+                                 " container sys { leaf host { type string; } leaf note { type string; } } }\n";
         const char *yhub = std::getenv("YHUB");
         CHECK(yhub);
         const std::string schema = "s=" + module;
-        const std::string config = "write_permission=any,schema=s,content=config";
+        const std::string config = "schema=s,content=config";
         const std::string running = "running:" + config;
         const std::string candidate = "candidate:" + config + ",commit_to=running";
         pid_ = fork();
@@ -86,9 +84,9 @@ public:
             // a check that fails ends the test without destructors: the hub goes too
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             std::freopen("/dev/null", "w", stderr);
-            execl(yhub, yhub, "-l", addr.c_str(), "--preempt-grace", "0", "--schema",
+            execl(yhub, yhub, "-l", addr.c_str(), "--schema",
                   schema.c_str(), "-D", "main",
-                  "-D", "shared:write_permission=any", "-D", running.c_str(), "-D",
+                  "-D", "shared", "-D", running.c_str(), "-D",
                   candidate.c_str(), static_cast<char *>(nullptr));
             std::_Exit(127);
         }

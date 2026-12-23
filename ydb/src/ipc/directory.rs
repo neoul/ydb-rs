@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 
-use super::session::{valid_name, Role};
+use super::session::valid_name;
 use super::transport::Remote;
 use super::wire::Value;
 
@@ -19,29 +19,19 @@ pub(crate) struct PeerRecord {
     pub id: String,
     /// Chosen by the peer; not unique.
     pub name: String,
-    pub roles: Vec<Role>,
     pub lease_ms: u64,
     /// What the transport knows about the connection.
     pub remote: Remote,
 }
 
 impl PeerRecord {
-    /// The record as the hub shows it to every peer: id, name, roles, the
+    /// The record as the hub shows it to every peer: id, name, the
     /// transport and what that transport knows (address and, for Unix sockets,
     /// the process).
     pub(crate) fn describe(&self) -> Value {
         Value::Map(vec![
             ("id".into(), Value::scalar(&self.id)),
             ("name".into(), Value::scalar(&self.name)),
-            (
-                "roles".into(),
-                Value::List(
-                    self.roles
-                        .iter()
-                        .map(|r| Value::scalar(r.as_str()))
-                        .collect(),
-                ),
-            ),
             ("transport".into(), Value::scalar(self.remote.transport)),
             (
                 "info".into(),
@@ -90,7 +80,6 @@ impl Directory {
     pub(crate) fn add(
         &mut self,
         name: &str,
-        roles: Vec<Role>,
         lease_ms: u64,
         remote: Remote,
     ) -> Result<String, String> {
@@ -114,7 +103,6 @@ impl Directory {
             PeerRecord {
                 id: id.clone(),
                 name: name.to_owned(),
-                roles,
                 lease_ms,
                 remote,
             },
@@ -183,7 +171,7 @@ mod tests {
     }
 
     fn add(d: &mut Directory, name: &str) -> String {
-        d.add(name, vec![Role::Provider], 10_000, remote()).unwrap()
+        d.add(name, 10_000, remote()).unwrap()
     }
 
     #[test]
@@ -224,10 +212,7 @@ mod tests {
     fn a_bad_name_is_refused_and_nothing_is_added() {
         let mut d = Directory::new();
         for bad in ["", "tab\there", &"x".repeat(129)] {
-            assert!(
-                d.add(bad, vec![Role::Consumer], 1, remote()).is_err(),
-                "{bad:?}"
-            );
+            assert!(d.add(bad, 1, remote()).is_err(), "{bad:?}");
         }
         assert_eq!(d.len(), 0);
     }
@@ -285,7 +270,7 @@ mod tests {
             address: "127.0.0.1:5000".into(),
             credentials: None,
         };
-        let id = d.add("tcp-peer", vec![Role::Consumer], 1, tcp).unwrap();
+        let id = d.add("tcp-peer", 1, tcp).unwrap();
         let v = d.get(&id).unwrap().describe();
         assert_eq!(
             v.get("info").unwrap().get("address").unwrap().as_str(),

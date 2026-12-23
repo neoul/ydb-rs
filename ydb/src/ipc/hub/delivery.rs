@@ -15,10 +15,6 @@ impl Hub {
         now: Instant,
     ) -> Result<(), Fault> {
         self.known(datastore)?;
-        if self.each_peer_writes(datastore) {
-            let m = format!("`{datastore}` has no events: its write permission is `any`");
-            return Err((Code::BadValue, m).into());
-        }
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         self.may_write(peer, datastore, &p, true)?;
         let payload = self.check_message(datastore, &p, Part::Event, payload.as_ref())?;
@@ -71,9 +67,11 @@ impl Hub {
                 format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}"),
             );
         }
-        // an owner that does not handle a `call` is no owner for it (docs/register-design.md)
-        let owner = self.owner_regs.owner(datastore, &p).filter(|c| c.calls);
-        let Some((owner, reg)) = owner.map(|c| (c.peer.clone(), c.reg)) else {
+        // Only an owner with `call` takes part. The owner with the most exact path gets the
+        // call, with a pattern or without one (docs/ipc-design.md).
+        let owner = self.owner_regs.caller(datastore, &p);
+        let owner = owner.map(|c| (c.peer.clone(), c.reg));
+        let Some((owner, reg)) = owner else {
             return refuse(
                 self,
                 out,

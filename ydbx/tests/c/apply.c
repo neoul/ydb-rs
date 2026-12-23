@@ -5,9 +5,11 @@
 
 #include "check.h"
 
-/* The registration of an owner that applies, with more fields. */
+/* The registration of an owner that applies, with more fields. One path has the owners of
+ * one group only, so each owner of this test has a path of its own. */
 #define APPLIER(...)                                                          \
-    (&(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_APPLY, __VA_ARGS__})
+    (&(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_APPLY, \
+                          __VA_ARGS__})
 
 /* An owner in its own thread, and what it got last. */
 typedef struct {
@@ -22,6 +24,10 @@ typedef struct {
     /* the first entry of the differences, then the two contents of the event */
     char path[64], old_yaml[64], new_yaml[64];
     char old_all[64], new_all[64];
+    /* the number of nodes, and the path of the last node */
+    size_t nodes;
+    char last_path[64];
+    const char *want_path; /* the path of the event */
 } owner;
 
 static void copy(char *to, const char *from) {
@@ -41,10 +47,13 @@ static void *serve_owner(void *arg) {
             CHECK(e.reg == o->reg && strcmp(e.datastore, "running") == 0);
             CHECK(e.timeout_ms > 0 && strlen(e.from) > 0);
             CHECK(e.delta_count > 0 && e.deltas != NULL);
-            CHECK(e.old_yaml != NULL || e.new_yaml != NULL);
-            CHECK(strcmp(e.path, "/sys") == 0);
-            copy(o->old_all, e.old_yaml);
-            copy(o->new_all, e.new_yaml);
+            CHECK(e.content_count > 0 && e.contents != NULL);
+            CHECK(e.contents[0].old_yaml != NULL || e.contents[0].new_yaml != NULL);
+            CHECK(strcmp(e.path, o->want_path ? o->want_path : "/sys") == 0);
+            copy(o->old_all, e.contents[0].old_yaml);
+            copy(o->new_all, e.contents[0].new_yaml);
+            o->nodes = e.content_count;
+            copy(o->last_path, e.contents[e.content_count - 1].path);
             o->count = e.delta_count;
             o->op = e.deltas[0].op;
             copy(o->path, e.deltas[0].path);
@@ -67,13 +76,21 @@ static void *serve_owner(void *arg) {
     return NULL;
 }
 
-/* An owner of /sys in `running` with `registration`, served by the thread `t`. */
-static void own(owner *o, const char *addr, const char *name,
+/* An owner of `path` in `running` with `registration`, served by the thread `t`. */
+static void own(owner *o, const char *addr, const char *name, const char *path,
                 const ydbx_registration *registration, pthread_t *t) {
     memset(o, 0, sizeof *o);
     o->p = join(addr, name);
-    OK(ydbx_register(o->p, "running", "/sys", registration, &o->reg));
+    o->want_path = path;
+    OK(ydbx_register(o->p, "running", path, registration, &o->reg));
     CHECK(pthread_create(t, NULL, serve_owner, o) == 0);
+}
+
+/* The owner ends, so that a different owner can have its path. */
+static void end(owner *o, pthread_t t) {
+    o->stop = 1;
+    CHECK(pthread_join(t, NULL) == 0);
+    ydbx_close(o->p);
 }
 
 static void wait_for(volatile int *n, int want) {
@@ -102,30 +119,32 @@ static void host_is(ydbx_peer *ui, const char *want) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 11 && YDBX_ABI_VERSION == 11);
+    CHECK(ydbx_abi_version() == 12 && YDBX_ABI_VERSION == 12);
     ydbx_peer *ui = join(argv[1], "c-ui");
 
     /* An applier gets the content of its path before and after a change, and their
      * differences. The edit waits for its answer. */
     owner a, b, c, n;
     pthread_t ta, tb, tc, tn;
-    own(&a, argv[1], "c-apply", APPLIER(), &ta);
+    own(&a, argv[1], "c-apply", "/sys", APPLIER(), &ta);
     OK(ydbx_merge(ui, "running", "/sys/host", "r1", 0));
     CHECK(a.applies == 1 && a.count == 1 && a.op == YDBX_DELTA_CREATED);
     CHECK(strcmp(a.path, "/s:sys/host") == 0);
     CHECK(strcmp(a.old_yaml, "(null)") == 0 && strstr(a.new_yaml, "r1"));
     /* the path had no content before */
     CHECK(strcmp(a.old_all, "(null)") == 0 && strstr(a.new_all, "host: r1"));
+    CHECK(a.nodes == 1 && strcmp(a.last_path, "/s:sys") == 0);
     OK(ydbx_merge(ui, "running", "/sys/host", "r2", 0));
     CHECK(a.applies == 2 && a.op == YDBX_DELTA_MODIFIED);
     CHECK(strstr(a.old_yaml, "r1") && strstr(a.new_yaml, "r2"));
     CHECK(strstr(a.old_all, "host: r1") && strstr(a.new_all, "host: r2"));
 
     /* An error of an applier is the error of the edit. The applier that applied before
-     * it gets a second apply, with the two contents the other way. */
-    own(&b, argv[1], "c-refuse", APPLIER(.priority = -1), &tb);
+     * it gets a second apply, with the two contents the other way. The owner of a deeper
+     * path gets its part of the change, and the owner above gets the rest. */
+    own(&b, argv[1], "c-refuse", "/sys/note", APPLIER(.priority = -1), &tb);
     b.refuse = 1;
-    FAILS(ydbx_merge(ui, "running", "/sys/host", "r3", 0), YDBX_REMOTE, "invalid");
+    FAILS(ydbx_merge(ui, "running", "/sys", "{host: r3, note: n3}", 0), YDBX_REMOTE, "invalid");
     CHECK(strstr(ydbx_last_error()->message, "no such host"));
     wait_for(&a.applies, 4);
     CHECK(a.op == YDBX_DELTA_MODIFIED);
@@ -133,18 +152,21 @@ int main(int argc, char **argv) {
     CHECK(strstr(a.old_all, "host: r3") && strstr(a.new_all, "host: r2"));
     CHECK(b.applies == 1);
     host_is(ui, "r2");
-    b.refuse = 0;
+    end(&b, tb);
 
     /* an owner that examines: its error ends the edit before an apply */
-    own(&c, argv[1], "c-check",
+    own(&c, argv[1], "c-check", "/sys/note",
         &(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_CHECK}, &tc);
     c.refuse = 1;
-    FAILS(ydbx_merge(ui, "running", "/sys/host", "r4", 0), YDBX_REMOTE, "invalid");
+    FAILS(ydbx_merge(ui, "running", "/sys", "{host: r4, note: n4}", 0), YDBX_REMOTE, "invalid");
     CHECK(c.checks == 1 && a.applies == 4);
     c.refuse = 0;
-    OK(ydbx_merge(ui, "running", "/sys/host", "r4", 0));
-    CHECK(c.checks == 2 && c.applies == 0 && a.applies == 5 && b.applies == 2);
-    CHECK(strcmp(c.new_all, a.new_all) == 0 && strcmp(c.old_all, a.old_all) == 0);
+    OK(ydbx_merge(ui, "running", "/sys", "{host: r4, note: n4}", 0));
+    CHECK(c.checks == 2 && c.applies == 0 && a.applies == 5);
+    /* each owner gets the content of its own path */
+    CHECK(strcmp(c.old_all, "(null)") == 0 && strstr(c.new_all, "n4"));
+    CHECK(strstr(a.new_all, "host: r4") && !strstr(a.new_all, "note"));
+    end(&c, tc);
 
     /* the time that the owners have */
     ydbx_change change = {YDBX_EDIT_MERGE, "/sys/host", "r5"};
@@ -180,24 +202,52 @@ int main(int argc, char **argv) {
     /* a handle that the library does not know */
     ydbx_registration bad = {.roles = YDBX_ROLE_OWNER, .handles = 16};
     FAILS(ydbx_register(ui, "running", "/sys", &bad, &reg_), YDBX_INVALID, NULL);
-    /* `apply` is for a datastore that each peer writes, with a schema */
-    FAILS(ydbx_register(ui, "main", "/sys", APPLIER(), &reg_), YDBX_REMOTE, "bad_value");
+    /* a path that the schema does not have */
+    FAILS(ydbx_register(ui, "running", "/nothing", APPLIER(), &reg_), YDBX_REMOTE, "bad_value");
 
     /* an apply that no function gets: the answer is no_handler at once */
     memset(&n, 0, sizeof n);
     n.p = join(argv[1], "c-nobody");
-    OK(ydbx_register(n.p, "running", "/sys", APPLIER(.priority = 5), &n.reg));
+    OK(ydbx_register(n.p, "running", "/sys/note", APPLIER(.priority = 5), &n.reg));
     CHECK(pthread_create(&tn, NULL, serve_nothing, &n) == 0);
-    FAILS(ydbx_merge(ui, "running", "/sys/host", "r9", 0), YDBX_REMOTE, "no_handler");
+    FAILS(ydbx_merge(ui, "running", "/sys/note", "n9", 0), YDBX_REMOTE, "no_handler");
     host_is(ui, "r8");
 
-    owner *all[] = {&a, &b, &c, &n};
-    pthread_t threads[] = {ta, tb, tc, tn};
-    for (int k = 0; k < 4; k++) {
-        all[k]->stop = 1;
-        CHECK(pthread_join(threads[k], NULL) == 0);
-        ydbx_close(all[k]->p);
-    }
+    /* An owner with more than one path, and with a pattern: it gets only the nodes that
+     * its paths match and that change, in one event. */
+    n.stop = 1;
+    CHECK(pthread_join(tn, NULL) == 0);
+    ydbx_close(n.p);
+    const char *more[] = {"/sys/note"};
+    memset(&n, 0, sizeof n);
+    n.p = join(argv[1], "c-paths");
+    n.want_path = "/sys/*";
+    OK(ydbx_register(n.p, "running", "/sys/*", APPLIER(), &n.reg));
+    CHECK(pthread_create(&tn, NULL, serve_owner, &n) == 0);
+    OK(ydbx_merge(ui, "running", "/sys", "{host: r10, note: n1}", 0));
+    CHECK(n.applies == 1 && n.nodes == 2 && strcmp(n.last_path, "/s:sys/note") == 0);
+    CHECK(strstr(n.old_all, "r8") && strstr(n.new_all, "r10"));
+    n.stop = 1;
+    CHECK(pthread_join(tn, NULL) == 0);
+    ydbx_close(n.p);
+    memset(&n, 0, sizeof n);
+    n.p = join(argv[1], "c-two");
+    n.want_path = "/sys/host";
+    OK(ydbx_register(n.p, "running", "/sys/host",
+                     APPLIER(.more_paths = more, .more_path_count = 1), &n.reg));
+    CHECK(pthread_create(&tn, NULL, serve_owner, &n) == 0);
+    OK(ydbx_merge(ui, "running", "/sys/note", "n2", 0));
+    CHECK(n.applies == 1 && n.nodes == 1 && strcmp(n.last_path, "/s:sys/note") == 0);
+    /* two paths that can match one node, and a count without the paths */
+    const char *same[] = {"/sys"};
+    FAILS(ydbx_register(ui, "running", "/sys/host",
+                        APPLIER(.more_paths = same, .more_path_count = 1), &reg_),
+          YDBX_REMOTE, "bad_value");
+    FAILS(ydbx_register(ui, "running", "/sys/host", APPLIER(.more_path_count = 1), &reg_),
+          YDBX_INVALID, NULL);
+
+    end(&a, ta);
+    end(&n, tn);
     ydbx_close(ui);
     return 0;
 }

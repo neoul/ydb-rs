@@ -244,8 +244,6 @@ pub unsafe extern "C" fn ydbx_options_init(opts: *mut ydbx_options, name: *const
     if let Some(o) = opts.as_mut() {
         *o = ydbx_options {
             name,
-            provider: 1,
-            consumer: 1,
             lease_ms: 0,
             connect_timeout_ms: 0,
             max_frame: 0,
@@ -267,8 +265,6 @@ pub unsafe extern "C" fn ydbx_connect(
         let mut o = PeerOptions::new("ydbx");
         if let Some(c) = opts.as_ref() {
             o.name = text(c.name, "name")?.to_owned();
-            o.provider = c.provider != 0;
-            o.consumer = c.consumer != 0;
             o.lease_ms = (c.lease_ms != 0).then_some(c.lease_ms);
             if c.connect_timeout_ms != 0 {
                 o.connect_timeout = Duration::from_millis(c.connect_timeout_ms.into());
@@ -387,7 +383,7 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
     if r.handles & !known != 0 {
         return Err(invalid(format!("unknown `handles` {}", r.handles)));
     }
-    if r.flags & !(YDBX_REG_LOCAL | YDBX_REG_NO_INITIAL | YDBX_REG_NO_PREEMPT) != 0 {
+    if r.flags & !(YDBX_REG_NO_LOCAL | YDBX_REG_NO_INITIAL) != 0 {
         return Err(invalid(format!("unknown `flags` {}", r.flags)));
     }
     let mut handles = Vec::new();
@@ -399,16 +395,30 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
         Some(name) => name.parse::<OnLost>()?,
         None => OnLost::Stale,
     };
+    let mut more_paths = Vec::new();
+    if r.more_path_count > 0 {
+        if r.more_paths.is_null() {
+            return Err(invalid(
+                "`more_paths` is NULL and `more_path_count` is not 0",
+            ));
+        }
+        for p in std::slice::from_raw_parts(r.more_paths, r.more_path_count) {
+            more_paths.push(text(*p, "more_paths")?.to_owned());
+        }
+    }
+    let subscriber = r.roles & YDBX_ROLE_SUBSCRIBER != 0;
     Ok(Registration {
-        subscriber: r.roles & YDBX_ROLE_SUBSCRIBER != 0,
+        subscriber,
         owner: r.roles & YDBX_ROLE_OWNER != 0,
         handles,
+        more_paths,
         priority: r.priority,
         on_lost,
-        preempt: r.flags & YDBX_REG_NO_PREEMPT == 0,
         refresh: (r.refresh_ms > 0).then(|| Duration::from_millis(r.refresh_ms)),
         initial: r.flags & YDBX_REG_NO_INITIAL == 0,
-        local: r.flags & YDBX_REG_LOCAL != 0,
+        // only a subscriber keeps data
+        local: subscriber && r.flags & YDBX_REG_NO_LOCAL == 0,
+        group: optional(r.group, "group")?.map(str::to_owned),
     })
 }
 
@@ -597,6 +607,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             datastore: datastore()?,
             path: path()?,
             timeout: (r.timeout_ms > 0).then(|| Duration::from_millis(r.timeout_ms)),
+            content: ydb::Nodes::All,
         },
         YDBX_REQ_CALL => Request::Call {
             datastore: datastore()?,

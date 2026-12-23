@@ -30,15 +30,15 @@ This is the index. Each topic has one document. The rules for documents are in
 | [nonblocking-design.md](nonblocking-design.md) | requests of a peer that do not block, and use by many threads |
 | [local-data-design.md](local-data-design.md) | the current values that a peer keeps and reads itself |
 | [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with another owner below its path |
+| [write-rule-design.md](write-rule-design.md) | the registrations decide who writes a node: one group of owners for one path, in place of a setting of the datastore (step 1 built) |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its registrations and data |
-| [preempt-design.md](preempt-design.md) | an owner that does not take the ownership back after its peer connected again |
 | [pull-read-design.md](pull-read-design.md) | a `get` that asks the provider for fresh data first, with a guard against repeated requests |
 | [callback-design.md](callback-design.md) | a function of the program that a peer calls for each event of a request, for loops such as the thread library of Zebra |
 | [hub-threads-design.md](hub-threads-design.md) | options that move the sockets, the YAML and the saving of the hub to other threads (in work), and the measurements of the hub |
 | [peer-schema-design.md](peer-schema-design.md) | the part of a schema that the hub sends to a peer for its local data |
 | [event-loop.md](event-loop.md) | how an application connects a peer to its event loop, with requests that do not block |
 | [ffi-design.md](ffi-design.md) | `libydbx`: the C ABI of a peer, and the plan for C++, Python, Go and TypeScript |
-| [any-datastore-design.md](any-datastore-design.md) | the `any` write permission and its lock |
+| [lock-design.md](lock-design.md) | the lock of a datastore |
 | [transaction-design.md](transaction-design.md) | a change of configuration and its owners: what the hub does for one `edit` or `commit`, and why `check` and `apply` have the old and the new content of the path |
 | [candidate-design.md](candidate-design.md) | `candidate`, `commit`, `discard` and `validate` in the hub |
 | [schema-datastore-design.md](schema-datastore-design.md) | the YANG schema of a hub datastore |

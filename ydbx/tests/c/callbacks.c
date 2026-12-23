@@ -170,7 +170,7 @@ static void close_in_callback(ydbx_peer *peer, const ydbx_event *e, void *arg) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 11);
+    CHECK(ydbx_abi_version() == 12);
     p = join(argv[1], "c-cb-p");
     ui = join(argv[1], "c-cb-ui");
 
@@ -219,7 +219,7 @@ int main(int argc, char **argv) {
 
     /* a subscription that fails gets its reply and nothing more */
     seen bad = {0};
-    start_reg(ui, SUBSCRIBER(), "bad", &bad);
+    start_reg(ui, SUBSCRIBER(.flags = YDBX_REG_NO_LOCAL), "bad", &bad);
     serve_until(&bad.replies, 1);
     CHECK(bad.status == YDBX_REMOTE && strcmp(bad.code, "bad_value") == 0);
 

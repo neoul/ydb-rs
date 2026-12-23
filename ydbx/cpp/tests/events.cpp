@@ -22,7 +22,7 @@ int main() {
     std::optional<ydbx::Peer> p(std::in_place, hub.addr, "provider");
     p->register_("main", "/x", as_owner(0, ydbx::OnLost::Remove));
 
-    THROWS(ui.register_("main", "bad", as_subscriber()), ydbx::Remote, "bad_value");
+    THROWS(ui.register_("main", "bad", as_subscriber(true, false)), ydbx::Remote, "bad_value");
     const auto sub = ui.register_("main", "/x/**", as_subscriber(false));
     p->merge("main", "/x/y", "1");
     auto e = next(ui, ydbx::Kind::Change);

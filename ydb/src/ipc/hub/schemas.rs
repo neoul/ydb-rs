@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::lock::Permission;
 use super::store::TreeStore;
 use crate::ipc::session::Datastore;
 use crate::schema::SchemaSet;
@@ -31,12 +30,8 @@ pub(crate) struct SaveSpec {
 
 impl Schemas {
     /// The store of the datastore `d`, with its saved data.
-    pub(super) fn store(
-        &self,
-        d: &Datastore,
-        permission: &Permission,
-    ) -> Result<TreeStore, String> {
-        let mut store = self.checked(d, permission)?;
+    pub(super) fn store(&self, d: &Datastore) -> Result<TreeStore, String> {
+        let mut store = self.checked(d)?;
         store.only_config(d.content == "config");
         store.add_message_defaults(d.message_defaults == "add");
         self.open(d, &mut store)?;
@@ -68,7 +63,7 @@ impl Schemas {
             .map_err(|m| format!("datastore `{name}`: {m}"))
     }
 
-    fn checked(&self, d: &Datastore, permission: &Permission) -> Result<TreeStore, String> {
+    fn checked(&self, d: &Datastore) -> Result<TreeStore, String> {
         let name = &d.name;
         let level = self.validate.get(name).map(String::as_str);
         let Some(schema) = &d.schema else {
@@ -83,7 +78,7 @@ impl Schemas {
             .ok_or_else(|| format!("datastore `{name}`: no schema `{schema}`"))?;
         let full = match level {
             // a candidate can hold content that is not complete yet
-            None => matches!(permission, Permission::Any { .. }) && d.commit_to.is_none(),
+            None => d.commit_to.is_none(),
             Some("syntax") => false,
             Some("full") => true,
             Some(o) => {
@@ -92,6 +87,12 @@ impl Schemas {
                 ))
             }
         };
-        Ok(TreeStore::checked(name, set.clone(), full))
+        let store = TreeStore::checked(name, set.clone(), full);
+        // The setting `validate`, if it is there, is for each write. Without it, the state
+        // can break a constraint (docs/write-rule-design.md).
+        Ok(match level {
+            None => store.state_free(),
+            Some(_) => store,
+        })
     }
 }

@@ -18,7 +18,7 @@ The owner chose A.
 
 ## The rules
 
-These rules apply to an `owner` datastore with a schema. The
+These rules apply to a datastore with a schema. The
 `validate` setting does not change these checks: it says when the data of a datastore can be
 wrong, and a message is not data of a datastore.
 
@@ -107,7 +107,6 @@ Each row of the table of messages has a success case and a failure case.
 
 ## Remaining work
 
-- The hub accepts `message_defaults=add` for an `any` datastore. It has no effect there.
 - **Default values:** with `keep`, the program that gets a message adds them itself. The
   crate has no function for this.
 - an `action` or `notification` of a mounted schema is not checked here (the hub has no mounts)

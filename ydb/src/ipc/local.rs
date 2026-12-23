@@ -24,10 +24,11 @@ use crate::path::{Path, Seg};
 use crate::schema::SchemaSet;
 use crate::{yang, Ydb};
 
-/// A local subscription: its number and its pattern.
+/// A local subscription: its number and its patterns.
 struct Kept {
     sub: u64,
-    pattern: Vec<Part>,
+    /// One pattern for each path of the registration.
+    patterns: Vec<Vec<Part>>,
     /// The hub sends the content of now again. The first message of it removes the data
     /// that the subscription has from before.
     again: bool,
@@ -41,6 +42,18 @@ struct Kept {
     told: bool,
     /// The nodes of the parts of a subset that came, while more parts come.
     parts: Vec<Value>,
+}
+
+impl Kept {
+    /// True if `path` is a node that a pattern matches, or is below one.
+    fn holds(&self, path: &[String]) -> bool {
+        self.patterns.iter().any(|p| holds(p, path))
+    }
+
+    /// True if `path` is in the data of the subscription, or is above such data.
+    fn touches(&self, path: &[String]) -> bool {
+        self.patterns.iter().any(|p| relevant(p, path))
+    }
 }
 
 /// The subset of a schema, as a schema that checks a write.
@@ -110,18 +123,6 @@ fn holds(pattern: &[Part], path: &[String]) -> bool {
     (0..=path.len()).any(|n| matches(pattern, &path[..n]))
 }
 
-/// True if a node of one pattern can be a node of the other, or be above or below one.
-/// Then the hub sends a change of that data for each of the two subscriptions.
-fn clash(a: &[Part], b: &[Part]) -> bool {
-    match (a.first(), b.first()) {
-        (None, _) | (_, None) => true,
-        (Some(Part::Any), _) => clash(&a[1..], b) || clash(a, &b[1..]),
-        (_, Some(Part::Any)) => clash(a, &b[1..]) || clash(&a[1..], b),
-        (Some(Part::Lit(x)), Some(Part::Lit(y))) => same(x, y) && clash(&a[1..], &b[1..]),
-        _ => clash(&a[1..], &b[1..]),
-    }
-}
-
 /// True if the value has a sequence without the tag of a list or of a leaf-list.
 fn plain_sequence(v: &Value) -> bool {
     match v {
@@ -150,7 +151,7 @@ impl Tree {
                 detail: fault.detail,
             }
         };
-        let held = |k: &&Kept| holds(&k.pattern, &parts);
+        let held = |k: &&Kept| k.holds(&parts);
         if let Some(subset) = self.kept.iter().find(held).and_then(|k| k.subset.as_ref()) {
             let entry = (change.kind, parts, change.payload.clone());
             let schema = Some(subset.schema.clone());
@@ -188,33 +189,38 @@ impl Tree {
         edit_as_the_hub(&mut self.db, None, (change.kind, parts, value)).map_err(as_the_hub)
     }
 
-    /// Remove the data that `sub` has from before the peer subscribed again.
+    /// Remove the data that `sub` has from before the peer subscribed again. Data that a
+    /// subscription has from the hub of this connection stays. The data of each other
+    /// subscription that waits for its content goes away too: the hub sends it again.
     fn renew(&mut self, sub: u64) {
-        let Some(at) = self.kept.iter().position(|k| k.sub == sub && k.again) else {
+        if !self.kept.iter().any(|k| k.sub == sub && k.again) {
             return;
-        };
-        let mut kept = self.kept.remove(at);
+        }
+        let all = std::mem::take(&mut self.kept);
+        let (old, fresh): (Vec<Kept>, Vec<Kept>) = all.into_iter().partition(|k| k.again);
+        self.kept = fresh;
         self.prune(&Path::root());
         let marks = std::mem::take(&mut self.stale);
-        self.stale = marks
-            .into_iter()
-            .filter(|m| !relevant(&kept.pattern, m))
-            .collect();
-        kept.again = false;
-        // The data is not that of the hub until the last part and `synced`
-        // (docs/reconnect-design.md).
-        kept.synced = false;
-        self.kept.insert(at, kept);
+        let gone = |m: &Vec<String>| old.iter().any(|k| k.touches(m));
+        self.stale = marks.into_iter().filter(|m| !gone(m)).collect();
+        for mut kept in old {
+            // The data is not that of the hub until the last part and `synced`
+            // (docs/reconnect-design.md).
+            kept.synced = false;
+            kept.again &= kept.sub != sub;
+            self.kept.push(kept);
+        }
+        self.kept.sort_by_key(|k| k.sub);
     }
 
     /// True if `path` is in the data of a local subscription.
     fn holds(&self, path: &[String]) -> bool {
-        self.kept.iter().any(|k| holds(&k.pattern, path))
+        self.kept.iter().any(|k| k.holds(path))
     }
 
     /// True if `path` is in the data of a local subscription, or is above such data.
     fn touches(&self, path: &[String]) -> bool {
-        self.kept.iter().any(|k| relevant(&k.pattern, path))
+        self.kept.iter().any(|k| k.touches(path))
     }
 
     fn delete(&mut self, path: &[String]) {
@@ -268,23 +274,17 @@ impl Tree {
 }
 
 impl Local {
-    /// The pattern of a new local subscription. It must not have data that another one
-    /// can have: the hub sends each change one time for each subscription.
-    pub(crate) fn pattern(&self, datastore: &str, pattern: &str) -> Result<Vec<Part>> {
-        let parts = parse_pattern(pattern).map_err(invalid)?;
-        let other = self
-            .trees
-            .get(datastore)
-            .and_then(|t| t.kept.iter().find(|k| clash(&k.pattern, &parts)));
-        match other {
-            Some(_) => Err(invalid(format!(
-                "`{pattern}` can have the data of another local subscription"
-            ))),
-            None => Ok(parts),
-        }
+    /// The patterns of a new local subscription: one for each path. Two local
+    /// subscriptions can have the same data: the hub sends a change one time for each of
+    /// them, and the second one changes nothing.
+    pub(crate) fn patterns<'a>(
+        &self,
+        paths: impl Iterator<Item = &'a String>,
+    ) -> Result<Vec<Vec<Part>>> {
+        paths.map(|p| parse_pattern(p).map_err(invalid)).collect()
     }
 
-    pub(crate) fn add(&mut self, datastore: &str, sub: u64, pattern: Vec<Part>) {
+    pub(crate) fn add(&mut self, datastore: &str, sub: u64, patterns: Vec<Vec<Part>>) {
         let tree = self
             .trees
             .entry(datastore.to_owned())
@@ -295,7 +295,7 @@ impl Local {
             });
         tree.kept.push(Kept {
             sub,
-            pattern,
+            patterns,
             again: false,
             synced: false,
             subset: None,
@@ -407,7 +407,7 @@ impl Local {
     pub(crate) fn held(&self, datastore: &str, path: &str) -> Option<Option<Value>> {
         let parts = parse_path(path).ok()?;
         let tree = self.trees.get(datastore)?;
-        let known = |k: &Kept| k.synced && holds(&k.pattern, &parts);
+        let known = |k: &Kept| k.synced && k.holds(&parts);
         tree.kept.iter().find(|k| known(k))?;
         let node = match parts.as_slice() {
             [] => Some(tree.db.root()).filter(|n| !n.is_empty()),
@@ -425,7 +425,7 @@ impl Local {
             return false;
         };
         let mut kept = tree.kept.iter();
-        kept.any(|k| k.synced && holds(&k.pattern, &parts))
+        kept.any(|k| k.synced && k.holds(&parts))
     }
 
     /// Apply the changes of an edit to the local data: all of them, or none. The peer has
@@ -521,7 +521,8 @@ impl Local {
         };
         // after a loss, all the data of each subscription is stale
         let marks: Vec<Vec<String>> = if lost {
-            let tops = tree.kept.iter().map(|k| literal_prefix(&k.pattern));
+            let tops = tree.kept.iter().flat_map(|k| &k.patterns);
+            let tops = tops.map(|p| literal_prefix(p));
             tops.collect::<BTreeSet<_>>().into_iter().collect()
         } else {
             tree.stale.iter().cloned().collect()

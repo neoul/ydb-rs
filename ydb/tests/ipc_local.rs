@@ -170,7 +170,7 @@ fn the_local_data_follows_the_hub_with_a_schema() {
         }],
         datastores: vec![DatastoreSpec {
             schema: Some("dev".into()),
-            ..DatastoreSpec::any("running")
+            ..DatastoreSpec::new("running")
         }],
         ..HubOptions::default()
     });
@@ -272,7 +272,7 @@ fn a_provider_has_the_data_that_it_wrote_when_the_edit_returns() {
     let got = p.read("main", "/s/fan[name=f0]/rpm").unwrap();
     assert_eq!(got.yaml.as_deref().map(str::trim), Some("1200"));
     // the hub refuses this edit, so the local data does not get it
-    assert!(p.merge("main", "/other", "1", false).is_err());
+    assert!(p.delete("main", "/s/fan[name=f9]").is_err());
     assert!(p
         .edit("main", &[Edit::create("/s/fan[name=f0]/rpm", "1")], false)
         .is_err());
@@ -282,11 +282,7 @@ fn a_provider_has_the_data_that_it_wrote_when_the_edit_returns() {
         .start(Request::Register {
             datastore: "main".into(),
             path: "/t/**".into(),
-            registration: Registration {
-                initial: false,
-                local: true,
-                ..Registration::subscriber()
-            },
+            registration: Registration::subscriber(),
         })
         .unwrap();
     while !p
@@ -347,26 +343,27 @@ fn the_options_of_subscribe_say_what_comes_first_and_what_is_kept() {
     let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
     p.register("main", "/a", Registration::owner(0)).unwrap();
     p.merge("main", "/a/x", "1", false).unwrap();
-    // the default: the content of now, and nothing is kept
+    // the default: the content of now, and the peer keeps it
     let default = Registration::subscriber();
-    assert!(default.initial && !default.local);
-    let plain = ui
+    assert!(default.initial && default.local);
+    let kept = ui
         .register("main", "/a/**", Registration::subscriber())
         .unwrap();
-    invalid(ui.read("main", "/a/x"));
-    ui.unregister(plain).unwrap();
-    // a local subscription always has the content of now
-    let options = Registration {
-        initial: false,
-        local: true,
-        ..Registration::subscriber()
-    };
-    ui.register("main", "/a/**", options).unwrap();
     assert_eq!(
         ui.read("main", "/a/x").unwrap().yaml.as_deref(),
         Some("1\n")
     );
-    // without the content of now, nothing comes before the first change: no `Synced`
+    ui.unregister(kept).unwrap();
+    // without `local`, the peer keeps nothing
+    let options = Registration {
+        local: false,
+        ..Registration::subscriber()
+    };
+    let plain = ui.register("main", "/a/**", options).unwrap();
+    invalid(ui.read("main", "/a/x"));
+    ui.unregister(plain).unwrap();
+    // Without the content of now, the peer keeps nothing: a copy needs that content.
+    // Nothing comes before the first change: no `Synced`.
     let mut late = hub.peer("late");
     late.register(
         "main",
@@ -404,31 +401,6 @@ fn a_local_subscription_that_cannot_work_is_refused() {
         },
     )
     .unwrap();
-    // one change must not come two times
-    invalid(ui.register(
-        "main",
-        "/a/**",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/a/b/c",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/a/b",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
     ui.register(
         "main",
         "/a/c",
@@ -438,7 +410,7 @@ fn a_local_subscription_that_cannot_work_is_refused() {
         },
     )
     .unwrap();
-    // patterns with a wildcard: they are refused only if they can have the same data
+    // patterns with a wildcard
     ui.register(
         "main",
         "/w/*/x",
@@ -457,38 +429,6 @@ fn a_local_subscription_that_cannot_work_is_refused() {
         },
     )
     .unwrap();
-    invalid(ui.register(
-        "main",
-        "/w/k/x/z",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/w/**",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/**/y",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/w",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
     invalid(ui.read("main", "/w/k/z"));
     assert_eq!(ui.read("main", "/w/k/x").unwrap().yaml, None);
     ui.register(
@@ -717,4 +657,63 @@ fn the_local_data_is_stale_when_its_owner_or_the_hub_is_lost() {
     let got = ui.read("main", "/a/q").unwrap();
     assert_eq!(got.yaml.as_deref().map(str::trim), Some("1"));
     assert_eq!(got.stale, ["/a"]);
+}
+
+fn local() -> Registration {
+    Registration {
+        local: true,
+        ..Registration::subscriber()
+    }
+}
+
+#[test]
+fn two_local_subscriptions_can_have_the_same_data() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
+    p.merge("main", "/a", "{b: {c: 1, d: 2}, x: 1}", false)
+        .unwrap();
+    let wide = ui.register("main", "/a/**", local()).unwrap();
+    ui.register("main", "/a/b/c", local()).unwrap();
+    ui.register("main", "/a/b", local()).unwrap();
+    same(&mut ui, "main", &["/a", "/a/b", "/a/b/c"]);
+    // a change comes one time for each subscription, and the data has it one time
+    p.merge("main", "/a/b/c", "5", false).unwrap();
+    p.remove("main", "/a/b/d").unwrap();
+    p.merge("main", "/a/b/e", "{f: 1}", false).unwrap();
+    same(&mut ui, "main", &["/a", "/a/b", "/a/b/c"]);
+    // the end of one subscription keeps the data that the others have
+    ui.unregister(wide).unwrap();
+    same(&mut ui, "main", &["/a/b", "/a/b/c"]);
+    invalid(ui.read("main", "/a/x"));
+    let all = ui.read("main", "/").unwrap().yaml.unwrap();
+    assert!(!all.contains('x'), "{all}");
+}
+
+#[test]
+fn a_subscriber_with_more_than_one_path_keeps_the_data_of_each_path() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
+    p.merge("main", "/a", "{x: 1, y: 2, z: 3}", false).unwrap();
+    p.merge("main", "/b", "k: 1", false).unwrap();
+    let paths = |more: &[&str]| Registration {
+        more_paths: more.iter().map(|p| (*p).to_owned()).collect(),
+        ..Registration::subscriber()
+    };
+    // a path that is no pattern: the registration is refused, and nothing is kept
+    invalid(ui.register("main", "/a/x", paths(&["b"])));
+    invalid(ui.read("main", "/a/x"));
+    let reg = ui
+        .register("main", "/a/x", paths(&["/a/y", "/b/**"]))
+        .unwrap();
+    same(&mut ui, "main", &["/a/x", "/a/y", "/b", "/b/k"]);
+    invalid(ui.read("main", "/a/z"));
+    p.merge("main", "/a/y", "5", false).unwrap();
+    p.merge("main", "/b/n", "{m: 1}", false).unwrap();
+    p.merge("main", "/a/z", "9", false).unwrap();
+    same(&mut ui, "main", &["/a/x", "/a/y", "/b", "/b/n/m"]);
+    let all = ui.read("main", "/a").unwrap().yaml.unwrap();
+    assert!(!all.contains('z'), "{all}");
+    ui.unregister(reg).unwrap();
+    invalid(ui.read("main", "/a/x"));
+    invalid(ui.read("main", "/b"));
 }

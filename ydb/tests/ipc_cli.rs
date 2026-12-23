@@ -96,7 +96,7 @@ fn put_get_find_and_delete_through_a_hub() {
     assert!(o.status.success(), "{}", err(&o));
     let t = out(&o);
     assert!(
-        t.contains("peer: ypeer.") && t.contains("datastore: main (owner)"),
+        t.contains("peer: ypeer.") && t.contains("datastore: main\n"),
         "{t}"
     );
 
@@ -110,7 +110,7 @@ fn put_get_find_and_delete_through_a_hub() {
 
     let o = peer(&d, &["--name", "finder", "find", "finder"]);
     let t = out(&o);
-    assert!(t.contains("finder\tprovider,consumer\tunix\t"), "{t}");
+    assert!(t.contains("finder\tunix\t"), "{t}");
     assert!(t.contains("pid=") && t.contains("uid="), "{t}");
 
     let o = peer(&d, &["delete", "/system/fan"]);
@@ -142,10 +142,64 @@ fn a_peer_that_does_not_own_the_path_is_refused() {
     let o = peer(&d, &["merge", "/svc", "a: 1"]);
     assert!(!o.status.success());
     assert!(
-        err(&o).contains("protocol access-denied (not_owner): /svc: owned by another peer"),
+        err(&o).contains("protocol access-denied (not_owner)"),
         "{}",
         err(&o)
     );
+    let _ = s.kill();
+    let _ = s.wait();
+}
+
+#[test]
+fn a_write_registers_an_owner_only_with_the_option_owner() {
+    let d = Dir::new();
+    let file = d.path("s.yang");
+    let module = "module s { namespace urn:s; prefix s;
+        container stats { config false; leaf rx { type uint32; } } }";
+    std::fs::write(&file, module).unwrap();
+    let schema = format!("dev={}", file.display());
+    let _h = hub(&d, &["--schema", &schema, "-D", "main:schema=dev"]);
+    // a state node has no owner: the write is refused
+    let o = peer(&d, &["merge", "/stats", "rx: 1"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("(not_owner)"), "{}", err(&o));
+    for command in [&["delete", "/stats/rx"][..], &["remove", "/stats/rx"]] {
+        let o = peer(&d, command);
+        assert!(err(&o).contains("(not_owner)"), "{command:?} {}", err(&o));
+    }
+    // with `--owner`, the peer registers as the owner of the path first
+    let o = peer(&d, &["--owner", "merge", "/stats", "rx: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["get", "/stats/rx"]);
+    assert!(out(&o).contains('1'), "{}", out(&o));
+    let o = peer(&d, &["--owner", "delete", "/stats/rx"]);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn the_option_group_puts_an_owner_in_a_group() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let serve = |group: &str| {
+        let c = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+            .args(["--addr", &d.sock(), "--group", group, "serve", "/svc"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        c
+    };
+    let mut s = serve("svc");
+    // a peer of another group, or without a group, is refused at the same path
+    for other in [&["--group", "other"][..], &[]] {
+        let args = [other, &["--owner", "merge", "/svc", "a: 1"]].concat();
+        let o = peer(&d, &args);
+        assert!(err(&o).contains("(denied)"), "{other:?} {}", err(&o));
+    }
+    // a peer of the same group registers and waits: it is not the owner now
+    let o = peer(&d, &["--group", "svc", "--owner", "merge", "/svc", "a: 1"]);
+    assert!(err(&o).contains("(not_owner)"), "{}", err(&o));
     let _ = s.kill();
     let _ = s.wait();
 }
@@ -290,7 +344,7 @@ fn the_hub_takes_datastores_and_lease_options() {
             "--datastore",
             "one",
             "-D",
-            "two:write_permission=owner",
+            "two",
             "--lease-default",
             "2000",
             "--id",
@@ -301,8 +355,8 @@ fn the_hub_takes_datastores_and_lease_options() {
     let t = out(&o);
     assert!(
         t.contains("hub: hub-x")
-            && t.contains("datastore: one (owner)")
-            && t.contains("datastore: two (owner)"),
+            && t.contains("datastore: one\n")
+            && t.contains("datastore: two\n"),
         "{t}"
     );
     assert!(t.contains("lease_ms: 2000"), "{t}");
@@ -324,8 +378,10 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen"],
         &["--lease-min", "soon"],
         &["--lease-min", "0"],
-        &["--preempt-grace", "soon"],
-        &["--datastore", "a:write_permission=mine"],
+        // a peer that comes back waits: the hub has no such time (docs/write-rule-design.md)
+        &["--preempt-grace", "0"],
+        // the registrations say who writes, not a setting (docs/write-rule-design.md)
+        &["--datastore", "a:write_permission=any"],
         &["--datastore", "a:schema=device"],
         &["--datastore", "a:colour=red"],
         &["--listen", "carrier-pigeon://x"],
@@ -344,7 +400,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
     }
     assert!(run(&["--help"]).status.success());
     // an option with a good value starts the hub
-    let _h = hub(&d, &["--preempt-grace", "0", "--txn-timeout", "60000"]);
+    let _h = hub(&d, &["--txn-timeout", "60000"]);
     let o = run(&["--listen", &d.sock()]);
     assert!(!o.status.success(), "the address is taken");
 }
@@ -431,7 +487,15 @@ fn get_warns_about_stale_data_on_standard_error() {
     let _h = hub(&d, &[]);
     let o = peer(
         &d,
-        &["merge", "/sys/fan", "speed: 10", "--on-lost", "stale"],
+        // an owner that is lost leaves its data stale
+        &[
+            "--owner",
+            "merge",
+            "/sys/fan",
+            "speed: 10",
+            "--on-lost",
+            "stale",
+        ],
     );
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["get", "/sys"]);
@@ -445,7 +509,7 @@ fn get_warns_about_stale_data_on_standard_error() {
 fn any_datastore_is_written_without_a_owner_and_locked_by_a_command() {
     use std::io::BufRead;
     let d = Dir::new();
-    let _h = hub(&d, &["-D", "running:write_permission=any"]);
+    let _h = hub(&d, &["-D", "running"]);
     let o = peer(&d, &["merge", "/a", "v: 1"]);
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["delete", "/a/v"]);
@@ -491,11 +555,7 @@ fn yhub_loads_a_schema_and_ypeer_is_told_what_is_invalid() {
     let schema = format!("device={}", file.display());
     let _h = hub(&d, &["--schema", &schema, "-D", "main:schema=device"]);
     let o = peer(&d, &["info"]);
-    assert!(
-        out(&o).contains("main (owner, schema device)"),
-        "{}",
-        out(&o)
-    );
+    assert!(out(&o).contains("main (schema device)"), "{}", out(&o));
     let o = peer(&d, &["merge", "/sys/level", "3"]);
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["merge", "/sys/level", "many"]);
@@ -815,7 +875,7 @@ fn apply_hub(d: &Dir) -> Hub {
     )
     .unwrap();
     let schema = format!("device={}", file.display());
-    let settings = "schema=device,write_permission=any,content=config";
+    let settings = "schema=device,content=config";
     let running = format!("running:{settings}");
     let candidate = format!("candidate:{settings},commit_to=running");
     hub(d, &["--schema", &schema, "-D", &running, "-D", &candidate])
@@ -850,12 +910,12 @@ fn ypeer_apply_runs_its_command_for_a_change() {
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(text, "new:\n  level: 5\nend\n");
+    assert_eq!(text, "- path: \"/t:sys\"\n  new:\n    level: 5\nend\n");
     let o = peer(&d, &["merge", "/sys/level", "6"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.ends_with("old:\n  level: 5\nnew:\n  level: 6\nend\n"),
+        text.ends_with("- path: \"/t:sys\"\n  old:\n    level: 5\n  new:\n    level: 6\nend\n"),
         "{text}"
     );
     assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "6");
@@ -863,8 +923,62 @@ fn ypeer_apply_runs_its_command_for_a_change() {
     let o = peer(&d, &["delete", "/sys/level"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.ends_with("end\nold:\n  level: 6\nend\n"), "{text}");
+    assert!(
+        text.ends_with("end\n- path: \"/t:sys\"\n  old:\n    level: 6\nend\n"),
+        "{text}"
+    );
     stop(a);
+}
+
+#[test]
+fn ypeer_apply_at_the_root_gives_the_names_that_a_get_gives() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let log = d.path("log");
+    let command = format!("cat >> {}", log.display());
+    let a = applier(&d, &["/", &command]);
+    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    // no name of a module, as in the output of `get /`
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text, "- path: \"/\"\n  new:\n    sys:\n      level: 5\n");
+    assert_eq!(out(&peer(&d, &["get", "/"])), "sys:\n  level: 5\n");
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let o = peer(
+        &d,
+        &["merge", "/sys", "{level: 1, port: [{name: a, tag: [x]}]}"],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    let log = d.path("log");
+    let command = format!("cat >> {}", log.display());
+    let a = applier(&d, &["/sys/port[name=*]/tag", "/sys/level", &command]);
+    // one command for one change, with the two nodes
+    let o = peer(
+        &d,
+        &["merge", "/sys", "{level: 2, port: [{name: b, tag: [up]}]}"],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text,
+        "- path: \"/t:sys/port[name=b]/tag\"\n  new:\n    - up\n\
+         - path: \"/t:sys/level\"\n  old: 1\n  new: 2\n"
+    );
+    // `find` shows the registration of the peer that applies
+    let o = peer(&d, &["find", "ypeer"]);
+    let t = out(&o);
+    let line = "\t1\trunning\towner\tapply\t0\t/sys/port[name=*]/tag /sys/level\n";
+    assert!(t.contains(line), "{t}");
+    stop(a);
+    // a path that is no path of the schema
+    let o = peer(&d, &["apply", "/sys/level", "/sys/nothing", "true"]);
+    assert!(err(&o).contains("bad_value"), "{}", err(&o));
 }
 
 #[test]
@@ -913,12 +1027,13 @@ fn ypeer_apply_runs_its_command_again_with_the_content_the_other_way() {
     let _h = apply_hub(&d);
     let log = d.path("log");
     let command = format!("cat >> {0}; echo end >> {0}", log.display());
-    let first = applier(&d, &["/sys", &command, "--priority", "10"]);
-    let last = applier(&d, &["/sys", "exit 1", "--priority", "1"]);
-    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    let first = applier(&d, &["/sys/level", &command, "--priority", "10"]);
+    let last = applier(&d, &["/sys/port[name=p1]", "exit 1", "--priority", "1"]);
+    let o = peer(&d, &["merge", "/sys", "{level: 5, port: [{name: p1}]}"]);
     assert!(!o.status.success());
     // the hub takes the change back: the command runs again, with the new content as old
-    let want = "new:\n  level: 5\nend\nold:\n  level: 5\nend\n";
+    let want = "- path: \"/t:sys/level\"\n  new: 5\nend\n\
+                - path: \"/t:sys/level\"\n  old: 5\nend\n";
     let mut text = String::new();
     for _ in 0..100 {
         text = std::fs::read_to_string(&log).unwrap_or_default();
@@ -985,17 +1100,20 @@ fn ypeer_apply_gives_a_value_with_members_below_its_name() {
     let o = peer(&d, &["merge", "/sys/port[name=a]", "{name: a}"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(text, "new:\n  port:\n    - name: a\n");
+    assert_eq!(
+        text,
+        "- path: \"/t:sys\"\n  new:\n    port:\n      - name: a\n"
+    );
     std::fs::remove_file(&log).unwrap();
     let o = peer(&d, &["merge", "/sys/port[name=b]", "{name: b, tag: [x]}"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.starts_with("old:\n  port:\n    - name: a\nnew:\n"),
+        text.starts_with("- path: \"/t:sys\"\n  old:\n    port:\n      - name: a\n  new:\n"),
         "{text}"
     );
     assert!(
-        text.ends_with("    - name: b\n      tag:\n        - x\n"),
+        text.ends_with("      - name: b\n        tag:\n          - x\n"),
         "{text}"
     );
     // an owner of a leaf gets a value of one line after the name
@@ -1006,7 +1124,10 @@ fn ypeer_apply_gives_a_value_with_members_below_its_name() {
     let o = peer(&d, &["merge", "/sys/level", "6"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.contains("old: 5\nnew: 6\n"), "{text}");
+    assert!(
+        text.contains("- path: \"/t:sys/level\"\n  old: 5\n  new: 6\n"),
+        "{text}"
+    );
     stop(leaf);
     stop(a);
 }
@@ -1029,4 +1150,46 @@ fn ypeer_apply_answers_when_its_command_leaves_a_process_that_runs() {
     let o = peer(&d, &["merge", "/sys/level", "6"]);
     assert!(o.status.success(), "{}", err(&o));
     stop(a);
+}
+
+#[test]
+fn ypeer_get_gives_the_configuration_or_the_state() {
+    let d = Dir::new();
+    let file = d.path("t.yang");
+    std::fs::write(
+        &file,
+        "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; } }
+           container stats { config false; leaf up { type uint32; } } }",
+    )
+    .unwrap();
+    let schema = format!("device={}", file.display());
+    let _h = hub(
+        &d,
+        &[
+            "--schema",
+            &schema,
+            "-D",
+            "main:schema=device",
+            "-D",
+            "plain",
+        ],
+    );
+    let o = peer(&d, &["merge", "/sys/level", "3"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["--owner", "merge", "/stats/up", "7"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let get = |content: &str| out(&peer(&d, &["--content", content, "get", "/"]));
+    assert_eq!(get("config"), "sys:\n  level: 3\n");
+    assert_eq!(get("state"), "stats:\n  up: 7\n");
+    assert_eq!(get("all"), "stats:\n  up: 7\nsys:\n  level: 3\n");
+    // a kind that is not there, and a datastore without a schema
+    let o = peer(&d, &["--content", "some", "get", "/"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("all, config or state"), "{}", err(&o));
+    let o = peer(
+        &d,
+        &["--datastore", "plain", "--content", "state", "get", "/"],
+    );
+    assert!(!o.status.success());
+    assert!(err(&o).contains("bad_value"), "{}", err(&o));
 }

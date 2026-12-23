@@ -10,6 +10,46 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An
+  owner with `check` or `apply` in `handles` takes the changes of the other peers at its
+  paths: each peer writes there, and the owner examines and applies the change. Before, the
+  registration was `bad_value`, and only the owner wrote at its path. An owner without the
+  two handles is the only writer of its paths, as before.
+
+- **`get` gives the configuration or the state of a path** (docs/write-rule-design.md). It is for the
+  `content` parameter of RFC 8040 §4.8.1 and for the `type` of a gNMI `Get` (§3.3.1). The request has the field `content`: `all`
+  (default), `config` or `state`. `state` has the keys of the list entries too. `config` and
+  `state` need a datastore with a schema, else `bad_value`. Rust: `Peer::get_nodes` and
+  `Nodes`, and `content` in `Request::Get`. `ypeer get` has `--content`.
+
+- **One path has the owners of one group only** (docs/write-rule-design.md). `register` takes
+  `group`, a name. The peers with the same `group` are copies of one program. The hub answers
+  `denied` to an owner registration at a path that a peer of another group owns. A peer
+  without `group` is a group of its own. A longer or more exact path can have an owner of
+  another group. `Registration::group` of `Peer` gives it. libydbx has `group` of
+  `ydbx_registration`. C++ has `Registration::group`, Python `group=`, Go
+  `Registration.Group` and Node `group`.
+
+- **The list of peers has the registrations of each peer** (docs/ipc-design.md). `list_peers`
+  gives `registrations` for each peer: `reg`, `datastore`, `paths`, `roles`, and for an owner
+  `handles` and `priority`. `PeerSummary::registrations` of `Peer` has them as
+  `RegistrationSummary`. libydbx has `ydbx_registration_summary`, and `registrations` and
+  `registration_count` of `ydbx_peer_summary`. C++, Python, Go and Node have
+  `RegistrationSummary` and `registrations` of a peer summary. `ypeer find` prints one line
+  for each registration below its peer.
+
+- **An owner that examines or applies can name more than one path, and patterns**
+  (docs/register-design.md). `register` takes `paths`, a list of paths, in place of `path`. A path
+  of an owner with only `check` or `apply` in `handles` can have `*` and `[key=*]`. The hub
+  sends such an owner only the nodes that its paths match and that change. With `call` in
+  `handles`, it also gets a `call` at or below a node of its paths: the owner with the most
+  exact path gets it. `**`, two paths that can match the same node, and a `refresh` handle
+  are `bad_value`.
+  `Registration::more_paths` of `Peer`, `more_paths` and `more_path_count` of
+  `ydbx_registration`, `Registration::more_paths` in C++, `more_paths=` in Python,
+  `Registration.MorePaths` in Go and `morePaths` in Node give the paths after the first one.
+  `ypeer apply PATH... COMMAND` takes more than one path.
+
 - **Python, Go and Node give the changes to examine and to apply** (docs/transaction-design.md).
   Python: `handles=["check", "apply"]`, the event kinds `"check"` and `"apply"`, `Event.old`,
   `Event.new`, `Event.changes` (a list of `Delta`), and `timeout=` of `Peer.edit` and
@@ -51,8 +91,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   into the datastore, is then one change. The hub sends `check` to each owner that examines,
   then `apply` to the owners that apply, the highest `priority` first. Each request has the
   content at the path of the owner before and after the change (`old`, `new`), with the tags of
-  the schema. The tag `!ydb!presence` marks a container with presence. A member of another module
-  than the node above it has the name of its module. When each owner answered
+  the schema. The tag `!ydb!presence` marks a container with presence. On the wire, a
+  member of another module than the node above it has the name of its module. A program gets
+  the names that a `get` gives. When each owner answered
   `ok`, the datastore changes and the client gets its reply. After an error, the owners that
   applied get `apply` with `old` and `new` the other way, and the client gets the error of the
   owner. An owner that does not answer in the time gives `timeout`, and an owner whose
@@ -319,6 +360,76 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **The state can break a constraint of the schema** (RFC 8342 §5.3,
+  docs/write-rule-design.md). In a datastore with a schema and without the setting `validate`,
+  the full check does not refuse a write for a problem at a `config false` node. The types
+  and the names of the state are checked as before. With `validate=full`, each write gets the
+  full check of all nodes, as before.
+
+- **A subscriber registration can have more than one path** (docs/register-design.md,
+  docs/ipc-design.md). The content of each path comes first, then one `synced`. Paths that
+  have the same data get a change one time. `Peer` keeps the data of each path. A
+  registration with the roles `owner` and `subscriber` can have more than one path, or a
+  pattern. Before, these registrations were `bad_value`.
+
+- **A subscriber keeps its data in the peer by default** (docs/local-data-design.md).
+  `Registration::subscriber()` has `local: true`, so `Peer::read` works after `register`.
+  A subscriber with `initial: false` keeps nothing. Before, `local` made the content of now
+  come first also with `initial: false`. libydbx has the flag `YDBX_REG_NO_LOCAL` in place of
+  `YDBX_REG_LOCAL`. C++, Python and Node have `local` with the default true. Go has `NoLocal`
+  in place of `Local`. A default subscriber with a bad pattern gets `invalid` from the peer,
+  not `bad_value` from the hub.
+
+- **Two local subscriptions of one peer can have the same data** (docs/local-data-design.md).
+  `Peer::register` with `local` does not refuse a pattern that can have the data of another
+  local subscription of the datastore. The end of one of them keeps the data that the other
+  one has.
+
+- **An owner with a pattern or with more than one path has each handle and each field of an
+  owner** (docs/register-design.md). It writes the state nodes that its paths match. `on_lost`
+  is for each of these nodes. With `refresh` and `refresh_ms`, a `get` asks it for fresh data.
+  It works in a datastore without a schema too. `handles` can be empty. The owner with the
+  most exact path owns a node: a fixed step comes before a pattern step, then the longer
+  path. A registration of a group that waits and that has a pattern gets the notice `owner`
+  too.
+
+- **One peer of a group is active** (docs/write-rule-design.md). The peer that makes the
+  first registration with a `group` is active. The registrations of the other peers of the
+  group wait at each path. When the active peer is lost or ends its last registration of the
+  group, the peer that came next is active, and all its registrations of the group start.
+  `on_lost` applies when no peer of the group is left. `priority` does not choose the owner
+  of a path. It gives only the order of `apply`. A peer that comes back waits. Two programs
+  that are not copies cannot examine and apply the same path: each owns a path of its own.
+
+- **A change goes to the owner of the node that changes** (docs/write-rule-design.md). The
+  content of `check` and `apply` for an owner does not have the parts below its node that a
+  peer of another group owns. An owner whose own part stays gets no request. Before, each
+  owner at, above or below the path of the change got the whole content of its node.
+
+- **The registrations say who writes a node, not the datastore** (docs/write-rule-design.md).
+  With a schema, only the owner of a `config false` node writes it, and each peer writes a
+  `config true` node. Without a schema, only the owner writes a path that has an owner, and
+  the other paths are open. A write at a path without an owner was `not_owner` in a datastore
+  with `write_permission=owner`. Each datastore has a lock. The lock does not stop an owner that writes its state.
+  An `event` is permitted in each datastore. A datastore with a schema and without
+  `commit_to` has `validate: full` by default. The time limit `timeout_ms` of an `edit` is 1
+  to 60000 in each datastore.
+
+- **An owner without `call` hides no other owner from a `call`** (docs/ipc-design.md). A
+  `call` goes to the owner with `call` in `handles` that has the most exact path at or above
+  the path of the call. Before, an owner of `/a/b` without `call` made a call at `/a/b/x`
+  `no_owner`, also when an owner of `/a` had `call`. In a datastore with the write permission
+  `any`, each owner registration of a path takes part.
+
+- **`check` and `apply` have `contents`, a list of nodes** (docs/transaction-design.md), ABI 12.
+  Each entry has the `path` of one node and its `old` and `new` content. `contents` replaces
+  `path`, `old` and `new` of the request. An owner with one path without a pattern gets one
+  entry. `IncomingChange::contents` (a list of `ChangeContent`) replaces `old` and `new`. In
+  `libydbx`, `contents` and `content_count` of `ydbx_event` (`ydbx_change_content`) replace
+  `old_yaml` and `new_yaml`. C++: `Event::contents`. Python: `Event.contents`. Go:
+  `Event.Contents`. Node: `contents`. The input of the command of `ypeer apply` is a YAML list
+  with `path`, `old` and `new`.
+
 - **A request of `Peer.start` (Python) and `Peer.Start` (Go) for an edit or a commit has no time
   of 5 s.** Without a `timeout`, the owners have the time of the hub. In Python, the default
   `timeout` of `Peer.start` is `None`: a `"get"` and a `"call"` keep 5 s.
@@ -467,6 +578,27 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Removed
 
+- **The fields `preempt` and `restore` of `register`, and `yhub --preempt-grace`**
+  (docs/write-rule-design.md). `Registration::preempt` of `Peer`,
+  `HubOptions::preempt_grace_ms`, `YDBX_REG_NO_PREEMPT` of libydbx, `Registration::preempt`
+  of C++, `preempt=` of Python, `Registration.NoPreempt` of Go and `preempt` of Node are
+  gone. The document `docs/preempt-design.md` is gone.
+
+- **The setting `write_permission` of a datastore** (docs/write-rule-design.md). `yhub -D`
+  refuses the key. The message `welcome`, `DatastoreInfo` of `Peer`, `ydbx_datastore` of
+  libydbx and `Datastore` of C++, Python, Go and Node do not have it. `DatastoreSpec::new`
+  is in place of `DatastoreSpec::owner` and `DatastoreSpec::any`. `ypeer merge`, `delete` and
+  `remove` register no owner. The new option `--owner` registers one first, for a state
+  node. The new option `--group` of `ypeer` gives the group of an owner. `ypeer info` prints
+  no permission.
+
+- **The roles of the handshake** (docs/ipc-design.md). `hello` has no `roles`, and each peer can
+  register as an owner. Before, an owner needed the role `provider`, and the answer was
+  `denied` without it. Gone with it: `provider` and `consumer` of `PeerOptions` and of
+  `ydbx_options`, `roles` of `PeerSummary` and `roles` and `role_count` of
+  `ydbx_peer_summary`, the same fields in C++, Python, Go (`NoProvider`, `NoConsumer`,
+  `Roles`) and Node, and the roles column of `ypeer find`.
+
 - **The operations `claim`, `unclaim`, `subscribe` and `unsubscribe`.** The hub answers
   `unknown_op`. `register` and `unregister` replace them. Also removed: `Peer::claim`,
   `claim_with`, `claim_refresh`, `claim_refresh_with`, `unclaim`, `subscribe`, `unsubscribe`,
@@ -489,6 +621,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+
+- An empty array of libydbx is NULL. Before, it was a pointer that is not valid, and a Go
+  program could stop with `invalid pointer found on stack`.
 
 - Two submodules that import two modules with one prefix: the compiler used one prefix table
   for the module and all its submodules, so the last import won, and valid YANG failed with

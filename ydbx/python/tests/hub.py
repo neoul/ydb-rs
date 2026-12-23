@@ -13,7 +13,7 @@ import ydbx
 ROOT = Path(__file__).resolve().parents[2]
 
 MODULE = """module s { namespace "urn:s"; prefix s;
-  container sys { leaf host { type string; } } }
+  container sys { leaf host { type string; } leaf note { type string; } } }
 """
 
 
@@ -33,10 +33,10 @@ class HubTest(unittest.TestCase):
     def start_hub(self):
         """Start the hub at the address of the test. It has no data."""
         module = self.module
-        schema = "write_permission=any,schema=s,content=config"
+        schema = "schema=s,content=config"
         self.hub = subprocess.Popen(
-            [os.environ["YHUB"], "-l", self.addr, "--preempt-grace", "0", "--schema", f"s={module}",
-             "-D", "main", "-D", "shared:write_permission=any",
+            [os.environ["YHUB"], "-l", self.addr, "--schema", f"s={module}",
+             "-D", "main", "-D", "shared",
              "-D", f"running:{schema}",
              "-D", f"candidate:{schema},commit_to=running"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

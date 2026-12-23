@@ -35,12 +35,16 @@ int main() {
     ydbx::Peer p(hub.addr, "p", options);
     CHECK(p.connected() && plain.connected());
     p.register_("main", "/x", as_owner());
-    p.register_("main", "/x/**", as_subscriber(true, true));
+    p.register_("main", "/x/**", as_subscriber());
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
     // two owners of one path: the second one learns that it waits
-    p.register_("main", "/y", as_owner(10, ydbx::OnLost::Stale, false));
+    // the two peers that own /y are copies of one program
+    auto copy = as_owner(10);
+    copy.group = "y";
+    p.register_("main", "/y", copy);
     auto backup = std::make_unique<ydbx::Peer>(hub.addr, "backup", options);
-    backup->register_("main", "/y", as_owner(5));
+    copy.priority = 5;
+    backup->register_("main", "/y", copy);
     const auto behind = wait_for(*backup, ydbx::Kind::Owner);
     CHECK(behind.state == ydbx::OwnerState::Waiting && behind.datastore == "main" && behind.path == "/y");
     // a call that the peer does not answer
@@ -71,7 +75,7 @@ int main() {
     CHECK(!plain.connected());
 
     hub.start();
-    // the backup connects first, and the owner without preempt does not take /y back
+    // the backup connects first, so it is the active peer of the group, and the first peer waits
     wait_for(*backup, ydbx::Kind::Connected);
     CHECK(wait_for(p, ydbx::Kind::Owner).state == ydbx::OwnerState::Waiting);
     wait_for(p, ydbx::Kind::Connected);

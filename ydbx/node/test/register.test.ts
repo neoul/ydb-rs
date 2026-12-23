@@ -19,7 +19,7 @@ test("an owner and a subscriber", async (t) => {
   await refused(ui.merge("main", "/x/y", "2"), "remote", "not_owner");
   await p.unregister(own);
   await refused(p.unregister(own), "remote", "bad_value");
-  await refused(p.merge("main", "/x/y", "3"), "remote", "not_owner");
+  await refused(p.sendEvent("main", "/x", "alarm"), "remote", "not_owner");
   await ui.unregister(watch);
   await refused(ui.unregister(watch), "remote", "bad_value");
 });
@@ -48,7 +48,7 @@ test("the two roles in one registration", async (t) => {
   await p.merge("main", "/both/z", "1");
   assert.equal((await next(p, "change")).reg, reg);
   await p.unregister(reg);
-  await refused(p.merge("main", "/both/z", "2"), "remote", "not_owner");
+  await refused(p.sendEvent("main", "/both", "alarm"), "remote", "not_owner");
 });
 
 test("a registration that cannot be", async (t) => {
@@ -75,7 +75,7 @@ test("the old functions are gone", () => {
 test("a registration with local data returns when the data is complete", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
-  const reg = await p.register("main", "/empty/**", { subscriber: true, local: true });
+  const reg = await p.register("main", "/empty/**", { subscriber: true });
   // the event that ends the first content is there before the result
   let got: any = null;
   void p.nextEvent().then((event) => (got = event));

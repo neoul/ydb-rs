@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 
-pub const YDBX_ABI_VERSION: u32 = 11;
+pub const YDBX_ABI_VERSION: u32 = 12;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_ROLE_SUBSCRIBER: u32 = 1;
 pub const YDBX_ROLE_OWNER: u32 = 2;
@@ -10,9 +10,8 @@ pub const YDBX_HANDLE_CALL: u32 = 1;
 pub const YDBX_HANDLE_REFRESH: u32 = 2;
 pub const YDBX_HANDLE_CHECK: u32 = 4;
 pub const YDBX_HANDLE_APPLY: u32 = 8;
-pub const YDBX_REG_LOCAL: u32 = 2;
+pub const YDBX_REG_NO_LOCAL: u32 = 2;
 pub const YDBX_REG_NO_INITIAL: u32 = 4;
-pub const YDBX_REG_NO_PREEMPT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +96,9 @@ pub struct ydbx_registration {
     pub on_lost: *const c_char,
     pub flags: u32,
     pub refresh_ms: u64,
+    pub more_paths: *const *const c_char,
+    pub more_path_count: usize,
+    pub group: *const c_char,
 }
 
 #[repr(C)]
@@ -141,8 +143,6 @@ pub struct ydbx_change {
 #[repr(C)]
 pub struct ydbx_options {
     pub name: *const c_char,
-    pub provider: c_int,
-    pub consumer: c_int,
     pub lease_ms: u64,
     pub connect_timeout_ms: u32,
     pub max_frame: usize,
@@ -185,10 +185,17 @@ pub struct ydbx_event {
     pub reply: *const ydbx_reply,
     pub state: c_int,
     pub more: c_int,
-    pub old_yaml: *const c_char,
-    pub new_yaml: *const c_char,
+    pub contents: *const ydbx_change_content,
+    pub content_count: usize,
     pub deltas: *const ydbx_delta,
     pub delta_count: usize,
+}
+
+#[repr(C)]
+pub struct ydbx_change_content {
+    pub path: *const c_char,
+    pub old_yaml: *const c_char,
+    pub new_yaml: *const c_char,
 }
 
 #[repr(C)]
@@ -200,7 +207,6 @@ pub struct ydbx_events {
 #[repr(C)]
 pub struct ydbx_datastore {
     pub name: *const c_char,
-    pub write_permission: *const c_char,
     pub schema: *const c_char,
     pub content: *const c_char,
     pub config_from: *const c_char,
@@ -221,14 +227,25 @@ pub struct ydbx_pair {
 }
 
 #[repr(C)]
+pub struct ydbx_registration_summary {
+    pub reg: u64,
+    pub datastore: *const c_char,
+    pub paths: *const *const c_char,
+    pub path_count: usize,
+    pub roles: u32,
+    pub handles: u32,
+    pub priority: i64,
+}
+
+#[repr(C)]
 pub struct ydbx_peer_summary {
     pub id: *const c_char,
     pub name: *const c_char,
-    pub roles: *const *const c_char,
-    pub role_count: usize,
     pub transport: *const c_char,
     pub info: *const ydbx_pair,
     pub info_count: usize,
+    pub registrations: *const ydbx_registration_summary,
+    pub registration_count: usize,
 }
 
 #[repr(C)]

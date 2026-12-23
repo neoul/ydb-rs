@@ -26,7 +26,7 @@ code.
 3. Two things block a split. `error.rs` holds `schema::Issue`, so the data model and the
    schema use each other. The hub calls the private function `yangdb::settle`.
 4. The hub uses `Ydb` in one place only: `ipc/hub/store.rs`. It has the trait `Backend` and
-   the type `TreeStore`, which serves both write permissions.
+   the type `TreeStore`, which serves each datastore without a schema.
 5. `Yangdb` holds one `Ydb` for each of `running`, `candidate` and `startup`. A hub datastore
    is a different thing: a named store of the hub. The hub does not use `Yangdb`.
 

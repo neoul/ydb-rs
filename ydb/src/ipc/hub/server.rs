@@ -403,10 +403,6 @@ impl Server {
 pub struct DatastoreSpec {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// Who can change the content: `owner` (only the peer that owns a path by an owner
-    /// registration)
-    /// or `any` (each peer, unless another peer holds the lock).
-    pub write_permission: String,
     /// The name of the YANG schema of the datastore ([`HubOptions::schemas`]). `None`
     /// means no schema.
     pub schema: Option<String>,
@@ -459,19 +455,10 @@ impl SchemaSpec {
 }
 
 impl DatastoreSpec {
-    /// A schemaless datastore with the write permission `any`.
-    pub fn any(name: &str) -> DatastoreSpec {
-        DatastoreSpec {
-            write_permission: "any".into(),
-            ..DatastoreSpec::owner(name)
-        }
-    }
-
-    /// A schemaless datastore with the write permission `owner`.
-    pub fn owner(name: &str) -> DatastoreSpec {
+    /// A datastore without a schema and with the default settings.
+    pub fn new(name: &str) -> DatastoreSpec {
         DatastoreSpec {
             name: name.into(),
-            write_permission: "owner".into(),
             schema: None,
             validate: None,
             persist: None,
@@ -502,10 +489,6 @@ pub struct HubOptions {
     pub lease_max_ms: u64,
     /// The hub pings a peer it has sent nothing to for this long.
     pub heartbeat_ms: u64,
-    /// For this time after its start, the hub follows the priority of each owner registration: an
-    /// owner registration
-    /// with `preempt: false` does not wait. 0: no such time.
-    pub preempt_grace_ms: u64,
     /// The shortest time between two refreshes of a path for a `get`
     /// (docs/pull-read-design.md). 100 by default.
     pub refresh_min_ms: u64,
@@ -540,14 +523,13 @@ impl Default for HubOptions {
     fn default() -> Self {
         let d = HubConfig::default();
         HubOptions {
-            datastores: vec![DatastoreSpec::owner("main")],
+            datastores: vec![DatastoreSpec::new("main")],
             schemas: Vec::new(),
             id: String::new(),
             lease_default_ms: d.lease_default_ms,
             lease_min_ms: d.lease_min_ms,
             lease_max_ms: d.lease_max_ms,
             heartbeat_ms: d.heartbeat_ms,
-            preempt_grace_ms: d.preempt_grace_ms,
             refresh_min_ms: d.refresh_min_ms,
             txn_timeout_ms: d.txn_timeout_ms,
             max_frame: d.max_frame,
@@ -641,7 +623,6 @@ impl HubServer {
             lease_min_ms: opts.lease_min_ms,
             lease_max_ms: opts.lease_max_ms,
             heartbeat_ms: opts.heartbeat_ms,
-            preempt_grace_ms: opts.preempt_grace_ms,
             refresh_min_ms: opts.refresh_min_ms,
             txn_timeout_ms: opts.txn_timeout_ms,
             max_frame: opts.max_frame,
@@ -650,7 +631,6 @@ impl HubServer {
                 .into_iter()
                 .map(|d| Datastore {
                     name: d.name,
-                    write_permission: d.write_permission,
                     schema: d.schema,
                     content: d.content.unwrap_or_else(|| "all".to_owned()),
                     config_from: d.config_from,

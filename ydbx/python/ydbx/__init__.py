@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 from . import _abi
 from ._abi import lib
 
-__all__ = ["Peer", "Change", "Content", "Delta", "Event", "Reply", "Datastore", "PeerSummary", "YdbxError",
+__all__ = ["Peer", "Change", "ChangeContent", "Content", "Delta", "Event", "Reply", "Datastore", "PeerSummary", "RegistrationSummary", "YdbxError",
            "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic", "InCallback",
            "QueueFull"]
 
@@ -151,12 +151,19 @@ def _content(found):
                    [_text(s) for s in found.unrefreshed[:found.unrefreshed_count]])
 
 
+def _registration_summary(r):
+    return RegistrationSummary(
+        r.reg, _text(r.datastore), [_text(t) for t in r.paths[:r.path_count]],
+        bool(r.roles & _abi.ROLE_SUBSCRIBER), bool(r.roles & _abi.ROLE_OWNER),
+        [name for name, bit in _HANDLES.items() if r.handles & bit], r.priority)
+
+
 def _peers(found):
     return [
         PeerSummary(
-            _text(p.id), _text(p.name), [_text(r) for r in p.roles[:p.role_count]],
-            _text(p.transport),
-            {_text(i.name): _text(i.value) for i in p.info[:p.info_count]})
+            _text(p.id), _text(p.name), _text(p.transport),
+            {_text(i.name): _text(i.value) for i in p.info[:p.info_count]},
+            [_registration_summary(r) for r in p.registrations[:p.registration_count]])
         for p in found.items[:found.count]
     ]
 
@@ -175,8 +182,8 @@ _HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH,
             "check": _abi.HANDLE_CHECK, "apply": _abi.HANDLE_APPLY}
 
 
-def _registration(subscriber, owner, handles, priority, on_lost, preempt, refresh, initial,
-                  local):
+def _registration(subscriber, owner, handles, priority, on_lost, refresh, initial,
+                  local, more_paths=(), group=None):
     """The `ydbx_registration` of the arguments of `Peer.register`."""
     if on_lost not in _ON_LOST:
         raise Invalid(f"on_lost is one of {_ON_LOST}, not {on_lost!r}")
@@ -187,13 +194,22 @@ def _registration(subscriber, owner, handles, priority, on_lost, preempt, refres
         bits |= _HANDLES[name]
     if refresh is not None and refresh < 0:
         raise Invalid("refresh cannot be negative")
-    return _abi.ydbx_registration(
+    if isinstance(more_paths, (str, bytes)):
+        raise Invalid("more_paths is a list of paths, not one text")
+    registration = _abi.ydbx_registration(
         (_abi.ROLE_SUBSCRIBER if subscriber else 0) | (_abi.ROLE_OWNER if owner else 0),
         bits, priority, _bytes(on_lost),
-        (_abi.REG_LOCAL if local else 0) | (0 if initial else _abi.REG_NO_INITIAL)
-        | (0 if preempt else _abi.REG_NO_PREEMPT),
+        (0 if local else _abi.REG_NO_LOCAL) | (0 if initial else _abi.REG_NO_INITIAL),
         # a time below 1 ms is 1 ms, and not 0, which is no time
         0 if not refresh else max(1, _milliseconds(refresh)))
+    paths = [_bytes(p) for p in more_paths]
+    if paths:
+        # the registration keeps the array, and the array keeps the texts
+        registration.more_paths = (ctypes.c_char_p * len(paths))(*paths)
+        registration.more_path_count = len(paths)
+    if group is not None:
+        registration.group = _bytes(group)
+    return registration
 
 
 def _changes(changes):
@@ -212,6 +228,16 @@ class Reply:
     content: Optional["Content"] = None
     yaml: Optional[str] = None
     peers: Optional[List["PeerSummary"]] = None
+
+
+@dataclass
+class ChangeContent:
+    """One node of a change that an owner examines or applies: its `path`, and its content
+    before (`old`) and after (`new`) the change, as YAML. `None` is no content."""
+
+    path: str
+    old: Optional[str] = None
+    new: Optional[str] = None
 
 
 @dataclass
@@ -234,10 +260,12 @@ class Event:
     of `"owner"`: `"first"` or `"waiting"`.
 
     `"check"` and `"apply"` are a change at the path of an owner, before the datastore
-    has it (docs/transaction-design.md): `old` and `new` are the content at the path of the
-    registration before and after the change (`None` is no content), and `changes` are the
-    differences of the two. Answer with `Peer.respond(event)` or `Peer.respond_error`. If
-    a change fails at another owner, a second `"apply"` has `old` and `new` the other way."""
+    has it (docs/transaction-design.md): `contents` has the nodes that the path of the
+    registration matches and that change, each with its content before and after the
+    change. A path without a pattern gives one node. `changes` are the differences of all
+    the nodes. Answer with `Peer.respond(event)` or `Peer.respond_error`. If a change
+    fails at another owner, a second `"apply"` has `old` and `new` of each node the other
+    way."""
 
     kind: str
     reg: int = 0
@@ -252,15 +280,13 @@ class Event:
     reply: Optional[Reply] = None
     state: Optional[str] = None
     more: bool = False
-    old: Optional[str] = None
-    new: Optional[str] = None
+    contents: List[ChangeContent] = field(default_factory=list)
     changes: List[Delta] = field(default_factory=list)
 
 
 @dataclass
 class Datastore:
     name: str
-    write_permission: str
     schema: Optional[str]
     content: str
     config_from: Optional[str]
@@ -269,18 +295,30 @@ class Datastore:
 
 
 @dataclass
+class RegistrationSummary:
+    """One registration of a peer, as `Peer.list_peers` gives it."""
+    reg: int
+    datastore: str
+    paths: List[str]
+    subscriber: bool
+    owner: bool
+    handles: List[str]
+    priority: int
+
+
+@dataclass
 class PeerSummary:
     id: str
     name: str
-    roles: List[str]
     transport: str
     info: Dict[str, str]
+    registrations: List[RegistrationSummary]
 
 
 class Peer:
     """A connection to the hub. Close it, or use it as a context manager."""
 
-    def __init__(self, addr, name="python", *, provider=True, consumer=True, lease_ms=0,
+    def __init__(self, addr, name="python", *, lease_ms=0,
                  connect_timeout=5.0, max_frame=0, reconnect=False, send_queue=0):
         """With `reconnect`, the peer connects again after the connection is lost. It
         registers again, and writes the data of its owners again from its local data. `poll` gives the events "lost" and "connected". `send_queue` is the
@@ -289,7 +327,7 @@ class Peer:
         self._peer = None
         name_bytes = _bytes(name)  # alive until the call returns
         options = _abi.ydbx_options(
-            name_bytes, provider, consumer, lease_ms, _milliseconds(connect_timeout),
+            name_bytes, lease_ms, _milliseconds(connect_timeout),
             max_frame, reconnect, send_queue)
         peer = ctypes.c_void_p()
         _check(lib.ydbx_connect(_bytes(addr), ctypes.byref(options), ctypes.byref(peer)))
@@ -360,8 +398,8 @@ class Peer:
                             _peers, _bytes(name))
 
     def register(self, datastore, path, *, subscriber=False, owner=False, handles=(),
-                 priority=0, on_lost="stale", preempt=True, refresh=None, initial=True,
-                 local=False):
+                 priority=0, on_lost="stale", refresh=None, initial=True,
+                 local=True, more_paths=(), group=None):
         """Say what the peer does at `path` (docs/register-design.md). The number that
         comes back tags the events of the registration, and `unregister` takes it.
 
@@ -370,16 +408,21 @@ class Peer:
         asks the peer for fresh data first, at most once in `refresh` seconds (an owner
         with `"refresh"` must give the time): an event of
         kind `"refresh"` asks, then write the data and answer with `respond(event)`.
-        `on_lost` says what the hub does with the data of a lost owner. With
-        `preempt=False`, the owner that the peer registers again after a loss does not
-        take the path from an owner that is alive. An event of kind `"owner"` tells the
-        state.
+        `on_lost` says what the hub does with the data of a lost owner. An event of kind
+        `"owner"` tells the state of the owner.
 
-        With `subscriber`, the peer gets what changes at `path`, which can be a pattern.
-        With `initial`, the content of now comes first. With `local`, the peer also keeps
-        what the pattern matches, for `read()`."""
+        An owner can have `more_paths`, and `[key=*]` and `*` in a path. It owns the nodes
+        that its paths match, and for a change it gets only those that change.
+
+        The owners with the same `group` are copies of one program. One path has the
+        owners of one group only. The peer of a group that came first is active, and the
+        others wait. Without `group`, the peer is a group of its own.
+
+        With `subscriber`, the peer gets what changes at `path` and at each path of
+        `more_paths`. Each of them can be a pattern. With `initial`, the content of now comes first. With `local` and `initial`, the
+        peer also keeps what the pattern matches, for `read()`."""
         registration = _registration(subscriber, owner, handles, priority, on_lost,
-                                     preempt, refresh, initial, local)
+                                     refresh, initial, local, more_paths, group)
         reg = ctypes.c_uint64()
         self._call(lib.ydbx_register, _bytes(datastore), _bytes(path),
                    ctypes.byref(registration), ctypes.byref(reg))
@@ -468,7 +511,7 @@ class Peer:
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               subscriber=False, owner=False, handles=(), priority=0, on_lost="stale",
               changes=(), if_version=None, ignore_not_owner=False, initial=True,
-              local=False, reg=0, timeout=None, preempt=True, refresh=None):
+              local=True, reg=0, timeout=None, refresh=None):
         """Send a request and return its id at once. `kind` is the name of a method
         (`"get"`, `"call"`, `"register"`, ...). The reply is an event of kind `"reply"`
         from `poll()`. The id of a `"register"` request is the number of the
@@ -485,7 +528,7 @@ class Peer:
         request.name = _bytes(name)
         if kind == "register":
             registration = _registration(subscriber, owner, handles, priority, on_lost,
-                                         preempt, refresh, initial, local)
+                                         refresh, initial, local)
             request.registration = ctypes.pointer(registration)
         request.changes = array
         request.change_count = len(changes)
@@ -520,7 +563,9 @@ class Peer:
                   _text(e.datastore), _text(e.path), _text(e.yaml), _text(e.code),
                   _text(e.message), Peer._reply(e.reply),
                   _OWNER_STATES[e.state],
-                  bool(e.more), _text(e.old_yaml), _text(e.new_yaml),
+                  bool(e.more),
+                  [ChangeContent(_text(c.path), _text(c.old_yaml), _text(c.new_yaml))
+                   for c in e.contents[:e.content_count]],
                   [Delta(_DELTA_OPS[d.op], _text(d.path), _text(d.old_yaml),
                          _text(d.new_yaml)) for d in e.deltas[:e.delta_count]])
             for e in found.items[:found.count]

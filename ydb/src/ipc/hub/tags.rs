@@ -9,7 +9,7 @@ use crate::path::{Path, Seg};
 use crate::schema::{Found, SKind, SchemaSet};
 
 /// The step of the list entry `entry`: its keys, or its position `i` if a key is missing.
-fn entry_step(keys: &[String], entry: &Value, i: usize) -> Seg {
+pub(super) fn entry_step(keys: &[String], entry: &Value, i: usize) -> Seg {
     let kv = keys
         .iter()
         .map(|k| Some((k.clone(), entry.get(k)?.as_str()?.to_owned())))

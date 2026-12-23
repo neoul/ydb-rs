@@ -58,19 +58,28 @@ test("datastores and peers", async (t) => {
   const peers = await p.listPeers("node");
   assert.equal(peers.length, 1);
   assert.equal(peers[0].id, p.id);
-  assert.equal(peers[0].roles.length, 2);
   assert.ok(peers[0].info.pid);
+  assert.deepEqual(peers[0].registrations, []);
   assert.deepEqual(await p.listPeers("nobody"), []);
   await refused(p.listPeers("a\0b"), "invalid");
 });
 
 test("register, merge and get", async (t) => {
-  const p = await (await Hub.start(t)).peer(t, "node");
-  const error = await refused(p.merge("main", "/x", "1"), "remote", "not_owner");
-  assert.equal(error.errorPath, "/x");
-  await p.merge("main", "/x", "1", { ignoreNotOwner: true });
+  const hub = await Hub.start(t);
+  const p = await hub.peer(t, "node");
+  // a path without an owner is open, and the path of another owner is not
+  const holder = await hub.peer(t, "holder");
+  await holder.register("main", "/held", { owner: true });
+  const error = await refused(p.merge("main", "/held", "1"), "remote", "not_owner");
+  assert.equal(error.errorPath, "/held");
+  await p.merge("main", "/held", "1", { ignoreNotOwner: true });
+  assert.equal((await p.get("main", "/held")).yaml, null);
+  await refused(p.remove("main", "/held"), "remote", "not_owner");
   await refused(p.register("main", "/x", { owner: true, onLost: "other" as never }), "invalid");
   const own = await p.register("main", "/x", { owner: true, handles: ["call"] });
+  assert.deepEqual((await p.listPeers("node"))[0].registrations, [
+    { reg: own, datastore: "main", paths: ["/x"], subscriber: false, owner: true, handles: ["call"], priority: 0 },
+  ]);
   await p.merge("main", "/x/y", "text with 한글");
   const content = await p.get("main", "/x/y");
   assert.match(content.yaml!, /text with 한글/);
@@ -101,7 +110,6 @@ test("edit, delete and remove", async (t) => {
   await p.delete("main", "/x/a");
   await refused(p.delete("main", "/x/a"), "remote", "missing");
   await p.remove("main", "/x/a");
-  await refused(p.remove("main", "/other"), "remote", "not_owner");
 });
 
 test("lock and candidate", async (t) => {

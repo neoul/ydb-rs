@@ -46,7 +46,7 @@ impl Hub {
         let options = HubOptions {
             datastores: vec![DatastoreSpec {
                 persist: dir.clone(),
-                ..DatastoreSpec::owner("main")
+                ..DatastoreSpec::new("main")
             }],
             ..HubOptions::default()
         };

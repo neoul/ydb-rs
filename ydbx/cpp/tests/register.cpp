@@ -132,10 +132,10 @@ int main() {
         for (auto &event : p.poll(std::chrono::milliseconds(100)))
             done |= event.kind == ydbx::Kind::Reply && event.id == ended;
     }
-    THROWS(p.merge("main", "/both/z", "2"), ydbx::Remote, "not_owner");
+    THROWS(p.event("main", "/both", "alarm"), ydbx::Remote, "not_owner");
     p.unregister(own);
     THROWS(p.unregister(own), ydbx::Remote, "bad_value");
-    THROWS(p.merge("main", "/x/y", "3"), ydbx::Remote, "not_owner");
+    THROWS(p.event("main", "/x", "alarm"), ydbx::Remote, "not_owner");
     ui.unregister(watch);
     THROWS(ui.unregister(watch), ydbx::Remote, "bad_value");
 

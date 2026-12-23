@@ -64,7 +64,7 @@ edits:
 A datastore has these settings. The hub reads them at start.
 
 The settings of a datastore are in [ipc-design.md](ipc-design.md) ("Datastore settings"):
-`write_permission`, `schema`, `validate`, `persist`, `content`, `config_from`, `commit_to`
+`schema`, `validate`, `persist`, `content`, `config_from`, `commit_to`
 and `message_defaults`. A schema is a named set of YANG modules. `intended` is not a
 datastore. Use `running`.
 
@@ -72,37 +72,34 @@ Example:
 
 ```
 yhub --schema device=ietf-interfaces.yang,ietf-ip.yang --yang-path /usr/share/yang \
-     -D running:schema=device,write_permission=any,content=config,persist=/var/ydb/running \
-     -D candidate:schema=device,write_permission=any,content=config,commit_to=running \
+     -D running:schema=device,content=config,persist=/var/ydb/running \
+     -D candidate:schema=device,content=config,commit_to=running \
      -D operational:schema=device,config_from=running
 ```
 
-### 2.1 Write permission
+### 2.1 Who writes a node
 
-The write permission says who can change the content. In an `owner` datastore, only the peer
-that owns a path writes it: the program that makes the data. In an `any` datastore, each
-permitted peer writes: the user or the client that manages the device.
+The registrations say who can change a node ([write-rule-design.md](write-rule-design.md),
+"The rule"). Only its owner writes a state node: the program that makes the data. Each
+permitted peer writes a configuration node: the user or the client that manages the device.
 
-| | `owner` | `any` |
+| | State node | Configuration node |
 |---|---|---|
-| Who writes | the owner of the path, by an owner registration | each permitted peer |
-| Conflicts | owner registration and priority | lock |
+| Who writes | the owner of the node, by an owner registration | each permitted peer |
+| Conflicts | one group of owners for one path | lock |
 | Change | `edit`: all changes apply or none | `edit`: all changes apply or none |
-| Check | `syntax` (the default) | `full` YANG validation (the default) |
 | Writer lost | the data is marked stale or removed (`on_lost`) | nothing happens, the data stays |
 | Saved to disk | by setting `persist` | by setting `persist` |
-| Standby copy | no. Providers write again after a switch. | yes, when saved |
 
-A `call` goes to a datastore and a path. In an `owner` datastore, the hub sends it to the peer
-that owns the path, with the deadline and the errors `no_owner`, `owner_lost` and `timeout`.
-Operations such as
-`commit` or `lock` of an `any` datastore are answered by the hub itself.
+A `call` goes to a datastore and a path. The hub sends it to the peer that owns the path,
+with the deadline and the errors `no_owner`, `owner_lost` and `timeout`. Operations such as
+`commit` or `lock` are answered by the hub itself.
 
-Example. `operational` is `owner`. The interface daemon registers as owner of
-`/interfaces/interface[name=eth0]/state` and writes `oper-status: up`. `netconfd` cannot write
-there. If the daemon stops, the value is marked stale. `running` is `any`. A NETCONF user
-writes `enabled: false` with `edit-config`. If user A holds the lock, user B cannot write. If
-validation fails, nothing changes. The device keeps `running` after a restart, so it is saved.
+Example. The interface daemon registers as owner of `/interfaces/interface[name=eth0]/state`
+and writes `oper-status: up`. `netconfd` cannot write there. If the daemon stops, the value
+is marked stale. A NETCONF user writes `enabled: false` with `edit-config`. If user A holds
+the lock, user B cannot write. If validation fails, nothing changes. The device keeps the
+configuration after a restart, so it is saved.
 
 ## 3. How the protocol operations map (proposal)
 

@@ -80,8 +80,6 @@ function connect(): unknown {
   const out = [null];
   const settings = {
     name: text(name),
-    provider: options.provider === false ? 0 : 1,
-    consumer: options.consumer === false ? 0 : 1,
     lease_ms: count(options.leaseMs ?? 0),
     connect_timeout_ms: count(options.connectTimeoutMs ?? 0),
     max_frame: count(options.maxFrame ?? 0),
@@ -107,6 +105,10 @@ function fields(op: string, args: any[]): Record<string, unknown> {
       }
       const onLost = r.onLost ?? "stale";
       position(ON_LOST, onLost);
+      if (r.morePaths !== undefined && !Array.isArray(r.morePaths)) {
+        throw invalid("morePaths must be a list of paths");
+      }
+      const morePaths = (r.morePaths ?? []).map(text);
       return {
         datastore: text(datastore),
         path: text(path),
@@ -115,8 +117,11 @@ function fields(op: string, args: any[]): Record<string, unknown> {
           handles,
           priority,
           on_lost: onLost,
-          flags: (r.local ? 2 : 0) | (r.initial === false ? 4 : 0) | (r.preempt === false ? 8 : 0),
+          flags: (r.local === false ? 2 : 0) | (r.initial === false ? 4 : 0),
           refresh_ms: count(r.refreshMs ?? 0),
+          more_paths: morePaths.length > 0 ? morePaths : null,
+          more_path_count: morePaths.length,
+          group: r.group === undefined ? null : text(r.group),
         },
       };
     }
@@ -198,9 +203,17 @@ function peers(pointer: unknown) {
   return array(found.items, "ydbx_peer_summary", found.count).map((p) => ({
     id: p.id,
     name: p.name,
-    roles: array(p.roles, "str", p.role_count),
     transport: p.transport,
     info: Object.fromEntries(array(p.info, "ydbx_pair", p.info_count).map((i) => [i.name, i.value])),
+    registrations: array(p.registrations, "ydbx_registration_summary", p.registration_count).map((r) => ({
+      reg: Number(r.reg),
+      datastore: r.datastore,
+      paths: array(r.paths, "str", r.path_count),
+      subscriber: (r.roles & 1) !== 0,
+      owner: (r.roles & 2) !== 0,
+      handles: Object.entries(HANDLES).filter(([, bit]) => (r.handles & bit) !== 0).map(([name]) => name),
+      priority: Number(r.priority),
+    })),
   }));
 }
 
@@ -266,8 +279,11 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           message: e.message ?? "",
           state: OWNER_STATES[e.state] ?? null,
           more: e.more !== 0,
-          old: e.old_yaml,
-          new: e.new_yaml,
+          contents: array(e.contents, "ydbx_change_content", e.content_count).map((c) => ({
+            path: c.path ?? "",
+            old: c.old_yaml,
+            new: c.new_yaml,
+          })),
           changes: array(e.deltas, "ydbx_delta", e.delta_count).map((d) => ({
             op: DELTA_OPS[d.op]!,
             path: d.path ?? "",
@@ -292,7 +308,6 @@ function operations(peer: unknown): Record<string, (...args: any[]) => unknown> 
         (found) =>
           array(found.items, "ydbx_datastore", found.count).map((d) => ({
             name: d.name,
-            writePermission: d.write_permission,
             schema: d.schema,
             content: d.content,
             configFrom: d.config_from,
@@ -364,7 +379,7 @@ function serve(peer: unknown): void {
       const id = [0];
       check(c.start(peer, request(op, args), id));
       const r = op === "register" ? ((args[2] ?? {}) as Registration) : null;
-      const local = Boolean(r?.local && r.subscriber && r.initial !== false);
+      const local = Boolean(r && r.local !== false && r.subscriber && r.initial !== false);
       sent.set(Number(id[0]), { seq, op, local });
     }
   };

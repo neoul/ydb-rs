@@ -440,6 +440,11 @@ impl Ydb {
         self.schema.as_deref()
     }
 
+    /// The schema, for a holder that outlives a borrow of the tree.
+    pub(crate) fn schema_shared(&self) -> Option<Arc<SchemaSet>> {
+        self.schema.clone()
+    }
+
     /// Strict (default): data the schema does not define is rejected.
     /// Lenient: such data is stored unchecked; defined data is still checked.
     pub fn set_strict(&mut self, strict: bool) {

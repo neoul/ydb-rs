@@ -20,7 +20,7 @@ commands:
   info                       print this peer's id, the hub id and the datastores
   find [NAME]                list the peers (all, or those called NAME)
   get PATH                   print the content at PATH
-  merge PATH YAML            merge YAML at PATH (owns PATH in an `owner` datastore)
+  merge PATH YAML            merge YAML at PATH
   delete PATH                delete what is at PATH; an error if nothing is
   remove PATH                like delete, but no error if nothing is there
   event PATH YAML            own PATH and send an event
@@ -30,14 +30,17 @@ commands:
   provide PATH COMMAND       own PATH. When a peer reads it, run COMMAND with `sh -c`.
                              Its output (YAML) replaces the data at PATH. No output
                              removes the data
-  apply PATH COMMAND         own PATH of an `any` datastore with a schema. Before a change
+  apply PATH COMMAND         own PATH. Before a change of another peer
                              at PATH gets into the datastore, run COMMAND with `sh -c`.
-                             Its input is YAML: `old`, the content at PATH before the
-                             change, and `new`, the content after it. Status 0 accepts
-                             the change. Another status refuses it with the first line
-                             of stderr. To take a change back, COMMAND runs again with
-                             the two contents the other way
-  lock                       lock the `any` datastore until this program stops
+                             Its input is YAML: a list with `path`, `old` and `new`,
+                             the content of a node before and after the change.
+                             Status 0 accepts the change. Another status refuses it
+                             with the first line of stderr. To take a change back,
+                             COMMAND runs again with the two contents the other way.
+                             With more than one PATH before COMMAND, or with `[key=*]`
+                             or `*` in a PATH, the input has only the nodes that a
+                             PATH matches and that change
+  lock                       lock the datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
 
@@ -46,10 +49,17 @@ options:
   -D, --datastore NAME       datastore of the hub (default: the first datastore of the hub)
   -n, --name NAME            name of this peer (default ypeer)
   -p, --priority N           priority of the owner (default 0)
+      --owner                merge, delete, remove: own PATH first. Only its owner
+                             writes a state node
+      --group NAME           the group of the owner. One path has the owners of one
+                             group only
       --on-lost remove|stale|keep
                              what happens to the data when this peer is lost
                              (merge: default keep; serve: default stale)
       --no-initial           watch: do not print the current content first
+      --content all|config|state
+                             get: the kind of the nodes (default all). config and
+                             state need a datastore with a schema
   -c, --count N              watch, serve, provide, apply: stop after N messages
   -T, --timeout MS           call, get: time out (default 5000). get: the longest
                              time that the hub waits for fresh data. merge, delete,
@@ -95,8 +105,11 @@ struct Opts {
     datastore: Option<String>,
     name: String,
     priority: i64,
+    owner: bool,
+    group: Option<String>,
     on_lost: Option<String>,
     initial: bool,
+    content: ydb::Nodes,
     count: Option<usize>,
     timeout: Option<u64>,
     check: Option<String>,
@@ -131,8 +144,11 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         datastore: None,
         name: "ypeer".into(),
         priority: 0,
+        owner: false,
+        group: None,
         on_lost: None,
         initial: true,
+        content: ydb::Nodes::All,
         count: None,
         timeout: None,
         check: None,
@@ -147,11 +163,23 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "-a" | "--addr" => o.addr = val()?,
             "-D" | "--datastore" => o.datastore = Some(val()?),
             "-n" | "--name" => o.name = val()?,
+            "--owner" => o.owner = true,
+            "--group" => o.group = Some(val()?),
             "-p" | "--priority" => {
                 o.priority = val()?.parse().map_err(|_| "priority must be a number")?
             }
             "--on-lost" => o.on_lost = Some(val()?),
             "--no-initial" => o.initial = false,
+            "--content" => {
+                o.content = match val()?.as_str() {
+                    "all" => ydb::Nodes::All,
+                    "config" => ydb::Nodes::Config,
+                    "state" => ydb::Nodes::State,
+                    other => {
+                        return Err(format!("content is all, config or state, not `{other}`").into())
+                    }
+                }
+            }
             "-c" | "--count" => {
                 o.count = Some(val()?.parse().map_err(|_| "count must be a number")?)
             }
@@ -196,11 +224,12 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         pick_datastore(o.datastore.as_deref(), p.datastores())?
     };
-    // an `owner` datastore takes a write only from the owner of the path
-    let owned = !p
-        .datastores()
-        .iter()
-        .any(|d| d.name == inst && d.write_permission == "any");
+    // with `--owner`, a write registers the peer as the owner of the path first
+    let owned = o.owner;
+    let owner = |priority: i64| Registration {
+        group: o.group.clone(),
+        ..Registration::owner(priority)
+    };
     // the time of a `call` and of a `get`
     let wait = Duration::from_millis(o.timeout.unwrap_or(5000));
     // the time that the owners have for a change
@@ -213,41 +242,54 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             println!("peer: {}", p.id());
             println!("hub: {}", p.hub_id());
             for d in p.datastores() {
-                let mut settings = d.write_permission.clone();
+                let mut settings = Vec::new();
                 if let Some(s) = &d.schema {
-                    settings.push_str(&format!(", schema {s}"));
+                    settings.push(format!("schema {s}"));
                 }
                 if d.content != "all" {
-                    settings.push_str(&format!(", content {}", d.content));
+                    settings.push(format!("content {}", d.content));
                 }
                 if d.message_defaults != "keep" {
-                    settings.push_str(&format!(", message defaults {}", d.message_defaults));
+                    settings.push(format!("message defaults {}", d.message_defaults));
                 }
                 if let Some(c) = &d.commit_to {
-                    settings.push_str(&format!(", commit to {c}"));
+                    settings.push(format!("commit to {c}"));
                 }
                 if let Some(c) = &d.config_from {
-                    settings.push_str(&format!(", config from {c}"));
+                    settings.push(format!("config from {c}"));
                 }
-                println!("datastore: {} ({settings})", d.name);
+                match settings.is_empty() {
+                    true => println!("datastore: {}", d.name),
+                    false => println!("datastore: {} ({})", d.name, settings.join(", ")),
+                }
             }
             println!("lease_ms: {}", p.lease().as_millis());
         }
         "find" => {
             for s in p.list_peers(args.first().map(String::as_str))? {
                 let info: Vec<String> = s.info.iter().map(|(k, v)| format!("{k}={v}")).collect();
-                println!(
-                    "{}\t{}\t{}\t{}\t{}",
-                    s.id,
-                    s.name,
-                    s.roles.join(","),
-                    s.transport,
-                    info.join(" ")
-                );
+                println!("{}\t{}\t{}\t{}", s.id, s.name, s.transport, info.join(" "));
+                // one line for each registration: number, datastore, roles, handles,
+                // priority, paths
+                for r in &s.registrations {
+                    let mut roles = Vec::new();
+                    roles.extend(r.subscriber.then_some("subscriber"));
+                    roles.extend(r.owner.then_some("owner"));
+                    let handles: Vec<&str> = r.handles.iter().map(handle_name).collect();
+                    println!(
+                        "\t{}\t{}\t{}\t{}\t{}\t{}",
+                        r.reg,
+                        r.datastore,
+                        roles.join(","),
+                        handles.join(","),
+                        r.priority,
+                        r.paths.join(" ")
+                    );
+                }
             }
         }
         "get" => {
-            let c = p.get_within(&inst, arg(0, "PATH")?, wait)?;
+            let c = p.get_nodes(&inst, arg(0, "PATH")?, o.content, Some(wait))?;
             for path in &c.stale {
                 eprintln!("ypeer: stale: {path}");
             }
@@ -267,7 +309,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     path,
                     Registration {
                         on_lost: o.on_lost.as_deref().unwrap_or("keep").parse()?,
-                        ..Registration::owner(o.priority)
+                        ..owner(o.priority)
                     },
                 )?;
             }
@@ -277,7 +319,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let path = arg(0, "PATH")?;
             let keep = Registration {
                 on_lost: OnLost::Keep,
-                ..Registration::owner(o.priority)
+                ..owner(o.priority)
             };
             let reg = match owned {
                 true => Some(p.register(&inst, path, keep)?),
@@ -296,7 +338,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
             let keep = Registration {
                 on_lost: OnLost::Keep,
-                ..Registration::owner(o.priority)
+                ..owner(o.priority)
             };
             let reg = p.register(&inst, path, keep)?;
             p.event(&inst, path, yaml)?;
@@ -323,6 +365,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 arg(0, "PATTERN")?,
                 Registration {
                     initial: o.initial,
+                    // the command prints the changes and reads no data from the peer
+                    local: false,
                     ..Registration::subscriber()
                 },
             )?;
@@ -367,7 +411,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 Registration {
                     handles: vec![Handle::Call],
                     on_lost: o.on_lost.as_deref().unwrap_or("stale").parse()?,
-                    ..Registration::owner(o.priority)
+                    ..owner(o.priority)
                 },
             )?;
             let mut n = 0usize;
@@ -391,7 +435,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     handles: vec![Handle::Refresh],
                     refresh: Some(Duration::from_millis(o.refresh)),
                     on_lost: o.on_lost.as_deref().unwrap_or("stale").parse()?,
-                    ..Registration::owner(o.priority)
+                    ..owner(o.priority)
                 },
             )?;
             let mut n = 0usize;
@@ -413,7 +457,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "apply" => {
-            let (path, command) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
+            // the last argument is the command, and each one before it is a path
+            let (path, _) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
+            let command = args[args.len() - 1].as_str();
+            let more_paths = args[1..args.len() - 1].to_vec();
             let mut handles = vec![Handle::Apply];
             handles.extend(o.check.is_some().then_some(Handle::Check));
             p.register(
@@ -421,7 +468,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 path,
                 Registration {
                     handles,
-                    ..Registration::owner(o.priority)
+                    more_paths,
+                    ..owner(o.priority)
                 },
             )?;
             let mut n = 0usize;
@@ -461,28 +509,32 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The two contents of a change as YAML: a mapping with `old` and `new`. A content that
-/// is missing has no line.
+/// The nodes of a change as YAML: a list of mappings with `path`, `old` and `new`. A
+/// content that is missing has no line.
 fn contents_yaml(change: &IncomingChange) -> String {
     let mut text = String::new();
     // A scalar of one line goes after its name. A value with members goes below it:
     // `new: name: a` in one line is not YAML.
-    let mut value = |name: &str, yaml: &Option<String>| {
+    let value = |text: &mut String, name: &str, yaml: &Option<String>| {
         let Some(yaml) = yaml else {
             return;
         };
         let yaml = yaml.trim_end();
         let scalar = ydb::Node::from_yaml(yaml).is_ok_and(|n| n.is_scalar());
         if scalar && !yaml.contains('\n') {
-            return text.push_str(&format!("{name}: {yaml}\n"));
+            return text.push_str(&format!("  {name}: {yaml}\n"));
         }
-        text.push_str(&format!("{name}:\n"));
+        text.push_str(&format!("  {name}:\n"));
         for line in yaml.lines().filter(|l| !l.trim().is_empty()) {
-            text.push_str(&format!("  {line}\n"));
+            text.push_str(&format!("    {line}\n"));
         }
     };
-    value("old", &change.old);
-    value("new", &change.new);
+    for c in &change.contents {
+        let path = c.path.replace('\\', "\\\\").replace('"', "\\\"");
+        text.push_str(&format!("- path: \"{path}\"\n"));
+        value(&mut text, "old", &c.old);
+        value(&mut text, "new", &c.new);
+    }
     text
 }
 
@@ -659,6 +711,16 @@ fn provide_once(
     Ok(p.respond(r, None)?)
 }
 
+/// The name of a handle, as `register` has it.
+fn handle_name(h: &Handle) -> &'static str {
+    match h {
+        Handle::Call => "call",
+        Handle::Refresh => "refresh",
+        Handle::Check => "check",
+        Handle::Apply => "apply",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,7 +728,6 @@ mod tests {
     fn info(name: &str) -> DatastoreInfo {
         DatastoreInfo {
             name: name.into(),
-            write_permission: "owner".into(),
             schema: None,
             content: "all".into(),
             config_from: None,

@@ -13,6 +13,7 @@ mod hold;
 mod io;
 mod library;
 mod lock;
+mod nodes;
 mod operation;
 pub(crate) mod owner_regs;
 mod ownership;
@@ -48,14 +49,11 @@ use std::time::{Duration, Instant};
 use super::directory::Directory;
 use super::handshake::{accept, Accepted};
 use super::message::{Code, Message, Notice, Reply};
-use super::op::{OnLost, Operation};
-use super::session::{
-    Datastore, ErrorCode, Failure, HubConfig, Role, Session, HANDSHAKE_MAX_FRAME,
-};
+use super::op::{Nodes, OnLost, Operation};
+use super::session::{Datastore, ErrorCode, Failure, HubConfig, Session, HANDSHAKE_MAX_FRAME};
 use super::transport::Remote;
 use super::wire::{Limits, Value};
 use hold::Hold;
-use lock::Permission;
 use owner_regs::OwnerRegs;
 use persist::{Job, Later, Written};
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
@@ -112,7 +110,7 @@ pub(crate) enum Arrived {
     /// The bytes of the message.
     Bytes(Vec<u8>),
     /// A message after the handshake that [`read_message`] read.
-    Read(Result<Message, (ErrorCode, String)>),
+    Read(Box<Result<Message, (ErrorCode, String)>>),
 }
 
 /// The send queue of a connection holds this number of messages of the `max_frame` of the
@@ -161,8 +159,8 @@ pub(crate) struct Hub {
     owner_regs: OwnerRegs,
     subs: Subs,
     stores: HashMap<String, Box<dyn Backend>>,
-    /// The write permission of each datastore.
-    permissions: HashMap<String, Permission>,
+    /// The peer that holds the lock of a datastore.
+    locks: HashMap<String, Option<String>>,
     reqs: Requests,
     /// The candidates that have changes which are not committed.
     dirty: HashSet<String>,
@@ -170,8 +168,9 @@ pub(crate) struct Hub {
     run: String,
     /// The YANG library of the schemas (docs/yang-library-design.md).
     library: library::Library,
-    /// When the hub started.
-    started: Instant,
+    /// The peers of each group, in the order in which they came. The first one is the
+    /// active peer (docs/write-rule-design.md).
+    groups: HashMap<String, Vec<String>>,
     /// The messages that wait for the disk, with a thread that saves.
     hold: Option<Hold>,
     /// The connection and the id of the request of this step.
@@ -217,7 +216,7 @@ fn check_candidate(d: &Datastore, all: &[Datastore], schemas: &Schemas) -> Resul
         return Ok(());
     };
     let fail = |m: String| Err(format!("datastore `{}`: {m}", d.name));
-    let conventional = |c: &Datastore| c.write_permission == "any" && c.content == "config";
+    let conventional = |c: &Datastore| c.content == "config";
     let Some(target) = all.iter().find(|c| c.name == *to) else {
         return fail(format!("`commit_to`: no datastore `{to}`"));
     };
@@ -227,7 +226,7 @@ fn check_candidate(d: &Datastore, all: &[Datastore], schemas: &Schemas) -> Resul
         fail(format!("`{to}` is a candidate itself"))
     } else if !conventional(d) || !conventional(target) {
         fail(format!(
-            "`commit_to` needs `write_permission=any` and `content=config` here and in `{to}`"
+            "`commit_to` needs `content=config` here and in `{to}`"
         ))
     } else if target.schema != d.schema {
         fail(format!("`{to}` does not have the same schema"))
@@ -283,25 +282,13 @@ impl Hub {
     /// A hub with the datastores of `cfg`, which can name the schemas of `schemas`.
     pub(crate) fn with_schemas(cfg: HubConfig, schemas: &Schemas) -> Result<Hub, String> {
         let mut stores = HashMap::new();
-        let mut permissions = HashMap::new();
         for i in &cfg.datastores {
-            let permission = match i.write_permission.as_str() {
-                "owner" => Permission::Owner,
-                "any" => Permission::Any { holder: None },
-                o => {
-                    return Err(format!(
-                        "datastore `{}`: write permission is `owner` or `any`, not `{o}`",
-                        i.name
-                    ))
-                }
-            };
             check_pair(i, &cfg.datastores)?;
             check_candidate(i, &cfg.datastores, schemas)?;
-            let backend: Box<dyn Backend> = Box::new(schemas.store(i, &permission)?);
+            let backend: Box<dyn Backend> = Box::new(schemas.store(i)?);
             if let Some(schema) = backend.schema() {
                 read::subset_fits(&i.name, schema)?;
             }
-            permissions.insert(i.name.clone(), permission);
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }
@@ -316,11 +303,11 @@ impl Hub {
             owner_regs: OwnerRegs::default(),
             subs: Subs::default(),
             stores,
-            permissions,
+            locks: HashMap::new(),
             reqs: Requests::default(),
             dirty: HashSet::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
-            started: Instant::now(),
+            groups: HashMap::new(),
             hold: None,
             asked: None,
             lazy: false,
@@ -504,7 +491,7 @@ impl Hub {
         self.asked = None;
         let out = match message {
             Arrived::Bytes(bytes) => self.message_now(conn, &bytes, None, now),
-            Arrived::Read(read) => self.message_now(conn, &[], Some(read), now),
+            Arrived::Read(read) => self.message_now(conn, &[], Some(*read), now),
         };
         self.pass(out)
     }
@@ -642,7 +629,7 @@ impl Hub {
                     id,
                     timeout_ms,
                 };
-                let r = self.txn_time(&datastore, timeout_ms).and_then(|_| {
+                let r = self.txn_time(timeout_ms).and_then(|_| {
                     self.edit(
                         out, peer, &datastore, edits, ignore, want, before, asks, now,
                     )
@@ -673,7 +660,11 @@ impl Hub {
                 datastore,
                 path,
                 timeout_ms,
-            } => self.get(out, conn, asked, &datastore, &path, timeout_ms, now),
+                content,
+            } => {
+                let limits = (timeout_ms, content);
+                self.get(out, conn, asked, &datastore, &path, limits, now)
+            }
             op
             @ (Operation::Refresh { .. } | Operation::Check { .. } | Operation::Apply { .. }) => {
                 let e = (
@@ -715,7 +706,7 @@ impl Hub {
                     timeout_ms,
                 };
                 let r = self
-                    .txn_time(&datastore, timeout_ms)
+                    .txn_time(timeout_ms)
                     .and_then(|_| self.commit(out, peer, &datastore, asks, now));
                 if !matches!(r, Ok(true)) {
                     self.reply(out, conn, id, r.map(|_| None), now);
@@ -815,10 +806,11 @@ impl Hub {
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
         self.txn_peer_closed(&mut out, conn, now);
-        let before = self.holders_for(&peer);
         let owner_regs = self.owner_regs.remove_peer(&peer);
+        let groups: Vec<String> = owner_regs.iter().filter_map(|c| c.group.clone()).collect();
+        let started = self.leaves(&peer, groups.into_iter());
         self.released(&mut out, owner_regs, now);
-        self.tell_owners(&mut out, before, now);
+        self.tell_owners(&mut out, started, now);
         out
     }
 

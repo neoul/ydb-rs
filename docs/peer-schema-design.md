@@ -23,7 +23,7 @@ makes it. The program gets the error at once, for that write only.
 | C | B and `must`, `when`, `leafref`, `unique` | the `full` check | Needs XPath in the peer and data outside the subscription. The result can differ from that of the hub. |
 
 The hub has two levels of checks ([schema-datastore-design.md](schema-datastore-design.md)).
-`syntax` is the default of an `owner` datastore: unknown node, type, `range`, `length`,
+`syntax` examines these: unknown node, type, `range`, `length`,
 `pattern`, and the keys of a list entry. Level B gives the peer all that `syntax` needs. So
 for a datastore with `syntax`, the peer and the hub refuse the same writes.
 
@@ -194,6 +194,7 @@ that it accepts.
 - The schema of a subset uses the check code of `ydb/src/schema/` as it is. A type has the two
   members `allowed` and `target` for this.
 - The hub makes the subset again for each `register`. It does not keep subsets.
+- A registration with more than one path gets no subset. The subset is for one pattern.
 - A subset is a tree, so the hub refuses a deep schema. A flat list of nodes has no such
   limit.
 - A hub with a schema and a peer without a subset (a node of the subset is too large): the

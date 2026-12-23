@@ -46,25 +46,32 @@ class DataTest(HubTest):
         p = self.peer("py")
         stores = p.datastores()
         self.assertEqual([d.name for d in stores], ["main", "shared", "running", "candidate"])
-        self.assertEqual(stores[0].write_permission, "owner")
         self.assertIsNone(stores[0].schema)
         self.assertEqual(stores[3].commit_to, "running")
         (me,) = p.list_peers("py")
         self.assertEqual(me.id, p.id)
-        self.assertEqual(sorted(me.roles), ["consumer", "provider"])
         self.assertIn("pid", me.info)
+        self.assertEqual(me.registrations, [])
         self.assertEqual(p.list_peers("nobody"), [])
         with self.assertRaises(ydbx.Invalid):
             p.list_peers("a\0b")
 
     def test_merge_get_and_claim(self):
         p = self.peer("py")
-        e = self.refused(ydbx.Remote, "not_owner", p.merge, "main", "/x", "1")
-        self.assertEqual(e.error_path, "/x")
-        p.merge("main", "/x", "1", ignore_not_owner=True)
+        # a path without an owner is open, and the path of another owner is not
+        holder = self.peer("holder")
+        holder.register("main", "/held", owner=True)
+        e = self.refused(ydbx.Remote, "not_owner", p.merge, "main", "/held", "1")
+        self.assertEqual(e.error_path, "/held")
+        p.merge("main", "/held", "1", ignore_not_owner=True)
+        self.assertIsNone(p.get("main", "/held").yaml)
+        self.refused(ydbx.Remote, "not_owner", p.remove, "main", "/held")
         with self.assertRaises(ydbx.Invalid):
             p.register("main", "/x", owner=True, on_lost="forget")
         own = p.register("main", "/x", owner=True, handles=["call"])
+        (me,) = p.list_peers("py")
+        self.assertEqual(me.registrations, [ydbx.RegistrationSummary(
+            own, "main", ["/x"], False, True, ["call"], 0)])
         p.merge("main", "/x/y", "text with 한글")
         content = p.get("main", "/x/y")
         self.assertIn("text with 한글", content.yaml)
@@ -106,7 +113,6 @@ class DataTest(HubTest):
         e = self.refused(ydbx.Remote, "missing", p.delete, "main", "/x/a")
         self.assertEqual(e.error_tag, "data-missing")
         p.remove("main", "/x/a")
-        self.refused(ydbx.Remote, "not_owner", p.remove, "main", "/other")
 
     def test_lock(self):
         p, q = self.peer("p"), self.peer("q")

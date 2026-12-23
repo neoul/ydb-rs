@@ -827,13 +827,9 @@ mod tests {
             (
                 "datastores".into(),
                 Value::List(vec![
-                    Value::Map(vec![
-                        ("name".into(), Value::scalar("main")),
-                        ("write_permission".into(), Value::scalar("owner")),
-                    ]),
+                    Value::Map(vec![("name".into(), Value::scalar("main"))]),
                     Value::Map(vec![
                         ("name".into(), Value::scalar("running")),
-                        ("write_permission".into(), Value::scalar("any")),
                         ("schema".into(), Value::scalar("device")),
                     ]),
                 ]),

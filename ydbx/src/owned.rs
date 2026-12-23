@@ -68,10 +68,10 @@ pub(crate) fn content(c: &Content) -> *mut ydbx_content {
     let unrefreshed: Vec<_> = c.unrefreshed.iter().map(|s| a.text(s)).collect();
     let head = ydbx_content {
         yaml: a.opt(c.yaml.as_deref()),
-        stale: stale.as_ptr(),
+        stale: start(&stale),
         stale_count: stale.len(),
         version: a.text(&c.version),
-        unrefreshed: unrefreshed.as_ptr(),
+        unrefreshed: start(&unrefreshed),
         unrefreshed_count: unrefreshed.len(),
     };
     Owned::new(head, a, (stale, unrefreshed)).give()
@@ -154,6 +154,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     let mut replies = Replies::default();
     // the entries of each check and apply. A `Vec` keeps its items in place when it moves.
     let mut deltas: Vec<Vec<ydbx_delta>> = Vec::new();
+    let mut contents: Vec<Vec<ydbx_change_content>> = Vec::new();
     let mut items = Vec::with_capacity(list.len());
     for i in list {
         let null = std::ptr::null();
@@ -171,8 +172,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             reply: std::ptr::null(),
             state: 0,
             more: 0,
-            old_yaml: std::ptr::null(),
-            new_yaml: std::ptr::null(),
+            contents: std::ptr::null(),
+            content_count: 0,
             deltas: std::ptr::null(),
             delta_count: 0,
         };
@@ -257,8 +258,18 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.from = a.text(&c.request.from);
                 e.datastore = a.text(&c.request.datastore);
                 e.path = a.text(&c.request.path);
-                e.old_yaml = c.old.as_deref().map_or(std::ptr::null(), |y| a.text(y));
-                e.new_yaml = c.new.as_deref().map_or(std::ptr::null(), |y| a.text(y));
+                let nodes: Vec<ydbx_change_content> = c
+                    .contents
+                    .iter()
+                    .map(|n| ydbx_change_content {
+                        path: a.text(&n.path),
+                        old_yaml: a.opt(n.old.as_deref()),
+                        new_yaml: a.opt(n.new.as_deref()),
+                    })
+                    .collect();
+                e.contents = start(&nodes);
+                e.content_count = nodes.len();
+                contents.push(nodes);
                 let entries: Vec<ydbx_delta> = c
                     .changes
                     .iter()
@@ -273,7 +284,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                         new_yaml: a.opt(d.new.as_deref()),
                     })
                     .collect();
-                e.deltas = entries.as_ptr();
+                e.deltas = start(&entries);
                 e.delta_count = entries.len();
                 deltas.push(entries);
             }
@@ -288,10 +299,10 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         items.push(e);
     }
     let head = ydbx_events {
-        items: items.as_ptr(),
+        items: start(&items),
         count: items.len(),
     };
-    Owned::new(head, a, (items, replies, deltas)).give()
+    Owned::new(head, a, (items, replies, deltas, contents)).give()
 }
 
 pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {
@@ -300,7 +311,6 @@ pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {
         .iter()
         .map(|d| ydbx_datastore {
             name: a.text(&d.name),
-            write_permission: a.text(&d.write_permission),
             schema: a.opt(d.schema.as_deref()),
             content: a.text(&d.content),
             config_from: a.opt(d.config_from.as_deref()),
@@ -309,51 +319,92 @@ pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {
         })
         .collect();
     let head = ydbx_datastores {
-        items: items.as_ptr(),
+        items: start(&items),
         count: items.len(),
     };
     Owned::new(head, a, items).give()
 }
 
-/// The arrays of a list of peers.
+/// The arrays of a list of peers: the peers, and for each one its information, the paths
+/// of its registrations and its registrations.
 pub(crate) type PeerItems = (
     Vec<ydbx_peer_summary>,
-    Vec<(Vec<*const c_char>, Vec<ydbx_pair>)>,
+    Vec<Vec<ydbx_pair>>,
+    Vec<Vec<Vec<*const c_char>>>,
+    Vec<Vec<ydbx_registration_summary>>,
 );
+
+/// The start of an array for C: NULL for an empty one. The pointer of an empty `Vec` is not
+/// NULL and not valid, and the runtime of Go stops at such a pointer.
+fn start<T>(items: &[T]) -> *const T {
+    match items.is_empty() {
+        true => std::ptr::null(),
+        false => items.as_ptr(),
+    }
+}
 
 pub(crate) fn peers(list: &[PeerSummary]) -> *mut ydbx_peers {
     let mut a = Arena::default();
-    let parts: Vec<(Vec<*const c_char>, Vec<ydbx_pair>)> = list
+    let parts: Vec<Vec<ydbx_pair>> = list
         .iter()
         .map(|p| {
-            let roles = p.roles.iter().map(|r| a.text(r)).collect();
-            let info = p
-                .info
+            p.info
                 .iter()
                 .map(|(n, v)| ydbx_pair {
                     name: a.text(n),
                     value: a.text(v),
                 })
-                .collect();
-            (roles, info)
+                .collect()
+        })
+        .collect();
+    let paths: Vec<Vec<Vec<*const c_char>>> = list
+        .iter()
+        .map(|p| {
+            let of_one = |r: &ydb::RegistrationSummary| r.paths.iter().map(|t| a.text(t)).collect();
+            p.registrations.iter().map(of_one).collect()
+        })
+        .collect();
+    let bit = |on: bool, b: u32| if on { b } else { 0 };
+    let regs: Vec<Vec<ydbx_registration_summary>> = list
+        .iter()
+        .zip(&paths)
+        .map(|(p, paths)| {
+            let one = |(r, paths): (&ydb::RegistrationSummary, &Vec<*const c_char>)| {
+                let handle = |h: &ydb::Handle| match h {
+                    ydb::Handle::Call => YDBX_HANDLE_CALL,
+                    ydb::Handle::Refresh => YDBX_HANDLE_REFRESH,
+                    ydb::Handle::Check => YDBX_HANDLE_CHECK,
+                    ydb::Handle::Apply => YDBX_HANDLE_APPLY,
+                };
+                ydbx_registration_summary {
+                    reg: r.reg,
+                    datastore: a.text(&r.datastore),
+                    paths: start(paths),
+                    path_count: paths.len(),
+                    roles: bit(r.subscriber, YDBX_ROLE_SUBSCRIBER) | bit(r.owner, YDBX_ROLE_OWNER),
+                    handles: r.handles.iter().map(handle).fold(0, |all, h| all | h),
+                    priority: r.priority,
+                }
+            };
+            p.registrations.iter().zip(paths).map(one).collect()
         })
         .collect();
     let items: Vec<_> = list
         .iter()
-        .zip(&parts)
-        .map(|(p, (roles, info))| ydbx_peer_summary {
+        .zip(parts.iter().zip(&regs))
+        .map(|(p, (info, regs))| ydbx_peer_summary {
             id: a.text(&p.id),
             name: a.text(&p.name),
-            roles: roles.as_ptr(),
-            role_count: roles.len(),
             transport: a.text(&p.transport),
-            info: info.as_ptr(),
+            info: start(info),
             info_count: info.len(),
+            registrations: start(regs),
+            registration_count: regs.len(),
         })
         .collect();
     let head = ydbx_peers {
-        items: items.as_ptr(),
+        items: start(&items),
         count: items.len(),
     };
-    Owned::new(head, a, (items, parts)).give()
+    Owned::new(head, a, (items, parts, paths, regs)).give()
 }

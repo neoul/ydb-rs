@@ -9,13 +9,14 @@
 
 use std::collections::HashMap;
 
-use super::owner_regs::OwnerReg;
+use super::path::Seg as Pat;
 use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
 use super::tags::content;
 use super::*;
-use crate::ipc::delta::value_at;
+use crate::ipc::delta::{remove_at, value_at};
 use crate::ipc::message::Fault;
+use crate::ipc::op::Content;
 use crate::path::Path;
 
 /// The request that a transaction answers.
@@ -30,8 +31,14 @@ pub(super) struct Client {
 /// What the hub does after the datastore has the change: nothing more for an `edit`, the
 /// end of a `commit` for a candidate.
 pub(super) enum After {
-    Edit { before: bool },
-    Commit { candidate: String },
+    Edit {
+        before: bool,
+        /// Drop a change of the data of another owner.
+        ignore: bool,
+    },
+    Commit {
+        candidate: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,12 +55,10 @@ struct Taker {
     priority: i64,
     checks: bool,
     applies: bool,
-    /// The path of the registration, in the one form of the hub.
-    path: String,
-    /// The content at the path before and after the change, with its tags. `None` is no
-    /// content.
-    old: Option<Value>,
-    new: Option<Value>,
+    /// The nodes that the paths of the registration match and that change: the path of
+    /// each in the one form of the hub, and its content before and after the change, with
+    /// its tags.
+    contents: Vec<Content>,
     /// The owner got `apply`.
     asked: bool,
     /// The owner got `apply` and did not refuse it. After a failure it takes the change
@@ -65,6 +70,8 @@ struct Taker {
 
 struct Txn {
     client: Client,
+    /// The peer that asks for the change.
+    peer: String,
     list: Vec<Entry>,
     after: After,
     /// The time for `check` and all `apply` requests, and once more to take a change back.
@@ -76,6 +83,17 @@ struct Txn {
     waiting: HashMap<u64, usize>,
     /// Why the transaction fails.
     error: Option<Fault>,
+}
+
+/// An owner registration that can take part in a change: its paths as patterns.
+struct Candidate {
+    peer: String,
+    group: Option<String>,
+    reg: u64,
+    priority: i64,
+    checks: bool,
+    applies: bool,
+    paths: Vec<Vec<Pat>>,
 }
 
 /// The transaction in flight of each datastore.
@@ -116,27 +134,28 @@ fn request(
     datastore: &str,
     timeout_ms: u64,
 ) -> Message {
-    let (reg, datastore, path) = (k.reg, datastore.to_owned(), k.path.clone());
-    let (old, new) = match stage {
-        Stage::Check | Stage::Apply => (k.old.clone(), k.new.clone()),
-        Stage::Revert => (k.new.clone(), k.old.clone()),
+    let (reg, datastore) = (k.reg, datastore.to_owned());
+    let back = |c: &Content| Content {
+        path: c.path.clone(),
+        old: c.new.clone(),
+        new: c.old.clone(),
+    };
+    let contents = match stage {
+        Stage::Check | Stage::Apply => k.contents.clone(),
+        Stage::Revert => k.contents.iter().map(back).collect(),
     };
     let op = match stage {
         Stage::Check => Operation::Check {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         },
         Stage::Apply | Stage::Revert => Operation::Apply {
             reg,
             datastore,
-            path,
             timeout_ms,
-            old,
-            new,
+            contents,
         },
     };
     Message::Request {
@@ -147,16 +166,11 @@ fn request(
 }
 
 impl Hub {
-    /// The time that the owners have for a change of `datastore`: `timeout_ms` of the
-    /// request, or the setting of the hub. A datastore that only the owner writes has no
-    /// such time.
-    pub(super) fn txn_time(
-        &self,
-        datastore: &str,
-        timeout_ms: Option<u64>,
-    ) -> Result<Duration, Fault> {
+    /// The time that the owners have for a change: `timeout_ms` of the request, or the
+    /// setting of the hub.
+    pub(super) fn txn_time(&self, timeout_ms: Option<u64>) -> Result<Duration, Fault> {
         let ms = timeout_ms.unwrap_or(self.cfg.txn_timeout_ms);
-        if self.each_peer_writes(datastore) && !(1..=MAX_TIMEOUT_MS).contains(&ms) {
+        if !(1..=MAX_TIMEOUT_MS).contains(&ms) {
             let m = format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}");
             return Err((Code::BadValue, m).into());
         }
@@ -191,38 +205,111 @@ impl Hub {
         now: Instant,
     ) -> Result<bool, Fault> {
         // the owners at the paths of the entries, without the peer of the change
-        let mut regs: Vec<OwnerReg> = Vec::new();
+        let mut regs: Vec<Candidate> = Vec::new();
         for (_, p, _) in list {
             for c in self.owner_regs.takers(datastore, p) {
                 let known = regs.iter().any(|r| r.peer == c.peer && r.reg == c.reg);
                 if c.peer != peer && !known {
-                    regs.push(c.clone());
+                    regs.push(Candidate {
+                        peer: c.peer.clone(),
+                        group: c.group.clone(),
+                        reg: c.reg,
+                        priority: c.priority,
+                        checks: c.checks,
+                        applies: c.applies,
+                        paths: c.paths.clone(),
+                    });
                 }
             }
         }
         if regs.is_empty() {
             return Ok(false);
         }
-        let before = matches!(then, After::Edit { before: true });
+        let before = matches!(then, After::Edit { before: true, .. });
         let store = self.stores.get_mut(datastore).expect("known datastore");
         let old = store.content();
         let new = store.trial(list, before).map_err(write::refused)?;
-        let Some(schema) = store.schema() else {
-            return Ok(false);
+        // Without a schema, a step of a path is a member of a mapping, and a path has one
+        // form (docs/write-rule-design.md).
+        let schema = store.schema();
+        let matched = |content: &Value, pattern: &[Pat]| match schema {
+            Some(s) => nodes::matched(s, content, pattern),
+            None => nodes::plain_matched(content, pattern),
         };
+        let one_form = |path: &[String]| schema.and_then(|s| canon::one_form(s, path));
+        // each owner registration of the datastore: a node below a node of another owner
+        // is not a part of that owner (docs/write-rule-design.md)
+        type Owned<'a> = (&'a str, Option<&'a str>, Vec<Vec<Pat>>);
+        let of = self.owner_regs.all().filter(|r| r.datastore == datastore);
+        let of = of.map(|r| (r.peer.as_str(), r.group.as_deref(), r.paths.clone()));
+        let owned: Vec<Owned> = of.collect();
         let mut takers = Vec::new();
         for c in regs {
             let Some(&conn) = self.by_peer.get(&c.peer) else {
                 continue;
             };
-            let shown = canon::one_form(schema, &c.path).unwrap_or_else(|| c.path.clone());
-            let Ok(at) = Path::parse(&path::to_string(&shown)) else {
-                continue;
+            // each node that a path matches before or after the change
+            let mut nodes: Vec<Vec<String>> = Vec::new();
+            for pattern in &c.paths {
+                let found = matched(&new, pattern);
+                let was = matched(&old, pattern);
+                for node in found.into_iter().chain(was) {
+                    if !nodes.iter().any(|n| path::same_path(n, &node)) {
+                        nodes.push(node);
+                    }
+                }
+            }
+            // the content without the parts of the more exact owners
+            let mine =
+                |o: &&Owned| o.0 == c.peer || (c.group.is_some() && o.1 == c.group.as_deref());
+            let mut parts: Vec<Vec<String>> = Vec::new();
+            for (_, _, patterns) in owned.iter().filter(|o| !mine(o)) {
+                for pattern in patterns {
+                    let found = matched(&new, pattern);
+                    let was = matched(&old, pattern);
+                    for part in found.into_iter().chain(was) {
+                        if nodes.iter().any(|n| path::deeper(&part, n)) {
+                            parts.push(part);
+                        }
+                    }
+                }
+            }
+            let without = |content: &Value| {
+                let mut content = content.clone();
+                for part in &parts {
+                    let shown = one_form(part).unwrap_or_else(|| part.clone());
+                    if let Ok(at) = Path::parse(&path::to_string(&shown)) {
+                        remove_at(&mut content, &at);
+                    }
+                }
+                content
             };
-            let tagged = |v: Option<&Value>| v.and_then(|v| content(schema, &at, v));
-            let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
+            let cut = (!parts.is_empty()).then(|| (without(&old), without(&new)));
+            let (old, new) = match &cut {
+                Some((old, new)) => (old, new),
+                None => (&old, &new),
+            };
+            let mut contents = Vec::new();
+            for node in nodes {
+                let shown = one_form(&node).unwrap_or(node);
+                let Ok(at) = Path::parse(&path::to_string(&shown)) else {
+                    continue;
+                };
+                let tagged = |v: Option<&Value>| match schema {
+                    Some(s) => v.and_then(|v| content(s, &at, v)),
+                    None => v.cloned(),
+                };
+                let (was, now) = (tagged(value_at(old, &at)), tagged(value_at(new, &at)));
+                if was != now {
+                    contents.push(Content {
+                        path: path::to_string(&shown),
+                        old: was,
+                        new: now,
+                    });
+                }
+            }
             // an owner whose content stays takes no part
-            if was == now {
+            if contents.is_empty() {
                 continue;
             }
             takers.push(Taker {
@@ -231,9 +318,7 @@ impl Hub {
                 priority: c.priority,
                 checks: c.checks,
                 applies: c.applies,
-                path: path::to_string(&shown),
-                old: was,
-                new: now,
+                contents,
                 asked: false,
                 applied: false,
                 gone: false,
@@ -242,7 +327,7 @@ impl Hub {
         if takers.is_empty() {
             return Ok(false);
         }
-        let limit = self.txn_time(datastore, asks.timeout_ms)?;
+        let limit = self.txn_time(asks.timeout_ms)?;
         // An owner cannot read a message that is larger than the largest message of its
         // connection. The id and the time of the real request are not longer than these.
         for k in &takers {
@@ -259,6 +344,7 @@ impl Hub {
         }
         let mut t = Txn {
             client: asks,
+            peer: peer.to_owned(),
             list: list.to_vec(),
             after: then,
             limit,
@@ -326,8 +412,13 @@ impl Hub {
 
     /// Each owner answered `ok`: the datastore gets the change.
     fn txn_finish(&mut self, out: &mut Vec<Out>, datastore: &str, t: Txn, now: Instant) {
-        let before = matches!(t.after, After::Edit { before: true });
-        match self.apply(out, datastore, &t.list, None, before, now) {
+        let before = matches!(t.after, After::Edit { before: true, .. });
+        // the state below a path of the change stays with its owner
+        let writer = match t.after {
+            After::Edit { ignore, .. } => Some((t.peer.as_str(), ignore)),
+            After::Commit { .. } => None,
+        };
+        match self.apply(out, datastore, &t.list, writer, before, now) {
             Ok(changed) => {
                 match &t.after {
                     After::Edit { .. } if changed => self.changed(out, datastore, now),

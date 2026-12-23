@@ -20,14 +20,7 @@ impl Hub {
         path: &[String],
         below: bool,
     ) -> Result<(), Fault> {
-        let refuse = |message: &str| Fault {
-            code: Code::NotOwner,
-            message: message.into(),
-            detail: Some(Box::new(ErrorDetail {
-                error_path: Some(path::to_string(path)),
-                ..ErrorDetail::default()
-            })),
-        };
+        let refuse = |message: &str| not_owner(&path::to_string(path), message);
         match self.owner_regs.owner(datastore, path) {
             None => Err(refuse("no provider owns this path")),
             Some(o) if o.peer != peer => Err(refuse("owned by another peer")),
@@ -36,6 +29,43 @@ impl Hub {
             }
             Some(_) => Ok(()),
         }
+    }
+
+    /// The node that only its owner writes, of an entry at `path` with `payload`: its path
+    /// and the peer that owns it. `None`: each peer writes at the path
+    /// (docs/write-rule-design.md).
+    ///
+    /// With a schema, that node is a `config false` node: the path itself, or the first
+    /// one in the payload. Without a schema, it is the path, if it has an owner that does
+    /// not examine and does not apply.
+    fn state_owner(
+        &self,
+        datastore: &str,
+        path: &[String],
+        payload: Option<&Value>,
+    ) -> Option<(String, Option<String>)> {
+        // An owner registration that waits is of no peer: no peer has an empty id.
+        let writer = |o: &owner_regs::OwnerReg| match o.waits {
+            true => String::new(),
+            false => o.peer.clone(),
+        };
+        let owner = |p: &[String]| self.owner_regs.owner(datastore, p).map(writer);
+        let Some(schema) = self.schema_for(datastore) else {
+            // an owner that examines or applies takes the changes of the other peers
+            let found = self.owner_regs.owner(datastore, path)?;
+            if found.checks || found.applies {
+                return None;
+            }
+            return Some((path::to_string(path), Some(writer(found))));
+        };
+        // a datastore for configuration only has no state: its store refuses such a node
+        let only_config = |d: &Datastore| d.name == datastore && d.content == "config";
+        if self.cfg.datastores.iter().any(only_config) {
+            return None;
+        }
+        let at = config::state_in(schema, path, payload)?.to_slash();
+        let levels = path::parse_path(&at).ok()?;
+        Some((at, owner(&levels)))
     }
 
     /// The version of the known datastore `datastore`, as peers see it.
@@ -77,30 +107,43 @@ impl Hub {
             }
             list.push((e.kind, p, e.payload));
         }
-        let mut owner = None;
-        if let Some(Permission::Any { .. }) = self.permissions.get(datastore) {
-            self.unlocked_for(peer, datastore)?;
-        } else {
-            for (_, p, _) in &list {
-                if let Err(e) = self.may_write(peer, datastore, p, false) {
-                    return if ignore { Ok(false) } else { Err(e) };
+        // The registrations and the kind of each node say who writes it
+        // (docs/write-rule-design.md).
+        let mut open = false;
+        for (_, p, payload) in &list {
+            let refusal = match self.state_owner(datastore, p, payload.as_ref()) {
+                None => {
+                    open = true;
+                    continue;
                 }
-            }
-            owner = Some((peer, ignore));
+                Some((_, Some(o))) if o == peer => continue,
+                Some((at, Some(_))) => (at, "owned by another peer"),
+                Some((at, None)) => (at, "no owner registered for this node"),
+            };
+            // with `ignore`, the hub drops the whole edit
+            return if ignore {
+                Ok(false)
+            } else {
+                Err(not_owner(&refusal.0, refusal.1))
+            };
+        }
+        if open {
+            self.unlocked_for(peer, datastore)?;
         }
         // the hub handles one message at a time, so no change comes between this and the edit
         if if_version.is_some_and(|v| v != self.version(datastore)) {
             let m = format!("`{datastore}` changed since the version of the edit");
             return Err((Code::VersionMismatch, m).into());
         }
-        if owner.is_none() {
+        let writer = Some((peer, ignore));
+        if open {
             self.txn_free(datastore)?;
-            let then = txn::After::Edit { before };
+            let then = txn::After::Edit { before, ignore };
             if self.txn_start(out, asks, peer, datastore, &list, then, now)? {
                 return Ok(true);
             }
         }
-        if self.apply(out, datastore, &list, owner, before, now)? {
+        if self.apply(out, datastore, &list, writer, before, now)? {
             self.changed(out, datastore, now);
         }
         Ok(false)
@@ -118,9 +161,15 @@ impl Hub {
     ) -> Result<bool, Fault> {
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let owner_regs = &self.owner_regs;
-        // most edits have no owner registration of another peer below their paths
+        let schema = s.schema_shared();
+        // Most edits have no data of another owner below their paths: no owner registration
+        // of another peer, and with a schema no state.
         let owner = owner.filter(|(peer, _)| {
-            owner_regs.others_below(peer, datastore, list.iter().map(|e| &e.1))
+            let state = schema.as_deref().is_some_and(|s| {
+                let config = |e: &Entry| config::part(s, &e.1) == config::Part::Config;
+                !list.iter().all(config)
+            });
+            state || owner_regs.others_below(peer, datastore, list.iter().map(|e| &e.1))
         });
         let Some((peer, ignore)) = owner else {
             let done = s.edit_owned(list, None, before_edit).map_err(refused)?;
@@ -130,8 +179,17 @@ impl Hub {
             }
             return Ok(changed);
         };
-        let zones = owner_regs.zones(peer, datastore);
-        let zone = |path: &[String]| zones.zone(path);
+        // Without a schema, a path without an owner is of each peer. With a schema, the
+        // configuration is of each peer, and the state is of its owner.
+        let zones = owner_regs.zones(peer, datastore, schema.is_none());
+        let zone = |path: &[String]| match schema.as_deref().map(|s| config::part(s, path)) {
+            None | Some(config::Part::State) => zones.zone(path),
+            Some(config::Part::Config) => Zone::Own,
+            Some(config::Part::Both) => match zones.zone(path) {
+                Zone::Own => Zone::Own,
+                _ => Zone::Mixed,
+            },
+        };
         // the paths with the data of another owner below them
         let above: Vec<&Vec<String>> = list
             .iter()
@@ -165,6 +223,18 @@ impl Hub {
             self.notify_stale(out, datastore, &m, now);
         }
         Ok(changed)
+    }
+}
+
+/// The refusal of a write at `path` by a peer that is not the owner.
+fn not_owner(path: &str, message: &str) -> Fault {
+    Fault {
+        code: Code::NotOwner,
+        message: message.into(),
+        detail: Some(Box::new(ErrorDetail {
+            error_path: Some(path.to_owned()),
+            ..ErrorDetail::default()
+        })),
     }
 }
 

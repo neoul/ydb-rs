@@ -24,21 +24,21 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | R7 | The same channel carries commands, status and other information. |
 | R8 | The transport can be extended; the serialization is YAML to start with and can be replaced. |
 | R9 | The hub can be redundant (two or more processes). |
-| R10 | The hub owns several datastores. A datastore has a write permission and an optional schema. |
+| R10 | The hub owns several datastores. A datastore has a name and an optional schema. |
 
 ## Concepts
 
 | Term | Meaning |
 |---|---|
 | **Hub** | The central process. Holds the merged state, routes messages, enforces ownership. (Other names considered: switch, bridge, broker, bus, router. Hub is neutral: it stores and routes.) |
-| **Peer** | One connection to the hub, whatever its roles. |
-| **Provider** | A peer role: registers as the owner of paths and changes the data below them. |
-| **Consumer** | A peer role: registers as a subscriber, reads, calls owners. A peer may be provider and consumer at once. |
-| **Datastore** | A named store of data that the hub owns. It has a write permission (`owner` or `any`) and an optional schema. Requests address a datastore and a path. See [datastores.md](datastores.md). |
+| **Peer** | One connection to the hub. |
+| **Provider** | A name for a peer that registers as the owner of paths. It is not a field of the protocol. |
+| **Consumer** | A name for a peer that registers as a subscriber, reads, or calls owners. It is not a field of the protocol. A peer can be the two. |
+| **Datastore** | A named store of data that the hub owns. It has an optional schema. Requests address a datastore and a path. See [datastores.md](datastores.md). |
 | **Registration** | What a peer does at a path: `(datastore, path, roles)` and options. The operation `register` makes it, and it has a number, `reg` ("Registrations"). |
 | **Owner** | A registration with the role `owner`, and the peer that has it. The peer writes the data at the path and below it. |
 | **Provider ID** | The id of the peer that owns a path. |
-| **Priority** | Number that ranks the owners of the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS. |
+| **Priority** | Number that gives the order of `apply` between the owners that one change goes to. The higher value comes first. |
 | **Merged state** | What the hub holds per datastore: the union of all providers' data. |
 | **Subscription** | A registration with the role `subscriber`: a path (with wildcards) and options. Its peer is a **subscriber**. |
 | **Liveliness** | How the hub knows a peer is alive; see below. |
@@ -106,18 +106,13 @@ path: /sys/fan
 
 ### Datastore settings
 
-The **write permission** of a datastore tells who can change its content.
-
-| `write_permission` | Who can write | Also used here | Built |
-|---|---|---|---|
-| `owner` | only the peer that owns the path by a registration | the role `owner` of `register`, `event`, `call` | yes |
-| `any` | each permitted peer. If there is a lock, only the holder of the lock. The owner of a path does not write the data. It examines and applies the changes ("A change that the owners apply"). | `lock`, `unlock`, the role `owner` of `register`, `call` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit`, `discard` and `validate` are built ([candidate-design.md](candidate-design.md)). |
+The registrations of a datastore tell who can change a node, not a setting of the datastore
+([write-rule-design.md](write-rule-design.md), "The rule").
 
 | Setting | Values | Default | Rule |
 |---|---|---|---|
-| `write_permission` | `owner`, `any` | `owner` | |
 | `schema` | a schema name | none | [schema-datastore-design.md](schema-datastore-design.md) |
-| `validate` | `syntax`, `full` | `syntax` for `owner` and for a candidate, `full` for `any` | needs `schema` |
+| `validate` | `syntax`, `full` | `syntax` for a candidate. For the others `full`, but the state can break a constraint ([write-rule-design.md](write-rule-design.md)). | needs `schema`. A setting is for each write. |
 | `persist` | a directory | none | not for a candidate ([persist-design.md](persist-design.md)) |
 | `persist_content` | `all`, `config` | `all` | needs `persist`. `config` needs `schema`. |
 | `restore` | `current`, `stale` | `current` | needs `persist` |
@@ -130,7 +125,7 @@ A setting follows the datastore name of `yhub`, for example `-D NAME:schema=dev`
 options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore` (default
 `main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--io-threads` and `--persist-thread`
 ([hub-threads-design.md](hub-threads-design.md)), `--daemon`, `--pid-file`,
-`--log-file`, `--verbose`, `--preempt-grace`, `--refresh-min`
+`--log-file`, `--verbose`, `--refresh-min`
 ([pull-read-design.md](pull-read-design.md)), `--txn-timeout` ("A change that the owners
 apply") and the lease and heartbeat options. `yhub --help` shows all of them.
 
@@ -144,30 +139,30 @@ a lock or the registration of an owner ends.
 | read | `get`, `list_peers` | read content |
 | write | `edit` | change the stored content |
 | candidate | `commit`, `discard`, `validate` | apply or drop the candidate, or check a datastore |
-| lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
+| lock | `lock`, `unlock` | keep the other peers from changing a datastore (RFC 6241 §7.5, §7.6) |
 | registration | `register`, `unregister` | tell what the peer does at a path: it owns the path, it watches the content, or both ("Registrations"). No content changes, but `unregister` of an owner follows `on_lost`. |
 | refresh | `refresh` | the hub asks an owner for fresh data before it answers a `get` ([pull-read-design.md](pull-read-design.md)). Only the hub sends it. |
 | change | `check`, `apply` | the hub asks the owners of a path to examine a change or to apply it, before the datastore has it ("A change that the owners apply"). Only the hub sends them. |
 | library | `get_library`, `get_module` | give the YANG modules of the schemas of the hub, and their texts ([yang-library-design.md](yang-library-design.md)) |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
 
-| `op` | Parameters | `id` | Answer from | `write_permission` |
+| `op` | Parameters | `id` | Answer from | Datastore |
 |---|---|---|---|---|
-| `get` | `datastore`, `path`, `timeout_ms` | needed | hub | both |
+| `get` | `datastore`, `path`, `timeout_ms`, `content` | needed | hub | both |
 | `list_peers` | `name` | needed | hub | no datastore |
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version`, `before`, `timeout_ms` | optional | hub | both |
-| `register` | `reg`, `datastore`, `path`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
+| `register` | `reg`, `datastore`, `path` or `paths`, `roles`, `handles`, `priority`, `on_lost`, `refresh_ms`, `group`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
 | `unregister` | `reg` | optional | hub | both |
-| `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
+| `event` | `datastore`, `path`, `payload` | optional | hub | both |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | both |
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
-| `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | `owner` |
-| `lock`, `unlock` | `datastore` | needed | hub | `any` |
-| `check`, `apply` | `datastore`, `reg`, `path`, `timeout_ms`, `old`, `new` | needed | owner of the path, to the hub | `any`, with a schema |
-| `commit` | `datastore`, `timeout_ms` | needed | hub | `any` (a candidate) |
-| `discard` | `datastore` | needed | hub | `any` (a candidate) |
+| `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | both |
+| `lock`, `unlock` | `datastore` | needed | hub | both |
+| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `contents` | needed | owner of the path, to the hub | both |
+| `commit` | `datastore`, `timeout_ms` | needed | hub | a candidate |
+| `discard` | `datastore` | needed | hub | a candidate |
 | `validate` | `datastore` | needed | hub | both, with a schema |
 
 An `op` that the hub does not know gets the error code `unknown_op`.
@@ -193,8 +188,9 @@ edits:                  # all of them apply, or none
 | `remove` | none | delete the node if it exists | |
 | `none` | none | change nothing. The node must exist ([edit-tree-design.md](edit-tree-design.md)) | `missing` |
 
-In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
-them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
+An entry at a node that only its owner writes needs that owner as the sender
+([write-rule-design.md](write-rule-design.md), "The rule"). If one entry is refused, nothing
+changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
 An entry changes only the data of its owner. The data that another peer owns below the path
 stays ([write-ownership-design.md](write-ownership-design.md)).
 The operations are those of `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-design.md)).
@@ -210,7 +206,7 @@ the entries before it.
 | `create` | the error is `exists` if the node was there before the `edit` |
 | `delete` | the error is `missing` if the node was not there before the `edit`. If the node is there now, the hub deletes it. |
 | `none` | the error is `missing` if the node was not there before the `edit` |
-| `merge` | below an earlier `replace` entry of the same `edit`: the hub first writes back the data that was at the path before the `edit`, then it merges the payload. In an `owner` datastore, the data of another owner below the path stays as it is now. |
+| `merge` | below an earlier `replace` entry of the same `edit`: the hub first writes back the data that was at the path before the `edit`, then it merges the payload. The data of another owner below the path stays as it is now. |
 | `replace`, `remove` | no change |
 
 For example, `/sys/l[k=1]` exists. The entries are `replace /sys` with `{}` and `delete
@@ -269,7 +265,7 @@ then take 3 to 4 µs.
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
 | `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
 | `schema` | `digest`, `nodes`, `more` | the subset of the schema for the pattern, or a part of it, for a `register` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
-| `owner` | `datastore`, `path`, `state` | the state of an owner registration at its path: `first` (the peer owns the data) or `waiting` (another owner is before it) ([preempt-design.md](preempt-design.md)) | no |
+| `owner` | `datastore`, `path`, `state` | the state of an owner registration at its path: `first` (the peer owns the data) or `waiting` (another peer of its group is active) ([write-rule-design.md](write-rule-design.md), "Groups") | no |
 
 Each notification has `reg`, the number of its registration. The order for one
 subscription: `reply`, `schema` (if the registration asks for it), `change`,
@@ -364,28 +360,42 @@ priority: 10
 | Field | Values | For | Meaning |
 |---|---|---|---|
 | `reg` | a number | all | the number of the registration. Each notification of it has this number, and `unregister` takes it. |
+| `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. A subscriber gets the content and the changes of each path. For an owner, see below. |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
 | `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
-| `priority` | a number, default 0 | `owner` | the higher value owns the data ("Ownership") |
+| `priority` | a number, default 0 | `owner` | the higher value gets `apply` first. It does not choose the owner. |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
-| `preempt`, `restore` | `true`, `false` | `owner` | [preempt-design.md](preempt-design.md) |
 | `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
+| `group` | a name | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
 | `initial` | `true` (default), `false` | `subscriber` | send the content of now first |
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
 | `schema` | a digest | `subscriber` | [peer-schema-design.md](peer-schema-design.md) |
 
-- With `owner`, the path is one fixed path. The peer has the handshake role provider (`denied`
-  if not).
-- In a datastore with the write permission `owner`, the owner writes the data at its path. In a
-  datastore with the write permission `any`, each peer writes the data. The owner there answers
-  `call`, `check` and `apply`. It gets no notice `owner`, and its end changes no data.
+- Each peer can register as an owner. With `owner`, a path names its node and all below it.
+- An owner can have more than one path, and `*` and `[key=*]` in a path, with each handle and
+  each field of an owner, with a schema or without one. Such a registration can have the
+  role `subscriber` too. `**`, two paths that can match the same node, and a path that the schema
+  does not have are `bad_value`. The owner owns the nodes that its paths match: it writes
+  their state, `on_lost` is for each of them, and a `get` at them asks it for fresh data.
+  For a change it gets only the nodes that its paths match and that change ("A change that
+  the owners apply").
+- The owner with the most exact path owns a node. A fixed step comes before a pattern step:
+  `/ports/port[name=p1]` comes before `/ports/port[name=*]`. Then the longer path comes
+  first.
+- A `call` goes to one owner. Only an owner with `call` in `handles` takes part. An owner
+  without `call` hides no other owner: with an owner of `/a/b` without `call`, a call at
+  `/a/b/x` goes to the owner of `/a` that has `call`. If no owner at or above the path has
+  `call`, the answer is `no_owner`.
+- Of the owners that take part, the one with the most exact path gets the call. A fixed step
+  comes before a pattern step: `/ports/port[name=p1]` comes before `/ports/port[name=*]`.
+  Then the longer path comes first: `/ports/port[name=*]` comes before `/ports`. Then the
+  higher `priority`.
+- An owner registration that waits takes no part in a `call`.
+- The owner of a state node writes it. Each peer writes a configuration node, and its owner
+  answers `check` and `apply` ([write-rule-design.md](write-rule-design.md), "The rule").
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
-- A `call` goes to the first owner of the path, and only if it has `call` in `handles`. If it
-  does not, the answer is `no_owner`, also when an owner that waits has `call`. The owner of
-  a path is the owner with the longest path at or above it. So an owner of `/a/b` without `call`
-  hides an owner of `/a` with `call` from a call at `/a/b/x`. A `get` asks only an owner with
-  `refresh` in `handles` for fresh data.
+- A `get` asks only an owner with `refresh` in `handles` for fresh data.
 - In a `call` or a `refresh` to an owner, the hub writes `reg`: the registration of that owner.
   The hub does not use a `reg` that a requester writes.
 - `unregister` with `reg` ends the registration. For an owner, the hub follows `on_lost`.
@@ -396,20 +406,22 @@ answers `bad_value` to a `register` in these cases:
 
 - The peer has a registration with this `reg`.
 - The peer owns the path with another registration.
-- `owner` with a pattern.
-- `handles`, `priority`, `on_lost`, `preempt`, `restore` or `refresh_ms` without `owner`.
+- `owner` with `**` in a path, with two paths that can match one node, or with a path that
+  the schema does not have.
+- A path of a subscriber that is not a pattern, or that the schema does not have.
+- `handles`, `priority`, `on_lost` or `refresh_ms` without `owner`.
 - `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
   `refresh_ms: 0`.
-- `check` or `apply` in `handles` in a datastore without a schema, or with the write permission
-  `owner`.
-- `refresh` in `handles`, `refresh_ms`, `on_lost` or `preempt: false` in a datastore with the
-  write permission `any`. The hub accepts `restore` there and does nothing with it, because a
-  peer that connects again sets it.
 - `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
+
+One path has the owner registrations of one group only. The hub answers `denied` to an owner
+registration at a path that a peer of another group owns. A peer without `group` is a group
+of its own. A longer or more exact path is a different path
+([write-rule-design.md](write-rule-design.md)).
 
 ## A change that the owners apply
 
-In a datastore with the write permission `any` and a schema, the owners of a path examine and
+In a datastore with a schema, the owners of a path examine and
 apply a change before the datastore has it. The reasons are in
 [transaction-design.md](transaction-design.md) and in
 [change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
@@ -424,40 +436,68 @@ op: apply               # or check
 from: yhub
 datastore: running
 reg: 1                  # the registration of the owner
-path: /if:interfaces    # the path of the registration
 timeout_ms: 4000
-old:                    # the content at the path before the change
-  interface: !ydb!list:name
-    - {name: eth0, mtu: 1500}
-    - {name: eth1, mtu: 1500}
-new:                    # the content at the path after the change
-  interface: !ydb!list:name
-    - {name: eth0, mtu: 9000, enabled: true}
+contents:               # the nodes of the registration that change
+  - path: /if:interfaces
+    old:                # the content of the node before the change
+      interface: !ydb!list:name
+        - {name: eth0, mtu: 1500}
+        - {name: eth1, mtu: 1500}
+    new:                # the content of the node after the change
+      interface: !ydb!list:name
+        - {name: eth0, mtu: 9000, enabled: true}
 ```
 
-| Field | Meaning |
+An owner with the paths `/if:interfaces/interface[name=*]/mtu` and
+`/if:interfaces/interface[name=*]/ospf` gets this for a change of two interfaces:
+
+```yaml
+contents:
+  - path: "/if:interfaces/interface[name=eth0]/mtu"
+    old: 1500
+    new: 9000
+  - path: "/if:interfaces/interface[name=eth1]/ospf"
+    new: !ydb!presence {area: 0}
+```
+
+| Field of an entry of `contents` | Meaning |
 |---|---|
-| `path` | the path of the registration, in the form of a notice. `old` and `new` are the content at this path. |
-| `old` | the content before the change. Missing if the path had no content. |
-| `new` | the content after the change. Missing if the path has no content after it. |
+| `path` | the path of one node, without a pattern, in the form of a notice |
+| `old` | the content of the node before the change. Missing if the node had no content. |
+| `new` | the content of the node after the change. Missing if the node has no content after it. |
+
+- `contents` has one entry for each node that a path of the registration matches and whose
+  content changes. A registration with one path without a pattern gets one entry. A request has
+  one entry at least.
+- The content of a node is the node and all below it. An owner of a list entry gets the whole
+  entry, also the members that did not change. An owner of a leaf gets only the leaf.
+- The order of the entries is the order of the paths of the registration. For one path, the
+  nodes of the new content come first, then the nodes that only the old content has.
+- `*` matches each member of a container and each entry of a list. It does not match the values
+  of a leaf-list: the leaf-list is the node.
 
 - `check` asks the owner to examine the change. `apply` asks it to apply the change. An owner
-  with `check` and `apply` gets the two contents in each of the two requests.
-- To take a change back, the hub sends `apply` with a new `id` and with `old` and `new` the other
-  way. There is no other request and no mark for it. An owner needs no memory of a change.
+  with `check` and `apply` gets the same entries in each of the two requests.
+- To take a change back, the hub sends `apply` with a new `id` and with `old` and `new` of each
+  entry the other way. There is no other request and no mark for it. An owner needs no memory of a change.
 - The two contents have the values that the datastore has. A leaf with the value of its default
   is there only if the datastore holds it.
 - A container without presence that has no members is no content, and so is a list or a
   leaf-list without entries. The two contents do not have them, at each level.
 - A member has the name of its module (`module:name`) if the node above it is of another module,
-  and at the first level below `/`. So a path that a program makes from the names is in the
-  form of a notice.
+  and at the first level below `/`. `Peer` makes the paths of the list of differences from
+  these names, so the paths are in the form of a notice. The name of the module is a mark as a
+  tag is: `Peer` removes it from the content that the program gets. So `old` and `new` of a
+  program have the names that a `get` gives.
 - The hub puts the tags of the schema into the two contents ("YAML tags"): the tags of a list
   and of a leaf-list, and `!ydb!presence` on a container with presence. Only `check` and `apply`
   have the tag `!ydb!presence`. In an `edit` it is `bad_request`.
 
-Who takes part: each owner registration with `check` or `apply` in `handles` whose path is at,
-above or below a path of the entries of the `edit`, and whose two contents are not equal. The
+Who takes part: each owner registration with `check` or `apply` in `handles` that has one node
+at least whose two contents are not equal. A registration with paths and a registration with
+one path at the same node each take part, in the order of `priority`. The content of a node
+for an owner does not have the parts below it that a peer of another group owns: a change
+goes to the owner of the node that changes ([write-rule-design.md](write-rule-design.md)). The
 peer that sends the change takes no part. If no owner takes part, the `edit` works as it does
 without owners, with the same messages.
 
@@ -492,9 +532,10 @@ The order of one change:
 - The change does not stop when the connection of the client ends. No reply goes out.
 - A reply that comes after the end of the change is dropped.
 
-`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`: `old`
-and `new` as YAML without tags, and `changes`, the list of differences of the two. `Peer` makes
-the list from the tags, without a schema. The program answers with `Peer::respond` or
+`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`:
+`contents`, a list of `ChangeContent` with `path`, and `old` and `new` as YAML without tags,
+and `changes`, the list of differences of all the nodes. `Peer` makes the list from the tags,
+without a schema. `Registration::more_paths` gives the paths after the first one. The program answers with `Peer::respond` or
 `Peer::respond_error`.
 
 The list of differences (`changes`, a list of `Delta`):
@@ -515,30 +556,27 @@ The list of differences (`changes`, a list of `Delta`):
   an upper node before a lower node. The nodes of one level come in the order of their names,
   not in the order of the schema.
 
-`ypeer apply PATH COMMAND [--check COMMAND]` runs a command for each request. The input of the
-command is YAML with `old` and `new`, without tags.
+`ypeer apply PATH... COMMAND [--check COMMAND]` runs a command for each request. The last
+argument is the command, and each argument before it is a path. The input of the command is a
+YAML list with `path`, `old` and `new` for each node, without tags.
 
 ## Ownership
 
 - The owner of a node is decided by the owner registrations that cover it. **Longest prefix
   wins**: if P1 owns `/a` and P2 owns `/a/b`, then `/a/b/**` belongs to P2 and the rest of `/a`
   to P1.
-  (Decided.)
-- Several providers may register as owner of the **same path**. The one with the highest priority among the
-  alive ones owns it, as DDS `OWNERSHIP` `EXCLUSIVE` does; the owner changes when an owner
-  with a higher priority registers, or when the owner is lost. (Decided; DDS behavior
-  taken from vendor documentation, not from the OMG text.)
-- An owner that a peer registers again after a loss, with `preempt: false`, waits behind each
-  other owner of its path ([preempt-design.md](preempt-design.md)).
-- Equal priorities: the owner that registered first keeps ownership; later ones queue behind
-  it in order and take over in that order when the owner is lost. (My call: the owner does not flap.
-  DDS breaks ties differently, by writer GUID as far as I know; not read in the OMG text.)
+  (Decided.) With a pattern in a path, the most exact path wins ("Registrations").
+- The peers of one group can register as owner of the **same path**. The peer of the group
+  that came first is active and owns the path. The others wait, and the next one by arrival
+  takes over when the active peer is lost. The priority does not choose the owner, and a peer
+  that comes back waits ([write-rule-design.md](write-rule-design.md), "Groups"). A peer of
+  another group at the same path is `denied`.
 - A write by a peer that does not own the node: the writer chooses with an option
   `reject` (the write fails with an error) or `ignore` (it is dropped, as DDS does).
   Default `reject`, because a silent drop hides mistakes. (Decided that it is optional; the
   default is my call.)
-- In an `owner` datastore a consumer changes nothing. It asks the owner with `call`. A peer
-  that wants to write there is a provider. (Decided.)
+- A peer that is not the owner of a state node does not change it. It asks the owner with
+  `call`. (Decided.)
 
 ### Liveliness
 
@@ -567,8 +605,8 @@ the same owner at the same time. (My call, after the comparison with DDS below: 
 reader decides with the writer's `lease_duration`, the specification was ambiguous about it
 (OMG issue DDS15-332), and readers can disagree for a moment.)
 
-When a peer is lost, each of its owner registrations is **released**: the owner with the next
-priority on the same path takes over, and if there is none the path has no owner. What happens to the data the
+When a peer is lost, each of its owner registrations is **released**: the next peer of its
+group takes over, and if there is none the path has no owner. What happens to the data the
 lost provider wrote is the option `on_lost` of the registration: `remove` (delete it, subscribers see
 deletes), `stale` (keep it and mark it as stale) or `keep` (keep it, as today). Default
 `stale`. (The default is my call.) A consumer learns of a mark in three ways: the message `stale` when
@@ -801,10 +839,10 @@ requests in flight); it is my call and not backed by DDS.
 
 ## The hub and its datastores
 
-- The hub owns any number of datastores. A datastore has a name, a write permission and an
+- The hub owns any number of datastores. A datastore has a name and an
   optional schema. A schema is a named set of YANG modules. Several datastores can use one
   schema.
-- The write permission and the other settings are in "Datastore settings".
+- The settings are in "Datastore settings".
 - Requests carry the datastore name in the field `datastore`. The path is the plain path of
   the data. Decision D1 of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack.
 
@@ -1043,9 +1081,6 @@ proto:
   min: 1
   max: 1
 name: fan-agent          # logical name
-roles:
-  - provider
-  - consumer
 codecs:                  # in order of preference
   - yaml
 lease_ms: 10000          # a message at least this often, else the peer is lost
@@ -1069,22 +1104,18 @@ hub:
   state: active          # or standby (redundancy, open)
 datastores:
   - name: main
-    write_permission: owner
     content: all
     message_defaults: keep
   - name: running
-    write_permission: any
     schema: device       # optional; the key is absent for a schemaless datastore
     content: config      # `all` or `config`
     message_defaults: keep # `keep` or `add`
   - name: candidate
-    write_permission: any
     schema: device
     content: config
     message_defaults: keep
     commit_to: running   # optional: this datastore is a candidate
   - name: operational
-    write_permission: owner
     schema: device
     content: all
     message_defaults: keep
@@ -1116,8 +1147,8 @@ is a later step. A version mismatch gets `error` with `unsupported_version` and 
 Rules (my call): `hello` must be the first message and arrive within 5 seconds, else the
 hub closes; before `welcome` a small fixed frame limit applies (for example 64 KiB), after it
 `max_frame`; unknown fields are ignored and a version only adds fields; after the handshake
-an unknown message type is answered with an `error` and the connection stays open. A peer that
-writes declares the `provider` role.
+an unknown message type is answered with an `error` and the connection stays open. A `hello` names no role:
+the registrations of a peer say what it does.
 
 ### Peers: names, ids and peer information (owner's direction, 2026-12-11)
 
@@ -1132,9 +1163,24 @@ writes declares the `provider` role.
   - Names are **not unique**: peers that provide the same function use the same name. The id
     is the unique key; a lookup by name returns every match; addressing a peer by name works
     only when exactly one matches, else the error `ambiguous` (the error name is my call).
-  - A lookup returns the id, name, roles, transport kind, address and the transport's peer
+  - A lookup returns the id, name, transport kind, address and the transport's peer
     information, and **every peer may see all of it** for now (local trust). Who may see
     credentials belongs to authorization, which is open.
+  - A lookup also returns the registrations of each peer, in the order of their numbers. They
+    say what the peer does. Each one has `reg`, `datastore`, `paths` and `roles`. A
+    registration with the role `owner` also has `priority`, and `handles` if it has one.
+
+    ```yaml
+    peers:
+      - id: fan-agent.7f3a
+        name: fan-agent
+        transport: unix
+        info: {pid: "4211", uid: "1000"}
+        registrations:
+          - {reg: 1, datastore: operational, paths: [/fans], roles: [owner], handles: [call], priority: 0}
+          - {reg: 2, datastore: running, paths: ["/fans/fan[name=*]/speed"], roles: [owner], handles: [apply], priority: 0}
+          - {reg: 3, datastore: running, paths: ["/system/**"], roles: [subscriber]}
+    ```
 - **Open:** how a peer addresses another by name or id (a `to` field on a request). The current
   requests address a path, whose owner is found by its registration.
 
@@ -1145,7 +1191,7 @@ specifications (which are not in `docs/standards/`):
 
 | System | Used here for |
 |---|---|
-| DDS `OWNERSHIP`, `OWNERSHIP_STRENGTH`, liveliness | owners of one path ranked by priority (DDS: strength); losing ownership when liveliness is lost |
+| DDS `OWNERSHIP`, liveliness | one owner of a path at a time; losing ownership when liveliness is lost |
 | Zenoh `LinkUnicast`, `EndPoint` (`locator[#config]`) | channel properties (`is_streamed`, MTU, locators) and the address form with options |
 | NATS slow-consumer handling (`max_pending`, `write_deadline`) | a limit on a peer's send queue, the peer is disconnected when it is exceeded (see Backpressure) |
 | the original libydb (`docs/original-libydb.md`, section 1) | confirmation of requests only, wait events with parent and child counting for `sync` to many remotes, a latency allowance on relayed time outs |
@@ -1162,7 +1208,7 @@ specifications (which are not in `docs/standards/`):
 |---|---|
 | Hub holds merged state; providers own paths; consumers watch paths | owner |
 | The owner with the longest prefix wins | owner |
-| Owners of the same path allowed, ranked by priority (DDS style, where it is called strength) | owner |
+| Owners of the same path allowed for the peers of one group. The first peer is active. | owner (2026-12-23) |
 | Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
 | `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
@@ -1181,7 +1227,7 @@ specifications (which are not in `docs/standards/`):
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
 | `max_frame` default 16 MiB, at most 32 MiB | owner, 2026-12-13. The values are not measured. |
-| Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
+| Handshake fields (`proto` range, `codecs`, `lease_ms`, `max_frame`, `features`) | my call |
 | Hub issues `peer_id`; no session resume; `auth` reserved | my call |
 | Participants have a name, the hub issues the id, peers can be found by name; the transport's peer information (e.g. `SO_PEERCRED`) goes to the hub and differs by transport | owner, 2026-12-11; names not unique, lookup shows everything to every peer; addressing by name open |
 | Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
@@ -1218,7 +1264,7 @@ specifications (which are not in `docs/standards/`):
   An index of local names would remove this cost. Do it if such a mapping is large.
 - **Undo of an edit:** a sequence, a root `edit` and a path that the walk cannot follow are
   noted as a whole. Review this when a schema gives lists an order (O1 of [datastores.md](datastores.md)).
-- **Owners:** one concrete path (no wildcards), providers only (`denied` otherwise). An edit at `P` is refused (`not_owner`) if `P` has no owner or
+- **Owners:** one concrete path (no wildcards). An edit at `P` is refused (`not_owner`) if `P` has no owner or
   another peer owns it. With `on_not_owner: ignore` it is dropped and acknowledged. Data
   that another peer owns below `P` stays, and an edit that changes it is refused
   ([write-ownership-design.md](write-ownership-design.md)). An event at `P` is refused
@@ -1249,7 +1295,7 @@ specifications (which are not in `docs/standards/`):
   default) before the handshake too; the 64 KiB limit before the handshake is checked after the
   frame is read, so it does not yet bound memory.
 - **Peers:** the operation `list_peers` lists every peer (or those with a name) with transport
-  information; there is no addressing of a peer by name or id (`to`) yet.
+  information and its registrations. A peer cannot subscribe to the list. There is no addressing of a peer by name or id (`to`) yet.
 - **Daemon:** `--daemon` forks after the sockets are bound (address errors reach the
   terminal), `setsid`, stdio to `/dev/null`, `chdir /`; no second fork, no privilege drop, no
   `systemd` notification. The hub id (`hub.<pid>`) is made before the fork, so it shows the
@@ -1287,9 +1333,9 @@ specifications (which are not in `docs/standards/`):
 
 Everything else below is open.
 
-- **Datastore settings:** the operations `copy` and `union_replace` of an `any` datastore, and an operation that lists the datastores (like gNMI
+- **Datastore settings:** the operations `copy` and `union_replace` of a datastore, and an operation that lists the datastores (like gNMI
   `Capabilities`) are not built.
-- **Events in an `any` datastore:** not decided. No replay: a subscriber that comes later does
+- **Events:** no replay: a subscriber that comes later does
   not get an event. Decide this with `netconfd`, after RFC 5277 and RFC 8639 are read.
 - **`mid` and `re`** belong to the message layer. Only `ping` has `mid`.
 - **Redundancy:** not built. The open decisions are in "Remaining work" of

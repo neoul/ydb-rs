@@ -341,7 +341,7 @@ impl Worker {
                 return true;
             }
             let arrived = match active {
-                true => Arrived::Read(read_message(&m, limit)),
+                true => Arrived::Read(Box::new(read_message(&m, limit))),
                 false => Arrived::Bytes(m),
             };
             if !self.give(Event::Arrived(conn, Box::new(arrived))) {

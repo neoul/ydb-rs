@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use ydb::{DatastoreSpec, HubOptions, HubServer, SchemaSpec};
 
 const MODULE: &str = "module s { namespace \"urn:s\"; prefix s;
-  container sys { leaf host { type string; } } }";
+  container sys { leaf host { type string; } leaf note { type string; } } }";
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -36,7 +36,7 @@ impl Hub {
             schema: Some("s".into()),
             content: Some("config".into()),
             commit_to: commit_to.map(str::to_owned),
-            ..DatastoreSpec::any(name)
+            ..DatastoreSpec::new(name)
         };
         let mut server = HubServer::new(HubOptions {
             schemas: vec![SchemaSpec {
@@ -45,13 +45,12 @@ impl Hub {
                 search: vec![],
             }],
             datastores: vec![
-                DatastoreSpec::owner("main"),
-                DatastoreSpec::any("shared"),
+                DatastoreSpec::new("main"),
+                DatastoreSpec::new("shared"),
                 config("running", None),
                 config("candidate", Some("running")),
             ],
             // a test starts the hub again and needs an owner registration that waits at once
-            preempt_grace_ms: 0,
             ..HubOptions::default()
         })
         .unwrap();

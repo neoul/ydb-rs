@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 11
+#define YDBX_ABI_VERSION 12
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -32,17 +32,14 @@ extern "C" {
 /* The requests that an owner answers. */
 #define YDBX_HANDLE_CALL 1u    /* YDBX_EVENT_CALL: a call at the path or below it */
 #define YDBX_HANDLE_REFRESH 2u /* YDBX_EVENT_REFRESH: fresh data before a get */
-/* The two below are for a datastore that each peer writes and that has a schema
- * (docs/transaction-design.md). The owner gets a change at its path before the datastore has it. */
+/* The two below: the owner gets a change of another peer at its path before the datastore
+ * has it (docs/transaction-design.md). In a datastore without a schema, the other peers
+ * write at the path of an owner only if it has one of the two (docs/write-rule-design.md). */
 #define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
 #define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
 /* flags of a registration */
-#define YDBX_REG_LOCAL 2u      /* a subscriber keeps the data in the peer, for ydbx_read */
-#define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now (not with YDBX_REG_LOCAL) */
-/* The owner that the peer registers again after a loss does not take the path from an owner
- * that is alive. The flag is only about a registration that the peer makes again. A hub that
- * started a short time ago (10 s, its option preempt_grace_ms) follows the priority. */
-#define YDBX_REG_NO_PREEMPT 8u
+#define YDBX_REG_NO_LOCAL 2u   /* a subscriber does not keep the data in the peer */
+#define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now, and keeps no data */
 
 typedef struct ydbx_peer ydbx_peer;
 
@@ -69,11 +66,20 @@ typedef struct ydbx_registration {
     /* An owner: what the hub does with the data when the owner is lost. "stale", "remove",
      * "keep", or NULL for "stale". */
     const char *on_lost;
-    uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_LOCAL, YDBX_REG_NO_PREEMPT */
+    uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_NO_LOCAL */
     /* With YDBX_HANDLE_REFRESH: a get asks the owner for fresh data at most once in this
      * time (docs/pull-read-design.md). An owner with YDBX_HANDLE_REFRESH must give it: with
      * 0 the hub answers bad_value. */
     uint64_t refresh_ms;
+    /* More paths of the registration. An owner can also have `[key=*]` and `*` in a path.
+     * It owns the nodes that its paths match, and for a change it gets only those that
+     * change (docs/register-design.md). A subscriber gets the changes of each path. */
+    const char *const *more_paths;
+    size_t more_path_count;
+    /* An owner: the peers with the same group are copies of one program. One path has the
+     * owners of one group only (docs/write-rule-design.md). NULL: the peer is a group of its
+     * own. */
+    const char *group;
 } ydbx_registration;
 
 typedef enum {
@@ -104,8 +110,6 @@ typedef struct {
 
 typedef struct {
     const char *name;
-    int provider;
-    int consumer;
     uint64_t lease_ms;           /* 0: the hub decides */
     uint32_t connect_timeout_ms; /* 0: 5000 */
     size_t max_frame;            /* 0: 16 MiB */
@@ -155,20 +159,29 @@ typedef enum {
      * path. Write it, then answer with ydbx_respond (yaml NULL) or ydbx_respond_error
      * (docs/pull-read-design.md). Only an owner with YDBX_HANDLE_REFRESH gets it. */
     YDBX_EVENT_REFRESH,
-    /* reg (of the owner), from, id, datastore, path, timeout_ms, old_yaml, new_yaml, deltas,
-     * delta_count: a change at the path of the owner, before the datastore has it. Say if
-     * the change is good, and change nothing: answer with ydbx_respond (yaml NULL) or
-     * ydbx_respond_error. Only an owner with YDBX_HANDLE_CHECK gets it
-     * (docs/transaction-design.md). */
+    /* reg (of the owner), from, id, datastore, path (the first path of the registration),
+     * timeout_ms, contents, content_count, deltas, delta_count: a change at the paths of
+     * the owner, before the datastore has it. Say if the change is good, and change
+     * nothing: answer with ydbx_respond (yaml NULL) or ydbx_respond_error. Only an owner
+     * with YDBX_HANDLE_CHECK gets it (docs/transaction-design.md). */
     YDBX_EVENT_CHECK,
     /* The members of YDBX_EVENT_CHECK. Apply the change, then answer. An error answer stops
      * the change for all the owners. If the change fails at another owner, the hub takes it
-     * back: the owner gets a second event with old_yaml and new_yaml the other way. Only an
+     * back: the owner gets a second event with old_yaml and new_yaml of each node the other
+     * way. Only an
      * owner with YDBX_HANDLE_APPLY gets it. */
     YDBX_EVENT_APPLY
 } ydbx_event_kind;
 
 struct ydbx_reply;
+
+/* One node of a change: its path, and its content before and after the change. NULL is no
+ * content. */
+typedef struct {
+    const char *path;
+    const char *old_yaml;
+    const char *new_yaml;
+} ydbx_change_content;
 
 typedef struct {
     ydbx_event_kind kind;
@@ -187,11 +200,11 @@ typedef struct {
      * and the next part comes after it. The change is complete with the first event that
      * has 0 here. */
     int more;
-    /* YDBX_EVENT_CHECK and YDBX_EVENT_APPLY: the content at the path of the registration
-     * before and after the change. NULL is no content. Then the differences of the two,
-     * which the library computes. */
-    const char *old_yaml;
-    const char *new_yaml;
+    /* YDBX_EVENT_CHECK and YDBX_EVENT_APPLY: the nodes that the paths of the registration
+     * match and that change. A registration with one path without a pattern gives one
+     * node. Then the differences of all the nodes, which the library computes. */
+    const ydbx_change_content *contents;
+    size_t content_count;
     const ydbx_delta *deltas;
     size_t delta_count;
 } ydbx_event;
@@ -203,7 +216,6 @@ typedef struct {
 
 typedef struct {
     const char *name;
-    const char *write_permission; /* "owner" or "any" */
     const char *schema;           /* NULL: no schema */
     const char *content;          /* "all" or "config" */
     const char *config_from;      /* NULL if not set */
@@ -221,14 +233,25 @@ typedef struct {
     const char *value;
 } ydbx_pair;
 
+/* One registration of a peer, as the hub lists it. */
+typedef struct {
+    uint64_t reg;
+    const char *datastore;
+    const char *const *paths; /* one path, or the paths of an owner with more than one */
+    size_t path_count;
+    uint32_t roles;   /* YDBX_ROLE_SUBSCRIBER | YDBX_ROLE_OWNER */
+    uint32_t handles; /* YDBX_HANDLE_*: the requests that the owner answers */
+    int64_t priority; /* of the owner. 0 without the role owner */
+} ydbx_registration_summary;
+
 typedef struct {
     const char *id;
     const char *name;
-    const char *const *roles;
-    size_t role_count;
     const char *transport;
     const ydbx_pair *info;
     size_t info_count;
+    const ydbx_registration_summary *registrations; /* what the peer does */
+    size_t registration_count;
 } ydbx_peer_summary;
 
 typedef struct {
@@ -242,7 +265,7 @@ uint32_t ydbx_abi_version(void);
 /* The last failure of this thread, or NULL. Valid until the next call with a status. */
 const ydbx_error *ydbx_last_error(void);
 
-/* Set the defaults: a provider and consumer called `name`. */
+/* Set the defaults: a peer called `name`. */
 void ydbx_options_init(ydbx_options *opts, const char *name);
 
 /* ===== Connect and close. ydbx_connect waits up to the connect timeout. ydbx_close writes
@@ -263,7 +286,7 @@ const char *ydbx_id(const ydbx_peer *peer);
 const char *ydbx_hub_id(const ydbx_peer *peer);
 uint64_t ydbx_lease_ms(const ydbx_peer *peer);
 ydbx_status ydbx_get_datastores(ydbx_peer *peer, ydbx_datastores **out);
-/* Read the data that the peer keeps at `path` (see YDBX_REG_LOCAL). No message goes to the
+/* Read the data that the peer keeps at `path` (see ydbx_register). No message goes to the
  * hub. It is YDBX_INVALID if no local registration has the path. `version` is empty. Free
  * `*out` with ydbx_content_free. */
 ydbx_status ydbx_read(ydbx_peer *peer, const char *datastore, const char *path,
@@ -277,9 +300,9 @@ ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydb
 /* Register at `path`. `*reg` gets the number of the registration: it tags the events of
  * the registration, and ydbx_unregister takes it. With YDBX_ROLE_OWNER, the peer writes the
  * data at `path` and below it. With YDBX_ROLE_SUBSCRIBER and the flags 0, the content of
- * now comes first, then the event of kind synced. With YDBX_REG_LOCAL, the peer also keeps
- * the data: it keeps only what the pattern matches, and two local registrations must not be
- * able to have the same data. */
+ * now comes first, then the event of kind synced. The peer also keeps the data, for
+ * ydbx_read: it keeps only what the pattern matches. With YDBX_REG_NO_LOCAL or
+ * YDBX_REG_NO_INITIAL, it keeps nothing. */
 ydbx_status ydbx_register(ydbx_peer *peer, const char *datastore, const char *path,
                           const ydbx_registration *registration, uint64_t *reg);
 /* End a registration. What happens to the data of an owner is its on_lost. */

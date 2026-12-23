@@ -24,7 +24,7 @@ class EventTest(HubTest):
         p, ui = self.peer("p"), self.peer("ui")
         p.register("main", "/x", owner=True, handles=["call"])
         with self.assertRaises(ydbx.Remote):
-            ui.register("main", "bad", subscriber=True)
+            ui.register("main", "bad", subscriber=True, local=False)
         sub = ui.register("main", "/x/**", subscriber=True)
         self.assertEqual(self.next(ui, "synced").reg, sub)
         self.assertEqual(select.select([ui], [], [], 0.1)[0], [])

@@ -81,8 +81,8 @@ func TestDatastoresAndPeers(t *testing.T) {
 	}
 	peers, err := p.ListPeers("go")
 	ok(t, err)
-	if len(peers) != 1 || peers[0].ID != p.ID() || len(peers[0].Roles) != 2 ||
-		peers[0].Info["pid"] == "" {
+	if len(peers) != 1 || peers[0].ID != p.ID() ||
+		peers[0].Info["pid"] == "" || len(peers[0].Registrations) != 0 {
 		t.Fatalf("%+v", peers)
 	}
 	none, err := p.ListPeers("nobody")
@@ -95,15 +95,29 @@ func TestDatastoresAndPeers(t *testing.T) {
 }
 
 func TestMergeGetAndClaim(t *testing.T) {
-	p := startHub(t).peer(t, "go")
-	e := refused(t, p.Merge("main", "/x", "1"), ydbx.ErrRemote, "not_owner")
-	if e.ErrorPath != "/x" || !strings.Contains(e.Error(), "not_owner") {
+	h := startHub(t)
+	p := h.peer(t, "go")
+	// a path without an owner is open, and the path of another owner is not
+	holder := h.peer(t, "holder")
+	_, err := holder.Register("main", "/held", ydbx.Registration{Owner: true})
+	ok(t, err)
+	e := refused(t, p.Merge("main", "/held", "1"), ydbx.ErrRemote, "not_owner")
+	if e.ErrorPath != "/held" || !strings.Contains(e.Error(), "not_owner") {
 		t.Fatalf("%+v", e)
 	}
-	ok(t, p.Merge("main", "/x", "1", ydbx.IgnoreNotOwner()))
-	_, err := p.Register("main", "/x", ydbx.Registration{Owner: true, OnLost: ydbx.OnLost(9)})
+	ok(t, p.Merge("main", "/held", "1", ydbx.IgnoreNotOwner()))
+	refused(t, p.Remove("main", "/held"), ydbx.ErrRemote, "not_owner")
+	_, err = p.Register("main", "/x", ydbx.Registration{Owner: true, OnLost: ydbx.OnLost(9)})
 	refused(t, err, ydbx.ErrInvalid, "")
 	own := register(t, p, "/x", asOwner())
+	peers, err := p.ListPeers("go")
+	ok(t, err)
+	regs := peers[0].Registrations
+	if len(regs) != 1 || regs[0].Reg != own || regs[0].Datastore != "main" ||
+		len(regs[0].Paths) != 1 || regs[0].Paths[0] != "/x" || regs[0].Subscriber ||
+		!regs[0].Owner || len(regs[0].Handles) != 1 || regs[0].Handles[0] != ydbx.HandleCall {
+		t.Fatalf("%+v", regs)
+	}
 	ok(t, p.Merge("main", "/x/y", "text with 한글"))
 	c, err := p.Get("main", "/x/y")
 	ok(t, err)
@@ -147,7 +161,6 @@ func TestEditDeleteAndRemove(t *testing.T) {
 	ok(t, p.Delete("main", "/x/a"))
 	refused(t, p.Delete("main", "/x/a"), ydbx.ErrRemote, "missing")
 	ok(t, p.Remove("main", "/x/a"))
-	refused(t, p.Remove("main", "/other"), ydbx.ErrRemote, "not_owner")
 }
 
 func TestLockAndCandidate(t *testing.T) {

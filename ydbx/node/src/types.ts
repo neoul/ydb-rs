@@ -1,7 +1,7 @@
 export type OnLost = "remove" | "stale" | "keep";
 // A request that an owner answers: an event of the kind "call", "refresh", "check" or
-// "apply". "check" and "apply" are for a datastore that each peer writes and that has a
-// schema (docs/transaction-design.md).
+// "apply". With "check" and "apply", the owner gets a change of another peer at its path
+// before the datastore has it (docs/transaction-design.md, docs/write-rule-design.md).
 export type Handle = "call" | "refresh" | "check" | "apply";
 // The state of an owner at its path: it waits behind another owner, or it is the first.
 export type OwnerState = "waiting" | "first";
@@ -19,16 +19,20 @@ export interface Registration {
   priority?: number;
   // What the hub does with the data of a lost owner. Default "stale".
   onLost?: OnLost;
-  // False: the owner that the peer registers again after a loss does not take the path
-  // from an owner that is alive. An event of the kind "owner" tells the state. A hub that
-  // started a short time ago follows the priority (YDBX_REG_NO_PREEMPT of ydbx.h).
-  preempt?: boolean;
   // With the handle "refresh": a get asks the owner for fresh data at most once in this
   // time (docs/pull-read-design.md). An owner with "refresh" must give it (1 or more).
   refreshMs?: number;
+  // More paths of the registration. An owner can also have `[key=*]` and `*` in a path. It
+  // owns the nodes that its paths match, and for a change it gets only those that change
+  // (docs/register-design.md). A subscriber gets the changes of each path.
+  morePaths?: string[];
+  // An owner: the peers with the same group are copies of one program. One path has the
+  // owners of one group only. Without it, the peer is a group of its own.
+  group?: string;
   // A subscriber: the content of now comes first, then "synced". Default true.
   initial?: boolean;
-  // A subscriber: the peer keeps what the pattern matches, for read().
+  // A subscriber with `initial`: the peer keeps what the pattern matches, for read().
+  // Default true.
   local?: boolean;
 }
 /** "none" changes nothing, and the node must exist (RFC 6241 §7.2). */
@@ -71,8 +75,6 @@ export const ERROR_KINDS: readonly ErrorKind[] = [
 ];
 
 export interface Options {
-  provider?: boolean; // default true
-  consumer?: boolean; // default true
   leaseMs?: number; // 0: the hub decides
   connectTimeoutMs?: number; // 0: 5000
   maxFrame?: number; // 0: 16 MiB
@@ -100,6 +102,14 @@ export interface Delta {
   path: string; // the full path of the entry
   old: string | null; // the value before the change. null for "created"
   new: string | null; // the value after the change. null for "deleted"
+}
+
+// One node of a change that an owner examines or applies, with its content before and
+// after the change. null is no content.
+export interface ChangeContent {
+  path: string;
+  old: string | null;
+  new: string | null;
 }
 
 export interface Change {
@@ -134,17 +144,16 @@ export interface Event {
   // and the next part comes after it. The change is complete with the first event that
   // has false here.
   more: boolean;
-  // of the kinds "check" and "apply": the content at the path of the registration before
-  // and after the change (null is no content), and the differences of the two. If a change
-  // fails at another owner, a second "apply" has `old` and `new` the other way.
-  old: string | null;
-  new: string | null;
+  // of the kinds "check" and "apply": the nodes that the path of the registration matches
+  // and that change, and the differences of all the nodes. A path without a pattern gives
+  // one node. If a change fails at another owner, a second "apply" has `old` and `new` of
+  // each node the other way.
+  contents: ChangeContent[];
   changes: Delta[];
 }
 
 export interface Datastore {
   name: string;
-  writePermission: string;
   schema: string | null;
   content: string;
   configFrom: string | null;
@@ -152,12 +161,23 @@ export interface Datastore {
   commitTo: string | null;
 }
 
+// One registration of a peer, as `listPeers` gives it.
+export interface RegistrationSummary {
+  reg: number;
+  datastore: string;
+  paths: string[]; // one path, or the paths of an owner with more than one
+  subscriber: boolean;
+  owner: boolean;
+  handles: Handle[]; // the requests that the owner answers
+  priority: number; // of the owner. 0 without the role owner
+}
+
 export interface PeerSummary {
   id: string;
   name: string;
-  roles: string[];
   transport: string;
   info: Record<string, string>;
+  registrations: RegistrationSummary[];
 }
 
 // A failure as plain data, to cross the threads.

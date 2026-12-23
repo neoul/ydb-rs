@@ -23,6 +23,8 @@ struct Waiting {
     id: u64,
     datastore: String,
     path: Vec<String>,
+    /// The kind of the nodes that the `get` wants.
+    nodes: Nodes,
     deadline: Instant,
     /// The refreshes that did not end yet.
     left: Vec<u64>,
@@ -105,24 +107,33 @@ impl Refreshes {
 }
 
 impl Hub {
-    /// The owner registrations to ask for a `get` at `p`: the owner of `p`, and each owner of a
-    /// path
-    /// below it. Only an owner registration with `refresh_ms` that owns its path counts.
+    /// The owner registrations to ask for a `get` at `p`: the owner of `p`, and each owner
+    /// with a path below it. Only an owner registration with `refresh_ms` that does not
+    /// wait counts. An owner at or above `p` gets the path `p`. An owner below it gets the
+    /// part of its path before the first pattern step.
     fn refresh_targets(&self, datastore: &str, p: &[String]) -> Vec<Target> {
         let min = self.cfg.refresh_min_ms;
-        let mut owner_regs = Vec::new();
+        let mut owner_regs: Vec<(&owner_regs::OwnerReg, Vec<String>)> = Vec::new();
         if let Some(c) = self.owner_regs.owner(datastore, p) {
             owner_regs.push((c, p.to_vec()));
         }
         for c in self.owner_regs.below(datastore, p) {
-            let owns = self
-                .owner_regs
-                .owner(datastore, &c.path)
-                .is_some_and(|o| o.peer == c.peer && o.path == c.path);
-            if owns {
-                owner_regs.push((c, c.path.clone()));
+            for pattern in &c.paths {
+                let prefix = path::literal_prefix(pattern);
+                let at = match path::deeper(&prefix, p) {
+                    true => prefix,
+                    false if pattern.len() > p.len() && path::relevant(pattern, p) => p.to_vec(),
+                    false => continue,
+                };
+                let known = |o: &(&owner_regs::OwnerReg, Vec<String>)| {
+                    o.0.peer == c.peer && o.0.reg == c.reg && path::same_path(&o.1, &at)
+                };
+                if !owner_regs.iter().any(known) {
+                    owner_regs.push((c, at));
+                }
             }
         }
+        owner_regs.retain(|(c, _)| !c.waits);
         owner_regs
             .into_iter()
             .filter_map(|(c, path)| {
@@ -147,7 +158,7 @@ impl Hub {
         conn: u64,
         id: u64,
         datastore: &str,
-        p: &[String],
+        (p, nodes): (&[String], Nodes),
         deadline: Instant,
         now: Instant,
     ) -> bool {
@@ -177,6 +188,7 @@ impl Hub {
             id,
             datastore: datastore.to_owned(),
             path: p.to_vec(),
+            nodes,
             deadline,
             left,
             failed: Vec::new(),
@@ -271,7 +283,8 @@ impl Hub {
             .map(|p| self.shown(&w.datastore, p))
             .collect();
         paths.dedup();
-        self.send_content(out, w.conn, w.id, &w.datastore, &w.path, paths, now);
+        let at = (w.path.as_slice(), w.nodes);
+        self.send_content(out, w.conn, w.id, &w.datastore, at, paths, now);
     }
 
     /// Time passed: end the refreshes and the `get`s whose time is over.

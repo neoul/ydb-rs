@@ -36,7 +36,7 @@ class ReconnectTest(HubTest):
         p = self.peer("p", reconnect=True)
         self.assertTrue(p.connected)
         p.register("main", "/x", owner=True, handles=["call"])
-        p.register("main", "/x/**", subscriber=True, local=True)
+        p.register("main", "/x/**", subscriber=True)
         p.merge("main", "/x/if[name=e0]/mtu", "1500")
         self.stop_hub()
         self.wait(p, "lost")
@@ -54,11 +54,11 @@ class ReconnectTest(HubTest):
         self.assertTrue(p.id)
         self.assertIn("9000", p.get("main", "/x/if[name=e0]/mtu").yaml)
 
-    def test_an_owner_without_preempt_does_not_take_the_path_back(self):
+    def test_the_peer_of_a_group_that_connects_first_is_active(self):
         primary = self.peer("primary", reconnect=True)
         backup = self.peer("backup", reconnect=True)
-        primary.register("main", "/x", owner=True, priority=10, preempt=False)
-        backup.register("main", "/x", owner=True, priority=5)
+        primary.register("main", "/x", owner=True, priority=10, group="x")
+        backup.register("main", "/x", owner=True, priority=5, group="x")
         # the second owner learns that it waits
         told = self.wait(backup, "owner")
         self.assertEqual((told.state, told.datastore, told.path), ("waiting", "main", "/x"))

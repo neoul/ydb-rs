@@ -91,8 +91,8 @@ with a change of the settings only. So the choice between A and B can wait.
 
 | State | Kind | After a failover |
 |---|---|---|
-| `owner` datastores (`operational` and others) | soft | the providers connect again, register as owner again and write again |
-| `any` datastores (`running`) | hard | **the new hub reads the directory of the saved data** |
+| state nodes (`operational` and others) | soft | the providers connect again, register as owner again and write again |
+| configuration nodes (`running`) | hard | **the new hub reads the directory of the saved data** |
 | registrations (owners and subscriptions) | soft | the reconnect of each peer makes them again |
 | locks and `candidate` | state of a session | **dropped**. This is the same as the end of a NETCONF session. |
 | requests in flight | none | they end with `connection_lost` |

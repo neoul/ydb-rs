@@ -52,8 +52,8 @@ In the example, `/a/b` is the foreign part of a write of P1 at `/a`.
   P2 on `/a/b`, `delete /a` of P1 removes `/a/b/mine` too.
 - A sequence and a scalar have one owner as a whole. If another peer owns a path below
   such a node, the node is a foreign part.
-- The rule is for a datastore with the write permission `owner`. An `any` datastore has
-  no owner registrations.
+- With a schema, the rule is for the state nodes. A configuration node is a part of the peer
+  that writes it ([write-rule-design.md](write-rule-design.md)).
 - The rule of an event did not change (my call): the owner of the path sends it, and an
   owner registration of another peer below the path refuses it.
 

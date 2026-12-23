@@ -10,8 +10,9 @@ import (
 	ydbx "github.com/neoul/ydb-rs/ydbx/go"
 )
 
-// applier is an owner of /sys in `running` that answers its checks and applies in a
-// goroutine. It keeps what it got.
+// applier is an owner of a path in `running` that answers its checks and applies in a
+// goroutine. It keeps what it got. One path has the owners of one group only, so each owner
+// of a test has a path of its own.
 type applier struct {
 	peer   *ydbx.Peer
 	reg    uint64
@@ -23,9 +24,16 @@ type applier struct {
 
 func own(t *testing.T, h *hub, name string, priority int64, handles ...ydbx.Handle) *applier {
 	t.Helper()
+	return ownAt(t, h, name, []string{"/sys"}, priority, handles...)
+}
+
+// ownAt is an owner of paths: the first one is the path of the registration.
+func ownAt(t *testing.T, h *hub, name string, paths []string, priority int64,
+	handles ...ydbx.Handle) *applier {
+	t.Helper()
 	a := &applier{peer: h.peer(t, name)}
-	reg, err := a.peer.Register("running", "/sys",
-		ydbx.Registration{Owner: true, Handles: handles, Priority: priority})
+	reg, err := a.peer.Register("running", paths[0], ydbx.Registration{
+		Owner: true, Handles: handles, Priority: priority, MorePaths: paths[1:]})
 	ok(t, err)
 	a.reg = reg
 	go func() {
@@ -88,7 +96,7 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 	// the path had no content before
-	if e.HasOld || e.Old != "" || !e.HasNew || strings.TrimSpace(e.New) != "host: r1" {
+	if e.Contents[0].HasOld || e.Contents[0].Old != "" || !e.Contents[0].HasNew || strings.TrimSpace(e.Contents[0].New) != "host: r1" {
 		t.Fatalf("%+v", e)
 	}
 	d := e.Changes[0]
@@ -103,7 +111,7 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	e = a.last(t)
-	if strings.TrimSpace(e.Old) != "host: r1" || strings.TrimSpace(e.New) != "host: r2" {
+	if strings.TrimSpace(e.Contents[0].Old) != "host: r1" || strings.TrimSpace(e.Contents[0].New) != "host: r2" {
 		t.Fatalf("%+v", e)
 	}
 	ok(t, ui.Remove("running", "/sys/host"))
@@ -112,7 +120,7 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	// and it has none after
-	if e = a.last(t); !e.HasOld || e.HasNew || e.New != "" {
+	if e = a.last(t); !e.Contents[0].HasOld || e.Contents[0].HasNew || e.Contents[0].New != "" {
 		t.Fatalf("%+v", e)
 	}
 }
@@ -120,11 +128,11 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
-	a := own(t, h, "a", 0, ydbx.HandleApply)
-	b := own(t, h, "b", -1, ydbx.HandleApply)
-	ok(t, ui.Merge("running", "/sys/host", "r2"))
+	a := ownAt(t, h, "a", []string{"/sys/host"}, 0, ydbx.HandleApply)
+	b := ownAt(t, h, "b", []string{"/sys/note"}, -1, ydbx.HandleApply)
+	ok(t, ui.Merge("running", "/sys", "{host: r2, note: n2}"))
 	b.refuse.Store(true)
-	e := refused(t, ui.Merge("running", "/sys/host", "r3"), ydbx.ErrRemote, "invalid")
+	e := refused(t, ui.Merge("running", "/sys", "{host: r3, note: n3}"), ydbx.ErrRemote, "invalid")
 	if !strings.Contains(e.Message, "no such host") {
 		t.Fatalf("%+v", e)
 	}
@@ -136,7 +144,7 @@ func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.
 		time.Sleep(10 * time.Millisecond)
 	}
 	back := a.last(t)
-	if strings.TrimSpace(back.Old) != "host: r3" || strings.TrimSpace(back.New) != "host: r2" {
+	if strings.TrimSpace(back.Contents[0].Old) != "r3" || strings.TrimSpace(back.Contents[0].New) != "r2" {
 		t.Fatalf("%+v", back)
 	}
 	d := back.Changes[0]
@@ -149,20 +157,56 @@ func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.
 	}
 }
 
+func TestAnOwnerWithPathsGetsOnlyTheNodesThatChange(t *testing.T) {
+	h := startHub(t)
+	ui := h.peer(t, "ui")
+	two := ownAt(t, h, "two", []string{"/sys/host", "/sys/note"}, 0, ydbx.HandleApply)
+	ok(t, ui.Merge("running", "/sys", "{host: r1, note: n1}"))
+	c := two.last(t).Contents
+	if len(c) != 2 || c[0].Path != "/s:sys/host" || c[0].HasOld ||
+		strings.TrimSpace(c[0].New) != "r1" || c[1].Path != "/s:sys/note" ||
+		strings.TrimSpace(c[1].New) != "n1" {
+		t.Fatalf("%+v", c)
+	}
+	ok(t, ui.Merge("running", "/sys/note", "n2"))
+	c = two.last(t).Contents
+	if two.count(ydbx.Applied) != 2 || len(c) != 1 || c[0].Path != "/s:sys/note" ||
+		strings.TrimSpace(c[0].Old) != "n1" || strings.TrimSpace(c[0].New) != "n2" {
+		t.Fatalf("%+v", c)
+	}
+	// two paths that can match one node
+	_, err := ui.Register("running", "/sys/host", ydbx.Registration{
+		Owner: true, Handles: []ydbx.Handle{ydbx.HandleApply}, MorePaths: []string{"/sys"}})
+	refused(t, err, ydbx.ErrRemote, "bad_value")
+	// a pattern
+	ok(t, two.peer.Unregister(two.reg))
+	each := ownAt(t, h, "each", []string{"/sys/*"}, 0, ydbx.HandleApply)
+	ok(t, ui.Merge("running", "/sys", "{host: r3, note: n3}"))
+	c = each.last(t).Contents
+	if len(c) != 2 || c[0].Path != "/s:sys/host" || strings.TrimSpace(c[0].Old) != "r1" ||
+		strings.TrimSpace(c[0].New) != "r3" || c[1].Path != "/s:sys/note" ||
+		strings.TrimSpace(c[1].New) != "n3" {
+		t.Fatalf("%+v", c)
+	}
+}
+
 func TestAnOwnerThatExaminesEndsTheEditBeforeAnApply(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
-	a := own(t, h, "a", 0, ydbx.HandleApply)
-	c := own(t, h, "c", 0, ydbx.HandleCheck)
+	a := ownAt(t, h, "a", []string{"/sys/host"}, 0, ydbx.HandleApply)
+	c := ownAt(t, h, "c", []string{"/sys/note"}, 0, ydbx.HandleCheck)
 	c.refuse.Store(true)
-	refused(t, ui.Merge("running", "/sys/host", "r1"), ydbx.ErrRemote, "invalid")
+	both := "{host: r1, note: n1}"
+	refused(t, ui.Merge("running", "/sys", both), ydbx.ErrRemote, "invalid")
 	if c.count(ydbx.Checked) != 1 || a.count(ydbx.Applied) != 0 {
 		t.Fatalf("%d %d", c.count(ydbx.Checked), a.count(ydbx.Applied))
 	}
 	c.refuse.Store(false)
-	ok(t, ui.Merge("running", "/sys/host", "r1"))
+	ok(t, ui.Merge("running", "/sys", both))
+	// each owner gets the content of its own path
 	if c.count(ydbx.Checked) != 2 || c.count(ydbx.Applied) != 0 ||
-		a.count(ydbx.Applied) != 1 || c.last(t).New != a.last(t).New {
+		a.count(ydbx.Applied) != 1 || strings.TrimSpace(c.last(t).Contents[0].New) != "n1" ||
+		strings.TrimSpace(a.last(t).Contents[0].New) != "r1" {
 		t.Fatalf("%+v %+v", c.last(t), a.last(t))
 	}
 }
@@ -213,11 +257,11 @@ func TestAnEditAndACommitTakeTheTimeThatTheOwnersHave(t *testing.T) {
 	ok(t, wait(t, reply).Err)
 }
 
-func TestCheckAndApplyAreHandlesOfADatastoreThatEachPeerWrites(t *testing.T) {
+func TestAnOwnerThatAppliesHasAPathOfTheSchema(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
 	r := ydbx.Registration{Owner: true, Handles: []ydbx.Handle{ydbx.HandleCheck, ydbx.HandleApply}}
-	_, err := ui.Register("main", "/sys", r)
+	_, err := ui.Register("running", "/nothing", r)
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	_, err = ui.Register("running", "/sys", r)
 	ok(t, err)

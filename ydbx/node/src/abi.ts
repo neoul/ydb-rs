@@ -4,12 +4,10 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 11;
+export const ABI_VERSION = 12;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
-  provider: "int",
-  consumer: "int",
   lease_ms: "uint64_t",
   connect_timeout_ms: "uint32_t",
   max_frame: "size_t",
@@ -39,6 +37,11 @@ const ydbx_delta = koffi.struct("ydbx_delta", {
   old_yaml: "str",
   new_yaml: "str",
 });
+const ydbx_change_content = koffi.struct("ydbx_change_content", {
+  path: "str",
+  old_yaml: "str",
+  new_yaml: "str",
+});
 const ydbx_event = koffi.struct("ydbx_event", {
   kind: "int",
   reg: "uint64_t",
@@ -53,8 +56,8 @@ const ydbx_event = koffi.struct("ydbx_event", {
   reply: "void *",
   state: "int",
   more: "int",
-  old_yaml: "str",
-  new_yaml: "str",
+  contents: "void *",
+  content_count: "size_t",
   deltas: "void *",
   delta_count: "size_t",
 });
@@ -65,6 +68,9 @@ const ydbx_registration = koffi.struct("ydbx_registration", {
   on_lost: "str",
   flags: "uint32_t",
   refresh_ms: "uint64_t",
+  more_paths: "const char **",
+  more_path_count: "size_t",
+  group: "str",
 });
 const ydbx_request = koffi.struct("ydbx_request", {
   kind: "int",
@@ -95,7 +101,6 @@ const ydbx_reply = koffi.struct("ydbx_reply", {
 const list = (name: string) => koffi.struct(name, { items: "void *", count: "size_t" });
 const ydbx_datastore = koffi.struct("ydbx_datastore", {
   name: "str",
-  write_permission: "str",
   schema: "str",
   content: "str",
   config_from: "str",
@@ -103,14 +108,23 @@ const ydbx_datastore = koffi.struct("ydbx_datastore", {
   commit_to: "str",
 });
 const ydbx_pair = koffi.struct("ydbx_pair", { name: "str", value: "str" });
+const ydbx_registration_summary = koffi.struct("ydbx_registration_summary", {
+  reg: "uint64_t",
+  datastore: "str",
+  paths: "void *",
+  path_count: "size_t",
+  roles: "uint32_t",
+  handles: "uint32_t",
+  priority: "int64_t",
+});
 const ydbx_peer_summary = koffi.struct("ydbx_peer_summary", {
   id: "str",
   name: "str",
-  roles: "void *",
-  role_count: "size_t",
   transport: "str",
   info: "void *",
   info_count: "size_t",
+  registrations: "void *",
+  registration_count: "size_t",
 });
 
 export const STRUCTS = {
@@ -122,11 +136,13 @@ export const STRUCTS = {
   ydbx_change,
   ydbx_content,
   ydbx_delta,
+  ydbx_change_content,
   ydbx_event,
   ydbx_events: list("ydbx_events"),
   ydbx_datastore,
   ydbx_datastores: list("ydbx_datastores"),
   ydbx_pair,
+  ydbx_registration_summary,
   ydbx_peer_summary,
   ydbx_peers: list("ydbx_peers"),
 };

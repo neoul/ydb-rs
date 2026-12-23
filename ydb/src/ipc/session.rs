@@ -36,30 +36,6 @@ pub(crate) struct Range {
     pub max: u32,
 }
 
-/// What a peer does on the hub (a peer may do both).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Role {
-    Provider,
-    Consumer,
-}
-
-impl Role {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Role::Provider => "provider",
-            Role::Consumer => "consumer",
-        }
-    }
-
-    fn parse(s: &str) -> Option<Role> {
-        match s {
-            "provider" => Some(Role::Provider),
-            "consumer" => Some(Role::Consumer),
-            _ => None,
-        }
-    }
-}
-
 /// Error codes of the session messages (`unknown_type` and `bad_request` are
 /// also used after the handshake).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +79,6 @@ impl ErrorCode {
 pub(crate) struct Hello {
     pub proto: Range,
     pub name: String,
-    pub roles: Vec<Role>,
     /// In order of preference.
     pub codecs: Vec<String>,
     /// A message at least this often; the hub's default when absent.
@@ -112,12 +87,11 @@ pub(crate) struct Hello {
     pub features: Vec<String>,
 }
 
-/// One datastore the hub owns. `write_permission` is `owner` or `any`.
+/// One datastore the hub owns.
 /// `schema` names the YANG schema the datastore uses (none: schemaless).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Datastore {
     pub name: String,
-    pub write_permission: String,
     pub schema: Option<String>,
     /// `all`, or `config`: no `config false` node (docs/datastore-pair-design.md).
     pub content: String,
@@ -277,13 +251,6 @@ pub(crate) fn valid_name(name: &str) -> Result<(), String> {
 fn hello_from(v: &Value) -> Result<Hello, String> {
     let name = text(v, "name")?.to_owned();
     valid_name(&name)?;
-    let roles = strings(v, "roles")?
-        .iter()
-        .map(|r| Role::parse(r).ok_or_else(|| format!("unknown role `{r}`")))
-        .collect::<Result<Vec<_>, _>>()?;
-    if roles.is_empty() {
-        return Err("`roles` is empty".into());
-    }
     let codecs = strings(v, "codecs")?;
     if codecs.is_empty() {
         return Err("`codecs` is empty".into());
@@ -296,7 +263,6 @@ fn hello_from(v: &Value) -> Result<Hello, String> {
     Ok(Hello {
         proto: range(v, "proto")?,
         name,
-        roles,
         codecs,
         lease_ms: optional_number(v, "lease_ms")?,
         max_frame,
@@ -315,7 +281,6 @@ fn welcome_from(v: &Value) -> Result<Welcome, String> {
             .map(|i| {
                 Ok(Datastore {
                     name: text(i, "name")?.to_owned(),
-                    write_permission: text(i, "write_permission")?.to_owned(),
                     schema: match i.get("schema") {
                         None => None,
                         Some(_) => Some(text(i, "schema")?.to_owned()),
@@ -382,10 +347,6 @@ impl Session {
                     t("hello"),
                     ("proto".into(), range_value(h.proto)),
                     ("name".into(), Value::scalar(&h.name)),
-                    (
-                        "roles".into(),
-                        Value::List(h.roles.iter().map(|r| Value::scalar(r.as_str())).collect()),
-                    ),
                     ("codecs".into(), list_value(&h.codecs)),
                 ];
                 if let Some(l) = h.lease_ms {
@@ -417,13 +378,7 @@ impl Session {
                         w.datastores
                             .iter()
                             .map(|i| {
-                                let mut m = vec![
-                                    ("name".into(), Value::scalar(&i.name)),
-                                    (
-                                        "write_permission".into(),
-                                        Value::scalar(&i.write_permission),
-                                    ),
-                                ];
+                                let mut m = vec![("name".into(), Value::scalar(&i.name))];
                                 if let Some(s) = &i.schema {
                                     m.push(("schema".into(), Value::scalar(s)));
                                 }
@@ -528,9 +483,6 @@ pub(crate) struct HubConfig {
     pub lease_min_ms: u64,
     pub lease_max_ms: u64,
     pub heartbeat_ms: u64,
-    /// For this time after its start, the hub does not let an owner registration wait
-    /// (docs/preempt-design.md).
-    pub preempt_grace_ms: u64,
     /// The shortest time between two refreshes of a path (docs/pull-read-design.md).
     pub refresh_min_ms: u64,
     /// How long the owners have to examine and apply a change, if the request gives no
@@ -551,7 +503,6 @@ impl Default for HubConfig {
             lease_min_ms: 1_000,
             lease_max_ms: 60_000,
             heartbeat_ms: 3_000,
-            preempt_grace_ms: 10_000,
             refresh_min_ms: 100,
             txn_timeout_ms: 4_000,
             max_frame: STANDARD_MAX_FRAME,
@@ -619,7 +570,6 @@ mod tests {
         Hello {
             proto: Range { min: 1, max: 1 },
             name: "fan-agent".into(),
-            roles: vec![Role::Provider, Role::Consumer],
             codecs: vec!["yaml".into()],
             lease_ms: Some(10_000),
             max_frame: 16 * 1024 * 1024,
@@ -641,7 +591,6 @@ mod tests {
             datastores: vec![
                 Datastore {
                     name: "main".into(),
-                    write_permission: "owner".into(),
                     schema: None,
                     content: "all".into(),
                     config_from: None,
@@ -650,7 +599,6 @@ mod tests {
                 },
                 Datastore {
                     name: "running".into(),
-                    write_permission: "any".into(),
                     schema: Some("device".into()),
                     content: "config".into(),
                     config_from: Some("main".into()),
@@ -693,11 +641,21 @@ mod tests {
     #[test]
     fn the_hello_of_the_design_document_is_read() {
         let h = read(
-            "type: hello\nproto:\n  min: 1\n  max: 1\nname: fan-agent\nroles:\n  - provider\n  - consumer\n\
+            "type: hello\nproto:\n  min: 1\n  max: 1\nname: fan-agent\n\
              codecs:\n  - yaml\nlease_ms: 10000\nmax_frame: 16777216\nfeatures: []\n",
         )
         .unwrap();
         assert_eq!(h, Session::Hello(hello()));
+    }
+
+    #[test]
+    fn a_hello_names_no_role() {
+        let h = read(
+            "type: hello\nproto:\n  min: 1\n  max: 1\nname: fan-agent\n\
+             codecs:\n  - yaml\nmax_frame: 16777216\n",
+        );
+        assert!(h.is_ok(), "{h:?}");
+        assert!(!h.unwrap().to_text().contains("roles"));
     }
 
     #[test]
@@ -734,8 +692,6 @@ mod tests {
                 ])),
             ),
             ("proto", Some(Value::scalar("1"))),
-            ("roles", Some(Value::List(vec![]))),
-            ("roles", Some(Value::List(vec![Value::scalar("spy")]))),
             ("codecs", Some(Value::List(vec![]))),
             ("max_frame", None),
             ("max_frame", Some(Value::scalar("12"))),

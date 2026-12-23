@@ -5,6 +5,15 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// An owner registration of a program that can have copies: the peers of a test that own
+/// one path are in one group.
+fn copy(priority: i64) -> Registration {
+    Registration {
+        group: Some("copies".into()),
+        ..Registration::owner(priority)
+    }
+}
+
 use ydb::{
     Error, Handle, HubOptions, HubServer, Incoming, OnLost, OwnerState, Peer, PeerOptions,
     Registration,
@@ -138,7 +147,7 @@ fn unregister_ends_a_registration() {
     // the state went as `on_lost` says, and the peer is not the owner
     assert_eq!(fan.get("main", "/fan").unwrap().yaml, None);
     assert_eq!(
-        code(fan.merge("main", "/fan", "speed: 2", false).unwrap_err()),
+        code(fan.event("main", "/fan", "speed: 2").unwrap_err()),
         "not_owner"
     );
     assert_eq!(code(fan.unregister(reg).unwrap_err()), "bad_value");
@@ -157,7 +166,7 @@ fn a_registration_without_a_role_is_refused() {
     let none = fan.register("main", "/fan", Registration::default());
     assert!(matches!(none, Err(Error::InvalidValue(_))), "{none:?}");
     // the hub refuses what a role cannot have
-    let pattern = fan.register("main", "/fan/*", Registration::owner(0));
+    let pattern = fan.register("main", "/fan/**", Registration::owner(0));
     assert_eq!(code(pattern.unwrap_err()), "bad_value");
     let mut handles = Registration::subscriber();
     handles.handles = vec![Handle::Call];
@@ -224,8 +233,8 @@ fn the_second_owner_of_a_path_waits_and_then_is_the_first() {
     let hub = Hub::start();
     let mut a = hub.peer("a");
     let mut b = hub.peer("b");
-    let first = a.register("main", "/svc", Registration::owner(10)).unwrap();
-    let second = b.register("main", "/svc", Registration::owner(5)).unwrap();
+    let first = a.register("main", "/svc", copy(10)).unwrap();
+    let second = b.register("main", "/svc", copy(5)).unwrap();
     let told = wait_for(&mut b, |i| matches!(i, Incoming::Owner { .. }));
     assert!(matches!(
         told,
@@ -257,4 +266,29 @@ fn an_owner_that_handles_refresh_states_the_interval() {
         ..Registration::owner(0)
     };
     stats.register("main", "/stats", with).unwrap();
+}
+
+#[test]
+fn an_owner_with_a_pattern_is_the_only_writer_of_the_nodes_that_it_matches() {
+    let hub = Hub::start();
+    let mut portd = hub.peer("portd");
+    let mut ui = hub.peer("ui");
+    let reg = portd
+        .register("main", "/ports/*/oper", Registration::owner(0))
+        .unwrap();
+    portd.merge("main", "/ports/p1/oper", "up", false).unwrap();
+    assert_eq!(
+        code(
+            ui.merge("main", "/ports/p1/oper", "down", false)
+                .unwrap_err()
+        ),
+        "not_owner"
+    );
+    // a node that the pattern does not match is open
+    ui.merge("main", "/ports/p1/mtu", "1500", false).unwrap();
+    let now = ui.get("main", "/ports/p1/oper").unwrap().yaml;
+    assert_eq!(now.as_deref(), Some("up\n"));
+    // after the registration ends, the node has no owner
+    portd.unregister(reg).unwrap();
+    ui.merge("main", "/ports/p1/oper", "down", false).unwrap();
 }

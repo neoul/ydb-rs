@@ -21,6 +21,37 @@ fn is_state(schema: &SchemaSet, path: &Path) -> bool {
     )
 }
 
+/// What the schema has at a path and below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Configuration only.
+    Config,
+    /// State only.
+    State,
+    /// Configuration, with state below it.
+    Both,
+}
+
+/// What the schema has at `path` and below it (docs/write-rule-design.md). A path that the
+/// schema does not have is configuration: the store refuses it.
+pub(crate) fn part(schema: &SchemaSet, path: &[String]) -> Part {
+    fn state_below(s: &crate::schema::SNode) -> bool {
+        s.children.iter().any(|c| !c.config || state_below(c))
+    }
+    if path.is_empty() {
+        return Part::Both;
+    }
+    let found = parsed(path).and_then(|p| match schema.find(&p) {
+        Some(Found::Node(s) | Found::Entry(s) | Found::Value(s) | Found::Any(s)) => Some(s),
+        _ => None,
+    });
+    match found {
+        Some(s) if !s.config => Part::State,
+        Some(s) if state_below(s) => Part::Both,
+        _ => Part::Config,
+    }
+}
+
 /// The path, if the hub path `path` can be read.
 fn parsed(path: &[String]) -> Option<Path> {
     Path::parse(&to_string(path)).ok()
@@ -164,6 +195,94 @@ pub(super) fn prune_state(schema: &SchemaSet, path: &Path, node: &mut Node) {
         node::Value::OMap(m) => m.retain(&mut keep),
         _ => {}
     }
+}
+
+/// Take the `config true` nodes out of the tree below `path`. The keys of a list entry
+/// with state stay.
+pub(super) fn prune_config(schema: &SchemaSet, path: &Path, node: &mut Node) {
+    // the segment of each child: that of a list entry has its keys
+    let mut segs = std::collections::HashMap::new();
+    for ((seg, _), (key, _)) in node.entries().zip(node.children()) {
+        if let node::Key::Name(name) = key {
+            segs.insert(name.to_owned(), seg);
+        }
+    }
+    let keys = match schema.find(path) {
+        Some(Found::Entry(s)) => match &s.kind {
+            SKind::List { keys, .. } => keys.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let mut keep = |k: &String, child: &mut Node| {
+        if keys.contains(k) {
+            return true;
+        }
+        let seg = segs.get(k).cloned().unwrap_or_else(|| Seg::Key(k.clone()));
+        let at = path.join(seg);
+        if is_state(schema, &at) {
+            return true;
+        }
+        match child.value {
+            node::Value::Map(_) | node::Value::OMap(_) => {
+                prune_config(schema, &at, child);
+                !child.is_empty()
+            }
+            // a leaf or a leaf-list of the configuration
+            _ => false,
+        }
+    };
+    match &mut node.value {
+        node::Value::Map(m) => m.retain(&mut keep),
+        node::Value::OMap(m) => m.retain(&mut keep),
+        _ => {}
+    }
+    // an entry with its keys only has no state
+    let only_keys = !keys.is_empty()
+        && node.children().all(|(k, _)| match k {
+            node::Key::Name(name) => keys.iter().any(|key| key == name),
+            node::Key::Index(_) => false,
+        });
+    if only_keys {
+        match &mut node.value {
+            node::Value::Map(m) => m.retain(|_, _| false),
+            node::Value::OMap(m) => m.retain(|_, _| false),
+            _ => {}
+        }
+    }
+}
+
+/// The nodes of one kind at `place`: the configuration or the state.
+pub(super) fn nodes_at(
+    schema: &SchemaSet,
+    root: &Node,
+    place: &Path,
+    nodes: crate::ipc::op::Nodes,
+) -> Option<Value> {
+    use crate::ipc::op::Nodes;
+    let mut node = root.at_path(place)?.clone();
+    let state = !place.is_empty() && is_state(schema, place);
+    match (nodes, state) {
+        (Nodes::All, _) | (Nodes::State, true) => {}
+        (Nodes::Config, true) => return None,
+        (Nodes::Config, false) => {
+            let held = !node.is_empty();
+            prune_state(schema, place, &mut node);
+            if held && node.is_empty() {
+                return None;
+            }
+        }
+        (Nodes::State, false) => {
+            if !matches!(node.value, node::Value::Map(_) | node::Value::OMap(_)) {
+                return None;
+            }
+            prune_config(schema, place, &mut node);
+            if node.is_empty() {
+                return None;
+            }
+        }
+    }
+    Some(value_of(&node))
 }
 
 /// The data of a node as a wire value, each text as it is.
