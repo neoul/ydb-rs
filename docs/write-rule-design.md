@@ -77,6 +77,11 @@ With a schema, the kind of the node decides what its owner does.
 - A change goes to the owner of each node that changes. An owner above a more exact owner does
   not get the part of the more exact owner (my call). If a change removes an interface, `ifd`
   gets its part and `ospfd` gets the `ospf` part, each in one `check` and one `apply`.
+- With a schema, only `check` and `apply` make an owner responsible for the configuration at
+  its path (owner, 2026-12-24). A more exact owner without the two takes no part out of the
+  content of the owner above. If `ospfd` has no `apply`, `ifd` gets the `ospf` part too.
+  Without a schema, an owner without the two is the only writer of its path, so its part is
+  not in the content of the owner above.
 - `priority` gives the order of `apply` between the owners that one change goes to. It does
   not choose between owners of one path: the group does that (my call).
 - An owner that writes a `config true` node is a client for that write. The change goes to
@@ -167,6 +172,9 @@ A group is for an active program and its standby copies (owner, 2026-12-23).
   program cannot have different active peers.
 - The hub does not compare the registrations of the peers of a group (my call). Copies of one
   program make the same registrations.
+- A path that only a peer that waits has is of no peer (owner, 2026-12-24). No peer writes the
+  state there, and the active peer of the group does not write there too: it did not
+  register the path. The peer that waits knows this from the notice `waiting`.
 - The hub tells a registration its state with a `notify` of the kind `owner` (`datastore`,
   `path`, `state`, and the `reg`). A registration that is alone at its path gets no notice. A
   new registration that waits gets `waiting` before the reply to `register`, so a peer that
@@ -273,6 +281,8 @@ For each rule, one test that passes and one that fails, in the hub and through a
   of the two parts goes to the two owners, in the order of `priority`.
 - a group: the first peer is active for all its registrations, the second waits for all, and
   takes all when the first is lost. A peer that comes back waits.
+- a path that only a peer that waits has: no peer writes there, and the peer sends no event
+  there
 - a datastore without a schema: a write by another peer below the path of an owner with
   `check` (the owner gets `check`), and below the path of an owner without it (`not_owner`)
 - a lock does not stop an owner that writes its state, and stops a client
@@ -281,6 +291,10 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 ## Remaining work
 
+- With a schema, an owner above gets also the state of a more exact owner without `check`
+  and `apply`, if one entry of an edit has that state and configuration.
+- An owner with a pattern gets the content of a node that a fixed path of another owner
+  names at the same depth. The two owners get the node.
 - In a datastore without a schema, a path of an owner does not match a list entry in the
   form `[key=value]`. The hub does not know the keys of a sequence. So an owner with `check`
   or `apply` gets the whole sequence at the member that its path names.

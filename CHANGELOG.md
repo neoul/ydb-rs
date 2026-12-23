@@ -622,6 +622,30 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- The hub: an entry of an edit with configuration and with state of the peer obeys the rules
+  of the configuration. Before, the state hid the configuration, so the lock of another peer
+  and the owners with `check` or `apply` did not see the change (docs/write-rule-design.md).
+- The hub: a registration with `group` that the hub refuses does not put its peer in the
+  group. Before, the peer stayed there, and it could stop the group for all time.
+- The hub: a registration that waits takes no part out of the content of another owner in
+  `check` and `apply`. Before, no owner examined that part.
+- The hub: with a schema, a more exact owner without `check` and `apply` takes no part out
+  of the content of the owner above. Before, no owner examined that part
+  (docs/write-rule-design.md).
+- The hub: an owner with `check` or `apply` at one value of a leaf-list (`[.=value]`) gets the
+  change of that value, and `*` below a leaf-list matches each value. Before, the owner got
+  no request.
+- The hub: `register` with `check` or `apply` is `bad_value` for a path with an entry by its
+  position (`[0]`) and for an entry of a list inside `anydata`. Before, the hub accepted the
+  registration and the owner got no request (docs/register-design.md).
+- The hub: a peer whose registration waits gets `not_owner` for an `event` at its path.
+- The hub: `group` with an empty name is `bad_value`. Before, each program that gave an empty
+  name was in one group.
+- `Peer`: the content of a `check` or an `apply` keeps the name of each member in a datastore
+  without a schema. With a schema, two members whose names differ only in the module keep the
+  module. Before, one of the two was lost.
+- Python: `Peer.start("register", ...)` has `more_paths` and `group`.
+
 - An empty array of libydbx is NULL. Before, it was a pointer that is not valid, and a Go
   program could stop with `invalid pointer found on stack`.
 

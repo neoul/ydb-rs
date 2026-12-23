@@ -857,3 +857,44 @@ fn an_owner_with_a_pattern_can_be_a_subscriber_of_its_paths() {
     s.write(p, None, "/b/n", "1");
     assert_eq!(s.change(p).1, "/b/n");
 }
+
+#[test]
+fn a_registration_that_is_refused_does_not_put_its_peer_in_the_group() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    let bad = with(reg(1, "/x", OWNER), |f| {
+        f.group = Some("g".into());
+        (f.handles, f.refresh_ms) = (vec![Handle::Refresh], Some(0));
+    });
+    s.ask(a, Some(1), bad);
+    assert_eq!(s.ack_err(a, 1), Code::BadValue);
+    // `a` is not the active peer of the group: `b` is the first peer of it
+    s.ask(b, Some(1), in_group(1, "/x", Some("g")));
+    s.ack_ok(b, 1);
+    assert!(writes(&mut s, b, "/x/v"));
+}
+
+#[test]
+fn a_group_without_a_name_is_refused() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    s.ask(a, Some(1), in_group(1, "/x", Some("")));
+    assert_eq!(s.ack_err(a, 1), Code::BadValue);
+    // a name is accepted
+    s.ask(a, Some(1), in_group(1, "/x", Some("g")));
+    s.ack_ok(a, 1);
+}
+
+#[test]
+fn a_peer_that_waits_sends_no_event_at_its_path() {
+    let (mut s, a, b) = two_of_a_group();
+    // `/y` has only the registration of `b`, and that registration waits
+    s.ask(b, Some(7), event("/y", Some("alarm")));
+    assert_eq!(s.ack_err(b, 7), Code::NotOwner);
+    s.ask(b, Some(8), event("/x", Some("alarm")));
+    assert_eq!(s.ack_err(b, 8), Code::NotOwner);
+    // the active peer sends one
+    s.ask(a, Some(7), event("/x", Some("alarm")));
+    s.ack_ok(a, 7);
+}

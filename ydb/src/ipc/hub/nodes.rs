@@ -7,17 +7,18 @@ use crate::ipc::wire::Value;
 use crate::path::{Path, Seg};
 use crate::schema::{Found, SKind, SchemaSet};
 
-/// The level of the entry `entry` of the list at `levels`: `[name=e0]`. `None` if the node
-/// is not a list of the schema.
+/// The level of the entry `entry` of the list at `levels`: `[name=e0]`, or `[.=v]` for a
+/// value of a leaf-list. `None` if the node is not a list and not a leaf-list of the schema.
 fn entry_level(schema: &SchemaSet, levels: &[String], entry: &Value, i: usize) -> Option<String> {
     let at = Path::parse(&to_string(levels)).ok()?;
     let Some(Found::Node(n)) = schema.find(&at) else {
         return None;
     };
-    let SKind::List { keys, .. } = &n.kind else {
-        return None;
+    let step = match &n.kind {
+        SKind::List { keys, .. } => entry_step(keys, entry, i),
+        SKind::LeafList { .. } => Seg::Keys(vec![(".".into(), entry.as_str()?.to_owned())]),
+        _ => return None,
     };
-    let step = entry_step(keys, entry, i);
     let text = Path::root()
         .join(Seg::Key("x".into()))
         .join(step)
@@ -192,9 +193,12 @@ mod tests {
             found("/ifs/*"),
             ["/ifs/limit", "/ifs/tag", "/ifs/interface"]
         );
-        // a name does not match an entry, and a value of a leaf-list is not a node here
+        // a name does not match an entry
         assert!(found("/ifs/interface/mtu").is_empty());
-        assert!(found("/ifs/tag/*").is_empty());
+        // a value of a leaf-list is a node
+        assert_eq!(found("/ifs/tag[.=b]"), ["/ifs/tag[.=b]"]);
+        assert_eq!(found("/ifs/tag/*"), ["/ifs/tag[.=a]", "/ifs/tag[.=b]"]);
+        assert!(found("/ifs/tag[.=c]").is_empty());
     }
 
     #[test]

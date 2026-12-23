@@ -90,7 +90,15 @@ impl Conn {
             features: Vec::new(),
             hub_id: "hub".into(),
             hub_state: "active".into(),
-            datastores: Vec::new(),
+            // `running` has a schema
+            datastores: vec![crate::ipc::session::Datastore {
+                name: "running".into(),
+                schema: Some("device".into()),
+                content: "all".into(),
+                config_from: None,
+                message_defaults: "keep".into(),
+                commit_to: None,
+            }],
         })));
     }
 
@@ -1129,4 +1137,31 @@ fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_progra
     let paths: Vec<&str> = change.changes.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, ["/t:a/name", "/t:a/x:extra"]);
     drop(hub.join().unwrap());
+}
+
+#[test]
+fn a_content_of_a_datastore_with_a_schema_has_names_without_the_module() {
+    let v = value_of("{'d:sys': {mtu: 1, 'x:rate': 2}}").unwrap();
+    let text = content_yaml(&Some(v), true).unwrap();
+    assert_eq!(
+        value_of(&text).unwrap(),
+        value_of("{sys: {mtu: 1, rate: 2}}").unwrap()
+    );
+}
+
+#[test]
+fn a_content_keeps_each_member_when_two_names_differ_only_in_the_module() {
+    // two modules can give a member with the same name to one node
+    let v = value_of("{'a:b': 1, 'c:b': 2, 'a:d': 3}").unwrap();
+    let text = content_yaml(&Some(v), true).unwrap();
+    let kept = value_of("{'a:b': 1, 'c:b': 2, d: 3}").unwrap();
+    assert_eq!(value_of(&text).unwrap(), kept);
+}
+
+#[test]
+fn a_content_of_a_datastore_without_a_schema_keeps_its_names() {
+    // without a schema, `a:b` is a name, not a name with a module
+    let v = value_of("{'a:b': 1, b: 2}").unwrap();
+    let text = content_yaml(&Some(v.clone()), false).unwrap();
+    assert_eq!(value_of(&text).unwrap(), v);
 }

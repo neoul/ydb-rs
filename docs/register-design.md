@@ -118,7 +118,7 @@ copies own different paths. Example: `ifd` owns `/interfaces`, and `ospfd` owns
 | `call`, `refresh` | the owner with the most exact path that handles the request |
 
 - For a change of configuration, the owner of the node that changes takes part. An owner above
-  does not get the part of a more exact owner of another group
+  does not get the part of a more exact owner of another group that has `check` or `apply`
   ([write-rule-design.md](write-rule-design.md)). For state, the owner of the deepest path
   writes.
 - If no owner handles a `call`, the answer is `no_owner`.
@@ -165,7 +165,8 @@ handles: [apply]
 | Point | Decision |
 |---|---|
 | the reason | A program names only the nodes that it handles. The hub then sends only these nodes, and only those that change. A program that owns `/if:interfaces` gets the whole list two times for a change of one leaf. |
-| what a path names | a leaf, a container, a list, a list entry, or a leaf-list. The path does not have to end at a leaf. The content of a path is the node and all below it. |
+| what a path names | a leaf, a container, a list, a list entry, a leaf-list, or one value of a leaf-list (`[.=value]`). The path does not have to end at a leaf. The content of a path is the node and all below it. |
+| a path that the hub cannot find in a content | `bad_value` for an owner with `check` or `apply` (owner, 2026-12-24): an entry by its position (`[0]`), and an entry of a list inside `anydata`, where the schema gives no keys. The owner would get no request. A member of a mapping inside `anydata` is accepted. |
 | the pattern | `*` for one level, and `[key=*]` for each entry of a list, as in a subscription. `**` is `bad_value`, because a path names the node and all below it. |
 | one change | The owner gets one `check` and one `apply` for one `edit` or `commit`, with one entry for each node that a path matches and that changes ([transaction-design.md](transaction-design.md)). So the owner knows where the change ends. |
 | two paths of one registration that can match the same node | `bad_value`. Example: `/a` and `/a/b`. |

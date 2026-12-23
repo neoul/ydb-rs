@@ -810,7 +810,13 @@ fn yaml_of(v: &Option<Value>) -> Option<String> {
 /// A content of a `check` or of an `apply` as the program gets it: without tags, and each
 /// member with the name that a `get` gives. The hub writes the module of some members
 /// (`module:name`), and the paths of the differences need it (docs/ipc-design.md).
-fn content_yaml(v: &Option<Value>) -> Option<String> {
+///
+/// `modules`: the datastore has a schema, so a name can have a module. Two members of a
+/// node whose names differ only in the module keep the module.
+fn content_yaml(v: &Option<Value>, modules: bool) -> Option<String> {
+    if !modules {
+        return v.as_ref().map(|v| wire::emit(&v.untagged()));
+    }
     fn named(v: &Value) -> Value {
         match v {
             Value::Scalar(_) => v.clone(),
@@ -818,7 +824,9 @@ fn content_yaml(v: &Option<Value>) -> Option<String> {
             Value::Tagged(_, inner) => named(inner),
             Value::Map(m) => {
                 let bare = |k: &String| k.split_once(':').map_or(k.as_str(), |(_, n)| n).to_owned();
-                Value::Map(m.iter().map(|(k, v)| (bare(k), named(v))).collect())
+                let alone = |k: &String| m.iter().filter(|(o, _)| bare(o) == bare(k)).count() == 1;
+                let name = |k: &String| if alone(k) { bare(k) } else { k.clone() };
+                Value::Map(m.iter().map(|(k, v)| (name(k), named(v))).collect())
             }
         }
     }
@@ -2037,7 +2045,9 @@ impl Peer {
         }
         let deleted = |d: &delta::Delta| d.op != delta::DeltaOp::Deleted;
         found.sort_by_key(deleted);
-        let changes = deltas_of(&found);
+        let has_schema = |d: &DatastoreInfo| d.name == datastore && d.schema.is_some();
+        let modules = self.datastores.iter().any(has_schema);
+        let changes = deltas_of(&found, modules);
         let registered = self.regs.iter().find(|r| r.reg == reg);
         let request = IncomingCall {
             from,
@@ -2055,8 +2065,8 @@ impl Peer {
                 .iter()
                 .map(|c| ChangeContent {
                     path: c.path.clone(),
-                    old: content_yaml(&c.old),
-                    new: content_yaml(&c.new),
+                    old: content_yaml(&c.old, modules),
+                    new: content_yaml(&c.new, modules),
                 })
                 .collect(),
             changes,
@@ -2290,7 +2300,7 @@ fn change_wait(timeout: Option<Duration>) -> Duration {
 }
 
 /// The entries of a change as a program gets them.
-fn deltas_of(changes: &[delta::Delta]) -> Vec<Delta> {
+fn deltas_of(changes: &[delta::Delta], modules: bool) -> Vec<Delta> {
     let one = |d: &delta::Delta| Delta {
         op: match d.op {
             delta::DeltaOp::Created => DeltaOp::Created,
@@ -2298,8 +2308,8 @@ fn deltas_of(changes: &[delta::Delta]) -> Vec<Delta> {
             delta::DeltaOp::Deleted => DeltaOp::Deleted,
         },
         path: path::to_string(&d.path),
-        old: content_yaml(&d.old),
-        new: content_yaml(&d.new),
+        old: content_yaml(&d.old, modules),
+        new: content_yaml(&d.new, modules),
     };
     changes.iter().map(one).collect()
 }
