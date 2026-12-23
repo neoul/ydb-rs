@@ -435,7 +435,7 @@ fn a_call_and_a_refresh_carry_the_registration_of_the_owner() {
 }
 
 #[test]
-fn an_owner_without_call_hides_the_owner_above_it_from_a_call() {
+fn a_call_goes_past_an_owner_without_call_to_the_owner_above_it() {
     let mut s = Sim::new();
     let (a, _) = s.provider("a");
     let (b, _) = s.provider("b");
@@ -455,13 +455,8 @@ fn an_owner_without_call_hides_the_owner_above_it_from_a_call() {
     s.ack_ok(a, 1);
     s.ask(b, Some(1), reg(1, "/a/b", OWNER));
     s.ack_ok(b, 1);
-    // the owner of the path is the one with the longest path, with `call` or without it
+    // the owner of `/a/b` has no `call`, so the owner of `/a` gets the call
     s.ask(c, Some(5), call("/a/b/x"));
-    assert_eq!(s.ack_err(c, 5), Code::NoOwner);
-    s.none(a);
-    s.none(b);
-    // a path that is not below `/a/b` has the owner of `/a`
-    s.ask(c, Some(6), call("/a/x"));
     assert!(matches!(
         s.take(a),
         Message::Request {
@@ -469,4 +464,58 @@ fn an_owner_without_call_hides_the_owner_above_it_from_a_call() {
             ..
         }
     ));
+    s.none(b);
+}
+
+#[test]
+fn a_call_has_no_owner_when_no_owner_at_or_above_it_has_call() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (b, _) = s.provider("b");
+    let (c, _) = s.consumer("ui");
+    s.ask(a, Some(1), reg(1, "/a", OWNER));
+    s.ack_ok(a, 1);
+    s.ask(b, Some(1), reg(1, "/a/b", OWNER));
+    s.ack_ok(b, 1);
+    let call = Operation::Call {
+        reg: None,
+        datastore: "main".into(),
+        path: "/a/b/x".into(),
+        timeout_ms: None,
+        payload: None,
+    };
+    s.ask(c, Some(5), call);
+    assert_eq!(s.ack_err(c, 5), Code::NoOwner);
+    s.none(a);
+    s.none(b);
+}
+
+#[test]
+fn a_call_does_not_go_to_an_owner_registration_that_is_not_the_owner_of_its_path() {
+    let mut s = Sim::new();
+    let (a, _) = s.provider("a");
+    let (b, _) = s.provider("b");
+    let (c, _) = s.consumer("ui");
+    // `a` is the owner of `/a`, and it has no `call`
+    s.ask(a, Some(1), with(reg(1, "/a", OWNER), |f| f.priority = 10));
+    s.ack_ok(a, 1);
+    // `b` is behind `a` on the path. The datastore has the write permission `owner`.
+    s.ask(
+        b,
+        Some(1),
+        with(reg(1, "/a", OWNER), |f| f.handles = vec![Handle::Call]),
+    );
+    s.take(b);
+    s.ack_ok(b, 1);
+    let call = Operation::Call {
+        reg: None,
+        datastore: "main".into(),
+        path: "/a/x".into(),
+        timeout_ms: None,
+        payload: None,
+    };
+    s.ask(c, Some(5), call);
+    assert_eq!(s.ack_err(c, 5), Code::NoOwner);
+    s.none(a);
+    s.none(b);
 }

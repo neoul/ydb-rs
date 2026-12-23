@@ -332,6 +332,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **An owner without `call` hides no other owner from a `call`** (docs/ipc-design.md). A
+  `call` goes to the owner with `call` in `handles` that has the most exact path at or above
+  the path of the call. Before, an owner of `/a/b` without `call` made a call at `/a/b/x`
+  `no_owner`, also when an owner of `/a` had `call`. In a datastore with the write permission
+  `any`, each owner registration of a path takes part.
+
 - **`check` and `apply` have `contents`, a list of nodes** (docs/transaction-design.md), ABI 12.
   Each entry has the `path` of one node and its `old` and `new` content. `contents` replaces
   `path`, `old` and `new` of the request. An owner with one path without a pattern gets one

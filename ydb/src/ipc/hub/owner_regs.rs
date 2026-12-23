@@ -204,6 +204,19 @@ impl OwnerRegs {
             .max_by_key(|c| (c.path.len(), c.rank()))
     }
 
+    /// The owner registration that gets a `call` at `path`: of those that have `call`, the one
+    /// with the longest path at or above `path`. An owner registration without `call` hides no
+    /// other one (docs/ipc-design.md). With `each`, each owner registration that does not wait
+    /// takes part. Without it, only the owner of each path does.
+    pub(crate) fn caller(&self, datastore: &str, path: &[String], each: bool) -> Option<&OwnerReg> {
+        self.list
+            .iter()
+            .filter(|c| c.calls && !c.waits)
+            .filter(|c| c.datastore == datastore && starts_with(path, &c.path))
+            .filter(|c| each || self.holder(datastore, &c.path) == Some(c))
+            .max_by_key(|c| (c.path.len(), c.rank()))
+    }
+
     /// True if another peer owns a node below `path`, so that a write at
     /// `path` by `peer` would overwrite data that is not its.
     pub(crate) fn foreign_below(&self, peer: &str, datastore: &str, path: &[String]) -> bool {

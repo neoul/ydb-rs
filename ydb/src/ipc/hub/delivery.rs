@@ -71,17 +71,22 @@ impl Hub {
                 format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}"),
             );
         }
-        // an owner that does not handle a `call` is no owner for it (docs/register-design.md)
-        let fixed = self.owner_regs.owner(datastore, &p);
-        // An owner with a pattern gets the call if its path is more exact than the path of
-        // the owner without a pattern.
+        // Only an owner with `call` takes part. The owner with the most exact path gets the
+        // call, with a pattern or without one (docs/ipc-design.md).
+        // Where each peer can write, each owner registration of a path is an owner. In other
+        // datastores, a path has one owner, and the others are behind it.
+        let each = matches!(
+            self.permissions.get(datastore),
+            Some(Permission::Any { .. })
+        );
+        let fixed = self.owner_regs.caller(datastore, &p, each);
         let with_pattern = self.txns.caller(datastore, &p);
         let owner = match (fixed, with_pattern) {
             (Some(f), Some((exact, r))) if exact > vec![true; f.path.len()] => {
                 Some((r.peer.clone(), r.reg))
             }
             (None, Some((_, r))) => Some((r.peer.clone(), r.reg)),
-            (f, _) => f.filter(|c| c.calls).map(|c| (c.peer.clone(), c.reg)),
+            (f, _) => f.map(|c| (c.peer.clone(), c.reg)),
         };
         let Some((owner, reg)) = owner else {
             return refuse(

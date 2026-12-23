@@ -1492,3 +1492,14 @@ fn an_owner_with_a_pattern_and_without_call_hides_no_owner_from_a_call() {
     s.called(list, "/d:ports/port[name=p1]/reset");
     s.none(each);
 }
+
+#[test]
+fn a_call_goes_to_the_first_owner_of_a_path_that_has_call() {
+    let (mut s, ui) = with_ports();
+    // The two are owners of the path, because each peer can write this datastore.
+    let first = s.owner_with_paths("first", &["/ports"], APPLY, 10);
+    let second = s.owner_with_paths("second", &["/ports"], CALL, 0);
+    s.ask(ui, Some(2), call("running", "/ports/port[name=p1]/reset"));
+    s.called(second, "/d:ports/port[name=p1]/reset");
+    s.none(first);
+}

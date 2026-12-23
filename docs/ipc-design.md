@@ -383,21 +383,23 @@ priority: 10
   schema does not have, `refresh` in `handles`, and the fields `on_lost`, `refresh_ms` and
   `preempt: false` are `bad_value`. Such an owner gets only the nodes that its paths match and
   that change ("A change that the owners apply"). It does not own the data of its paths.
-- A `call` goes to the owner with the most exact path at or above the path of the call. A
-  fixed step comes before a pattern step: `/ports/port[name=p1]` comes before
-  `/ports/port[name=*]`. Then the longer path comes first: `/ports/port[name=*]` comes before
-  `/ports`. Then the higher `priority`. An owner with more than one path or with a pattern
-  takes part only if it has `call` in `handles`. Without `call` it hides no other owner.
+- A `call` goes to one owner. Only an owner with `call` in `handles` takes part. An owner
+  without `call` hides no other owner: with an owner of `/a/b` without `call`, a call at
+  `/a/b/x` goes to the owner of `/a` that has `call`. If no owner at or above the path has
+  `call`, the answer is `no_owner`.
+- Of the owners that take part, the one with the most exact path gets the call. A fixed step
+  comes before a pattern step: `/ports/port[name=p1]` comes before `/ports/port[name=*]`.
+  Then the longer path comes first: `/ports/port[name=*]` comes before `/ports`. Then the
+  higher `priority`.
+- In a datastore with the write permission `owner`, a path has one owner. An owner
+  registration that is behind it, or that waits, takes no part in a `call`. In a datastore
+  with the write permission `any`, each owner registration of a path takes part.
 - In a datastore with the write permission `owner`, the owner writes the data at its path. In a
   datastore with the write permission `any`, each peer writes the data. The owner there answers
   `call`, `check` and `apply`. It gets no notice `owner`, and its end changes no data.
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
-- A `call` goes to the first owner of the path, and only if it has `call` in `handles`. If it
-  does not, the answer is `no_owner`, also when an owner that waits has `call`. The owner of
-  a path is the owner with the longest path at or above it. So an owner of `/a/b` without `call`
-  hides an owner of `/a` with `call` from a call at `/a/b/x`. A `get` asks only an owner with
-  `refresh` in `handles` for fresh data.
+- A `get` asks only an owner with `refresh` in `handles` for fresh data.
 - In a `call` or a `refresh` to an owner, the hub writes `reg`: the registration of that owner.
   The hub does not use a `reg` that a requester writes.
 - `unregister` with `reg` ends the registration. For an owner, the hub follows `on_lost`.
