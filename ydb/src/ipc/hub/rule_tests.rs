@@ -275,9 +275,6 @@ fn an_owner_has_the_fields_for_its_state_and_for_the_changes_in_one_datastore() 
     }
     s.ask(a, Some(1), op);
     s.ack_ok(a, 1);
-    // `check` and `apply` need a schema
-    s.ask(a, Some(2), owner(2, "plain", "/a", &[Handle::Apply]));
-    assert_eq!(s.ack_err(a, 2), Code::BadValue);
     // an event comes from the owner of its path, in each datastore
     s.ask(a, Some(3), owner(3, "plain", "/a", &[]));
     s.ack_ok(a, 3);

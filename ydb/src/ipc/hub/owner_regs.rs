@@ -302,8 +302,9 @@ impl OwnerRegs {
         others.any(|c| paths.clone().any(|p| c.below(p))) && paths.next().is_some()
     }
 
-    /// The owners of the owned paths of `datastore`, as `peer` sees them. With `open`, a
-    /// path without an owner is of each peer.
+    /// The owners of the owned paths of `datastore`, as `peer` sees them. With `open`, the
+    /// datastore has no schema: a path without an owner is of each peer, and so is a path
+    /// of an owner that examines or applies.
     pub(crate) fn zones(&self, peer: &str, datastore: &str, open: bool) -> Zones {
         let mut zones = Zones {
             nodes: vec![ZNode::default()],
@@ -311,7 +312,10 @@ impl OwnerRegs {
             open,
         };
         for c in self.list.iter().filter(|c| c.datastore == datastore) {
-            let mine = c.peer == peer && !c.waits;
+            // Without a schema, an owner that examines or applies takes the changes of each
+            // peer: its nodes are not closed for `peer`.
+            let takes = open && (c.checks || c.applies);
+            let mine = (c.peer == peer && !c.waits) || takes;
             for pattern in &c.paths {
                 let levels: Option<Vec<&String>> = pattern
                     .iter()

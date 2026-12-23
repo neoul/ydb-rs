@@ -36,7 +36,8 @@ impl Hub {
     /// (docs/write-rule-design.md).
     ///
     /// With a schema, that node is a `config false` node: the path itself, or the first
-    /// one in the payload. Without a schema, it is the path, if it has an owner.
+    /// one in the payload. Without a schema, it is the path, if it has an owner that does
+    /// not examine and does not apply.
     fn state_owner(
         &self,
         datastore: &str,
@@ -50,7 +51,12 @@ impl Hub {
         };
         let owner = |p: &[String]| self.owner_regs.owner(datastore, p).map(writer);
         let Some(schema) = self.schema_for(datastore) else {
-            return owner(path).map(|o| (path::to_string(path), Some(o)));
+            // an owner that examines or applies takes the changes of the other peers
+            let found = self.owner_regs.owner(datastore, path)?;
+            if found.checks || found.applies {
+                return None;
+            }
+            return Some((path::to_string(path), Some(writer(found))));
         };
         // a datastore for configuration only has no state: its store refuses such a node
         let only_config = |d: &Datastore| d.name == datastore && d.content == "config";

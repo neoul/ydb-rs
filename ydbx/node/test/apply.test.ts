@@ -185,10 +185,10 @@ test("an edit and a commit take the time that the owners have", async (t) => {
   assert.equal(await host(ui), "r3");
 });
 
-test("check and apply are handles of a datastore that each peer writes", async (t) => {
+test("an owner that applies has a path of the schema and known handles", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  await refused(ui.register("main", "/sys", { owner: true, handles: ["apply"] }), "remote", "bad_value");
+  await refused(ui.register("running", "/nothing", { owner: true, handles: ["apply"] }), "remote", "bad_value");
   await refused(ui.register("running", "/sys", { owner: true, handles: ["revert" as never] }), "invalid");
   await ui.register("running", "/sys", { owner: true, handles: ["check", "apply"] });
   // only a call, a refresh, a check and an apply have an answer

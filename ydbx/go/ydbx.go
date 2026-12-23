@@ -122,9 +122,10 @@ const (
 	HandleCall Handle = C.YDBX_HANDLE_CALL
 	// HandleRefresh: an event of the kind Refresh, for fresh data before a get.
 	HandleRefresh Handle = C.YDBX_HANDLE_REFRESH
-	// HandleCheck and HandleApply are for a datastore that each peer writes and that has
-	// a schema (docs/transaction-design.md). The owner gets a change at its path before the
-	// datastore has it.
+	// HandleCheck and HandleApply: the owner gets a change of another peer at its path
+	// before the datastore has it (docs/transaction-design.md). In a datastore without a
+	// schema, the other peers write at the path of an owner only if it has one of the two
+	// (docs/write-rule-design.md).
 	// HandleCheck: an event of the kind Checked. The owner says if the change is good.
 	HandleCheck Handle = C.YDBX_HANDLE_CHECK
 	// HandleApply: an event of the kind Applied. The owner applies the change, or takes it

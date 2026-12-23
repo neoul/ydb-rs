@@ -205,9 +205,6 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
             f.on_lost = vec![LostMark::Keep]
         }),
         with(reg(2, "/a", SUBSCRIBER), |f| f.refresh_ms = Some(5)),
-        // `check` and `apply` need a schema
-        with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Check]),
-        with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Apply]),
         // not built yet (docs/register-design.md)
         with(reg(2, "/a", OWNER), |f| f.on_lost = vec![LostMark::Refuse]),
         // `refresh_ms` is for an owner that handles `refresh`

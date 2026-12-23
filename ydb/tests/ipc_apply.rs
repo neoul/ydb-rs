@@ -146,6 +146,24 @@ impl Owner {
         slow: Duration,
         answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
     ) -> Owner {
+        Owner::start_in(
+            addr, name, "running", paths, handles, priority, slow, answer,
+        )
+    }
+
+    /// [`Owner::start_at`] for an owner in `datastore`.
+    #[allow(clippy::too_many_arguments)]
+    fn start_in(
+        addr: &str,
+        name: &str,
+        datastore: &str,
+        paths: &[&str],
+        handles: &[Handle],
+        priority: i64,
+        slow: Duration,
+        answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
+    ) -> Owner {
+        let datastore = datastore.to_owned();
         let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
         let seen: Seen = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
@@ -163,7 +181,7 @@ impl Owner {
                 more_paths: paths[1..].to_vec(),
                 ..Registration::owner(priority)
             };
-            let reg = p.register("running", &paths[0], registration).unwrap();
+            let reg = p.register(&datastore, &paths[0], registration).unwrap();
             ready.send(reg).unwrap();
             while !stop2.load(Ordering::SeqCst) {
                 for i in p.poll(Duration::from_millis(10)).unwrap_or_default() {
@@ -481,4 +499,32 @@ fn an_edit_with_a_short_limit_is_timeout_and_the_data_stays() {
     std::thread::sleep(slow * 2);
     let r = ui.commit_within("candidate", Duration::from_secs(61));
     assert_eq!(code(r), "bad_value");
+}
+
+#[test]
+fn an_owner_examines_and_applies_a_change_in_a_datastore_without_a_schema() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let addr = format!("unix-abstract://ydb-apply-plain-{}-{n}", std::process::id());
+    let hub = Hub::at(&addr, HubOptions::default());
+    let mut ui = hub.peer("ui");
+    ui.merge("main", "/sys", "mtu: 1500", false).unwrap();
+    let handles = [Handle::Check, Handle::Apply];
+    let answer = |c: &IncomingChange| match &c.contents[0].new {
+        Some(new) if new.contains("bad") => Err(("invalid", "no")),
+        _ => Ok(()),
+    };
+    let zero = Duration::ZERO;
+    let owner = Owner::start_in(&addr, "sysd", "main", &["/sys"], &handles, 0, zero, answer);
+    ui.merge("main", "/sys/note", "good", false).unwrap();
+    let seen = owner.wait_for(2);
+    assert_eq!((seen[0].0, seen[1].0), ("check", "apply"));
+    let content = &seen[1].1.contents[0];
+    assert_eq!(content.path, "/sys");
+    assert_eq!(content.old.as_deref(), Some("mtu: 1500\n"));
+    assert_eq!(content.new.as_deref(), Some("mtu: 1500\nnote: good\n"));
+    // the owner refuses the change: the datastore keeps its content
+    let r = ui.merge("main", "/sys/note", "bad", false);
+    assert_eq!(code(r), "invalid");
+    let now = ui.get("main", "/sys/note").unwrap();
+    assert_eq!(now.yaml.as_deref(), Some("good\n"));
 }

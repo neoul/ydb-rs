@@ -10,6 +10,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An
+  owner with `check` or `apply` in `handles` takes the changes of the other peers at its
+  paths: each peer writes there, and the owner examines and applies the change. Before, the
+  registration was `bad_value`, and only the owner wrote at its path. An owner without the
+  two handles is the only writer of its paths, as before.
+
 - **`get` gives the configuration or the state of a path** (docs/write-rule-design.md). It is for the
   `content` parameter of RFC 8040 §4.8.1 and for the `type` of a gNMI `Get` (§3.3.1). The request has the field `content`: `all`
   (default), `config` or `state`. `state` has the keys of the list entries too. `config` and

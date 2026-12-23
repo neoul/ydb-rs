@@ -1,7 +1,7 @@
 export type OnLost = "remove" | "stale" | "keep";
 // A request that an owner answers: an event of the kind "call", "refresh", "check" or
-// "apply". "check" and "apply" are for a datastore that each peer writes and that has a
-// schema (docs/transaction-design.md).
+// "apply". With "check" and "apply", the owner gets a change of another peer at its path
+// before the datastore has it (docs/transaction-design.md, docs/write-rule-design.md).
 export type Handle = "call" | "refresh" | "check" | "apply";
 // The state of an owner at its path: it waits behind another owner, or it is the first.
 export type OwnerState = "waiting" | "first";

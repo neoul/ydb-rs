@@ -257,11 +257,11 @@ func TestAnEditAndACommitTakeTheTimeThatTheOwnersHave(t *testing.T) {
 	ok(t, wait(t, reply).Err)
 }
 
-func TestCheckAndApplyAreHandlesOfADatastoreThatEachPeerWrites(t *testing.T) {
+func TestAnOwnerThatAppliesHasAPathOfTheSchema(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
 	r := ydbx.Registration{Owner: true, Handles: []ydbx.Handle{ydbx.HandleCheck, ydbx.HandleApply}}
-	_, err := ui.Register("main", "/sys", r)
+	_, err := ui.Register("running", "/nothing", r)
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	_, err = ui.Register("running", "/sys", r)
 	ok(t, err)

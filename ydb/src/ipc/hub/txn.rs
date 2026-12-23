@@ -229,9 +229,14 @@ impl Hub {
         let store = self.stores.get_mut(datastore).expect("known datastore");
         let old = store.content();
         let new = store.trial(list, before).map_err(write::refused)?;
-        let Some(schema) = store.schema() else {
-            return Ok(false);
+        // Without a schema, a step of a path is a member of a mapping, and a path has one
+        // form (docs/write-rule-design.md).
+        let schema = store.schema();
+        let matched = |content: &Value, pattern: &[Pat]| match schema {
+            Some(s) => nodes::matched(s, content, pattern),
+            None => nodes::plain_matched(content, pattern),
         };
+        let one_form = |path: &[String]| schema.and_then(|s| canon::one_form(s, path));
         // each owner registration of the datastore: a node below a node of another owner
         // is not a part of that owner (docs/write-rule-design.md)
         type Owned<'a> = (&'a str, Option<&'a str>, Vec<Vec<Pat>>);
@@ -246,8 +251,8 @@ impl Hub {
             // each node that a path matches before or after the change
             let mut nodes: Vec<Vec<String>> = Vec::new();
             for pattern in &c.paths {
-                let found = nodes::matched(schema, &new, pattern);
-                let was = nodes::matched(schema, &old, pattern);
+                let found = matched(&new, pattern);
+                let was = matched(&old, pattern);
                 for node in found.into_iter().chain(was) {
                     if !nodes.iter().any(|n| path::same_path(n, &node)) {
                         nodes.push(node);
@@ -260,8 +265,8 @@ impl Hub {
             let mut parts: Vec<Vec<String>> = Vec::new();
             for (_, _, patterns) in owned.iter().filter(|o| !mine(o)) {
                 for pattern in patterns {
-                    let found = nodes::matched(schema, &new, pattern);
-                    let was = nodes::matched(schema, &old, pattern);
+                    let found = matched(&new, pattern);
+                    let was = matched(&old, pattern);
                     for part in found.into_iter().chain(was) {
                         if nodes.iter().any(|n| path::deeper(&part, n)) {
                             parts.push(part);
@@ -272,7 +277,7 @@ impl Hub {
             let without = |content: &Value| {
                 let mut content = content.clone();
                 for part in &parts {
-                    let shown = canon::one_form(schema, part).unwrap_or_else(|| part.clone());
+                    let shown = one_form(part).unwrap_or_else(|| part.clone());
                     if let Ok(at) = Path::parse(&path::to_string(&shown)) {
                         remove_at(&mut content, &at);
                     }
@@ -286,11 +291,14 @@ impl Hub {
             };
             let mut contents = Vec::new();
             for node in nodes {
-                let shown = canon::one_form(schema, &node).unwrap_or(node);
+                let shown = one_form(&node).unwrap_or(node);
                 let Ok(at) = Path::parse(&path::to_string(&shown)) else {
                     continue;
                 };
-                let tagged = |v: Option<&Value>| v.and_then(|v| content(schema, &at, v));
+                let tagged = |v: Option<&Value>| match schema {
+                    Some(s) => v.and_then(|v| content(s, &at, v)),
+                    None => v.cloned(),
+                };
                 let (was, now) = (tagged(value_at(old, &at)), tagged(value_at(new, &at)));
                 if was != now {
                     contents.push(Content {

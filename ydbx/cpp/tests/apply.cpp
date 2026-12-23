@@ -201,10 +201,10 @@ int main() {
     r.timeout = milliseconds(60001);
     CHECK(reply_of(ui.start(r)).error->code == "bad_value");
 
-    // `apply` is for a datastore that each peer writes, with a schema
+    // a path that the schema does not have
     auto applier = ydbx::Registration::as_owner();
     applier.handle_apply = true;
-    THROWS(ui.register_("main", "/sys", applier), ydbx::Remote, "bad_value");
+    THROWS(ui.register_("running", "/nothing", applier), ydbx::Remote, "bad_value");
 
     // An apply goes to the Callback of its registration. Without a Callback, the answer is
     // no_handler at once.

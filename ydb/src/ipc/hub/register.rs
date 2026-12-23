@@ -69,11 +69,6 @@ impl Hub {
                 return Err(bad("`refuse` in `on_lost` is not built"));
             }
             let refreshes = handles.contains(&Handle::Refresh);
-            let changes = handles.contains(&Handle::Check) || handles.contains(&Handle::Apply);
-            if changes && self.schema_for(&datastore).is_none() {
-                let m = "`check` and `apply` in `handles` need a datastore with a schema";
-                return Err(bad(m));
-            }
             if refresh_ms.is_some() && !refreshes {
                 return Err(bad("`refresh_ms` needs `refresh` in `handles`"));
             }

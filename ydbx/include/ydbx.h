@@ -32,8 +32,9 @@ extern "C" {
 /* The requests that an owner answers. */
 #define YDBX_HANDLE_CALL 1u    /* YDBX_EVENT_CALL: a call at the path or below it */
 #define YDBX_HANDLE_REFRESH 2u /* YDBX_EVENT_REFRESH: fresh data before a get */
-/* The two below are for a datastore that each peer writes and that has a schema
- * (docs/transaction-design.md). The owner gets a change at its path before the datastore has it. */
+/* The two below: the owner gets a change of another peer at its path before the datastore
+ * has it (docs/transaction-design.md). In a datastore without a schema, the other peers
+ * write at the path of an owner only if it has one of the two (docs/write-rule-design.md). */
 #define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
 #define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
 /* flags of a registration */

@@ -160,7 +160,7 @@ a lock or the registration of an owner ends.
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
 | `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | both |
 | `lock`, `unlock` | `datastore` | needed | hub | both |
-| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `contents` | needed | owner of the path, to the hub | with a schema |
+| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `contents` | needed | owner of the path, to the hub | both |
 | `commit` | `datastore`, `timeout_ms` | needed | hub | a candidate |
 | `discard` | `datastore` | needed | hub | a candidate |
 | `validate` | `datastore` | needed | hub | both, with a schema |
@@ -412,7 +412,6 @@ answers `bad_value` to a `register` in these cases:
 - `handles`, `priority`, `on_lost` or `refresh_ms` without `owner`.
 - `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
   `refresh_ms: 0`.
-- `check` or `apply` in `handles` in a datastore without a schema.
 - `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
 
 One path has the owner registrations of one group only. The hub answers `denied` to an owner

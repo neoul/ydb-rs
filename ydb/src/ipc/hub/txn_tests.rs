@@ -175,11 +175,6 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
     };
     let apply = || owner(1, "running", "/sys", &[Handle::Apply]);
     let bad = [
-        // `check` and `apply` need a schema
-        owner(1, "main", "/sys", &[Handle::Apply]),
-        owner(1, "main", "/sys", &[Handle::Check]),
-        owner(1, "plain", "/sys", &[Handle::Apply]),
-        owner(1, "plain", "/sys", &[Handle::Check]),
         // `refresh` and `refresh_ms` go together
         owner(1, "running", "/sys", &[Handle::Refresh]),
         with(apply(), &|op| {
@@ -1346,17 +1341,6 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
                 *refresh_ms = Some(500);
             }
         }),
-        // a datastore that only the owner writes, and one without a schema
-        with(two(), &|op| {
-            if let Operation::Register { datastore, .. } = op {
-                *datastore = "main".into();
-            }
-        }),
-        with(two(), &|op| {
-            if let Operation::Register { datastore, .. } = op {
-                *datastore = "plain".into();
-            }
-        }),
     ];
     for op in bad {
         let shown = format!("{op:?}");
@@ -1641,4 +1625,89 @@ fn only_the_active_peer_of_a_group_examines_and_applies() {
     s.says(b, &first, Ok(()));
     s.says(b, &second, Ok(()));
     s.ack_ok(ui, 3);
+}
+
+// -- `check` and `apply` in a datastore without a schema (docs/write-rule-design.md) ------
+
+impl Sim {
+    /// A peer that owns `path` of `plain` with `handles`.
+    fn plain_taker(&mut self, name: &str, path: &str, handles: &[Handle]) -> u64 {
+        let (c, _) = self.join(name);
+        self.ask(c, Some(1), owner(1, "plain", path, handles));
+        self.ack_ok(c, 1);
+        c
+    }
+}
+
+#[test]
+fn without_a_schema_an_owner_that_applies_gets_the_change_of_another_peer() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let a = s.plain_taker("a", "/sys", APPLY);
+    // the owner writes its path, and the hub does not ask it
+    s.put(a, 2, "plain", "/sys", "{mtu: 1500, name: r1}");
+    s.ack_ok(a, 2);
+    s.put(ui, 3, "plain", "/sys/mtu", "9000");
+    let asked = s.asked_to(a, "apply");
+    assert_eq!((asked.reg, asked.datastore.as_str()), (1, "plain"));
+    assert_eq!(asked.path, "/sys");
+    let (old, new) = asked.contents();
+    assert_eq!(old, Some(v("{mtu: 1500, name: r1}")));
+    assert_eq!(new, Some(v("{mtu: 9000, name: r1}")));
+    // the datastore changes after the answer
+    s.none(ui);
+    assert_eq!(s.now_at(a, "plain", "/sys/mtu"), Some(v("1500")));
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 3);
+    assert_eq!(s.now_at(ui, "plain", "/sys/mtu"), Some(v("9000")));
+}
+
+#[test]
+fn without_a_schema_an_owner_that_examines_refuses_the_change_of_another_peer() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let a = s.plain_taker("a", "/sys", &[Handle::Check]);
+    s.put(a, 2, "plain", "/sys/mtu", "1500");
+    s.ack_ok(a, 2);
+    s.put(ui, 3, "plain", "/sys/mtu", "10");
+    let asked = s.asked_to(a, "check");
+    s.says(a, &asked, Err((Code::Invalid, "the mtu is too small")));
+    assert_eq!(s.ack_err(ui, 3), Code::Invalid);
+    assert_eq!(s.now_at(ui, "plain", "/sys/mtu"), Some(v("1500")));
+}
+
+#[test]
+fn without_a_schema_an_owner_without_check_and_apply_is_the_only_writer() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let a = s.plain_taker("a", "/sys", &[Handle::Call]);
+    s.put(ui, 3, "plain", "/sys/mtu", "9000");
+    assert_eq!(s.ack_err(ui, 3), Code::NotOwner);
+    s.none(a);
+}
+
+#[test]
+fn without_a_schema_a_change_above_the_path_of_an_owner_goes_to_it() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let a = s.plain_taker("a", "/sys", APPLY);
+    let ports = s.plain_taker("ports", "/ports/*", APPLY);
+    s.put(
+        ui,
+        3,
+        "plain",
+        "/",
+        "{sys: {mtu: 9000}, ports: {p1: {speed: 10}}, free: 1}",
+    );
+    // each owner gets its nodes: the pattern gives the node that it matches
+    let (first, second) = (s.asked_to(a, "apply"), s.asked_to(ports, "apply"));
+    assert_eq!(first.path, "/sys");
+    assert_eq!(first.contents(), (None, Some(v("mtu: 9000"))));
+    assert_eq!(second.path, "/ports/p1");
+    assert_eq!(second.contents(), (None, Some(v("speed: 10"))));
+    s.says(a, &first, Ok(()));
+    s.says(ports, &second, Ok(()));
+    s.ack_ok(ui, 3);
+    let all = "{free: 1, ports: {p1: {speed: 10}}, sys: {mtu: 9000}}";
+    assert_eq!(s.now_at(ui, "plain", "/"), Some(v(all)));
 }

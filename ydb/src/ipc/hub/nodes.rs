@@ -74,6 +74,33 @@ pub(super) fn matched(schema: &SchemaSet, content: &Value, pattern: &[Pat]) -> V
     found
 }
 
+/// The path of each node of `content` that `pattern` matches, without a schema: a step
+/// of the pattern is a member of a mapping.
+pub(super) fn plain_matched(content: &Value, pattern: &[Pat]) -> Vec<Vec<String>> {
+    fn walk(at: &Value, rest: &[Pat], levels: &mut Vec<String>, found: &mut Vec<Vec<String>>) {
+        let Some((step, rest)) = rest.split_first() else {
+            return found.push(levels.clone());
+        };
+        let Value::Map(members) = at else {
+            return;
+        };
+        for (name, below) in members {
+            let fits = match step {
+                Pat::Lit(l) => same(l, name),
+                _ => true,
+            };
+            if fits {
+                levels.push(name.clone());
+                walk(below, rest, levels, found);
+                levels.pop();
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(content, pattern, &mut Vec::new(), &mut found);
+    found
+}
+
 /// If the patterns `a` and `b` can match the same node, or a node and a node below it.
 pub(super) fn overlap(a: &[Pat], b: &[Pat]) -> bool {
     a.iter().zip(b).all(|pair| match pair {

@@ -202,8 +202,8 @@ int main(int argc, char **argv) {
     /* a handle that the library does not know */
     ydbx_registration bad = {.roles = YDBX_ROLE_OWNER, .handles = 16};
     FAILS(ydbx_register(ui, "running", "/sys", &bad, &reg_), YDBX_INVALID, NULL);
-    /* `apply` is for a datastore that each peer writes, with a schema */
-    FAILS(ydbx_register(ui, "main", "/sys", APPLIER(), &reg_), YDBX_REMOTE, "bad_value");
+    /* a path that the schema does not have */
+    FAILS(ydbx_register(ui, "running", "/nothing", APPLIER(), &reg_), YDBX_REMOTE, "bad_value");
 
     /* an apply that no function gets: the answer is no_handler at once */
     memset(&n, 0, sizeof n);

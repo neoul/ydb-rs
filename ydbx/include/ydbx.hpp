@@ -193,7 +193,8 @@ struct Registration {
     // The requests that an owner answers.
     bool handle_call = false;    // Kind::Call: a call at the path or below it
     bool handle_refresh = false; // Kind::Refresh: fresh data before a get
-    // For a datastore that each peer writes and that has a schema (docs/transaction-design.md).
+    // The owner gets a change of another peer at its path before the datastore has it
+    // (docs/transaction-design.md, docs/write-rule-design.md).
     bool handle_check = false; // Kind::Check: say if a change at the path is good
     bool handle_apply = false; // Kind::Apply: apply a change at the path, or take it back
     // The order of apply between the owners of one change: the higher priority comes first.

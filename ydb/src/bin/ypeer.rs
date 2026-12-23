@@ -30,7 +30,7 @@ commands:
   provide PATH COMMAND       own PATH. When a peer reads it, run COMMAND with `sh -c`.
                              Its output (YAML) replaces the data at PATH. No output
                              removes the data
-  apply PATH COMMAND         own PATH of a datastore with a schema. Before a change
+  apply PATH COMMAND         own PATH. Before a change of another peer
                              at PATH gets into the datastore, run COMMAND with `sh -c`.
                              Its input is YAML: a list with `path`, `old` and `new`,
                              the content of a node before and after the change.

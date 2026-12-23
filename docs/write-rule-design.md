@@ -1,6 +1,6 @@
 # The registrations decide who writes a node
 
-Status: the owner decided the direction on 2026-12-23. Steps 1 to 5 of "Order of
+Status: the owner decided the direction on 2026-12-23. All steps of "Order of
 the work" are built. The setting `write_permission` of a datastore is gone. This document says what is in
 its place. The decisions that the owner did not make are marked "my call".
 
@@ -91,8 +91,7 @@ With a schema, the kind of the node decides what its owner does.
   peers: each peer writes at or below its paths, and the owner gets `check` and `apply`. An
   owner without them is the only writer there. All other paths are open.
 - A program that has state and configuration in a datastore without a schema registers them
-  at different paths. If the registrations of one group at one path differ, `check` or `apply`
-  in one of them is sufficient (my call).
+  at different paths.
 
 ## Watch the data of a different owner
 
@@ -255,8 +254,8 @@ Each step keeps all tests green.
 4. Built: the subscriber has `paths`, and its peer keeps the copy of the data by default.
 5. Built: `lock` and `validate` as "What goes away" says, and `content` of `get`. `lock` came
    with step 1.
-6. `check` and `apply` in a datastore without a schema. Today the hub makes the content for
-   an owner with the schema, and refuses these handles without one.
+6. Built: `check` and `apply` in a datastore without a schema. A step of a path is then a
+   member of a mapping, and the content has no tags.
 
 ## Tests
 
@@ -266,7 +265,8 @@ For each rule, one test that passes and one that fails, in the hub and through a
   (`not_owner`)
 - a write of a configuration node with an owner (the owner gets `check` and `apply`) and
   without one
-- a write of a configuration node by its owner: its own `check` and `apply` get it
+- a write of a configuration node by its owner: the hub does not ask it
+  ([transaction-design.md](transaction-design.md))
 - a second owner registration at the same path: in the same group it waits, in another group
   it is `denied`
 - a more exact path of another group: accepted. A change of its part goes to it only. A change
@@ -281,7 +281,12 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 ## Remaining work
 
-- All steps of "Order of the work" that are not marked "Built".
+- In a datastore without a schema, a path of an owner does not match a list entry in the
+  form `[key=value]`. The hub does not know the keys of a sequence. So an owner with `check`
+  or `apply` gets the whole sequence at the member that its path names.
+- In a datastore without a schema, the registration of the active peer says if the other
+  peers write at a path. The case in which the registrations of one group at one path differ
+  in `check` and `apply` has no test.
 - With `on_not_owner: ignore`, an edit with an entry at a state node of another owner
   changes nothing. Only the part of another owner below the path of an entry is dropped
   alone.

@@ -193,10 +193,10 @@ class ApplyTest(HubTest):
         self.assertEqual(r.error.code, "bad_value")
         self.assertIsNone(reply(ui.start("commit", "candidate")).error)
 
-    def test_check_and_apply_are_handles_of_a_datastore_that_each_peer_writes(self):
+    def test_an_owner_that_applies_has_a_path_of_the_schema_and_known_handles(self):
         ui = self.peer("ui")
         with self.assertRaises(ydbx.Remote) as raised:
-            ui.register("main", "/sys", owner=True, handles=["apply"])
+            ui.register("running", "/nothing", owner=True, handles=["apply"])
         self.assertEqual(raised.exception.code, "bad_value")
         with self.assertRaises(ydbx.Invalid):
             ui.register("running", "/sys", owner=True, handles=["revert"])

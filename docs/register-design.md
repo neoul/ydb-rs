@@ -87,8 +87,9 @@ means to apply it.
   a registration can have more than one path ("The paths of an owner that examines or
   applies"). A path of a subscriber can be a pattern with each wildcard, and a subscriber
   can have more than one path too. Its paths can have the same data: a change comes one time.
-- `check` and `apply` need a datastore where clients write the configuration, with a schema. In
-  another datastore they are `bad_value`.
+- `check` and `apply` are for each datastore. With a schema, the owner gets the changes of its
+  configuration nodes. Without a schema, an owner with one of them takes the changes of the
+  other peers at its paths ([write-rule-design.md](write-rule-design.md)).
 - With `running` and `operational`, a provider sends two registrations: one in `operational` for
   its state, and one in `running` with `check` and `apply`. With one datastore it sends one.
 
