@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
     ydbx_peers *peers = NULL;
     OK(ydbx_list_peers(p, "c-data", &peers));
     CHECK(peers->count == 1 && strcmp(peers->items[0].id, ydbx_id(p)) == 0);
-    CHECK(peers->items[0].info_count > 0);
+    CHECK(peers->items[0].info_count > 0 && peers->items[0].registration_count == 0);
     ydbx_peers_free(peers);
 
     FAILS(ydbx_merge(p, "main", "/x", "1", 0), YDBX_REMOTE, "not_owner");
@@ -38,6 +38,14 @@ int main(int argc, char **argv) {
     FAILS(ydbx_register(p, "main", "/x", OWNER(.on_lost = "forget"), &reg_), YDBX_INVALID, NULL);
     uint64_t own = 0;
     OK(ydbx_register(p, "main", "/x", OWNER(), &own));
+    /* the list of peers has the registration, and a peer without one has none */
+    OK(ydbx_list_peers(p, "c-data", &peers));
+    CHECK(peers->items[0].registration_count == 1);
+    const ydbx_registration_summary *rs = &peers->items[0].registrations[0];
+    CHECK(rs->reg == own && strcmp(rs->datastore, "main") == 0 && rs->priority == 0);
+    CHECK(rs->path_count == 1 && strcmp(rs->paths[0], "/x") == 0);
+    CHECK(rs->roles == YDBX_ROLE_OWNER && rs->handles == YDBX_HANDLE_CALL);
+    ydbx_peers_free(peers);
     OK(ydbx_merge(p, "main", "/x/y", "text with spaces", 0));
     FAILS(ydbx_merge(p, "main", "/x", "[", 0), YDBX_INVALID, NULL);
     FAILS(ydbx_merge(p, "main", NULL, "1", 0), YDBX_INVALID, NULL);

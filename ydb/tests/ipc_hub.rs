@@ -323,6 +323,35 @@ fn peers_are_found_by_name_with_what_the_transport_knows() {
 }
 
 #[test]
+fn the_list_of_peers_has_the_registrations_of_each_peer() {
+    let hub = Hub::start(HubOptions::default());
+    let mut a = hub.peer("fan");
+    let mut ui = hub.peer("ui");
+    let mut owner = Registration::owner(5);
+    owner.handles = vec![Handle::Call];
+    let own = a.register("main", "/fan", owner).unwrap();
+    let mut subscriber = Registration::subscriber();
+    subscriber.initial = false;
+    let sub = a.register("main", "/led/**", subscriber).unwrap();
+    let found = ui.list_peers(Some("fan")).unwrap();
+    let regs = &found[0].registrations;
+    assert_eq!(regs.len(), 2, "{regs:?}");
+    let r = regs.iter().find(|r| r.reg == own).unwrap();
+    assert_eq!(
+        (r.datastore.as_str(), &r.paths),
+        ("main", &vec!["/fan".to_string()])
+    );
+    assert!(r.owner && !r.subscriber);
+    assert_eq!((&r.handles, r.priority), (&vec![Handle::Call], 5));
+    let r = regs.iter().find(|r| r.reg == sub).unwrap();
+    assert_eq!(r.paths, ["/led/**"]);
+    assert!(r.subscriber && !r.owner && r.handles.is_empty());
+    // a peer without a registration has none
+    let me = ui.list_peers(Some("ui")).unwrap();
+    assert!(me[0].registrations.is_empty());
+}
+
+#[test]
 fn a_peer_that_is_silent_is_dropped_after_its_lease() {
     let hub = Hub::start(HubOptions {
         lease_min_ms: 100,

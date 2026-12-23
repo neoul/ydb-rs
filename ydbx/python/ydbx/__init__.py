@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 from . import _abi
 from ._abi import lib
 
-__all__ = ["Peer", "Change", "ChangeContent", "Content", "Delta", "Event", "Reply", "Datastore", "PeerSummary", "YdbxError",
+__all__ = ["Peer", "Change", "ChangeContent", "Content", "Delta", "Event", "Reply", "Datastore", "PeerSummary", "RegistrationSummary", "YdbxError",
            "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic", "InCallback",
            "QueueFull"]
 
@@ -151,11 +151,19 @@ def _content(found):
                    [_text(s) for s in found.unrefreshed[:found.unrefreshed_count]])
 
 
+def _registration_summary(r):
+    return RegistrationSummary(
+        r.reg, _text(r.datastore), [_text(t) for t in r.paths[:r.path_count]],
+        bool(r.roles & _abi.ROLE_SUBSCRIBER), bool(r.roles & _abi.ROLE_OWNER),
+        [name for name, bit in _HANDLES.items() if r.handles & bit], r.priority)
+
+
 def _peers(found):
     return [
         PeerSummary(
             _text(p.id), _text(p.name), _text(p.transport),
-            {_text(i.name): _text(i.value) for i in p.info[:p.info_count]})
+            {_text(i.name): _text(i.value) for i in p.info[:p.info_count]},
+            [_registration_summary(r) for r in p.registrations[:p.registration_count]])
         for p in found.items[:found.count]
     ]
 
@@ -287,11 +295,24 @@ class Datastore:
 
 
 @dataclass
+class RegistrationSummary:
+    """One registration of a peer, as `Peer.list_peers` gives it."""
+    reg: int
+    datastore: str
+    paths: List[str]
+    subscriber: bool
+    owner: bool
+    handles: List[str]
+    priority: int
+
+
+@dataclass
 class PeerSummary:
     id: str
     name: str
     transport: str
     info: Dict[str, str]
+    registrations: List[RegistrationSummary]
 
 
 class Peer:

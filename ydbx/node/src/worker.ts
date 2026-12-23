@@ -204,6 +204,15 @@ function peers(pointer: unknown) {
     name: p.name,
     transport: p.transport,
     info: Object.fromEntries(array(p.info, "ydbx_pair", p.info_count).map((i) => [i.name, i.value])),
+    registrations: array(p.registrations, "ydbx_registration_summary", p.registration_count).map((r) => ({
+      reg: Number(r.reg),
+      datastore: r.datastore,
+      paths: array(r.paths, "str", r.path_count),
+      subscriber: (r.roles & 1) !== 0,
+      owner: (r.roles & 2) !== 0,
+      handles: Object.entries(HANDLES).filter(([, bit]) => (r.handles & bit) !== 0).map(([name]) => name),
+      priority: Number(r.priority),
+    })),
   }));
 }
 

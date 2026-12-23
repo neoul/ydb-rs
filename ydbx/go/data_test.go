@@ -82,7 +82,7 @@ func TestDatastoresAndPeers(t *testing.T) {
 	peers, err := p.ListPeers("go")
 	ok(t, err)
 	if len(peers) != 1 || peers[0].ID != p.ID() ||
-		peers[0].Info["pid"] == "" {
+		peers[0].Info["pid"] == "" || len(peers[0].Registrations) != 0 {
 		t.Fatalf("%+v", peers)
 	}
 	none, err := p.ListPeers("nobody")
@@ -104,6 +104,14 @@ func TestMergeGetAndClaim(t *testing.T) {
 	_, err := p.Register("main", "/x", ydbx.Registration{Owner: true, OnLost: ydbx.OnLost(9)})
 	refused(t, err, ydbx.ErrInvalid, "")
 	own := register(t, p, "/x", asOwner())
+	peers, err := p.ListPeers("go")
+	ok(t, err)
+	regs := peers[0].Registrations
+	if len(regs) != 1 || regs[0].Reg != own || regs[0].Datastore != "main" ||
+		len(regs[0].Paths) != 1 || regs[0].Paths[0] != "/x" || regs[0].Subscriber ||
+		!regs[0].Owner || len(regs[0].Handles) != 1 || regs[0].Handles[0] != ydbx.HandleCall {
+		t.Fatalf("%+v", regs)
+	}
 	ok(t, p.Merge("main", "/x/y", "text with 한글"))
 	c, err := p.Get("main", "/x/y")
 	ok(t, err)

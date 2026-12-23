@@ -910,6 +910,11 @@ fn ypeer_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
         "- path: \"/t:sys/port[name=b]/tag\"\n  new:\n    - up\n\
          - path: \"/t:sys/level\"\n  old: 1\n  new: 2\n"
     );
+    // `find` shows the registration of the peer that applies
+    let o = peer(&d, &["find", "ypeer"]);
+    let t = out(&o);
+    let line = "\t1\trunning\towner\tapply\t0\t/sys/port[name=*]/tag /sys/level\n";
+    assert!(t.contains(line), "{t}");
     stop(a);
     // a path that is no path of the schema
     let o = peer(&d, &["apply", "/sys/level", "/sys/nothing", "true"]);

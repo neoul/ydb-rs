@@ -9,6 +9,8 @@ pub(crate) struct Sub {
     pub id: u64,
     pub datastore: String,
     pub pattern: Vec<Seg>,
+    /// The pattern as the subscriber wrote it.
+    pub text: String,
     /// The payloads have the tags of the lists.
     pub tags: bool,
 }
@@ -50,6 +52,11 @@ impl Subs {
         self.list.iter().any(|s| s.conn == conn && s.id == id)
     }
 
+    /// The subscriptions of a connection.
+    pub(crate) fn on_conn(&self, conn: u64) -> impl Iterator<Item = &Sub> {
+        self.list.iter().filter(move |s| s.conn == conn)
+    }
+
     pub(crate) fn remove_conn(&mut self, conn: u64) {
         self.list.retain(|s| s.conn != conn);
     }
@@ -81,6 +88,7 @@ mod tests {
             conn,
             id,
             datastore: inst.into(),
+            text: pat.into(),
             pattern: parse_pattern(pat).unwrap(),
             tags: false,
         }

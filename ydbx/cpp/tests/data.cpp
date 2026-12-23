@@ -24,12 +24,16 @@ int main() {
     CHECK(stores[3].commit_to == std::optional<std::string>("running"));
     auto peers = p.list_peers("cpp");
     CHECK(peers.size() == 1 && peers[0].id == p.id());
-    CHECK(peers[0].info.count("pid") == 1);
+    CHECK(peers[0].info.count("pid") == 1 && peers[0].registrations.empty());
     CHECK(p.list_peers("nobody").empty());
 
     THROWS(p.merge("main", "/x", "1"), ydbx::Remote, "not_owner");
     p.merge("main", "/x", "1", true);
     const auto own = p.register_("main", "/x", as_owner());
+    const auto regs = p.list_peers("cpp")[0].registrations;
+    CHECK(regs.size() == 1 && regs[0].reg == own && regs[0].datastore == "main");
+    CHECK(regs[0].paths == std::vector<std::string>{"/x"} && regs[0].owner && !regs[0].subscriber);
+    CHECK(regs[0].handle_call && !regs[0].handle_apply && regs[0].priority == 0);
     p.merge("main", "/x/y", "text with spaces");
     auto content = p.get("main", "/x/y");
     CHECK(content.yaml && content.yaml->find("text with spaces") != std::string::npos);

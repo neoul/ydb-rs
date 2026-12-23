@@ -138,6 +138,11 @@ impl OwnerRegs {
         found.map_or(0, |c| c.reg)
     }
 
+    /// The owner registrations of `peer`.
+    pub(crate) fn of_peer<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a OwnerReg> {
+        self.list.iter().filter(move |c| c.peer == peer)
+    }
+
     /// The owner registration of `peer` with the registration `reg`.
     pub(crate) fn registered(&self, peer: &str, reg: u64) -> Option<&OwnerReg> {
         self.list.iter().find(|c| c.peer == peer && c.reg == reg)

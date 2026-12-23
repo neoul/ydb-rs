@@ -136,6 +136,27 @@ pub struct PeerSummary {
     pub transport: String,
     /// What the transport knows: `address`, and `pid`, `uid`, `gid` for Unix sockets.
     pub info: Vec<(String, String)>,
+    /// What the peer does: its registrations, in the order of their numbers.
+    pub registrations: Vec<RegistrationSummary>,
+}
+
+/// One registration of a peer, as [`Peer::list_peers`] gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationSummary {
+    /// The number of the registration on the connection of its peer.
+    pub reg: u64,
+    /// The datastore of the registration.
+    pub datastore: String,
+    /// The path, or the paths of an owner with more than one.
+    pub paths: Vec<String>,
+    /// The registration has the role subscriber.
+    pub subscriber: bool,
+    /// The registration has the role owner.
+    pub owner: bool,
+    /// The requests that the owner answers.
+    pub handles: Vec<Handle>,
+    /// The priority of the owner. 0 without the role owner.
+    pub priority: i64,
 }
 
 /// A request to answer with [`Peer::respond`] or [`Peer::respond_error`].
@@ -2429,8 +2450,38 @@ fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, Re
                     .collect(),
                 _ => Vec::new(),
             },
+            registrations: match p.get("registrations") {
+                Some(Value::List(l)) => l.iter().map(registration_summary).collect(),
+                _ => Vec::new(),
+            },
         })
         .collect())
+}
+
+fn registration_summary(v: &Value) -> RegistrationSummary {
+    let texts = |k: &str| -> Vec<String> {
+        let list = v.get(k).and_then(Value::as_list).unwrap_or(&[]);
+        let text = |t: &Value| t.as_str().map(str::to_owned);
+        list.iter().filter_map(text).collect()
+    };
+    let number = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+    let roles = texts("roles");
+    let handle = |h: &String| match h.as_str() {
+        "call" => Some(Handle::Call),
+        "refresh" => Some(Handle::Refresh),
+        "check" => Some(Handle::Check),
+        "apply" => Some(Handle::Apply),
+        _ => None,
+    };
+    RegistrationSummary {
+        reg: number("reg").parse().unwrap_or(0),
+        datastore: number("datastore").to_owned(),
+        paths: texts("paths"),
+        subscriber: roles.iter().any(|r| r == "subscriber"),
+        owner: roles.iter().any(|r| r == "owner"),
+        handles: texts("handles").iter().filter_map(handle).collect(),
+        priority: number("priority").parse().unwrap_or(0),
+    }
 }
 
 #[cfg(test)]

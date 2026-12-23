@@ -1493,3 +1493,20 @@ fn a_call_goes_to_the_first_owner_of_a_path_that_has_call() {
     s.called(second, "/d:ports/port[name=p1]/reset");
     s.none(first);
 }
+
+#[test]
+fn list_peers_gives_the_paths_of_an_owner_with_a_pattern() {
+    let (mut s, ui) = with_ports();
+    s.owner_with_paths("each", &["/ports/port[name=*]", "/sys/mtu"], APPLY, 3);
+    let op = Operation::ListPeers {
+        name: Some("each".into()),
+    };
+    s.ask(ui, Some(9), op);
+    let Message::Reply { reply, .. } = s.take(ui) else {
+        panic!()
+    };
+    let text = crate::ipc::wire::emit(&reply.result.unwrap().unwrap());
+    let want = "paths:\n          - \"/ports/port[name=*]\"\n          - /sys/mtu\n        \
+                roles:\n          - owner\n        handles:\n          - apply\n        priority: 3\n";
+    assert!(text.contains(want), "{text}");
+}

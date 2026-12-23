@@ -88,6 +88,8 @@ pub(super) struct PathsReg {
     pub checks: bool,
     pub applies: bool,
     pub paths: Vec<Vec<Pat>>,
+    /// The paths as the owner wrote them.
+    pub texts: Vec<String>,
 }
 
 /// How exact a path of a registration is, for a request at a path below it: a fixed step
@@ -162,6 +164,11 @@ impl Txns {
     }
 
     /// If `peer` has the registration `reg` with paths.
+    /// The registrations of `peer`.
+    pub(crate) fn of_peer<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a PathsReg> {
+        self.regs.iter().filter(move |r| r.peer == peer)
+    }
+
     pub(crate) fn registered(&self, peer: &str, reg: u64) -> bool {
         self.regs.iter().any(|r| r.peer == peer && r.reg == reg)
     }

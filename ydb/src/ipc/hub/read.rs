@@ -260,6 +260,7 @@ impl Hub {
             id: sub,
             datastore: datastore.to_owned(),
             pattern: pat,
+            text: pattern.to_owned(),
             tags,
         })
     }
@@ -401,6 +402,83 @@ impl Hub {
         self.send_made(out, conn, make, now);
     }
 
+    /// The registrations of a peer, for `list_peers` (docs/ipc-design.md): the number, the
+    /// datastore, the paths, the roles and, for an owner, the handles and the priority.
+    fn registrations(&self, peer: &str) -> Value {
+        struct Entry {
+            datastore: String,
+            paths: Vec<String>,
+            subscriber: bool,
+            owner: Option<(Vec<&'static str>, i64)>,
+        }
+        let names = |on: [(bool, &'static str); 4]| -> Vec<&'static str> {
+            on.iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect()
+        };
+        let mut all: std::collections::BTreeMap<u64, Entry> = Default::default();
+        for o in self.owner_regs.of_peer(peer) {
+            let refresh = o.refresh_ms.is_some();
+            let handles = names([
+                (o.calls, "call"),
+                (refresh, "refresh"),
+                (o.checks, "check"),
+                (o.applies, "apply"),
+            ]);
+            let entry = Entry {
+                datastore: o.datastore.clone(),
+                paths: vec![path::to_string(&o.path)],
+                subscriber: false,
+                owner: Some((handles, o.priority)),
+            };
+            all.insert(o.reg, entry);
+        }
+        for r in self.txns.of_peer(peer) {
+            let handles = names([
+                (r.calls, "call"),
+                (false, "refresh"),
+                (r.checks, "check"),
+                (r.applies, "apply"),
+            ]);
+            let entry = Entry {
+                datastore: r.datastore.clone(),
+                paths: r.texts.clone(),
+                subscriber: false,
+                owner: Some((handles, r.priority)),
+            };
+            all.insert(r.reg, entry);
+        }
+        let conn = self.by_peer.get(peer).copied();
+        for s in conn.into_iter().flat_map(|c| self.subs.on_conn(c)) {
+            let entry = all.entry(s.id).or_insert_with(|| Entry {
+                datastore: s.datastore.clone(),
+                paths: vec![s.text.clone()],
+                subscriber: false,
+                owner: None,
+            });
+            entry.subscriber = true;
+        }
+        let texts = |l: &[&str]| Value::List(l.iter().map(|t| Value::scalar(*t)).collect());
+        let list = all.into_iter().map(|(reg, e)| {
+            let paths: Vec<&str> = e.paths.iter().map(String::as_str).collect();
+            let mut roles = Vec::new();
+            roles.extend(e.subscriber.then_some("subscriber"));
+            roles.extend(e.owner.is_some().then_some("owner"));
+            let mut m = vec![
+                ("reg".to_string(), Value::scalar(reg)),
+                ("datastore".into(), Value::scalar(&e.datastore)),
+                ("paths".into(), texts(&paths)),
+                ("roles".into(), texts(&roles)),
+            ];
+            if let Some((handles, priority)) = e.owner {
+                if !handles.is_empty() {
+                    m.push(("handles".into(), texts(&handles)));
+                }
+                m.push(("priority".into(), Value::scalar(priority)));
+            }
+            Value::Map(m)
+        });
+        Value::List(list.collect())
+    }
+
     /// Answer `list_peers`: all the peers, or those called `name`.
     pub(super) fn list_peers(
         &mut self,
@@ -415,7 +493,13 @@ impl Hub {
             .list()
             .into_iter()
             .filter(|p| name.as_ref().is_none_or(|n| p.name == *n))
-            .map(|p| p.describe())
+            .map(|p| {
+                let Value::Map(mut m) = p.describe() else {
+                    unreachable!()
+                };
+                m.push(("registrations".into(), self.registrations(&p.id)));
+                Value::Map(m)
+            })
             .collect();
         let peers = Value::Map(vec![("peers".into(), Value::List(list))]);
         self.send(out, conn, &reply_to(id, Ok(Some(peers))), now);

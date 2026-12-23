@@ -163,10 +163,26 @@ struct Datastore {
     std::optional<std::string> commit_to;
 };
 
+// One registration of a peer, as Peer::list_peers gives it.
+struct RegistrationSummary {
+    std::uint64_t reg = 0;
+    std::string datastore;
+    std::vector<std::string> paths; // one path, or the paths of an owner with more than one
+    bool subscriber = false;
+    bool owner = false;
+    // The requests that the owner answers.
+    bool handle_call = false;
+    bool handle_refresh = false;
+    bool handle_check = false;
+    bool handle_apply = false;
+    std::int64_t priority = 0; // of the owner. 0 without the role owner
+};
+
 struct PeerSummary {
     std::string id, name;
     std::string transport;
     std::map<std::string, std::string> info;
+    std::vector<RegistrationSummary> registrations; // what the peer does
 };
 
 // What a peer does at a path: the argument of register_() (docs/register-design.md). The
@@ -304,9 +320,24 @@ inline std::vector<PeerSummary> peers(const ydbx_peers &found) {
     std::vector<PeerSummary> list;
     for (std::size_t i = 0; i < found.count; i++) {
         const ydbx_peer_summary &p = found.items[i];
-        PeerSummary s{p.id, p.name, p.transport, {}};
+        PeerSummary s{p.id, p.name, p.transport, {}, {}};
         for (std::size_t k = 0; k < p.info_count; k++)
             s.info.emplace(p.info[k].name, p.info[k].value);
+        for (std::size_t k = 0; k < p.registration_count; k++) {
+            const ydbx_registration_summary &r = p.registrations[k];
+            RegistrationSummary one;
+            one.reg = r.reg;
+            one.datastore = r.datastore;
+            one.paths.assign(r.paths, r.paths + r.path_count);
+            one.subscriber = (r.roles & YDBX_ROLE_SUBSCRIBER) != 0;
+            one.owner = (r.roles & YDBX_ROLE_OWNER) != 0;
+            one.handle_call = (r.handles & YDBX_HANDLE_CALL) != 0;
+            one.handle_refresh = (r.handles & YDBX_HANDLE_REFRESH) != 0;
+            one.handle_check = (r.handles & YDBX_HANDLE_CHECK) != 0;
+            one.handle_apply = (r.handles & YDBX_HANDLE_APPLY) != 0;
+            one.priority = r.priority;
+            s.registrations.push_back(std::move(one));
+        }
         list.push_back(std::move(s));
     }
     return list;

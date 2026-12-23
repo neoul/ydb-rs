@@ -108,12 +108,23 @@ const ydbx_datastore = koffi.struct("ydbx_datastore", {
   commit_to: "str",
 });
 const ydbx_pair = koffi.struct("ydbx_pair", { name: "str", value: "str" });
+const ydbx_registration_summary = koffi.struct("ydbx_registration_summary", {
+  reg: "uint64_t",
+  datastore: "str",
+  paths: "void *",
+  path_count: "size_t",
+  roles: "uint32_t",
+  handles: "uint32_t",
+  priority: "int64_t",
+});
 const ydbx_peer_summary = koffi.struct("ydbx_peer_summary", {
   id: "str",
   name: "str",
   transport: "str",
   info: "void *",
   info_count: "size_t",
+  registrations: "void *",
+  registration_count: "size_t",
 });
 
 export const STRUCTS = {
@@ -131,6 +142,7 @@ export const STRUCTS = {
   ydbx_datastore,
   ydbx_datastores: list("ydbx_datastores"),
   ydbx_pair,
+  ydbx_registration_summary,
   ydbx_peer_summary,
   ydbx_peers: list("ydbx_peers"),
 };

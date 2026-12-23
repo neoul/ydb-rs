@@ -240,6 +240,23 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             for s in p.list_peers(args.first().map(String::as_str))? {
                 let info: Vec<String> = s.info.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 println!("{}\t{}\t{}\t{}", s.id, s.name, s.transport, info.join(" "));
+                // one line for each registration: number, datastore, roles, handles,
+                // priority, paths
+                for r in &s.registrations {
+                    let mut roles = Vec::new();
+                    roles.extend(r.subscriber.then_some("subscriber"));
+                    roles.extend(r.owner.then_some("owner"));
+                    let handles: Vec<&str> = r.handles.iter().map(handle_name).collect();
+                    println!(
+                        "\t{}\t{}\t{}\t{}\t{}\t{}",
+                        r.reg,
+                        r.datastore,
+                        roles.join(","),
+                        handles.join(","),
+                        r.priority,
+                        r.paths.join(" ")
+                    );
+                }
             }
         }
         "get" => {
@@ -661,6 +678,16 @@ fn provide_once(
         return Ok(p.respond_error(r, "invalid", &e.to_string())?);
     }
     Ok(p.respond(r, None)?)
+}
+
+/// The name of a handle, as `register` has it.
+fn handle_name(h: &Handle) -> &'static str {
+    match h {
+        Handle::Call => "call",
+        Handle::Refresh => "refresh",
+        Handle::Check => "check",
+        Handle::Apply => "apply",
+    }
 }
 
 #[cfg(test)]

@@ -209,7 +209,9 @@ impl Hub {
             return Err(bad(m));
         }
         let mut all: Vec<Vec<path::Seg>> = Vec::new();
+        let mut texts = Vec::new();
         for text in paths {
+            texts.push(text.clone());
             let pattern = path::parse_pattern(text).map_err(bad)?;
             if pattern.contains(&path::Seg::Any) {
                 return Err(bad(format!(
@@ -233,6 +235,7 @@ impl Hub {
             checks: handles.contains(&Handle::Check),
             applies: handles.contains(&Handle::Apply),
             paths: all,
+            texts,
         })
     }
 

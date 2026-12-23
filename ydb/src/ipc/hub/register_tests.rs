@@ -515,3 +515,90 @@ fn a_call_does_not_go_to_an_owner_registration_that_is_not_the_owner_of_its_path
     s.none(a);
     s.none(b);
 }
+
+/// The registrations of the peers called `name`, as `list_peers` gives them, as YAML.
+fn listed(s: &mut Sim, c: u64, name: &str) -> String {
+    let op = Operation::ListPeers {
+        name: Some(name.into()),
+    };
+    s.ask(c, Some(90), op);
+    match s.take(c) {
+        Message::Reply {
+            reply: Reply {
+                result: Ok(Some(p)),
+                ..
+            },
+            ..
+        } => {
+            let peers = p.get("peers").unwrap().as_list().unwrap();
+            let regs: Vec<Value> = peers
+                .iter()
+                .map(|p| {
+                    p.get("registrations")
+                        .cloned()
+                        .unwrap_or(Value::scalar("none"))
+                })
+                .collect();
+            crate::ipc::wire::emit(&Value::List(regs))
+                .trim_start()
+                .to_owned()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn list_peers_gives_the_registrations_of_each_peer() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (ui, _) = s.join("ui");
+    let owner = with(reg(1, "/a", OWNER), |f| {
+        f.handles = vec![Handle::Call];
+        f.priority = 5;
+    });
+    s.ask(a, Some(1), owner);
+    s.ack_ok(a, 1);
+    s.ask(
+        a,
+        Some(2),
+        with(reg(2, "/b/**", SUBSCRIBER), |f| f.initial = false),
+    );
+    s.ack_ok(a, 2);
+    let both = with(reg(3, "/c", &[RegRole::Subscriber, RegRole::Owner]), |f| {
+        f.initial = false
+    });
+    s.ask(a, Some(3), both);
+    s.ack_ok(a, 3);
+    let want = "\
+- - reg: 1
+    datastore: main
+    paths:
+      - /a
+    roles:
+      - owner
+    handles:
+      - call
+    priority: 5
+  - reg: 2
+    datastore: main
+    paths:
+      - \"/b/**\"
+    roles:
+      - subscriber
+  - reg: 3
+    datastore: main
+    paths:
+      - /c
+    roles:
+      - subscriber
+      - owner
+    priority: 0
+";
+    assert_eq!(listed(&mut s, ui, "a"), want);
+    // a peer without a registration has an empty list
+    assert_eq!(listed(&mut s, ui, "ui"), "- []\n");
+    // and a registration that ended is not in the list
+    s.ask(a, Some(4), Operation::Unregister { reg: 2 });
+    s.ack_ok(a, 4);
+    assert!(!listed(&mut s, ui, "a").contains("/b/**"));
+}

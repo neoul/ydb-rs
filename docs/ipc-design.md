@@ -1173,6 +1173,21 @@ the registrations of a peer say what it does.
   - A lookup returns the id, name, transport kind, address and the transport's peer
     information, and **every peer may see all of it** for now (local trust). Who may see
     credentials belongs to authorization, which is open.
+  - A lookup also returns the registrations of each peer, in the order of their numbers. They
+    say what the peer does. Each one has `reg`, `datastore`, `paths` and `roles`. A
+    registration with the role `owner` also has `priority`, and `handles` if it has one.
+
+    ```yaml
+    peers:
+      - id: fan-agent.7f3a
+        name: fan-agent
+        transport: unix
+        info: {pid: "4211", uid: "1000"}
+        registrations:
+          - {reg: 1, datastore: operational, paths: [/fans], roles: [owner], handles: [call], priority: 0}
+          - {reg: 2, datastore: running, paths: ["/fans/fan[name=*]/speed"], roles: [owner], handles: [apply], priority: 0}
+          - {reg: 3, datastore: running, paths: ["/system/**"], roles: [subscriber]}
+    ```
 - **Open:** how a peer addresses another by name or id (a `to` field on a request). The current
   requests address a path, whose owner is found by its registration.
 
@@ -1287,7 +1302,7 @@ specifications (which are not in `docs/standards/`):
   default) before the handshake too; the 64 KiB limit before the handshake is checked after the
   frame is read, so it does not yet bound memory.
 - **Peers:** the operation `list_peers` lists every peer (or those with a name) with transport
-  information; there is no addressing of a peer by name or id (`to`) yet.
+  information and its registrations. A peer cannot subscribe to the list. There is no addressing of a peer by name or id (`to`) yet.
 - **Daemon:** `--daemon` forks after the sockets are bound (address errors reach the
   terminal), `setsid`, stdio to `/dev/null`, `chdir /`; no second fork, no privilege drop, no
   `systemd` notification. The hub id (`hub.<pid>`) is made before the fork, so it shows the

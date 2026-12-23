@@ -391,11 +391,22 @@ type Datastore struct {
 	Name, WritePermission, Schema, Content, ConfigFrom, MessageDefaults, CommitTo string
 }
 
+// RegistrationSummary is one registration of a peer, as ListPeers gives it.
+type RegistrationSummary struct {
+	Reg               uint64
+	Datastore         string
+	Paths             []string // one path, or the paths of an owner with more than one
+	Subscriber, Owner bool
+	Handles           []Handle // the requests that the owner answers
+	Priority          int64    // of the owner. 0 without the role owner
+}
+
 // PeerSummary is one peer of the hub.
 type PeerSummary struct {
-	ID, Name  string
-	Transport string
-	Info      map[string]string
+	ID, Name      string
+	Transport     string
+	Info          map[string]string
+	Registrations []RegistrationSummary // what the peer does
 }
 
 // Peer is a connection to the hub. Close it after use.
@@ -650,6 +661,21 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 		}
 		for _, pair := range unsafe.Slice(q.info, q.info_count) {
 			summary.Info[C.GoString(pair.name)] = C.GoString(pair.value)
+		}
+		for _, r := range unsafe.Slice(q.registrations, q.registration_count) {
+			one := RegistrationSummary{
+				Reg: uint64(r.reg), Datastore: C.GoString(r.datastore),
+				Paths:      texts(r.paths, r.path_count),
+				Subscriber: r.roles&C.YDBX_ROLE_SUBSCRIBER != 0,
+				Owner:      r.roles&C.YDBX_ROLE_OWNER != 0,
+				Priority:   int64(r.priority),
+			}
+			for _, h := range []Handle{HandleCall, HandleRefresh, HandleCheck, HandleApply} {
+				if Handle(r.handles)&h != 0 {
+					one.Handles = append(one.Handles, h)
+				}
+			}
+			summary.Registrations = append(summary.Registrations, one)
 		}
 		list = append(list, summary)
 	}

@@ -162,11 +162,23 @@ export interface Datastore {
   commitTo: string | null;
 }
 
+// One registration of a peer, as `listPeers` gives it.
+export interface RegistrationSummary {
+  reg: number;
+  datastore: string;
+  paths: string[]; // one path, or the paths of an owner with more than one
+  subscriber: boolean;
+  owner: boolean;
+  handles: Handle[]; // the requests that the owner answers
+  priority: number; // of the owner. 0 without the role owner
+}
+
 export interface PeerSummary {
   id: string;
   name: string;
   transport: string;
   info: Record<string, string>;
+  registrations: RegistrationSummary[];
 }
 
 // A failure as plain data, to cross the threads.

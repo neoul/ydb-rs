@@ -10,6 +10,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **The list of peers has the registrations of each peer** (docs/ipc-design.md). `list_peers`
+  gives `registrations` for each peer: `reg`, `datastore`, `paths`, `roles`, and for an owner
+  `handles` and `priority`. `PeerSummary::registrations` of `Peer` has them as
+  `RegistrationSummary`. libydbx has `ydbx_registration_summary`, and `registrations` and
+  `registration_count` of `ydbx_peer_summary`. C++, Python, Go and Node have
+  `RegistrationSummary` and `registrations` of a peer summary. `ypeer find` prints one line
+  for each registration below its peer.
+
 - **An owner that examines or applies can name more than one path, and patterns**
   (docs/register-design.md). `register` takes `paths`, a list of paths, in place of `path`. A path
   of an owner with only `check` or `apply` in `handles` can have `*` and `[key=*]`. The hub
@@ -524,6 +532,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **The C ABI crate `ydb-ffi` and the C, C++, Python and TypeScript bindings** (`include/`, `examples/`, `bindings/`, `ydb.pc.in`, the Makefile targets `test-c`, `test-cpp`, `test-python`, `test-ts`). `libydb.so` and `libydb.a` are no longer built. We build them again when we need them. The old code is in the git history.
 
 ### Fixed
+
+- An empty array of libydbx is NULL. Before, it was a pointer that is not valid, and a Go
+  program could stop with `invalid pointer found on stack`.
 
 - Two submodules that import two modules with one prefix: the compiler used one prefix table
   for the module and all its submodules, so the last import won, and valid YANG failed with

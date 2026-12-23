@@ -228,12 +228,25 @@ pub struct ydbx_pair {
 }
 
 #[repr(C)]
+pub struct ydbx_registration_summary {
+    pub reg: u64,
+    pub datastore: *const c_char,
+    pub paths: *const *const c_char,
+    pub path_count: usize,
+    pub roles: u32,
+    pub handles: u32,
+    pub priority: i64,
+}
+
+#[repr(C)]
 pub struct ydbx_peer_summary {
     pub id: *const c_char,
     pub name: *const c_char,
     pub transport: *const c_char,
     pub info: *const ydbx_pair,
     pub info_count: usize,
+    pub registrations: *const ydbx_registration_summary,
+    pub registration_count: usize,
 }
 
 #[repr(C)]

@@ -59,6 +59,7 @@ test("datastores and peers", async (t) => {
   assert.equal(peers.length, 1);
   assert.equal(peers[0].id, p.id);
   assert.ok(peers[0].info.pid);
+  assert.deepEqual(peers[0].registrations, []);
   assert.deepEqual(await p.listPeers("nobody"), []);
   await refused(p.listPeers("a\0b"), "invalid");
 });
@@ -70,6 +71,9 @@ test("register, merge and get", async (t) => {
   await p.merge("main", "/x", "1", { ignoreNotOwner: true });
   await refused(p.register("main", "/x", { owner: true, onLost: "other" as never }), "invalid");
   const own = await p.register("main", "/x", { owner: true, handles: ["call"] });
+  assert.deepEqual((await p.listPeers("node"))[0].registrations, [
+    { reg: own, datastore: "main", paths: ["/x"], subscriber: false, owner: true, handles: ["call"], priority: 0 },
+  ]);
   await p.merge("main", "/x/y", "text with 한글");
   const content = await p.get("main", "/x/y");
   assert.match(content.yaml!, /text with 한글/);

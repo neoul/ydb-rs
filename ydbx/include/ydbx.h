@@ -233,12 +233,25 @@ typedef struct {
     const char *value;
 } ydbx_pair;
 
+/* One registration of a peer, as the hub lists it. */
+typedef struct {
+    uint64_t reg;
+    const char *datastore;
+    const char *const *paths; /* one path, or the paths of an owner with more than one */
+    size_t path_count;
+    uint32_t roles;   /* YDBX_ROLE_SUBSCRIBER | YDBX_ROLE_OWNER */
+    uint32_t handles; /* YDBX_HANDLE_*: the requests that the owner answers */
+    int64_t priority; /* of the owner. 0 without the role owner */
+} ydbx_registration_summary;
+
 typedef struct {
     const char *id;
     const char *name;
     const char *transport;
     const ydbx_pair *info;
     size_t info_count;
+    const ydbx_registration_summary *registrations; /* what the peer does */
+    size_t registration_count;
 } ydbx_peer_summary;
 
 typedef struct {

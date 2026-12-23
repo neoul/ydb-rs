@@ -52,6 +52,7 @@ class DataTest(HubTest):
         (me,) = p.list_peers("py")
         self.assertEqual(me.id, p.id)
         self.assertIn("pid", me.info)
+        self.assertEqual(me.registrations, [])
         self.assertEqual(p.list_peers("nobody"), [])
         with self.assertRaises(ydbx.Invalid):
             p.list_peers("a\0b")
@@ -64,6 +65,9 @@ class DataTest(HubTest):
         with self.assertRaises(ydbx.Invalid):
             p.register("main", "/x", owner=True, on_lost="forget")
         own = p.register("main", "/x", owner=True, handles=["call"])
+        (me,) = p.list_peers("py")
+        self.assertEqual(me.registrations, [ydbx.RegistrationSummary(
+            own, "main", ["/x"], False, True, ["call"], 0)])
         p.merge("main", "/x/y", "text with 한글")
         content = p.get("main", "/x/y")
         self.assertIn("text with 한글", content.yaml)

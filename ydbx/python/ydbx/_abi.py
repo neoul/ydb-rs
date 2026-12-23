@@ -95,9 +95,17 @@ class ydbx_pair(ctypes.Structure):
     _fields_ = [("name", c_char_p), ("value", c_char_p)]
 
 
+class ydbx_registration_summary(ctypes.Structure):
+    _fields_ = [("reg", c_uint64), ("datastore", c_char_p), ("paths", POINTER(c_char_p)),
+                ("path_count", c_size_t), ("roles", c_uint32), ("handles", c_uint32),
+                ("priority", ctypes.c_int64)]
+
+
 class ydbx_peer_summary(ctypes.Structure):
     _fields_ = [("id", c_char_p), ("name", c_char_p), ("transport", c_char_p),
-                ("info", POINTER(ydbx_pair)), ("info_count", c_size_t)]
+                ("info", POINTER(ydbx_pair)), ("info_count", c_size_t),
+                ("registrations", POINTER(ydbx_registration_summary)),
+                ("registration_count", c_size_t)]
 
 
 class ydbx_peers(ctypes.Structure):
@@ -111,7 +119,8 @@ class ydbx_reply(ctypes.Structure):
 
 
 STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_delta, ydbx_change_content, ydbx_event, ydbx_events,
-           ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_peer_summary, ydbx_peers]
+           ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_registration_summary,
+           ydbx_peer_summary, ydbx_peers]
 
 
 def _load():
