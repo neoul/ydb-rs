@@ -178,13 +178,14 @@ Rules for the library:
 - The copy does not change with a `check` or an `apply`. It changes with the `change` notice
   that the hub sends when the datastore has the change. So after a change that fails, the
   copy is correct without more work.
-- Without a copy (`local: false`), the program gets the list only.
+- Without a copy (`local: false`), the program gets the list only. A function that gives
+  one of the two trees gives an error ([local-data-design.md](local-data-design.md)).
 
 My calls, for the owner to change:
 
 - The event of the library has no `path` of its own: the trees start at the root.
-- libydbx: the event has `old_yaml` and `new_yaml`, which are `NULL` without a copy. The
-  array `contents` goes away. The ABI version goes from 12 to 13. The four packages change
+- libydbx: the event has no `contents`. Functions give `old` and `new` of an event, and they
+  fail without a copy. The ABI version goes from 12 to 13. The four packages change
   in the same way.
 
 ## What the hub does for one change

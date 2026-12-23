@@ -163,6 +163,10 @@ two trees ([transaction-design.md](transaction-design.md), "One tree for an owne
 - A peer of a group that waits keeps its copy too. So the copy is current when the peer
   becomes active.
 - `Peer::read` reads the copy.
+- Without a copy, the functions that need it are not for that registration (owner,
+  2026-12-24). They give an error, as `Peer::read` does now for a path that the peer does
+  not keep. The functions are `read` and those that give the two trees of a `check` or an
+  `apply`. So a program sees that it asked for data that it turned off.
 
 What this gives also:
 
