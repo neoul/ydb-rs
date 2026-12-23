@@ -70,9 +70,9 @@ typedef struct ydbx_registration {
      * time (docs/pull-read-design.md). An owner with YDBX_HANDLE_REFRESH must give it: with
      * 0 the hub answers bad_value. */
     uint64_t refresh_ms;
-    /* More paths of an owner. An owner can also have `[key=*]` and `*` in a path. It owns
-     * the nodes that its paths match, and for a change it gets only those that change
-     * (docs/register-design.md). Not with YDBX_ROLE_SUBSCRIBER. */
+    /* More paths of the registration. An owner can also have `[key=*]` and `*` in a path.
+     * It owns the nodes that its paths match, and for a change it gets only those that
+     * change (docs/register-design.md). A subscriber gets the changes of each path. */
     const char *const *more_paths;
     size_t more_path_count;
     /* An owner: the peers with the same group are copies of one program. One path has the

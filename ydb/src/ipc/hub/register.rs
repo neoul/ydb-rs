@@ -50,19 +50,10 @@ impl Hub {
                 return Err(bad(format!("registration {reg} exists")));
             }
             self.known(&datastore)?;
-            // more than one path, or a pattern, is for the role `owner` only
-            let one = more_paths.is_empty() && path::parse_path(&path).is_ok();
-            if owner && subscriber && !one {
-                let m = "an owner with more than one path, or with a pattern, has the role \
-                         `owner` only";
-                return Err(bad(m));
-            }
-            if !owner && !more_paths.is_empty() {
-                return Err(bad("more than one path is for the role `owner`"));
-            }
+            let texts: Vec<String> = std::iter::once(&path).chain(&more_paths).cloned().collect();
             // the subscription must not fail after the owner registration is there
             let sub = match subscriber {
-                true => Some(self.checked_sub(conn, reg, &datastore, &path, tags)?),
+                true => Some(self.checked_sub(conn, reg, &datastore, &texts, tags)?),
                 false => None,
             };
             if !owner {
@@ -89,7 +80,6 @@ impl Hub {
             if refreshes && refresh_ms.is_none() {
                 return Err(bad("`refresh` in `handles` needs `refresh_ms`"));
             }
-            let texts: Vec<String> = std::iter::once(&path).chain(&more_paths).cloned().collect();
             let paths = self.owner_paths(peer, &datastore, &texts)?;
             self.one_group(peer, &datastore, &paths, group.as_deref())?;
             let on_lost = match on_lost.first() {
@@ -137,7 +127,7 @@ impl Hub {
             tags,
             schema,
         };
-        self.subscribe(out, id, sub, &path, options, now);
+        self.subscribe(out, id, sub, options, now);
     }
 
     /// The paths `texts` of an owner registration of `peer`, if they follow the rules

@@ -1332,10 +1332,10 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
             &[Handle::Apply, Handle::Refresh],
         ),
         owner_of(1, &["/ports/port[name=*]"], &[Handle::Refresh]),
-        // only the role `owner`
-        with(two(), &|op| {
+        // more than one path without the role `owner`: a path that the schema does not have
+        with(owner_of(1, &["/sys/mtu", "/sys/other"], &[]), &|op| {
             if let Operation::Register { roles, .. } = op {
-                roles.push(RegRole::Subscriber);
+                *roles = vec![RegRole::Subscriber];
             }
         }),
         // `refresh_ms` without `refresh`

@@ -1,6 +1,6 @@
 //! Subscriptions: which connection wants changes under which pattern.
 
-use super::path::{literal_prefix, relevant, Seg};
+use super::path::{literal_prefix, relevant, starts_with, Seg};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Sub {
@@ -8,17 +8,32 @@ pub(crate) struct Sub {
     /// Chosen by the subscriber, unique on its connection.
     pub id: u64,
     pub datastore: String,
-    pub pattern: Vec<Seg>,
-    /// The pattern as the subscriber wrote it.
-    pub text: String,
+    /// The patterns of the registration: one or more.
+    pub patterns: Vec<Vec<Seg>>,
+    /// The patterns as the subscriber wrote them.
+    pub texts: Vec<String>,
     /// The payloads have the tags of the lists.
     pub tags: bool,
 }
 
 impl Sub {
-    /// The node whose subtree holds everything the pattern can match.
-    pub(crate) fn root(&self) -> Vec<String> {
-        literal_prefix(&self.pattern)
+    /// The nodes whose subtrees hold everything that the patterns can match. No node of
+    /// the result is below another one.
+    pub(crate) fn roots(&self) -> Vec<Vec<String>> {
+        let all: Vec<Vec<String>> = self.patterns.iter().map(|p| literal_prefix(p)).collect();
+        let mut roots: Vec<Vec<String>> = Vec::new();
+        for r in &all {
+            let covered = all.iter().any(|o| o.len() < r.len() && starts_with(r, o));
+            if !covered && !roots.contains(r) {
+                roots.push(r.clone());
+            }
+        }
+        roots
+    }
+
+    /// True if a change at `path` can concern one of the patterns.
+    pub(crate) fn relevant(&self, path: &[String]) -> bool {
+        self.patterns.iter().any(|p| relevant(p, path))
     }
 }
 
@@ -69,7 +84,7 @@ impl Subs {
     ) -> impl Iterator<Item = &'a Sub> + 'a {
         self.list
             .iter()
-            .filter(move |s| s.datastore == datastore && relevant(&s.pattern, path))
+            .filter(move |s| s.datastore == datastore && s.relevant(path))
     }
 
     #[cfg(test)]
@@ -88,8 +103,8 @@ mod tests {
             conn,
             id,
             datastore: inst.into(),
-            text: pat.into(),
-            pattern: parse_pattern(pat).unwrap(),
+            texts: vec![pat.into()],
+            patterns: vec![parse_pattern(pat).unwrap()],
             tags: false,
         }
     }
@@ -128,7 +143,13 @@ mod tests {
 
     #[test]
     fn the_root_is_the_literal_prefix() {
-        assert_eq!(sub(1, 1, "m", "/a/b/*/c").root(), ["a", "b"]);
-        assert!(sub(1, 1, "m", "/**").root().is_empty());
+        assert_eq!(sub(1, 1, "m", "/a/b/*/c").roots(), [["a", "b"]]);
+        assert!(sub(1, 1, "m", "/**").roots()[0].is_empty());
+        // more than one pattern: a root below another root is not in the result
+        let mut more = sub(1, 1, "m", "/a/b/*/c");
+        for p in ["/a/b/d", "/x/**", "/a/b/**"] {
+            more.patterns.push(parse_pattern(p).unwrap());
+        }
+        assert_eq!(more.roots(), [vec!["a", "b"], vec!["x"]]);
     }
 }

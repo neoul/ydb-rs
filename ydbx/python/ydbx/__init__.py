@@ -412,15 +412,14 @@ class Peer:
         `"owner"` tells the state of the owner.
 
         An owner can have `more_paths`, and `[key=*]` and `*` in a path. It owns the nodes
-        that its paths match, and for a change it gets only those that change. Such a
-        registration has no `subscriber`.
+        that its paths match, and for a change it gets only those that change.
 
         The owners with the same `group` are copies of one program. One path has the
         owners of one group only. The peer of a group that came first is active, and the
         others wait. Without `group`, the peer is a group of its own.
 
-        With `subscriber`, the peer gets what changes at `path`, which can be a pattern.
-        With `initial`, the content of now comes first. With `local` and `initial`, the
+        With `subscriber`, the peer gets what changes at `path` and at each path of
+        `more_paths`. Each of them can be a pattern. With `initial`, the content of now comes first. With `local` and `initial`, the
         peer also keeps what the pattern matches, for `read()`."""
         registration = _registration(subscriber, owner, handles, priority, on_lost,
                                      refresh, initial, local, more_paths, group)

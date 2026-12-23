@@ -360,7 +360,7 @@ priority: 10
 | Field | Values | For | Meaning |
 |---|---|---|---|
 | `reg` | a number | all | the number of the registration. Each notification of it has this number, and `unregister` takes it. |
-| `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. More than one path is for the role `owner` only (below). |
+| `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. A subscriber gets the content and the changes of each path. For an owner, see below. |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
 | `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
 | `priority` | a number, default 0 | `owner` | the higher value gets `apply` first. It does not choose the owner. |
@@ -373,8 +373,8 @@ priority: 10
 
 - Each peer can register as an owner. With `owner`, a path names its node and all below it.
 - An owner can have more than one path, and `*` and `[key=*]` in a path, with each handle and
-  each field of an owner, with a schema or without one. Such a registration has the role
-  `owner` only. `**`, two paths that can match the same node, and a path that the schema
+  each field of an owner, with a schema or without one. Such a registration can have the
+  role `subscriber` too. `**`, two paths that can match the same node, and a path that the schema
   does not have are `bad_value`. The owner owns the nodes that its paths match: it writes
   their state, `on_lost` is for each of them, and a `get` at them asks it for fresh data.
   For a change it gets only the nodes that its paths match and that change ("A change that
@@ -408,8 +408,7 @@ answers `bad_value` to a `register` in these cases:
 - The peer owns the path with another registration.
 - `owner` with `**` in a path, with two paths that can match one node, or with a path that
   the schema does not have.
-- `owner` and `subscriber` in a registration with more than one path or with a pattern.
-- More than one path without `owner`.
+- A path of a subscriber that is not a pattern, or that the schema does not have.
 - `handles`, `priority`, `on_lost` or `refresh_ms` without `owner`.
 - `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
   `refresh_ms: 0`.

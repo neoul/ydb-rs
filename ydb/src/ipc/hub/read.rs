@@ -246,12 +246,16 @@ impl Hub {
         conn: u64,
         sub: u64,
         datastore: &str,
-        pattern: &str,
+        texts: &[String],
         tags: bool,
     ) -> Result<Sub, (Code, String)> {
         self.known(datastore)?;
-        let pat = path::parse_pattern(pattern).map_err(|e| (Code::BadValue, e))?;
-        self.in_schema(datastore, &pat)?;
+        let mut patterns = Vec::new();
+        for text in texts {
+            let pat = path::parse_pattern(text).map_err(|e| (Code::BadValue, e))?;
+            self.in_schema(datastore, &pat)?;
+            patterns.push(pat);
+        }
         if self.subs.has(conn, sub) {
             return Err((Code::BadValue, format!("subscription {sub} exists")));
         }
@@ -259,20 +263,18 @@ impl Hub {
             conn,
             id: sub,
             datastore: datastore.to_owned(),
-            pattern: pat,
-            text: pattern.to_owned(),
+            patterns,
+            texts: texts.to_vec(),
             tags,
         })
     }
 
     /// Add `entry`, which is from [`Hub::checked_sub`], and answer the request `id`.
-    /// `pattern` is the text of the pattern of the entry.
     pub(super) fn subscribe(
         &mut self,
         out: &mut Vec<Out>,
         id: u64,
         entry: Sub,
-        pattern: &str,
         options: SubOptions,
         now: Instant,
     ) {
@@ -281,34 +283,42 @@ impl Hub {
             tags,
             schema,
         } = options;
-        let (conn, sub, root) = (entry.conn, entry.id, entry.root());
+        let (conn, sub, roots) = (entry.conn, entry.id, entry.roots());
         let datastore = &entry.datastore.clone();
+        // The subset of the schema is for one pattern. A peer with more than one path
+        // works as it does without a subset (docs/peer-schema-design.md).
+        let one = match entry.texts.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        };
         self.subs.add(entry);
         self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
-        if let Some(has) = schema {
-            self.send_subset(out, conn, sub, datastore, pattern, &has, now);
+        if let (Some(has), Some(pattern)) = (schema, one) {
+            self.send_subset(out, conn, sub, datastore, &pattern, &has, now);
         }
         if initial {
-            let s = self.stores.get_mut(datastore).expect("known datastore");
-            if let Some(v) = s.get(&root) {
-                let v = if tags { s.tagged(&root, &v) } else { v };
-                let shown = self.shown(datastore, &root);
-                self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
-            }
-            // A new subscriber must learn which data is stale (the live
-            // `stale` message reaches only those who subscribed before).
-            for mark in s_marks(&self.stores, datastore, &root) {
-                if self
-                    .subs
-                    .matching(datastore, &mark)
-                    .any(|s| s.conn == conn && s.id == sub)
-                {
-                    let notice = Notice::Stale {
-                        datastore: datastore.to_owned(),
-                        path: self.shown(datastore, &mark),
-                    };
-                    let m = Message::Notify { reg: sub, notice };
-                    self.send(out, conn, &m, now);
+            for root in &roots {
+                let s = self.stores.get_mut(datastore).expect("known datastore");
+                if let Some(v) = s.get(root) {
+                    let v = if tags { s.tagged(root, &v) } else { v };
+                    let shown = self.shown(datastore, root);
+                    self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
+                }
+                // A new subscriber must learn which data is stale (the live
+                // `stale` message reaches only those who subscribed before).
+                for mark in s_marks(&self.stores, datastore, root) {
+                    if self
+                        .subs
+                        .matching(datastore, &mark)
+                        .any(|s| s.conn == conn && s.id == sub)
+                    {
+                        let notice = Notice::Stale {
+                            datastore: datastore.to_owned(),
+                            path: self.shown(datastore, &mark),
+                        };
+                        let m = Message::Notify { reg: sub, notice };
+                        self.send(out, conn, &m, now);
+                    }
                 }
             }
             // the end of the content of now
@@ -438,7 +448,7 @@ impl Hub {
         for s in conn.into_iter().flat_map(|c| self.subs.on_conn(c)) {
             let entry = all.entry(s.id).or_insert_with(|| Entry {
                 datastore: s.datastore.clone(),
-                paths: vec![s.text.clone()],
+                paths: s.texts.clone(),
                 subscriber: false,
                 owner: None,
             });

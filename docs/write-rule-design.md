@@ -1,6 +1,6 @@
 # The registrations decide who writes a node
 
-Status: the owner decided the direction on 2026-12-23. Steps 1 to 3 of "Order of
+Status: the owner decided the direction on 2026-12-23. Steps 1 to 4 of "Order of
 the work" are built. The setting `write_permission` of a datastore is gone. This document says what is in
 its place. The decisions that the owner did not make are marked "my call".
 
@@ -130,7 +130,7 @@ built). What follows (my call):
 - Two local subscriptions of one peer can have the same data (built). With the default on,
   subscriptions that overlap are common. The peer has one tree for a datastore, and a change
   that comes a second time changes nothing.
-- A subscriber registration takes `paths`, as an owner registration does.
+- A subscriber registration takes `paths`, as an owner registration does (built).
 
 What the copy does not give:
 
@@ -242,9 +242,9 @@ Each step keeps all tests green.
    packages and the documents.
 3. Built in the hub: a pattern or more than one path for each owner, with all handles, with
    a schema or without one. The hub has one list of owner registrations. Not built: `Peer`
-   does not keep the data of such an owner ([register-design.md](register-design.md),
-   "Remaining work").
-4. The subscriber: `paths`, and the copy of the data by default.
+   does not write the data of such an owner again after it connects again
+   ([register-design.md](register-design.md), "Remaining work").
+4. Built: the subscriber has `paths`, and its peer keeps the copy of the data by default.
 5. `lock` and `validate` as "What goes away" says, and `content` of `get`.
 6. `check` and `apply` in a datastore without a schema. Today the hub makes the content for
    an owner with the schema, and refuses these handles without one.

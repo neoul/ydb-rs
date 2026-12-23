@@ -191,9 +191,11 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         reg(1, "/other/**", SUBSCRIBER),
         // the peer owns the path with another registration
         reg(2, "/svc", OWNER),
-        // `**` is not for an owner, and a pattern is for the role `owner` only
+        // `**` is not for an owner
         reg(2, "/a/**", OWNER),
-        reg(2, "/a/*", BOTH),
+        reg(2, "/a/**", BOTH),
+        // each path of a subscriber is a good pattern
+        paths(reg(2, "/a/**", SUBSCRIBER), &["b"]),
         // a datastore that the hub does not have
         reg(2, "/a", OWNER).tap_datastore("nowhere"),
         // the fields of an owner, without `owner`
@@ -783,4 +785,76 @@ fn a_peer_with_a_registration_left_in_the_group_stays_active() {
     s.none(b);
     assert!(writes(&mut s, a, "/z/v"));
     assert!(!writes(&mut s, b, "/y/v"));
+}
+
+/// `op` with more paths.
+fn paths(mut op: Operation, more: &[&str]) -> Operation {
+    if let Operation::Register { more_paths, .. } = &mut op {
+        *more_paths = more.iter().map(|p| (*p).to_owned()).collect();
+    }
+    op
+}
+
+#[test]
+fn a_subscriber_registration_has_more_than_one_path() {
+    let mut s = Sim::new();
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
+    s.write(p, None, "/a", "{x: 1, y: 2, z: 3}");
+    s.write(p, None, "/b", "k: 1");
+    s.ask(
+        ui,
+        Some(3),
+        paths(reg(3, "/a/x", SUBSCRIBER), &["/a/y", "/b/**"]),
+    );
+    s.ack_ok(ui, 3);
+    // the content of each path, then one `synced`
+    let first: Vec<String> = (0..3).map(|_| s.change(ui).1).collect();
+    assert_eq!(first, ["/a/x", "/a/y", "/b"]);
+    s.synced(ui, 3);
+    s.write(p, None, "/a/y", "5");
+    assert_eq!(s.change(ui).1, "/a/y");
+    s.write(p, None, "/b/k", "2");
+    assert_eq!(s.change(ui).1, "/b/k");
+    // a change that no path matches does not come
+    s.write(p, None, "/a/z", "9");
+    s.none(ui);
+    // the registration has all its paths in the list of the peers
+    s.ask(ui, Some(9), Operation::ListPeers { name: None });
+    let list = format!("{:?}", s.take(ui));
+    assert!(list.contains("/a/y") && list.contains("/b/**"), "{list}");
+    // the end of the registration ends each path
+    s.ask(ui, Some(4), Operation::Unregister { reg: 3 });
+    s.ack_ok(ui, 4);
+    s.write(p, None, "/a/x", "7");
+    s.write(p, None, "/b/k", "3");
+    s.none(ui);
+}
+
+#[test]
+fn paths_of_a_subscriber_that_have_the_same_data_get_a_change_one_time() {
+    let mut s = Sim::new();
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
+    s.write(p, None, "/a", "{x: 1, y: 2}");
+    s.ask(ui, Some(3), paths(reg(3, "/a/**", SUBSCRIBER), &["/a/x"]));
+    s.ack_ok(ui, 3);
+    assert_eq!(s.change(ui).1, "/a");
+    s.synced(ui, 3);
+    s.write(p, None, "/a/x", "5");
+    assert_eq!(s.change(ui).1, "/a/x");
+    s.none(ui);
+}
+
+#[test]
+fn an_owner_with_a_pattern_can_be_a_subscriber_of_its_paths() {
+    let mut s = Sim::new();
+    let (p, _) = s.join("p");
+    s.ask(p, Some(1), paths(reg(1, "/a/*/x", BOTH), &["/b"]));
+    s.ack_ok(p, 1);
+    s.synced(p, 1);
+    s.write(p, None, "/a/k/x", "1");
+    assert_eq!(s.change(p).1, "/a/k/x");
+    s.write(p, None, "/b/n", "1");
+    assert_eq!(s.change(p).1, "/b/n");
 }

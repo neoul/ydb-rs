@@ -205,9 +205,9 @@ struct Registration {
     bool initial = true; // a subscriber: the content of now comes first, then Synced
     // A subscriber with `initial`: the peer keeps what the pattern matches, for read().
     bool local = true;
-    // More paths of an owner. An owner can also have `[key=*]` and `*` in a path. It owns the
-    // nodes that its paths match, and for a change it gets only those that change. Not with
-    // the role subscriber.
+    // More paths of the registration. An owner can also have `[key=*]` and `*` in a path. It
+    // owns the nodes that its paths match, and for a change it gets only those that change.
+    // A subscriber gets the changes of each path.
     std::vector<std::string> more_paths{};
     // An owner: the peers with the same group are copies of one program. One path has the
     // owners of one group only. Empty: the peer is a group of its own.

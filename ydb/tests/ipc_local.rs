@@ -688,3 +688,32 @@ fn two_local_subscriptions_can_have_the_same_data() {
     let all = ui.read("main", "/").unwrap().yaml.unwrap();
     assert!(!all.contains('x'), "{all}");
 }
+
+#[test]
+fn a_subscriber_with_more_than_one_path_keeps_the_data_of_each_path() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
+    p.merge("main", "/a", "{x: 1, y: 2, z: 3}", false).unwrap();
+    p.merge("main", "/b", "k: 1", false).unwrap();
+    let paths = |more: &[&str]| Registration {
+        more_paths: more.iter().map(|p| (*p).to_owned()).collect(),
+        ..Registration::subscriber()
+    };
+    // a path that is no pattern: the registration is refused, and nothing is kept
+    invalid(ui.register("main", "/a/x", paths(&["b"])));
+    invalid(ui.read("main", "/a/x"));
+    let reg = ui
+        .register("main", "/a/x", paths(&["/a/y", "/b/**"]))
+        .unwrap();
+    same(&mut ui, "main", &["/a/x", "/a/y", "/b", "/b/k"]);
+    invalid(ui.read("main", "/a/z"));
+    p.merge("main", "/a/y", "5", false).unwrap();
+    p.merge("main", "/b/n", "{m: 1}", false).unwrap();
+    p.merge("main", "/a/z", "9", false).unwrap();
+    same(&mut ui, "main", &["/a/x", "/a/y", "/b", "/b/n/m"]);
+    let all = ui.read("main", "/a").unwrap().yaml.unwrap();
+    assert!(!all.contains('z'), "{all}");
+    ui.unregister(reg).unwrap();
+    invalid(ui.read("main", "/a/x"));
+    invalid(ui.read("main", "/b"));
+}

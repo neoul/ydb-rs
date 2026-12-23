@@ -85,8 +85,8 @@ means to apply it.
 - A peer can have more than one registration.
 - With `owner`, a path names its node and all below it. It can have `*` and `[key=*]`, and
   a registration can have more than one path ("The paths of an owner that examines or
-  applies"). Without `owner`, the
-  path can be a pattern, as that of a subscription now.
+  applies"). A path of a subscriber can be a pattern with each wildcard, and a subscriber
+  can have more than one path too. Its paths can have the same data: a change comes one time.
 - `check` and `apply` need a datastore where clients write the configuration, with a schema. In
   another datastore they are `bad_value`.
 - With `running` and `operational`, a provider sends two registrations: one in `operational` for
@@ -244,12 +244,13 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 - No operation changes `priority`, `on_lost` or `refresh_ms` of an owner registration. A peer
   ends the registration and registers again, and the end follows `on_lost`. An update, or a
   `register` with the same `reg` and path as an update, is not decided.
-- A registration with more than one path, or with a pattern, has the role `owner` only. The
-  role `subscriber` with `paths` comes with step 4 of
-  [write-rule-design.md](write-rule-design.md).
-- `Peer` does not keep the data of an owner registration with a pattern or with more than
-  one path. So it does not write that data again after it connects again
-  ([reconnect-design.md](reconnect-design.md)). The program writes it.
+- After `Peer` connects again, it does not write the data of an owner registration with a
+  pattern or with more than one path again ([reconnect-design.md](reconnect-design.md)). This
+  is also so when the registration has the role `subscriber` and the peer keeps the data.
+  The program writes it.
+- A subscriber with more than one path gets no subset of the schema
+  ([peer-schema-design.md](peer-schema-design.md)). Its peer works as it does without a
+  subset.
 - The notice `owner` of a registration with more than one path has the first path only.
 - Without a schema, a pattern step matches a member of a mapping. It does not match an entry
   of a list in the form `[key=value]`.

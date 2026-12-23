@@ -351,9 +351,9 @@ pub struct Registration {
     pub owner: bool,
     /// The requests that the owner answers.
     pub handles: Vec<Handle>,
-    /// More paths of an owner. An owner can also have `[key=*]` and `*` in a path. It owns
-    /// the nodes that its paths match, and for a change it gets only those that change
-    /// (docs/register-design.md). Such a registration does not have the role `subscriber`.
+    /// More paths of the registration. An owner can also have `[key=*]` and `*` in a path.
+    /// It owns the nodes that its paths match, and for a change it gets only those that
+    /// change (docs/register-design.md). A subscriber gets the changes of each path.
     pub more_paths: Vec<String>,
     /// The order of `apply` between the owners that one change goes to: the higher
     /// priority comes first.
@@ -1636,7 +1636,10 @@ impl Peer {
         };
         if let Some(c) = record {
             let kept = match c.r.keeps() {
-                true => Some(self.local.pattern(&c.path)?),
+                true => {
+                    let paths = std::iter::once(&c.path).chain(&c.r.more_paths);
+                    Some(self.local.patterns(paths)?)
+                }
                 false => None,
             };
             // Only a peer that connects again writes without a connection. Another peer

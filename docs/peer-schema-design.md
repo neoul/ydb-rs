@@ -194,6 +194,7 @@ that it accepts.
 - The schema of a subset uses the check code of `ydb/src/schema/` as it is. A type has the two
   members `allowed` and `target` for this.
 - The hub makes the subset again for each `register`. It does not keep subsets.
+- A registration with more than one path gets no subset. The subset is for one pattern.
 - A subset is a tree, so the hub refuses a deep schema. A flat list of nodes has no such
   limit.
 - A hub with a schema and a peer without a subset (a node of the subset is too large): the

@@ -161,9 +161,9 @@ type Registration struct {
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
 	NoLocal   bool // a subscriber: do not keep what the pattern matches in the peer
-	// MorePaths are more paths of an owner. An owner can also have `[key=*]` and `*` in a
-	// path. It owns the nodes that its paths match, and for a change it gets only those that
-	// change (docs/register-design.md). Not with Subscriber.
+	// MorePaths are more paths of the registration. An owner can also have `[key=*]` and `*`
+	// in a path. It owns the nodes that its paths match, and for a change it gets only those
+	// that change (docs/register-design.md). A subscriber gets the changes of each path.
 	MorePaths []string
 	// Group: the owners with the same group are copies of one program. One path has the
 	// owners of one group only. Empty: the peer is a group of its own.

@@ -348,6 +348,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **A subscriber registration can have more than one path** (docs/register-design.md,
+  docs/ipc-design.md). The content of each path comes first, then one `synced`. Paths that
+  have the same data get a change one time. `Peer` keeps the data of each path. A
+  registration with the roles `owner` and `subscriber` can have more than one path, or a
+  pattern. Before, these registrations were `bad_value`.
+
 - **A subscriber keeps its data in the peer by default** (docs/local-data-design.md).
   `Registration::subscriber()` has `local: true`, so `Peer::read` works after `register`.
   A subscriber with `initial: false` keeps nothing. Before, `local` made the content of now
@@ -367,7 +373,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   It works in a datastore without a schema too. `handles` can be empty. The owner with the
   most exact path owns a node: a fixed step comes before a pattern step, then the longer
   path. A registration of a group that waits and that has a pattern gets the notice `owner`
-  too. Such a registration with the role `subscriber` stays `bad_value`.
+  too.
 
 - **One peer of a group is active** (docs/write-rule-design.md). The peer that makes the
   first registration with a `group` is active. The registrations of the other peers of the
