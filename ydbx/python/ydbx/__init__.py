@@ -411,9 +411,9 @@ class Peer:
         `on_lost` says what the hub does with the data of a lost owner. An event of kind
         `"owner"` tells the state of the owner.
 
-        An owner that only has `"call"`, `"check"` or `"apply"` can have `more_paths`, and
-        `[key=*]` and `*` in a path. It gets only the nodes that its paths match and that
-        change.
+        An owner can have `more_paths`, and `[key=*]` and `*` in a path. It owns the nodes
+        that its paths match, and for a change it gets only those that change. Such a
+        registration has no `subscriber`.
 
         The owners with the same `group` are copies of one program. One path has the
         owners of one group only. The peer of a group that came first is active, and the

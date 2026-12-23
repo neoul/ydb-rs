@@ -191,9 +191,9 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         reg(1, "/other/**", SUBSCRIBER),
         // the peer owns the path with another registration
         reg(2, "/svc", OWNER),
-        // an owner has a fixed path
-        reg(2, "/a/*", OWNER),
-        reg(2, "/a/**", BOTH),
+        // `**` is not for an owner, and a pattern is for the role `owner` only
+        reg(2, "/a/**", OWNER),
+        reg(2, "/a/*", BOTH),
         // a datastore that the hub does not have
         reg(2, "/a", OWNER).tap_datastore("nowhere"),
         // the fields of an owner, without `owner`

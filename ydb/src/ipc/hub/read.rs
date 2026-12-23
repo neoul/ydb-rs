@@ -415,7 +415,7 @@ impl Hub {
             on.iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect()
         };
         let mut all: std::collections::BTreeMap<u64, Entry> = Default::default();
-        for o in self.owner_regs.of_peer(peer) {
+        for o in self.owner_regs.of(peer) {
             let refresh = o.refresh_ms.is_some();
             let handles = names([
                 (o.calls, "call"),
@@ -425,26 +425,14 @@ impl Hub {
             ]);
             let entry = Entry {
                 datastore: o.datastore.clone(),
-                paths: vec![path::to_string(&o.path)],
+                paths: match o.fixed() {
+                    Some(p) => vec![path::to_string(&p)],
+                    None => o.texts.clone(),
+                },
                 subscriber: false,
                 owner: Some((handles, o.priority)),
             };
             all.insert(o.reg, entry);
-        }
-        for r in self.txns.of_peer(peer) {
-            let handles = names([
-                (r.calls, "call"),
-                (false, "refresh"),
-                (r.checks, "check"),
-                (r.applies, "apply"),
-            ]);
-            let entry = Entry {
-                datastore: r.datastore.clone(),
-                paths: r.texts.clone(),
-                subscriber: false,
-                owner: Some((handles, r.priority)),
-            };
-            all.insert(r.reg, entry);
         }
         let conn = self.by_peer.get(peer).copied();
         for s in conn.into_iter().flat_map(|c| self.subs.on_conn(c)) {

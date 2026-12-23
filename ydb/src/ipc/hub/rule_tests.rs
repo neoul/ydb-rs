@@ -2,7 +2,7 @@
 //! (docs/write-rule-design.md).
 
 use super::*;
-use crate::ipc::op::{Handle, Role as RegRole};
+use crate::ipc::op::{Handle, LostMark, Role as RegRole};
 
 const MODULE: &str = "module w { yang-version 1.1; namespace urn:w; prefix w;
   container ifs {
@@ -270,7 +270,7 @@ fn an_owner_has_the_fields_for_its_state_and_for_the_changes_in_one_datastore() 
     } = &mut op
     {
         *refresh_ms = Some(500);
-        *on_lost = vec![crate::ipc::op::LostMark::Remove];
+        *on_lost = vec![LostMark::Remove];
     }
     s.ask(a, Some(1), op);
     s.ack_ok(a, 1);
@@ -289,4 +289,244 @@ fn an_owner_has_the_fields_for_its_state_and_for_the_changes_in_one_datastore() 
     s.ack_ok(a, 4);
     s.ask(a, Some(5), event("/b"));
     assert_eq!(s.ack_err(a, 5), Code::NotOwner);
+}
+
+const EACH_OPER: &str = "/ifs/if[name=*]/oper";
+
+/// An owner registration with `on_lost` and, with `refresh_ms`, the handle `refresh`.
+fn state_owner(
+    path: &str,
+    more: &[&str],
+    on_lost: &[LostMark],
+    refresh_ms: Option<u64>,
+) -> Operation {
+    let handles: &[Handle] = match refresh_ms {
+        Some(_) => &[Handle::Refresh],
+        None => &[],
+    };
+    let mut op = owner(1, "main", path, handles);
+    if let Operation::Register {
+        more_paths,
+        on_lost: marks,
+        refresh_ms: every,
+        ..
+    } = &mut op
+    {
+        *more_paths = more.iter().map(|p| (*p).to_owned()).collect();
+        *marks = on_lost.to_vec();
+        *every = refresh_ms;
+    }
+    op
+}
+
+/// A hub with the entries `e0` and `e1` of the list, and the peer `ui`.
+fn with_entries() -> (Sim, u64) {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    for name in ["e0", "e1"] {
+        let path = format!("/ifs/if[name={name}]/mtu");
+        assert_eq!(s.rule_merge(ui, "main", &path, "1500"), None);
+    }
+    (s, ui)
+}
+
+#[test]
+fn an_owner_with_a_pattern_writes_the_state_nodes_that_its_path_matches() {
+    let (mut s, ui) = with_entries();
+    // an owner that only writes state has no handle
+    let ifd = s.rule_owner("ifd", "main", EACH_OPER, &[]);
+    for name in ["e0", "e1"] {
+        let path = format!("/ifs/if[name={name}]/oper");
+        assert_eq!(s.rule_merge(ifd, "main", &path, "up"), None);
+        assert_eq!(
+            s.rule_merge(ui, "main", &path, "down"),
+            Some(Code::NotOwner)
+        );
+        assert_eq!(s.rule_get(ui, "main", &path), Some(v("up")));
+    }
+    // a state node that the pattern does not match has no owner
+    assert_eq!(
+        s.rule_merge(ifd, "main", "/stats/up", "1"),
+        Some(Code::NotOwner)
+    );
+}
+
+#[test]
+fn the_owner_with_the_most_exact_path_writes_a_state_node() {
+    let (mut s, _) = with_entries();
+    let ifd = s.rule_owner("ifd", "main", EACH_OPER, &[]);
+    let one = s.rule_owner("one", "main", "/ifs/if[name=e1]/oper", &[]);
+    let (e0, e1) = ("/ifs/if[name=e0]/oper", "/ifs/if[name=e1]/oper");
+    assert_eq!(s.rule_merge(one, "main", e1, "up"), None);
+    assert_eq!(s.rule_merge(ifd, "main", e1, "down"), Some(Code::NotOwner));
+    assert_eq!(s.rule_merge(ifd, "main", e0, "up"), None);
+    assert_eq!(s.rule_merge(one, "main", e0, "down"), Some(Code::NotOwner));
+}
+
+#[test]
+fn one_owner_registration_has_state_at_more_than_one_path() {
+    let (mut s, ui) = with_entries();
+    let (ifd, _) = s.join("ifd");
+    s.ask(ifd, Some(1), state_owner("/stats", &[EACH_OPER], &[], None));
+    s.ack_ok(ifd, 1);
+    assert_eq!(s.rule_merge(ifd, "main", "/stats/up", "1"), None);
+    assert_eq!(
+        s.rule_merge(ifd, "main", "/ifs/if[name=e0]/oper", "up"),
+        None
+    );
+    assert_eq!(
+        s.rule_merge(ui, "main", "/stats/up", "2"),
+        Some(Code::NotOwner)
+    );
+    // the same pattern in a second registration of the peer, and of another peer
+    s.ask(ifd, Some(2), owner(2, "main", EACH_OPER, &[]));
+    assert_eq!(s.ack_err(ifd, 2), Code::BadValue);
+    s.ask(ui, Some(3), owner(3, "main", EACH_OPER, &[]));
+    assert_eq!(s.ack_err(ui, 3), Code::Denied);
+}
+
+/// The paths with a stale mark in `main`.
+fn stale(s: &Sim) -> Vec<String> {
+    let marks = s.hub.stores["main"].stale_marks(&[]);
+    let mut texts: Vec<String> = marks.iter().map(|m| path::to_string(m)).collect();
+    texts.sort();
+    texts
+}
+
+#[test]
+fn on_lost_is_for_each_state_node_that_a_pattern_of_the_owner_matches() {
+    let (mut s, ui) = with_entries();
+    let (ifd, _) = s.join("ifd");
+    s.ask(ifd, Some(1), state_owner(EACH_OPER, &[], &[], None));
+    s.ack_ok(ifd, 1);
+    assert_eq!(
+        s.rule_merge(ifd, "main", "/ifs/if[name=e0]/oper", "up"),
+        None
+    );
+    assert_eq!(
+        s.rule_merge(ifd, "main", "/ifs/if[name=e1]/oper", "up"),
+        None
+    );
+    s.closed_conn(ifd);
+    // the default is `stale`. The configuration of the entries has no mark.
+    assert_eq!(
+        stale(&s),
+        ["/ifs/if[name=e0]/oper", "/ifs/if[name=e1]/oper"]
+    );
+    // with `remove`, the state nodes go away and the configuration stays
+    let (again, _) = s.join("ifd");
+    let remove = state_owner(EACH_OPER, &[], &[LostMark::Remove], None);
+    s.ask(again, Some(1), remove);
+    s.ack_ok(again, 1);
+    assert_eq!(
+        s.rule_merge(again, "main", "/ifs/if[name=e0]/oper", "up"),
+        None
+    );
+    s.closed_conn(again);
+    assert_eq!(s.rule_get(ui, "main", "/ifs/if[name=e0]/oper"), None);
+    assert_eq!(
+        s.rule_get(ui, "main", "/ifs/if[name=e0]/mtu"),
+        Some(v("1500"))
+    );
+    // with `keep`, nothing changes
+    let (kept, _) = s.join("ifd");
+    s.ask(
+        kept,
+        Some(1),
+        state_owner(EACH_OPER, &[], &[LostMark::Keep], None),
+    );
+    s.ack_ok(kept, 1);
+    assert_eq!(
+        s.rule_merge(kept, "main", "/ifs/if[name=e1]/oper", "down"),
+        None
+    );
+    s.closed_conn(kept);
+    assert!(stale(&s).is_empty(), "{:?}", stale(&s));
+    assert_eq!(
+        s.rule_get(ui, "main", "/ifs/if[name=e1]/oper"),
+        Some(v("down"))
+    );
+}
+
+#[test]
+fn a_get_asks_an_owner_with_a_pattern_for_fresh_data() {
+    let (mut s, ui) = with_entries();
+    let (ifd, _) = s.join("ifd");
+    s.ask(ifd, Some(1), state_owner(EACH_OPER, &[], &[], Some(1000)));
+    s.ack_ok(ifd, 1);
+    let get = |path: &str| Operation::Get {
+        datastore: "main".into(),
+        path: path.into(),
+        timeout_ms: None,
+    };
+    // at a node of the owner: the owner gets the path of the `get`
+    s.ask(ui, Some(5), get("/ifs/if[name=e0]/oper"));
+    let asked = s.take(ifd);
+    assert!(
+        matches!(
+            &asked,
+            Message::Request { op: Operation::Refresh { path, reg: Some(1), .. }, .. } if path == "/w:ifs/if[name=e0]/oper"
+        ),
+        "{asked:?}"
+    );
+    // `refresh` without `refresh_ms` is refused, with a pattern too
+    let (bad, _) = s.join("bad");
+    let mut op = owner(1, "main", "/stats/*", &[Handle::Refresh]);
+    s.ask(bad, Some(1), op.clone());
+    assert_eq!(s.ack_err(bad, 1), Code::BadValue);
+    // a get of a configuration node asks nobody
+    if let Operation::Register { refresh_ms, .. } = &mut op {
+        *refresh_ms = Some(1000);
+    }
+    s.ask(bad, Some(2), op);
+    s.ack_ok(bad, 2);
+    let (other, _) = s.join("other");
+    s.ask(other, Some(6), get("/ifs/if[name=e0]/mtu"));
+    s.ack_ok(other, 6);
+    s.none(bad);
+}
+
+#[test]
+fn without_a_schema_an_owner_with_a_pattern_is_the_only_writer_of_its_nodes() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let portd = s.rule_owner("portd", "plain", "/ports/*/oper", &[]);
+    assert_eq!(s.rule_merge(portd, "plain", "/ports/p1/oper", "up"), None);
+    assert_eq!(
+        s.rule_merge(ui, "plain", "/ports/p1/oper", "down"),
+        Some(Code::NotOwner)
+    );
+    // a path that the pattern does not match is open
+    assert_eq!(s.rule_merge(ui, "plain", "/ports/p1/mtu", "1500"), None);
+    assert_eq!(s.rule_get(ui, "plain", "/ports/p1/oper"), Some(v("up")));
+    // `**` is not for an owner
+    s.ask(ui, Some(1), owner(1, "plain", "/ports/**", &[]));
+    assert_eq!(s.ack_err(ui, 1), Code::BadValue);
+}
+
+#[test]
+fn a_get_above_an_owner_with_a_pattern_asks_it_at_the_fixed_part_of_its_path() {
+    let (mut s, ui) = with_entries();
+    let (ifd, _) = s.join("ifd");
+    s.ask(ifd, Some(1), state_owner(EACH_OPER, &[], &[], Some(1000)));
+    s.ack_ok(ifd, 1);
+    let get = |path: &str| Operation::Get {
+        datastore: "main".into(),
+        path: path.into(),
+        timeout_ms: None,
+    };
+    s.ask(ui, Some(5), get("/ifs"));
+    let asked = s.take(ifd);
+    assert!(
+        matches!(
+            &asked,
+            Message::Request { op: Operation::Refresh { path, .. }, .. } if path == "/w:ifs/if"
+        ),
+        "{asked:?}"
+    );
+    // a get beside the paths of the owner asks nobody
+    let (other, _) = s.join("other");
+    s.ask(other, Some(6), get("/stats"));
+    s.ack_ok(other, 6);
+    s.none(ifd);
 }

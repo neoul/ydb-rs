@@ -83,8 +83,10 @@ means to apply it.
 - `unregister` with `reg` ends the registration. It replaces `unclaim` and `unsubscribe`.
 - A notice has `reg` in place of `sub`.
 - A peer can have more than one registration.
-- With `owner`, the path is a fixed path, and the registration is for the path and all below it.
-  Without `owner`, the path can be a pattern, as that of a subscription now.
+- With `owner`, a path names its node and all below it. It can have `*` and `[key=*]`, and
+  a registration can have more than one path ("The paths of an owner that examines or
+  applies"). Without `owner`, the
+  path can be a pattern, as that of a subscription now.
 - `check` and `apply` need a datastore where clients write the configuration, with a schema. In
   another datastore they are `bad_value`.
 - With `running` and `operational`, a provider sends two registrations: one in `operational` for
@@ -145,8 +147,8 @@ Steps 1 and 2 of "Order of the work" are built (owner, 2026-12-23). Step 3 is no
 of [write-rule-design.md](write-rule-design.md) now: its rule and the field `group` come
 first.
 
-An owner registration with `check` or `apply` can name more than one path, and a path can be a
-pattern.
+An owner registration can name more than one path, and a path can be a pattern. This is for
+each handle and each field of an owner, with a schema or without one.
 
 ```yaml
 op: register
@@ -166,16 +168,11 @@ handles: [apply]
 | the pattern | `*` for one level, and `[key=*]` for each entry of a list, as in a subscription. `**` is `bad_value`, because a path names the node and all below it. |
 | one change | The owner gets one `check` and one `apply` for one `edit` or `commit`, with one entry for each node that a path matches and that changes ([transaction-design.md](transaction-design.md)). So the owner knows where the change ends. |
 | two paths of one registration that can match the same node | `bad_value`. Example: `/a` and `/a/b`. |
-| an owner with a pattern and an owner with a fixed path at the same node | each takes part. The order is the order of `priority`, as in "More than one owner of a path". |
+| an owner with a pattern and an owner with a fixed path at the same node | the owner with the most exact path owns the node. A change goes to it, and the other owner gets the rest ([write-rule-design.md](write-rule-design.md)). |
 | `path` | the short form of `paths` with one path |
-| `call` and state writes | An owner with a pattern takes them too (owner, 2026-12-23). The owner with the most exact path gets them: a fixed step comes before a pattern step, then the longer path, then `priority`. |
+| `call`, state writes, `refresh` and `on_lost` | An owner with a pattern takes them too (owner, 2026-12-23). The owner with the most exact path gets them: a fixed step comes before a pattern step, then the longer path. `on_lost` is for each node that a path matches when the owner is lost. A `get` above the path asks the owner at the part of the path before the first pattern step. |
 
-Order of the work:
-
-1. `paths` and patterns for `check` and `apply`.
-2. `call` for an owner with a pattern.
-3. State writes for an owner with a pattern. This changes the rule of the longest prefix
-   ([ipc-design.md](ipc-design.md), "Ownership").
+All of this is built in the hub. The hub has one list of owner registrations.
 
 ## Fields
 
@@ -247,9 +244,14 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 - No operation changes `priority`, `on_lost` or `refresh_ms` of an owner registration. A peer
   ends the registration and registers again, and the end follows `on_lost`. An update, or a
   `register` with the same `reg` and path as an update, is not decided.
-- An owner with more than one path, or with a pattern, writes no state and gets no `refresh`
-  ("The paths of an owner that examines or applies", step 3). It is only for a datastore with
-  a schema. The hub refuses `refresh` in its `handles`, and the
-  role `subscriber`, with `bad_value`.
+- A registration with more than one path, or with a pattern, has the role `owner` only. The
+  role `subscriber` with `paths` comes with step 4 of
+  [write-rule-design.md](write-rule-design.md).
+- `Peer` does not keep the data of an owner registration with a pattern or with more than
+  one path. So it does not write that data again after it connects again
+  ([reconnect-design.md](reconnect-design.md)). The program writes it.
+- The notice `owner` of a registration with more than one path has the first path only.
+- Without a schema, a pattern step matches a member of a mapping. It does not match an entry
+  of a list in the form `[key=value]`.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
   earlier edit to refuse if it fails. The result goes to `operational`. This is not built.

@@ -166,7 +166,7 @@ fn a_registration_without_a_role_is_refused() {
     let none = fan.register("main", "/fan", Registration::default());
     assert!(matches!(none, Err(Error::InvalidValue(_))), "{none:?}");
     // the hub refuses what a role cannot have
-    let pattern = fan.register("main", "/fan/*", Registration::owner(0));
+    let pattern = fan.register("main", "/fan/**", Registration::owner(0));
     assert_eq!(code(pattern.unwrap_err()), "bad_value");
     let mut handles = Registration::subscriber();
     handles.handles = vec![Handle::Call];
@@ -266,4 +266,29 @@ fn an_owner_that_handles_refresh_states_the_interval() {
         ..Registration::owner(0)
     };
     stats.register("main", "/stats", with).unwrap();
+}
+
+#[test]
+fn an_owner_with_a_pattern_is_the_only_writer_of_the_nodes_that_it_matches() {
+    let hub = Hub::start();
+    let mut portd = hub.peer("portd");
+    let mut ui = hub.peer("ui");
+    let reg = portd
+        .register("main", "/ports/*/oper", Registration::owner(0))
+        .unwrap();
+    portd.merge("main", "/ports/p1/oper", "up", false).unwrap();
+    assert_eq!(
+        code(
+            ui.merge("main", "/ports/p1/oper", "down", false)
+                .unwrap_err()
+        ),
+        "not_owner"
+    );
+    // a node that the pattern does not match is open
+    ui.merge("main", "/ports/p1/mtu", "1500", false).unwrap();
+    let now = ui.get("main", "/ports/p1/oper").unwrap().yaml;
+    assert_eq!(now.as_deref(), Some("up\n"));
+    // after the registration ends, the node has no owner
+    portd.unregister(reg).unwrap();
+    ui.merge("main", "/ports/p1/oper", "down", false).unwrap();
 }

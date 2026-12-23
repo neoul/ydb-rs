@@ -204,9 +204,9 @@ struct Registration {
     std::chrono::milliseconds refresh{0};
     bool initial = true; // a subscriber: the content of now comes first, then Synced
     bool local = false;  // a subscriber: the peer keeps what the pattern matches, for read()
-    // More paths of an owner that only has handle_call, handle_check or handle_apply. Such an owner can
-    // also have `[key=*]` and `*` in a path. It gets only the nodes that its paths match and
-    // that change.
+    // More paths of an owner. An owner can also have `[key=*]` and `*` in a path. It owns the
+    // nodes that its paths match, and for a change it gets only those that change. Not with
+    // the role subscriber.
     std::vector<std::string> more_paths{};
     // An owner: the peers with the same group are copies of one program. One path has the
     // owners of one group only. Empty: the peer is a group of its own.

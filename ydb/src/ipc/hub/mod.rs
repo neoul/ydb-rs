@@ -802,15 +802,11 @@ impl Hub {
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
         self.txn_peer_closed(&mut out, conn, now);
-        let mut before = self.holders_for(&peer);
-        let with_paths = self.txns.remove_peer(&peer);
         let owner_regs = self.owner_regs.remove_peer(&peer);
-        let groups = owner_regs.iter().filter_map(|c| c.group.clone());
-        let groups = groups.chain(with_paths.into_iter().filter_map(|r| r.group));
-        let started = self.leaves(&peer, groups.collect::<Vec<_>>().into_iter());
-        before.extend(started);
+        let groups: Vec<String> = owner_regs.iter().filter_map(|c| c.group.clone()).collect();
+        let started = self.leaves(&peer, groups.into_iter());
         self.released(&mut out, owner_regs, now);
-        self.tell_owners(&mut out, before, now);
+        self.tell_owners(&mut out, started, now);
         out
     }
 

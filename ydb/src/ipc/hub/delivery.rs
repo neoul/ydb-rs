@@ -69,16 +69,8 @@ impl Hub {
         }
         // Only an owner with `call` takes part. The owner with the most exact path gets the
         // call, with a pattern or without one (docs/ipc-design.md).
-        // A path has one owner, and the others of its group are behind it.
-        let fixed = self.owner_regs.caller(datastore, &p);
-        let with_pattern = self.txns.caller(datastore, &p);
-        let owner = match (fixed, with_pattern) {
-            (Some(f), Some((exact, r))) if exact > vec![true; f.path.len()] => {
-                Some((r.peer.clone(), r.reg))
-            }
-            (None, Some((_, r))) => Some((r.peer.clone(), r.reg)),
-            (f, _) => f.map(|c| (c.peer.clone(), c.reg)),
-        };
+        let owner = self.owner_regs.caller(datastore, &p);
+        let owner = owner.map(|c| (c.peer.clone(), c.reg));
         let Some((owner, reg)) = owner else {
             return refuse(
                 self,

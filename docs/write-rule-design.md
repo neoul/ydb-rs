@@ -1,6 +1,6 @@
 # The registrations decide who writes a node
 
-Status: the owner decided the direction on 2026-12-23. Steps 1 and 2 of "Order of
+Status: the owner decided the direction on 2026-12-23. Steps 1 to 3 of "Order of
 the work" are built. The setting `write_permission` of a datastore is gone. This document says what is in
 its place. The decisions that the owner did not make are marked "my call".
 
@@ -240,8 +240,10 @@ Each step keeps all tests green.
 2. Built: one active peer for each group. The choice by `priority`, and `preempt`, `restore`,
    `preempt_grace_ms` and `yhub --preempt-grace` are gone in the hub, `Peer`, libydbx, the four
    packages and the documents.
-3. A pattern or more than one path for each owner, with all handles. The two lists of owner
-   registrations of the hub become one.
+3. Built in the hub: a pattern or more than one path for each owner, with all handles, with
+   a schema or without one. The hub has one list of owner registrations. Not built: `Peer`
+   does not keep the data of such an owner ([register-design.md](register-design.md),
+   "Remaining work").
 4. The subscriber: `paths`, and the copy of the data by default.
 5. `lock` and `validate` as "What goes away" says, and `content` of `get`.
 6. `check` and `apply` in a datastore without a schema. Today the hub makes the content for

@@ -360,7 +360,7 @@ priority: 10
 | Field | Values | For | Meaning |
 |---|---|---|---|
 | `reg` | a number | all | the number of the registration. Each notification of it has this number, and `unregister` takes it. |
-| `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. More than one path is only for an owner that examines or applies (below). |
+| `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. More than one path is for the role `owner` only (below). |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
 | `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
 | `priority` | a number, default 0 | `owner` | the higher value gets `apply` first. It does not choose the owner. |
@@ -371,13 +371,17 @@ priority: 10
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
 | `schema` | a digest | `subscriber` | [peer-schema-design.md](peer-schema-design.md) |
 
-- With `owner`, the path is one fixed path. Each peer can register as an owner.
-- An owner with only `call`, `check` or `apply` in `handles` can have more than one path, and
-  `*` and `[key=*]` in a path. It has the role `owner` only, in a datastore with the write
-  permission `any` and a schema. `**`, two paths that can match the same node, a path that the
-  schema does not have, `refresh` in `handles`, and the fields `on_lost` and `refresh_ms` are
-  `bad_value`. Such an owner gets only the nodes that its paths match and
-  that change ("A change that the owners apply"). It does not own the data of its paths.
+- Each peer can register as an owner. With `owner`, a path names its node and all below it.
+- An owner can have more than one path, and `*` and `[key=*]` in a path, with each handle and
+  each field of an owner, with a schema or without one. Such a registration has the role
+  `owner` only. `**`, two paths that can match the same node, and a path that the schema
+  does not have are `bad_value`. The owner owns the nodes that its paths match: it writes
+  their state, `on_lost` is for each of them, and a `get` at them asks it for fresh data.
+  For a change it gets only the nodes that its paths match and that change ("A change that
+  the owners apply").
+- The owner with the most exact path owns a node. A fixed step comes before a pattern step:
+  `/ports/port[name=p1]` comes before `/ports/port[name=*]`. Then the longer path comes
+  first.
 - A `call` goes to one owner. Only an owner with `call` in `handles` takes part. An owner
   without `call` hides no other owner: with an owner of `/a/b` without `call`, a call at
   `/a/b/x` goes to the owner of `/a` that has `call`. If no owner at or above the path has
@@ -402,7 +406,10 @@ answers `bad_value` to a `register` in these cases:
 
 - The peer has a registration with this `reg`.
 - The peer owns the path with another registration.
-- `owner` with a pattern.
+- `owner` with `**` in a path, with two paths that can match one node, or with a path that
+  the schema does not have.
+- `owner` and `subscriber` in a registration with more than one path or with a pattern.
+- More than one path without `owner`.
 - `handles`, `priority`, `on_lost` or `refresh_ms` without `owner`.
 - `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
   `refresh_ms: 0`.
@@ -560,7 +567,7 @@ YAML list with `path`, `old` and `new` for each node, without tags.
 - The owner of a node is decided by the owner registrations that cover it. **Longest prefix
   wins**: if P1 owns `/a` and P2 owns `/a/b`, then `/a/b/**` belongs to P2 and the rest of `/a`
   to P1.
-  (Decided.)
+  (Decided.) With a pattern in a path, the most exact path wins ("Registrations").
 - The peers of one group can register as owner of the **same path**. The peer of the group
   that came first is active and owns the path. The others wait, and the next one by arrival
   takes over when the active peer is lost. The priority does not choose the owner, and a peer

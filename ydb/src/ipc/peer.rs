@@ -351,9 +351,9 @@ pub struct Registration {
     pub owner: bool,
     /// The requests that the owner answers.
     pub handles: Vec<Handle>,
-    /// More paths of an owner that only examines and applies. Such an owner can also have
-    /// `[key=*]` and `*` in a path. It gets only the nodes that its paths match and that
-    /// change (docs/register-design.md).
+    /// More paths of an owner. An owner can also have `[key=*]` and `*` in a path. It owns
+    /// the nodes that its paths match, and for a change it gets only those that change
+    /// (docs/register-design.md). Such a registration does not have the role `subscriber`.
     pub more_paths: Vec<String>,
     /// The order of `apply` between the owners that one change goes to: the higher
     /// priority comes first.

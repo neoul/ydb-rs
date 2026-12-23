@@ -4,7 +4,7 @@
 use super::*;
 use crate::ipc::delta::{deltas, Delta, DeltaOp};
 use crate::ipc::op::Content;
-use crate::ipc::op::{Handle, LostMark, Role as RegRole};
+use crate::ipc::op::{Handle, LostMark, OwnerState, Role as RegRole};
 
 const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
   container sys {
@@ -1325,8 +1325,7 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
         owner_of(1, &["/sys/mtu", "/sys/other"], APPLY),
         owner_of(1, &["/nothing[name=*]"], APPLY),
         owner_of(1, &["/sys/mtu", "sys"], APPLY),
-        // only `check` and `apply`
-        owner_of(1, &["/sys/mtu", "/sys/name"], &[]),
+        // `refresh` needs `refresh_ms`
         owner_of(
             1,
             &["/sys/mtu", "/sys/name"],
@@ -1339,10 +1338,10 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
                 roles.push(RegRole::Subscriber);
             }
         }),
-        // the fields for state
+        // `refresh_ms` without `refresh`
         with(two(), &|op| {
-            if let Operation::Register { on_lost, .. } = op {
-                *on_lost = vec![LostMark::Keep];
+            if let Operation::Register { refresh_ms, .. } = op {
+                *refresh_ms = Some(500);
             }
         }),
         // a datastore that only the owner writes, and one without a schema
@@ -1521,6 +1520,17 @@ fn a_pattern_of_another_group_is_refused_and_one_of_the_same_group_is_not() {
     assert_eq!(s.ack_err(ui, 1), Code::Denied);
     // the same group, and a more exact path of another group
     s.ask(b, Some(2), grouped(2, "/ports/port[name=*]", Some("x")));
+    // the second peer of the group waits, and the hub tells it
+    assert!(matches!(
+        s.take(b),
+        Message::Notify {
+            reg: 2,
+            notice: Notice::Owner {
+                state: OwnerState::Waiting,
+                ..
+            }
+        }
+    ));
     s.ack_ok(b, 2);
     s.ask(ui, Some(2), grouped(2, "/ports/port[name=p1]", None));
     s.ack_ok(ui, 2);
@@ -1600,6 +1610,7 @@ fn only_the_active_peer_of_a_group_examines_and_applies() {
         Some(2),
         in_group(owner_of(2, &["/ports/port[name=*]"], APPLY)),
     );
+    assert!(matches!(s.take(b), Message::Notify { reg: 2, .. }));
     s.ack_ok(b, 2);
     let edits = vec![
         merge("/sys/mtu", "9000"),
@@ -1612,7 +1623,12 @@ fn only_the_active_peer_of_a_group_examines_and_applies() {
     s.ack_ok(ui, 2);
     // `b` is active after `a`, with all its registrations
     s.closed_conn(a);
-    assert!(matches!(s.take(b), Message::Notify { .. }));
+    for reg in [1, 2] {
+        assert!(matches!(
+            s.take(b),
+            Message::Notify { reg: r, notice: Notice::Owner { state: OwnerState::First, .. } } if r == reg
+        ));
+    }
     let edits = vec![
         merge("/sys/mtu", "1400"),
         merge("/ports/port[name=p2]", "{id: 2}"),

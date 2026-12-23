@@ -22,9 +22,9 @@ export interface Registration {
   // With the handle "refresh": a get asks the owner for fresh data at most once in this
   // time (docs/pull-read-design.md). An owner with "refresh" must give it (1 or more).
   refreshMs?: number;
-  // More paths of an owner that only has the handles "call", "check" or "apply". Such an owner can
-  // also have `[key=*]` and `*` in a path. It gets only the nodes that its paths match and
-  // that change (docs/register-design.md).
+  // More paths of an owner. An owner can also have `[key=*]` and `*` in a path. It owns the
+  // nodes that its paths match, and for a change it gets only those that change
+  // (docs/register-design.md). Not with the role subscriber.
   morePaths?: string[];
   // An owner: the peers with the same group are copies of one program. One path has the
   // owners of one group only. Without it, the peer is a group of its own.

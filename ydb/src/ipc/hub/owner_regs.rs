@@ -1,18 +1,52 @@
-//! Who owns which path (docs/ipc-design.md, "Ownership"): the longest owned
-//! prefix wins; on one path the highest priority wins and, for equal
-//! priorities, the owner registration made first.
+//! Who owns which path (docs/ipc-design.md, "Ownership"). An owner registration has one
+//! path or more, and a path can be a pattern. The owner with the most exact path owns a
+//! node. On one path, the peers of one group have registrations, and the registration of
+//! the active peer does not wait (docs/write-rule-design.md).
 
 use std::collections::HashMap;
 
-use super::path::{bucket, same, same_path, starts_with};
+use super::path::{bucket, relevant, same, same_pattern, Seg as Pat};
 use crate::ipc::op::OnLost;
+
+/// How exact a path of a registration is, for a node at it or below it: a fixed step
+/// comes before a pattern step, then the longer path (docs/register-design.md). The
+/// greater value is the more exact one.
+pub(crate) type Exact = Vec<bool>;
+
+/// How exact `pattern` is for `path`. `None` if the pattern does not match the path or a
+/// path above it.
+pub(crate) fn exact(pattern: &[Pat], path: &[String]) -> Option<Exact> {
+    if pattern.len() > path.len() {
+        return None;
+    }
+    let step = |(p, level): (&Pat, &String)| match p {
+        Pat::Lit(l) => same(l, level).then_some(true),
+        Pat::One => Some(false),
+        Pat::Any => None,
+    };
+    pattern.iter().zip(path).map(step).collect()
+}
+
+/// True if `pattern` can match a node below `path`, and not `path` itself.
+fn below(pattern: &[Pat], path: &[String]) -> bool {
+    let step = |(p, level): (&Pat, &String)| match p {
+        Pat::Lit(l) => same(l, level),
+        _ => true,
+    };
+    pattern.len() > path.len() && pattern.iter().zip(path).all(step)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnerReg {
-    /// The peer id of the provider.
+    /// The peer id of the owner.
     pub peer: String,
     pub datastore: String,
-    pub path: Vec<String>,
+    /// The paths of the registration. A path names its node and all below it. It has no
+    /// `**`.
+    pub paths: Vec<Vec<Pat>>,
+    /// The paths as the owner wrote them.
+    pub texts: Vec<String>,
+    /// The order of `apply` between the owners of one change.
     pub priority: i64,
     pub on_lost: OnLost,
     /// A `get` asks the owner for fresh data, at most once in this time
@@ -33,18 +67,44 @@ pub(crate) struct OwnerReg {
     /// The peer is not the active peer of its group. The registration does nothing until
     /// the peer is active (docs/write-rule-design.md).
     pub(crate) waits: bool,
-    /// Order of owning, for equal priorities.
+    /// The order of the registrations.
     pub(crate) seq: u64,
 }
 
-/// The rank of an owner registration on its path: it does not wait, its priority, and it came
-/// first.
-type Rank = (bool, i64, std::cmp::Reverse<u64>);
+/// The rank of an owner registration between those with the same path: it does not wait,
+/// and it came first.
+type Rank = (bool, std::cmp::Reverse<u64>);
 
 impl OwnerReg {
-    /// The rank of the owner registration on its path: the highest one is the owner.
     fn rank(&self) -> Rank {
-        (!self.waits, self.priority, std::cmp::Reverse(self.seq))
+        (!self.waits, std::cmp::Reverse(self.seq))
+    }
+
+    /// The path of a registration with one path and without a pattern.
+    pub(crate) fn fixed(&self) -> Option<Vec<String>> {
+        let [one] = &self.paths[..] else {
+            return None;
+        };
+        let level = |p: &Pat| match p {
+            Pat::Lit(l) => Some(l.clone()),
+            _ => None,
+        };
+        one.iter().map(level).collect()
+    }
+
+    /// How exact the registration is for `path`: the most exact of its paths.
+    pub(crate) fn exact(&self, path: &[String]) -> Option<Exact> {
+        self.paths.iter().filter_map(|p| exact(p, path)).max()
+    }
+
+    /// True if a path of the registration can match a node below `path`.
+    pub(crate) fn below(&self, path: &[String]) -> bool {
+        self.paths.iter().any(|p| below(p, path))
+    }
+
+    /// True if the registration has the path `pattern`.
+    pub(crate) fn has(&self, pattern: &[Pat]) -> bool {
+        self.paths.iter().any(|p| same_pattern(p, pattern))
     }
 }
 
@@ -62,7 +122,10 @@ pub(crate) enum Zone {
 /// The owners of the owned paths of one datastore, as one peer sees them. It is made
 /// for one edit, so that a question about a path does not read all the owner registrations.
 pub(crate) struct Zones {
+    /// The paths without a pattern, as a tree.
     nodes: Vec<ZNode>,
+    /// The paths with a pattern: the rank of the registration, and if it is of the peer.
+    patterns: Vec<(Vec<Pat>, Rank, bool)>,
     /// A path without an owner is of each peer. Without it, such a path is of no peer.
     open: bool,
 }
@@ -91,20 +154,45 @@ impl Zones {
 
     /// Who owns the data at `path` and below it (docs/write-ownership-design.md).
     pub(crate) fn zone(&self, path: &[String]) -> Zone {
-        let mut at = 0;
-        let mut mine = self.nodes[0].best.map_or(self.open, |b| b.1);
-        for level in path {
+        // the most exact owner at the path or above it
+        let mut best: Option<(Exact, Rank, bool)> = None;
+        let mut take = |found: (Exact, Rank, bool)| {
+            if best
+                .as_ref()
+                .is_none_or(|b| (&found.0, found.1) > (&b.0, b.1))
+            {
+                best = Some(found);
+            }
+        };
+        let (mut at, mut end) = (0, Some(0));
+        if let Some((rank, mine)) = self.nodes[0].best {
+            take((Vec::new(), rank, mine));
+        }
+        for (depth, level) in path.iter().enumerate() {
             let Some(k) = self.child(at, level) else {
-                // no owner registration is at this path or below it
-                return if mine { Zone::Own } else { Zone::Foreign };
+                // no path without a pattern is at this path or below it
+                end = None;
+                break;
             };
             at = k;
-            if let Some(b) = self.nodes[at].best {
-                mine = b.1;
+            if let Some((rank, mine)) = self.nodes[at].best {
+                take((vec![true; depth + 1], rank, mine));
             }
         }
-        let n = &self.nodes[at];
-        match (mine, n.own_below, n.other_below) {
+        let (mut own_below, mut other_below) = match end.map(|_| &self.nodes[at]) {
+            Some(n) => (n.own_below, n.other_below),
+            None => (false, false),
+        };
+        for (pattern, rank, mine) in &self.patterns {
+            if let Some(e) = exact(pattern, path) {
+                take((e, *rank, *mine));
+            } else if below(pattern, path) {
+                own_below |= *mine;
+                other_below |= !*mine;
+            }
+        }
+        let mine = best.map_or(self.open, |b| b.2);
+        match (mine, own_below, other_below) {
             (true, _, false) => Zone::Own,
             (false, false, _) => Zone::Foreign,
             _ => Zone::Mixed,
@@ -126,14 +214,6 @@ impl OwnerRegs {
         self.list.push(owner_reg);
     }
 
-    /// The owner registration that is the owner of exactly this path, of the owner registrations on
-    /// it. A registration that waits is not the owner.
-    pub(crate) fn holder(&self, datastore: &str, path: &[String]) -> Option<&OwnerReg> {
-        let on = |c: &&OwnerReg| c.datastore == datastore && same_path(&c.path, path);
-        let all = self.list.iter().filter(on);
-        all.filter(|c| !c.waits).max_by_key(|c| c.rank())
-    }
-
     /// The registrations of `peer` with the group `group` do not wait from now on.
     pub(crate) fn start(&mut self, peer: &str, group: &str) {
         let of = |c: &&mut OwnerReg| c.peer == peer && c.group.as_deref() == Some(group);
@@ -142,20 +222,13 @@ impl OwnerRegs {
         }
     }
 
-    /// The number of the registration of the owner registration of `peer` on exactly this path.
-    pub(crate) fn reg(&self, peer: &str, datastore: &str, path: &[String]) -> u64 {
-        let on = |c: &OwnerReg| c.datastore == datastore && same_path(&c.path, path);
-        let found = self.list.iter().find(|c| c.peer == peer && on(c));
-        found.map_or(0, |c| c.reg)
-    }
-
     /// All owner registrations.
     pub(crate) fn all(&self) -> impl Iterator<Item = &OwnerReg> {
         self.list.iter()
     }
 
     /// The owner registrations of `peer`.
-    pub(crate) fn of_peer<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a OwnerReg> {
+    pub(crate) fn of<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a OwnerReg> {
         self.list.iter().filter(move |c| c.peer == peer)
     }
 
@@ -164,28 +237,16 @@ impl OwnerRegs {
         self.list.iter().find(|c| c.peer == peer && c.reg == reg)
     }
 
-    /// True if `peer` has an owner registration on exactly this path.
-    pub(crate) fn has(&self, peer: &str, datastore: &str, path: &[String]) -> bool {
-        let on = |c: &OwnerReg| c.datastore == datastore && same_path(&c.path, path);
-        self.list.iter().any(|c| c.peer == peer && on(c))
+    /// True if `peer` has an owner registration with the path `pattern`.
+    pub(crate) fn has(&self, peer: &str, datastore: &str, pattern: &[Pat]) -> bool {
+        let of = |c: &&OwnerReg| c.peer == peer && c.datastore == datastore;
+        self.list.iter().filter(of).any(|c| c.has(pattern))
     }
 
-    /// The owner registrations of `peer`.
-    pub(crate) fn of<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a OwnerReg> {
-        self.list.iter().filter(move |c| c.peer == peer)
-    }
-
-    /// Drop one owner registration; true if it existed.
-    pub(crate) fn remove(
-        &mut self,
-        peer: &str,
-        datastore: &str,
-        path: &[String],
-    ) -> Option<OwnerReg> {
-        let i = self
-            .list
-            .iter()
-            .position(|c| c.peer == peer && c.datastore == datastore && same_path(&c.path, path))?;
+    /// End the owner registration `reg` of `peer`, and give it.
+    pub(crate) fn remove(&mut self, peer: &str, reg: u64) -> Option<OwnerReg> {
+        let at = |c: &OwnerReg| c.peer == peer && c.reg == reg;
+        let i = self.list.iter().position(at)?;
         Some(self.list.remove(i))
     }
 
@@ -198,39 +259,34 @@ impl OwnerRegs {
         gone
     }
 
-    /// The owner registration that owns `path`.
+    /// The owner registration that owns `path`: the one with the most exact path at it or
+    /// above it. Of the registrations of one group with that path, it is the one that
+    /// does not wait.
     pub(crate) fn owner(&self, datastore: &str, path: &[String]) -> Option<&OwnerReg> {
-        self.list
-            .iter()
-            .filter(|c| c.datastore == datastore && starts_with(path, &c.path))
-            .max_by_key(|c| (c.path.len(), c.rank()))
+        let of = self.list.iter().filter(|c| c.datastore == datastore);
+        let all = of.filter_map(|c| Some((c.exact(path)?, c)));
+        all.max_by(|a, b| (&a.0, a.1.rank()).cmp(&(&b.0, b.1.rank())))
+            .map(|found| found.1)
     }
 
-    /// The owner registration that gets a `call` at `path`: of those that have `call`, the one
-    /// with the longest path at or above `path`. An owner registration without `call` hides no
-    /// other one (docs/ipc-design.md). Of the owner registrations of one path, only its owner
-    /// takes part.
+    /// The owner registration that gets a `call` at `path`: of those that have `call`, the
+    /// one with the most exact path at or above `path`, then the highest `priority`, then
+    /// the first one. An owner registration without `call` hides no other one
+    /// (docs/ipc-design.md). A registration that waits takes no part.
     pub(crate) fn caller(&self, datastore: &str, path: &[String]) -> Option<&OwnerReg> {
-        self.list
-            .iter()
-            .filter(|c| c.calls && !c.waits)
-            .filter(|c| c.datastore == datastore && starts_with(path, &c.path))
-            .filter(|c| self.holder(datastore, &c.path) == Some(c))
-            .max_by_key(|c| (c.path.len(), c.rank()))
+        let of = |c: &&OwnerReg| c.calls && !c.waits && c.datastore == datastore;
+        let all = self.list.iter().filter(of);
+        let all = all.filter_map(|c| Some((c.exact(path)?, c)));
+        let key = |c: &OwnerReg| (c.priority, std::cmp::Reverse(c.seq));
+        all.max_by(|a, b| (&a.0, key(a.1)).cmp(&(&b.0, key(b.1))))
+            .map(|found| found.1)
     }
 
     /// True if another peer owns a node below `path`, so that a write at
     /// `path` by `peer` would overwrite data that is not its.
     pub(crate) fn foreign_below(&self, peer: &str, datastore: &str, path: &[String]) -> bool {
-        self.list.iter().any(|c| {
-            c.datastore == datastore
-                && c.peer != peer
-                && c.path.len() > path.len()
-                && starts_with(&c.path, path)
-                && self
-                    .owner(datastore, &c.path)
-                    .is_some_and(|o| o.peer != peer)
-        })
+        let other = |c: &&OwnerReg| c.datastore == datastore && c.peer != peer && !c.waits;
+        self.list.iter().filter(other).any(|c| c.below(path))
     }
 
     /// True if an owner registration of another peer is below one of the paths. If not, a write of
@@ -241,13 +297,9 @@ impl OwnerRegs {
         datastore: &str,
         mut paths: impl Iterator<Item = &'a Vec<String>> + Clone,
     ) -> bool {
-        self.list.iter().any(|c| {
-            c.datastore == datastore
-                && c.peer != peer
-                && paths
-                    .clone()
-                    .any(|p| c.path.len() > p.len() && starts_with(&c.path, p))
-        }) && paths.next().is_some()
+        let other = |c: &&OwnerReg| c.datastore == datastore && c.peer != peer;
+        let mut others = self.list.iter().filter(other);
+        others.any(|c| paths.clone().any(|p| c.below(p))) && paths.next().is_some()
     }
 
     /// The owners of the owned paths of `datastore`, as `peer` sees them. With `open`, a
@@ -255,31 +307,45 @@ impl OwnerRegs {
     pub(crate) fn zones(&self, peer: &str, datastore: &str, open: bool) -> Zones {
         let mut zones = Zones {
             nodes: vec![ZNode::default()],
+            patterns: Vec::new(),
             open,
         };
         for c in self.list.iter().filter(|c| c.datastore == datastore) {
-            let mut at = 0;
-            for level in &c.path {
-                at = match zones.child(at, level) {
-                    Some(k) => k,
-                    None => {
-                        let k = zones.nodes.len();
-                        zones.nodes.push(ZNode {
-                            level: level.clone(),
-                            parent: at,
-                            ..ZNode::default()
-                        });
-                        let kids = zones.nodes[at].kids.entry(bucket(level)).or_default();
-                        kids.push(k);
-                        k
-                    }
+            let mine = c.peer == peer && !c.waits;
+            for pattern in &c.paths {
+                let levels: Option<Vec<&String>> = pattern
+                    .iter()
+                    .map(|p| match p {
+                        Pat::Lit(l) => Some(l),
+                        _ => None,
+                    })
+                    .collect();
+                let Some(levels) = levels else {
+                    zones.patterns.push((pattern.clone(), c.rank(), mine));
+                    continue;
                 };
-            }
-            // the highest priority wins and, for equal priorities, the owner registration made
-            // first
-            let better = zones.nodes[at].best.is_none_or(|(rank, _)| c.rank() > rank);
-            if better {
-                zones.nodes[at].best = Some((c.rank(), c.peer == peer && !c.waits));
+                let mut at = 0;
+                for level in levels {
+                    at = match zones.child(at, level) {
+                        Some(k) => k,
+                        None => {
+                            let k = zones.nodes.len();
+                            zones.nodes.push(ZNode {
+                                level: level.clone(),
+                                parent: at,
+                                ..ZNode::default()
+                            });
+                            let kids = zones.nodes[at].kids.entry(bucket(level)).or_default();
+                            kids.push(k);
+                            k
+                        }
+                    };
+                }
+                // of the registrations of one group, the one that does not wait
+                let better = zones.nodes[at].best.is_none_or(|(rank, _)| c.rank() > rank);
+                if better {
+                    zones.nodes[at].best = Some((c.rank(), mine));
+                }
             }
         }
         // a node comes after its parent, so the last nodes are the deepest
@@ -296,26 +362,15 @@ impl OwnerRegs {
         zones
     }
 
-    /// Another owner registration on exactly this path.
-    pub(crate) fn others_on(&self, datastore: &str, path: &[String]) -> bool {
-        self.list
-            .iter()
-            .any(|c| c.datastore == datastore && same_path(&c.path, path))
-    }
-
-    /// Owner registrations of other peers strictly below `path`.
+    /// The owner registrations with a path that can match a node below `path`.
     pub(crate) fn below(&self, datastore: &str, path: &[String]) -> Vec<&OwnerReg> {
-        self.list
-            .iter()
-            .filter(|c| {
-                c.datastore == datastore && c.path.len() > path.len() && starts_with(&c.path, path)
-            })
-            .collect()
+        let of = self.list.iter().filter(|c| c.datastore == datastore);
+        of.filter(|c| c.below(path)).collect()
     }
 
     /// The owners with `check` or `apply` at `path`, above it or below it.
     pub(crate) fn takers(&self, datastore: &str, path: &[String]) -> Vec<&OwnerReg> {
-        let near = |c: &OwnerReg| starts_with(&c.path, path) || starts_with(path, &c.path);
+        let near = |c: &OwnerReg| c.paths.iter().any(|p| relevant(p, path));
         self.list
             .iter()
             .filter(|c| c.datastore == datastore && (c.checks || c.applies) && near(c))
@@ -331,21 +386,23 @@ impl OwnerRegs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::hub::path::parse_path;
+    use crate::ipc::hub::path::{parse_path, parse_pattern};
 
     fn p(s: &str) -> Vec<String> {
         parse_path(s).unwrap()
     }
 
     fn add(c: &mut OwnerRegs, peer: &str, path: &str, prio: i64) {
+        let n = c.len() as u64 + 1;
         c.add(OwnerReg {
             peer: peer.into(),
             datastore: "main".into(),
-            path: p(path),
+            paths: vec![parse_pattern(path).unwrap()],
+            texts: vec![path.into()],
             priority: prio,
             on_lost: OnLost::Stale,
             refresh_ms: None,
-            reg: 0,
+            reg: n,
             group: None,
             calls: true,
             checks: false,
@@ -364,11 +421,12 @@ mod tests {
         add(&mut c, "below", "/a/b/c", 7);
         add(&mut c, "beside", "/a/x", 7);
         add(&mut c, "plain", "/a/b", 0);
+        add(&mut c, "each", "/a/*/c", 7);
         let names = |c: &OwnerRegs, datastore: &str, path: &str| -> Vec<String> {
             let takers = c.takers(datastore, &p(path));
             takers.iter().map(|t| t.peer.clone()).collect()
         };
-        assert_eq!(names(&c, "main", "/a/b"), ["above", "at", "below"]);
+        assert_eq!(names(&c, "main", "/a/b"), ["above", "at", "below", "each"]);
         assert_eq!(names(&c, "main", "/a/x/y"), ["above", "beside"]);
         assert!(names(&c, "main", "/other").is_empty());
         assert!(names(&c, "running", "/a/b").is_empty());
@@ -383,59 +441,49 @@ mod tests {
         let mut c = OwnerRegs::default();
         assert_eq!(owner(&c, "/a"), None);
         add(&mut c, "p1", "/a/b", 0);
+        add(&mut c, "p2", "/c/*/d", 0);
         assert_eq!(owner(&c, "/a"), None);
         assert_eq!(owner(&c, "/x"), None);
+        assert_eq!(owner(&c, "/c/1"), None);
+        assert_eq!(owner(&c, "/c/1/e"), None);
         assert!(c.owner("other", &p("/a/b")).is_none());
     }
 
     #[test]
-    fn the_longest_owned_prefix_wins() {
+    fn the_most_exact_path_owns_a_node() {
         let mut c = OwnerRegs::default();
         add(&mut c, "p1", "/a", 0);
         add(&mut c, "p2", "/a/b", 0);
         assert_eq!(owner(&c, "/a/x"), Some("p1"));
         assert_eq!(owner(&c, "/a/b"), Some("p2"));
         assert_eq!(owner(&c, "/a/b/c/d"), Some("p2"));
-        // priority does not beat a longer prefix
-        add(&mut c, "p3", "/a", 100);
+        // a fixed step comes before a pattern step, then the longer path
+        add(&mut c, "each", "/a/*", 0);
+        add(&mut c, "deep", "/a/*/c", 0);
+        assert_eq!(owner(&c, "/a/x"), Some("each"));
+        assert_eq!(owner(&c, "/a/x/c"), Some("deep"));
         assert_eq!(owner(&c, "/a/b/c"), Some("p2"));
-        assert_eq!(owner(&c, "/a"), Some("p3"));
+        assert_eq!(owner(&c, "/a"), Some("p1"));
     }
 
     #[test]
-    fn on_one_path_the_highest_priority_owns_and_equal_priorities_queue_in_order() {
+    fn on_one_path_the_registration_that_does_not_wait_owns() {
         let mut c = OwnerRegs::default();
-        add(&mut c, "p1", "/a", 5);
-        add(&mut c, "p2", "/a", 5);
-        add(&mut c, "p3", "/a", 5);
-        assert_eq!(
-            owner(&c, "/a"),
-            Some("p1"),
-            "the first owner registration keeps it"
-        );
-        add(&mut c, "p4", "/a", 9);
-        assert_eq!(owner(&c, "/a"), Some("p4"), "a higher priority takes over");
-        c.remove("p4", "main", &p("/a")).unwrap();
-        assert_eq!(owner(&c, "/a"), Some("p1"));
-        c.remove_peer("p1");
-        assert_eq!(
-            owner(&c, "/a"),
-            Some("p2"),
-            "then in the order of the registrations"
-        );
-        // an owner that registers again with a lower priority passes ownership on
-        c.remove("p2", "main", &p("/a")).unwrap();
-        add(&mut c, "p2", "/a", 1);
-        assert_eq!(owner(&c, "/a"), Some("p3"));
+        add(&mut c, "p1", "/a", 0);
+        add(&mut c, "p2", "/a", 9);
+        c.list[1].waits = true;
+        assert_eq!(owner(&c, "/a"), Some("p1"), "the priority does not choose");
+        assert!(c.remove("p1", 1).is_some());
+        assert_eq!(owner(&c, "/a"), Some("p2"));
+        assert!(c.owner("main", &p("/a")).unwrap().waits);
     }
 
     #[test]
     fn removing_a_missing_owner_gives_nothing() {
         let mut c = OwnerRegs::default();
         add(&mut c, "p1", "/a", 0);
-        assert!(c.remove("p2", "main", &p("/a")).is_none());
-        assert!(c.remove("p1", "main", &p("/b")).is_none());
-        assert!(c.remove("p1", "other", &p("/a")).is_none());
+        assert!(c.remove("p2", 1).is_none());
+        assert!(c.remove("p1", 2).is_none());
         assert!(c.remove_peer("p9").is_empty());
         assert_eq!(c.len(), 1);
         assert_eq!(c.remove_peer("p1").len(), 1);
@@ -443,19 +491,42 @@ mod tests {
     }
 
     #[test]
-    fn a_write_above_the_data_of_another_provider_is_detected() {
+    fn a_write_above_the_data_of_another_owner_is_detected() {
         let mut c = OwnerRegs::default();
         add(&mut c, "p1", "/a", 0);
         add(&mut c, "p2", "/a/b", 0);
+        add(&mut c, "p3", "/x/*/y", 0);
         assert!(c.foreign_below("p1", "main", &p("/a")));
         assert!(!c.foreign_below("p2", "main", &p("/a")));
         assert!(!c.foreign_below("p1", "main", &p("/a/b")));
         assert!(!c.foreign_below("p1", "main", &p("/a/x")));
-        // when p1 also owns the deeper path with a higher priority, nothing is foreign
-        add(&mut c, "p1", "/a/b", 9);
-        assert!(!c.foreign_below("p1", "main", &p("/a")));
-        assert_eq!(c.below("main", &p("/a")).len(), 2);
-        assert!(c.others_on("main", &p("/a/b")));
-        assert!(!c.others_on("main", &p("/a/c")));
+        assert!(c.foreign_below("p1", "main", &p("/x/1")));
+        assert!(!c.foreign_below("p1", "main", &p("/x/1/y")));
+        assert_eq!(c.below("main", &p("/a")).len(), 1);
+        assert_eq!(c.below("main", &p("/x")).len(), 1);
+        assert!(c.has("p3", "main", &parse_pattern("/x/*/y").unwrap()));
+        assert!(!c.has("p3", "main", &parse_pattern("/x/1/y").unwrap()));
+    }
+
+    #[test]
+    fn a_zone_follows_the_most_exact_owner_with_a_pattern_or_without_one() {
+        let mut c = OwnerRegs::default();
+        add(&mut c, "me", "/a/*/oper", 0);
+        add(&mut c, "other", "/a/b/oper", 0);
+        add(&mut c, "other", "/s", 0);
+        let closed = c.zones("me", "main", false);
+        assert_eq!(closed.zone(&p("/a/x/oper")), Zone::Own);
+        assert_eq!(closed.zone(&p("/a/x/oper/deep")), Zone::Own);
+        assert_eq!(closed.zone(&p("/a/b/oper")), Zone::Foreign);
+        assert_eq!(closed.zone(&p("/a/x/mtu")), Zone::Foreign);
+        assert_eq!(closed.zone(&p("/s/up")), Zone::Foreign);
+        // a path above the two owners, and above one of them
+        assert_eq!(closed.zone(&p("/a")), Zone::Mixed);
+        assert_eq!(closed.zone(&p("/a/x")), Zone::Mixed);
+        let open = c.zones("me", "main", true);
+        assert_eq!(open.zone(&p("/a/x/mtu")), Zone::Own);
+        assert_eq!(open.zone(&p("/a/x")), Zone::Own);
+        assert_eq!(open.zone(&p("/a/b")), Zone::Mixed);
+        assert_eq!(open.zone(&p("/s")), Zone::Foreign);
     }
 }

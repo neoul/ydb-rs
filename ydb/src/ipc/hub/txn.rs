@@ -85,43 +85,6 @@ struct Txn {
     error: Option<Fault>,
 }
 
-/// An owner registration with more than one path, or with a pattern
-/// (docs/register-design.md). It is only for `check` and `apply`.
-pub(super) struct PathsReg {
-    pub peer: String,
-    pub datastore: String,
-    pub reg: u64,
-    pub priority: i64,
-    pub group: Option<String>,
-    /// The peer is not the active peer of its group (docs/write-rule-design.md).
-    pub waits: bool,
-    pub calls: bool,
-    pub checks: bool,
-    pub applies: bool,
-    pub paths: Vec<Vec<Pat>>,
-    /// The paths as the owner wrote them.
-    pub texts: Vec<String>,
-}
-
-/// How exact a path of a registration is, for a request at a path below it: a fixed step
-/// comes before a pattern step, then the longer path (docs/register-design.md). The
-/// greater value is the more exact one.
-pub(super) type Exact = Vec<bool>;
-
-/// How exact `pattern` is for `path`. `None` if the pattern does not match the path or a
-/// path above it.
-fn exact(pattern: &[Pat], path: &[String]) -> Option<Exact> {
-    if pattern.len() > path.len() {
-        return None;
-    }
-    let step = |(p, level): (&Pat, &String)| match p {
-        Pat::Lit(l) => super::path::same(l, level).then_some(true),
-        Pat::One => Some(false),
-        Pat::Any => None,
-    };
-    pattern.iter().zip(path).map(step).collect()
-}
-
 /// An owner registration that can take part in a change: its paths as patterns.
 struct Candidate {
     peer: String,
@@ -133,11 +96,10 @@ struct Candidate {
     paths: Vec<Vec<Pat>>,
 }
 
-/// The transaction in flight of each datastore, and the owner registrations with paths.
+/// The transaction in flight of each datastore.
 #[derive(Default)]
 pub(super) struct Txns {
     flights: HashMap<String, Txn>,
-    regs: Vec<PathsReg>,
 }
 
 impl Txns {
@@ -148,71 +110,6 @@ impl Txns {
 
     pub(crate) fn deadlines(&self) -> Vec<Instant> {
         self.flights.values().map(|t| t.deadline).collect()
-    }
-
-    pub(crate) fn add(&mut self, reg: PathsReg) {
-        self.regs.push(reg);
-    }
-
-    /// The registration with paths that gets a `call` at `path`, and how exact its path is:
-    /// the most exact one, then the highest `priority`, then the first one.
-    pub(crate) fn caller(&self, datastore: &str, path: &[String]) -> Option<(Exact, &PathsReg)> {
-        let mut best: Option<(Exact, &PathsReg)> = None;
-        for r in self
-            .regs
-            .iter()
-            .filter(|r| r.calls && !r.waits && r.datastore == datastore)
-        {
-            for e in r.paths.iter().filter_map(|p| exact(p, path)) {
-                let better = best
-                    .as_ref()
-                    .is_none_or(|(b, old)| (&e, r.priority) > (b, old.priority));
-                if better {
-                    best = Some((e, r));
-                }
-            }
-        }
-        best
-    }
-
-    /// All registrations with paths.
-    pub(crate) fn all(&self) -> impl Iterator<Item = &PathsReg> {
-        self.regs.iter()
-    }
-
-    /// The registrations of `peer`.
-    pub(crate) fn of_peer<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a PathsReg> {
-        self.regs.iter().filter(move |r| r.peer == peer)
-    }
-
-    pub(crate) fn registered(&self, peer: &str, reg: u64) -> bool {
-        self.regs.iter().any(|r| r.peer == peer && r.reg == reg)
-    }
-
-    /// End the registration `reg` of `peer`, and give it. `None` if there is none.
-    pub(crate) fn unregister(&mut self, peer: &str, reg: u64) -> Option<PathsReg> {
-        let i = self
-            .regs
-            .iter()
-            .position(|r| r.peer == peer && r.reg == reg)?;
-        Some(self.regs.remove(i))
-    }
-
-    /// End the registrations of `peer`, and give them.
-    pub(crate) fn remove_peer(&mut self, peer: &str) -> Vec<PathsReg> {
-        let (gone, kept) = std::mem::take(&mut self.regs)
-            .into_iter()
-            .partition(|r| r.peer == peer);
-        self.regs = kept;
-        gone
-    }
-
-    /// The registrations of `peer` with the group `group` do not wait from now on.
-    pub(crate) fn start(&mut self, peer: &str, group: &str) {
-        let of = |r: &&mut PathsReg| r.peer == peer && r.group.as_deref() == Some(group);
-        for r in self.regs.iter_mut().filter(of) {
-            r.waits = false;
-        }
     }
 
     /// If `id` is a request of a transaction without a reply.
@@ -320,24 +217,9 @@ impl Hub {
                         priority: c.priority,
                         checks: c.checks,
                         applies: c.applies,
-                        paths: vec![c.path.iter().cloned().map(Pat::Lit).collect()],
+                        paths: c.paths.clone(),
                     });
                 }
-            }
-        }
-        for c in &self.txns.regs {
-            let near = |p: &Vec<String>| c.paths.iter().any(|pat| path::relevant(pat, p));
-            let takes = c.datastore == datastore && c.peer != peer && !c.waits;
-            if takes && list.iter().any(|e| near(&e.1)) {
-                regs.push(Candidate {
-                    peer: c.peer.clone(),
-                    group: c.group.clone(),
-                    reg: c.reg,
-                    priority: c.priority,
-                    checks: c.checks,
-                    applies: c.applies,
-                    paths: c.paths.clone(),
-                });
             }
         }
         if regs.is_empty() {
@@ -353,12 +235,9 @@ impl Hub {
         // each owner registration of the datastore: a node below a node of another owner
         // is not a part of that owner (docs/write-rule-design.md)
         type Owned<'a> = (&'a str, Option<&'a str>, Vec<Vec<Pat>>);
-        let lit = |p: &[String]| p.iter().cloned().map(Pat::Lit).collect::<Vec<_>>();
-        let fixed = self.owner_regs.all().filter(|r| r.datastore == datastore);
-        let fixed = fixed.map(|r| (r.peer.as_str(), r.group.as_deref(), vec![lit(&r.path)]));
-        let with_paths = self.txns.all().filter(|r| r.datastore == datastore);
-        let with_paths = with_paths.map(|r| (r.peer.as_str(), r.group.as_deref(), r.paths.clone()));
-        let owned: Vec<Owned> = fixed.chain(with_paths).collect();
+        let of = self.owner_regs.all().filter(|r| r.datastore == datastore);
+        let of = of.map(|r| (r.peer.as_str(), r.group.as_deref(), r.paths.clone()));
+        let owned: Vec<Owned> = of.collect();
         let mut takers = Vec::new();
         for c in regs {
             let Some(&conn) = self.by_peer.get(&c.peer) else {

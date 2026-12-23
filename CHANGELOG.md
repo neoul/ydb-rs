@@ -348,6 +348,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **An owner with a pattern or with more than one path has each handle and each field of an
+  owner** (docs/register-design.md). It writes the state nodes that its paths match. `on_lost`
+  is for each of these nodes. With `refresh` and `refresh_ms`, a `get` asks it for fresh data.
+  It works in a datastore without a schema too. `handles` can be empty. The owner with the
+  most exact path owns a node: a fixed step comes before a pattern step, then the longer
+  path. A registration of a group that waits and that has a pattern gets the notice `owner`
+  too. Such a registration with the role `subscriber` stays `bad_value`.
+
 - **One peer of a group is active** (docs/write-rule-design.md). The peer that makes the
   first registration with a `group` is active. The registrations of the other peers of the
   group wait at each path. When the active peer is lost or ends its last registration of the

@@ -677,7 +677,7 @@ fn the_path_and_the_datastore_of_an_owner_must_be_valid() {
     let (p, _) = s.join("fan");
     s.add_owner(p, 1, "a/b", 0, OnLost::Stale);
     assert_eq!(s.ack_err(p, 1), Code::BadValue);
-    s.add_owner(p, 2, "/a/*", 0, OnLost::Stale);
+    s.add_owner(p, 2, "/a/**", 0, OnLost::Stale);
     assert_eq!(s.ack_err(p, 2), Code::BadValue);
     s.ask(
         p,
