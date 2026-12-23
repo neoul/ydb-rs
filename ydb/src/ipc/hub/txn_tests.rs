@@ -179,26 +179,16 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
     };
     let apply = || owner(1, "running", "/sys", &[Handle::Apply]);
     let bad = [
-        // `check` and `apply` are for a datastore that each peer writes, with a schema
+        // `check` and `apply` need a schema
         owner(1, "main", "/sys", &[Handle::Apply]),
         owner(1, "main", "/sys", &[Handle::Check]),
         owner(1, "plain", "/sys", &[Handle::Apply]),
         owner(1, "plain", "/sys", &[Handle::Check]),
-        // the fields for state
+        // `refresh` and `refresh_ms` go together
         owner(1, "running", "/sys", &[Handle::Refresh]),
         with(apply(), &|op| {
             if let Operation::Register { refresh_ms, .. } = op {
                 *refresh_ms = Some(100);
-            }
-        }),
-        with(apply(), &|op| {
-            if let Operation::Register { on_lost, .. } = op {
-                *on_lost = vec![LostMark::Keep];
-            }
-        }),
-        with(apply(), &|op| {
-            if let Operation::Register { preempt, .. } = op {
-                *preempt = false;
             }
         }),
         // not built (docs/register-design.md)
@@ -216,11 +206,18 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
         assert_eq!(s.ack_err(a, 8), Code::BadValue, "{text}");
         s.none(a);
     }
-    // A peer that connects again sets `restore` for each owner registration. It does not
-    // know the write permission of the datastore, so the hub accepts `restore` here.
+    // An owner that applies can have the fields for its state: `on_lost`, `preempt` and
+    // `restore`.
     let again = with(apply(), &|op| {
-        if let Operation::Register { restore, .. } = op {
-            *restore = true;
+        if let Operation::Register {
+            restore,
+            preempt,
+            on_lost,
+            ..
+        } = op
+        {
+            (*restore, *preempt) = (true, false);
+            *on_lost = vec![LostMark::Keep];
         }
     });
     s.ask(a, Some(1), again);
@@ -282,7 +279,7 @@ fn the_time_limit_of_an_edit_and_of_a_commit_is_1_to_60000() {
     }
     s.ask(ui, Some(3), timed(60_000));
     s.ack_ok(ui, 3);
-    // a datastore that only the owner writes has no such time
+    // the limits are the same for an owner that writes its own data
     let (a, _) = s.join("a");
     s.ask(a, Some(1), owner(1, "main", "/x", &[]));
     s.ack_ok(a, 1);
@@ -291,7 +288,7 @@ fn the_time_limit_of_an_edit_and_of_a_commit_is_1_to_60000() {
         *timeout_ms = Some(0);
     }
     s.ask(a, Some(2), op);
-    s.ack_ok(a, 2);
+    assert_eq!(s.ack_err(a, 2), Code::BadValue);
 }
 
 /// What the hub asked an owner.

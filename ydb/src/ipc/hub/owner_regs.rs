@@ -63,6 +63,8 @@ pub(crate) enum Zone {
 /// for one edit, so that a question about a path does not read all the owner registrations.
 pub(crate) struct Zones {
     nodes: Vec<ZNode>,
+    /// A path without an owner is of each peer. Without it, such a path is of no peer.
+    open: bool,
 }
 
 /// A level of an owned path.
@@ -90,7 +92,7 @@ impl Zones {
     /// Who owns the data at `path` and below it (docs/write-ownership-design.md).
     pub(crate) fn zone(&self, path: &[String]) -> Zone {
         let mut at = 0;
-        let mut mine = self.nodes[0].best.is_some_and(|b| b.1);
+        let mut mine = self.nodes[0].best.map_or(self.open, |b| b.1);
         for level in path {
             let Some(k) = self.child(at, level) else {
                 // no owner registration is at this path or below it
@@ -219,14 +221,14 @@ impl OwnerRegs {
 
     /// The owner registration that gets a `call` at `path`: of those that have `call`, the one
     /// with the longest path at or above `path`. An owner registration without `call` hides no
-    /// other one (docs/ipc-design.md). With `each`, each owner registration that does not wait
-    /// takes part. Without it, only the owner of each path does.
-    pub(crate) fn caller(&self, datastore: &str, path: &[String], each: bool) -> Option<&OwnerReg> {
+    /// other one (docs/ipc-design.md). Of the owner registrations of one path, only its owner
+    /// takes part.
+    pub(crate) fn caller(&self, datastore: &str, path: &[String]) -> Option<&OwnerReg> {
         self.list
             .iter()
             .filter(|c| c.calls && !c.waits)
             .filter(|c| c.datastore == datastore && starts_with(path, &c.path))
-            .filter(|c| each || self.holder(datastore, &c.path) == Some(c))
+            .filter(|c| self.holder(datastore, &c.path) == Some(c))
             .max_by_key(|c| (c.path.len(), c.rank()))
     }
 
@@ -261,10 +263,12 @@ impl OwnerRegs {
         }) && paths.next().is_some()
     }
 
-    /// The owners of the owned paths of `datastore`, as `peer` sees them.
-    pub(crate) fn zones(&self, peer: &str, datastore: &str) -> Zones {
+    /// The owners of the owned paths of `datastore`, as `peer` sees them. With `open`, a
+    /// path without an owner is of each peer.
+    pub(crate) fn zones(&self, peer: &str, datastore: &str, open: bool) -> Zones {
         let mut zones = Zones {
             nodes: vec![ZNode::default()],
+            open,
         };
         for c in self.list.iter().filter(|c| c.datastore == datastore) {
             let mut at = 0;

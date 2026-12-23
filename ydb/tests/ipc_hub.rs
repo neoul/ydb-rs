@@ -813,7 +813,12 @@ fn saved_state_stops_a_datastore_that_now_takes_configuration_only() {
     };
     {
         let hub = Hub::start(pair_options("saved", vec![saved(None)]));
-        hub.peer("ui")
+        // only its owner writes state
+        let mut ports = hub.peer("ports");
+        ports
+            .register("running", "/ports", Registration::owner(0))
+            .unwrap();
+        ports
             .merge("running", "/ports", "{port: [{name: e0, rx: 3}]}", false)
             .unwrap();
     }
@@ -1306,10 +1311,6 @@ fn settings_of_a_candidate_that_cannot_work_stop_the_hub() {
         (
             change(|d| d[0].commit_to = Some("candidate".into())),
             "candidate itself",
-        ),
-        (
-            change(|d| d[1].write_permission = "owner".into()),
-            "write_permission=any",
         ),
         (change(|d| d[0].content = None), "content=config"),
         (
@@ -2040,8 +2041,9 @@ fn a_write_to_a_gone_hub_does_not_end_a_c_program() {
 // A write changes only the data of its owner (docs/write-ownership-design.md).
 #[test]
 fn a_provider_writes_above_the_data_of_another_provider() {
+    // The data is state: with a schema, only state is of its owner.
     const MODULE: &str = "module own { yang-version 1.1; namespace urn:own; prefix o;
-      container ifs { list if { key name; leaf name { type string; }
+      container ifs { config false; list if { key name; leaf name { type string; }
         leaf mtu { type uint16; } leaf up { type boolean; } } } }";
     for with_schema in [false, true] {
         let dir =
@@ -2299,10 +2301,7 @@ fn a_hub_with_a_persist_thread_and_no_saved_datastore_works_as_before() {
     p.merge("main", "/a/x", "1", false).unwrap();
     assert_eq!(p.get("main", "/a/x").unwrap().yaml.as_deref(), Some("1\n"));
     // and an edit that the hub refuses gets its error
-    assert_eq!(
-        code(p.merge("main", "/b", "1", false).unwrap_err()),
-        "not_owner"
-    );
+    assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "missing");
 }
 
 #[test]
@@ -2353,8 +2352,8 @@ fn a_hub_with_threads_for_the_sockets_serves_its_peers() {
                         .unwrap();
                 }
                 // an edit that the hub refuses gets its error
-                let e = p.merge("main", "/other", "1", false).unwrap_err();
-                assert_eq!(code(e), "not_owner");
+                let e = p.delete("main", &format!("/w{w}/none")).unwrap_err();
+                assert_eq!(code(e), "missing");
                 assert_eq!(
                     p.get("main", &format!("/w{w}/k")).unwrap().yaml.as_deref(),
                     Some("49\n")

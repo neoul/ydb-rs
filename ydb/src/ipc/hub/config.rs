@@ -21,6 +21,37 @@ fn is_state(schema: &SchemaSet, path: &Path) -> bool {
     )
 }
 
+/// What the schema has at a path and below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Configuration only.
+    Config,
+    /// State only.
+    State,
+    /// Configuration, with state below it.
+    Both,
+}
+
+/// What the schema has at `path` and below it (docs/write-rule-design.md). A path that the
+/// schema does not have is configuration: the store refuses it.
+pub(crate) fn part(schema: &SchemaSet, path: &[String]) -> Part {
+    fn state_below(s: &crate::schema::SNode) -> bool {
+        s.children.iter().any(|c| !c.config || state_below(c))
+    }
+    if path.is_empty() {
+        return Part::Both;
+    }
+    let found = parsed(path).and_then(|p| match schema.find(&p) {
+        Some(Found::Node(s) | Found::Entry(s) | Found::Value(s) | Found::Any(s)) => Some(s),
+        _ => None,
+    });
+    match found {
+        Some(s) if !s.config => Part::State,
+        Some(s) if state_below(s) => Part::Both,
+        _ => Part::Config,
+    }
+}
+
 /// The path, if the hub path `path` can be read.
 fn parsed(path: &[String]) -> Option<Path> {
     Path::parse(&to_string(path)).ok()

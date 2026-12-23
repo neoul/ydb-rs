@@ -60,10 +60,6 @@ impl Hub {
     pub(super) fn tell_owners(&mut self, out: &mut Vec<Out>, before: Vec<Held>, now: Instant) {
         for held in before {
             let (datastore, path) = (&held.datastore, &held.path);
-            // an owner does not own the data of a datastore that each peer writes
-            if self.each_peer_writes(datastore) {
-                continue;
-            }
             let owner = self
                 .owner_regs
                 .holder(datastore, path)
@@ -135,7 +131,17 @@ impl Hub {
             if self.owner_regs.others_on(&c.datastore, &c.path) {
                 continue; // the next owner registration takes over, the data stays
             }
-            match c.on_lost {
+            // `on_lost` is for the state of the owner. The configuration below its path is
+            // not its data (docs/write-rule-design.md).
+            let part = self
+                .schema_for(&c.datastore)
+                .map(|s| config::part(s, &c.path));
+            let on_lost = match (part, c.on_lost) {
+                (Some(config::Part::Config), _) => OnLost::Keep,
+                (Some(config::Part::Both), OnLost::Remove) => OnLost::Stale,
+                (_, on_lost) => on_lost,
+            };
+            match on_lost {
                 OnLost::Keep => {}
                 OnLost::Stale => {
                     if let Some(s) = self.stores.get_mut(&c.datastore) {

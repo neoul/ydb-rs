@@ -95,13 +95,19 @@ func TestDatastoresAndPeers(t *testing.T) {
 }
 
 func TestMergeGetAndClaim(t *testing.T) {
-	p := startHub(t).peer(t, "go")
-	e := refused(t, p.Merge("main", "/x", "1"), ydbx.ErrRemote, "not_owner")
-	if e.ErrorPath != "/x" || !strings.Contains(e.Error(), "not_owner") {
+	h := startHub(t)
+	p := h.peer(t, "go")
+	// a path without an owner is open, and the path of another owner is not
+	holder := h.peer(t, "holder")
+	_, err := holder.Register("main", "/held", ydbx.Registration{Owner: true})
+	ok(t, err)
+	e := refused(t, p.Merge("main", "/held", "1"), ydbx.ErrRemote, "not_owner")
+	if e.ErrorPath != "/held" || !strings.Contains(e.Error(), "not_owner") {
 		t.Fatalf("%+v", e)
 	}
-	ok(t, p.Merge("main", "/x", "1", ydbx.IgnoreNotOwner()))
-	_, err := p.Register("main", "/x", ydbx.Registration{Owner: true, OnLost: ydbx.OnLost(9)})
+	ok(t, p.Merge("main", "/held", "1", ydbx.IgnoreNotOwner()))
+	refused(t, p.Remove("main", "/held"), ydbx.ErrRemote, "not_owner")
+	_, err = p.Register("main", "/x", ydbx.Registration{Owner: true, OnLost: ydbx.OnLost(9)})
 	refused(t, err, ydbx.ErrInvalid, "")
 	own := register(t, p, "/x", asOwner())
 	peers, err := p.ListPeers("go")
@@ -155,7 +161,6 @@ func TestEditDeleteAndRemove(t *testing.T) {
 	ok(t, p.Delete("main", "/x/a"))
 	refused(t, p.Delete("main", "/x/a"), ydbx.ErrRemote, "missing")
 	ok(t, p.Remove("main", "/x/a"))
-	refused(t, p.Remove("main", "/other"), ydbx.ErrRemote, "not_owner")
 }
 
 func TestLockAndCandidate(t *testing.T) {

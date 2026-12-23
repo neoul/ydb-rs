@@ -223,7 +223,9 @@ Each step keeps all tests green.
 1. Three parts:
    - Built: the field `group`, with `denied` for a different group at the same path, in the
      hub, `Peer`, libydbx and the four packages.
-   - "The rule" in the hub, in place of the permission of the datastore.
+   - Built: "The rule" in the hub, in place of the permission of the datastore. The hub
+     accepts the setting and does not use it. Each datastore has a lock. Not built: a change
+     goes to the owner of the changed node only.
    - The setting `write_permission` goes away in the hub, `Peer`, libydbx, the four
      packages, `ypeer` and the documents. ydb-netconf follows.
 2. One active peer for each group. The choice by `priority`, `preempt`, `restore` and
@@ -259,6 +261,23 @@ For each rule, one test that passes and one that fails, in the hub and through a
 ## Remaining work
 
 - All steps of "Order of the work" that are not marked "Built".
+- With `on_not_owner: ignore`, an edit with an entry at a state node of another owner
+  changes nothing. Only the part of another owner below the path of an entry is dropped
+  alone.
+- The hub makes the new content for `check` and `apply` without the rule. An owner can see
+  there that a state node below a replaced configuration node goes away. The store keeps
+  that node.
+- The content that an owner gets for a change has the state nodes below its path too.
+- A list entry with configuration and state of two owners: a replace of the whole list by a
+  client can be refused as a write of the state. A replace of one entry keeps the state.
+- `on_lost: remove` at a path with configuration and state is treated as `stale`, and `stale`
+  marks the whole path.
+- A datastore with a schema and without `commit_to` has `validate: full` by default. A write
+  of state gets the full validation too, until step 5.
+- A datastore with `content=config` has no state. A state node there is `invalid`, not
+  `not_owner`.
+- The documents of the other topics and the README name the setting `write_permission` until
+  it goes away.
 - Until step 2, each peer of a group that does not wait takes part in `check` and `apply` at
   a shared path. The tests of libydbx and of the four packages use one group for their
   owners of `/sys`. Step 2 gives each of these owners a path of its own.

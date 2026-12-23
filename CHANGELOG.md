@@ -348,6 +348,16 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **The registrations say who writes a node, not the datastore** (docs/write-rule-design.md).
+  With a schema, only the owner of a `config false` node writes it, and each peer writes a
+  `config true` node. Without a schema, only the owner writes a path that has an owner, and
+  the other paths are open. A write at a path without an owner was `not_owner` in a datastore
+  with `write_permission=owner`. The hub accepts the setting `write_permission` and does not
+  use it. Each datastore has a lock. The lock does not stop an owner that writes its state.
+  An `event` is permitted in each datastore. A datastore with a schema and without
+  `commit_to` has `validate: full` by default. The time limit `timeout_ms` of an `edit` is 1
+  to 60000 in each datastore.
+
 - **An owner without `call` hides no other owner from a `call`** (docs/ipc-design.md). A
   `call` goes to the owner with `call` in `handles` that has the most exact path at or above
   the path of the call. Before, an owner of `/a/b` without `call` made a call at `/a/b/x`

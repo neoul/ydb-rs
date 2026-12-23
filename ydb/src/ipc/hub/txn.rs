@@ -31,8 +31,14 @@ pub(super) struct Client {
 /// What the hub does after the datastore has the change: nothing more for an `edit`, the
 /// end of a `commit` for a candidate.
 pub(super) enum After {
-    Edit { before: bool },
-    Commit { candidate: String },
+    Edit {
+        before: bool,
+        /// Drop a change of the data of another owner.
+        ignore: bool,
+    },
+    Commit {
+        candidate: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,6 +70,8 @@ struct Taker {
 
 struct Txn {
     client: Client,
+    /// The peer that asks for the change.
+    peer: String,
     list: Vec<Entry>,
     after: After,
     /// The time for `check` and all `apply` requests, and once more to take a change back.
@@ -243,16 +251,11 @@ fn request(
 }
 
 impl Hub {
-    /// The time that the owners have for a change of `datastore`: `timeout_ms` of the
-    /// request, or the setting of the hub. A datastore that only the owner writes has no
-    /// such time.
-    pub(super) fn txn_time(
-        &self,
-        datastore: &str,
-        timeout_ms: Option<u64>,
-    ) -> Result<Duration, Fault> {
+    /// The time that the owners have for a change: `timeout_ms` of the request, or the
+    /// setting of the hub.
+    pub(super) fn txn_time(&self, timeout_ms: Option<u64>) -> Result<Duration, Fault> {
         let ms = timeout_ms.unwrap_or(self.cfg.txn_timeout_ms);
-        if self.each_peer_writes(datastore) && !(1..=MAX_TIMEOUT_MS).contains(&ms) {
+        if !(1..=MAX_TIMEOUT_MS).contains(&ms) {
             let m = format!("`timeout_ms` must be 1..{MAX_TIMEOUT_MS}");
             return Err((Code::BadValue, m).into());
         }
@@ -319,7 +322,7 @@ impl Hub {
         if regs.is_empty() {
             return Ok(false);
         }
-        let before = matches!(then, After::Edit { before: true });
+        let before = matches!(then, After::Edit { before: true, .. });
         let store = self.stores.get_mut(datastore).expect("known datastore");
         let old = store.content();
         let new = store.trial(list, before).map_err(write::refused)?;
@@ -377,7 +380,7 @@ impl Hub {
         if takers.is_empty() {
             return Ok(false);
         }
-        let limit = self.txn_time(datastore, asks.timeout_ms)?;
+        let limit = self.txn_time(asks.timeout_ms)?;
         // An owner cannot read a message that is larger than the largest message of its
         // connection. The id and the time of the real request are not longer than these.
         for k in &takers {
@@ -394,6 +397,7 @@ impl Hub {
         }
         let mut t = Txn {
             client: asks,
+            peer: peer.to_owned(),
             list: list.to_vec(),
             after: then,
             limit,
@@ -461,8 +465,13 @@ impl Hub {
 
     /// Each owner answered `ok`: the datastore gets the change.
     fn txn_finish(&mut self, out: &mut Vec<Out>, datastore: &str, t: Txn, now: Instant) {
-        let before = matches!(t.after, After::Edit { before: true });
-        match self.apply(out, datastore, &t.list, None, before, now) {
+        let before = matches!(t.after, After::Edit { before: true, .. });
+        // the state below a path of the change stays with its owner
+        let writer = match t.after {
+            After::Edit { ignore, .. } => Some((t.peer.as_str(), ignore)),
+            After::Commit { .. } => None,
+        };
+        match self.apply(out, datastore, &t.list, writer, before, now) {
             Ok(changed) => {
                 match &t.after {
                     After::Edit { .. } if changed => self.changed(out, datastore, now),

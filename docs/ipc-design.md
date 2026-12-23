@@ -106,18 +106,16 @@ path: /sys/fan
 
 ### Datastore settings
 
-The **write permission** of a datastore tells who can change its content.
-
-| `write_permission` | Who can write | Also used here | Built |
-|---|---|---|---|
-| `owner` | only the peer that owns the path by a registration | the role `owner` of `register`, `event`, `call` | yes |
-| `any` | each permitted peer. If there is a lock, only the holder of the lock. The owner of a path does not write the data. It examines and applies the changes ("A change that the owners apply"). | `lock`, `unlock`, the role `owner` of `register`, `call` | yes ([any-datastore-design.md](any-datastore-design.md)). `commit`, `discard` and `validate` are built ([candidate-design.md](candidate-design.md)). |
+The registrations of a datastore tell who can change a node, not a setting of the datastore
+([write-rule-design.md](write-rule-design.md), "The rule"). The hub accepts the setting
+`write_permission` with the values `owner` and `any`, and does not use it. The setting goes
+away ([write-rule-design.md](write-rule-design.md), "Order of the work").
 
 | Setting | Values | Default | Rule |
 |---|---|---|---|
-| `write_permission` | `owner`, `any` | `owner` | |
+| `write_permission` | `owner`, `any` | `owner` | not used |
 | `schema` | a schema name | none | [schema-datastore-design.md](schema-datastore-design.md) |
-| `validate` | `syntax`, `full` | `syntax` for `owner` and for a candidate, `full` for `any` | needs `schema` |
+| `validate` | `syntax`, `full` | `syntax` for a candidate, `full` for the others | needs `schema` |
 | `persist` | a directory | none | not for a candidate ([persist-design.md](persist-design.md)) |
 | `persist_content` | `all`, `config` | `all` | needs `persist`. `config` needs `schema`. |
 | `restore` | `current`, `stale` | `current` | needs `persist` |
@@ -151,7 +149,7 @@ a lock or the registration of an owner ends.
 | library | `get_library`, `get_module` | give the YANG modules of the schemas of the hub, and their texts ([yang-library-design.md](yang-library-design.md)) |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
 
-| `op` | Parameters | `id` | Answer from | `write_permission` |
+| `op` | Parameters | `id` | Answer from | Datastore |
 |---|---|---|---|---|
 | `get` | `datastore`, `path`, `timeout_ms` | needed | hub | both |
 | `list_peers` | `name` | needed | hub | no datastore |
@@ -160,14 +158,14 @@ a lock or the registration of an owner ends.
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version`, `before`, `timeout_ms` | optional | hub | both |
 | `register` | `reg`, `datastore`, `path` or `paths`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `group`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
 | `unregister` | `reg` | optional | hub | both |
-| `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
+| `event` | `datastore`, `path`, `payload` | optional | hub | both |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | both |
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
-| `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | `owner` |
-| `lock`, `unlock` | `datastore` | needed | hub | `any` |
-| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `contents` | needed | owner of the path, to the hub | `any`, with a schema |
-| `commit` | `datastore`, `timeout_ms` | needed | hub | `any` (a candidate) |
-| `discard` | `datastore` | needed | hub | `any` (a candidate) |
+| `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | both |
+| `lock`, `unlock` | `datastore` | needed | hub | both |
+| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `contents` | needed | owner of the path, to the hub | with a schema |
+| `commit` | `datastore`, `timeout_ms` | needed | hub | a candidate |
+| `discard` | `datastore` | needed | hub | a candidate |
 | `validate` | `datastore` | needed | hub | both, with a schema |
 
 An `op` that the hub does not know gets the error code `unknown_op`.
@@ -391,12 +389,9 @@ priority: 10
   comes before a pattern step: `/ports/port[name=p1]` comes before `/ports/port[name=*]`.
   Then the longer path comes first: `/ports/port[name=*]` comes before `/ports`. Then the
   higher `priority`.
-- In a datastore with the write permission `owner`, a path has one owner. An owner
-  registration that is behind it, or that waits, takes no part in a `call`. In a datastore
-  with the write permission `any`, each owner registration of a path takes part.
-- In a datastore with the write permission `owner`, the owner writes the data at its path. In a
-  datastore with the write permission `any`, each peer writes the data. The owner there answers
-  `call`, `check` and `apply`. It gets no notice `owner`, and its end changes no data.
+- An owner registration that is behind another one, or that waits, takes no part in a `call`.
+- The owner of a state node writes it. Each peer writes a configuration node, and its owner
+  answers `check` and `apply` ([write-rule-design.md](write-rule-design.md), "The rule").
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
 - A `get` asks only an owner with `refresh` in `handles` for fresh data.

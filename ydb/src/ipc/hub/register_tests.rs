@@ -178,7 +178,8 @@ fn unregister_ends_the_two_roles() {
     s.ack_ok(a, 2);
     // no owner registration and no subscription stay
     s.none(a);
-    assert!(!s.owns(a));
+    s.ask(a, Some(9), event("/svc", None));
+    assert_eq!(s.ack_err(a, 9), Code::NotOwner);
     s.none(a);
     // the registration is gone
     s.ask(a, Some(4), Operation::Unregister { reg: 3 });
@@ -187,17 +188,7 @@ fn unregister_ends_the_two_roles() {
 
 #[test]
 fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
-    let mut s = Sim::with(HubConfig {
-        datastores: vec![
-            Sim::new().hub.cfg.datastores[0].clone(),
-            Datastore {
-                name: "cfg".into(),
-                write_permission: "any".into(),
-                ..Sim::new().hub.cfg.datastores[0].clone()
-            },
-        ],
-        ..Sim::new().hub.cfg.clone()
-    });
+    let mut s = Sim::new();
     let (a, _) = s.join("a");
     s.ask(a, Some(1), reg(1, "/svc", BOTH));
     s.ack_ok(a, 1);
@@ -213,11 +204,6 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         reg(2, "/a/**", BOTH),
         // a datastore that the hub does not have
         reg(2, "/a", OWNER).tap_datastore("nowhere"),
-        // the fields for the data of an owner, in a datastore that each peer writes
-        with(reg(2, "/a", OWNER), |f| {
-            f.datastore = "cfg".into();
-            f.preempt = false;
-        }),
         // the fields of an owner, without `owner`
         with(reg(2, "/a", SUBSCRIBER), |f| f.handles = vec![Handle::Call]),
         with(reg(2, "/a", SUBSCRIBER), |f| f.priority = 1),
@@ -227,7 +213,7 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         with(reg(2, "/a", SUBSCRIBER), |f| f.preempt = false),
         with(reg(2, "/a", SUBSCRIBER), |f| f.restore = true),
         with(reg(2, "/a", SUBSCRIBER), |f| f.refresh_ms = Some(5)),
-        // `check` and `apply` are not for a datastore that only the owner writes
+        // `check` and `apply` need a schema
         with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Check]),
         with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Apply]),
         // not built yet (docs/register-design.md)
@@ -251,7 +237,7 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
     s.write(a, Some(9), "/svc/x", "1");
     assert!(matches!(s.take(a), Message::Notify { reg: 1, .. }));
     s.ack_ok(a, 9);
-    s.write(a, Some(9), "/a/x", "1");
+    s.ask(a, Some(9), event("/a", None));
     assert_eq!(s.ack_err(a, 9), Code::NotOwner);
 }
 
@@ -392,8 +378,8 @@ fn the_old_operations_are_unknown() {
         s.say(c, &format!("type: request\nid: 4\n{text}"));
         assert_eq!(response_code(s.take(c)), (4, Code::UnknownOp), "{text}");
     }
-    // nothing came of them
-    s.write(c, Some(5), "/a/x", "1");
+    // nothing came of them: the peer is not the owner of the path
+    s.ask(c, Some(5), event("/a", None));
     assert_eq!(s.ack_err(c, 5), Code::NotOwner);
 }
 

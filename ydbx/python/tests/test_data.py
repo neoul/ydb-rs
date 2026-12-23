@@ -59,9 +59,14 @@ class DataTest(HubTest):
 
     def test_merge_get_and_claim(self):
         p = self.peer("py")
-        e = self.refused(ydbx.Remote, "not_owner", p.merge, "main", "/x", "1")
-        self.assertEqual(e.error_path, "/x")
-        p.merge("main", "/x", "1", ignore_not_owner=True)
+        # a path without an owner is open, and the path of another owner is not
+        holder = self.peer("holder")
+        holder.register("main", "/held", owner=True)
+        e = self.refused(ydbx.Remote, "not_owner", p.merge, "main", "/held", "1")
+        self.assertEqual(e.error_path, "/held")
+        p.merge("main", "/held", "1", ignore_not_owner=True)
+        self.assertIsNone(p.get("main", "/held").yaml)
+        self.refused(ydbx.Remote, "not_owner", p.remove, "main", "/held")
         with self.assertRaises(ydbx.Invalid):
             p.register("main", "/x", owner=True, on_lost="forget")
         own = p.register("main", "/x", owner=True, handles=["call"])
@@ -109,7 +114,6 @@ class DataTest(HubTest):
         e = self.refused(ydbx.Remote, "missing", p.delete, "main", "/x/a")
         self.assertEqual(e.error_tag, "data-missing")
         p.remove("main", "/x/a")
-        self.refused(ydbx.Remote, "not_owner", p.remove, "main", "/other")
 
     def test_lock(self):
         p, q = self.peer("p"), self.peer("q")

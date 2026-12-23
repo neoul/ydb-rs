@@ -33,8 +33,17 @@ int main(int argc, char **argv) {
     CHECK(peers->items[0].info_count > 0 && peers->items[0].registration_count == 0);
     ydbx_peers_free(peers);
 
-    FAILS(ydbx_merge(p, "main", "/x", "1", 0), YDBX_REMOTE, "not_owner");
-    OK(ydbx_merge(p, "main", "/x", "1", YDBX_IGNORE_NOT_OWNER));
+    /* a path without an owner is open, and the path of another owner is not */
+    ydbx_peer *holder = join(addr, "c-holder");
+    uint64_t held = 0;
+    OK(ydbx_register(holder, "main", "/held", OWNER(.priority = 0), &held));
+    FAILS(ydbx_merge(p, "main", "/held", "1", 0), YDBX_REMOTE, "not_owner");
+    OK(ydbx_merge(p, "main", "/held", "1", YDBX_IGNORE_NOT_OWNER));
+    ydbx_content *kept = NULL;
+    OK(ydbx_get(p, "main", "/held", &kept));
+    CHECK(kept->yaml == NULL);
+    ydbx_content_free(kept);
+    ydbx_close(holder);
     FAILS(ydbx_register(p, "main", "/x", OWNER(.on_lost = "forget"), &reg_), YDBX_INVALID, NULL);
     uint64_t own = 0;
     OK(ydbx_register(p, "main", "/x", OWNER(), &own));

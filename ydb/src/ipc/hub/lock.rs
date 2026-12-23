@@ -1,40 +1,16 @@
-//! The write permission of a datastore, and the lock of an `any` datastore
-//! (docs/any-datastore-design.md, RFC 6241 §7.5 and §7.6).
+//! The lock of a datastore (docs/any-datastore-design.md, RFC 6241 §7.5 and §7.6). It stops
+//! the peers that write what each peer can write. It does not stop an owner that writes its
+//! state (docs/write-rule-design.md).
 
 use super::*;
 use crate::error::ErrorDetail;
 use crate::ipc::message::Fault;
 
-/// The write permission of a datastore.
-pub(super) enum Permission {
-    /// Only the owner of a path writes it.
-    Owner,
-    /// Each peer writes, unless another peer holds the lock.
-    Any {
-        /// The id of the peer that holds the lock.
-        holder: Option<String>,
-    },
-}
-
 impl Hub {
-    /// If each peer writes `datastore`.
-    pub(super) fn each_peer_writes(&self, datastore: &str) -> bool {
-        matches!(
-            self.permissions.get(datastore),
-            Some(Permission::Any { .. })
-        )
-    }
-
-    /// The holder of the lock of an `any` datastore.
+    /// The holder of the lock of `datastore`.
     fn holder(&mut self, datastore: &str) -> Result<&mut Option<String>, (Code, String)> {
         self.known(datastore)?;
-        match self.permissions.get_mut(datastore) {
-            Some(Permission::Any { holder }) => Ok(holder),
-            _ => Err((
-                Code::BadValue,
-                format!("`{datastore}` has no lock: its write permission is `owner`"),
-            )),
-        }
+        Ok(self.locks.entry(datastore.to_owned()).or_default())
     }
 
     /// The refusal that names the holder of a lock.
@@ -51,7 +27,8 @@ impl Hub {
         }
     }
 
-    /// May `peer` change the `any` datastore? Not while another peer holds the lock.
+    /// May `peer` change what each peer writes in the datastore? Not while another peer
+    /// holds the lock.
     pub(super) fn unlocked_for(&mut self, peer: &str, datastore: &str) -> Result<(), Fault> {
         match self.holder(datastore)?.clone() {
             Some(h) if h != peer => Err(self.held(Code::InUse, &h, datastore)),
@@ -93,12 +70,10 @@ impl Hub {
     /// Free the locks of a peer whose connection ended; the names of the datastores.
     pub(super) fn unlock_all(&mut self, peer: &str) -> Vec<String> {
         let mut freed = Vec::new();
-        for (name, p) in &mut self.permissions {
-            if let Permission::Any { holder } = p {
-                if holder.as_deref() == Some(peer) {
-                    *holder = None;
-                    freed.push(name.clone());
-                }
+        for (name, holder) in &mut self.locks {
+            if holder.as_deref() == Some(peer) {
+                *holder = None;
+                freed.push(name.clone());
             }
         }
         freed

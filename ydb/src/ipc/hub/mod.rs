@@ -54,7 +54,6 @@ use super::session::{Datastore, ErrorCode, Failure, HubConfig, Session, HANDSHAK
 use super::transport::Remote;
 use super::wire::{Limits, Value};
 use hold::Hold;
-use lock::Permission;
 use owner_regs::OwnerRegs;
 use persist::{Job, Later, Written};
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
@@ -160,8 +159,8 @@ pub(crate) struct Hub {
     owner_regs: OwnerRegs,
     subs: Subs,
     stores: HashMap<String, Box<dyn Backend>>,
-    /// The write permission of each datastore.
-    permissions: HashMap<String, Permission>,
+    /// The peer that holds the lock of a datastore.
+    locks: HashMap<String, Option<String>>,
     reqs: Requests,
     /// The candidates that have changes which are not committed.
     dirty: HashSet<String>,
@@ -216,7 +215,7 @@ fn check_candidate(d: &Datastore, all: &[Datastore], schemas: &Schemas) -> Resul
         return Ok(());
     };
     let fail = |m: String| Err(format!("datastore `{}`: {m}", d.name));
-    let conventional = |c: &Datastore| c.write_permission == "any" && c.content == "config";
+    let conventional = |c: &Datastore| c.content == "config";
     let Some(target) = all.iter().find(|c| c.name == *to) else {
         return fail(format!("`commit_to`: no datastore `{to}`"));
     };
@@ -226,7 +225,7 @@ fn check_candidate(d: &Datastore, all: &[Datastore], schemas: &Schemas) -> Resul
         fail(format!("`{to}` is a candidate itself"))
     } else if !conventional(d) || !conventional(target) {
         fail(format!(
-            "`commit_to` needs `write_permission=any` and `content=config` here and in `{to}`"
+            "`commit_to` needs `content=config` here and in `{to}`"
         ))
     } else if target.schema != d.schema {
         fail(format!("`{to}` does not have the same schema"))
@@ -282,25 +281,21 @@ impl Hub {
     /// A hub with the datastores of `cfg`, which can name the schemas of `schemas`.
     pub(crate) fn with_schemas(cfg: HubConfig, schemas: &Schemas) -> Result<Hub, String> {
         let mut stores = HashMap::new();
-        let mut permissions = HashMap::new();
         for i in &cfg.datastores {
-            let permission = match i.write_permission.as_str() {
-                "owner" => Permission::Owner,
-                "any" => Permission::Any { holder: None },
-                o => {
-                    return Err(format!(
-                        "datastore `{}`: write permission is `owner` or `any`, not `{o}`",
-                        i.name
-                    ))
-                }
-            };
+            // The hub does not read the setting. It goes away with the next step
+            // (docs/write-rule-design.md).
+            if !matches!(i.write_permission.as_str(), "owner" | "any") {
+                return Err(format!(
+                    "datastore `{}`: write permission is `owner` or `any`, not `{}`",
+                    i.name, i.write_permission
+                ));
+            }
             check_pair(i, &cfg.datastores)?;
             check_candidate(i, &cfg.datastores, schemas)?;
-            let backend: Box<dyn Backend> = Box::new(schemas.store(i, &permission)?);
+            let backend: Box<dyn Backend> = Box::new(schemas.store(i)?);
             if let Some(schema) = backend.schema() {
                 read::subset_fits(&i.name, schema)?;
             }
-            permissions.insert(i.name.clone(), permission);
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
             }
@@ -315,7 +310,7 @@ impl Hub {
             owner_regs: OwnerRegs::default(),
             subs: Subs::default(),
             stores,
-            permissions,
+            locks: HashMap::new(),
             reqs: Requests::default(),
             dirty: HashSet::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
@@ -641,7 +636,7 @@ impl Hub {
                     id,
                     timeout_ms,
                 };
-                let r = self.txn_time(&datastore, timeout_ms).and_then(|_| {
+                let r = self.txn_time(timeout_ms).and_then(|_| {
                     self.edit(
                         out, peer, &datastore, edits, ignore, want, before, asks, now,
                     )
@@ -714,7 +709,7 @@ impl Hub {
                     timeout_ms,
                 };
                 let r = self
-                    .txn_time(&datastore, timeout_ms)
+                    .txn_time(timeout_ms)
                     .and_then(|_| self.commit(out, peer, &datastore, asks, now));
                 if !matches!(r, Ok(true)) {
                     self.reply(out, conn, id, r.map(|_| None), now);

@@ -98,23 +98,8 @@ impl Hub {
             }
             let refreshes = handles.contains(&Handle::Refresh);
             let changes = handles.contains(&Handle::Check) || handles.contains(&Handle::Apply);
-            // The owner of a path in a datastore that each peer writes examines and applies
-            // the changes. It does not write the data, so the fields for its data are not
-            // for it (docs/transaction-design.md).
-            let shared = self.each_peer_writes(&datastore);
-            if changes && !(shared && self.schema_for(&datastore).is_some()) {
-                let m = "`check` and `apply` in `handles` need a datastore with a schema \
-                         and the write permission `any`";
-                return Err(bad(m));
-            }
-            let state = refreshes || refresh_ms.is_some() || !on_lost.is_empty();
-            // `restore` is not refused: a peer that connects again sets it, and the peer
-            // does not know the write permission. It does nothing here.
-            if shared && (state || !preempt) {
-                let m = format!(
-                    "`refresh`, `refresh_ms`, `on_lost` and `preempt: false` are not for \
-                     `{datastore}`: its write permission is `any`"
-                );
+            if changes && self.schema_for(&datastore).is_none() {
+                let m = "`check` and `apply` in `handles` need a datastore with a schema";
                 return Err(bad(m));
             }
             if refresh_ms.is_some() && !refreshes {
@@ -129,8 +114,6 @@ impl Hub {
             let on_lost = match on_lost.first() {
                 Some(LostMark::Remove) => OnLost::Remove,
                 Some(LostMark::Keep) => OnLost::Keep,
-                // the data is not the data of the owner
-                None if shared => OnLost::Keep,
                 _ => OnLost::Stale,
             };
             if refreshes && refresh_ms.is_none() {
@@ -235,9 +218,8 @@ impl Hub {
                      `owner` only, and `call`, `check` or `apply` in `handles` only";
             return Err(bad(m));
         }
-        if !(self.each_peer_writes(datastore) && self.schema_for(datastore).is_some()) {
-            let m = "`check` and `apply` in `handles` need a datastore with a schema \
-                     and the write permission `any`";
+        if self.schema_for(datastore).is_none() {
+            let m = "`check` and `apply` in `handles` need a datastore with a schema";
             return Err(bad(m));
         }
         if state {

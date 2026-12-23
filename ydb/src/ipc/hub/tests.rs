@@ -15,6 +15,8 @@ mod refresh;
 
 #[path = "register_tests.rs"]
 mod register;
+#[path = "rule_tests.rs"]
+mod rule;
 #[path = "txn_tests.rs"]
 mod txn;
 
@@ -744,8 +746,6 @@ fn only_the_owner_may_write_and_a_refused_write_changes_nothing() {
     let (p1, _) = s.join("p1");
     let (p2, _) = s.join("p2");
     let (ui, _) = s.join("ui");
-    s.write(p1, Some(1), "/fan", "speed: 1");
-    assert_eq!(s.ack_err(p1, 1), Code::NotOwner, "nobody owns it");
     s.add_owner(p1, 2, "/fan", 0, OnLost::Stale);
     s.ack_ok(p1, 2);
     s.write(p2, Some(1), "/fan", "speed: 99");
@@ -1599,7 +1599,10 @@ fn an_edit_needs_entries_with_the_right_fields_and_one_owner_for_all_paths() {
         s.ask(p, Some(id), edit("main", edits, false));
         assert_eq!(s.ack_err(p, id), Code::BadValue);
     }
-    // one path outside the owner registration refuses, or with `ignore` drops, the whole edit
+    // one path of another owner refuses, or with `ignore` drops, the whole edit
+    let (q, _) = s.join("q");
+    s.add_owner(q, 1, "/other", 0, OnLost::Stale);
+    s.ack_ok(q, 1);
     let edits = vec![merge("/a/x", "7"), merge("/other", "1")];
     s.ask(p, Some(6), edit("main", edits.clone(), false));
     assert_eq!(s.ack_err(p, 6), Code::NotOwner);
@@ -1708,7 +1711,7 @@ fn each_peer_writes_an_any_datastore_and_the_others_see_it() {
 }
 
 #[test]
-fn an_event_is_only_for_owner_datastores_and_a_call_needs_an_owner() {
+fn an_event_and_a_call_need_an_owner() {
     let (mut s, a, _) = shared();
     let end_owner = disown("running", "/sys");
     let event = Operation::Event {
@@ -1723,10 +1726,10 @@ fn an_event_is_only_for_owner_datastores_and_a_call_needs_an_owner() {
         timeout_ms: None,
         payload: None,
     };
-    for (id, op) in [(2, end_owner), (3, event)] {
-        s.ask(a, Some(id), op);
-        assert_eq!(s.ack_err(a, id), Code::BadValue);
-    }
+    s.ask(a, Some(2), end_owner);
+    assert_eq!(s.ack_err(a, 2), Code::BadValue);
+    s.ask(a, Some(3), event);
+    assert_eq!(s.ack_err(a, 3), Code::NotOwner);
     s.ask(a, Some(4), call);
     assert_eq!(s.ack_err(a, 4), Code::NoOwner);
 }
@@ -1760,11 +1763,11 @@ fn a_lock_is_given_once_and_freed_only_by_its_holder() {
     assert_eq!(s.ack_err(b, 4), Code::LockDenied);
     unlock(&mut s, b, 5, "running");
     assert_eq!(s.ack_err(b, 5), Code::LockDenied);
-    // an `owner` datastore has no lock, and the datastore must exist
+    // each datastore has a lock, and the datastore must exist
     lock(&mut s, a, 6, "main");
-    assert_eq!(s.ack_err(a, 6), Code::BadValue);
+    s.ack_ok(a, 6);
     unlock(&mut s, a, 7, "main");
-    assert_eq!(s.ack_err(a, 7), Code::BadValue);
+    s.ack_ok(a, 7);
     lock(&mut s, a, 8, "nowhere");
     assert_eq!(s.ack_err(a, 8), Code::BadValue);
 }

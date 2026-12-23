@@ -272,7 +272,7 @@ fn a_provider_has_the_data_that_it_wrote_when_the_edit_returns() {
     let got = p.read("main", "/s/fan[name=f0]/rpm").unwrap();
     assert_eq!(got.yaml.as_deref().map(str::trim), Some("1200"));
     // the hub refuses this edit, so the local data does not get it
-    assert!(p.merge("main", "/other", "1", false).is_err());
+    assert!(p.delete("main", "/s/fan[name=f9]").is_err());
     assert!(p
         .edit("main", &[Edit::create("/s/fan[name=f0]/rpm", "1")], false)
         .is_err());

@@ -151,11 +151,11 @@ int main(int argc, char **argv) {
     e = next(p, YDBX_EVENT_REPLY, &keep);
     CHECK(e.id == id && e.reply->status == YDBX_OK);
     ydbx_events_free(keep);
-    FAILS(ydbx_merge(p, "main", "/both/z", "2", 0), YDBX_REMOTE, "not_owner");
+    FAILS(ydbx_event_send(p, "main", "/both", "alarm"), YDBX_REMOTE, "not_owner");
     CHECK(s.changes == 1);
     OK(ydbx_unregister(p, own));
     FAILS(ydbx_unregister(p, own), YDBX_REMOTE, "bad_value");
-    FAILS(ydbx_merge(p, "main", "/x/y", "3", 0), YDBX_REMOTE, "not_owner");
+    FAILS(ydbx_event_send(p, "main", "/x", "alarm"), YDBX_REMOTE, "not_owner");
     OK(ydbx_unregister(ui, watch));
     FAILS(ydbx_unregister(ui, watch), YDBX_REMOTE, "bad_value");
 

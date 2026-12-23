@@ -44,7 +44,7 @@ func TestAnOwnerAndASubscriber(t *testing.T) {
 	refused(t, ui.Merge("main", "/x/y", "2"), ydbx.ErrRemote, "not_owner")
 	ok(t, p.Unregister(own))
 	refused(t, p.Unregister(own), ydbx.ErrRemote, "bad_value")
-	refused(t, p.Merge("main", "/x/y", "3"), ydbx.ErrRemote, "not_owner")
+	refused(t, p.SendEvent("main", "/x", "alarm"), ydbx.ErrRemote, "not_owner")
 	ok(t, ui.Unregister(watch))
 	refused(t, ui.Unregister(watch), ydbx.ErrRemote, "bad_value")
 }
@@ -90,7 +90,7 @@ func TestTheTwoRolesInOneRequest(t *testing.T) {
 	if r := <-reply; r.Err != nil {
 		t.Fatal(r.Err)
 	}
-	refused(t, p.Merge("main", "/both/z", "2"), ydbx.ErrRemote, "not_owner")
+	refused(t, p.SendEvent("main", "/both", "alarm"), ydbx.ErrRemote, "not_owner")
 }
 
 func TestARegistrationThatCannotBe(t *testing.T) {

@@ -15,10 +15,6 @@ impl Hub {
         now: Instant,
     ) -> Result<(), Fault> {
         self.known(datastore)?;
-        if self.each_peer_writes(datastore) {
-            let m = format!("`{datastore}` has no events: its write permission is `any`");
-            return Err((Code::BadValue, m).into());
-        }
         let p = path::parse_path(path).map_err(|e| (Code::BadValue, e))?;
         self.may_write(peer, datastore, &p, true)?;
         let payload = self.check_message(datastore, &p, Part::Event, payload.as_ref())?;
@@ -73,13 +69,8 @@ impl Hub {
         }
         // Only an owner with `call` takes part. The owner with the most exact path gets the
         // call, with a pattern or without one (docs/ipc-design.md).
-        // Where each peer can write, each owner registration of a path is an owner. In other
-        // datastores, a path has one owner, and the others are behind it.
-        let each = matches!(
-            self.permissions.get(datastore),
-            Some(Permission::Any { .. })
-        );
-        let fixed = self.owner_regs.caller(datastore, &p, each);
+        // A path has one owner, and the others of its group are behind it.
+        let fixed = self.owner_regs.caller(datastore, &p);
         let with_pattern = self.txns.caller(datastore, &p);
         let owner = match (fixed, with_pattern) {
             (Some(f), Some((exact, r))) if exact > vec![true; f.path.len()] => {

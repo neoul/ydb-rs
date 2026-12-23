@@ -367,7 +367,7 @@ fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again(
     // the datastore is there again, and the peer does not owner registration in it
     let _hub = run(&addr, two());
     assert_eq!(until(&mut p, connected), [Incoming::Connected]);
-    assert_eq!(code(p.merge("more", "/a/x", "1", false)), "not_owner");
+    assert_eq!(code(p.event("more", "/a", "x: 1")), "not_owner");
 }
 
 #[test]
@@ -597,7 +597,8 @@ fn with_module(dir: &std::path::Path, module: &str, validate: Option<&str>) -> H
         }],
         datastores: vec![DatastoreSpec {
             schema: Some("dev".into()),
-            validate: validate.map(str::to_owned),
+            // the tests of this file write the values in use, which are not complete
+            validate: Some(validate.unwrap_or("syntax").to_owned()),
             ..DatastoreSpec::owner("main")
         }],
         ..HubOptions::default()
@@ -1513,7 +1514,7 @@ fn each_registration_is_there_again_with_its_number() {
     // the numbers that the program holds end the registrations
     p.unregister(own).unwrap();
     p.unregister(watch).unwrap();
-    assert_eq!(code(p.merge("main", "/svc/x", "2", false)), "not_owner");
+    assert_eq!(code(p.event("main", "/svc", "x: 2")), "not_owner");
     assert_eq!(code(p.unregister(own)), "bad_value");
     // a new registration does not get a number that was in use
     let new = p.register("main", "/svc", copy(0)).unwrap();

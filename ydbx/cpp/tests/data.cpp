@@ -27,8 +27,12 @@ int main() {
     CHECK(peers[0].info.count("pid") == 1 && peers[0].registrations.empty());
     CHECK(p.list_peers("nobody").empty());
 
-    THROWS(p.merge("main", "/x", "1"), ydbx::Remote, "not_owner");
-    p.merge("main", "/x", "1", true);
+    // a path without an owner is open, and the path of another owner is not
+    ydbx::Peer holder(hub.addr, "holder");
+    holder.register_("main", "/held", as_owner());
+    THROWS(p.merge("main", "/held", "1"), ydbx::Remote, "not_owner");
+    p.merge("main", "/held", "1", true);
+    CHECK(!p.get("main", "/held").yaml);
     const auto own = p.register_("main", "/x", as_owner());
     const auto regs = p.list_peers("cpp")[0].registrations;
     CHECK(regs.size() == 1 && regs[0].reg == own && regs[0].datastore == "main");
@@ -61,7 +65,7 @@ int main() {
     p.erase("main", "/x/a");
     THROWS(p.erase("main", "/x/a"), ydbx::Remote, "missing");
     p.remove("main", "/x/a");
-    THROWS(p.remove("main", "/other"), ydbx::Remote, "not_owner");
+    THROWS(p.remove("main", "/held"), ydbx::Remote, "not_owner");
     p.unregister(own);
     THROWS(p.unregister(own), ydbx::Remote, "bad_value");
 

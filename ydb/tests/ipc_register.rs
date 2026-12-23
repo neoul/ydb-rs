@@ -146,7 +146,7 @@ fn unregister_ends_a_registration() {
     // the state went as `on_lost` says, and the peer is not the owner
     assert_eq!(fan.get("main", "/fan").unwrap().yaml, None);
     assert_eq!(
-        code(fan.merge("main", "/fan", "speed: 2", false).unwrap_err()),
+        code(fan.event("main", "/fan", "speed: 2").unwrap_err()),
         "not_owner"
     );
     assert_eq!(code(fan.unregister(reg).unwrap_err()), "bad_value");

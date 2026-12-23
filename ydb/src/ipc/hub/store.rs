@@ -162,6 +162,8 @@ pub(crate) trait Backend: Send {
     /// All the content, each text as it is.
     fn content(&self) -> Value;
     fn schema(&self) -> Option<&SchemaSet>;
+    /// The schema, for a holder that outlives a borrow of the store.
+    fn schema_shared(&self) -> Option<std::sync::Arc<SchemaSet>>;
     /// Check all the content against the schema.
     fn validate(&self) -> Result<(), EditError>;
     /// Save a removal that is not an edit: `on_lost: remove` deleted `path` and wrote
@@ -648,6 +650,10 @@ impl TreeStore {
                 self.keeps_keys(path)?;
             }
             for top in &before.own {
+                // a key leaf stays with its entry, which has data of another owner
+                if self.keeps_keys(top).is_err() {
+                    continue;
+                }
                 self.delete(top)?;
                 done.push(Done {
                     path: top.clone(),
@@ -1085,6 +1091,10 @@ impl Backend for TreeStore {
 
     fn schema(&self) -> Option<&SchemaSet> {
         self.db.schema()
+    }
+
+    fn schema_shared(&self) -> Option<std::sync::Arc<SchemaSet>> {
+        self.db.schema_shared()
     }
 
     fn validate(&self) -> Result<(), EditError> {
