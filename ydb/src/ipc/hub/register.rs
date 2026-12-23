@@ -192,10 +192,6 @@ impl Hub {
         state: bool,
     ) -> Result<txn::PathsReg, Refusal> {
         self.known(datastore)?;
-        let roles_of_peer = self.dir.get(peer).map(|r| &r.roles);
-        if !roles_of_peer.is_some_and(|r| r.contains(&Role::Provider)) {
-            return Err((Code::Denied, "the peer did not say it is a provider".into()));
-        }
         let only = |h: &Handle| matches!(h, Handle::Call | Handle::Check | Handle::Apply);
         if roles.contains(&RegRole::Subscriber) || handles.is_empty() || !handles.iter().all(only) {
             let m = "an owner with more than one path, or with a pattern, has the role \

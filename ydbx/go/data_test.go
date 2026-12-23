@@ -81,7 +81,7 @@ func TestDatastoresAndPeers(t *testing.T) {
 	}
 	peers, err := p.ListPeers("go")
 	ok(t, err)
-	if len(peers) != 1 || peers[0].ID != p.ID() || len(peers[0].Roles) != 2 ||
+	if len(peers) != 1 || peers[0].ID != p.ID() ||
 		peers[0].Info["pid"] == "" {
 		t.Fatalf("%+v", peers)
 	}

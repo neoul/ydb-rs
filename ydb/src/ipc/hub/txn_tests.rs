@@ -118,8 +118,8 @@ fn call(datastore: &str, path: &str) -> Operation {
 #[test]
 fn an_owner_registers_in_a_datastore_that_each_peer_writes() {
     let mut s = sim();
-    let (a, _) = s.provider("a");
-    let (ui, _) = s.consumer("ui");
+    let (a, _) = s.join("a");
+    let (ui, _) = s.join("ui");
     for (n, handles) in [
         (1, vec![Handle::Apply]),
         (2, vec![Handle::Check, Handle::Apply]),
@@ -171,7 +171,7 @@ fn an_owner_registers_in_a_datastore_that_each_peer_writes() {
 #[test]
 fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
     let mut s = sim();
-    let (a, _) = s.provider("a");
+    let (a, _) = s.join("a");
     let with = |mut op: Operation, change: &dyn Fn(&mut Operation)| {
         change(&mut op);
         op
@@ -230,8 +230,8 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
 #[test]
 fn an_owner_that_leaves_a_datastore_that_each_peer_writes_marks_no_data() {
     let mut s = sim();
-    let (a, _) = s.provider("a");
-    let (ui, _) = s.consumer("ui");
+    let (a, _) = s.join("a");
+    let (ui, _) = s.join("ui");
     s.ask(a, Some(1), owner(1, "running", "/sys", &[Handle::Call]));
     s.ack_ok(a, 1);
     s.ask(
@@ -261,7 +261,7 @@ fn an_owner_that_leaves_a_datastore_that_each_peer_writes_marks_no_data() {
 #[test]
 fn the_time_limit_of_an_edit_and_of_a_commit_is_1_to_60000() {
     let mut s = sim();
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     let timed = |ms| {
         let mut op = edit("running", vec![merge("/sys/mtu", "1500")], false);
         if let Operation::Edit { timeout_ms, .. } = &mut op {
@@ -282,7 +282,7 @@ fn the_time_limit_of_an_edit_and_of_a_commit_is_1_to_60000() {
     s.ask(ui, Some(3), timed(60_000));
     s.ack_ok(ui, 3);
     // a datastore that only the owner writes has no such time
-    let (a, _) = s.provider("a");
+    let (a, _) = s.join("a");
     s.ask(a, Some(1), owner(1, "main", "/x", &[]));
     s.ack_ok(a, 1);
     let mut op = edit("main", vec![merge("/x", "1")], false);
@@ -337,7 +337,7 @@ const APPLY: &[Handle] = &[Handle::Apply];
 impl Sim {
     /// A peer that owns `path` of `running` with `handles` and `priority`.
     fn taker(&mut self, name: &str, path: &str, handles: &[Handle], priority: i64) -> u64 {
-        let (c, _) = self.provider(name);
+        let (c, _) = self.join(name);
         self.own_more(c, 1, path, handles, priority);
         c
     }
@@ -474,7 +474,7 @@ fn base() -> (Sim, u64) {
 /// test that lets the time pass uses a short time.
 fn base_with(ms: u64) -> (Sim, u64) {
     let mut s = sim_with(|cfg| cfg.txn_timeout_ms = ms);
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     s.put(ui, 1, "running", "/sys", "{name: r1, mtu: 1500}");
     s.ack_ok(ui, 1);
     (s, ui)
@@ -524,7 +524,7 @@ fn an_owner_gets_apply_with_old_and_new_and_the_edit_waits_for_its_ok() {
 fn the_datastore_and_the_subscribers_change_only_after_each_ok() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/sys", APPLY, 0);
-    let (w, _) = s.consumer("w");
+    let (w, _) = s.join("w");
     s.ask(w, Some(1), watch("running", "/sys/**", false, true, None));
     s.ack_ok(w, 1);
     s.put(ui, 2, "running", "/sys/mtu", "9000");
@@ -704,7 +704,7 @@ fn the_peer_of_the_edit_is_not_asked() {
 fn another_edit_during_a_transaction_is_in_use() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/sys", APPLY, 0);
-    let (other, _) = s.consumer("other");
+    let (other, _) = s.join("other");
     s.put(ui, 2, "running", "/sys/mtu", "9000");
     let asked = s.asked_to(a, "apply");
     // an edit of the datastore, also at another path, and an edit of its candidate
@@ -815,7 +815,7 @@ fn a_late_reply_is_ignored() {
 #[test]
 fn the_time_limit_of_the_request_replaces_that_of_the_hub() {
     let mut s = sim_with(|cfg| cfg.txn_timeout_ms = 700);
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     let a = s.taker("a", "/sys", APPLY, 0);
     // the time of the hub
     s.put(ui, 2, "running", "/sys/mtu", "9000");
@@ -841,7 +841,7 @@ fn the_time_limit_of_the_request_replaces_that_of_the_hub() {
 fn a_change_set_larger_than_the_frame_of_an_owner_is_bad_value_and_asks_no_owner() {
     let (mut s, ui) = base();
     let big = s.taker("big", "/sys", APPLY, 9);
-    let (small, _) = s.join_with("small", &[Role::Provider], 1024);
+    let (small, _) = s.join_with("small", 1024);
     s.own_more(small, 1, "/sys", APPLY, 0);
     let name = "n".repeat(2000);
     s.put(ui, 2, "running", "/sys/name", &name);
@@ -858,7 +858,7 @@ fn a_change_set_larger_than_the_frame_of_an_owner_is_bad_value_and_asks_no_owner
 fn the_client_that_leaves_does_not_stop_the_transaction() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/sys", APPLY, 0);
-    let (other, _) = s.consumer("other");
+    let (other, _) = s.join("other");
     s.put(ui, 2, "running", "/sys/mtu", "9000");
     let asked = s.asked_to(a, "apply");
     s.closed_conn(ui);
@@ -932,10 +932,10 @@ fn a_commit_that_an_owner_refuses_keeps_the_candidate_and_the_target() {
 #[test]
 fn a_commit_and_a_discard_during_a_transaction_of_the_candidate_are_in_use() {
     let (mut s, ui) = base();
-    let (c, _) = s.provider("c");
+    let (c, _) = s.join("c");
     s.ask(c, Some(1), owner(1, "candidate", "/sys", APPLY));
     s.ack_ok(c, 1);
-    let (other, _) = s.consumer("other");
+    let (other, _) = s.join("other");
     s.put(ui, 2, "candidate", "/sys/name", "r2");
     let asked = s.asked_to(c, "apply");
     // the candidate must keep the edit that its owner applies now
@@ -962,7 +962,7 @@ fn a_commit_and_a_discard_during_a_transaction_of_the_candidate_are_in_use() {
 fn a_lock_during_a_transaction_is_in_use() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/sys", APPLY, 0);
-    let (other, _) = s.consumer("other");
+    let (other, _) = s.join("other");
     s.put(ui, 2, "running", "/sys/mtu", "9000");
     let asked = s.asked_to(a, "apply");
     // the datastore changes when the owner answers, so no peer gets the lock now
@@ -998,7 +998,7 @@ fn a_change_that_the_disk_refuses_after_the_applies_gives_the_client_storage_fai
         let outs = s.hub.saved(&results, s.now);
         s.absorb(outs);
     };
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     s.put(ui, 1, "running", "/sys/mtu", "1500");
     write_out(&mut s);
     s.ack_ok(ui, 1);
@@ -1146,7 +1146,7 @@ fn owner_of(reg: u64, paths: &[&str], handles: &[Handle]) -> Operation {
 impl Sim {
     /// A peer that applies the changes at `paths` of `running`.
     fn taker_with_paths(&mut self, name: &str, paths: &[&str]) -> u64 {
-        let (c, _) = self.provider(name);
+        let (c, _) = self.join(name);
         self.ask(c, Some(1), owner_of(1, paths, APPLY));
         self.ack_ok(c, 1);
         c
@@ -1294,7 +1294,7 @@ fn an_owner_with_paths_and_an_owner_of_a_path_take_part_in_the_order_of_priority
 #[test]
 fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
     let mut s = sim();
-    let (a, _) = s.provider("a");
+    let (a, _) = s.join("a");
     let with = |mut op: Operation, change: &dyn Fn(&mut Operation)| {
         change(&mut op);
         op
@@ -1374,16 +1374,6 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
 }
 
 #[test]
-fn a_registration_with_paths_needs_the_handshake_role_provider() {
-    let mut s = sim();
-    let (c, _) = s.consumer("c");
-    s.ask(c, Some(1), owner_of(1, &["/sys/mtu", "/sys/name"], APPLY));
-    assert_eq!(s.ack_err(c, 1), Code::Denied);
-    s.ask(c, Some(2), owner_of(2, &["/sys/*"], APPLY));
-    assert_eq!(s.ack_err(c, 2), Code::Denied);
-}
-
-#[test]
 fn a_registration_with_paths_ends_with_unregister_and_with_the_connection() {
     let (mut s, ui) = base();
     let a = s.taker_with_paths("a", &["/sys/mtu", "/sys/name"]);
@@ -1403,7 +1393,7 @@ fn a_registration_with_paths_ends_with_unregister_and_with_the_connection() {
 impl Sim {
     /// A peer with one registration of `running` at `paths` with `handles` and `priority`.
     fn owner_with_paths(&mut self, name: &str, paths: &[&str], handles: &[Handle], p: i64) -> u64 {
-        let (c, _) = self.provider(name);
+        let (c, _) = self.join(name);
         let mut op = owner_of(1, paths, handles);
         if let Operation::Register { priority, .. } = &mut op {
             *priority = p;

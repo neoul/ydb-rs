@@ -76,9 +76,8 @@ func (e *Error) Unwrap() error { return e.Kind }
 
 func invalid(message string) error { return &Error{Kind: ErrInvalid, Message: message} }
 
-// Options of Connect. The zero value is a provider and consumer.
+// Options of Connect. The zero value gives the defaults.
 type Options struct {
-	NoProvider, NoConsumer bool
 	Lease                  time.Duration // 0: the hub decides
 	ConnectTimeout         time.Duration // 0: 5 s
 	MaxFrame               int           // 0: 16 MiB
@@ -395,7 +394,6 @@ type Datastore struct {
 // PeerSummary is one peer of the hub.
 type PeerSummary struct {
 	ID, Name  string
-	Roles     []string
 	Transport string
 	Info      map[string]string
 }
@@ -461,8 +459,6 @@ func connect(addr, name string, opts Options) (*C.ydbx_peer, error) {
 	defer s.free()
 	var o C.ydbx_options
 	C.ydbx_options_init(&o, s.add(name))
-	o.provider = cbool(!opts.NoProvider)
-	o.consumer = cbool(!opts.NoConsumer)
 	o.lease_ms = C.uint64_t(opts.Lease.Milliseconds())
 	o.connect_timeout_ms = C.uint32_t(opts.ConnectTimeout.Milliseconds())
 	o.max_frame = C.size_t(opts.MaxFrame)
@@ -649,7 +645,7 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 	for _, q := range unsafe.Slice(found.items, found.count) {
 		summary := PeerSummary{
 			ID: C.GoString(q.id), Name: C.GoString(q.name),
-			Roles: texts(q.roles, q.role_count), Transport: C.GoString(q.transport),
+			Transport: C.GoString(q.transport),
 			Info: map[string]string{},
 		}
 		for _, pair := range unsafe.Slice(q.info, q.info_count) {

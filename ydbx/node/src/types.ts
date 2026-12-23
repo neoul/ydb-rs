@@ -75,8 +75,6 @@ export const ERROR_KINDS: readonly ErrorKind[] = [
 ];
 
 export interface Options {
-  provider?: boolean; // default true
-  consumer?: boolean; // default true
   leaseMs?: number; // 0: the hub decides
   connectTimeoutMs?: number; // 0: 5000
   maxFrame?: number; // 0: 16 MiB
@@ -167,7 +165,6 @@ export interface Datastore {
 export interface PeerSummary {
   id: string;
   name: string;
-  roles: string[];
   transport: string;
   info: Record<string, string>;
 }

@@ -58,7 +58,6 @@ test("datastores and peers", async (t) => {
   const peers = await p.listPeers("node");
   assert.equal(peers.length, 1);
   assert.equal(peers[0].id, p.id);
-  assert.equal(peers[0].roles.length, 2);
   assert.ok(peers[0].info.pid);
   assert.deepEqual(await p.listPeers("nobody"), []);
   await refused(p.listPeers("a\0b"), "invalid");

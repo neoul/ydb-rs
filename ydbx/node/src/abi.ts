@@ -8,8 +8,6 @@ export const ABI_VERSION = 12;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
-  provider: "int",
-  consumer: "int",
   lease_ms: "uint64_t",
   connect_timeout_ms: "uint32_t",
   max_frame: "size_t",
@@ -113,8 +111,6 @@ const ydbx_pair = koffi.struct("ydbx_pair", { name: "str", value: "str" });
 const ydbx_peer_summary = koffi.struct("ydbx_peer_summary", {
   id: "str",
   name: "str",
-  roles: "void *",
-  role_count: "size_t",
   transport: "str",
   info: "void *",
   info_count: "size_t",

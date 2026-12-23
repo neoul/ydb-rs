@@ -109,8 +109,6 @@ typedef struct {
 
 typedef struct {
     const char *name;
-    int provider;
-    int consumer;
     uint64_t lease_ms;           /* 0: the hub decides */
     uint32_t connect_timeout_ms; /* 0: 5000 */
     size_t max_frame;            /* 0: 16 MiB */
@@ -238,8 +236,6 @@ typedef struct {
 typedef struct {
     const char *id;
     const char *name;
-    const char *const *roles;
-    size_t role_count;
     const char *transport;
     const ydbx_pair *info;
     size_t info_count;
@@ -256,7 +252,7 @@ uint32_t ydbx_abi_version(void);
 /* The last failure of this thread, or NULL. Valid until the next call with a status. */
 const ydbx_error *ydbx_last_error(void);
 
-/* Set the defaults: a provider and consumer called `name`. */
+/* Set the defaults: a peer called `name`. */
 void ydbx_options_init(ydbx_options *opts, const char *name);
 
 /* ===== Connect and close. ydbx_connect waits up to the connect timeout. ydbx_close writes

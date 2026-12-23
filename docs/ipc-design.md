@@ -31,9 +31,9 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | Term | Meaning |
 |---|---|
 | **Hub** | The central process. Holds the merged state, routes messages, enforces ownership. (Other names considered: switch, bridge, broker, bus, router. Hub is neutral: it stores and routes.) |
-| **Peer** | One connection to the hub, whatever its roles. |
-| **Provider** | A peer role: registers as the owner of paths and changes the data below them. |
-| **Consumer** | A peer role: registers as a subscriber, reads, calls owners. A peer may be provider and consumer at once. |
+| **Peer** | One connection to the hub. |
+| **Provider** | A name for a peer that registers as the owner of paths. It is not a field of the protocol. |
+| **Consumer** | A name for a peer that registers as a subscriber, reads, or calls owners. It is not a field of the protocol. A peer can be the two. |
 | **Datastore** | A named store of data that the hub owns. It has a write permission (`owner` or `any`) and an optional schema. Requests address a datastore and a path. See [datastores.md](datastores.md). |
 | **Registration** | What a peer does at a path: `(datastore, path, roles)` and options. The operation `register` makes it, and it has a number, `reg` ("Registrations"). |
 | **Owner** | A registration with the role `owner`, and the peer that has it. The peer writes the data at the path and below it. |
@@ -375,8 +375,7 @@ priority: 10
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
 | `schema` | a digest | `subscriber` | [peer-schema-design.md](peer-schema-design.md) |
 
-- With `owner`, the path is one fixed path. The peer has the handshake role provider (`denied`
-  if not).
+- With `owner`, the path is one fixed path. Each peer can register as an owner.
 - An owner with only `call`, `check` or `apply` in `handles` can have more than one path, and
   `*` and `[key=*]` in a path. It has the role `owner` only, in a datastore with the write
   permission `any` and a schema. `**`, two paths that can match the same node, a path that the
@@ -1085,9 +1084,6 @@ proto:
   min: 1
   max: 1
 name: fan-agent          # logical name
-roles:
-  - provider
-  - consumer
 codecs:                  # in order of preference
   - yaml
 lease_ms: 10000          # a message at least this often, else the peer is lost
@@ -1158,8 +1154,8 @@ is a later step. A version mismatch gets `error` with `unsupported_version` and 
 Rules (my call): `hello` must be the first message and arrive within 5 seconds, else the
 hub closes; before `welcome` a small fixed frame limit applies (for example 64 KiB), after it
 `max_frame`; unknown fields are ignored and a version only adds fields; after the handshake
-an unknown message type is answered with an `error` and the connection stays open. A peer that
-writes declares the `provider` role.
+an unknown message type is answered with an `error` and the connection stays open. A `hello` names no role:
+the registrations of a peer say what it does.
 
 ### Peers: names, ids and peer information (owner's direction, 2026-12-11)
 
@@ -1174,7 +1170,7 @@ writes declares the `provider` role.
   - Names are **not unique**: peers that provide the same function use the same name. The id
     is the unique key; a lookup by name returns every match; addressing a peer by name works
     only when exactly one matches, else the error `ambiguous` (the error name is my call).
-  - A lookup returns the id, name, roles, transport kind, address and the transport's peer
+  - A lookup returns the id, name, transport kind, address and the transport's peer
     information, and **every peer may see all of it** for now (local trust). Who may see
     credentials belongs to authorization, which is open.
 - **Open:** how a peer addresses another by name or id (a `to` field on a request). The current
@@ -1223,7 +1219,7 @@ specifications (which are not in `docs/standards/`):
 | Codec negotiated in `Hello`; `Hello`/`Welcome` always in wire YAML, also `Hello` is YAML | owner for YAML `Hello`; negotiation and wire subset rules: my call |
 | Flow style is allowed on the wire (the first draft forbade it) | owner (2026-12-11), after the writer could not justify the rule |
 | `max_frame` default 16 MiB, at most 32 MiB | owner, 2026-12-13. The values are not measured. |
-| Handshake fields (`proto` range, `codecs`, `roles`, `lease_ms`, `max_frame`, `features`) | my call |
+| Handshake fields (`proto` range, `codecs`, `lease_ms`, `max_frame`, `features`) | my call |
 | Hub issues `peer_id`; no session resume; `auth` reserved | my call |
 | Participants have a name, the hub issues the id, peers can be found by name; the transport's peer information (e.g. `SO_PEERCRED`) goes to the hub and differs by transport | owner, 2026-12-11; names not unique, lookup shows everything to every peer; addressing by name open |
 | Lease: any message is a heartbeat, `ping` every `lease_ms/3`, hub clamps `lease_ms` to 1000..60000 (default 10000); the peer closes after `3 * heartbeat_ms` of silence | my call |
@@ -1260,7 +1256,7 @@ specifications (which are not in `docs/standards/`):
   An index of local names would remove this cost. Do it if such a mapping is large.
 - **Undo of an edit:** a sequence, a root `edit` and a path that the walk cannot follow are
   noted as a whole. Review this when a schema gives lists an order (O1 of [datastores.md](datastores.md)).
-- **Owners:** one concrete path (no wildcards), providers only (`denied` otherwise). An edit at `P` is refused (`not_owner`) if `P` has no owner or
+- **Owners:** one concrete path (no wildcards). An edit at `P` is refused (`not_owner`) if `P` has no owner or
   another peer owns it. With `on_not_owner: ignore` it is dropped and acknowledged. Data
   that another peer owns below `P` stays, and an edit that changes it is refused
   ([write-ownership-design.md](write-ownership-design.md)). An event at `P` is refused

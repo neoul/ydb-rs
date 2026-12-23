@@ -251,7 +251,5 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
   ("The paths of an owner that examines or applies", step 3). It is only for a datastore with
   the write permission `any` and a schema. The hub refuses `refresh` in its `handles`, and the
   role `subscriber`, with `bad_value`.
-- The handshake has `roles` (provider, consumer) for a peer. Their relation to the roles of a
-  registration is not decided. An owner needs the handshake role provider now.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
   earlier edit to refuse if it fails. The result goes to `operational`. This is not built.

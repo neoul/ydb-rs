@@ -50,9 +50,7 @@ use super::directory::Directory;
 use super::handshake::{accept, Accepted};
 use super::message::{Code, Message, Notice, Reply};
 use super::op::{OnLost, Operation};
-use super::session::{
-    Datastore, ErrorCode, Failure, HubConfig, Role, Session, HANDSHAKE_MAX_FRAME,
-};
+use super::session::{Datastore, ErrorCode, Failure, HubConfig, Session, HANDSHAKE_MAX_FRAME};
 use super::transport::Remote;
 use super::wire::{Limits, Value};
 use hold::Hold;

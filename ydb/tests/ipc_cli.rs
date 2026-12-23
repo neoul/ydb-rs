@@ -110,7 +110,7 @@ fn put_get_find_and_delete_through_a_hub() {
 
     let o = peer(&d, &["--name", "finder", "find", "finder"]);
     let t = out(&o);
-    assert!(t.contains("finder\tprovider,consumer\tunix\t"), "{t}");
+    assert!(t.contains("finder\tunix\t"), "{t}");
     assert!(t.contains("pid=") && t.contains("uid="), "{t}");
 
     let o = peer(&d, &["delete", "/system/fan"]);

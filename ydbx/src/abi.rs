@@ -143,8 +143,6 @@ pub struct ydbx_change {
 #[repr(C)]
 pub struct ydbx_options {
     pub name: *const c_char,
-    pub provider: c_int,
-    pub consumer: c_int,
     pub lease_ms: u64,
     pub connect_timeout_ms: u32,
     pub max_frame: usize,
@@ -233,8 +231,6 @@ pub struct ydbx_pair {
 pub struct ydbx_peer_summary {
     pub id: *const c_char,
     pub name: *const c_char,
-    pub roles: *const *const c_char,
-    pub role_count: usize,
     pub transport: *const c_char,
     pub info: *const ydbx_pair,
     pub info_count: usize,

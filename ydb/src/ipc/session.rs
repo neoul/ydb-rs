@@ -36,30 +36,6 @@ pub(crate) struct Range {
     pub max: u32,
 }
 
-/// What a peer does on the hub (a peer may do both).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Role {
-    Provider,
-    Consumer,
-}
-
-impl Role {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Role::Provider => "provider",
-            Role::Consumer => "consumer",
-        }
-    }
-
-    fn parse(s: &str) -> Option<Role> {
-        match s {
-            "provider" => Some(Role::Provider),
-            "consumer" => Some(Role::Consumer),
-            _ => None,
-        }
-    }
-}
-
 /// Error codes of the session messages (`unknown_type` and `bad_request` are
 /// also used after the handshake).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +79,6 @@ impl ErrorCode {
 pub(crate) struct Hello {
     pub proto: Range,
     pub name: String,
-    pub roles: Vec<Role>,
     /// In order of preference.
     pub codecs: Vec<String>,
     /// A message at least this often; the hub's default when absent.
@@ -277,13 +252,6 @@ pub(crate) fn valid_name(name: &str) -> Result<(), String> {
 fn hello_from(v: &Value) -> Result<Hello, String> {
     let name = text(v, "name")?.to_owned();
     valid_name(&name)?;
-    let roles = strings(v, "roles")?
-        .iter()
-        .map(|r| Role::parse(r).ok_or_else(|| format!("unknown role `{r}`")))
-        .collect::<Result<Vec<_>, _>>()?;
-    if roles.is_empty() {
-        return Err("`roles` is empty".into());
-    }
     let codecs = strings(v, "codecs")?;
     if codecs.is_empty() {
         return Err("`codecs` is empty".into());
@@ -296,7 +264,6 @@ fn hello_from(v: &Value) -> Result<Hello, String> {
     Ok(Hello {
         proto: range(v, "proto")?,
         name,
-        roles,
         codecs,
         lease_ms: optional_number(v, "lease_ms")?,
         max_frame,
@@ -382,10 +349,6 @@ impl Session {
                     t("hello"),
                     ("proto".into(), range_value(h.proto)),
                     ("name".into(), Value::scalar(&h.name)),
-                    (
-                        "roles".into(),
-                        Value::List(h.roles.iter().map(|r| Value::scalar(r.as_str())).collect()),
-                    ),
                     ("codecs".into(), list_value(&h.codecs)),
                 ];
                 if let Some(l) = h.lease_ms {
@@ -619,7 +582,6 @@ mod tests {
         Hello {
             proto: Range { min: 1, max: 1 },
             name: "fan-agent".into(),
-            roles: vec![Role::Provider, Role::Consumer],
             codecs: vec!["yaml".into()],
             lease_ms: Some(10_000),
             max_frame: 16 * 1024 * 1024,
@@ -693,11 +655,21 @@ mod tests {
     #[test]
     fn the_hello_of_the_design_document_is_read() {
         let h = read(
-            "type: hello\nproto:\n  min: 1\n  max: 1\nname: fan-agent\nroles:\n  - provider\n  - consumer\n\
+            "type: hello\nproto:\n  min: 1\n  max: 1\nname: fan-agent\n\
              codecs:\n  - yaml\nlease_ms: 10000\nmax_frame: 16777216\nfeatures: []\n",
         )
         .unwrap();
         assert_eq!(h, Session::Hello(hello()));
+    }
+
+    #[test]
+    fn a_hello_names_no_role() {
+        let h = read(
+            "type: hello\nproto:\n  min: 1\n  max: 1\nname: fan-agent\n\
+             codecs:\n  - yaml\nmax_frame: 16777216\n",
+        );
+        assert!(h.is_ok(), "{h:?}");
+        assert!(!h.unwrap().to_text().contains("roles"));
     }
 
     #[test]
@@ -734,8 +706,6 @@ mod tests {
                 ])),
             ),
             ("proto", Some(Value::scalar("1"))),
-            ("roles", Some(Value::List(vec![]))),
-            ("roles", Some(Value::List(vec![Value::scalar("spy")]))),
             ("codecs", Some(Value::List(vec![]))),
             ("max_frame", None),
             ("max_frame", Some(Value::scalar("12"))),

@@ -80,8 +80,6 @@ function connect(): unknown {
   const out = [null];
   const settings = {
     name: text(name),
-    provider: options.provider === false ? 0 : 1,
-    consumer: options.consumer === false ? 0 : 1,
     lease_ms: count(options.leaseMs ?? 0),
     connect_timeout_ms: count(options.connectTimeoutMs ?? 0),
     max_frame: count(options.maxFrame ?? 0),
@@ -204,7 +202,6 @@ function peers(pointer: unknown) {
   return array(found.items, "ydbx_peer_summary", found.count).map((p) => ({
     id: p.id,
     name: p.name,
-    roles: array(p.roles, "str", p.role_count),
     transport: p.transport,
     info: Object.fromEntries(array(p.info, "ydbx_pair", p.info_count).map((i) => [i.name, i.value])),
   }));

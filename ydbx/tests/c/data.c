@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
     ydbx_peers *peers = NULL;
     OK(ydbx_list_peers(p, "c-data", &peers));
     CHECK(peers->count == 1 && strcmp(peers->items[0].id, ydbx_id(p)) == 0);
-    CHECK(peers->items[0].role_count == 2 && peers->items[0].info_count > 0);
+    CHECK(peers->items[0].info_count > 0);
     ydbx_peers_free(peers);
 
     FAILS(ydbx_merge(p, "main", "/x", "1", 0), YDBX_REMOTE, "not_owner");

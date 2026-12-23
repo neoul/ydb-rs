@@ -29,7 +29,7 @@ class ydbx_change(ctypes.Structure):
 
 
 class ydbx_options(ctypes.Structure):
-    _fields_ = [("name", c_char_p), ("provider", c_int), ("consumer", c_int),
+    _fields_ = [("name", c_char_p),
                 ("lease_ms", c_uint64), ("connect_timeout_ms", c_uint32),
                 ("max_frame", c_size_t), ("reconnect", c_int),
                 ("send_queue", c_size_t)]
@@ -96,8 +96,7 @@ class ydbx_pair(ctypes.Structure):
 
 
 class ydbx_peer_summary(ctypes.Structure):
-    _fields_ = [("id", c_char_p), ("name", c_char_p), ("roles", POINTER(c_char_p)),
-                ("role_count", c_size_t), ("transport", c_char_p),
+    _fields_ = [("id", c_char_p), ("name", c_char_p), ("transport", c_char_p),
                 ("info", POINTER(ydbx_pair)), ("info_count", c_size_t)]
 
 

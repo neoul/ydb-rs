@@ -64,7 +64,7 @@ pub(crate) fn accept(
         }
     };
     let lease = hello.lease_ms.unwrap_or(hub.lease_default_ms);
-    let id = match dir.add(&hello.name, hello.roles.clone(), lease, remote) {
+    let id = match dir.add(&hello.name, lease, remote) {
         Ok(id) => id,
         Err(e) => return refuse(Failure::new(ErrorCode::BadHello, e)),
     };
@@ -87,7 +87,7 @@ pub(crate) fn accept(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::session::{Hello, Range, Role};
+    use crate::ipc::session::{Hello, Range};
     use crate::ipc::transport::{Channel, Limits as TLimits, Queued, StreamChannel};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -104,7 +104,6 @@ mod tests {
         Hello {
             proto: Range { min: 1, max: 1 },
             name: name.into(),
-            roles: vec![Role::Provider],
             codecs: vec!["yaml".into()],
             lease_ms: Some(10),
             max_frame: 1 << 20,

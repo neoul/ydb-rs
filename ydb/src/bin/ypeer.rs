@@ -239,14 +239,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         "find" => {
             for s in p.list_peers(args.first().map(String::as_str))? {
                 let info: Vec<String> = s.info.iter().map(|(k, v)| format!("{k}={v}")).collect();
-                println!(
-                    "{}\t{}\t{}\t{}\t{}",
-                    s.id,
-                    s.name,
-                    s.roles.join(","),
-                    s.transport,
-                    info.join(" ")
-                );
+                println!("{}\t{}\t{}\t{}", s.id, s.name, s.transport, info.join(" "));
             }
         }
         "get" => {

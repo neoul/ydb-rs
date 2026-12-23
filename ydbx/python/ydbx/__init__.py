@@ -154,8 +154,7 @@ def _content(found):
 def _peers(found):
     return [
         PeerSummary(
-            _text(p.id), _text(p.name), [_text(r) for r in p.roles[:p.role_count]],
-            _text(p.transport),
+            _text(p.id), _text(p.name), _text(p.transport),
             {_text(i.name): _text(i.value) for i in p.info[:p.info_count]})
         for p in found.items[:found.count]
     ]
@@ -291,7 +290,6 @@ class Datastore:
 class PeerSummary:
     id: str
     name: str
-    roles: List[str]
     transport: str
     info: Dict[str, str]
 
@@ -299,7 +297,7 @@ class PeerSummary:
 class Peer:
     """A connection to the hub. Close it, or use it as a context manager."""
 
-    def __init__(self, addr, name="python", *, provider=True, consumer=True, lease_ms=0,
+    def __init__(self, addr, name="python", *, lease_ms=0,
                  connect_timeout=5.0, max_frame=0, reconnect=False, send_queue=0):
         """With `reconnect`, the peer connects again after the connection is lost. It
         registers again, and writes the data of its owners again from its local data. `poll` gives the events "lost" and "connected". `send_queue` is the
@@ -308,7 +306,7 @@ class Peer:
         self._peer = None
         name_bytes = _bytes(name)  # alive until the call returns
         options = _abi.ydbx_options(
-            name_bytes, provider, consumer, lease_ms, _milliseconds(connect_timeout),
+            name_bytes, lease_ms, _milliseconds(connect_timeout),
             max_frame, reconnect, send_queue)
         peer = ctypes.c_void_p()
         _check(lib.ydbx_connect(_bytes(addr), ctypes.byref(options), ctypes.byref(peer)))

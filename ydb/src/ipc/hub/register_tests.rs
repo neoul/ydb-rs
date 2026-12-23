@@ -91,12 +91,12 @@ impl Sim {
 #[test]
 fn a_subscriber_gets_the_content_and_each_change() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("fan");
+    let (p, _) = s.join("fan");
     s.ask(p, Some(1), reg(1, "/fan", OWNER));
     s.ack_ok(p, 1);
     s.write(p, Some(2), "/fan/speed", "1");
     s.ack_ok(p, 2);
-    let (c, _) = s.consumer("ui");
+    let (c, _) = s.join("ui");
     s.ask(c, Some(7), reg(5, "/fan/**", SUBSCRIBER));
     s.ack_ok(c, 7);
     // the content, then `synced`, with the number of the registration
@@ -108,7 +108,7 @@ fn a_subscriber_gets_the_content_and_each_change() {
         Message::Notify { reg: 5, notice: Notice::Change { path, .. } } if path == "/fan/speed"
     ));
     // a registration without `initial` gets no content
-    let (d, _) = s.consumer("ui");
+    let (d, _) = s.join("ui");
     s.ask(
         d,
         Some(1),
@@ -121,23 +121,19 @@ fn a_subscriber_gets_the_content_and_each_change() {
 #[test]
 fn an_owner_writes_its_path_and_another_peer_does_not() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (b, _) = s.provider("b");
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
     s.ask(a, Some(1), reg(1, "/svc", OWNER));
     s.ack_ok(a, 1);
     assert!(s.owns(a));
     s.write(b, Some(9), "/svc/x", "2");
     assert_eq!(s.ack_err(b, 9), Code::NotOwner);
-    // a consumer cannot be an owner, as with `register`
-    let (c, _) = s.consumer("ui");
-    s.ask(c, Some(1), reg(1, "/other", OWNER));
-    assert_eq!(s.ack_err(c, 1), Code::Denied);
 }
 
 #[test]
 fn one_registration_with_both_roles_owns_and_gets_the_changes() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
+    let (a, _) = s.join("a");
     s.ask(a, Some(1), reg(3, "/svc", BOTH));
     s.ack_ok(a, 1);
     assert_eq!(s.notices_to_synced(a), [3]);
@@ -154,8 +150,8 @@ fn one_registration_with_both_roles_owns_and_gets_the_changes() {
 #[test]
 fn unregister_ends_the_two_roles() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (w, _) = s.consumer("watch");
+    let (a, _) = s.join("a");
+    let (w, _) = s.join("watch");
     s.ask(w, Some(1), reg(1, "/svc/**", SUBSCRIBER));
     s.ack_ok(w, 1);
     s.notices_to_synced(w);
@@ -198,7 +194,7 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         ],
         ..Sim::new().hub.cfg.clone()
     });
-    let (a, _) = s.provider("a");
+    let (a, _) = s.join("a");
     s.ask(a, Some(1), reg(1, "/svc", BOTH));
     s.ack_ok(a, 1);
     s.notices_to_synced(a);
@@ -268,8 +264,8 @@ impl Tap for Operation {
 #[test]
 fn a_call_goes_only_to_an_owner_that_handles_calls() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (c, _) = s.consumer("ui");
+    let (a, _) = s.join("a");
+    let (c, _) = s.join("ui");
     let call = |path: &str| Operation::Call {
         reg: None,
         datastore: "main".into(),
@@ -300,8 +296,8 @@ fn a_call_goes_only_to_an_owner_that_handles_calls() {
 #[test]
 fn a_get_asks_only_an_owner_that_handles_refresh() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (c, _) = s.consumer("ui");
+    let (a, _) = s.join("a");
+    let (c, _) = s.join("ui");
     let get = |path: &str| Operation::Get {
         datastore: "main".into(),
         path: path.into(),
@@ -338,8 +334,8 @@ fn a_get_asks_only_an_owner_that_handles_refresh() {
 #[test]
 fn the_notice_owner_has_the_number_of_the_registration() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (b, _) = s.provider("b");
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
     s.ask(a, Some(1), with(reg(4, "/svc", OWNER), |f| f.priority = 10));
     s.ack_ok(a, 1);
     s.none(a);
@@ -377,7 +373,7 @@ fn the_notice_owner_has_the_number_of_the_registration() {
 #[test]
 fn the_old_operations_are_unknown() {
     let mut s = Sim::new();
-    let (c, _) = s.provider("a");
+    let (c, _) = s.join("a");
     for text in [
         "op: claim\ndatastore: main\npath: /a\n",
         "op: unclaim\ndatastore: main\npath: /a\n",
@@ -395,8 +391,8 @@ fn the_old_operations_are_unknown() {
 #[test]
 fn a_call_and_a_refresh_carry_the_registration_of_the_owner() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (c, _) = s.consumer("ui");
+    let (a, _) = s.join("a");
+    let (c, _) = s.join("ui");
     let both = with(reg(7, "/svc", OWNER), |f| {
         f.handles = vec![Handle::Call, Handle::Refresh];
         f.refresh_ms = Some(1000);
@@ -437,9 +433,9 @@ fn a_call_and_a_refresh_carry_the_registration_of_the_owner() {
 #[test]
 fn a_call_goes_past_an_owner_without_call_to_the_owner_above_it() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (b, _) = s.provider("b");
-    let (c, _) = s.consumer("ui");
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    let (c, _) = s.join("ui");
     let call = |path: &str| Operation::Call {
         reg: None,
         datastore: "main".into(),
@@ -470,9 +466,9 @@ fn a_call_goes_past_an_owner_without_call_to_the_owner_above_it() {
 #[test]
 fn a_call_has_no_owner_when_no_owner_at_or_above_it_has_call() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (b, _) = s.provider("b");
-    let (c, _) = s.consumer("ui");
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    let (c, _) = s.join("ui");
     s.ask(a, Some(1), reg(1, "/a", OWNER));
     s.ack_ok(a, 1);
     s.ask(b, Some(1), reg(1, "/a/b", OWNER));
@@ -493,9 +489,9 @@ fn a_call_has_no_owner_when_no_owner_at_or_above_it_has_call() {
 #[test]
 fn a_call_does_not_go_to_an_owner_registration_that_is_not_the_owner_of_its_path() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("a");
-    let (b, _) = s.provider("b");
-    let (c, _) = s.consumer("ui");
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    let (c, _) = s.join("ui");
     // `a` is the owner of `/a`, and it has no `call`
     s.ask(a, Some(1), with(reg(1, "/a", OWNER), |f| f.priority = 10));
     s.ack_ok(a, 1);

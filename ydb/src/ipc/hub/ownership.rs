@@ -25,13 +25,6 @@ impl Hub {
             return Err((Code::BadValue, "`refresh_ms` must be 1 or more".into()));
         }
         let p = owner_reg.path.clone();
-        let is_provider = self
-            .dir
-            .get(peer)
-            .is_some_and(|r| r.roles.contains(&Role::Provider));
-        if !is_provider {
-            return Err((Code::Denied, "the peer did not say it is a provider".into()));
-        }
         self.path_in_schema(datastore, &p)?;
         let held = Held {
             datastore: datastore.to_owned(),

@@ -51,7 +51,6 @@ class DataTest(HubTest):
         self.assertEqual(stores[3].commit_to, "running")
         (me,) = p.list_peers("py")
         self.assertEqual(me.id, p.id)
-        self.assertEqual(sorted(me.roles), ["consumer", "provider"])
         self.assertIn("pid", me.info)
         self.assertEqual(p.list_peers("nobody"), [])
         with self.assertRaises(ydbx.Invalid):

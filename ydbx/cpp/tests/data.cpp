@@ -23,7 +23,7 @@ int main() {
     CHECK(stores.size() == 4 && stores[0].name == "main" && !stores[0].schema);
     CHECK(stores[3].commit_to == std::optional<std::string>("running"));
     auto peers = p.list_peers("cpp");
-    CHECK(peers.size() == 1 && peers[0].id == p.id() && peers[0].roles.size() == 2);
+    CHECK(peers.size() == 1 && peers[0].id == p.id());
     CHECK(peers[0].info.count("pid") == 1);
     CHECK(p.list_peers("nobody").empty());
 

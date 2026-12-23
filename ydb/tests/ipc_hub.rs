@@ -314,7 +314,6 @@ fn peers_are_found_by_name_with_what_the_transport_knows() {
     assert!(found.iter().any(|p| p.id == b.id()));
     let me = found.iter().find(|p| p.id == a.id()).unwrap();
     assert_eq!(me.transport, "unix-abstract");
-    assert_eq!(me.roles, ["provider", "consumer"]);
     assert!(me
         .info
         .iter()

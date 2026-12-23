@@ -229,17 +229,16 @@ impl Sim {
     }
 
     /// A peer that has said hello; returns the connection and the peer id.
-    fn join(&mut self, name: &str, roles: &[Role]) -> (u64, String) {
-        self.join_with(name, roles, 1 << 20)
+    fn join(&mut self, name: &str) -> (u64, String) {
+        self.join_with(name, 1 << 20)
     }
 
     /// [`Sim::join`] for a peer that reads no message larger than `max_frame`.
-    fn join_with(&mut self, name: &str, roles: &[Role], max_frame: usize) -> (u64, String) {
+    fn join_with(&mut self, name: &str, max_frame: usize) -> (u64, String) {
         let c = self.open();
         let h = Hello {
             proto: Range { min: 1, max: 1 },
             name: name.into(),
-            roles: roles.to_vec(),
             codecs: vec!["yaml".into()],
             lease_ms: Some(2_000),
             max_frame,
@@ -250,14 +249,6 @@ impl Sim {
             Message::Session(Session::Welcome(w)) => (c, w.peer_id),
             other => panic!("{other:?}"),
         }
-    }
-
-    fn provider(&mut self, name: &str) -> (u64, String) {
-        self.join(name, &[Role::Provider])
-    }
-
-    fn consumer(&mut self, name: &str) -> (u64, String) {
-        self.join(name, &[Role::Consumer])
     }
 
     fn take(&mut self, c: u64) -> Message {
@@ -522,9 +513,9 @@ fn subscribe_tagged(pattern: &str) -> Operation {
 fn a_subscription_gets_the_tags_of_the_lists_if_it_does_not_refuse_them() {
     let list = |v: &str| Value::Tagged("!ydb!list:name".into(), Box::new(self::v(v)));
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
-    let (plain, _) = s.consumer("plain");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
+    let (plain, _) = s.join("plain");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, None, "/a/if[name=e0]/mtu", "1500");
@@ -636,7 +627,7 @@ fn a_hub_needs_owner_datastores_with_distinct_names() {
 #[test]
 fn hello_gets_welcome_and_the_peer_is_listed() {
     let mut s = Sim::new();
-    let (c, id) = s.provider("fan");
+    let (c, id) = s.join("fan");
     assert!(id.starts_with("fan."));
     assert_eq!(s.hub.peers().len(), 1);
     assert_eq!(s.hub.peer_id_for(c).as_deref(), Some(id.as_str()));
@@ -672,7 +663,7 @@ fn a_connection_that_never_says_hello_is_closed() {
 #[test]
 fn bad_and_unknown_messages_get_an_error_and_the_connection_stays() {
     let mut s = Sim::new();
-    let (c, _) = s.provider("fan");
+    let (c, _) = s.join("fan");
     s.say(c, "type: dance\n");
     assert!(
         matches!(s.take(c), Message::Session(Session::Error(e)) if e.code == ErrorCode::UnknownType)
@@ -699,7 +690,7 @@ fn a_silent_peer_is_dropped_after_its_lease_and_an_idle_one_is_pinged() {
         heartbeat_ms: 500,
         ..HubConfig::default()
     });
-    let (c, _) = s.provider("fan");
+    let (c, _) = s.join("fan");
     s.advance(499);
     s.none(c);
     s.advance(2);
@@ -718,12 +709,9 @@ fn a_silent_peer_is_dropped_after_its_lease_and_an_idle_one_is_pinged() {
 }
 
 #[test]
-fn only_providers_may_owner_and_paths_must_be_valid() {
+fn the_path_and_the_datastore_of_an_owner_must_be_valid() {
     let mut s = Sim::new();
-    let (c, _) = s.consumer("ui");
-    s.add_owner(c, 1, "/a", 0, OnLost::Stale);
-    assert_eq!(s.ack_err(c, 1), Code::Denied);
-    let (p, _) = s.provider("fan");
+    let (p, _) = s.join("fan");
     s.add_owner(p, 1, "a/b", 0, OnLost::Stale);
     assert_eq!(s.ack_err(p, 1), Code::BadValue);
     s.add_owner(p, 2, "/a/*", 0, OnLost::Stale);
@@ -750,9 +738,9 @@ fn only_providers_may_owner_and_paths_must_be_valid() {
 #[test]
 fn only_the_owner_may_write_and_a_refused_write_changes_nothing() {
     let mut s = Sim::new();
-    let (p1, _) = s.provider("p1");
-    let (p2, _) = s.provider("p2");
-    let (ui, _) = s.consumer("ui");
+    let (p1, _) = s.join("p1");
+    let (p2, _) = s.join("p2");
+    let (ui, _) = s.join("ui");
     s.write(p1, Some(1), "/fan", "speed: 1");
     assert_eq!(s.ack_err(p1, 1), Code::NotOwner, "nobody owns it");
     s.add_owner(p1, 2, "/fan", 0, OnLost::Stale);
@@ -780,8 +768,8 @@ fn only_the_owner_may_write_and_a_refused_write_changes_nothing() {
 #[test]
 fn a_write_by_a_non_owner_can_be_ignored_instead_of_refused() {
     let mut s = Sim::new();
-    let (p1, _) = s.provider("p1");
-    let (p2, _) = s.provider("p2");
+    let (p1, _) = s.join("p1");
+    let (p2, _) = s.join("p2");
     s.add_owner(p1, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p1, 1);
     s.ask(
@@ -790,7 +778,7 @@ fn a_write_by_a_non_owner_can_be_ignored_instead_of_refused() {
         edit("main", vec![merge("/fan", "speed: 9")], true),
     );
     s.ack_ok(p2, 1);
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     s.subscribe(ui, 1, "/**");
     s.ack_ok(ui, 1);
     assert!(
@@ -808,7 +796,7 @@ fn a_write_by_a_non_owner_can_be_ignored_instead_of_refused() {
 #[test]
 fn a_write_needs_a_payload_and_a_valid_path_and_datastore() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
+    let (p, _) = s.join("p");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.ask(
@@ -829,8 +817,8 @@ fn a_write_needs_a_payload_and_a_valid_path_and_datastore() {
 #[test]
 fn subscribers_get_the_content_then_synced_then_changes_and_deletes() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/sys", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, None, "/sys/fan", "speed: 10");
@@ -876,8 +864,8 @@ fn subscribers_get_the_content_then_synced_then_changes_and_deletes() {
 #[test]
 fn a_subscription_can_skip_the_initial_content_and_ids_and_patterns_are_checked() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, None, "/a/x", "1");
@@ -920,8 +908,8 @@ fn content(s: &mut Sim, c: u64) -> (Option<Value>, Vec<String>) {
 #[test]
 fn get_reads_what_the_hub_holds_once_and_any_peer_may_ask() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, Some(2), "/a", "x: 1");
@@ -939,7 +927,7 @@ fn get_reads_what_the_hub_holds_once_and_any_peer_may_ask() {
 #[test]
 fn get_of_an_unknown_datastore_or_a_bad_path_is_refused() {
     let mut s = Sim::new();
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     for (id, ds, path) in [(1, "zzz", "/a"), (2, "main", "a"), (3, "main", "/a/*")] {
         get(&mut s, ui, id, ds, path);
         match s.take(ui) {
@@ -972,7 +960,7 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
         max_frame: 200,
         ..HubConfig::default()
     });
-    let (p, _) = s.provider("p");
+    let (p, _) = s.join("p");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     for i in 0..20 {
@@ -996,8 +984,8 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
 #[test]
 fn get_and_a_new_subscription_say_which_data_is_stale() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, Some(2), "/a", "x: 1");
@@ -1031,8 +1019,8 @@ fn get_and_a_new_subscription_say_which_data_is_stale() {
 #[test]
 fn stale_is_not_sent_without_initial_content_or_outside_the_pattern_or_after_a_write() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, Some(2), "/a", "x: 1");
@@ -1051,7 +1039,7 @@ fn stale_is_not_sent_without_initial_content_or_outside_the_pattern_or_after_a_w
     ));
     s.none(ui);
     // a new owner writes: the data is current again
-    let (q, _) = s.provider("q");
+    let (q, _) = s.join("q");
     s.add_owner(q, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(q, 1);
     s.write(q, Some(2), "/a", "x: 2");
@@ -1066,9 +1054,9 @@ fn stale_is_not_sent_without_initial_content_or_outside_the_pattern_or_after_a_w
 #[test]
 fn events_reach_subscribers_but_are_not_stored() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
-    let (other, _) = s.provider("o");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
+    let (other, _) = s.join("o");
     s.add_owner(p, 1, "/ev", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.subscribe(ui, 1, "/ev/*");
@@ -1093,7 +1081,7 @@ fn events_reach_subscribers_but_are_not_stored() {
     assert_eq!(s.ack_err(other, 2), Code::NotOwner);
     s.none(ui);
     // a later subscriber does not see the event
-    let (late, _) = s.consumer("late");
+    let (late, _) = s.join("late");
     s.subscribe(late, 1, "/ev/**");
     s.ack_ok(late, 1);
     assert!(matches!(
@@ -1108,8 +1096,8 @@ fn events_reach_subscribers_but_are_not_stored() {
 #[test]
 fn a_higher_priority_takes_the_path_over_and_the_old_owner_is_refused() {
     let mut s = Sim::new();
-    let (p1, _) = s.provider("p1");
-    let (p2, _) = s.provider("p2");
+    let (p1, _) = s.join("p1");
+    let (p2, _) = s.join("p2");
     s.add_owner(p1, 1, "/a", 1, OnLost::Stale);
     s.ack_ok(p1, 1);
     s.add_owner(p2, 1, "/a", 1, OnLost::Stale);
@@ -1137,8 +1125,8 @@ fn a_higher_priority_takes_the_path_over_and_the_old_owner_is_refused() {
 #[test]
 fn a_write_over_the_data_of_another_provider_is_refused() {
     let mut s = Sim::new();
-    let (p1, _) = s.provider("p1");
-    let (p2, _) = s.provider("p2");
+    let (p1, _) = s.join("p1");
+    let (p2, _) = s.join("p2");
     s.add_owner(p1, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p1, 1);
     s.add_owner(p2, 1, "/a/b", 0, OnLost::Stale);
@@ -1152,8 +1140,8 @@ fn a_write_over_the_data_of_another_provider_is_refused() {
 #[test]
 fn a_lost_provider_leaves_its_data_stale_and_subscribers_are_told() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, None, "/a/x", "1");
@@ -1168,7 +1156,7 @@ fn a_lost_provider_leaves_its_data_stale_and_subscribers_are_told() {
     assert_eq!(s.hub.owner_count(), 0);
     assert_eq!(s.hub.peers().len(), 1);
     // the data is still there for a new subscriber
-    let (late, _) = s.consumer("late");
+    let (late, _) = s.join("late");
     s.subscribe(late, 1, "/a/x");
     s.ack_ok(late, 1);
     s.change(late);
@@ -1177,9 +1165,9 @@ fn a_lost_provider_leaves_its_data_stale_and_subscribers_are_told() {
 #[test]
 fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     let mut s = Sim::new();
-    let (p1, _) = s.provider("p1");
-    let (p2, _) = s.provider("p2");
-    let (ui, _) = s.consumer("ui");
+    let (p1, _) = s.join("p1");
+    let (p2, _) = s.join("p2");
+    let (ui, _) = s.join("ui");
     s.add_owner(p1, 1, "/a", 0, OnLost::Remove);
     s.ack_ok(p1, 1);
     s.write(p1, None, "/a/mine", "1");
@@ -1199,14 +1187,14 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     // on_lost keep, and a takeover, leave the data alone
     s.closed_conn(p2);
     s.none(ui);
-    let (q1, _) = s.provider("q1");
-    let (q2, _) = s.provider("q2");
+    let (q1, _) = s.join("q1");
+    let (q2, _) = s.join("q2");
     s.add_owner(q1, 1, "/k", 0, OnLost::Remove);
     s.ack_ok(q1, 1);
     s.add_owner(q2, 1, "/k", 0, OnLost::Remove);
     s.ack_owner(q2, 1);
     s.owner_notice(q2, "/k", false);
-    let (u2, _) = s.consumer("u2");
+    let (u2, _) = s.join("u2");
     s.subscribe(u2, 1, "/k/**");
     s.ack_ok(u2, 1);
     s.take(u2);
@@ -1220,8 +1208,8 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
 #[test]
 fn unregistering_releases_like_losing_the_peer() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/a", 0, OnLost::Remove);
     s.ack_ok(p, 1);
     s.write(p, None, "/a/x", "1");
@@ -1239,8 +1227,8 @@ fn unregistering_releases_like_losing_the_peer() {
 #[test]
 fn a_request_goes_to_the_owner_and_the_response_comes_back() {
     let mut s = Sim::new();
-    let (p, pid) = s.provider("p");
-    let (ui, uid) = s.consumer("ui");
+    let (p, pid) = s.join("p");
+    let (ui, uid) = s.join("ui");
     s.add_owner(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.call(ui, 7, "/fan/reset", None);
@@ -1282,8 +1270,8 @@ fn a_request_goes_to_the_owner_and_the_response_comes_back() {
 #[test]
 fn requests_that_cannot_be_forwarded_get_an_error_response() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.call(ui, 1, "/nobody", None);
     assert_eq!(response_code(s.take(ui)), (1, Code::NoOwner));
     s.add_owner(p, 1, "/fan", 0, OnLost::Stale);
@@ -1323,8 +1311,8 @@ fn requests_that_cannot_be_forwarded_get_an_error_response() {
 #[test]
 fn a_peer_with_too_many_pending_requests_gets_busy() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     for i in 1..=requests::MAX_PENDING as u64 {
@@ -1341,9 +1329,9 @@ fn a_peer_with_too_many_pending_requests_gets_busy() {
 #[test]
 fn a_response_from_anyone_but_the_owner_is_dropped() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (evil, _) = s.provider("evil");
-    let (ui, uid) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (evil, _) = s.join("evil");
+    let (ui, uid) = s.join("ui");
     s.add_owner(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.call(ui, 7, "/fan", None);
@@ -1370,8 +1358,8 @@ fn a_response_from_anyone_but_the_owner_is_dropped() {
 #[test]
 fn a_request_that_gets_no_answer_times_out_and_the_owner_is_told_to_stop() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, uid) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, uid) = s.join("ui");
     s.add_owner(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.call(ui, 7, "/fan", Some(1000));
@@ -1392,8 +1380,8 @@ fn a_request_that_gets_no_answer_times_out_and_the_owner_is_told_to_stop() {
 #[test]
 fn losing_the_owner_answers_pending_requests_with_owner_lost() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.call(ui, 7, "/fan", None);
@@ -1406,8 +1394,8 @@ fn losing_the_owner_answers_pending_requests_with_owner_lost() {
 #[test]
 fn cancel_and_a_lost_requester_tell_the_owner() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, uid) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, uid) = s.join("ui");
     s.add_owner(p, 1, "/fan", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.call(ui, 1, "/fan", None);
@@ -1436,9 +1424,9 @@ fn cancel_and_a_lost_requester_tell_the_owner() {
 #[test]
 fn peers_can_be_listed_and_found_by_name() {
     let mut s = Sim::new();
-    let (a, _) = s.provider("fan");
-    s.provider("fan");
-    s.provider("led");
+    let (a, _) = s.join("fan");
+    s.join("fan");
+    s.join("led");
     s.ask(
         a,
         Some(1),
@@ -1501,8 +1489,8 @@ fn peers_can_be_listed_and_found_by_name() {
 /// A hub where `p` owns `/a`, and `ui` watches everything.
 fn watched() -> (Sim, u64, u64) {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, Some(2), "/a", "x: 1\ny: 2");
@@ -1621,7 +1609,7 @@ fn an_edit_needs_entries_with_the_right_fields_and_one_owner_for_all_paths() {
 #[test]
 fn an_unknown_operation_is_answered_only_with_an_id() {
     let mut s = Sim::new();
-    let (c, _) = s.consumer("ui");
+    let (c, _) = s.join("ui");
     s.say(c, "type: request\nid: 4\nop: dance\n");
     assert_eq!(response_code(s.take(c)), (4, Code::UnknownOp));
     s.say(c, "type: request\nop: dance\n");
@@ -1631,7 +1619,7 @@ fn an_unknown_operation_is_answered_only_with_an_id() {
 #[test]
 fn a_peer_may_not_send_what_only_the_hub_sends() {
     let mut s = Sim::new();
-    let (c, _) = s.provider("p");
+    let (c, _) = s.join("p");
     for text in [
         "type: notify\nsub: 1\nkind: synced\n",
         "type: reply\nid: 1\nstatus: ok\n",
@@ -1659,8 +1647,8 @@ fn shared() -> (Sim, u64, u64) {
         ..HubConfig::default()
     });
     // no role is needed to write an `any` datastore
-    let (a, _) = s.consumer("a");
-    let (b, _) = s.consumer("b");
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
     (s, a, b)
 }
 
@@ -1787,7 +1775,7 @@ fn a_lock_ends_with_the_connection_of_its_holder() {
     lock(&mut s, b, 2, "running");
     s.ack_ok(b, 2);
     // and with the lease of a holder that is silent
-    let (c, _) = s.consumer("c");
+    let (c, _) = s.join("c");
     s.advance(1_500);
     s.say(c, "type: ping\n");
     s.advance(1_000);
@@ -1853,11 +1841,11 @@ fn ops_with(max_frame: usize) -> (Sim, u64, String, u64) {
     };
     let mut s = Sim::with(HubConfig::default());
     s.hub = Hub::with_schemas(cfg, &schemas).unwrap();
-    let (fan, fan_id) = s.provider("fan");
+    let (fan, fan_id) = s.join("fan");
     s.add_owner(fan, 1, "/", 0, OnLost::Stale);
     s.write(fan, Some(2), "/ports", "{limit: 5, port: [{name: a}]}");
     s.inbox.clear();
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     (s, fan, fan_id, ui)
 }
 
@@ -2183,8 +2171,8 @@ fn every_refusal_has_a_layer_and_a_tag() {
         }],
         ..HubConfig::default()
     });
-    let (a, a_id) = s.provider("a");
-    let (b, _) = s.provider("b");
+    let (a, a_id) = s.join("a");
+    let (b, _) = s.join("b");
     let detail = |m: Message| match m {
         Message::Reply { reply, .. } => *reply.detail.expect("a refusal has a detail"),
         other => panic!("{other:?}"),
@@ -2217,9 +2205,9 @@ fn every_refusal_has_a_layer_and_a_tag() {
 /// `p1` owns `/a` with `x` and `y`. `p2` owns `/a/b` with `z`. `ui` watches all.
 fn nested() -> (Sim, u64, u64, u64) {
     let mut s = Sim::new();
-    let (p1, _) = s.provider("p1");
-    let (p2, _) = s.provider("p2");
-    let (ui, _) = s.consumer("ui");
+    let (p1, _) = s.join("p1");
+    let (p2, _) = s.join("p2");
+    let (ui, _) = s.join("ui");
     s.add_owner(p1, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p1, 1);
     s.add_owner(p2, 1, "/a/b", 0, OnLost::Stale);
@@ -2414,8 +2402,8 @@ fn with_ignore_the_hub_drops_only_the_part_of_another_owner() {
 #[test]
 fn an_entry_of_a_list_and_a_owner_in_the_part_of_another_owner_are_kept_apart() {
     let mut s = Sim::new();
-    let (p1, _) = s.provider("p1");
-    let (p2, _) = s.provider("p2");
+    let (p1, _) = s.join("p1");
+    let (p2, _) = s.join("p2");
     for (id, path) in [(1, "/ifs"), (2, "/a"), (3, "/a/b/mine")] {
         s.add_owner(p1, id, path, 0, OnLost::Stale);
         s.ack_ok(p1, id);
@@ -2466,7 +2454,7 @@ fn a_stale_mark_in_the_part_of_another_owner_stays() {
     s.closed_conn(p2);
     assert_eq!(drain(&mut s, ui).1, ["/a/b"]);
     // a new provider has the path, and did not write yet
-    let (p3, _) = s.provider("p3");
+    let (p3, _) = s.join("p3");
     s.add_owner(p3, 1, "/a/b", 0, OnLost::Stale);
     s.ack_ok(p3, 1);
     one(&mut s, p1, 5, EditKind::Replace, "/a", Some("x: 5"), false);
@@ -2481,7 +2469,7 @@ fn a_stale_mark_in_the_part_of_another_owner_stays() {
     // the data of p1 is not stale after its write
     s.closed_conn(p1);
     drain(&mut s, ui);
-    let (q, _) = s.provider("q");
+    let (q, _) = s.join("q");
     s.add_owner(q, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(q, 1);
     one(&mut s, q, 2, EditKind::Merge, "/a", Some("x: 6"), false);
@@ -2493,7 +2481,7 @@ fn a_stale_mark_in_the_part_of_another_owner_stays() {
 #[test]
 fn a_owner_of_a_third_peer_in_the_part_of_another_owner_is_kept_from_both() {
     let (mut s, p1, p2, ui) = nested();
-    let (p3, _) = s.provider("p3");
+    let (p3, _) = s.join("p3");
     s.add_owner(p3, 1, "/a/b/c", 0, OnLost::Stale);
     s.ack_ok(p3, 1);
     s.write(p3, None, "/a/b/c/k", "7");
@@ -2559,8 +2547,8 @@ fn a_owner_of_a_third_peer_in_the_part_of_another_owner_is_kept_from_both() {
 #[test]
 fn a_owner_made_again_without_preempt_waits_for_the_owner_that_is_alive() {
     let mut s = Sim::new();
-    let (backup, _) = s.provider("backup");
-    let (primary, _) = s.provider("primary");
+    let (backup, _) = s.join("backup");
+    let (primary, _) = s.join("primary");
     s.first(backup, 5, true);
     s.again(primary, 10, false);
     s.owner(primary, false);
@@ -2571,7 +2559,7 @@ fn a_owner_made_again_without_preempt_waits_for_the_owner_that_is_alive() {
     s.owner(primary, true);
     assert!(s.owns(primary));
     // the other one comes again with the lower priority
-    let (backup, _) = s.provider("backup");
+    let (backup, _) = s.join("backup");
     s.again(backup, 5, false);
     s.owner(backup, false);
     assert!(s.owns(primary) && !s.owns(backup));
@@ -2581,8 +2569,8 @@ fn a_owner_made_again_without_preempt_waits_for_the_owner_that_is_alive() {
 #[test]
 fn a_owner_made_again_with_preempt_takes_the_ownership_by_its_priority() {
     let mut s = Sim::new();
-    let (backup, _) = s.provider("backup");
-    let (primary, _) = s.provider("primary");
+    let (backup, _) = s.join("backup");
+    let (primary, _) = s.join("primary");
     s.first(backup, 5, true);
     s.again(primary, 10, true);
     s.owner(backup, false);
@@ -2593,8 +2581,8 @@ fn a_owner_made_again_with_preempt_takes_the_ownership_by_its_priority() {
 #[test]
 fn without_the_mark_of_a_restore_a_owner_follows_its_priority() {
     let mut s = Sim::new();
-    let (backup, _) = s.provider("backup");
-    let (primary, _) = s.provider("primary");
+    let (backup, _) = s.join("backup");
+    let (primary, _) = s.join("primary");
     s.first(backup, 5, true);
     // `preempt: false` does nothing for the first owner registration of a program
     s.first(primary, 10, false);
@@ -2602,7 +2590,7 @@ fn without_the_mark_of_a_restore_a_owner_follows_its_priority() {
     assert!(s.owns(primary));
     // a first owner registration with a lower priority learns that it is not the owner, and when it
     // is
-    let (low, _) = s.provider("low");
+    let (low, _) = s.join("low");
     s.first(low, 1, true);
     s.owner(low, false);
     s.closed_conn(primary);
@@ -2617,9 +2605,9 @@ fn without_the_mark_of_a_restore_a_owner_follows_its_priority() {
 #[test]
 fn a_owner_that_waits_stays_behind_each_owner_that_does_not_wait() {
     let mut s = Sim::new();
-    let (backup, _) = s.provider("backup");
-    let (primary, _) = s.provider("primary");
-    let (third, _) = s.provider("third");
+    let (backup, _) = s.join("backup");
+    let (primary, _) = s.join("primary");
+    let (third, _) = s.join("third");
     s.first(backup, 5, true);
     s.again(primary, 10, false);
     s.owner(primary, false);
@@ -2635,7 +2623,7 @@ fn a_owner_that_waits_stays_behind_each_owner_that_does_not_wait() {
     s.owner(primary, true);
     assert!(s.owns(primary));
     // it does not wait again: a first owner registration with a lower priority stays behind it
-    let (low, _) = s.provider("low");
+    let (low, _) = s.join("low");
     s.first(low, 9, true);
     s.owner(low, false);
     assert!(s.owns(primary));
@@ -2646,8 +2634,8 @@ fn a_hub_that_started_a_short_time_ago_follows_the_priority_of_each_owner() {
     // Each peer connects again after the hub starts. The order of the connections does
     // not decide the owner then.
     let mut s = Sim::young(500);
-    let (backup, _) = s.provider("backup");
-    let (primary, _) = s.provider("primary");
+    let (backup, _) = s.join("backup");
+    let (primary, _) = s.join("primary");
     s.again(backup, 5, false);
     s.none(backup);
     s.again(primary, 10, false);
@@ -2659,8 +2647,8 @@ fn a_hub_that_started_a_short_time_ago_follows_the_priority_of_each_owner() {
 #[test]
 fn after_the_time_of_its_start_a_hub_lets_a_owner_wait() {
     let mut s = Sim::young(500);
-    let (backup, _) = s.provider("backup");
-    let (primary, _) = s.provider("primary");
+    let (backup, _) = s.join("backup");
+    let (primary, _) = s.join("primary");
     s.again(backup, 5, false);
     s.advance(501);
     s.again(primary, 10, false);
@@ -2673,8 +2661,8 @@ fn after_the_time_of_its_start_a_hub_lets_a_owner_wait() {
 #[test]
 fn the_first_owner_made_again_at_a_hub_without_owners_is_the_owner() {
     let mut s = Sim::new();
-    let (backup, _) = s.provider("backup");
-    let (primary, _) = s.provider("primary");
+    let (backup, _) = s.join("backup");
+    let (primary, _) = s.join("primary");
     s.again(backup, 5, false);
     s.none(backup);
     // the one that comes later waits, also with the higher priority
@@ -2709,8 +2697,8 @@ fn measure_owner_check_cost() {
     use std::time::Instant;
     for owner_regs in [10usize, 100, 1_000, 10_000] {
         let mut s = Sim::new();
-        let (p1, _) = s.provider("p1");
-        let (p2, _) = s.provider("p2");
+        let (p1, _) = s.join("p1");
+        let (p2, _) = s.join("p2");
         s.add_owner(p1, 1, "/ports", 0, OnLost::Stale);
         s.ack_ok(p1, 1);
         for i in 0..owner_regs {
@@ -2772,7 +2760,7 @@ fn measure_owner_check_cost() {
 #[test]
 fn of_two_parts_of_other_owners_only_the_changed_one_is_refused_or_put_back() {
     let (mut s, p1, _, ui) = nested();
-    let (p3, _) = s.provider("p3");
+    let (p3, _) = s.join("p3");
     s.add_owner(p3, 1, "/a/c", 0, OnLost::Stale);
     s.ack_ok(p3, 1);
     s.write(p3, None, "/a/c/k", "7");
@@ -2908,8 +2896,8 @@ fn a_subscription_gets_no_subset_if_it_does_not_ask_or_if_there_is_no_schema() {
     s.none(ui);
     // a datastore without a schema
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (ui, _) = s.consumer("ui");
+    let (p, _) = s.join("p");
+    let (ui, _) = s.join("ui");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, None, "/a/x", "1");
@@ -2937,7 +2925,7 @@ fn wide() -> String {
 fn a_subset_that_is_too_large_for_one_message_comes_in_parts() {
     let mut s = Sim::with(HubConfig::default());
     s.hub = try_hub_of(&wide()).unwrap();
-    let (large, _) = s.consumer("large");
+    let (large, _) = s.join("large");
     s.ask(large, Some(3), subscribe_with_schema("/**", Some("true")));
     s.ack_ok(large, 3);
     let (digest, whole) = s.schema(large, 3);
@@ -2945,7 +2933,7 @@ fn a_subset_that_is_too_large_for_one_message_comes_in_parts() {
         panic!("no nodes");
     };
     // a peer that reads only small messages gets the same nodes in parts
-    let (small, _) = s.join_with("small", &[Role::Consumer], 1024);
+    let (small, _) = s.join_with("small", 1024);
     s.ask(small, Some(4), subscribe_with_schema("/**", Some("true")));
     s.ack_ok(small, 4);
     let (mut all, mut parts) = (Vec::new(), 0);
@@ -2990,7 +2978,7 @@ fn a_subset_that_is_too_large_for_one_message_comes_in_parts() {
         "{end:?}"
     );
     // the peer that has the subset gets the digest only, as before
-    let (again, _) = s.join_with("again", &[Role::Consumer], 1024);
+    let (again, _) = s.join_with("again", 1024);
     s.ask(again, Some(5), subscribe_with_schema("/**", Some(&digest)));
     s.ack_ok(again, 5);
     assert_eq!(s.schema(again, 5), (digest, None));
@@ -3007,7 +2995,7 @@ fn a_subset_whose_parts_are_more_than_half_the_send_queue_is_not_sent() {
     );
     let mut s = Sim::with(HubConfig::default());
     s.hub = try_hub_with(&module, 1024).unwrap();
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     s.ask(ui, Some(3), subscribe_with_schema("/**", Some("true")));
     s.ack_ok(ui, 3);
     // no part of the subset: the subscription works without it (the datastore is empty)
@@ -3027,7 +3015,7 @@ fn a_subset_whose_parts_are_more_than_half_the_send_queue_is_not_sent() {
     // a hub with a larger send queue sends it
     let mut s = Sim::with(HubConfig::default());
     s.hub = try_hub_with(&module, 64 * 1024).unwrap();
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     s.ask(ui, Some(3), subscribe_with_schema("/**", Some("true")));
     s.ack_ok(ui, 3);
     assert!(s.schema(ui, 3).1.is_some());
@@ -3036,7 +3024,7 @@ fn a_subset_whose_parts_are_more_than_half_the_send_queue_is_not_sent() {
 #[test]
 fn a_subset_with_a_node_that_is_too_large_for_one_message_is_not_sent() {
     let (mut s, _fan, _, _) = ops_with(256);
-    let (ui, _) = s.consumer("small");
+    let (ui, _) = s.join("small");
     // the subset of one leaf fits
     s.ask(
         ui,
@@ -3062,7 +3050,7 @@ fn a_subset_with_a_node_that_is_too_large_for_one_message_is_not_sent() {
 fn hub_of(module: &str) -> (Sim, u64) {
     let mut s = Sim::with(HubConfig::default());
     s.hub = try_hub_of(module).unwrap();
-    let (ui, _) = s.consumer("ui");
+    let (ui, _) = s.join("ui");
     (s, ui)
 }
 
@@ -3224,10 +3212,10 @@ fn measure_codec_share() {
         ("31 KB edit, 4 subscribers", "/a/ports", large, 200, 4),
     ] {
         let mut s = Sim::new();
-        let (p, _) = s.provider("p");
+        let (p, _) = s.join("p");
         s.add_owner(p, 1, "/a", 0, OnLost::Stale);
         for i in 0..subscribers {
-            let (ui, _) = s.consumer("ui");
+            let (ui, _) = s.join("ui");
             s.subscribe(ui, 100 + i, "/**");
         }
         s.inbox.clear();
@@ -3362,7 +3350,7 @@ fn library_sim(schemas: &[LibSchema<'_>], datastores: &[(&str, Option<&str>)]) -
     };
     let mut s = Sim::with(HubConfig::default());
     s.hub = Hub::with_schemas(cfg, &sets).unwrap();
-    let (c, _) = s.consumer("ui");
+    let (c, _) = s.join("ui");
     (s, c)
 }
 
@@ -3722,8 +3710,8 @@ fn with_before_a_merge_below_a_replace_keeps_the_old_data() {
 #[test]
 fn with_before_a_merge_below_a_replace_keeps_the_data_of_another_owner() {
     let mut s = Sim::new();
-    let (p, _) = s.provider("p");
-    let (q, _) = s.provider("q");
+    let (p, _) = s.join("p");
+    let (q, _) = s.join("q");
     s.add_owner(p, 1, "/a", 0, OnLost::Stale);
     s.ack_ok(p, 1);
     s.write(p, Some(2), "/a", "x: 1\nc: {m: 1}");

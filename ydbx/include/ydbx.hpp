@@ -119,8 +119,6 @@ enum class RequestKind {
 };
 
 struct Options {
-    bool provider = true;
-    bool consumer = true;
     std::chrono::milliseconds lease{0}; // 0: the hub decides
     std::chrono::milliseconds connect_timeout{5000};
     std::size_t max_frame = 0; // 0: 16 MiB
@@ -167,7 +165,6 @@ struct Datastore {
 
 struct PeerSummary {
     std::string id, name;
-    std::vector<std::string> roles;
     std::string transport;
     std::map<std::string, std::string> info;
 };
@@ -307,7 +304,7 @@ inline std::vector<PeerSummary> peers(const ydbx_peers &found) {
     std::vector<PeerSummary> list;
     for (std::size_t i = 0; i < found.count; i++) {
         const ydbx_peer_summary &p = found.items[i];
-        PeerSummary s{p.id, p.name, {p.roles, p.roles + p.role_count}, p.transport, {}};
+        PeerSummary s{p.id, p.name, p.transport, {}};
         for (std::size_t k = 0; k < p.info_count; k++)
             s.info.emplace(p.info[k].name, p.info[k].value);
         list.push_back(std::move(s));
@@ -481,8 +478,6 @@ public:
         state_->owner = this;
         ydbx_options o;
         ydbx_options_init(&o, detail::c(name));
-        o.provider = options.provider;
-        o.consumer = options.consumer;
         o.lease_ms = static_cast<std::uint64_t>(options.lease.count());
         o.connect_timeout_ms = static_cast<std::uint32_t>(options.connect_timeout.count());
         o.max_frame = options.max_frame;

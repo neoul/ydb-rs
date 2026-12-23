@@ -23,7 +23,7 @@ use super::hub::path;
 use super::local::{Local, Refused};
 use super::message::{Code, Message, Notice, Reply};
 use super::op::{self, Ack, Change, EditKind, LostMark, OnLost, Operation, OwnerState};
-use super::session::{Hello, Range, Role, Session};
+use super::session::{Hello, Range, Session};
 use super::transport::{self, Channel, Limits, Queued};
 use super::wire::{self, Value};
 use crate::error::ErrorDetail;
@@ -36,10 +36,6 @@ use crate::{Edit, EditOp};
 pub struct PeerOptions {
     /// The name of the peer; several peers may share it.
     pub name: String,
-    /// The peer owns data and answers requests.
-    pub provider: bool,
-    /// The peer reads state and sends requests.
-    pub consumer: bool,
     /// The lease the peer asks for; the hub may change it.
     pub lease_ms: Option<u64>,
     /// How long to wait for the hub's `welcome`.
@@ -57,12 +53,10 @@ pub struct PeerOptions {
 }
 
 impl PeerOptions {
-    /// A provider and consumer called `name`.
+    /// A peer called `name`.
     pub fn new(name: impl Into<String>) -> PeerOptions {
         PeerOptions {
             name: name.into(),
-            provider: true,
-            consumer: true,
             lease_ms: None,
             connect_timeout: Duration::from_secs(5),
             max_frame: STANDARD_MAX_FRAME,
@@ -138,8 +132,6 @@ pub struct PeerSummary {
     pub id: String,
     /// The name the peer chose.
     pub name: String,
-    /// `provider` and/or `consumer`.
-    pub roles: Vec<String>,
     /// `unix`, `unix-abstract` or `tcp`.
     pub transport: String,
     /// What the transport knows: `address`, and `pid`, `uid`, `gid` for Unix sockets.
@@ -895,17 +887,9 @@ impl Peer {
     }
 
     fn hello(&mut self) -> Result<()> {
-        let mut roles = Vec::new();
-        if self.opts.provider {
-            roles.push(Role::Provider);
-        }
-        if self.opts.consumer {
-            roles.push(Role::Consumer);
-        }
         let hello = Hello {
             proto: Range { min: 1, max: 1 },
             name: self.opts.name.clone(),
-            roles,
             codecs: vec!["yaml".into()],
             lease_ms: self.opts.lease_ms,
             max_frame: self.opts.max_frame,
@@ -2437,15 +2421,6 @@ fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, Re
         .map(|p| PeerSummary {
             id: s(p, "id"),
             name: s(p, "name"),
-            roles: p
-                .get("roles")
-                .and_then(Value::as_list)
-                .map(|l| {
-                    l.iter()
-                        .filter_map(|r| r.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default(),
             transport: s(p, "transport"),
             info: match p.get("info") {
                 Some(Value::Map(i)) => i

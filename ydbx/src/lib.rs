@@ -244,8 +244,6 @@ pub unsafe extern "C" fn ydbx_options_init(opts: *mut ydbx_options, name: *const
     if let Some(o) = opts.as_mut() {
         *o = ydbx_options {
             name,
-            provider: 1,
-            consumer: 1,
             lease_ms: 0,
             connect_timeout_ms: 0,
             max_frame: 0,
@@ -267,8 +265,6 @@ pub unsafe extern "C" fn ydbx_connect(
         let mut o = PeerOptions::new("ydbx");
         if let Some(c) = opts.as_ref() {
             o.name = text(c.name, "name")?.to_owned();
-            o.provider = c.provider != 0;
-            o.consumer = c.consumer != 0;
             o.lease_ms = (c.lease_ms != 0).then_some(c.lease_ms);
             if c.connect_timeout_ms != 0 {
                 o.connect_timeout = Duration::from_millis(c.connect_timeout_ms.into());

@@ -327,36 +327,28 @@ pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {
 }
 
 /// The arrays of a list of peers.
-pub(crate) type PeerItems = (
-    Vec<ydbx_peer_summary>,
-    Vec<(Vec<*const c_char>, Vec<ydbx_pair>)>,
-);
+pub(crate) type PeerItems = (Vec<ydbx_peer_summary>, Vec<Vec<ydbx_pair>>);
 
 pub(crate) fn peers(list: &[PeerSummary]) -> *mut ydbx_peers {
     let mut a = Arena::default();
-    let parts: Vec<(Vec<*const c_char>, Vec<ydbx_pair>)> = list
+    let parts: Vec<Vec<ydbx_pair>> = list
         .iter()
         .map(|p| {
-            let roles = p.roles.iter().map(|r| a.text(r)).collect();
-            let info = p
-                .info
+            p.info
                 .iter()
                 .map(|(n, v)| ydbx_pair {
                     name: a.text(n),
                     value: a.text(v),
                 })
-                .collect();
-            (roles, info)
+                .collect()
         })
         .collect();
     let items: Vec<_> = list
         .iter()
         .zip(&parts)
-        .map(|(p, (roles, info))| ydbx_peer_summary {
+        .map(|(p, info)| ydbx_peer_summary {
             id: a.text(&p.id),
             name: a.text(&p.name),
-            roles: roles.as_ptr(),
-            role_count: roles.len(),
             transport: a.text(&p.transport),
             info: info.as_ptr(),
             info_count: info.len(),

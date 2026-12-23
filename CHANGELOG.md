@@ -495,6 +495,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Removed
 
+- **The roles of the handshake** (docs/ipc-design.md). `hello` has no `roles`, and each peer can
+  register as an owner. Before, an owner needed the role `provider`, and the answer was
+  `denied` without it. Gone with it: `provider` and `consumer` of `PeerOptions` and of
+  `ydbx_options`, `roles` of `PeerSummary` and `roles` and `role_count` of
+  `ydbx_peer_summary`, the same fields in C++, Python, Go (`NoProvider`, `NoConsumer`,
+  `Roles`) and Node, and the roles column of `ypeer find`.
+
 - **The operations `claim`, `unclaim`, `subscribe` and `unsubscribe`.** The hub answers
   `unknown_op`. `register` and `unregister` replace them. Also removed: `Peer::claim`,
   `claim_with`, `claim_refresh`, `claim_refresh_with`, `unclaim`, `subscribe`, `unsubscribe`,
