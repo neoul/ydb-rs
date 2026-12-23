@@ -107,6 +107,68 @@ Approaches for a change of more than one node:
 
 The owner chose T (2026-12-23).
 
+## One tree for an owner
+
+Not built. The owner decided this on 2026-12-24: "an `apply` gets a part of the tree from the
+root, not a value for each path. Then the owner sees the data that it needs." And: "all the
+paths of the registration."
+
+Now a request has one entry for each node that changes, each with its path. An owner of
+`/a/c` and `/b/d` gets this for a change of `x`:
+
+```yaml
+op: apply
+contents:
+  - {path: /a/c, old: {x: 1}, new: {x: 2}}
+```
+
+With one tree, it gets this:
+
+```yaml
+op: apply
+old: {a: {c: {x: 1}}, b: {d: 5}}
+new: {a: {c: {x: 2}}, b: {d: 5}}
+```
+
+| | What `old` and `new` have | Good | Bad |
+|---|---|---|---|
+| now | one entry for each node that changes | small requests | the owner puts the parts together by their paths. It does not see a node of its paths that stays. |
+| U | one tree with the nodes that change | small requests, one tree | the owner does not see a node of its paths that stays |
+| **V** | one tree with all nodes of the paths of the registration | the owner sees all its data in one tree, before and after | an owner with a pattern gets each entry two times for a change of one entry |
+| W | V for a path without a pattern, U for a path with a pattern | smaller requests for a pattern | two rules |
+
+The owner chose V (2026-12-24).
+
+Rules:
+
+- `check` and `apply` have `old` and `new`. `contents` goes away.
+- `old` is the content of the datastore before the change, from the root, with the nodes of
+  the paths of the registration only. `new` is the same for the content after the change.
+- A node of a path has all below it, as now.
+- The tree has the nodes above a node of a path: the containers, and the list entries with
+  their keys. It has no other member of them.
+- A path with a pattern gives each node that it matches, also the nodes that stay.
+- `old` is missing if no node of the paths had content. `new` is missing if none has content
+  after the change.
+- An owner takes part if its two trees are not equal.
+- To take a change back, the hub sends `apply` with `old` and `new` the other way, as now.
+- The tags and the names of the modules are as now ([ipc-design.md](ipc-design.md)).
+- The order of `apply` uses the differences of the two trees
+  ([write-rule-design.md](write-rule-design.md)). It does not change.
+- The library gives the program the two trees and the list of their differences. The paths of
+  the list start at the root, as now.
+
+My calls, for the owner to change:
+
+- The event of the library has no `path` of its own: the trees start at the root.
+- libydbx: the event has `old_yaml` and `new_yaml`. The array `contents` goes away. The ABI
+  version goes from 12 to 13. The four packages change in the same way.
+- An owner that wants a small request for a list registers the entries that it handles, or
+  the leaves, as now.
+
+What this costs: an owner of `/ifs/if[name=*]` gets all entries in `old` and in `new` for a
+change of one entry. Now it gets that one entry. The time and the size are not measured.
+
 ## What the hub does for one change
 
 No message shows this to a client.
@@ -137,6 +199,7 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 
 ## Remaining work
 
+- "One tree for an owner" is not built.
 - An owner of a large container or list gets all of its content two times for a change of one
   leaf. The owner avoids this with paths to the nodes that it handles. The cost is not measured.
 - The contents of one request must fit into the largest message of the owner. If they do
