@@ -199,13 +199,17 @@ Read (same commit): in `ynode.c` `struct _yhook`, `yhook_register`, `yhook_func_
   suppressed hook of an upper node. It gets the operation and the base node only.
 - **A hook cannot refuse.** The functions return `void`. For a create and a replace the new
   node is in the tree before the hook runs.
+- **Each process has its own hooks.** A hook is on a node of the data block of one process.
+  A change from a remote goes into the local data block and runs the hooks there (section 3).
+  So two processes with a hook at the same path each get the change (owner, 2026-12-24). The
+  rule "only the nearest hook" is for the hooks of one process.
 
 ### Compared with ydb-rs
 
 | | original | ydb-rs today |
 |---|---|---|
-| Who gets a change | the nearest hook only: the node, or else the first node above with a hook | each owner with `check` or `apply` whose path has the node, without the part of a more exact owner ([write-rule-design.md](write-rule-design.md)) |
-| How many functions for one node | one | one or more |
+| Who gets a change | in each process, the nearest hook: the node, or else the first node above with a hook | each owner with `check` or `apply` whose path has the node ([write-rule-design.md](write-rule-design.md)) |
+| How many functions for one node | one in each process | one or more |
 | Calls for one edit | one for each node that changes, or one at the end with `suppressed` | one request for each registration, with the old and the new content |
 | Order between an upper and a lower hook | create and replace: upper first. Delete: lower first. Suppressed: lower first | the order of `priority` ([transaction-design.md](transaction-design.md)) |
 | Refusal | not possible | `check`, and an error of `apply` takes the change back |

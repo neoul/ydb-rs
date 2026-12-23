@@ -4,6 +4,9 @@ Status: the owner decided the direction on 2026-12-23. All steps of "Order of
 the work" are built. The setting `write_permission` of a datastore is gone. This document says what is in
 its place. The decisions that the owner did not make are marked "my call".
 
+"More than one owner of a node" is a decision of 2026-12-24. It is not built. Where it
+differs from the sections before it, those sections tell what the code does now.
+
 ## Intent
 
 A datastore has no setting `write_permission`. A registration says who is
@@ -97,6 +100,77 @@ With a schema, the kind of the node decides what its owner does.
   owner without them is the only writer there. All other paths are open.
 - A program that has state and configuration in a datastore without a schema registers them
   at different paths.
+
+## More than one owner of a node
+
+Not built. The owner decided this on 2026-12-24, after a look at the original libydb
+([original-libydb.md](original-libydb.md), section 4). There each process has its own hooks,
+so two processes with a hook at the same path each get a change.
+
+The reason: `check` and `apply` examine and handle a change. Two programs can do that for one
+node, and they do not conflict. The rule "one node has one owner" made the hub cut the
+content of an owner, and each cut made a case in which no owner got a part.
+
+| Function | With more than one registration that has the node |
+|---|---|
+| `check`, `apply` | each registration gets the change. The hub cuts no part out of a content. |
+| a write of state | each owner with the most exact path at the node or above it writes |
+| `refresh` | each of these owners with `refresh` gets the request (my call) |
+| `on_lost` | when the last of these owners is lost (my call) |
+| `call` | one registration only. See below. |
+
+Rules:
+
+1. A change goes to each registration with `check` or `apply` whose path has a node that
+   changes. A registration that waits and the peer of the change take no part, as now. If
+   `ifd` has `/ifs/if[name=*]` and `ospfd` has `/ifs/if[name=*]/ospf`, a change of the cost of
+   OSPF goes to the two: `ifd` gets the entry, and `ospfd` gets the `ospf` part. A program
+   that does not want a part registers the nodes that it handles.
+2. Registrations of different groups can have the same path. Before, the second one was
+   `denied`. In one group, the first peer is active and the others wait, as now ("Groups").
+3. The order of `apply` is the order of `priority` (owner, 2026-12-24). The hub cannot find
+   the order in the schema: a `leafref` says that a node must be there, not which program
+   handles its change first. The default `priority` is 0, so by default each owner gets
+   `apply` at the same time. `check` goes to each owner at the same time, as now.
+4. A removal has the opposite order (owner, 2026-12-24). The base comes first when nodes are
+   made, and last when they go away.
+   - An owner removes if each node of its request goes away: no content has `new`.
+   - First the owners that remove get `apply`, the lowest `priority` first.
+   - Then the other owners get `apply`, the highest `priority` first.
+   - Owners with the same `priority` in one of the two parts get `apply` at the same time.
+   - An owner gets one `check` and one `apply` for one change, as now.
+   - The hub takes a change back in the opposite order of the `apply` requests.
+5. Only one registration with `call` in `handles` can have a path (owner, 2026-12-24). A
+   second one of a different group is refused. A `call` has one answer, so it goes to one
+   owner: the one with `call` and the most exact path, as now.
+
+Example for rule 4. `vland` has the VLANs with `priority: 10`. `ifd` has the interfaces with
+`priority: 5`. A change makes VLAN 20 and its interface: `vland` gets `apply`, then `ifd`. A
+change removes the two: `ifd` gets `apply`, then `vland`.
+
+Limits that the owner accepted:
+
+- If one owner removes a node and makes a different node in one change, its request has
+  the two, and it is in the second part. The order of its removal is not kept.
+- "Goes away" depends on the path of the registration. For the removal of one interface, an
+  owner of `/ifs/if[name=*]` removes: the entry goes away. An owner of `/ifs` does not: the
+  list stays, with one entry less. A program that needs the order registers the entries.
+- Two owners that write the same state node write one after the other. The last value stays.
+  The hub does not know which owner wrote a node. So the state of an owner that is lost stays
+  without a mark while another owner of the same path is there. A program that needs the
+  mark registers a path of its own.
+
+My calls, for the owner to change:
+
+- Without a schema, a path is open for the other peers if one of its owners has `check` or
+  `apply`.
+- If the owners of a path have different `on_lost`, the hub uses that of the owner that is
+  lost last.
+- The error for a second registration with `call` is `denied`, as for the group rule now.
+- A `get` waits for the answer of each owner that gets `refresh`.
+
+What goes away in the code: the cut of the content of an owner above, and the rule that one
+path has the registrations of one group only.
 
 ## Watch the data of a different owner
 
@@ -291,6 +365,7 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 ## Remaining work
 
+- "More than one owner of a node" is not built.
 - With a schema, an owner above gets also the state of a more exact owner without `check`
   and `apply`, if one entry of an edit has that state and configuration.
 - An owner with a pattern gets the content of a node that a fixed path of another owner
