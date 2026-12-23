@@ -133,28 +133,46 @@ Rules:
    handles its change first. The default `priority` is 0, so by default each owner gets
    `apply` at the same time. `check` goes to each owner at the same time, as now.
 4. A removal has the opposite order (owner, 2026-12-24). The base comes first when nodes are
-   made, and last when they go away.
-   - An owner removes if each node of its request goes away: no content has `new`.
-   - First the owners that remove get `apply`, the lowest `priority` first.
-   - Then the other owners get `apply`, the highest `priority` first.
-   - Owners with the same `priority` in one of the two parts get `apply` at the same time.
-   - An owner gets one `check` and one `apply` for one change, as now.
+   made, and last when they go away. The hub finds the order from the old and the new
+   content, not from the kinds of the entries of the `edit`:
+   - The removed nodes are the leaves and the values of leaf-lists that the old content has
+     and the new content does not have.
+   - The written nodes are the leaves and the values of leaf-lists of the new content that
+     are new or that have another value.
+   - A container without a leaf counts as a leaf: a presence container, and an empty mapping
+     in a datastore without a schema.
+   - A registration matches a node if one of its paths is the path of the node or the first
+     part of it.
+   - A registration that matches a written node writes. Its key is its `priority`.
+   - A registration that matches removed nodes only removes. Its key is its `priority` with
+     the opposite sign.
+   - A registration that matches no node gets no request.
+   - The owners get `apply` in the order of the key, the highest first. Owners with the same
+     key get `apply` at the same time.
+   - An owner gets one `check` and one `apply` for one change, as now. The request has the
+     old and the new content of each node of its paths that changes, as now.
    - The hub takes a change back in the opposite order of the `apply` requests.
 5. Only one registration with `call` in `handles` can have a path (owner, 2026-12-24). A
    second one of a different group is refused. A `call` has one answer, so it goes to one
    owner: the one with `call` and the most exact path, as now.
 
 Example for rule 4. `vland` has the VLANs with `priority: 10`. `ifd` has the interfaces with
-`priority: 5`. A change makes VLAN 20 and its interface: `vland` gets `apply`, then `ifd`. A
-change removes the two: `ifd` gets `apply`, then `vland`.
+`priority: 5`. `ospfd` has `/ifs/if[name=*]/ospf` with `priority: 3`.
+
+| The change | Keys | Order of `apply` |
+|---|---|---|
+| makes VLAN 20 and the interface `e5` | `vland` 10, `ifd` 5 | `vland`, then `ifd` |
+| removes VLAN 20 and `e5` | `ifd` -5, `vland` -10 | `ifd`, then `vland` |
+| removes the `ospf` part of `e0` | `ospfd` -3, `ifd` -5 | `ospfd`, then `ifd` |
+| changes the MTU of `e0` and removes its `ospf` part | `ifd` 5, `ospfd` -3 | `ifd`, then `ospfd` |
+
+With a `priority` above 0, the owners that write come before the owners that remove. A
+`priority` below 0 gives the opposite.
 
 Limits that the owner accepted:
 
-- If one owner removes a node and makes a different node in one change, its request has
-  the two, and it is in the second part. The order of its removal is not kept.
-- "Goes away" depends on the path of the registration. For the removal of one interface, an
-  owner of `/ifs/if[name=*]` removes: the entry goes away. An owner of `/ifs` does not: the
-  list stays, with one entry less. A program that needs the order registers the entries.
+- If a registration matches written nodes and removed nodes in one change, it writes. The
+  order of its removal is not kept.
 - Two owners that write the same state node write one after the other. The last value stays.
   The hub does not know which owner wrote a node. So the state of an owner that is lost stays
   without a mark while another owner of the same path is there. A program that needs the
