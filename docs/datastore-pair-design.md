@@ -2,7 +2,7 @@
 
 Status: approved and built on 2026-12-13. The owner asked for an option and chose approach A.
 One detail of approach A changed before the approval (see "What XPath reads"). "The combined
-datastore" is a proposal of 2026-12-21 and is not built.
+datastore" is a proposal and is not built.
 
 Sources: RFC 8342 §5 and §6, RFC 7950 §6.4.1 (`docs/standards/`). Not read for this
 document: RFC 8342 §7, RFC 8526, RFC 8527.
@@ -93,30 +93,46 @@ it applied.
 
 ## The combined datastore
 
-Status: a proposal (2026-12-21). The owner asked for this text and did not confirm it. Not built.
+Status: a proposal. The first text is of 2026-12-21. This text is of 2026-12-23, after owners in
+an `any` datastore and owners with patterns were built. The owner did not confirm it. Not built.
 
-Today a management daemon and a provider cannot write the same datastore. In an `owner`
-datastore only the owner of a path writes, so `netconfd` cannot write the configuration. In an
-`any` datastore an owner examines and applies the configuration, but it has no data of its own
-([any-datastore-design.md](any-datastore-design.md)). So a daemon cannot own its state. The
-arrangement with one datastore thus works only without a management daemon.
+### What the hub does today
 
-The proposal is one rule: **state always has an owner, and `write_permission` tells who writes
-the configuration.** In a datastore with a schema, a rule follows the kind of the node. It does
-not follow the datastore.
+`write_permission` is a setting of a datastore. It decides more than who writes.
+
+| | `owner` datastore | `any` datastore |
+|---|---|---|
+| who sends an `edit` | the owner of the path | each permitted peer, but see the lock |
+| owners of one path | one owner. The others are behind it or wait. | each one takes part, in the order of `priority` |
+| what an owner does | writes the data, answers `call` and `refresh` | answers `call`, and with a schema `check` and `apply` |
+| the owner is lost | `on_lost`: the data is marked stale or removed | nothing. The data stays. |
+| `event`, `refresh`, `on_lost`, `preempt: false` | yes | `bad_value` |
+| an owner with a pattern or more than one path | `bad_value` | yes, with a schema |
+| a second owner of a path and a `call` | takes no part | takes part |
+
+So a management daemon and a provider cannot use the same datastore. In an `owner` datastore,
+`netconfd` cannot write the configuration. In an `any` datastore, a daemon cannot write state
+of its own, and nobody marks its data when it is lost. The arrangement with one datastore thus
+works only without a management daemon.
+
+### The rule
+
+**State always has an owner. `write_permission` tells who writes the configuration.** In a
+datastore with a schema, a rule follows the kind of the node. It does not follow the datastore.
 
 | Rule | `config true` node | `config false` node |
 |---|---|---|
 | who writes | `any`: each permitted peer. `owner`: the owner of the path. | the owner of the path |
+| owners of one path | `any`: each one takes part in `check` and `apply`. `owner`: one owner. | one owner: the highest `priority`. The others are behind it. |
 | lock | yes | no. A lock of a client must not stop the state of a daemon. |
 | checks | those of `validate` | syntax only (RFC 8342 §5.3) |
-| `check` and `apply` of the consumers | yes | no |
+| `check` and `apply` | yes | no |
 | saved data and version | yes | as `persist_content` says. No change of the version. |
 | the writer is lost | the data stays | `on_lost` of the owner |
+| `refresh` | no | yes |
 
-`check` and `apply` are in
-[change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
-of ydb-stack.
+`call` and `event` are not data of a node. An action or a notification of the schema has an
+owner in each arrangement.
 
 The three arrangements use the settings that exist:
 
@@ -126,23 +142,33 @@ The three arrangements use the settings that exist:
 | `running` | `write_permission=any`, `content=config` | clients | none |
 | `operational` | `write_permission=owner` | providers: the values in use | providers |
 
-- A datastore without a schema has no kinds of nodes. Its `write_permission` is for all nodes,
-  as now.
-- A combined datastore accepts `register` with the role `owner`, `event`, `call` and `refresh`.
-  An owner registration gives its peer the state nodes below its path. Each peer writes the
-  configuration nodes there, the owner too.
-- An edit of a client that has a state node in its payload fails, as in a datastore with
-  `content=config`.
+`running` and `operational` do not change. Only the first row is new: today it is an `any`
+datastore where an edit of a state node has no rule.
+
+### What changes in a combined datastore
+
+- An owner registration means two things at the same time. For the configuration nodes below
+  its path, the owner takes part in `check` and `apply`, if it has them in `handles`. For the
+  state nodes below its path, the owner with the highest `priority` writes them. The table "More
+  than one owner of a path" of [register-design.md](register-design.md) has this.
+- `on_lost`, `refresh`, `refresh_ms`, `preempt: false` and `restore` are accepted. They are for
+  the state nodes of the path. `event` is accepted.
+- An edit of a client that writes a state node fails, as in a datastore with `content=config`.
+  An edit of a peer that is not the owner fails for a state node with `not_owner`.
 - The rule of [write-ownership-design.md](write-ownership-design.md) gets one more border. For a
   client, the state nodes below its path are a foreign part: `replace` and `delete` of an
   interface keep the state of that interface. For a provider, the configuration nodes below its
   path are a foreign part.
+- An owner with a pattern or with more than one path writes the state nodes that its paths
+  match. This is step 3 of [register-design.md](register-design.md). It is one piece of code
+  for the combined datastore and for `operational`: the path that is the most exact owns a
+  state node.
 - `get` gets a field `content` with `all`, `config` or `state`. NETCONF `<get-config>`, gNMI `Get`
   with a `type` and RESTCONF `content` use it ([datastores.md](datastores.md), section 3).
 - `Peer::config_datastore` gives the datastore itself. So a program has one code path for the
   combined datastore and for the two datastores.
 
-Limits of the combined datastore:
+### Limits
 
 - A node has one value. A device that uses `mtu` 1500 while the configuration says 9000 cannot
   show both. The schema then needs a state node of its own for the value in use, as the `config`
@@ -153,14 +179,39 @@ Limits of the combined datastore:
 - A candidate needs `content=config` in its `commit_to`. So a combined datastore has no candidate
   at first.
 
+### Decisions for the owner
+
+Three decisions are open. Step 3 of [register-design.md](register-design.md) waits for the
+first one.
+
+**1. What decides who writes a node.**
+
+| | Rule | For | Against |
+|---|---|---|---|
+| **A (proposed)** | the kind of the node, in a datastore with a schema | one datastore works with a management daemon. Step 3 is built one time. | the write check reads the schema for each node of an edit |
+| B | the datastore, as now | no change of the write check | one datastore for configuration and state stays not possible with a management daemon. Step 3 is only for `owner` datastores. |
+
+**2. A datastore without a schema.** It has no kinds of nodes.
+
+| | Rule | For | Against |
+|---|---|---|---|
+| **A (proposed)** | `write_permission` is for all nodes, as now | the tests and a hub without YANG work as now | two behaviors of one setting: with a schema and without one |
+| B | `write_permission=any` needs a schema | one behavior | a hub without YANG has only `owner` datastores. Each peer must own what it writes. |
+
+**3. The setting `write_permission`.** It cannot go away: `operational` needs `owner` for its
+configuration nodes, because the providers write the values in use there.
+
+| | Rule | For | Against |
+|---|---|---|---|
+| **A (proposed)** | keep the name and the values `owner` and `any`. The documents say: who writes the configuration nodes. | no change of `welcome`, `DatastoreSpec`, libydbx and the bindings | the name does not say "configuration" |
+| B | a new name, for example `config_writer: owner \| any` | the name says what it decides | a change in each layer and in ydb-netconf, for a name only |
+
 ## Remaining work
 
-- The name of the setting `write_permission`. An `any` datastore has owners now, so the name
-  tells only who can send an `edit`. The owner decides the name with the combined datastore
-  (2026-12-22).
-- The combined datastore: all of it. Open points: `create` and `delete` of a list entry that has
-  only state, the form of the owner registration of a path that has no state node, and a candidate
-  for a combined datastore.
+- The combined datastore: all of it. "Decisions for the owner" has the three decisions that
+  come first. Open points after them: `create` and `delete` of a list entry that has only state,
+  the form of the owner registration of a path that has no state node, and a candidate for a
+  combined datastore.
 - The origin of an entry (RFC 8342 §5.3.4) in one datastore. With two datastores the
   configuration datastore has no entry that a state write made.
 - `netconfd` must define which datastore `<get>` and `<get-config>` read.
