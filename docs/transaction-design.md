@@ -109,65 +109,83 @@ The owner chose T (2026-12-23).
 
 ## One tree for an owner
 
-Not built. The owner decided this on 2026-12-24: "an `apply` gets a part of the tree from the
-root, not a value for each path. Then the owner sees the data that it needs." And: "all the
-paths of the registration."
+Not built. The owner decided this on 2026-12-24, in three steps:
 
-Now a request has one entry for each node that changes, each with its path. An owner of
-`/a/c` and `/b/d` gets this for a change of `x`:
+1. "An `apply` gets a part of the tree from the root, not a value for each path. Then the
+   owner sees the data that it needs."
+2. The tree has all nodes of the paths of the registration, also those that stay.
+3. An owner keeps the data of its paths in its local tree by default
+   ([local-data-design.md](local-data-design.md), "The copy of an owner"). So the hub sends
+   only what changes, and the library makes the two trees.
+
+Now a request has one entry for each node that changes, each with its path and all its
+content. An owner of `/a/c` and `/b/d` gets this for a change of `x`:
 
 ```yaml
 op: apply
 contents:
-  - {path: /a/c, old: {x: 1}, new: {x: 2}}
+  - {path: /a/c, old: {x: 1, y: 7}, new: {x: 2, y: 7}}
 ```
 
-With one tree, it gets this:
+With this design the message has the differences only, and the program gets two trees:
 
 ```yaml
+# the message
 op: apply
-old: {a: {c: {x: 1}}, b: {d: 5}}
-new: {a: {c: {x: 2}}, b: {d: 5}}
+changes:
+  - {op: modified, path: /a/c/x, old: 1, new: 2}
+
+# what the library gives the program
+old: {a: {c: {x: 1, y: 7}}, b: {d: 5}}
+new: {a: {c: {x: 2, y: 7}}, b: {d: 5}}
 ```
 
-| | What `old` and `new` have | Good | Bad |
+| | What the owner gets | Good | Bad |
 |---|---|---|---|
-| now | one entry for each node that changes | small requests | the owner puts the parts together by their paths. It does not see a node of its paths that stays. |
-| U | one tree with the nodes that change | small requests, one tree | the owner does not see a node of its paths that stays |
-| **V** | one tree with all nodes of the paths of the registration | the owner sees all its data in one tree, before and after | an owner with a pattern gets each entry two times for a change of one entry |
-| W | V for a path without a pattern, U for a path with a pattern | smaller requests for a pattern | two rules |
+| now | one entry for each node that changes, with all its content | no copy in the peer | the owner puts the parts together by their paths. It does not see a node of its paths that stays. The hub copies and compares the content for each owner. |
+| U | one tree with the nodes that change, in the message | one tree | the owner does not see a node of its paths that stays |
+| V | one tree with all nodes of the paths, in the message | the owner sees all its data | an owner with a pattern gets each entry two times for a change of one entry |
+| **X** | the differences in the message. The library makes the two trees of V from the copy of the owner. | the owner sees all its data. A small message. The hub makes no content for each owner. | the peer keeps a copy of the data of its paths |
 
-The owner chose V (2026-12-24).
+The owner chose V for what the program sees, and then the copy, which gives X
+(2026-12-24).
 
-Rules:
+Rules for the message:
 
-- `check` and `apply` have `old` and `new`. `contents` goes away.
-- `old` is the content of the datastore before the change, from the root, with the nodes of
-  the paths of the registration only. `new` is the same for the content after the change.
-- A node of a path has all below it, as now.
+- `check` and `apply` have `changes`: the list of differences of the nodes of the paths of
+  the registration. `contents` goes away.
+- An entry has `op` (`created`, `modified` or `deleted`), `path`, `old` and `new`, as the list
+  of differences of the library has now. An entry is a leaf, a value of a leaf-list, an entry
+  of a list or a container with presence.
+- The hub makes the list. Now `Peer` makes it from the two contents.
+- An owner takes part if its list has one entry at least.
+- To take a change back, the hub sends `apply` with the list the other way: `created` for
+  `deleted`, and `old` for `new`.
+- The order of `apply` uses this list ([write-rule-design.md](write-rule-design.md)).
+- The form is the same for an owner with a copy and for an owner without one. The hub does
+  not know if a peer keeps a copy.
+
+Rules for the library:
+
+- The program gets the list of differences, as now.
+- With a copy, the program gets `old` and `new` too. Each is one tree from the root with all
+  nodes of the paths of the registration. `old` is the copy. `new` is the copy with the
+  list applied.
 - The tree has the nodes above a node of a path: the containers, and the list entries with
   their keys. It has no other member of them.
-- A path with a pattern gives each node that it matches, also the nodes that stay.
-- `old` is missing if no node of the paths had content. `new` is missing if none has content
-  after the change.
-- An owner takes part if its two trees are not equal.
-- To take a change back, the hub sends `apply` with `old` and `new` the other way, as now.
-- The tags and the names of the modules are as now ([ipc-design.md](ipc-design.md)).
-- The order of `apply` uses the differences of the two trees
-  ([write-rule-design.md](write-rule-design.md)). It does not change.
-- The library gives the program the two trees and the list of their differences. The paths of
-  the list start at the root, as now.
+- For an `apply` that takes a change back, `old` is the copy with the list applied, and
+  `new` is the copy.
+- The copy does not change with a `check` or an `apply`. It changes with the `change` notice
+  that the hub sends when the datastore has the change. So after a change that fails, the
+  copy is correct without more work.
+- Without a copy (`local: false`), the program gets the list only.
 
 My calls, for the owner to change:
 
 - The event of the library has no `path` of its own: the trees start at the root.
-- libydbx: the event has `old_yaml` and `new_yaml`. The array `contents` goes away. The ABI
-  version goes from 12 to 13. The four packages change in the same way.
-- An owner that wants a small request for a list registers the entries that it handles, or
-  the leaves, as now.
-
-What this costs: an owner of `/ifs/if[name=*]` gets all entries in `old` and in `new` for a
-change of one entry. Now it gets that one entry. The time and the size are not measured.
+- libydbx: the event has `old_yaml` and `new_yaml`, which are `NULL` without a copy. The
+  array `contents` goes away. The ABI version goes from 12 to 13. The four packages change
+  in the same way.
 
 ## What the hub does for one change
 

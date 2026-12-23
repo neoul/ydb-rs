@@ -138,6 +138,46 @@ changes on.
   option `reconnect` connects again and gets the content of now again
   ([reconnect-design.md](reconnect-design.md)).
 
+## The copy of an owner
+
+Not built (owner, 2026-12-24): "a path that a peer subscribes to or owns is in its local
+data." An owner registration keeps the data of its paths in the local tree by default.
+
+Why: an owner did not know the values at its paths. So each `check` and `apply` had the
+whole content of each node before and after the change, and the hub made that content for
+each owner. With a copy, the message has the differences only, and the library makes the
+two trees ([transaction-design.md](transaction-design.md), "One tree for an owner").
+
+- A registration with the role `owner` has `local` on by default, as one with the role
+  `subscriber` has.
+- `local: false` turns it off. It is for a peer that only passes the changes on, such as
+  `netconfd`, and for a program that keeps the configuration in a form of its own.
+- The copy has the nodes of the paths of the registration and all below them: the
+  configuration that clients write and the state that the owner writes.
+- The hub sends the content of now after the reply to `register`, then `synced`, then each
+  change, as for a subscription.
+- The hub sends no `check` and no `apply` to a registration before its `synced`. So the copy
+  is complete when the first request comes.
+- A `check` or an `apply` comes before the `change` of the same change. The copy is the
+  content before the change then.
+- A peer of a group that waits keeps its copy too. So the copy is current when the peer
+  becomes active.
+- `Peer::read` reads the copy.
+
+What this gives also:
+
+- An owner that registers, or that becomes active, has the configuration of its paths. Now
+  it gets no content before the first change.
+- After the peer connects again, it gets the content of now again. The program can compare
+  it with what it applied.
+
+My calls, for the owner to change:
+
+- The program gets no `Change` event for the copy of an owner registration. It gets them if
+  the registration has the role `subscriber` too.
+- The hub does not know the option. It sends the content and the changes to each owner
+  registration that asks for them, as for a subscription.
+
 ## C library and packages
 
 | | Local subscription | Local read |
@@ -176,6 +216,10 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 
 ## Remaining work
 
+- "The copy of an owner" is not built. The memory of the copies of many owners was not
+  measured. `Peer` keeps the data that an owner writes for the time after it connects again
+  ([reconnect-design.md](reconnect-design.md)). How that data and the copy become one is
+  not designed.
 - A sequence without keys above the matched data of a pattern. The peer cannot know the
   keys of its entries, so it cuts them off, and the content of now of two subscriptions
   adds its entries two times. A list that a schema or a path with a predicate made has keys.
