@@ -118,7 +118,7 @@ copies own different paths. Example: `ifd` owns `/interfaces`, and `ospfd` owns
 | `call`, `refresh` | the owner with the most exact path that handles the request |
 
 - For a change of configuration, the owner of the node that changes takes part. An owner above
-  does not get the part of a more exact owner of another group
+  does not get the part of a more exact owner of another group that has `check` or `apply`
   ([write-rule-design.md](write-rule-design.md)). For state, the owner of the deepest path
   writes.
 - If no owner handles a `call`, the answer is `no_owner`.

@@ -77,6 +77,11 @@ With a schema, the kind of the node decides what its owner does.
 - A change goes to the owner of each node that changes. An owner above a more exact owner does
   not get the part of the more exact owner (my call). If a change removes an interface, `ifd`
   gets its part and `ospfd` gets the `ospf` part, each in one `check` and one `apply`.
+- With a schema, only `check` and `apply` make an owner responsible for the configuration at
+  its path (owner, 2026-12-24). A more exact owner without the two takes no part out of the
+  content of the owner above. If `ospfd` has no `apply`, `ifd` gets the `ospf` part too.
+  Without a schema, an owner without the two is the only writer of its path, so its part is
+  not in the content of the owner above.
 - `priority` gives the order of `apply` between the owners that one change goes to. It does
   not choose between owners of one path: the group does that (my call).
 - An owner that writes a `config true` node is a client for that write. The change goes to
@@ -284,8 +289,8 @@ For each rule, one test that passes and one that fails, in the hub and through a
 - A path at which only a registration that waits exists is of no peer. The active peer of the
   same group does not write there, also when the path is below a path of its own. The owner
   decides if the active peer of a group owns each path of the group.
-- An owner with a path that has no `check` and no `apply`, below a path of an owner that has
-  them, takes its part out of the content of the upper owner. No owner examines that part.
+- With a schema, an owner above gets also the state of a more exact owner without `check`
+  and `apply`, if one entry of an edit has that state and configuration.
 - An owner with a pattern gets the content of a node that a fixed path of another owner
   names at the same depth. The two owners get the node.
 - A path of an owner to one value of a leaf-list matches no node of the content for `check`

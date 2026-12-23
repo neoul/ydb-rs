@@ -239,10 +239,14 @@ impl Hub {
         let one_form = |path: &[String]| schema.and_then(|s| canon::one_form(s, path));
         // each owner registration of the datastore: a node below a node of another owner
         // is not a part of that owner (docs/write-rule-design.md). A registration that waits
-        // owns no node.
+        // owns no node. With a schema, only `check` and `apply` make an owner responsible
+        // for the configuration at its path. Without a schema, an owner without the two is
+        // the only writer of its path.
         type Owned<'a> = (&'a str, Option<&'a str>, Vec<Vec<Pat>>);
+        let plain = schema.is_none();
         let of = self.owner_regs.all();
         let of = of.filter(|r| r.datastore == datastore && !r.waits);
+        let of = of.filter(|r| plain || r.checks || r.applies);
         let of = of.map(|r| (r.peer.as_str(), r.group.as_deref(), r.paths.clone()));
         let owned: Vec<Owned> = of.collect();
         let mut takers = Vec::new();

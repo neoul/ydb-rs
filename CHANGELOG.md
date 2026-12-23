@@ -629,6 +629,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   group. Before, the peer stayed there, and it could stop the group for all time.
 - The hub: a registration that waits takes no part out of the content of another owner in
   `check` and `apply`. Before, no owner examined that part.
+- The hub: with a schema, a more exact owner without `check` and `apply` takes no part out
+  of the content of the owner above. Before, no owner examined that part
+  (docs/write-rule-design.md).
 - The hub: a peer whose registration waits gets `not_owner` for an `event` at its path.
 - The hub: `group` with an empty name is `bad_value`. Before, each program that gave an empty
   name was in one group.

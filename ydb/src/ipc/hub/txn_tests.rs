@@ -1556,25 +1556,6 @@ fn a_change_goes_to_the_owner_of_the_node_and_not_to_an_owner_above() {
 }
 
 #[test]
-fn an_owner_above_does_not_get_the_part_of_an_owner_that_does_not_apply() {
-    let (mut s, ui) = base();
-    let ports = s.taker("ports", "/ports", APPLY, 0);
-    // this owner has no `check` and no `apply`, and the entry is its part
-    let p1 = s.taker("p1", "/ports/port[name=p1]", &[], 0);
-    s.put(ui, 2, "running", "/ports/port[name=p1]", "{id: 1}");
-    s.ack_ok(ui, 2);
-    s.none(ports);
-    s.none(p1);
-    // the other entry is of the owner above
-    s.put(ui, 3, "running", "/ports/port[name=p2]", "{id: 2}");
-    let asked = s.asked_to(ports, "apply");
-    let (_, new) = asked.contents();
-    assert_eq!(new, Some(v("{port: [{id: 2, name: p2}]}")), "{asked:?}");
-    s.says(ports, &asked, Ok(()));
-    s.ack_ok(ui, 3);
-}
-
-#[test]
 fn only_the_active_peer_of_a_group_examines_and_applies() {
     let (mut s, ui) = base();
     let in_group = |mut op: Operation| {
@@ -1741,6 +1722,47 @@ fn a_registration_that_waits_takes_no_part_out_of_the_content_of_another_owner()
             Some(v("{mtu: 1500, name: r1}")),
             Some(v("{mtu: 9000, name: r1}"))
         )]
+    );
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn an_owner_without_check_and_apply_takes_no_part_out_of_the_content_of_another_owner() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/sys", APPLY, 0);
+    // `b` has a more exact path, but it does not examine and does not apply
+    let _b = s.taker("b", "/sys/mtu", &[Handle::Call], 0);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(
+        nodes(&asked),
+        [(
+            "/d:sys",
+            Some(v("{mtu: 1500, name: r1}")),
+            Some(v("{mtu: 9000, name: r1}"))
+        )]
+    );
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn an_owner_that_examines_takes_its_part_out_of_the_content_of_another_owner() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/sys", APPLY, 0);
+    let b = s.taker("b", "/sys/mtu", &[Handle::Check], 0);
+    s.put(ui, 2, "running", "/sys", "{name: r2, mtu: 9000}");
+    let asked = s.asked_to(b, "check");
+    assert_eq!(
+        nodes(&asked),
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
+    );
+    s.says(b, &asked, Ok(()));
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(
+        nodes(&asked),
+        [("/d:sys", Some(v("{name: r1}")), Some(v("{name: r2}")))]
     );
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
