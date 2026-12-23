@@ -511,7 +511,8 @@ class Peer:
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               subscriber=False, owner=False, handles=(), priority=0, on_lost="stale",
               changes=(), if_version=None, ignore_not_owner=False, initial=True,
-              local=True, reg=0, timeout=None, refresh=None):
+              local=True, reg=0, timeout=None, refresh=None, more_paths=(),
+              group=None):
         """Send a request and return its id at once. `kind` is the name of a method
         (`"get"`, `"call"`, `"register"`, ...). The reply is an event of kind `"reply"`
         from `poll()`. The id of a `"register"` request is the number of the
@@ -528,7 +529,7 @@ class Peer:
         request.name = _bytes(name)
         if kind == "register":
             registration = _registration(subscriber, owner, handles, priority, on_lost,
-                                         refresh, initial, local)
+                                         refresh, initial, local, more_paths, group)
             request.registration = ctypes.pointer(registration)
         request.changes = array
         request.change_count = len(changes)

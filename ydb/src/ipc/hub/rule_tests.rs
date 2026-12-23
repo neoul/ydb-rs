@@ -684,3 +684,30 @@ fn a_get_of_one_kind_of_nodes_needs_a_schema() {
         Ok(Some(v("x: 1")))
     );
 }
+
+#[test]
+fn an_entry_with_configuration_and_state_obeys_the_rules_of_the_configuration() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let ifd = s.rule_owner("ifd", "main", "/ifs", &[]);
+    s.rule_lock(ui, "main");
+    // the state of the owner does not hide the configuration in the same entry
+    for yaml in [
+        "{name: e0, oper: up, mtu: 9}",
+        "{name: e0, mtu: 9, oper: up}",
+    ] {
+        assert_eq!(s.rule_merge(ifd, "main", E0, yaml), Some(Code::InUse));
+    }
+    // state alone is not stopped by the lock
+    assert_eq!(s.rule_merge(ifd, "main", E0, "{name: e0, oper: up}"), None);
+}
+
+#[test]
+fn each_state_node_of_an_entry_needs_its_owner() {
+    let mut s = sim();
+    let ifd = s.rule_owner("ifd", "main", "/ifs", &[]);
+    let _statd = s.rule_owner("statd", "main", "/stats", &[]);
+    // the first state node is of `ifd`, and the second is not
+    let yaml = "{ifs: {if: [{name: e0, oper: up}]}, stats: {up: 1}}";
+    assert_eq!(s.rule_merge(ifd, "main", "/", yaml), Some(Code::NotOwner));
+}

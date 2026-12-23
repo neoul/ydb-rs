@@ -65,6 +65,10 @@ impl Hub {
                 }
                 return Ok((sub, None));
             }
+            // an empty name would put programs that gave no name into one group
+            if group.as_deref() == Some("") {
+                return Err(bad("`group` must have a name"));
+            }
             if on_lost.contains(&LostMark::Refuse) {
                 return Err(bad("`refuse` in `on_lost` is not built"));
             }
@@ -108,7 +112,12 @@ impl Hub {
             owner_reg.waits = self.joins(group.as_deref(), peer);
             let told = match self.add_owner(owner_reg) {
                 Ok(told) => told,
-                Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
+                Err(e) => {
+                    // the peer is in the group only with a registration
+                    let told = self.leaves(peer, group.into_iter());
+                    self.tell_owners(out, told, now);
+                    return self.reply(out, conn, Some(id), Err(e), now);
+                }
             };
             // The state of the owner comes before the reply. So a peer that registers
             // again knows the state when all the replies are there.

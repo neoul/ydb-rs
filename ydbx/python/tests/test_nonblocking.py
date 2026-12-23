@@ -57,6 +57,21 @@ class NonblockingTest(HubTest):
         self.assertIsInstance(error, ydbx.Remote)
         self.assertEqual(error.code, "lock_denied")
 
+    def test_a_registration_that_starts_has_more_paths_and_a_group(self):
+        p, ui = self.p, self.ui
+        own = p.start("register", "main", "/m", owner=True, more_paths=["/n"], group="g")
+        self.assertIsNone(self.reply(p, own).error)
+        # the second path is of `p`, and the second peer of the group waits
+        self.assertIsNone(self.reply(p, p.start(
+            "edit", "main", changes=[ydbx.Change("merge", "/n/y", "1")])).error)
+        again = ui.start("register", "main", "/n", owner=True, group="g")
+        self.assertEqual(self.next(ui, "owner").state, "waiting")
+        self.assertIsNone(self.reply(ui, again).error)
+        # a group without a name is refused
+        error = self.reply(ui, ui.start("register", "main", "/o", owner=True, group="")).error
+        self.assertIsInstance(error, ydbx.Remote)
+        self.assertEqual(error.code, "bad_value")
+
     def test_calls_run_at_once_and_can_be_cancelled(self):
         p, ui = self.p, self.ui
         p.register("main", "/x", owner=True, handles=["call"])

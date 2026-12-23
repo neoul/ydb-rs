@@ -1711,3 +1711,37 @@ fn without_a_schema_a_change_above_the_path_of_an_owner_goes_to_it() {
     let all = "{free: 1, ports: {p1: {speed: 10}}, sys: {mtu: 9000}}";
     assert_eq!(s.now_at(ui, "plain", "/"), Some(v(all)));
 }
+
+#[test]
+fn a_registration_that_waits_takes_no_part_out_of_the_content_of_another_owner() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/sys", APPLY, 0);
+    // `g1` is the active peer of the group, and `g2` waits at a path that `g1` does not have
+    let in_group = |reg: u64, path: &str| {
+        let mut op = owner(reg, "running", path, APPLY);
+        if let Operation::Register { group, .. } = &mut op {
+            *group = Some("g".into());
+        }
+        op
+    };
+    let (g1, _) = s.join("g1");
+    s.ask(g1, Some(1), in_group(1, "/ports"));
+    s.ack_ok(g1, 1);
+    let (g2, _) = s.join("g2");
+    s.ask(g2, Some(1), in_group(1, "/sys/mtu"));
+    assert!(matches!(s.take(g2), Message::Notify { .. }));
+    s.ack_ok(g2, 1);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    // no owner examines the node for the peer that waits, so `a` has it
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(
+        nodes(&asked),
+        [(
+            "/d:sys",
+            Some(v("{mtu: 1500, name: r1}")),
+            Some(v("{mtu: 9000, name: r1}"))
+        )]
+    );
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+}

@@ -281,6 +281,15 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 ## Remaining work
 
+- A path at which only a registration that waits exists is of no peer. The active peer of the
+  same group does not write there, also when the path is below a path of its own. The owner
+  decides if the active peer of a group owns each path of the group.
+- An owner with a path that has no `check` and no `apply`, below a path of an owner that has
+  them, takes its part out of the content of the upper owner. No owner examines that part.
+- An owner with a pattern gets the content of a node that a fixed path of another owner
+  names at the same depth. The two owners get the node.
+- A path of an owner to one value of a leaf-list matches no node of the content for `check`
+  and `apply`. A path below a node of `anydata` has no test.
 - In a datastore without a schema, a path of an owner does not match a list entry in the
   form `[key=value]`. The hub does not know the keys of a sequence. So an owner with `check`
   or `apply` gets the whole sequence at the member that its path names.

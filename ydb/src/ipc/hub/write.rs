@@ -24,6 +24,7 @@ impl Hub {
         match self.owner_regs.owner(datastore, path) {
             None => Err(refuse("no provider owns this path")),
             Some(o) if o.peer != peer => Err(refuse("owned by another peer")),
+            Some(o) if o.waits => Err(refuse("the registration of this peer waits")),
             Some(_) if below && self.owner_regs.foreign_below(peer, datastore, path) => {
                 Err(refuse("another peer owns data below this path"))
             }
@@ -110,13 +111,19 @@ impl Hub {
         // The registrations and the kind of each node say who writes it
         // (docs/write-rule-design.md).
         let mut open = false;
+        let schema = self.schema_for(datastore);
         for (_, p, payload) in &list {
             let refusal = match self.state_owner(datastore, p, payload.as_ref()) {
                 None => {
                     open = true;
                     continue;
                 }
-                Some((_, Some(o))) if o == peer => continue,
+                Some((_, Some(o))) if o == peer => {
+                    // the state of the peer, and perhaps configuration with it
+                    let config = |v| config::has_config(schema?, p, v).then_some(());
+                    open |= payload.as_ref().and_then(config).is_some();
+                    continue;
+                }
                 Some((at, Some(_))) => (at, "owned by another peer"),
                 Some((at, None)) => (at, "no owner registered for this node"),
             };

@@ -366,7 +366,7 @@ priority: 10
 | `priority` | a number, default 0 | `owner` | the higher value gets `apply` first. It does not choose the owner. |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
 | `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
-| `group` | a name | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
+| `group` | a name that is not empty | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
 | `initial` | `true` (default), `false` | `subscriber` | send the content of now first |
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
 | `schema` | a digest | `subscriber` | [peer-schema-design.md](peer-schema-design.md) |

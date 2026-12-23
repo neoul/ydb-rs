@@ -622,6 +622,21 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- The hub: an entry of an edit with configuration and with state of the peer obeys the rules
+  of the configuration. Before, the state hid the configuration, so the lock of another peer
+  and the owners with `check` or `apply` did not see the change (docs/write-rule-design.md).
+- The hub: a registration with `group` that the hub refuses does not put its peer in the
+  group. Before, the peer stayed there, and it could stop the group for all time.
+- The hub: a registration that waits takes no part out of the content of another owner in
+  `check` and `apply`. Before, no owner examined that part.
+- The hub: a peer whose registration waits gets `not_owner` for an `event` at its path.
+- The hub: `group` with an empty name is `bad_value`. Before, each program that gave an empty
+  name was in one group.
+- `Peer`: the content of a `check` or an `apply` keeps the name of each member in a datastore
+  without a schema. With a schema, two members whose names differ only in the module keep the
+  module. Before, one of the two was lost.
+- Python: `Peer.start("register", ...)` has `more_paths` and `group`.
+
 - An empty array of libydbx is NULL. Before, it was a pointer that is not valid, and a Go
   program could stop with `invalid pointer found on stack`.
 
