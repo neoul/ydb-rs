@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -75,6 +76,18 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Kind }
 
 func invalid(message string) error { return &Error{Kind: ErrInvalid, Message: message} }
+
+// abiMatches refuses a library whose ABI version `got` is not `want`, the version of the
+// header that this package was built with. With another version, the structures do not
+// have the same members.
+func abiMatches(got, want uint32) error {
+	if got == want {
+		return nil
+	}
+	m := "libydbx has the ABI version " + strconv.FormatUint(uint64(got), 10) +
+		", and this package is for " + strconv.FormatUint(uint64(want), 10)
+	return &Error{Kind: ErrFailed, Message: m}
+}
 
 // Options of Connect. The zero value gives the defaults.
 type Options struct {
@@ -443,6 +456,9 @@ type request struct {
 func Connect(addr, name string, opts *Options) (*Peer, error) {
 	if opts == nil {
 		opts = &Options{}
+	}
+	if err := abiMatches(uint32(C.ydbx_abi_version()), C.YDBX_ABI_VERSION); err != nil {
+		return nil, err
 	}
 	p := &Peer{
 		pending: map[uint64]chan Reply{},

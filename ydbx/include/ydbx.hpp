@@ -59,6 +59,14 @@ struct QueueFull : Error { using Error::Error; };
 
 namespace detail {
 
+// The library that the program loads has the ABI version `got`, and this header is for
+// `want`. With another version, the structures do not have the same members.
+inline void check_abi(std::uint32_t got, std::uint32_t want) {
+    if (got != want)
+        throw Failed(YDBX_FAILED, "libydbx has the ABI version " + std::to_string(got) +
+                                      ", and this header is for " + std::to_string(want));
+}
+
 inline void check(ydbx_status status) {
     if (status == YDBX_OK)
         return;
@@ -509,6 +517,7 @@ public:
     Peer(const std::string &addr, const std::string &name, const Options &options = {})
         : state_(new detail::Callbacks) {
         state_->owner = this;
+        detail::check_abi(ydbx_abi_version(), YDBX_ABI_VERSION);
         ydbx_options o;
         ydbx_options_init(&o, detail::c(name));
         o.lease_ms = static_cast<std::uint64_t>(options.lease.count());

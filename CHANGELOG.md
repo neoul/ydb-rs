@@ -622,6 +622,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- Go and C++: `Connect` and the constructor of `Peer` refuse a libydbx whose ABI version is
+  not that of the header (`ErrFailed`, `ydbx::Failed`). Before, only Python and Node made
+  this check.
 - The hub: an entry of an edit with configuration and with state of the peer obeys the rules
   of the configuration. Before, the state hid the configuration, so the lock of another peer
   and the owners with `check` or `apply` did not see the change (docs/write-rule-design.md).
