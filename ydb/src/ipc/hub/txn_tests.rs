@@ -99,6 +99,7 @@ fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation
         preempt: true,
         restore: false,
         refresh_ms: None,
+        group: None,
         initial: true,
         tags: true,
         schema: None,
@@ -554,9 +555,10 @@ fn appliers_get_apply_in_the_order_of_priority() {
 #[test]
 fn appliers_with_the_same_priority_get_apply_at_the_same_time() {
     let (mut s, ui) = base();
-    let a = s.taker("a", "/sys", APPLY, 3);
-    let b = s.taker("b", "/sys", APPLY, 3);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let a = s.taker("a", "/sys/mtu", APPLY, 3);
+    let b = s.taker("b", "/sys/name", APPLY, 3);
+    let both = vec![merge("/sys/mtu", "9000"), merge("/sys/name", "r9")];
+    s.ask(ui, Some(2), edit("running", both, false));
     let to_a = s.asked_to(a, "apply");
     let to_b = s.asked_to(b, "apply");
     assert_ne!(to_a.id, to_b.id);
@@ -569,11 +571,17 @@ fn appliers_with_the_same_priority_get_apply_at_the_same_time() {
 #[test]
 fn an_error_of_an_applier_takes_the_change_back_from_the_others_and_reaches_the_client() {
     let (mut s, ui) = base();
-    let high = s.taker("high", "/sys", APPLY, 10);
-    let same = s.taker("same", "/sys", APPLY, 5);
-    let bad = s.taker("bad", "/sys", APPLY, 5);
-    let last = s.taker("last", "/sys", APPLY, 1);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let high = s.taker("high", "/sys/mtu", APPLY, 10);
+    let same = s.taker("same", "/sys/name", APPLY, 5);
+    let bad = s.taker("bad", "/ports/port[name=p1]", APPLY, 5);
+    let last = s.taker("last", "/ports/port[name=p2]", APPLY, 1);
+    let all = vec![
+        merge("/sys/mtu", "9000"),
+        merge("/sys/name", "r9"),
+        merge("/ports/port[name=p1]", "{id: 1}"),
+        merge("/ports/port[name=p2]", "{id: 2}"),
+    ];
+    s.ask(ui, Some(2), edit("running", all, false));
     let first = s.asked_to(high, "apply");
     s.says(high, &first, Ok(()));
     let to_same = s.asked_to(same, "apply");
@@ -619,9 +627,10 @@ fn an_applier_that_refused_does_not_take_the_change_back() {
 #[test]
 fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_with_no_apply() {
     let (mut s, ui) = base();
-    let both = s.taker("both", "/sys", &[Handle::Check, Handle::Apply], 0);
-    let judge = s.taker("judge", "/sys", &[Handle::Check], 9);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let both = s.taker("both", "/sys/mtu", &[Handle::Check, Handle::Apply], 0);
+    let judge = s.taker("judge", "/sys/name", &[Handle::Check], 9);
+    let two = vec![merge("/sys/mtu", "9000"), merge("/sys/name", "r9")];
+    s.ask(ui, Some(2), edit("running", two, false));
     let c1 = s.asked_to(both, "check");
     let c2 = s.asked_to(judge, "check");
     assert_eq!(c1.entries().len(), 1);
@@ -634,7 +643,8 @@ fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_with_no_apply() {
     s.says(both, &apply, Ok(()));
     s.ack_ok(ui, 2);
     // an error of a check
-    s.put(ui, 3, "running", "/sys/mtu", "1400");
+    let two = vec![merge("/sys/mtu", "1400"), merge("/sys/name", "r8")];
+    s.ask(ui, Some(3), edit("running", two, false));
     let c1 = s.asked_to(both, "check");
     let c2 = s.asked_to(judge, "check");
     s.says(judge, &c2, Err((Code::Invalid, "too small")));
@@ -691,9 +701,10 @@ fn an_edit_that_changes_nothing_asks_no_owner() {
 #[test]
 fn the_peer_of_the_edit_is_not_asked() {
     let (mut s, _) = base();
-    let a = s.taker("a", "/sys", APPLY, 0);
-    let b = s.taker("b", "/sys", APPLY, 0);
-    s.put(a, 2, "running", "/sys/mtu", "9000");
+    let a = s.taker("a", "/sys/mtu", APPLY, 0);
+    let b = s.taker("b", "/sys/name", APPLY, 0);
+    let both = vec![merge("/sys/mtu", "9000"), merge("/sys/name", "r9")];
+    s.ask(a, Some(2), edit("running", both, false));
     let asked = s.asked_to(b, "apply");
     s.none(a);
     s.says(b, &asked, Ok(()));
@@ -770,9 +781,10 @@ fn an_applier_that_does_not_answer_in_time_is_cancelled_and_the_edit_is_timeout(
 #[test]
 fn an_applier_whose_connection_ends_gives_owner_lost_and_the_others_take_the_change_back() {
     let (mut s, ui) = base();
-    let high = s.taker("high", "/sys", APPLY, 10);
-    let low = s.taker("low", "/sys", APPLY, 5);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let high = s.taker("high", "/sys/mtu", APPLY, 10);
+    let low = s.taker("low", "/sys/name", APPLY, 5);
+    let both = vec![merge("/sys/mtu", "9000"), merge("/sys/name", "r9")];
+    s.ask(ui, Some(2), edit("running", both, false));
     let first = s.asked_to(high, "apply");
     s.says(high, &first, Ok(()));
     s.asked_to(low, "apply");
@@ -840,17 +852,18 @@ fn the_time_limit_of_the_request_replaces_that_of_the_hub() {
 #[test]
 fn a_change_set_larger_than_the_frame_of_an_owner_is_bad_value_and_asks_no_owner() {
     let (mut s, ui) = base();
-    let big = s.taker("big", "/sys", APPLY, 9);
+    let big = s.taker("big", "/sys/mtu", APPLY, 9);
     let (small, _) = s.join_with("small", 1024);
-    s.own_more(small, 1, "/sys", APPLY, 0);
+    s.own_more(small, 1, "/sys/name", APPLY, 0);
     let name = "n".repeat(2000);
-    s.put(ui, 2, "running", "/sys/name", &name);
+    let both = vec![merge("/sys/mtu", "9000"), merge("/sys/name", &name)];
+    s.ask(ui, Some(2), edit("running", both, false));
     assert_eq!(s.ack_err(ui, 2), Code::BadValue);
     s.none(big);
     s.none(small);
     assert_eq!(s.now_at(ui, "running", "/sys/name"), Some(v("r1")));
     // a change that fits goes on
-    s.put(ui, 3, "running", "/sys/name", "r2");
+    s.put(ui, 3, "running", "/sys/mtu", "1400");
     s.asked_to(big, "apply");
 }
 
@@ -1021,8 +1034,12 @@ fn a_change_that_the_disk_refuses_after_the_applies_gives_the_client_storage_fai
 fn an_owner_path_without_content_before_gets_no_old() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/ports", APPLY, 0);
-    let b = s.taker("b", "/ports", APPLY, -1);
-    s.put(ui, 2, "running", "/ports/port[name=p1]", "{id: 1}");
+    let b = s.taker("b", "/sys/mtu", APPLY, -1);
+    let two = vec![
+        merge("/ports/port[name=p1]", "{id: 1}"),
+        merge("/sys/mtu", "9000"),
+    ];
+    s.ask(ui, Some(2), edit("running", two, false));
     let asked = s.asked_to(a, "apply");
     assert_eq!(asked.old, None);
     let (_, new) = asked.contents();
@@ -1453,22 +1470,16 @@ fn a_call_goes_to_the_owner_with_the_most_exact_path() {
     let (mut s, ui) = with_ports();
     let list = s.owner_with_paths("list", &["/ports"], CALL, 9);
     let each = s.owner_with_paths("each", &["/ports/port[name=*]"], CALL, 0);
-    let low = s.owner_with_paths("low", &["/ports/port[name=*]"], CALL, -1);
     let one = s.owner_with_paths("one", &["/ports/port[name=p1]"], CALL, -5);
     // a fixed step comes before a pattern step
     s.ask(ui, Some(2), call("running", "/ports/port[name=p1]/reset"));
     s.called(one, "/d:ports/port[name=p1]/reset");
-    // the longer path comes before the shorter one, then the higher priority
+    // the longer path comes before the shorter one
     s.ask(ui, Some(3), call("running", "/ports/port[name=p2]/reset"));
     s.called(each, "/d:ports/port[name=p2]/reset");
-    s.none(low);
     s.none(list);
     // without the owner, the next one gets the call
-    s.ask(each, Some(5), Operation::Unregister { reg: 1 });
-    s.ack_ok(each, 5);
-    s.ask(ui, Some(6), call("running", "/ports/port[name=p2]/reset"));
-    s.called(low, "/d:ports/port[name=p2]/reset");
-    s.closed_conn(low);
+    s.closed_conn(each);
     s.ask(ui, Some(7), call("running", "/ports/port[name=p2]/reset"));
     s.called(list, "/d:ports/port[name=p2]/reset");
 }
@@ -1481,17 +1492,6 @@ fn an_owner_with_a_pattern_and_without_call_hides_no_owner_from_a_call() {
     s.ask(ui, Some(2), call("running", "/ports/port[name=p1]/reset"));
     s.called(list, "/d:ports/port[name=p1]/reset");
     s.none(each);
-}
-
-#[test]
-fn a_call_goes_to_the_first_owner_of_a_path_that_has_call() {
-    let (mut s, ui) = with_ports();
-    // The two are owners of the path, because each peer can write this datastore.
-    let first = s.owner_with_paths("first", &["/ports"], APPLY, 10);
-    let second = s.owner_with_paths("second", &["/ports"], CALL, 0);
-    s.ask(ui, Some(2), call("running", "/ports/port[name=p1]/reset"));
-    s.called(second, "/d:ports/port[name=p1]/reset");
-    s.none(first);
 }
 
 #[test]
@@ -1509,4 +1509,33 @@ fn list_peers_gives_the_paths_of_an_owner_with_a_pattern() {
     let want = "paths:\n          - \"/ports/port[name=*]\"\n          - /sys/mtu\n        \
                 roles:\n          - owner\n        handles:\n          - apply\n        priority: 3\n";
     assert!(text.contains(want), "{text}");
+}
+
+/// [`owner`] with a group.
+fn grouped(reg: u64, path: &str, name: Option<&str>) -> Operation {
+    let mut op = owner(reg, "running", path, APPLY);
+    if let Operation::Register { group, .. } = &mut op {
+        *group = name.map(str::to_owned);
+    }
+    op
+}
+
+#[test]
+fn a_pattern_of_another_group_is_refused_and_one_of_the_same_group_is_not() {
+    let (mut s, ui) = base();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.ask(a, Some(1), grouped(1, "/ports/port[name=*]", Some("x")));
+    s.ack_ok(a, 1);
+    s.ask(b, Some(1), grouped(1, "/ports/port[name=*]", Some("y")));
+    assert_eq!(s.ack_err(b, 1), Code::Denied);
+    s.ask(ui, Some(1), grouped(1, "/ports/port[name=*]", None));
+    assert_eq!(s.ack_err(ui, 1), Code::Denied);
+    // the same group, and a more exact path of another group
+    s.ask(b, Some(2), grouped(2, "/ports/port[name=*]", Some("x")));
+    s.ack_ok(b, 2);
+    s.ask(ui, Some(2), grouped(2, "/ports/port[name=p1]", None));
+    s.ack_ok(ui, 2);
+    s.ask(ui, Some(3), grouped(3, "/ports/port[name=*]/id", Some("y")));
+    s.ack_ok(ui, 3);
 }

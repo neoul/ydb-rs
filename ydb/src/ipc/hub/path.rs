@@ -143,6 +143,15 @@ pub(crate) fn same_path(a: &[String], b: &[String]) -> bool {
 }
 
 /// A concrete path: no wildcards. `/` is the root (no segments).
+/// True if the two patterns are the same pattern.
+pub(crate) fn same_pattern(a: &[Seg], b: &[Seg]) -> bool {
+    let step = |(x, y): (&Seg, &Seg)| match (x, y) {
+        (Seg::Lit(x), Seg::Lit(y)) => same(x, y),
+        _ => x == y,
+    };
+    a.len() == b.len() && a.iter().zip(b).all(step)
+}
+
 pub(crate) fn parse_path(s: &str) -> Result<Vec<String>, String> {
     let segs = segments(s)?;
     if let Some(g) = segs

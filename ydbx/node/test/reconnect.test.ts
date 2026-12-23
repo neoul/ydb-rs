@@ -69,8 +69,8 @@ test("an owner behind another one learns its state", async (t) => {
   const hub = await Hub.start(t);
   const first = await hub.peer(t, "first");
   const second = await hub.peer(t, "second");
-  await first.register("main", "/x", { owner: true, priority: 10 });
-  await second.register("main", "/x", { owner: true, priority: 5, preempt: false });
+  await first.register("main", "/x", { owner: true, priority: 10, group: "x" });
+  await second.register("main", "/x", { owner: true, priority: 5, preempt: false, group: "x" });
   const told = await next(second, "owner");
   assert.deepEqual([told.state, told.datastore, told.path], ["waiting", "main", "/x"]);
   await refused(second.merge("main", "/x/v", "1"), "remote", "not_owner");

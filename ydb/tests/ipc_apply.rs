@@ -133,6 +133,20 @@ impl Owner {
         slow: Duration,
         answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
     ) -> Owner {
+        Owner::start_at(addr, name, &["/ports"], handles, priority, slow, answer)
+    }
+
+    /// [`Owner::start`] for an owner of `paths`.
+    fn start_at(
+        addr: &str,
+        name: &str,
+        paths: &[&str],
+        handles: &[Handle],
+        priority: i64,
+        slow: Duration,
+        answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
+    ) -> Owner {
+        let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
         let seen: Seen = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, is_ready) = mpsc::channel();
@@ -146,9 +160,10 @@ impl Owner {
             let mut p = Peer::connect(&addr, options).unwrap();
             let registration = Registration {
                 handles,
+                more_paths: paths[1..].to_vec(),
                 ..Registration::owner(priority)
             };
-            let reg = p.register("running", "/ports", registration).unwrap();
+            let reg = p.register("running", &paths[0], registration).unwrap();
             ready.send(reg).unwrap();
             while !stop2.load(Ordering::SeqCst) {
                 for i in p.poll(Duration::from_millis(10)).unwrap_or_default() {
@@ -295,11 +310,16 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
     let ok = |_: &IncomingChange| Ok(());
     let refuse = |_: &IncomingChange| Err(("invalid", "no"));
     let apply = [Handle::Apply];
-    let high = Owner::start(&hub.addr, "high", &apply, 10, Duration::ZERO, ok);
-    let _low = Owner::start(&hub.addr, "low", &apply, 1, Duration::ZERO, refuse);
+    // one path has one owner, so each owner has its entries
+    let two = ["/ports/port[name=p1]", "/ports/port[name=p2]"];
+    let (addr, zero) = (&hub.addr, Duration::ZERO);
+    let high = Owner::start_at(addr, "high", &two, &apply, 10, zero, ok);
+    let three = ["/ports/port[name=p3]"];
+    let _low = Owner::start_at(addr, "low", &three, &apply, 1, zero, refuse);
     let edits = [
         Edit::merge("/ports/port[name=p1]/mtu", "9000"),
         Edit::merge("/ports/port[name=p2]", "mtu: 1400"),
+        Edit::merge("/ports/port[name=p3]", "mtu: 1300"),
     ];
     let r = ui.edit("running", &edits, false);
     assert_eq!(code(r), "invalid");
@@ -348,17 +368,24 @@ fn a_checker_refuses_and_no_applier_is_asked() {
         Some("9999") => Err(("invalid", "too large")),
         _ => Ok(()),
     };
-    let check = [Handle::Check];
-    let judge = Owner::start(&hub.addr, "judge", &check, 0, Duration::ZERO, refuse);
-    let fwd = Owner::applier(&hub.addr, "fwd");
+    let (check, apply) = ([Handle::Check], [Handle::Apply]);
+    let (addr, zero) = (&hub.addr, Duration::ZERO);
+    let one = ["/ports/port[name=p1]"];
+    let judge = Owner::start_at(addr, "judge", &one, &check, 0, zero, refuse);
+    let two = ["/ports/port[name=p2]"];
+    let fwd = Owner::start_at(addr, "fwd", &two, &apply, 0, zero, |_| Ok(()));
+    let both = |mtu: &str| {
+        [
+            Edit::merge("/ports/port[name=p1]/mtu", mtu),
+            Edit::merge("/ports/port[name=p2]/mtu", mtu),
+        ]
+    };
     // a change that the checker accepts
-    ui.merge("running", "/ports/port[name=p1]/mtu", "1500", false)
-        .unwrap();
+    ui.edit("running", &both("1500"), false).unwrap();
     assert_eq!(judge.seen()[0].0, "check");
     assert_eq!(fwd.seen().len(), 1);
-    assert_eq!(judge.seen()[0].1.contents, fwd.seen()[0].1.contents);
     // a change that it refuses
-    let r = ui.merge("running", "/ports/port[name=p1]/mtu", "9999", false);
+    let r = ui.edit("running", &both("9999"), false);
     assert_eq!(code(r), "invalid");
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(judge.seen().len(), 2);

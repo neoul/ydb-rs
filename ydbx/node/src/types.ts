@@ -30,6 +30,9 @@ export interface Registration {
   // also have `[key=*]` and `*` in a path. It gets only the nodes that its paths match and
   // that change (docs/register-design.md).
   morePaths?: string[];
+  // An owner: the peers with the same group are copies of one program. One path has the
+  // owners of one group only. Without it, the peer is a group of its own.
+  group?: string;
   // A subscriber: the content of now comes first, then "synced". Default true.
   initial?: boolean;
   // A subscriber: the peer keeps what the pattern matches, for read().

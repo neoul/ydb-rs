@@ -70,6 +70,7 @@ const ydbx_registration = koffi.struct("ydbx_registration", {
   refresh_ms: "uint64_t",
   more_paths: "const char **",
   more_path_count: "size_t",
+  group: "str",
 });
 const ydbx_request = koffi.struct("ydbx_request", {
   kind: "int",

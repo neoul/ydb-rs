@@ -142,7 +142,7 @@ fn a_peer_that_does_not_own_the_path_is_refused() {
     let o = peer(&d, &["merge", "/svc", "a: 1"]);
     assert!(!o.status.success());
     assert!(
-        err(&o).contains("protocol access-denied (not_owner): /svc: owned by another peer"),
+        err(&o).contains("protocol access-denied (denied)"),
         "{}",
         err(&o)
     );
@@ -967,13 +967,13 @@ fn ypeer_apply_runs_its_command_again_with_the_content_the_other_way() {
     let _h = apply_hub(&d);
     let log = d.path("log");
     let command = format!("cat >> {0}; echo end >> {0}", log.display());
-    let first = applier(&d, &["/sys", &command, "--priority", "10"]);
-    let last = applier(&d, &["/sys", "exit 1", "--priority", "1"]);
-    let o = peer(&d, &["merge", "/sys/level", "5"]);
+    let first = applier(&d, &["/sys/level", &command, "--priority", "10"]);
+    let last = applier(&d, &["/sys/port[name=p1]", "exit 1", "--priority", "1"]);
+    let o = peer(&d, &["merge", "/sys", "{level: 5, port: [{name: p1}]}"]);
     assert!(!o.status.success());
     // the hub takes the change back: the command runs again, with the new content as old
-    let want = "- path: \"/t:sys\"\n  new:\n    level: 5\nend\n\
-                - path: \"/t:sys\"\n  old:\n    level: 5\nend\n";
+    let want = "- path: \"/t:sys/level\"\n  new: 5\nend\n\
+                - path: \"/t:sys/level\"\n  old: 5\nend\n";
     let mut text = String::new();
     for _ in 0..100 {
         text = std::fs::read_to_string(&log).unwrap_or_default();

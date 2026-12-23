@@ -10,6 +10,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **One path has the owners of one group only** (docs/write-rule-design.md). `register` takes
+  `group`, a name. The peers with the same `group` are copies of one program. The hub answers
+  `denied` to an owner registration at a path that a peer of another group owns. A peer
+  without `group` is a group of its own. A longer or more exact path can have an owner of
+  another group. `Registration::group` of `Peer` gives it. libydbx has `group` of
+  `ydbx_registration`. C++ has `Registration::group`, Python `group=`, Go
+  `Registration.Group` and Node `group`.
+
 - **The list of peers has the registrations of each peer** (docs/ipc-design.md). `list_peers`
   gives `registrations` for each peer: `reg`, `datastore`, `paths`, `roles`, and for an owner
   `handles` and `priority`. `PeerSummary::registrations` of `Peer` has them as

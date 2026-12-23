@@ -37,6 +37,7 @@ impl Hub {
             preempt,
             restore,
             refresh_ms,
+            group,
             initial,
             tags,
             schema,
@@ -56,9 +57,14 @@ impl Hub {
                 false => {
                     let state = !on_lost.is_empty() || refresh_ms.is_some() || !preempt;
                     let all = std::iter::once(&path).chain(&more_paths);
-                    self.paths_reg(
+                    let made = self.paths_reg(
                         peer, reg, &datastore, all, &roles, &handles, priority, state,
-                    )
+                    );
+                    made.and_then(|mut r| {
+                        self.one_group(peer, &datastore, &r.paths, group.as_deref())?;
+                        r.group = group.clone();
+                        Ok(r)
+                    })
                 }
             };
             let result = checked.map(|r| {
@@ -130,6 +136,8 @@ impl Hub {
             if refreshes && refresh_ms.is_none() {
                 return Err(bad("`refresh` in `handles` needs `refresh_ms`"));
             }
+            let pattern = p.iter().cloned().map(path::Seg::Lit).collect();
+            self.one_group(peer, &datastore, &[pattern], group.as_deref())?;
             Ok((sub, Some((p, on_lost, refresh_ms))))
         })();
         let (sub, owner_reg) = match checked {
@@ -151,6 +159,7 @@ impl Hub {
                 on_lost,
                 refresh_ms,
                 reg,
+                group,
                 calls: handles.contains(&Handle::Call),
                 checks: handles.contains(&Handle::Check),
                 applies: handles.contains(&Handle::Apply),
@@ -174,6 +183,34 @@ impl Hub {
             schema,
         };
         self.subscribe(out, id, sub, &path, options, now);
+    }
+
+    /// One path has the owner registrations of one group only (docs/write-rule-design.md).
+    /// A peer without a group is a group of its own.
+    fn one_group(
+        &self,
+        peer: &str,
+        datastore: &str,
+        paths: &[Vec<path::Seg>],
+        group: Option<&str>,
+    ) -> Result<(), Refusal> {
+        let at = |p: &[path::Seg]| paths.iter().any(|q| path::same_pattern(p, q));
+        let fixed = self.owner_regs.all().filter(|c| c.datastore == datastore);
+        let fixed = fixed.filter(|c| {
+            let p: Vec<path::Seg> = c.path.iter().cloned().map(path::Seg::Lit).collect();
+            at(&p)
+        });
+        let fixed = fixed.map(|c| (&c.peer, &c.group));
+        let more = self.txns.all().filter(|c| c.datastore == datastore);
+        let more = more.filter(|c| c.paths.iter().any(|p| at(p)));
+        let more = more.map(|c| (&c.peer, &c.group));
+        for (other, theirs) in fixed.chain(more) {
+            if other != peer && (group.is_none() || theirs.as_deref() != group) {
+                let m = "a peer of another group owns the path";
+                return Err((Code::Denied, m.into()));
+            }
+        }
+        Ok(())
     }
 
     /// The owner registration `reg` of `peer` with the paths `paths`, if it follows the rules
@@ -231,6 +268,7 @@ impl Hub {
             datastore: datastore.to_owned(),
             reg,
             priority,
+            group: None,
             calls: handles.contains(&Handle::Call),
             checks: handles.contains(&Handle::Check),
             applies: handles.contains(&Handle::Apply),

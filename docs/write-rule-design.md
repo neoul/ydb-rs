@@ -81,7 +81,8 @@ With a schema, the kind of the node decides what its owner does.
 - `priority` gives the order of `apply` between the owners that one change goes to. It does
   not choose between owners of one path: the group does that (my call).
 - An owner that writes a `config true` node is a client for that write. The change goes to
-  `check` and `apply`, also to its own.
+  the `check` and `apply` of the other owners. The peer of a change gets no request for it,
+  as now ([transaction-design.md](transaction-design.md)).
 - A write of a `config false` node by its owner does not go to `check` and `apply`. It is a
   fact of the device, not a request.
 - A `call` goes to the owner with `call` that has the most exact path
@@ -219,16 +220,20 @@ use, as the `config` and `state` containers of OpenConfig. Or the hub has two da
 
 Each step keeps all tests green.
 
-1. "The owner of a node" and "The rule" in the hub, in place of the permission of the
-   datastore. The field `group`, with `denied` for a different group at the same path. The
-   setting `write_permission` goes away in the hub, `Peer`, libydbx, the four packages,
-   `ypeer` and the documents. ydb-netconf follows.
+1. Three parts:
+   - Built: the field `group`, with `denied` for a different group at the same path, in the
+     hub, `Peer`, libydbx and the four packages.
+   - "The rule" in the hub, in place of the permission of the datastore.
+   - The setting `write_permission` goes away in the hub, `Peer`, libydbx, the four
+     packages, `ypeer` and the documents. ydb-netconf follows.
 2. One active peer for each group. The choice by `priority`, `preempt`, `restore` and
    `preempt_grace_ms` go away.
 3. A pattern or more than one path for each owner, with all handles. The two lists of owner
    registrations of the hub become one.
 4. The subscriber: `paths`, and the copy of the data by default.
 5. `lock` and `validate` as "What goes away" says, and `content` of `get`.
+6. `check` and `apply` in a datastore without a schema. Today the hub makes the content for
+   an owner with the schema, and refuses these handles without one.
 
 ## Tests
 
@@ -253,7 +258,12 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 ## Remaining work
 
-- All steps of "Order of the work".
+- All steps of "Order of the work" that are not marked "Built".
+- Until step 2, each peer of a group that does not wait takes part in `check` and `apply` at
+  a shared path. The tests of libydbx and of the four packages use one group for their
+  owners of `/sys`. Step 2 gives each of these owners a path of its own.
+- `list_peers` does not give the `group` of a registration.
+- `ypeer` has no option for `group`.
 - A peer that is not the owner of a node cannot examine its change. Example: `ospfd` refuses
   `enabled: false` for an interface that OSPF uses. Two ways: a `check` for a peer that is not
   the owner, or a `must` of YANG. Not designed. The first one fits this structure when a real

@@ -228,6 +228,9 @@ pub(crate) enum Operation {
         preempt: bool,
         restore: bool,
         refresh_ms: Option<u64>,
+        /// The peers with the same group are copies of one program
+        /// (docs/write-rule-design.md).
+        group: Option<String>,
         /// Send the current content first.
         initial: bool,
         /// Send the tags of the lists in each payload (docs/local-data-design.md).
@@ -517,6 +520,7 @@ impl Operation {
                     preempt: flag(v, "preempt")?.unwrap_or(true),
                     restore: flag(v, "restore")?.unwrap_or(false),
                     refresh_ms: opt_num(v, "refresh_ms")?,
+                    group: opt_text(v, "group")?,
                     initial: flag(v, "initial")?.unwrap_or(true),
                     tags: flag(v, "tags")?.unwrap_or(true),
                     schema: opt_text(v, "schema")?,
@@ -662,6 +666,7 @@ impl Operation {
                 preempt,
                 restore,
                 refresh_ms,
+                group,
                 initial,
                 tags,
                 schema,
@@ -694,6 +699,9 @@ impl Operation {
                 }
                 if let Some(r) = refresh_ms {
                     m.push(s("refresh_ms", r));
+                }
+                if let Some(group) = group {
+                    m.push(s("group", group));
                 }
                 if let Some(schema) = schema {
                     m.push(s("schema", schema));

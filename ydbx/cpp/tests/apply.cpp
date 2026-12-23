@@ -36,6 +36,8 @@ struct Owner {
         r.handle_check = check;
         r.handle_apply = apply;
         r.more_paths = std::move(more);
+        // one path has the owners of one group only
+        r.group = "sys";
         reg = peer.register_("running", path, r);
         thread = std::thread([this] { run(); });
     }
@@ -194,6 +196,8 @@ int main() {
     auto applier = ydbx::Registration::as_owner();
     applier.handle_apply = true;
     THROWS(ui.register_("main", "/sys", applier), ydbx::Remote, "bad_value");
+    // one path has the owners of one group only
+    applier.group = "sys";
 
     // An apply goes to the Callback of its registration. Without a Callback, the answer is
     // no_handler at once.

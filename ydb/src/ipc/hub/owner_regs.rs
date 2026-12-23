@@ -23,6 +23,9 @@ pub(crate) struct OwnerReg {
     pub reg: u64,
     /// The owner answers a `call`.
     pub calls: bool,
+    /// The peers with the same group are copies of one program
+    /// (docs/write-rule-design.md).
+    pub group: Option<String>,
     /// The owner examines a change (docs/transaction-design.md).
     pub checks: bool,
     /// The owner applies a change.
@@ -136,6 +139,11 @@ impl OwnerRegs {
         let on = |c: &OwnerReg| c.datastore == datastore && same_path(&c.path, path);
         let found = self.list.iter().find(|c| c.peer == peer && on(c));
         found.map_or(0, |c| c.reg)
+    }
+
+    /// All owner registrations.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &OwnerReg> {
+        self.list.iter()
     }
 
     /// The owner registrations of `peer`.
@@ -346,6 +354,7 @@ mod tests {
             on_lost: OnLost::Stale,
             refresh_ms: None,
             reg: 0,
+            group: None,
             calls: true,
             checks: false,
             applies: prio == 7,

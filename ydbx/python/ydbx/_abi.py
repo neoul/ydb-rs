@@ -21,7 +21,8 @@ REG_NO_PREEMPT = 8
 class ydbx_registration(ctypes.Structure):
     _fields_ = [("roles", c_uint32), ("handles", c_uint32), ("priority", ctypes.c_int64),
                 ("on_lost", c_char_p), ("flags", c_uint32), ("refresh_ms", c_uint64),
-                ("more_paths", POINTER(c_char_p)), ("more_path_count", c_size_t)]
+                ("more_paths", POINTER(c_char_p)), ("more_path_count", c_size_t),
+                ("group", c_char_p)]
 
 
 class ydbx_change(ctypes.Structure):

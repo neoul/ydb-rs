@@ -79,6 +79,10 @@ typedef struct ydbx_registration {
      * paths match and that change (docs/register-design.md). */
     const char *const *more_paths;
     size_t more_path_count;
+    /* An owner: the peers with the same group are copies of one program. One path has the
+     * owners of one group only (docs/write-rule-design.md). NULL: the peer is a group of its
+     * own. */
+    const char *group;
 } ydbx_registration;
 
 typedef enum {

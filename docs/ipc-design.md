@@ -158,7 +158,7 @@ a lock or the registration of an owner ends.
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version`, `before`, `timeout_ms` | optional | hub | both |
-| `register` | `reg`, `datastore`, `path` or `paths`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
+| `register` | `reg`, `datastore`, `path` or `paths`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `group`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
 | `unregister` | `reg` | optional | hub | both |
 | `event` | `datastore`, `path`, `payload` | optional | hub | `owner` |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | both |
@@ -371,6 +371,7 @@ priority: 10
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
 | `preempt`, `restore` | `true`, `false` | `owner` | [preempt-design.md](preempt-design.md) |
 | `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
+| `group` | a name | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
 | `initial` | `true` (default), `false` | `subscriber` | send the content of now first |
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
 | `schema` | a digest | `subscriber` | [peer-schema-design.md](peer-schema-design.md) |
@@ -419,6 +420,11 @@ answers `bad_value` to a `register` in these cases:
   write permission `any`. The hub accepts `restore` there and does nothing with it, because a
   peer that connects again sets it.
 - `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
+
+One path has the owner registrations of one group only. The hub answers `denied` to an owner
+registration at a path that a peer of another group owns. A peer without `group` is a group
+of its own. A longer or more exact path is a different path
+([write-rule-design.md](write-rule-design.md)).
 
 ## A change that the owners apply
 

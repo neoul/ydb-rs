@@ -99,8 +99,9 @@ func TestACallWithoutAnAnswerIsCancelledBeforeTheLossIsTold(t *testing.T) {
 func TestAnOwnerBehindAnotherOneLearnsItsState(t *testing.T) {
 	h := startHub(t)
 	first, second := h.peer(t, "first"), h.peer(t, "second")
-	register(t, first, "/x", ydbx.Registration{Owner: true, Priority: 10})
-	register(t, second, "/x", ydbx.Registration{Owner: true, Priority: 5, NoPreempt: true})
+	register(t, first, "/x", ydbx.Registration{Owner: true, Priority: 10, Group: "x"})
+	register(t, second, "/x", ydbx.Registration{Owner: true, Priority: 5, NoPreempt: true,
+		Group: "x"})
 	told := next(t, second, ydbx.Owner)
 	if told.State != ydbx.OwnerWaiting || told.Datastore != "main" || told.Path != "/x" {
 		t.Fatalf("%+v", told)

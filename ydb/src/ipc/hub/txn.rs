@@ -84,6 +84,7 @@ pub(super) struct PathsReg {
     pub datastore: String,
     pub reg: u64,
     pub priority: i64,
+    pub group: Option<String>,
     pub calls: bool,
     pub checks: bool,
     pub applies: bool,
@@ -165,6 +166,10 @@ impl Txns {
 
     /// If `peer` has the registration `reg` with paths.
     /// The registrations of `peer`.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &PathsReg> {
+        self.regs.iter()
+    }
+
     pub(crate) fn of_peer<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a PathsReg> {
         self.regs.iter().filter(move |r| r.peer == peer)
     }

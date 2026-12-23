@@ -32,6 +32,7 @@ class Owner {
       handles,
       priority,
       morePaths,
+      group: "sys",
     });
     void owner.#serve();
     return owner;

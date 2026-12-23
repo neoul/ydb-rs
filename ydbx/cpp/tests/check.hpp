@@ -42,6 +42,8 @@ inline ydbx::Registration as_owner(std::int64_t priority = 0,
     r.handle_call = true;
     r.on_lost = on_lost;
     r.preempt = preempt;
+    // the peers of a test that own one path are copies of one program
+    r.group = "copies";
     return r;
 }
 // An owner that answers calls and gives fresh data, at most once in `every`.

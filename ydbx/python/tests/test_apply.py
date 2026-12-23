@@ -15,7 +15,8 @@ class Owner:
     def __init__(self, test, name, handles, priority=0, path="/sys", more_paths=()):
         self.peer = test.peer(name)
         self.reg = self.peer.register("running", path, owner=True, handles=handles,
-                                      priority=priority, more_paths=more_paths)
+                                      priority=priority, more_paths=more_paths,
+                                      group="sys")
         self.refuse, self.slow, self.stop = False, 0.0, False
         self.got = []
         self.thread = threading.Thread(target=self.run)

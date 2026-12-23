@@ -5,9 +5,11 @@
 
 #include "check.h"
 
-/* The registration of an owner that applies, with more fields. */
+/* The registration of an owner that applies, with more fields. The owners of this test
+ * are in one group, because one path has the owners of one group only. */
 #define APPLIER(...)                                                          \
-    (&(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_APPLY, __VA_ARGS__})
+    (&(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_APPLY, \
+                          .group = "sys", __VA_ARGS__})
 
 /* An owner in its own thread, and what it got last. */
 typedef struct {
@@ -145,7 +147,9 @@ int main(int argc, char **argv) {
 
     /* an owner that examines: its error ends the edit before an apply */
     own(&c, argv[1], "c-check",
-        &(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_CHECK}, &tc);
+        &(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_CHECK,
+                             .group = "sys"},
+        &tc);
     c.refuse = 1;
     FAILS(ydbx_merge(ui, "running", "/sys/host", "r4", 0), YDBX_REMOTE, "invalid");
     CHECK(c.checks == 1 && a.applies == 4);

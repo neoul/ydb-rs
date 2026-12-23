@@ -87,6 +87,8 @@ fn own(o: Own) -> Operation {
         preempt: o.preempt,
         restore: o.restore,
         refresh_ms: o.refresh_ms,
+        // the peers of a test that own one path are copies of one program
+        group: Some("copies".into()),
         initial: true,
         tags: true,
         schema: None,
@@ -121,6 +123,7 @@ fn watch(
         preempt: true,
         restore: false,
         refresh_ms: None,
+        group: None,
         initial,
         tags,
         schema: schema.map(str::to_owned),

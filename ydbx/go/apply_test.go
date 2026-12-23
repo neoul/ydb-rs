@@ -32,7 +32,8 @@ func ownAt(t *testing.T, h *hub, name string, paths []string, priority int64,
 	t.Helper()
 	a := &applier{peer: h.peer(t, name)}
 	reg, err := a.peer.Register("running", paths[0], ydbx.Registration{
-		Owner: true, Handles: handles, Priority: priority, MorePaths: paths[1:]})
+		Owner: true, Handles: handles, Priority: priority, MorePaths: paths[1:],
+		Group: "sys"})
 	ok(t, err)
 	a.reg = reg
 	go func() {

@@ -169,6 +169,9 @@ type Registration struct {
 	// an owner can also have `[key=*]` and `*` in a path. It gets only the nodes that its
 	// paths match and that change (docs/register-design.md).
 	MorePaths []string
+	// Group: the owners with the same group are copies of one program. One path has the
+	// owners of one group only. Empty: the peer is a group of its own.
+	Group string
 }
 
 // c gives the registration in C memory, because a request points at it. The caller frees
@@ -209,6 +212,9 @@ func (r Registration) c(s *cstrings) (*C.ydbx_registration, error) {
 		}
 		c.more_paths = (**C.char)(array)
 		c.more_path_count = C.size_t(n)
+	}
+	if r.Group != "" {
+		c.group = s.add(r.Group)
 	}
 	return c, nil
 }

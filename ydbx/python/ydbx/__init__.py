@@ -183,7 +183,7 @@ _HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH,
 
 
 def _registration(subscriber, owner, handles, priority, on_lost, preempt, refresh, initial,
-                  local, more_paths=()):
+                  local, more_paths=(), group=None):
     """The `ydbx_registration` of the arguments of `Peer.register`."""
     if on_lost not in _ON_LOST:
         raise Invalid(f"on_lost is one of {_ON_LOST}, not {on_lost!r}")
@@ -208,6 +208,8 @@ def _registration(subscriber, owner, handles, priority, on_lost, preempt, refres
         # the registration keeps the array, and the array keeps the texts
         registration.more_paths = (ctypes.c_char_p * len(paths))(*paths)
         registration.more_path_count = len(paths)
+    if group is not None:
+        registration.group = _bytes(group)
     return registration
 
 
@@ -399,7 +401,7 @@ class Peer:
 
     def register(self, datastore, path, *, subscriber=False, owner=False, handles=(),
                  priority=0, on_lost="stale", preempt=True, refresh=None, initial=True,
-                 local=False, more_paths=()):
+                 local=False, more_paths=(), group=None):
         """Say what the peer does at `path` (docs/register-design.md). The number that
         comes back tags the events of the registration, and `unregister` takes it.
 
@@ -417,11 +419,14 @@ class Peer:
         `[key=*]` and `*` in a path. It gets only the nodes that its paths match and that
         change.
 
+        The owners with the same `group` are copies of one program. One path has the
+        owners of one group only. Without `group`, the peer is a group of its own.
+
         With `subscriber`, the peer gets what changes at `path`, which can be a pattern.
         With `initial`, the content of now comes first. With `local`, the peer also keeps
         what the pattern matches, for `read()`."""
         registration = _registration(subscriber, owner, handles, priority, on_lost,
-                                     preempt, refresh, initial, local, more_paths)
+                                     preempt, refresh, initial, local, more_paths, group)
         reg = ctypes.c_uint64()
         self._call(lib.ydbx_register, _bytes(datastore), _bytes(path),
                    ctypes.byref(registration), ctypes.byref(reg))

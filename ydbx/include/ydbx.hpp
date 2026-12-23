@@ -211,6 +211,9 @@ struct Registration {
     // also have `[key=*]` and `*` in a path. It gets only the nodes that its paths match and
     // that change.
     std::vector<std::string> more_paths{};
+    // An owner: the peers with the same group are copies of one program. One path has the
+    // owners of one group only. Empty: the peer is a group of its own.
+    std::string group{};
 
     static Registration as_subscriber() {
         Registration r;
@@ -244,6 +247,7 @@ struct Registration {
             more_.push_back(p.c_str());
         r.more_paths = more_.empty() ? nullptr : more_.data();
         r.more_path_count = more_.size();
+        r.group = group.empty() ? nullptr : group.c_str();
         return r;
     }
     // The pointers of more_paths for c(). A program does not use it.

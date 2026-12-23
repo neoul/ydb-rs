@@ -57,8 +57,8 @@ class ReconnectTest(HubTest):
     def test_an_owner_without_preempt_does_not_take_the_path_back(self):
         primary = self.peer("primary", reconnect=True)
         backup = self.peer("backup", reconnect=True)
-        primary.register("main", "/x", owner=True, priority=10, preempt=False)
-        backup.register("main", "/x", owner=True, priority=5)
+        primary.register("main", "/x", owner=True, priority=10, preempt=False, group="x")
+        backup.register("main", "/x", owner=True, priority=5, group="x")
         # the second owner learns that it waits
         told = self.wait(backup, "owner")
         self.assertEqual((told.state, told.datastore, told.path), ("waiting", "main", "/x"))

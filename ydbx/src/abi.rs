@@ -99,6 +99,7 @@ pub struct ydbx_registration {
     pub refresh_ms: u64,
     pub more_paths: *const *const c_char,
     pub more_path_count: usize,
+    pub group: *const c_char,
 }
 
 #[repr(C)]

@@ -1583,14 +1583,15 @@ fn every_spelling_of_a_node_meets_the_same_owner() {
     a.merge("main", "/if/eth[name=e0]/m:mtu", "1500", false)
         .unwrap();
     for spelling in ["/if/eth/e0", "/if/eth[name='e0']", "/if/eth[name=\"e0\"]"] {
-        let other = b
+        // each spelling is the same path, and one path has the owners of one group
+        let e = b
             .register("main", spelling, Registration::owner(0))
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(code(e), "denied", "{spelling}");
         let e = b
             .merge("main", &format!("{spelling}/mtu"), "9", false)
             .unwrap_err();
         assert_eq!(code(e), "not_owner", "{spelling}");
-        b.unregister(other).unwrap();
     }
     // the owner writes with any of them
     a.merge("main", "/if/eth/e0/mtu", "1400", false).unwrap();

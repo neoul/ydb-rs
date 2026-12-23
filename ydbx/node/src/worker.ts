@@ -121,6 +121,7 @@ function fields(op: string, args: any[]): Record<string, unknown> {
           refresh_ms: count(r.refreshMs ?? 0),
           more_paths: morePaths.length > 0 ? morePaths : null,
           more_path_count: morePaths.length,
+          group: r.group === undefined ? null : text(r.group),
         },
       };
     }

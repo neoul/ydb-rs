@@ -17,6 +17,7 @@ fn reg(n: u64, path: &str, roles: &[RegRole]) -> Operation {
         preempt: true,
         restore: false,
         refresh_ms: None,
+        group: None,
         initial: true,
         tags: true,
         schema: None,
@@ -32,6 +33,7 @@ fn with(mut op: Operation, change: impl FnOnce(&mut Fields)) -> Operation {
         preempt,
         restore,
         refresh_ms,
+        group,
         initial,
         datastore,
         ..
@@ -46,11 +48,12 @@ fn with(mut op: Operation, change: impl FnOnce(&mut Fields)) -> Operation {
             refresh_ms: None,
             initial: true,
             datastore: "main".into(),
+            group: None,
         };
         change(&mut f);
         (*handles, *priority, *on_lost) = (f.handles, f.priority, f.on_lost);
         (*preempt, *restore, *refresh_ms) = (f.preempt, f.restore, f.refresh_ms);
-        (*initial, *datastore) = (f.initial, f.datastore);
+        (*initial, *datastore, *group) = (f.initial, f.datastore, f.group);
     }
     op
 }
@@ -64,6 +67,7 @@ struct Fields {
     refresh_ms: Option<u64>,
     initial: bool,
     datastore: String,
+    group: Option<String>,
 }
 
 const OWNER: &[RegRole] = &[RegRole::Owner];
@@ -336,10 +340,15 @@ fn the_notice_owner_has_the_number_of_the_registration() {
     let mut s = Sim::new();
     let (a, _) = s.join("a");
     let (b, _) = s.join("b");
-    s.ask(a, Some(1), with(reg(4, "/svc", OWNER), |f| f.priority = 10));
+    let copy = |n: u64, priority: i64| {
+        with(reg(n, "/svc", OWNER), |f| {
+            (f.priority, f.group) = (priority, Some("svc".into()))
+        })
+    };
+    s.ask(a, Some(1), copy(4, 10));
     s.ack_ok(a, 1);
     s.none(a);
-    s.ask(b, Some(1), with(reg(6, "/svc", OWNER), |f| f.priority = 5));
+    s.ask(b, Some(1), copy(6, 5));
     let waiting = Notice::Owner {
         datastore: "main".into(),
         path: "/svc".into(),
@@ -493,14 +502,16 @@ fn a_call_does_not_go_to_an_owner_registration_that_is_not_the_owner_of_its_path
     let (b, _) = s.join("b");
     let (c, _) = s.join("ui");
     // `a` is the owner of `/a`, and it has no `call`
-    s.ask(a, Some(1), with(reg(1, "/a", OWNER), |f| f.priority = 10));
+    let first = with(reg(1, "/a", OWNER), |f| {
+        (f.priority, f.group) = (10, Some("g".into()))
+    });
+    s.ask(a, Some(1), first);
     s.ack_ok(a, 1);
-    // `b` is behind `a` on the path. The datastore has the write permission `owner`.
-    s.ask(
-        b,
-        Some(1),
-        with(reg(1, "/a", OWNER), |f| f.handles = vec![Handle::Call]),
-    );
+    // `b` is behind `a` on the path
+    let second = with(reg(1, "/a", OWNER), |f| {
+        (f.handles, f.group) = (vec![Handle::Call], Some("g".into()))
+    });
+    s.ask(b, Some(1), second);
     s.take(b);
     s.ack_ok(b, 1);
     let call = Operation::Call {
@@ -601,4 +612,65 @@ fn list_peers_gives_the_registrations_of_each_peer() {
     s.ask(a, Some(4), Operation::Unregister { reg: 2 });
     s.ack_ok(a, 4);
     assert!(!listed(&mut s, ui, "a").contains("/b/**"));
+}
+
+/// An owner registration of `path` with the group `group`.
+fn in_group(n: u64, path: &str, group: Option<&str>) -> Operation {
+    with(reg(n, path, OWNER), |f| f.group = group.map(str::to_owned))
+}
+
+#[test]
+fn an_owner_of_another_group_at_the_same_path_is_refused() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    let (c, _) = s.join("c");
+    s.ask(a, Some(1), in_group(1, "/svc", Some("x")));
+    s.ack_ok(a, 1);
+    // another group, and no group
+    s.ask(b, Some(1), in_group(1, "/svc", Some("y")));
+    assert_eq!(s.ack_err(b, 1), Code::Denied);
+    s.ask(c, Some(1), in_group(1, "/svc", None));
+    assert_eq!(s.ack_err(c, 1), Code::Denied);
+    // the refused peer owns nothing
+    assert!(!s.owns(b));
+}
+
+#[test]
+fn an_owner_of_the_same_group_at_the_same_path_waits() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.ask(a, Some(1), in_group(1, "/svc", Some("x")));
+    s.ack_ok(a, 1);
+    s.ask(b, Some(1), in_group(1, "/svc", Some("x")));
+    assert!(matches!(
+        s.take(b),
+        Message::Notify {
+            notice: Notice::Owner {
+                state: OwnerState::Waiting,
+                ..
+            },
+            ..
+        }
+    ));
+    s.ack_ok(b, 1);
+    assert!(s.owns(a));
+    assert!(!s.owns(b));
+}
+
+#[test]
+fn an_owner_of_another_group_takes_a_deeper_path_and_the_path_of_no_group() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.ask(a, Some(1), in_group(1, "/svc", Some("x")));
+    s.ack_ok(a, 1);
+    s.ask(b, Some(1), in_group(1, "/svc/part", Some("y")));
+    s.ack_ok(b, 1);
+    s.ask(b, Some(2), in_group(2, "/other", None));
+    s.ack_ok(b, 2);
+    // a peer without a group is a group of its own
+    s.ask(a, Some(3), in_group(3, "/other", None));
+    assert_eq!(s.ack_err(a, 3), Code::Denied);
 }

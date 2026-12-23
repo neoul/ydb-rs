@@ -375,6 +375,9 @@ pub struct Registration {
     /// keeps only what the pattern matches, and two local registrations of one datastore
     /// must not be able to have the same data.
     pub local: bool,
+    /// The peers with the same group are copies of one program. One of them is active
+    /// (docs/write-rule-design.md).
+    pub group: Option<String>,
 }
 
 impl Default for Registration {
@@ -390,6 +393,7 @@ impl Default for Registration {
             refresh: None,
             initial: true,
             local: false,
+            group: None,
         }
     }
 }
@@ -634,6 +638,7 @@ impl RegRecord {
             preempt: r.preempt,
             restore: restore && r.owner,
             refresh_ms: r.refresh.map(millis),
+            group: r.group.clone(),
             initial: r.initial || r.local,
             tags: true,
             schema,

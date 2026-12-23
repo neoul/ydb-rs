@@ -5,6 +5,15 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// An owner registration of a program that can have copies: the peers of a test that own
+/// one path are in one group.
+fn copy(priority: i64) -> Registration {
+    Registration {
+        group: Some("copies".into()),
+        ..Registration::owner(priority)
+    }
+}
+
 use ydb::{
     Error, Handle, HubOptions, HubServer, Incoming, OnLost, OwnerState, Peer, PeerOptions,
     Registration,
@@ -70,8 +79,7 @@ fn wait_for(p: &mut Peer, mut want: impl FnMut(&Incoming) -> bool) -> Incoming {
 fn a_subscriber_gets_what_an_owner_writes() {
     let hub = Hub::start();
     let mut fan = hub.peer("fan");
-    fan.register("main", "/fan", Registration::owner(0))
-        .unwrap();
+    fan.register("main", "/fan", copy(0)).unwrap();
     fan.merge("main", "/fan", "speed: 1", false).unwrap();
     let mut ui = hub.peer("ui");
     let reg = ui
@@ -104,7 +112,7 @@ fn one_registration_owns_a_path_and_gets_its_changes() {
     let mut fan = hub.peer("fan");
     let both = Registration {
         subscriber: true,
-        ..Registration::owner(0)
+        ..copy(0)
     };
     let reg = fan.register("main", "/fan", both.clone()).unwrap();
     fan.merge("main", "/fan", "speed: 1", false).unwrap();
@@ -130,7 +138,7 @@ fn unregister_ends_a_registration() {
     let mut fan = hub.peer("fan");
     let on_lost = Registration {
         on_lost: OnLost::Remove,
-        ..Registration::owner(0)
+        ..copy(0)
     };
     let reg = fan.register("main", "/fan", on_lost).unwrap();
     fan.merge("main", "/fan", "speed: 1", false).unwrap();
@@ -157,7 +165,7 @@ fn a_registration_without_a_role_is_refused() {
     let none = fan.register("main", "/fan", Registration::default());
     assert!(matches!(none, Err(Error::InvalidValue(_))), "{none:?}");
     // the hub refuses what a role cannot have
-    let pattern = fan.register("main", "/fan/*", Registration::owner(0));
+    let pattern = fan.register("main", "/fan/*", copy(0));
     assert_eq!(code(pattern.unwrap_err()), "bad_value");
     let mut handles = Registration::subscriber();
     handles.handles = vec![Handle::Call];
@@ -168,13 +176,12 @@ fn a_registration_without_a_role_is_refused() {
     // only a subscriber keeps the data in the peer
     let local = Registration {
         local: true,
-        ..Registration::owner(0)
+        ..copy(0)
     };
     let local = fan.register("main", "/fan", local);
     assert!(matches!(local, Err(Error::InvalidValue(_))), "{local:?}");
     // nothing stays of them
-    fan.register("main", "/fan", Registration::owner(0))
-        .unwrap();
+    fan.register("main", "/fan", copy(0)).unwrap();
 }
 
 #[test]
@@ -190,11 +197,10 @@ fn on_lost_has_three_names() {
 fn a_call_reaches_only_an_owner_that_handles_calls() {
     let hub = Hub::start();
     let mut fan = hub.peer("fan");
-    fan.register("main", "/quiet", Registration::owner(0))
-        .unwrap();
+    fan.register("main", "/quiet", copy(0)).unwrap();
     let calls = Registration {
         handles: vec![Handle::Call],
-        ..Registration::owner(0)
+        ..copy(0)
     };
     let own = fan.register("main", "/fan", calls).unwrap();
     let mut ui = hub.peer("ui");
@@ -224,8 +230,8 @@ fn the_second_owner_of_a_path_waits_and_then_is_the_first() {
     let hub = Hub::start();
     let mut a = hub.peer("a");
     let mut b = hub.peer("b");
-    let first = a.register("main", "/svc", Registration::owner(10)).unwrap();
-    let second = b.register("main", "/svc", Registration::owner(5)).unwrap();
+    let first = a.register("main", "/svc", copy(10)).unwrap();
+    let second = b.register("main", "/svc", copy(5)).unwrap();
     let told = wait_for(&mut b, |i| matches!(i, Incoming::Owner { .. }));
     assert!(matches!(
         told,
@@ -245,7 +251,7 @@ fn an_owner_that_handles_refresh_states_the_interval() {
     let mut stats = hub.peer("stats");
     let without = Registration {
         handles: vec![Handle::Refresh],
-        ..Registration::owner(0)
+        ..copy(0)
     };
     assert_eq!(
         code(stats.register("main", "/stats", without).unwrap_err()),
@@ -254,7 +260,7 @@ fn an_owner_that_handles_refresh_states_the_interval() {
     let with = Registration {
         handles: vec![Handle::Refresh],
         refresh: Some(std::time::Duration::from_millis(200)),
-        ..Registration::owner(0)
+        ..copy(0)
     };
     stats.register("main", "/stats", with).unwrap();
 }
