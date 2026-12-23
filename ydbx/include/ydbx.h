@@ -300,8 +300,7 @@ ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydb
  * the registration, and ydbx_unregister takes it. With YDBX_ROLE_OWNER, the peer writes the
  * data at `path` and below it. With YDBX_ROLE_SUBSCRIBER and the flags 0, the content of
  * now comes first, then the event of kind synced. With YDBX_REG_LOCAL, the peer also keeps
- * the data: it keeps only what the pattern matches, and two local registrations must not be
- * able to have the same data. */
+ * the data: it keeps only what the pattern matches. */
 ydbx_status ydbx_register(ydbx_peer *peer, const char *datastore, const char *path,
                           const ydbx_registration *registration, uint64_t *reg);
 /* End a registration. What happens to the data of an owner is its on_lost. */

@@ -122,10 +122,11 @@ A subscription without `local` works as today.
 - The peer changes the tree when it reads a message from the socket. This also happens
   while a function of `Peer` waits. So `read` can be newer than the last event that the
   program took.
-- Two local subscriptions of one peer must not be able to have the same data in one
-  datastore. The second one is an error, because each change would come two times.
-  `/a/*/x` and `/a/*/y` are good together. `/a/**` and `/a/b` are not. A subscription
-  without `local` can overlap.
+- Two local subscriptions of one peer can have the same data in one datastore, such as
+  `/a/**` and `/a/b`. The peer has one tree for a datastore. The hub sends a change one time
+  for each subscription, and the second one changes nothing. When one of the two ends, the
+  data that the other one has stays. After the peer connects again, the first content that
+  comes removes the data of each subscription that waits for its content.
 - If the hub refuses a local subscription, or its reply does not come, it keeps nothing.
 - A `stale` notification marks the path. A change at or above the path removes the mark.
 - When the connection is lost, the data stays and all of it is stale. A peer with the

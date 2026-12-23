@@ -367,9 +367,8 @@ pub struct Registration {
     /// The subscriber gets the current content first, then [`Incoming::Synced`].
     pub initial: bool,
     /// The peer keeps the data of the subscriber, for [`Peer::read`]
-    /// (docs/local-data-design.md). The current content always comes first then, the peer
-    /// keeps only what the pattern matches, and two local registrations of one datastore
-    /// must not be able to have the same data.
+    /// (docs/local-data-design.md). The current content always comes first then, and the
+    /// peer keeps only what the pattern matches.
     pub local: bool,
     /// The peers with the same group are copies of one program. One of them is active
     /// (docs/write-rule-design.md).
@@ -1629,7 +1628,7 @@ impl Peer {
         };
         if let Some(c) = record {
             let kept = match c.r.local {
-                true => Some(self.local.pattern(&c.datastore, &c.path)?),
+                true => Some(self.local.pattern(&c.path)?),
                 false => None,
             };
             // Only a peer that connects again writes without a connection. Another peer

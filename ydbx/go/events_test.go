@@ -556,10 +556,12 @@ func TestLocalData(t *testing.T) {
 	if none.Found {
 		t.Fatalf("%+v", none)
 	}
-	for _, pattern := range []string{"/x/if", "/x/*/z", "y"} {
-		_, err = p.Register("main", pattern, ydbx.Registration{Subscriber: true, Local: true})
-		refused(t, err, ydbx.ErrInvalid, "")
-	}
+	_, err = p.Register("main", "y", ydbx.Registration{Subscriber: true, Local: true})
+	refused(t, err, ydbx.ErrInvalid, "")
+	// a second registration can have the same data
+	second, err := p.Register("main", "/x/if", ydbx.Registration{Subscriber: true, Local: true})
+	ok(t, err)
+	ok(t, p.Unregister(second))
 	_, err = p.Register("nothing", "/y", ydbx.Registration{Subscriber: true, Local: true})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	for _, path := range []string{"/y", "/x/*", "x"} {

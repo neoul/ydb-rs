@@ -348,6 +348,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **Two local subscriptions of one peer can have the same data** (docs/local-data-design.md).
+  `Peer::register` with `local` does not refuse a pattern that can have the data of another
+  local subscription of the datastore. The end of one of them keeps the data that the other
+  one has.
+
 - **An owner with a pattern or with more than one path has each handle and each field of an
   owner** (docs/register-design.md). It writes the state nodes that its paths match. `on_lost`
   is for each of these nodes. With `refresh` and `refresh_ms`, a `get` asks it for fresh data.

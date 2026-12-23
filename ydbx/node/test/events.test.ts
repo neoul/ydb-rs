@@ -299,9 +299,10 @@ test("local data", async (t) => {
   assert.deepEqual(e0.stale, []);
   assert.equal((await p.read("main", "/x")).yaml, (await p.get("main", "/x")).yaml);
   assert.equal((await p.read("main", "/x/none")).yaml, null);
-  for (const pattern of ["/x/if", "/x/*/z", "y"]) {
-    await refused(p.register("main", pattern, { subscriber: true, local: true }), "invalid");
-  }
+  await refused(p.register("main", "y", { subscriber: true, local: true }), "invalid");
+  // a second registration can have the same data
+  const second = await p.register("main", "/x/if", { subscriber: true, local: true });
+  await p.unregister(second);
   await refused(p.register("nothing", "/y", { subscriber: true, local: true }), "remote", "bad_value");
   for (const path of ["/y", "/x/*", "x"]) {
     await refused(p.read("main", path), "invalid");

@@ -1481,3 +1481,35 @@ fn one_registration_with_the_two_roles_and_local_data_is_restored() {
     // the peer is the owner again: another peer cannot write there
     assert_eq!(code(q.merge("main", "/svc/x", "3", false)), "not_owner");
 }
+
+#[test]
+fn two_local_subscriptions_with_the_same_data_have_the_data_of_the_new_hub() {
+    let addr = address();
+    let hub = run(&addr, owner());
+    let mut ui = again(&addr, "ui");
+    let local = || Registration {
+        local: true,
+        ..Registration::subscriber()
+    };
+    {
+        let mut p = peer(&addr, "p");
+        p.merge("main", "/a", "{b: {c: 1}, x: 1}", false).unwrap();
+        ui.register("main", "/a/**", local()).unwrap();
+        ui.register("main", "/a/b", local()).unwrap();
+    }
+    let kept = ui.read("main", "/a/b/c").unwrap();
+    assert_eq!(kept.yaml.as_deref(), Some("1\n"));
+    drop(hub);
+    until(&mut ui, lost);
+    // the new hub has other data: the old data goes away, also where the two meet
+    let _hub = run(&addr, owner());
+    let mut p = peer(&addr, "p");
+    p.merge("main", "/a/b/d", "2", false).unwrap();
+    until(&mut ui, connected);
+    for path in ["/a", "/a/b", "/a/b/c", "/a/b/d"] {
+        let hub = ui.get("main", path).unwrap();
+        let local = ui.read("main", path).unwrap();
+        assert_eq!(local.yaml, hub.yaml, "{path}");
+    }
+    assert_eq!(ui.read("main", "/a/b/c").unwrap().yaml, None);
+}

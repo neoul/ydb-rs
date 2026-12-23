@@ -110,18 +110,6 @@ fn holds(pattern: &[Part], path: &[String]) -> bool {
     (0..=path.len()).any(|n| matches(pattern, &path[..n]))
 }
 
-/// True if a node of one pattern can be a node of the other, or be above or below one.
-/// Then the hub sends a change of that data for each of the two subscriptions.
-fn clash(a: &[Part], b: &[Part]) -> bool {
-    match (a.first(), b.first()) {
-        (None, _) | (_, None) => true,
-        (Some(Part::Any), _) => clash(&a[1..], b) || clash(a, &b[1..]),
-        (_, Some(Part::Any)) => clash(a, &b[1..]) || clash(&a[1..], b),
-        (Some(Part::Lit(x)), Some(Part::Lit(y))) => same(x, y) && clash(&a[1..], &b[1..]),
-        _ => clash(&a[1..], &b[1..]),
-    }
-}
-
 /// True if the value has a sequence without the tag of a list or of a leaf-list.
 fn plain_sequence(v: &Value) -> bool {
     match v {
@@ -188,23 +176,28 @@ impl Tree {
         edit_as_the_hub(&mut self.db, None, (change.kind, parts, value)).map_err(as_the_hub)
     }
 
-    /// Remove the data that `sub` has from before the peer subscribed again.
+    /// Remove the data that `sub` has from before the peer subscribed again. Data that a
+    /// subscription has from the hub of this connection stays. The data of each other
+    /// subscription that waits for its content goes away too: the hub sends it again.
     fn renew(&mut self, sub: u64) {
-        let Some(at) = self.kept.iter().position(|k| k.sub == sub && k.again) else {
+        if !self.kept.iter().any(|k| k.sub == sub && k.again) {
             return;
-        };
-        let mut kept = self.kept.remove(at);
+        }
+        let all = std::mem::take(&mut self.kept);
+        let (old, fresh): (Vec<Kept>, Vec<Kept>) = all.into_iter().partition(|k| k.again);
+        self.kept = fresh;
         self.prune(&Path::root());
         let marks = std::mem::take(&mut self.stale);
-        self.stale = marks
-            .into_iter()
-            .filter(|m| !relevant(&kept.pattern, m))
-            .collect();
-        kept.again = false;
-        // The data is not that of the hub until the last part and `synced`
-        // (docs/reconnect-design.md).
-        kept.synced = false;
-        self.kept.insert(at, kept);
+        let gone = |m: &Vec<String>| old.iter().any(|k| relevant(&k.pattern, m));
+        self.stale = marks.into_iter().filter(|m| !gone(m)).collect();
+        for mut kept in old {
+            // The data is not that of the hub until the last part and `synced`
+            // (docs/reconnect-design.md).
+            kept.synced = false;
+            kept.again &= kept.sub != sub;
+            self.kept.push(kept);
+        }
+        self.kept.sort_by_key(|k| k.sub);
     }
 
     /// True if `path` is in the data of a local subscription.
@@ -268,20 +261,11 @@ impl Tree {
 }
 
 impl Local {
-    /// The pattern of a new local subscription. It must not have data that another one
-    /// can have: the hub sends each change one time for each subscription.
-    pub(crate) fn pattern(&self, datastore: &str, pattern: &str) -> Result<Vec<Part>> {
-        let parts = parse_pattern(pattern).map_err(invalid)?;
-        let other = self
-            .trees
-            .get(datastore)
-            .and_then(|t| t.kept.iter().find(|k| clash(&k.pattern, &parts)));
-        match other {
-            Some(_) => Err(invalid(format!(
-                "`{pattern}` can have the data of another local subscription"
-            ))),
-            None => Ok(parts),
-        }
+    /// The pattern of a new local subscription. Two local subscriptions can have the same
+    /// data: the hub sends a change one time for each of them, and the second one changes
+    /// nothing.
+    pub(crate) fn pattern(&self, pattern: &str) -> Result<Vec<Part>> {
+        parse_pattern(pattern).map_err(invalid)
     }
 
     pub(crate) fn add(&mut self, datastore: &str, sub: u64, pattern: Vec<Part>) {

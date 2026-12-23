@@ -21,8 +21,11 @@ int main() {
     p.remove("main", "/x/if[name=e1]");
     CHECK(!p.read("main", "/x/if[name=e1]").yaml);
 
-    THROWS(p.register_("main", "/x/if", as_subscriber(true, true)), ydbx::Invalid, "");
-    THROWS(p.register_("main", "/x/*/z", as_subscriber(true, true)), ydbx::Invalid, "");
+    THROWS(p.register_("main", "y", as_subscriber(true, true)), ydbx::Invalid, "");
+    // a second registration can have the same data
+    const auto second = p.register_("main", "/x/if", as_subscriber(true, true));
+    p.unregister(second);
+    CHECK(p.read("main", "/x/if[name=e0]/mtu").yaml->rfind("1500", 0) == 0);
     THROWS(p.register_("nothing", "/y", as_subscriber(true, true)), ydbx::Remote, "bad_value");
     THROWS(p.read("main", "/y"), ydbx::Invalid, "");
     THROWS(p.read("main", "/x/*"), ydbx::Invalid, "");

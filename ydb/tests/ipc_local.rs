@@ -404,31 +404,6 @@ fn a_local_subscription_that_cannot_work_is_refused() {
         },
     )
     .unwrap();
-    // one change must not come two times
-    invalid(ui.register(
-        "main",
-        "/a/**",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/a/b/c",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/a/b",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
     ui.register(
         "main",
         "/a/c",
@@ -438,7 +413,7 @@ fn a_local_subscription_that_cannot_work_is_refused() {
         },
     )
     .unwrap();
-    // patterns with a wildcard: they are refused only if they can have the same data
+    // patterns with a wildcard
     ui.register(
         "main",
         "/w/*/x",
@@ -457,38 +432,6 @@ fn a_local_subscription_that_cannot_work_is_refused() {
         },
     )
     .unwrap();
-    invalid(ui.register(
-        "main",
-        "/w/k/x/z",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/w/**",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/**/y",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
-    invalid(ui.register(
-        "main",
-        "/w",
-        Registration {
-            local: true,
-            ..Registration::subscriber()
-        },
-    ));
     invalid(ui.read("main", "/w/k/z"));
     assert_eq!(ui.read("main", "/w/k/x").unwrap().yaml, None);
     ui.register(
@@ -717,4 +660,34 @@ fn the_local_data_is_stale_when_its_owner_or_the_hub_is_lost() {
     let got = ui.read("main", "/a/q").unwrap();
     assert_eq!(got.yaml.as_deref().map(str::trim), Some("1"));
     assert_eq!(got.stale, ["/a"]);
+}
+
+fn local() -> Registration {
+    Registration {
+        local: true,
+        ..Registration::subscriber()
+    }
+}
+
+#[test]
+fn two_local_subscriptions_can_have_the_same_data() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
+    p.merge("main", "/a", "{b: {c: 1, d: 2}, x: 1}", false)
+        .unwrap();
+    let wide = ui.register("main", "/a/**", local()).unwrap();
+    ui.register("main", "/a/b/c", local()).unwrap();
+    ui.register("main", "/a/b", local()).unwrap();
+    same(&mut ui, "main", &["/a", "/a/b", "/a/b/c"]);
+    // a change comes one time for each subscription, and the data has it one time
+    p.merge("main", "/a/b/c", "5", false).unwrap();
+    p.remove("main", "/a/b/d").unwrap();
+    p.merge("main", "/a/b/e", "{f: 1}", false).unwrap();
+    same(&mut ui, "main", &["/a", "/a/b", "/a/b/c"]);
+    // the end of one subscription keeps the data that the others have
+    ui.unregister(wide).unwrap();
+    same(&mut ui, "main", &["/a/b", "/a/b/c"]);
+    invalid(ui.read("main", "/a/x"));
+    let all = ui.read("main", "/").unwrap().yaml.unwrap();
+    assert!(!all.contains('x'), "{all}");
 }

@@ -127,9 +127,9 @@ role `subscriber` (owner, 2026-12-23). What follows (my call):
 
 - `local: false` stays, for a peer that only passes the changes on, such as `netconfd`.
 - A subscription with `initial: false` keeps no data. A copy needs the content of now.
-- Two local subscriptions of one peer cannot have the same data today. With the default on,
-  subscriptions that overlap are common. The peer puts them into one tree and applies each
-  change one time.
+- Two local subscriptions of one peer can have the same data (built). With the default on,
+  subscriptions that overlap are common. The peer has one tree for a datastore, and a change
+  that comes a second time changes nothing.
 - A subscriber registration takes `paths`, as an owner registration does.
 
 What the copy does not give:

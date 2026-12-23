@@ -43,9 +43,11 @@ class LocalTest(HubTest):
         with self.assertRaises(ydbx.Invalid):
             p.read("main", "/x")
         p.register("main", "/x/**", subscriber=True, local=True)
-        for pattern in ("/x/if", "/x/*/z", "y"):
-            with self.assertRaises(ydbx.Invalid):
-                p.register("main", pattern, subscriber=True, local=True)
+        with self.assertRaises(ydbx.Invalid):
+            p.register("main", "y", subscriber=True, local=True)
+        # a second registration can have the same data
+        second = p.register("main", "/x/if", subscriber=True, local=True)
+        p.unregister(second)
         with self.assertRaises(ydbx.Remote) as refused:
             p.register("nothing", "/y", subscriber=True, local=True)
         self.assertEqual(refused.exception.code, "bad_value")

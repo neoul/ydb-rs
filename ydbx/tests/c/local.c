@@ -33,8 +33,12 @@ int main(int argc, char **argv) {
     CHECK(has(p, "/x/if[name=e1]", NULL));
 
     /* what it refuses */
-    FAILS(ydbx_register(p, "main", "/x/if", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
-    FAILS(ydbx_register(p, "main", "/x/*/z", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(p, "main", "y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
+    /* a second registration can have the same data */
+    OK(ydbx_register(p, "main", "/x/if", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other));
+    CHECK(has(p, "/x/if[name=e0]", "mtu: 1500"));
+    OK(ydbx_unregister(p, other));
+    CHECK(has(p, "/x/if[name=e0]", "mtu: 1500"));
     FAILS(ydbx_register(p, "nothing", "/y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_REMOTE, "bad_value");
     FAILS(ydbx_register(p, "main", NULL, SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
     FAILS(ydbx_register(p, "main", "/y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), NULL), YDBX_INVALID, NULL);
