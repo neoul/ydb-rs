@@ -21,6 +21,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `ydbx_change_trees` gives `ydbx_trees`. C++: `Event::back`, `Peer::trees`. Python:
   `Event.back`, `Peer.trees`. Go: `Event.Back`, `Peer.Trees`. Node: `back`, `trees`. The
   input of the command of `ypeer apply` is a YAML list with `op`, `path`, `old` and `new`.
+- **A change is faster for an owner with a pattern** (docs/transaction-design.md). With an
+  owner of each entry of a list of 1 000 entries, one change takes 37 ms. Before, it took
+  772 ms.
 - **In a datastore without a schema, a mapping without members is one difference**
   (docs/transaction-design.md). Before, an owner got no request for a change that only made
   or removed such a mapping.

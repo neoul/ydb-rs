@@ -283,11 +283,17 @@ impl Hub {
             };
             // each node that a path matches before or after the change
             let mut nodes: Vec<Vec<String>> = Vec::new();
+            // The nodes by the key of their levels. A pattern can match each entry of a
+            // large list, so a node is compared only with the nodes of its key.
+            let mut known: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
             for pattern in &c.paths {
                 let found = matched(&new, pattern);
                 let was = matched(&old, pattern);
                 for node in found.into_iter().chain(was) {
-                    if !nodes.iter().any(|n| path::same_path(n, &node)) {
+                    let key = node.iter().map(|level| path::bucket(level)).collect();
+                    let same = known.entry(key).or_default();
+                    if !same.iter().any(|&n| path::same_path(&nodes[n], &node)) {
+                        same.push(nodes.len());
                         nodes.push(node);
                     }
                 }

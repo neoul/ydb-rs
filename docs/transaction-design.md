@@ -208,9 +208,42 @@ No message shows this to a client.
 The owner confirmed P4, P8 and P10 in words. The other points are decisions of the plan of
 2026-12-22.
 
+## The cost of one change
+
+Measured on 2026-12-24 with the test `the_time_of_a_change_of_a_large_datastore` of
+`ydb/src/ipc/hub/txn_tests.rs`, in a release build: one list, 20 owners with `apply`, and a
+change of one leaf. One owner has the pattern `/ports/port[name=*]`. The time is that of the
+hub for one change, without a network.
+
+| Entries of the list | Time for one change |
+|---|---|
+| 1 000 | 37 ms |
+| 10 000 | 1.7 s |
+
+The parts of the time for 1 000 entries:
+
+| Part | Time |
+|---|---|
+| the copy of the content before the change | 0.1 to 0.3 ms |
+| the new content (`Backend::trial`) | 1.8 ms |
+| the nodes that the paths of the owners match | 3.6 ms |
+| the differences of these nodes | 20 ms |
+| the write to the datastore and the notices | 9.5 ms |
+
+- Before 2026-12-24 the time for 1 000 entries was 772 ms, and a change with 10 000 entries
+  did not end in 15 minutes. The hub compared each node of a pattern with each other node
+  to find a node that two paths match. Now it compares a node only with the nodes that have
+  the same key.
+- The two copies of the content are not the cause. They take 2 ms of 37 ms.
+- The time grows faster than the number of entries. For each node of a pattern, the hub
+  looks for the node in the old and in the new content from the root, and a list is
+  searched entry by entry.
+
 ## Remaining work
 
-- The time of a change of a large datastore is high. The cause is not found.
+- For an owner with a pattern that matches each entry of a large list, the time of a change
+  grows with the square of the number of entries ("The cost of one change"). The hub can
+  take the values while it matches the pattern.
 - `Peer::trees` makes a copy of the data of the datastore that the peer keeps, for each call.
   The cost is not measured.
 - A mapping without members is not in a tree of `Peer::trees`. The list of differences has it.
