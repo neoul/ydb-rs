@@ -160,7 +160,7 @@ type Registration struct {
 	// below 1 ms is 1 ms.
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
-	Local     bool // a subscriber: keep what the pattern matches in the peer, for Read
+	NoLocal   bool // a subscriber: do not keep what the pattern matches in the peer
 	// MorePaths are more paths of an owner. An owner can also have `[key=*]` and `*` in a
 	// path. It owns the nodes that its paths match, and for a change it gets only those that
 	// change (docs/register-design.md). Not with Subscriber.
@@ -189,8 +189,8 @@ func (r Registration) c(s *cstrings) (*C.ydbx_registration, error) {
 	}
 	c.priority = C.int64_t(r.Priority)
 	c.on_lost = s.add(r.OnLost.name())
-	if r.Local {
-		c.flags |= C.YDBX_REG_LOCAL
+	if r.NoLocal {
+		c.flags |= C.YDBX_REG_NO_LOCAL
 	}
 	if r.NoInitial {
 		c.flags |= C.YDBX_REG_NO_INITIAL
@@ -881,9 +881,8 @@ func (p *Peer) Lease() time.Duration {
 // the registration, and Unregister takes it. With Owner, the peer writes the data at path
 // and below it. If another owner is the first, an event of the kind Owner tells it. With
 // Subscriber, the peer gets the changes and events that match path, which can be a
-// pattern. The data of now comes first, then Synced, unless NoInitial is set. With Local,
-// the peer also keeps the data: the data of now always comes first then, and two local
-// registrations must not be able to have the same data.
+// pattern. The data of now comes first, then Synced, unless NoInitial is set. The
+// peer also keeps the data, for Read, unless NoLocal or NoInitial is set.
 func (p *Peer) Register(datastore, path string, r Registration) (uint64, error) {
 	var s cstrings
 	defer s.free()

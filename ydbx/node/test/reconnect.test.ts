@@ -10,7 +10,7 @@ test("a peer connects again and keeps its data", async (t) => {
   const p = await hub.peer(t, "p", { reconnect: true });
   assert.equal(p.connected, true);
   await p.register("main", "/x", { owner: true, handles: ["call"] });
-  await p.register("main", "/x/**", { subscriber: true, local: true });
+  await p.register("main", "/x/**", { subscriber: true });
   await p.merge("main", "/x/if[name=e0]/mtu", "1500");
 
   hub.kill();

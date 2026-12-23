@@ -199,7 +199,7 @@ def _registration(subscriber, owner, handles, priority, on_lost, refresh, initia
     registration = _abi.ydbx_registration(
         (_abi.ROLE_SUBSCRIBER if subscriber else 0) | (_abi.ROLE_OWNER if owner else 0),
         bits, priority, _bytes(on_lost),
-        (_abi.REG_LOCAL if local else 0) | (0 if initial else _abi.REG_NO_INITIAL),
+        (0 if local else _abi.REG_NO_LOCAL) | (0 if initial else _abi.REG_NO_INITIAL),
         # a time below 1 ms is 1 ms, and not 0, which is no time
         0 if not refresh else max(1, _milliseconds(refresh)))
     paths = [_bytes(p) for p in more_paths]
@@ -399,7 +399,7 @@ class Peer:
 
     def register(self, datastore, path, *, subscriber=False, owner=False, handles=(),
                  priority=0, on_lost="stale", refresh=None, initial=True,
-                 local=False, more_paths=(), group=None):
+                 local=True, more_paths=(), group=None):
         """Say what the peer does at `path` (docs/register-design.md). The number that
         comes back tags the events of the registration, and `unregister` takes it.
 
@@ -420,8 +420,8 @@ class Peer:
         others wait. Without `group`, the peer is a group of its own.
 
         With `subscriber`, the peer gets what changes at `path`, which can be a pattern.
-        With `initial`, the content of now comes first. With `local`, the peer also keeps
-        what the pattern matches, for `read()`."""
+        With `initial`, the content of now comes first. With `local` and `initial`, the
+        peer also keeps what the pattern matches, for `read()`."""
         registration = _registration(subscriber, owner, handles, priority, on_lost,
                                      refresh, initial, local, more_paths, group)
         reg = ctypes.c_uint64()
@@ -512,7 +512,7 @@ class Peer:
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               subscriber=False, owner=False, handles=(), priority=0, on_lost="stale",
               changes=(), if_version=None, ignore_not_owner=False, initial=True,
-              local=False, reg=0, timeout=None, refresh=None):
+              local=True, reg=0, timeout=None, refresh=None):
         """Send a request and return its id at once. `kind` is the name of a method
         (`"get"`, `"call"`, `"register"`, ...). The reply is an event of kind `"reply"`
         from `poll()`. The id of a `"register"` request is the number of the

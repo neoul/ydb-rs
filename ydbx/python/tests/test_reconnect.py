@@ -36,7 +36,7 @@ class ReconnectTest(HubTest):
         p = self.peer("p", reconnect=True)
         self.assertTrue(p.connected)
         p.register("main", "/x", owner=True, handles=["call"])
-        p.register("main", "/x/**", subscriber=True, local=True)
+        p.register("main", "/x/**", subscriber=True)
         p.merge("main", "/x/if[name=e0]/mtu", "1500")
         self.stop_hub()
         self.wait(p, "lost")

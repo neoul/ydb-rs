@@ -383,7 +383,7 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
     if r.handles & !known != 0 {
         return Err(invalid(format!("unknown `handles` {}", r.handles)));
     }
-    if r.flags & !(YDBX_REG_LOCAL | YDBX_REG_NO_INITIAL) != 0 {
+    if r.flags & !(YDBX_REG_NO_LOCAL | YDBX_REG_NO_INITIAL) != 0 {
         return Err(invalid(format!("unknown `flags` {}", r.flags)));
     }
     let mut handles = Vec::new();
@@ -406,8 +406,9 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
             more_paths.push(text(*p, "more_paths")?.to_owned());
         }
     }
+    let subscriber = r.roles & YDBX_ROLE_SUBSCRIBER != 0;
     Ok(Registration {
-        subscriber: r.roles & YDBX_ROLE_SUBSCRIBER != 0,
+        subscriber,
         owner: r.roles & YDBX_ROLE_OWNER != 0,
         handles,
         more_paths,
@@ -415,7 +416,8 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
         on_lost,
         refresh: (r.refresh_ms > 0).then(|| Duration::from_millis(r.refresh_ms)),
         initial: r.flags & YDBX_REG_NO_INITIAL == 0,
-        local: r.flags & YDBX_REG_LOCAL != 0,
+        // only a subscriber keeps data
+        local: subscriber && r.flags & YDBX_REG_NO_LOCAL == 0,
         group: optional(r.group, "group")?.map(str::to_owned),
     })
 }

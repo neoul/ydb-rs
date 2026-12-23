@@ -18,7 +18,7 @@ func TestAPeerConnectsAgainAndKeepsItsData(t *testing.T) {
 		t.Fatal("not connected")
 	}
 	register(t, p, "/x", asOwner())
-	_, err = p.Register("main", "/x/**", ydbx.Registration{Subscriber: true, Local: true})
+	_, err = p.Register("main", "/x/**", ydbx.Registration{Subscriber: true})
 	ok(t, err)
 	ok(t, p.Merge("main", "/x/if[name=e0]/mtu", "1500"))
 

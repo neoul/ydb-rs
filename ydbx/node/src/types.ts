@@ -31,7 +31,8 @@ export interface Registration {
   group?: string;
   // A subscriber: the content of now comes first, then "synced". Default true.
   initial?: boolean;
-  // A subscriber: the peer keeps what the pattern matches, for read().
+  // A subscriber with `initial`: the peer keeps what the pattern matches, for read().
+  // Default true.
   local?: boolean;
 }
 /** "none" changes nothing, and the node must exist (RFC 6241 §7.2). */

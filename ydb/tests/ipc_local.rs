@@ -282,11 +282,7 @@ fn a_provider_has_the_data_that_it_wrote_when_the_edit_returns() {
         .start(Request::Register {
             datastore: "main".into(),
             path: "/t/**".into(),
-            registration: Registration {
-                initial: false,
-                local: true,
-                ..Registration::subscriber()
-            },
+            registration: Registration::subscriber(),
         })
         .unwrap();
     while !p
@@ -347,26 +343,27 @@ fn the_options_of_subscribe_say_what_comes_first_and_what_is_kept() {
     let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
     p.register("main", "/a", Registration::owner(0)).unwrap();
     p.merge("main", "/a/x", "1", false).unwrap();
-    // the default: the content of now, and nothing is kept
+    // the default: the content of now, and the peer keeps it
     let default = Registration::subscriber();
-    assert!(default.initial && !default.local);
-    let plain = ui
+    assert!(default.initial && default.local);
+    let kept = ui
         .register("main", "/a/**", Registration::subscriber())
         .unwrap();
-    invalid(ui.read("main", "/a/x"));
-    ui.unregister(plain).unwrap();
-    // a local subscription always has the content of now
-    let options = Registration {
-        initial: false,
-        local: true,
-        ..Registration::subscriber()
-    };
-    ui.register("main", "/a/**", options).unwrap();
     assert_eq!(
         ui.read("main", "/a/x").unwrap().yaml.as_deref(),
         Some("1\n")
     );
-    // without the content of now, nothing comes before the first change: no `Synced`
+    ui.unregister(kept).unwrap();
+    // without `local`, the peer keeps nothing
+    let options = Registration {
+        local: false,
+        ..Registration::subscriber()
+    };
+    let plain = ui.register("main", "/a/**", options).unwrap();
+    invalid(ui.read("main", "/a/x"));
+    ui.unregister(plain).unwrap();
+    // Without the content of now, the peer keeps nothing: a copy needs that content.
+    // Nothing comes before the first change: no `Synced`.
     let mut late = hub.peer("late");
     late.register(
         "main",

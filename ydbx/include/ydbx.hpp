@@ -203,7 +203,8 @@ struct Registration {
     // An owner with handle_refresh must give it: with 0 the hub answers bad_value.
     std::chrono::milliseconds refresh{0};
     bool initial = true; // a subscriber: the content of now comes first, then Synced
-    bool local = false;  // a subscriber: the peer keeps what the pattern matches, for read()
+    // A subscriber with `initial`: the peer keeps what the pattern matches, for read().
+    bool local = true;
     // More paths of an owner. An owner can also have `[key=*]` and `*` in a path. It owns the
     // nodes that its paths match, and for a change it gets only those that change. Not with
     // the role subscriber.
@@ -236,7 +237,7 @@ struct Registration {
                     (handle_apply ? YDBX_HANDLE_APPLY : 0u);
         r.priority = priority;
         r.on_lost = names[static_cast<int>(on_lost)];
-        r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? YDBX_REG_LOCAL : 0u);
+        r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? 0u : YDBX_REG_NO_LOCAL);
         r.refresh_ms = static_cast<std::uint64_t>(refresh.count());
         more_.clear();
         for (const std::string &p : more_paths)

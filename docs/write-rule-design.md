@@ -122,8 +122,8 @@ The library of the peer keeps the data of a subscription and applies each change
 hub: `Peer::read`, `ydbx_read`. So `ospfd` reads `oper-status` of `eth0` while it applies an
 OSPF change.
 
-Today this is the option `local`, and it is off by default. It becomes the default for the
-role `subscriber` (owner, 2026-12-23). What follows (my call):
+This is the option `local`. It is the default for the role `subscriber` (owner, 2026-12-23,
+built). What follows (my call):
 
 - `local: false` stays, for a peer that only passes the changes on, such as `netconfd`.
 - A subscription with `initial: false` keeps no data. A copy needs the content of now.

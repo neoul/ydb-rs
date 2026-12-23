@@ -367,8 +367,8 @@ pub struct Registration {
     /// The subscriber gets the current content first, then [`Incoming::Synced`].
     pub initial: bool,
     /// The peer keeps the data of the subscriber, for [`Peer::read`]
-    /// (docs/local-data-design.md). The current content always comes first then, and the
-    /// peer keeps only what the pattern matches.
+    /// (docs/local-data-design.md). [`Registration::subscriber`] sets it. The peer keeps
+    /// only what the pattern matches. Without `initial`, the peer keeps nothing.
     pub local: bool,
     /// The peers with the same group are copies of one program. One of them is active
     /// (docs/write-rule-design.md).
@@ -393,12 +393,20 @@ impl Default for Registration {
 }
 
 impl Registration {
-    /// The peer gets the current content, then what changes.
+    /// The peer gets the current content, then what changes. It keeps the data, for
+    /// [`Peer::read`].
     pub fn subscriber() -> Self {
         Registration {
             subscriber: true,
+            local: true,
             ..Registration::default()
         }
+    }
+
+    /// True if the peer keeps the data of the registration: a subscriber with `local`
+    /// that gets the current content. A copy needs that content.
+    pub(crate) fn keeps(&self) -> bool {
+        self.local && self.subscriber && self.initial
     }
 
     /// The peer owns the path with `priority`. It answers no request: see
@@ -631,7 +639,7 @@ impl RegRecord {
             on_lost,
             refresh_ms: r.refresh.map(millis),
             group: r.group.clone(),
-            initial: r.initial || r.local,
+            initial: r.initial,
             tags: true,
             schema,
         }
@@ -1074,7 +1082,7 @@ impl Peer {
     fn register_again(&mut self, c: RegRecord) -> bool {
         // the hub does not send a subset again that the peer has
         let digest = || self.local.digest(c.reg).unwrap_or("true".into());
-        let op = c.operation(c.r.local.then(digest));
+        let op = c.operation(c.r.keeps().then(digest));
         if c.r.subscriber {
             self.local.again(c.reg);
         }
@@ -1627,14 +1635,14 @@ impl Peer {
             _ => None,
         };
         if let Some(c) = record {
-            let kept = match c.r.local {
+            let kept = match c.r.keeps() {
                 true => Some(self.local.pattern(&c.path)?),
                 false => None,
             };
             // Only a peer that connects again writes without a connection. Another peer
             // does not use the subset of the schema, so it does not ask for it
             // (docs/peer-schema-design.md).
-            let schema = (c.r.local && self.opts.reconnect).then(|| "true".to_owned());
+            let schema = (c.r.keeps() && self.opts.reconnect).then(|| "true".to_owned());
             let op = c.operation(schema);
             let (reg, datastore) = (c.reg, c.datastore.clone());
             let id = self.begin(Some(reg), op, Kind::Done, REPLY_TIMEOUT, Note::Register(c))?;
@@ -1748,7 +1756,7 @@ impl Peer {
     /// `local`, the function returns when the content is in the peer. It also returns if
     /// the connection is lost before that, or after 10 s.
     pub fn register(&mut self, datastore: &str, path: &str, r: Registration) -> Result<u64> {
-        let local = r.local;
+        let local = r.keeps();
         let request = Request::Register {
             datastore: datastore.into(),
             path: path.into(),

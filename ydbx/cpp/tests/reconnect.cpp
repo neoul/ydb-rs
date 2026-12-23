@@ -35,7 +35,7 @@ int main() {
     ydbx::Peer p(hub.addr, "p", options);
     CHECK(p.connected() && plain.connected());
     p.register_("main", "/x", as_owner());
-    p.register_("main", "/x/**", as_subscriber(true, true));
+    p.register_("main", "/x/**", as_subscriber());
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
     // two owners of one path: the second one learns that it waits
     // the two peers that own /y are copies of one program

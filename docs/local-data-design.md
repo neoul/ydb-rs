@@ -6,7 +6,9 @@ Status: built, in the Rust `Peer`, the C library and the packages.
 
 A program keeps the current values of a part of a datastore, and reads them without a
 message to the hub. It registers a **local subscription** on a path. The hub sends the
-content of now and then each change. The peer puts them into its local tree.
+content of now and then each change. The peer puts them into its local tree. A registration
+with the role `subscriber` is a local subscription by default (owner, 2026-12-23). The
+reason is in [write-rule-design.md](write-rule-design.md).
 
 A provider that wants the data that it wrote registers as owner of the path and as a local
 subscriber at the same path. One registration can have the two roles. The hub sends the
@@ -92,8 +94,9 @@ In Rust:
 
 | Item | Meaning |
 |---|---|
-| `Peer::register(datastore, pattern, Registration { local: true, ..Registration::subscriber() })` | A subscription with the content of now, kept in the local tree |
-| `local: bool` in the `Registration` of `Request::Register` | The same for `Peer::start` |
+| `Peer::register(datastore, pattern, Registration::subscriber())` | A subscription with the content of now, kept in the local tree |
+| `local: bool` in the `Registration` of `Request::Register` | The same for `Peer::start`. `Registration::subscriber()` sets it. |
+| `local: false` or `initial: false` | The peer keeps nothing. A copy needs the content of now. |
 | `Peer::read(datastore, path)` | Read the local tree. No message goes to the hub. |
 
 `read` takes a path without a wildcard. It returns the content as YAML, or nothing if
@@ -102,7 +105,8 @@ the path, it is an error. So a program can tell "no data" from "not kept".
 
 When the hub accepts an `unregister`, the peer removes the data of that subscription.
 
-A subscription without `local` works as today.
+A subscription without `local` only gives the events, such as that of a peer that passes the
+changes on.
 
 ## Rules of the local tree
 
@@ -113,7 +117,7 @@ A subscription without `local` works as today.
 - The tree holds only what a local pattern matches. The hub can send more than the pattern,
   so the peer cuts off the rest. The key leaves of a list entry stay. A read of a path
   above the matched data gives only the kept part.
-- A local subscription always asks for the content of now and for tags. It is complete
+- A local subscription asks for tags. It is complete
   after `synced`. The function `register` returns then, so a read directly after it has
   the data. A `register` that does not block (`start`) has the data after the event
   `Synced`. The program gets the events as it does without `local`.
@@ -137,11 +141,13 @@ A subscription without `local` works as today.
 
 | | Local subscription | Local read |
 |---|---|---|
-| C | flag `YDBX_REG_LOCAL` of a `ydbx_registration`, for `ydbx_register` and for a `ydbx_request` | `ydbx_read` |
-| C++ | member `local` of `Registration`, for `register_` and for a `Request` | `read` |
-| Python | argument `local` of `register` and of `start` | `read` |
-| Go | field `Local` of `Registration`, for `Register` and for a `Request` | `Read` |
-| Node | option `local` of `register` | `read` |
+| C | each subscriber. Not with the flag `YDBX_REG_NO_LOCAL` of a `ydbx_registration` | `ydbx_read` |
+| C++ | member `local` of `Registration`, default `true` | `read` |
+| Python | argument `local` of `register` and of `start`, default `True` | `read` |
+| Go | each subscriber. Not with the field `NoLocal` of `Registration` | `Read` |
+| Node | option `local` of `register`, default `true` | `read` |
+
+In each language, a subscriber without the content of now keeps nothing.
 
 A `ydbx_registration` has `flags` and no member `initial`: 0 gives the content of now, and
 `YDBX_REG_NO_INITIAL` does not. `ydbx_register` and a `ydbx_request` take the same
@@ -180,6 +186,8 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 - No option that gives the tags to the program. The parsers of other languages refuse
   a tag that they do not know: PyYAML 6.0.1 `safe_load` fails on `!ydb!list:name`.
 - A kept edit ("Approaches"), as a later way to save the message that comes back for each write.
+- A default subscriber with a bad pattern gets the error from the peer (`invalid`), not from
+  the hub (`bad_value`). A subscriber without `local` gets it from the hub.
 - No limit on the size of the local tree.
 - No save of the local tree to disk.
 - Without the option `reconnect`, the data stays stale after a loss.

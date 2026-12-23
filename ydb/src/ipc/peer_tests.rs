@@ -815,8 +815,11 @@ fn a_subscription_that_is_not_local_does_not_ask_for_the_subset() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.register("main", "/x/**", Registration::subscriber())
-        .unwrap();
+    let plain = Registration {
+        local: false,
+        ..Registration::subscriber()
+    };
+    p.register("main", "/x/**", plain).unwrap();
     let seen = hub.join().unwrap();
     assert!(
         matches!(&seen[..], [Operation::Register { schema: None, .. }]),

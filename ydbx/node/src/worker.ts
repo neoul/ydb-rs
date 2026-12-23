@@ -117,7 +117,7 @@ function fields(op: string, args: any[]): Record<string, unknown> {
           handles,
           priority,
           on_lost: onLost,
-          flags: (r.local ? 2 : 0) | (r.initial === false ? 4 : 0),
+          flags: (r.local === false ? 2 : 0) | (r.initial === false ? 4 : 0),
           refresh_ms: count(r.refreshMs ?? 0),
           more_paths: morePaths.length > 0 ? morePaths : null,
           more_path_count: morePaths.length,
@@ -379,7 +379,7 @@ function serve(peer: unknown): void {
       const id = [0];
       check(c.start(peer, request(op, args), id));
       const r = op === "register" ? ((args[2] ?? {}) as Registration) : null;
-      const local = Boolean(r?.local && r.subscriber && r.initial !== false);
+      const local = Boolean(r && r.local !== false && r.subscriber && r.initial !== false);
       sent.set(Number(id[0]), { seq, op, local });
     }
   };

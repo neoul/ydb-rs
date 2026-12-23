@@ -348,6 +348,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **A subscriber keeps its data in the peer by default** (docs/local-data-design.md).
+  `Registration::subscriber()` has `local: true`, so `Peer::read` works after `register`.
+  A subscriber with `initial: false` keeps nothing. Before, `local` made the content of now
+  come first also with `initial: false`. libydbx has the flag `YDBX_REG_NO_LOCAL` in place of
+  `YDBX_REG_LOCAL`. C++, Python and Node have `local` with the default true. Go has `NoLocal`
+  in place of `Local`. A default subscriber with a bad pattern gets `invalid` from the peer,
+  not `bad_value` from the hub.
+
 - **Two local subscriptions of one peer can have the same data** (docs/local-data-design.md).
   `Peer::register` with `local` does not refuse a pattern that can have the data of another
   local subscription of the datastore. The end of one of them keeps the data that the other

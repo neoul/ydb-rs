@@ -75,7 +75,7 @@ test("the old functions are gone", () => {
 test("a registration with local data returns when the data is complete", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
-  const reg = await p.register("main", "/empty/**", { subscriber: true, local: true });
+  const reg = await p.register("main", "/empty/**", { subscriber: true });
   // the event that ends the first content is there before the result
   let got: any = null;
   void p.nextEvent().then((event) => (got = event));

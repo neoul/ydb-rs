@@ -22,7 +22,16 @@ int main(int argc, char **argv) {
     FAILS(ydbx_read(p, "main", "/x", &c), YDBX_INVALID, NULL);
     CHECK(c == NULL);
 
-    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &sub));
+    /* with YDBX_REG_NO_LOCAL, or without the content of now, the peer keeps nothing */
+    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_NO_LOCAL), &sub));
+    FAILS(ydbx_read(p, "main", "/x", &c), YDBX_INVALID, NULL);
+    OK(ydbx_unregister(p, sub));
+    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_NO_INITIAL), &sub));
+    FAILS(ydbx_read(p, "main", "/x", &c), YDBX_INVALID, NULL);
+    OK(ydbx_unregister(p, sub));
+
+    /* a subscriber keeps the data */
+    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(), &sub));
     CHECK(sub != 0);
     CHECK(has(p, "/x/if[name=e0]/mtu", "1500"));
     /* the data is there when the edit returns */
@@ -33,16 +42,16 @@ int main(int argc, char **argv) {
     CHECK(has(p, "/x/if[name=e1]", NULL));
 
     /* what it refuses */
-    FAILS(ydbx_register(p, "main", "y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(p, "main", "y", SUBSCRIBER(), &other), YDBX_INVALID, NULL);
     /* a second registration can have the same data */
-    OK(ydbx_register(p, "main", "/x/if", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other));
+    OK(ydbx_register(p, "main", "/x/if", SUBSCRIBER(), &other));
     CHECK(has(p, "/x/if[name=e0]", "mtu: 1500"));
     OK(ydbx_unregister(p, other));
     CHECK(has(p, "/x/if[name=e0]", "mtu: 1500"));
-    FAILS(ydbx_register(p, "nothing", "/y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_REMOTE, "bad_value");
-    FAILS(ydbx_register(p, "main", NULL, SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
-    FAILS(ydbx_register(p, "main", "/y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), NULL), YDBX_INVALID, NULL);
-    FAILS(ydbx_register(NULL, "main", "/y", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(p, "nothing", "/y", SUBSCRIBER(), &other), YDBX_REMOTE, "bad_value");
+    FAILS(ydbx_register(p, "main", NULL, SUBSCRIBER(), &other), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(p, "main", "/y", SUBSCRIBER(), NULL), YDBX_INVALID, NULL);
+    FAILS(ydbx_register(NULL, "main", "/y", SUBSCRIBER(), &other), YDBX_INVALID, NULL);
     FAILS(ydbx_read(p, "main", "/y", &c), YDBX_INVALID, NULL);
     FAILS(ydbx_read(p, "main", "/x/*", &c), YDBX_INVALID, NULL);
     FAILS(ydbx_read(p, "main", NULL, &c), YDBX_INVALID, NULL);
@@ -54,7 +63,7 @@ int main(int argc, char **argv) {
     ydbx_request_init(&r, YDBX_REQ_REGISTER);
     r.datastore = "main";
     r.path = "/z";
-    r.registration = SUBSCRIBER(.flags = YDBX_REG_LOCAL);
+    r.registration = SUBSCRIBER();
     uint64_t id = 0;
     OK(ydbx_start(p, &r, &id));
     int synced = 0;

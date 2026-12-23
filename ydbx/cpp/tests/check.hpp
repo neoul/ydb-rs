@@ -50,7 +50,7 @@ inline ydbx::Registration as_refresher(std::chrono::milliseconds every) {
     return r;
 }
 // The registration of a subscriber.
-inline ydbx::Registration as_subscriber(bool initial = true, bool local = false) {
+inline ydbx::Registration as_subscriber(bool initial = true, bool local = true) {
     auto r = ydbx::Registration::as_subscriber();
     r.initial = initial;
     r.local = local;

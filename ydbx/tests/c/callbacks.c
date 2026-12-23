@@ -219,7 +219,7 @@ int main(int argc, char **argv) {
 
     /* a subscription that fails gets its reply and nothing more */
     seen bad = {0};
-    start_reg(ui, SUBSCRIBER(), "bad", &bad);
+    start_reg(ui, SUBSCRIBER(.flags = YDBX_REG_NO_LOCAL), "bad", &bad);
     serve_until(&bad.replies, 1);
     CHECK(bad.status == YDBX_REMOTE && strcmp(bad.code, "bad_value") == 0);
 

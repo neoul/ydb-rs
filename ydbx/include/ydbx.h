@@ -37,8 +37,8 @@ extern "C" {
 #define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
 #define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
 /* flags of a registration */
-#define YDBX_REG_LOCAL 2u      /* a subscriber keeps the data in the peer, for ydbx_read */
-#define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now (not with YDBX_REG_LOCAL) */
+#define YDBX_REG_NO_LOCAL 2u   /* a subscriber does not keep the data in the peer */
+#define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now, and keeps no data */
 
 typedef struct ydbx_peer ydbx_peer;
 
@@ -65,7 +65,7 @@ typedef struct ydbx_registration {
     /* An owner: what the hub does with the data when the owner is lost. "stale", "remove",
      * "keep", or NULL for "stale". */
     const char *on_lost;
-    uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_LOCAL */
+    uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_NO_LOCAL */
     /* With YDBX_HANDLE_REFRESH: a get asks the owner for fresh data at most once in this
      * time (docs/pull-read-design.md). An owner with YDBX_HANDLE_REFRESH must give it: with
      * 0 the hub answers bad_value. */
@@ -285,7 +285,7 @@ const char *ydbx_id(const ydbx_peer *peer);
 const char *ydbx_hub_id(const ydbx_peer *peer);
 uint64_t ydbx_lease_ms(const ydbx_peer *peer);
 ydbx_status ydbx_get_datastores(ydbx_peer *peer, ydbx_datastores **out);
-/* Read the data that the peer keeps at `path` (see YDBX_REG_LOCAL). No message goes to the
+/* Read the data that the peer keeps at `path` (see ydbx_register). No message goes to the
  * hub. It is YDBX_INVALID if no local registration has the path. `version` is empty. Free
  * `*out` with ydbx_content_free. */
 ydbx_status ydbx_read(ydbx_peer *peer, const char *datastore, const char *path,
@@ -299,8 +299,9 @@ ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydb
 /* Register at `path`. `*reg` gets the number of the registration: it tags the events of
  * the registration, and ydbx_unregister takes it. With YDBX_ROLE_OWNER, the peer writes the
  * data at `path` and below it. With YDBX_ROLE_SUBSCRIBER and the flags 0, the content of
- * now comes first, then the event of kind synced. With YDBX_REG_LOCAL, the peer also keeps
- * the data: it keeps only what the pattern matches. */
+ * now comes first, then the event of kind synced. The peer also keeps the data, for
+ * ydbx_read: it keeps only what the pattern matches. With YDBX_REG_NO_LOCAL or
+ * YDBX_REG_NO_INITIAL, it keeps nothing. */
 ydbx_status ydbx_register(ydbx_peer *peer, const char *datastore, const char *path,
                           const ydbx_registration *registration, uint64_t *reg);
 /* End a registration. What happens to the data of an owner is its on_lost. */

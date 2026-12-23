@@ -17,7 +17,7 @@ test("subscribe", async (t) => {
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
   await p.register("main", "/x", { owner: true, handles: ["call"] });
-  await refused(ui.register("main", "bad", { subscriber: true }), "remote", "bad_value");
+  await refused(ui.register("main", "bad", { subscriber: true, local: false }), "remote", "bad_value");
   const sub = await ui.register("main", "/x/**", { subscriber: true });
   assert.equal((await next(ui, "synced")).reg, sub);
   await quiet(ui);
@@ -290,7 +290,11 @@ test("local data", async (t) => {
   await p.register("main", "/x", { owner: true, handles: ["call"] });
   await p.merge("main", "/x/if[name=e0]/mtu", "1500");
   await refused(p.read("main", "/x"), "invalid");
-  const sub = await p.register("main", "/x/**", { subscriber: true, local: true });
+  // without `local`, the peer keeps nothing
+  const plain = await p.register("main", "/x/**", { subscriber: true, local: false });
+  await refused(p.read("main", "/x"), "invalid");
+  await p.unregister(plain);
+  const sub = await p.register("main", "/x/**", { subscriber: true });
   // the data is there when the edit returns
   await p.merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]");
   const e0 = await p.read("main", "/x/if[name=e0]");
@@ -299,11 +303,11 @@ test("local data", async (t) => {
   assert.deepEqual(e0.stale, []);
   assert.equal((await p.read("main", "/x")).yaml, (await p.get("main", "/x")).yaml);
   assert.equal((await p.read("main", "/x/none")).yaml, null);
-  await refused(p.register("main", "y", { subscriber: true, local: true }), "invalid");
+  await refused(p.register("main", "y", { subscriber: true }), "invalid");
   // a second registration can have the same data
-  const second = await p.register("main", "/x/if", { subscriber: true, local: true });
+  const second = await p.register("main", "/x/if", { subscriber: true });
   await p.unregister(second);
-  await refused(p.register("nothing", "/y", { subscriber: true, local: true }), "remote", "bad_value");
+  await refused(p.register("nothing", "/y", { subscriber: true }), "remote", "bad_value");
   for (const path of ["/y", "/x/*", "x"]) {
     await refused(p.read("main", path), "invalid");
   }

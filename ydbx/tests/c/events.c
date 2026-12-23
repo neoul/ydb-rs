@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
     CHECK(ydbx_fd(p) >= 0 && ydbx_fd(NULL) == -1);
 
     uint64_t sub = 0;
-    FAILS(ydbx_register(ui, "main", "bad", SUBSCRIBER(), &sub), YDBX_REMOTE, "bad_value");
+    FAILS(ydbx_register(ui, "main", "bad", SUBSCRIBER(.flags = YDBX_REG_NO_LOCAL), &sub), YDBX_REMOTE, "bad_value");
     FAILS(ydbx_register(ui, "main", "/x/**", SUBSCRIBER(), NULL), YDBX_INVALID, NULL);
     OK(ydbx_register(ui, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_NO_INITIAL), &sub));
 

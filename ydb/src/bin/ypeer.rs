@@ -350,6 +350,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 arg(0, "PATTERN")?,
                 Registration {
                     initial: o.initial,
+                    // the command prints the changes and reads no data from the peer
+                    local: false,
                     ..Registration::subscriber()
                 },
             )?;

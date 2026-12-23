@@ -10,7 +10,7 @@ pub const YDBX_HANDLE_CALL: u32 = 1;
 pub const YDBX_HANDLE_REFRESH: u32 = 2;
 pub const YDBX_HANDLE_CHECK: u32 = 4;
 pub const YDBX_HANDLE_APPLY: u32 = 8;
-pub const YDBX_REG_LOCAL: u32 = 2;
+pub const YDBX_REG_NO_LOCAL: u32 = 2;
 pub const YDBX_REG_NO_INITIAL: u32 = 4;
 
 #[repr(C)]

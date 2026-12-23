@@ -46,7 +46,7 @@ func TestSubscribe(t *testing.T) {
 	h := startHub(t)
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
 	register(t, p, "/x", asOwner())
-	_, err := ui.Register("main", "bad", ydbx.Registration{Subscriber: true})
+	_, err := ui.Register("main", "bad", ydbx.Registration{Subscriber: true, NoLocal: true})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	sub, err := ui.Register("main", "/x/**", ydbx.Registration{Subscriber: true})
 	ok(t, err)
@@ -535,7 +535,13 @@ func TestLocalData(t *testing.T) {
 	ok(t, p.Merge("main", "/x/if[name=e0]/mtu", "1500"))
 	_, err := p.Read("main", "/x")
 	refused(t, err, ydbx.ErrInvalid, "")
-	sub, err := p.Register("main", "/x/**", ydbx.Registration{Subscriber: true, Local: true})
+	// with NoLocal, the peer keeps nothing
+	plain, err := p.Register("main", "/x/**", ydbx.Registration{Subscriber: true, NoLocal: true})
+	ok(t, err)
+	_, err = p.Read("main", "/x")
+	refused(t, err, ydbx.ErrInvalid, "")
+	ok(t, p.Unregister(plain))
+	sub, err := p.Register("main", "/x/**", ydbx.Registration{Subscriber: true})
 	ok(t, err)
 	// the data is there when the edit returns
 	ok(t, p.Merge("main", "/x", "if: [{name: e0, up: true}, {name: e1}]"))
@@ -556,13 +562,13 @@ func TestLocalData(t *testing.T) {
 	if none.Found {
 		t.Fatalf("%+v", none)
 	}
-	_, err = p.Register("main", "y", ydbx.Registration{Subscriber: true, Local: true})
+	_, err = p.Register("main", "y", ydbx.Registration{Subscriber: true})
 	refused(t, err, ydbx.ErrInvalid, "")
 	// a second registration can have the same data
-	second, err := p.Register("main", "/x/if", ydbx.Registration{Subscriber: true, Local: true})
+	second, err := p.Register("main", "/x/if", ydbx.Registration{Subscriber: true})
 	ok(t, err)
 	ok(t, p.Unregister(second))
-	_, err = p.Register("nothing", "/y", ydbx.Registration{Subscriber: true, Local: true})
+	_, err = p.Register("nothing", "/y", ydbx.Registration{Subscriber: true})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	for _, path := range []string{"/y", "/x/*", "x"} {
 		_, err = p.Read("main", path)
@@ -570,7 +576,7 @@ func TestLocalData(t *testing.T) {
 	}
 	// a request of Start keeps data too
 	_, reply, err := p.Start(ydbx.Request{Kind: ydbx.ReqRegister, Datastore: "main", Path: "/z",
-		Registration: ydbx.Registration{Subscriber: true, Local: true}})
+		Registration: ydbx.Registration{Subscriber: true}})
 	ok(t, err)
 	ok(t, wait(t, reply).Err)
 	_, err = p.Read("main", "/z")

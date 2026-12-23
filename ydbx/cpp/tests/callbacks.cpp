@@ -125,7 +125,7 @@ int main() {
     p.merge("main", "/x/y", "7");
     serve_until(both(), [&] { return sub.changes == 1 && wide.changes == 1; });
     CHECK(sub.path == "/x/y" && sub.yaml.find('7') != std::string::npos);
-    ui.start(reg(as_subscriber(), "bad"), note(bad));
+    ui.start(reg(as_subscriber(true, false), "bad"), note(bad));
     serve_until(both(), [&] { return bad.replies == 1; });
     CHECK(!bad.ok && bad.code == "bad_value");
 
@@ -225,7 +225,7 @@ int main() {
     CHECK(!once.expired());
     serve_until(both(), [&] { return once.expired(); }); // after its reply
     const std::uint64_t watch = ui.start(reg(as_subscriber(), "/x/**"), token(kept));
-    ui.start(reg(as_subscriber(), "bad"), token(gone));
+    ui.start(reg(as_subscriber(true, false), "bad"), token(gone));
     serve_until(both(), [&] { return gone.expired(); }); // after a failed reply
     wait_readable(ui);
     ui.serve();

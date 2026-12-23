@@ -77,7 +77,7 @@ int main(int argc, char **argv) {
     const char *first_id = ydbx_id(p);
     uint64_t sub = 0;
     OK(ydbx_register(p, "main", "/x", OWNER(), &reg_));
-    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(.flags = YDBX_REG_LOCAL), &sub));
+    OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(), &sub));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
     /* two owner registrations on one path: the second one learns that it is not the owner */
     OK(ydbx_register(p, "main", "/y", OWNER(.priority = 10, .group = "y"), &reg_));
