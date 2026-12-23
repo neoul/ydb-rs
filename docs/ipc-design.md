@@ -491,7 +491,9 @@ contents:
 
 Who takes part: each owner registration with `check` or `apply` in `handles` that has one node
 at least whose two contents are not equal. A registration with paths and a registration with
-one path at the same node each take part, in the order of `priority`. The
+one path at the same node each take part, in the order of `priority`. The content of a node
+for an owner does not have the parts below it that a peer of another group owns: a change
+goes to the owner of the node that changes ([write-rule-design.md](write-rule-design.md)). The
 peer that sends the change takes no part. If no owner takes part, the `edit` works as it does
 without owners, with the same messages.
 

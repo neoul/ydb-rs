@@ -112,8 +112,10 @@ More than one peer can own the same path, as in FRR (owner, 2026-12-21).
 | state writes | the owner with the highest `priority`: `ifd` |
 | `call`, `refresh` | the owner with the highest `priority` that handles the request |
 
-- For a change of configuration, each owner of the path of the change or of a path above it
-  takes part. For state, the owner of the deepest path writes, as now.
+- For a change of configuration, the owner of the node that changes takes part. An owner above
+  does not get the part of a more exact owner of another group
+  ([write-rule-design.md](write-rule-design.md)). For state, the owner of the deepest path
+  writes.
 - If no owner handles a `call`, the answer is `no_owner`.
 
 ## The library

@@ -223,7 +223,7 @@ Each step keeps all tests green.
    - Built: the field `group`, with `denied` for a different group at the same path, in the
      hub, `Peer`, libydbx and the four packages.
    - Built: "The rule" in the hub, in place of the permission of the datastore. Each
-     datastore has a lock. Not built: a change goes to the owner of the changed node only.
+     datastore has a lock. A change goes to the owner of the changed node only.
    - Built: the setting `write_permission` is gone in the hub, `Peer`, libydbx, the four
      packages, `ypeer` and the documents. `ypeer` has `--owner` and `--group`. Not built:
      ydb-netconf.

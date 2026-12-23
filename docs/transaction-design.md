@@ -160,6 +160,8 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 - Only the owners at, above or below a path of the entries of the `edit` take part. A change
   that the hub makes at another path as a result, such as the removal of a node whose `when`
   becomes false, reaches no owner of that path.
+- For an owner with a more exact owner below one of its nodes, the hub copies the old and
+  the new content one more time each, to remove the parts of the other owner.
 - For each change with owners, the hub copies the content of the datastore two times (the old
   and the new content) and applies the entries two times. The cost for a large datastore is not
   measured.

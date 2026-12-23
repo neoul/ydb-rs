@@ -348,6 +348,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **A change goes to the owner of the node that changes** (docs/write-rule-design.md). The
+  content of `check` and `apply` for an owner does not have the parts below its node that a
+  peer of another group owns. An owner whose own part stays gets no request. Before, each
+  owner at, above or below the path of the change got the whole content of its node.
+
 - **The registrations say who writes a node, not the datastore** (docs/write-rule-design.md).
   With a schema, only the owner of a `config false` node writes it, and each peer writes a
   `config true` node. Without a schema, only the owner writes a path that has an owner, and

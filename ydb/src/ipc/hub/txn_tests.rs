@@ -536,9 +536,9 @@ fn the_datastore_and_the_subscribers_change_only_after_each_ok() {
 #[test]
 fn appliers_get_apply_in_the_order_of_priority() {
     let (mut s, ui) = base();
-    let low = s.taker("low", "/sys", APPLY, 5);
+    let low = s.taker("low", "/sys/name", APPLY, 5);
     let high = s.taker("high", "/sys/mtu", APPLY, 10);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    s.put(ui, 2, "running", "/sys", "{name: r2, mtu: 9000}");
     let first = s.asked_to(high, "apply");
     s.none(low);
     s.says(high, &first, Ok(()));
@@ -1264,8 +1264,12 @@ fn an_owner_of_each_entry_of_a_list_gets_the_whole_entry() {
 fn a_change_that_the_hub_takes_back_has_each_node_the_other_way() {
     let (mut s, ui) = base();
     let a = s.taker_with_paths("a", &["/sys/mtu", "/sys/name"]);
-    let last = s.taker("last", "/sys", APPLY, -1);
-    s.put(ui, 2, "running", "/sys", "{name: r2, mtu: 9000}");
+    let last = s.taker("last", "/ports", APPLY, -1);
+    let edits = vec![
+        merge("/sys", "{name: r2, mtu: 9000}"),
+        merge("/ports/port[name=p1]", "{id: 1}"),
+    ];
+    s.ask(ui, Some(2), edit("running", edits, false));
     let first = s.asked_to(a, "apply");
     assert_eq!(first.contents.len(), 2);
     s.says(a, &first, Ok(()));
@@ -1290,8 +1294,12 @@ fn a_change_that_the_hub_takes_back_has_each_node_the_other_way() {
 fn an_owner_with_paths_and_an_owner_of_a_path_take_part_in_the_order_of_priority() {
     let (mut s, ui) = base();
     let low = s.taker_with_paths("low", &["/sys/*"]);
-    let high = s.taker("high", "/sys", APPLY, 5);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let high = s.taker("high", "/ports", APPLY, 5);
+    let edits = vec![
+        merge("/sys/mtu", "9000"),
+        merge("/ports/port[name=p1]", "{id: 1}"),
+    ];
+    s.ask(ui, Some(2), edit("running", edits, false));
     let first = s.asked_to(high, "apply");
     s.none(low);
     s.says(high, &first, Ok(()));
@@ -1533,5 +1541,55 @@ fn a_pattern_of_another_group_is_refused_and_one_of_the_same_group_is_not() {
     s.ask(ui, Some(2), grouped(2, "/ports/port[name=p1]", None));
     s.ack_ok(ui, 2);
     s.ask(ui, Some(3), grouped(3, "/ports/port[name=*]/id", Some("y")));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn a_change_goes_to_the_owner_of_the_node_and_not_to_an_owner_above() {
+    let (mut s, ui) = base();
+    let sys = s.taker("sys", "/sys", APPLY, 0);
+    let mtu = s.taker("mtu", "/sys/mtu", APPLY, 0);
+    // the leaf has a more exact owner: the owner of the container is not asked
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let asked = s.asked_to(mtu, "apply");
+    assert_eq!(
+        nodes(&asked),
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
+    );
+    s.none(sys);
+    s.says(mtu, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+    // a change of the two parts: each owner gets its part
+    s.put(ui, 3, "running", "/sys", "{name: r9, mtu: 1400}");
+    let to_sys = s.asked_to(sys, "apply");
+    let to_mtu = s.asked_to(mtu, "apply");
+    let (old, new) = to_sys.contents();
+    assert!(old.is_none_or(|o| o.get("mtu").is_none()), "{to_sys:?}");
+    assert_eq!(new, Some(v("{name: r9}")), "{to_sys:?}");
+    assert_eq!(
+        nodes(&to_mtu),
+        [("/d:sys/mtu", Some(v("9000")), Some(v("1400")))]
+    );
+    s.says(sys, &to_sys, Ok(()));
+    s.says(mtu, &to_mtu, Ok(()));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn an_owner_above_does_not_get_the_part_of_an_owner_that_does_not_apply() {
+    let (mut s, ui) = base();
+    let ports = s.taker("ports", "/ports", APPLY, 0);
+    // this owner has no `check` and no `apply`, and the entry is its part
+    let p1 = s.taker("p1", "/ports/port[name=p1]", &[], 0);
+    s.put(ui, 2, "running", "/ports/port[name=p1]", "{id: 1}");
+    s.ack_ok(ui, 2);
+    s.none(ports);
+    s.none(p1);
+    // the other entry is of the owner above
+    s.put(ui, 3, "running", "/ports/port[name=p2]", "{id: 2}");
+    let asked = s.asked_to(ports, "apply");
+    let (_, new) = asked.contents();
+    assert_eq!(new, Some(v("{port: [{id: 2, name: p2}]}")), "{asked:?}");
+    s.says(ports, &asked, Ok(()));
     s.ack_ok(ui, 3);
 }

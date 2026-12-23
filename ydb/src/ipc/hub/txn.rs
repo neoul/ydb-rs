@@ -14,7 +14,7 @@ use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
 use super::tags::content;
 use super::*;
-use crate::ipc::delta::value_at;
+use crate::ipc::delta::{remove_at, value_at};
 use crate::ipc::message::Fault;
 use crate::ipc::op::Content;
 use crate::path::Path;
@@ -123,6 +123,7 @@ fn exact(pattern: &[Pat], path: &[String]) -> Option<Exact> {
 /// An owner registration that can take part in a change: its paths as patterns.
 struct Candidate {
     peer: String,
+    group: Option<String>,
     reg: u64,
     priority: i64,
     checks: bool,
@@ -172,12 +173,12 @@ impl Txns {
         best
     }
 
-    /// If `peer` has the registration `reg` with paths.
-    /// The registrations of `peer`.
+    /// All registrations with paths.
     pub(crate) fn all(&self) -> impl Iterator<Item = &PathsReg> {
         self.regs.iter()
     }
 
+    /// The registrations of `peer`.
     pub(crate) fn of_peer<'a>(&'a self, peer: &'a str) -> impl Iterator<Item = &'a PathsReg> {
         self.regs.iter().filter(move |r| r.peer == peer)
     }
@@ -297,6 +298,7 @@ impl Hub {
                 if c.peer != peer && !known {
                     regs.push(Candidate {
                         peer: c.peer.clone(),
+                        group: c.group.clone(),
                         reg: c.reg,
                         priority: c.priority,
                         checks: c.checks,
@@ -311,6 +313,7 @@ impl Hub {
             if c.datastore == datastore && c.peer != peer && list.iter().any(|e| near(&e.1)) {
                 regs.push(Candidate {
                     peer: c.peer.clone(),
+                    group: c.group.clone(),
                     reg: c.reg,
                     priority: c.priority,
                     checks: c.checks,
@@ -329,6 +332,15 @@ impl Hub {
         let Some(schema) = store.schema() else {
             return Ok(false);
         };
+        // each owner registration of the datastore: a node below a node of another owner
+        // is not a part of that owner (docs/write-rule-design.md)
+        type Owned<'a> = (&'a str, Option<&'a str>, Vec<Vec<Pat>>);
+        let lit = |p: &[String]| p.iter().cloned().map(Pat::Lit).collect::<Vec<_>>();
+        let fixed = self.owner_regs.all().filter(|r| r.datastore == datastore);
+        let fixed = fixed.map(|r| (r.peer.as_str(), r.group.as_deref(), vec![lit(&r.path)]));
+        let with_paths = self.txns.all().filter(|r| r.datastore == datastore);
+        let with_paths = with_paths.map(|r| (r.peer.as_str(), r.group.as_deref(), r.paths.clone()));
+        let owned: Vec<Owned> = fixed.chain(with_paths).collect();
         let mut takers = Vec::new();
         for c in regs {
             let Some(&conn) = self.by_peer.get(&c.peer) else {
@@ -345,6 +357,36 @@ impl Hub {
                     }
                 }
             }
+            // the content without the parts of the more exact owners
+            let mine =
+                |o: &&Owned| o.0 == c.peer || (c.group.is_some() && o.1 == c.group.as_deref());
+            let mut parts: Vec<Vec<String>> = Vec::new();
+            for (_, _, patterns) in owned.iter().filter(|o| !mine(o)) {
+                for pattern in patterns {
+                    let found = nodes::matched(schema, &new, pattern);
+                    let was = nodes::matched(schema, &old, pattern);
+                    for part in found.into_iter().chain(was) {
+                        if nodes.iter().any(|n| path::deeper(&part, n)) {
+                            parts.push(part);
+                        }
+                    }
+                }
+            }
+            let without = |content: &Value| {
+                let mut content = content.clone();
+                for part in &parts {
+                    let shown = canon::one_form(schema, part).unwrap_or_else(|| part.clone());
+                    if let Ok(at) = Path::parse(&path::to_string(&shown)) {
+                        remove_at(&mut content, &at);
+                    }
+                }
+                content
+            };
+            let cut = (!parts.is_empty()).then(|| (without(&old), without(&new)));
+            let (old, new) = match &cut {
+                Some((old, new)) => (old, new),
+                None => (&old, &new),
+            };
             let mut contents = Vec::new();
             for node in nodes {
                 let shown = canon::one_form(schema, &node).unwrap_or(node);
@@ -352,7 +394,7 @@ impl Hub {
                     continue;
                 };
                 let tagged = |v: Option<&Value>| v.and_then(|v| content(schema, &at, v));
-                let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
+                let (was, now) = (tagged(value_at(old, &at)), tagged(value_at(new, &at)));
                 if was != now {
                     contents.push(Content {
                         path: path::to_string(&shown),

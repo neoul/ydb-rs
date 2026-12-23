@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::delta::{deltas, value_at, Delta, DeltaOp};
+use super::delta::{deltas, remove_at, value_at, Delta, DeltaOp};
 use crate::ipc::hub::path::{parse_path, to_string};
 use crate::ipc::hub::store::{Backend, Entry, TreeStore};
 use crate::ipc::hub::tags::with_schema_tags;
@@ -424,4 +424,40 @@ fn an_entry_of_a_list_that_is_the_whole_content_is_one_entry() {
         .map(row)
         .collect();
     assert_eq!(found, vec![(DeltaOp::Created, path, None, Some(entry))]);
+}
+
+#[test]
+fn a_value_is_removed_from_the_content_at_its_path() {
+    let schema = schema();
+    let all = content(
+        &schema,
+        &[
+            merge("/sys", "{name: r1, tag: [a, b]}"),
+            merge("/ports/port[name=p1]", "{id: 1}"),
+            merge("/ports/port[name=p2]", "{id: 2}"),
+        ],
+    );
+    let without = |path: &str| {
+        let mut left = all.clone();
+        remove_at(&mut left, &Path::parse(path).unwrap());
+        left
+    };
+    let at = |v: &Value, path: &str| value_at(v, &Path::parse(path).unwrap()).map(Value::untagged);
+    // a leaf, an entry of a list and a value of a leaf-list
+    let left = without("/d:sys/name");
+    assert_eq!(at(&left, "/d:sys"), Some(v("{tag: [a, b]}")));
+    let left = without("/d:ports/port[name=p1]");
+    assert_eq!(at(&left, "/d:ports/port[name=p1]"), None);
+    assert_eq!(at(&left, "/d:ports/port[name=p2]/id"), Some(v("2")));
+    let left = without("/d:sys/tag[.=a]");
+    assert_eq!(at(&left, "/d:sys/tag"), Some(v("[b]")));
+    // a node that the content does not have, and the root: nothing changes
+    for path in [
+        "/d:sys/mtu",
+        "/d:ports/port[name=p9]/id",
+        "/d:sys/name/deeper",
+        "/",
+    ] {
+        assert_eq!(without(path), all, "{path}");
+    }
 }
