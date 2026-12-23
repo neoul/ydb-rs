@@ -555,8 +555,8 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::op::Content;
     use crate::ipc::op::{Ack, Change, EditKind};
+    use crate::ipc::op::{Difference, DifferenceOp};
     use crate::ipc::session::ErrorCode;
 
     fn doc() -> Value {
@@ -966,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn check_and_apply_keep_their_content() {
+    fn check_and_apply_keep_their_differences() {
         let tagged = |tag: &str, v| Value::Tagged(tag.into(), Box::new(v));
         let entry = |name: &str| Value::Map(vec![("name".into(), Value::scalar(name))]);
         let content = |names: &[&str]| {
@@ -978,16 +978,23 @@ mod tests {
         };
         let (reg, timeout_ms) = (1, 4000);
         let datastore = || "running".to_owned();
-        let change = |old: Option<Value>, new: Option<Value>, check: bool| {
+        let change = |old: Option<Value>, new: Option<Value>, check: bool, back: bool| {
             let datastore = datastore();
-            // two nodes of one registration
-            let contents = vec![
-                Content {
+            let op = match (&old, &new) {
+                (None, _) => DifferenceOp::Created,
+                (_, None) => DifferenceOp::Deleted,
+                _ => DifferenceOp::Modified,
+            };
+            // two differences of one registration
+            let changes = vec![
+                Difference {
+                    op,
                     path: "/d:sys".to_owned(),
                     old,
                     new,
                 },
-                Content {
+                Difference {
+                    op: DifferenceOp::Created,
                     path: "/d:ports/port[name=p1]/mtu".to_owned(),
                     old: None,
                     new: Some(Value::scalar("9000")),
@@ -998,23 +1005,26 @@ mod tests {
                     reg,
                     datastore,
                     timeout_ms,
-                    contents,
+                    changes,
                 },
                 false => Operation::Apply {
                     reg,
                     datastore,
                     timeout_ms,
-                    contents,
+                    changes,
+                    back,
                 },
             }
         };
         let (was, now) = (content(&["e0"]), content(&["e0", "e1"]));
         let ops = [
-            change(Some(was.clone()), Some(now.clone()), true),
-            change(Some(was.clone()), Some(now.clone()), false),
-            // content that is new, and content that goes
-            change(None, Some(now), false),
-            change(Some(was), None, false),
+            change(Some(was.clone()), Some(now.clone()), true, false),
+            change(Some(was.clone()), Some(now.clone()), false, false),
+            // an `apply` that takes a change back
+            change(Some(was.clone()), Some(now.clone()), false, true),
+            // a value that is new, and a value that goes
+            change(None, Some(now), false, false),
+            change(Some(was), None, false, false),
             Operation::Commit {
                 datastore: datastore(),
                 timeout_ms: Some(9000),
@@ -1094,29 +1104,46 @@ mod tests {
         for rest in [
             // no entry
             "",
-            "contents: []\n",
-            "contents: {path: /a, old: 1}\n",
+            "changes: []\n",
+            "changes: {op: deleted, path: /a, old: 1}\n",
             // the form with one node is not a form of the message
             "path: /a\nold: 1\n",
-            // no content before and none after
-            "contents:\n  - {path: /a}\n",
+            // the form with the content of each node is not a form of the message
+            "contents:\n  - {path: /a, old: 1}\n",
+            // no `op`, and an `op` that does not agree with the values
+            "changes:\n  - {path: /a, old: 1}\n",
+            "changes:\n  - {op: gone, path: /a, old: 1}\n",
+            "changes:\n  - {op: created, path: /a, old: 1}\n",
+            "changes:\n  - {op: deleted, path: /a, old: 1, new: 2}\n",
+            "changes:\n  - {op: modified, path: /a, new: 2}\n",
+            "changes:\n  - {op: modified, path: /a}\n",
             // an entry without a path, and a path that is not one
-            "contents:\n  - {old: 1, new: 2}\n",
-            "contents:\n  - {path: a, old: 1}\n",
-            "contents:\n  - {path: '/a/*', old: 1}\n",
-            "contents:\n  - {path: /a, old: 1}\n  - {path: /b}\n",
+            "changes:\n  - {op: modified, old: 1, new: 2}\n",
+            "changes:\n  - {op: deleted, path: a, old: 1}\n",
+            "changes:\n  - {op: deleted, path: '/a/*', old: 1}\n",
+            "changes:\n  - {op: deleted, path: /a, old: 1}\n  - {op: deleted, path: /b}\n",
+            "back: 1\nchanges:\n  - {op: deleted, path: /a, old: 1}\n",
         ] {
             let t = format!("{head}{rest}");
             assert_eq!(read(&t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
         }
         for t in [
-            "type: request\nid: 3\nop: check\ndatastore: main\ntimeout_ms: 9\ncontents:\n  - {path: /a, old: 1}\n",
-            "type: request\nid: 3\nop: check\nreg: 1\ndatastore: main\ncontents:\n  - {path: /a, old: 1}\n",
-            "type: request\nop: apply\nreg: 1\ndatastore: main\ntimeout_ms: 9\ncontents:\n  - {path: /a, old: 1}\n",
+            "type: request\nid: 3\nop: check\ndatastore: main\ntimeout_ms: 9\nchanges:\n  - {op: deleted, path: /a, old: 1}\n",
+            "type: request\nid: 3\nop: check\nreg: 1\ndatastore: main\nchanges:\n  - {op: deleted, path: /a, old: 1}\n",
+            "type: request\nop: apply\nreg: 1\ndatastore: main\ntimeout_ms: 9\nchanges:\n  - {op: deleted, path: /a, old: 1}\n",
             "type: request\nid: 3\nop: commit\ndatastore: main\ntimeout_ms: soon\n",
         ] {
             assert_eq!(read(t).unwrap_err().code, ErrorCode::BadRequest, "{t}");
         }
+        // the same request with a good list is read
+        let t = format!("{head}back: true\nchanges:\n  - {{op: deleted, path: /a, old: 1}}\n");
+        assert!(matches!(
+            read(&t).unwrap(),
+            Message::Request {
+                op: Operation::Apply { back: true, .. },
+                ..
+            }
+        ));
     }
 
     #[test]

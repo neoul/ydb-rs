@@ -22,18 +22,20 @@ struct Owner {
     std::atomic<bool> stop{false}, refuse{false};
     std::atomic<int> slow_ms{0}, checks{0}, applies{0};
     Event last;
+    // the two trees of the last event, or none if the peer has none
+    std::optional<ydbx::Trees> trees;
     std::string path = "/sys";
     std::thread thread;
 
-    // the two contents of the first node of the last event
-    std::optional<std::string> old_yaml() const { return last.contents[0].old_yaml; }
-    std::optional<std::string> new_yaml() const { return last.contents[0].new_yaml; }
+    std::optional<std::string> old_yaml() const { return trees->old_yaml; }
+    std::optional<std::string> new_yaml() const { return trees->new_yaml; }
 
     Owner(const std::string &addr, const char *name, bool check, bool apply,
           std::int64_t priority = 0, std::string at = "/sys",
-          std::vector<std::string> more = {})
+          std::vector<std::string> more = {}, bool local = true)
         : peer(addr, name), path(std::move(at)) {
         auto r = ydbx::Registration::as_owner(priority);
+        r.local = local;
         r.handle_check = check;
         r.handle_apply = apply;
         r.more_paths = std::move(more);
@@ -51,13 +53,20 @@ struct Owner {
                     continue;
                 CHECK(e.reg == reg && e.datastore == "running" && e.timeout.count() > 0);
                 CHECK(!e.deltas.empty() && !e.from.empty() && e.path == path);
-                CHECK(!e.contents.empty() && (e.contents[0].old_yaml || e.contents[0].new_yaml));
+                try {
+                    trees = peer.trees(e);
+                    CHECK(trees->old_yaml || trees->new_yaml);
+                } catch (const ydbx::Invalid &) {
+                    trees.reset();
+                }
                 last = e;
                 usleep(slow_ms * 1000);
                 if (refuse)
                     peer.respond_error(e, "invalid", "no such host");
                 else
                     peer.respond(e);
+                // an event that has its answer has no trees
+                THROWS(peer.trees(e), ydbx::Invalid, "");
                 (e.kind == Kind::Check ? checks : applies)++;
             }
         }
@@ -75,21 +84,20 @@ static bool host_is(Peer &ui, const char *want) {
 }
 
 int main() {
-    CHECK(ydbx_abi_version() == 12);
+    CHECK(ydbx_abi_version() == 13);
     Hub hub("apply");
     Peer ui(hub.addr, "cpp-ui");
 
-    // An applier gets the content of its path before and after a change, and their
-    // differences. The edit waits for its answer.
+    // An applier gets the differences of a change, and the data of its path before and after
+    // it. The edit waits for its answer.
     Owner a(hub.addr, "cpp-apply", false, true);
     ui.merge("running", "/sys/host", "r1");
     CHECK(a.applies == 1 && a.last.deltas.size() == 1);
     Delta d = a.last.deltas[0];
     CHECK(d.op == DeltaOp::Created && d.path == "/s:sys/host");
     CHECK(!d.old_yaml && d.new_yaml && d.new_yaml->find("r1") != std::string::npos);
-    // the path had no content before
-    CHECK(a.last.contents.size() == 1 && a.last.contents[0].path == "/s:sys");
-    CHECK(!a.old_yaml() && a.new_yaml()->find("host: r1") != std::string::npos);
+    // the path had no data before, and the tree starts at the root
+    CHECK(!a.last.back && !a.old_yaml() && *a.new_yaml() == "sys:\n  host: r1\n");
     ui.merge("running", "/sys/host", "r2");
     d = a.last.deltas[0];
     CHECK(a.applies == 2 && d.op == DeltaOp::Modified);
@@ -104,7 +112,7 @@ int main() {
     ui.merge("running", "/sys/host", "r2");
 
     // An error of an applier is the error of the edit. The applier that applied before it
-    // gets a second apply, with the two contents the other way. The owner of a deeper path
+    // gets a second apply, with the differences the other way. The owner of a deeper path
     // gets its part of the change, and the owner above gets all of it.
     {
         Owner b(hub.addr, "cpp-refuse", false, true, -1, "/sys/note");
@@ -118,7 +126,8 @@ int main() {
         }
         wait_for(a.applies, 6);
         // the entries that delete come first: the note goes away, then the host changes
-        CHECK(a.last.deltas.size() == 2 && a.last.deltas[0].op == DeltaOp::Deleted);
+        CHECK(a.last.back && a.last.deltas.size() == 2);
+        CHECK(a.last.deltas[0].op == DeltaOp::Deleted);
         d = a.last.deltas[1];
         CHECK(d.op == DeltaOp::Modified && d.path == "/s:sys/host");
         CHECK(d.old_yaml->find("r3") != std::string::npos);
@@ -137,7 +146,7 @@ int main() {
         c.refuse = false;
         ui.merge("running", "/sys", "{host: r4, note: n4}");
         CHECK(c.checks == 2 && c.applies == 0 && a.applies == 7);
-        // each owner gets the content of its own path, with the part of an owner below
+        // each owner gets the data of its own path, with the part of an owner below
         CHECK(!c.old_yaml() && c.new_yaml()->find("n4") != std::string::npos);
         CHECK(a.new_yaml()->find("host: r4") != std::string::npos);
         CHECK(a.new_yaml()->find("note: n4") != std::string::npos);
@@ -148,12 +157,12 @@ int main() {
     {
         Owner m(hub.addr, "cpp-paths", false, true, 0, "/sys/host", {"/sys/note"});
         ui.merge("running", "/sys", "{host: r40, note: n1}");
-        CHECK(m.applies == 1 && m.last.contents.size() == 2);
-        CHECK(m.last.contents[0].path == "/s:sys/host");
-        CHECK(m.last.contents[1].path == "/s:sys/note");
-        CHECK(m.last.contents[1].old_yaml->find("n4") != std::string::npos);
+        CHECK(m.applies == 1 && m.last.deltas.size() == 2);
+        CHECK(m.last.deltas[0].path == "/s:sys/host");
+        CHECK(m.last.deltas[1].path == "/s:sys/note");
+        CHECK(m.last.deltas[1].old_yaml->find("n4") != std::string::npos);
         ui.merge("running", "/sys/host", "r4");
-        CHECK(m.applies == 2 && m.last.contents.size() == 1);
+        CHECK(m.applies == 2 && m.last.deltas.size() == 1);
         // two paths that can match one node
         auto bad = ydbx::Registration::as_owner();
         bad.handle_apply = true;
@@ -163,9 +172,15 @@ int main() {
     {
         Owner all(hub.addr, "cpp-pattern", false, true, 0, "/sys/*");
         ui.merge("running", "/sys", "{host: r41, note: n2}");
-        CHECK(all.applies == 1 && all.last.contents.size() == 2);
+        CHECK(all.applies == 1 && all.last.deltas.size() == 2);
         ui.merge("running", "/sys/host", "r4");
-        CHECK(all.applies == 2 && all.last.contents.size() == 1);
+        CHECK(all.applies == 2 && all.last.deltas.size() == 1);
+    }
+    // an owner that keeps no data gets the differences and no trees
+    {
+        Owner plain(hub.addr, "cpp-no-copy", false, true, 0, "/sys/note", {}, false);
+        ui.merge("running", "/sys/note", "n3");
+        CHECK(plain.applies == 1 && plain.last.deltas.size() == 1 && !plain.trees);
     }
 
     // the time that the owners have

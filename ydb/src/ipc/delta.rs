@@ -1,8 +1,9 @@
 //! The list of differences: the entries that make one content from another, each with the
 //! old and the new value (docs/transaction-design.md).
 //!
-//! The two contents have the `!ydb!` tags of their lists, leaf-lists and presence
-//! containers. The tags tell what an entry is, so no schema is needed here.
+//! The hub makes the list for the owners of a change. The two contents have the `!ydb!`
+//! tags of their lists, leaf-lists and presence containers. The tags tell what an entry
+//! is, so no schema is needed here.
 
 use crate::ipc::hub::path;
 use crate::ipc::wire::Value;
@@ -138,7 +139,10 @@ impl Walk {
 
     /// A node that is only before (`old`) or only after (`new`).
     fn alone(&mut self, at: &Path, value: &Value, created: bool) {
-        if let Some(below) = parts(value) {
+        // A mapping without members has no part that can be an entry, so it is one. Only a
+        // datastore without a schema has it: with a schema it is no content.
+        let empty = matches!(value, Value::Map(m) if m.is_empty());
+        if let Some(below) = parts(value).filter(|_| !empty) {
             // an entry of a list and a value of a leaf-list are one entry each
             let whole = matches!(value, Value::Tagged(..));
             for (seg, v) in below {

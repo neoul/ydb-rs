@@ -166,6 +166,10 @@ pub(crate) trait Backend: Send {
     fn mark_stale(&mut self, path: &[String]);
     /// All the content, each text as it is.
     fn content(&self) -> Value;
+    /// All the content, for the differences that the owners get. Without a schema it has
+    /// the tags of the lists of the tree: a peer needs them to apply a difference to its
+    /// data (docs/transaction-design.md). With a schema, the schema gives the tags later.
+    fn content_for_owners(&self) -> Value;
     fn schema(&self) -> Option<&SchemaSet>;
     /// The schema, for a holder that outlives a borrow of the store.
     fn schema_shared(&self) -> Option<std::sync::Arc<SchemaSet>>;
@@ -1059,7 +1063,7 @@ impl Backend for TreeStore {
                 Ok(done)
             });
         }
-        let content = r.map(|_| self.content());
+        let content = r.map(|_| self.content_for_owners());
         self.go_back(Back {
             tree: Ok(root),
             stale,
@@ -1124,6 +1128,14 @@ impl Backend for TreeStore {
 
     fn content(&self) -> Value {
         value_of(self.db.root())
+    }
+
+    fn content_for_owners(&self) -> Value {
+        let content = self.content();
+        match self.db.schema() {
+            Some(_) => content,
+            None => with_tags(self.db.root(), &content),
+        }
     }
 
     fn schema(&self) -> Option<&SchemaSet> {

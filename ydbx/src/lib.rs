@@ -868,6 +868,26 @@ pub unsafe extern "C" fn ydbx_respond(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ydbx_change_trees(
+    peer: *mut ydbx_peer,
+    from: *const c_char,
+    id: u64,
+    trees: *mut *mut ydbx_trees,
+) -> ydbx_status {
+    with_handle(peer, |h| {
+        let slot = out(trees, std::ptr::null_mut())?;
+        let made = h.peer.request_trees(text(from, "from")?, id)?;
+        *slot = owned::trees(&made);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_trees_free(trees: *mut ydbx_trees) {
+    owned::free::<_, ()>(trees)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ydbx_respond_error(
     peer: *mut ydbx_peer,
     from: *const c_char,

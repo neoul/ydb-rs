@@ -104,10 +104,10 @@ export interface Delta {
   new: string | null; // the value after the change. null for "deleted"
 }
 
-// One node of a change that an owner examines or applies, with its content before and
-// after the change. null is no content.
-export interface ChangeContent {
-  path: string;
+// The data of the paths of a registration before and after a change that its owner
+// examines or applies, each as one tree from the root, as YAML. null is no data.
+// `Peer.trees` gives it.
+export interface Trees {
   old: string | null;
   new: string | null;
 }
@@ -144,12 +144,12 @@ export interface Event {
   // and the next part comes after it. The change is complete with the first event that
   // has false here.
   more: boolean;
-  // of the kinds "check" and "apply": the nodes that the path of the registration matches
-  // and that change, and the differences of all the nodes. A path without a pattern gives
-  // one node. If a change fails at another owner, a second "apply" has `old` and `new` of
-  // each node the other way.
-  contents: ChangeContent[];
+  // of the kinds "check" and "apply": the differences of the nodes that the paths of the
+  // registration match. Before the answer, `Peer.trees` gives the data of the paths before
+  // and after the change. If a change fails at another owner, a second "apply" has `back`
+  // and each difference the other way.
   changes: Delta[];
+  back: boolean;
 }
 
 export interface Datastore {

@@ -7,8 +7,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreSpec, DeltaOp, Edit, EditOptions, Error, Handle, HubOptions, HubServer, Incoming,
-    IncomingChange, Peer, PeerOptions, Registration, SchemaSpec,
+    ChangeTrees, DatastoreSpec, DeltaOp, Edit, EditOptions, Error, Handle, HubOptions, HubServer,
+    Incoming, IncomingChange, Peer, PeerOptions, Registration, SchemaSpec,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -108,8 +108,10 @@ fn code<T: std::fmt::Debug>(r: Result<T, Error>) -> String {
     }
 }
 
-/// What an owner got: `check` or `apply`, and the request.
-type Seen = Arc<Mutex<Vec<(&'static str, IncomingChange)>>>;
+/// What an owner got: `check` or `apply`, the request, and the two trees of the change if
+/// the owner keeps the data of its paths.
+type Got = (&'static str, IncomingChange, Option<ChangeTrees>);
+type Seen = Arc<Mutex<Vec<Got>>>;
 
 /// A program that owns `/ports` of `running` in its own thread.
 struct Owner {
@@ -190,7 +192,8 @@ impl Owner {
                         Incoming::Apply(c) => ("apply", c),
                         _ => continue,
                     };
-                    seen2.lock().unwrap().push((kind, change.clone()));
+                    let trees = p.trees(&change).ok();
+                    seen2.lock().unwrap().push((kind, change.clone(), trees));
                     std::thread::sleep(slow);
                     let _ = match answer(&change) {
                         Ok(()) => p.respond(&change.request, None),
@@ -214,13 +217,13 @@ impl Owner {
     }
 
     /// What the owner got until now.
-    fn seen(&self) -> Vec<(&'static str, IncomingChange)> {
+    fn seen(&self) -> Vec<Got> {
         self.seen.lock().unwrap().clone()
     }
 
     /// Wait until the owner got `n` requests.
     #[track_caller]
-    fn wait_for(&self, n: usize) -> Vec<(&'static str, IncomingChange)> {
+    fn wait_for(&self, n: usize) -> Vec<Got> {
         let end = Instant::now() + Duration::from_secs(10);
         while Instant::now() < end {
             let seen = self.seen();
@@ -256,10 +259,15 @@ fn mtu(p: &mut Peer, datastore: &str) -> Option<String> {
     got.yaml.map(|y| y.trim_end().to_owned())
 }
 
+/// `yaml` as JSON, so that two texts of the same data are equal.
+fn json(yaml: &str) -> impl PartialEq + std::fmt::Debug {
+    ydb::Node::from_yaml(yaml).unwrap().to_json()
+}
+
 const P1_MTU: &str = "/pair:ports/port[name=p1]/mtu";
 
 #[test]
-fn an_owner_gets_the_old_and_the_new_content_and_the_list_of_differences() {
+fn an_owner_gets_the_list_of_differences_and_the_two_trees_of_its_paths() {
     let hub = Hub::start();
     let mut ui = hub.peer("ui");
     ui.merge("running", "/ports/port[name=p1]", "mtu: 1500", false)
@@ -272,17 +280,14 @@ fn an_owner_gets_the_old_and_the_new_content_and_the_list_of_differences() {
     assert!(start.elapsed() >= slow, "the edit did not wait");
     let seen = owner.seen();
     assert_eq!(seen.len(), 1, "{seen:?}");
-    let (kind, change) = &seen[0];
+    let (kind, change, trees) = &seen[0];
     assert_eq!(*kind, "apply");
-    // all of the content at the path of the registration, before and after
-    let content = |yaml: &str| ydb::Node::from_yaml(yaml).unwrap().to_json();
-    let (old, new) = (
-        change.contents[0].old.as_deref().unwrap(),
-        change.contents[0].new.as_deref().unwrap(),
-    );
+    // all the data of the path of the registration, before and after, from the root
+    let trees = trees.as_ref().unwrap();
+    let (old, new) = (trees.old.as_deref().unwrap(), trees.new.as_deref().unwrap());
     assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
-    assert_eq!(content(old), content("port: [{mtu: 1500, name: p1}]"));
-    assert_eq!(content(new), content("port: [{mtu: 9000, name: p1}]"));
+    assert_eq!(json(old), json("ports: {port: [{mtu: 1500, name: p1}]}"));
+    assert_eq!(json(new), json("ports: {port: [{mtu: 9000, name: p1}]}"));
     assert_eq!(change.request.reg, owner.reg);
     assert_eq!(change.request.datastore, "running");
     let want = (
@@ -344,8 +349,14 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
     let seen = high.wait_for(2);
     let (first, back) = (&seen[0].1, &seen[1].1);
     assert_eq!((seen[0].0, seen[1].0), ("apply", "apply"));
-    let (was, now) = (&first.contents[0], &back.contents[0]);
+    assert!(!first.back && back.back, "{seen:?}");
+    // the two trees of the change the other way
+    let (was, now) = (seen[0].2.as_ref().unwrap(), seen[1].2.as_ref().unwrap());
     assert_eq!((&now.old, &now.new), (&was.new, &was.old), "{seen:?}");
+    let (old, new) = (was.old.as_deref().unwrap(), was.new.as_deref().unwrap());
+    assert_eq!(json(old), json("ports: {port: [{mtu: 1500, name: p1}]}"));
+    let both = "ports: {port: [{mtu: 9000, name: p1}, {mtu: 1400, name: p2}]}";
+    assert_eq!(json(new), json(both));
     assert_ne!(first.request.id, back.request.id);
     let applied = entries(first);
     let p2 = "/pair:ports/port[name=p2]".to_owned();
@@ -360,7 +371,7 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
         )
     );
     assert_eq!((applied[1].0, &applied[1].1), (DeltaOp::Created, &p2));
-    // the differences of the two contents the other way: the entry that deletes first
+    // the differences the other way: the entry that deletes first
     let reverted = entries(back);
     assert_eq!(reverted.len(), 2, "{reverted:?}");
     assert_eq!((reverted[0].0, &reverted[0].1), (DeltaOp::Deleted, &p2));
@@ -484,11 +495,15 @@ fn an_edit_with_a_short_limit_is_timeout_and_the_data_stays() {
     assert_eq!(mtu(&mut ui, "running"), None);
     // the owner takes the change back
     let seen = owner.wait_for(2);
+    assert!(seen[1].1.back, "{seen:?}");
+    // the differences the other way
+    let (made, gone) = (entries(&seen[0].1), entries(&seen[1].1));
+    assert_eq!((made[0].0, gone[0].0), (DeltaOp::Created, DeltaOp::Deleted));
     assert_eq!(
-        seen[1].1.contents[0].new, seen[0].1.contents[0].old,
+        (&made[0].1, &made[0].3),
+        (&gone[0].1, &gone[0].2),
         "{seen:?}"
     );
-    assert_eq!(seen[0].1.contents[0].old, None, "{seen:?}");
     // a commit with a short limit, and a limit that the hub refuses
     std::thread::sleep(slow * 2);
     ui.merge("candidate", "/ports/port[name=p1]/mtu", "1400", false)
@@ -509,7 +524,7 @@ fn an_owner_examines_and_applies_a_change_in_a_datastore_without_a_schema() {
     let mut ui = hub.peer("ui");
     ui.merge("main", "/sys", "mtu: 1500", false).unwrap();
     let handles = [Handle::Check, Handle::Apply];
-    let answer = |c: &IncomingChange| match &c.contents[0].new {
+    let answer = |c: &IncomingChange| match &c.changes[0].new {
         Some(new) if new.contains("bad") => Err(("invalid", "no")),
         _ => Ok(()),
     };
@@ -518,13 +533,133 @@ fn an_owner_examines_and_applies_a_change_in_a_datastore_without_a_schema() {
     ui.merge("main", "/sys/note", "good", false).unwrap();
     let seen = owner.wait_for(2);
     assert_eq!((seen[0].0, seen[1].0), ("check", "apply"));
-    let content = &seen[1].1.contents[0];
-    assert_eq!(content.path, "/sys");
-    assert_eq!(content.old.as_deref(), Some("mtu: 1500\n"));
-    assert_eq!(content.new.as_deref(), Some("mtu: 1500\nnote: good\n"));
+    let made = (
+        DeltaOp::Created,
+        "/sys/note".to_owned(),
+        None,
+        Some("good".to_owned()),
+    );
+    assert_eq!(entries(&seen[1].1), [made]);
+    let trees = seen[1].2.as_ref().unwrap();
+    assert_eq!(trees.old.as_deref(), Some("sys:\n  mtu: 1500\n"));
+    assert_eq!(
+        trees.new.as_deref(),
+        Some("sys:\n  mtu: 1500\n  note: good\n")
+    );
     // the owner refuses the change: the datastore keeps its content
     let r = ui.merge("main", "/sys/note", "bad", false);
     assert_eq!(code(r), "invalid");
     let now = ui.get("main", "/sys/note").unwrap();
     assert_eq!(now.yaml.as_deref(), Some("good\n"));
+}
+
+#[test]
+fn the_trees_have_only_the_data_of_the_paths_of_the_registration() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let addr = format!("unix-abstract://ydb-apply-trees-{}-{n}", std::process::id());
+    let hub = Hub::at(&addr, HubOptions::default());
+    let mut ui = hub.peer("ui");
+    ui.merge(
+        "main",
+        "/",
+        "{a: {c: {x: 1, y: 7}, other: 3}, b: {d: 5, e: 6}}",
+        false,
+    )
+    .unwrap();
+    let (apply, zero) = ([Handle::Apply], Duration::ZERO);
+    let ok = |_: &IncomingChange| Ok(());
+    let owner = Owner::start_in(&addr, "o", "main", &["/a/c", "/b/d"], &apply, 0, zero, ok);
+    // the same peer program with a second registration does not change the trees
+    let _all = Owner::start_in(&addr, "all", "main", &["/"], &apply, 0, zero, ok);
+    ui.merge("main", "/", "{a: {c: {x: 2}, other: 4}}", false)
+        .unwrap();
+    let seen = owner.wait_for(1);
+    let made = (
+        DeltaOp::Modified,
+        "/a/c/x".to_owned(),
+        Some("1".to_owned()),
+        Some("2".to_owned()),
+    );
+    assert_eq!(entries(&seen[0].1), [made]);
+    // one tree from the root with all the nodes of the two paths, also those that stay
+    let trees = seen[0].2.as_ref().unwrap();
+    assert_eq!(
+        json(trees.old.as_deref().unwrap()),
+        json("{a: {c: {x: 1, y: 7}}, b: {d: 5}}")
+    );
+    assert_eq!(
+        json(trees.new.as_deref().unwrap()),
+        json("{a: {c: {x: 2, y: 7}}, b: {d: 5}}")
+    );
+    // a node that goes, and a tree without data
+    ui.delete("main", "/b/d").unwrap();
+    ui.delete("main", "/a/c").unwrap();
+    let seen = owner.wait_for(3);
+    let trees = seen[1].2.as_ref().unwrap();
+    assert_eq!(
+        json(trees.new.as_deref().unwrap()),
+        json("{a: {c: {x: 2, y: 7}}}")
+    );
+    let trees = seen[2].2.as_ref().unwrap();
+    assert_eq!(
+        json(trees.old.as_deref().unwrap()),
+        json("{a: {c: {x: 2, y: 7}}}")
+    );
+    assert_eq!(trees.new, None);
+}
+
+#[test]
+fn an_owner_without_the_data_of_its_paths_gets_no_trees() {
+    let hub = Hub::start();
+    let mut ui = hub.peer("ui");
+    let mut p = hub.peer("p");
+    let no_copy = Registration {
+        handles: vec![Handle::Apply],
+        local: false,
+        ..Registration::owner(0)
+    };
+    p.register("running", "/ports", no_copy).unwrap();
+    let edit =
+        std::thread::spawn(move || ui.merge("running", "/ports/port[name=p1]/mtu", "9000", false));
+    let end = Instant::now() + Duration::from_secs(10);
+    let change = loop {
+        assert!(Instant::now() < end);
+        let got = p.poll(Duration::from_millis(20)).unwrap();
+        if let Some(Incoming::Apply(c)) = got.into_iter().next() {
+            break c;
+        }
+    };
+    // the list of differences is there, and the trees are not
+    assert_eq!(change.changes.len(), 1);
+    let none = p.trees(&change);
+    assert!(matches!(none, Err(Error::InvalidValue(_))), "{none:?}");
+    p.respond(&change.request, None).unwrap();
+    edit.join().unwrap().unwrap();
+    // a request that has its answer has no trees
+    let late = p.trees(&change);
+    assert!(matches!(late, Err(Error::InvalidValue(_))), "{late:?}");
+}
+
+#[test]
+fn the_tree_after_a_change_is_what_the_hub_has_then() {
+    let hub = Hub::start();
+    let mut ui = hub.peer("ui");
+    ui.merge("running", "/ports/port[name=p1]", "mtu: 1500", false)
+        .unwrap();
+    let owner = Owner::applier(&hub.addr, "fwd");
+    let before = ui.get("running", "/").unwrap().yaml.unwrap();
+    let edits = [
+        Edit::merge("/ports/port[name=p1]/mtu", "9000"),
+        Edit::merge("/ports/port[name=p2]", "mtu: 1400"),
+    ];
+    ui.edit("running", &edits, false).unwrap();
+    let after = ui.get("running", "/").unwrap().yaml.unwrap();
+    ui.delete("running", "/ports/port[name=p1]").unwrap();
+    let last = ui.get("running", "/").unwrap().yaml.unwrap();
+    let seen = owner.wait_for(2);
+    let (first, second) = (seen[0].2.as_ref().unwrap(), seen[1].2.as_ref().unwrap());
+    assert_eq!(json(first.old.as_deref().unwrap()), json(&before));
+    assert_eq!(json(first.new.as_deref().unwrap()), json(&after));
+    assert_eq!(json(second.old.as_deref().unwrap()), json(&after));
+    assert_eq!(json(second.new.as_deref().unwrap()), json(&last));
 }

@@ -425,3 +425,25 @@ fn an_entry_of_a_list_that_is_the_whole_content_is_one_entry() {
         .collect();
     assert_eq!(found, vec![(DeltaOp::Created, path, None, Some(entry))]);
 }
+
+#[test]
+fn a_mapping_without_members_is_one_entry_without_a_schema() {
+    let at = Path::parse("/a").unwrap();
+    let (was, now) = (v("{b: {}, c: 1}"), v("{c: 1}"));
+    let gone = deltas(&at, Some(&was), Some(&now));
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(
+        (gone[0].op, to_string(&gone[0].path)),
+        (DeltaOp::Deleted, "/a/b".into())
+    );
+    let made = deltas(&at, Some(&now), Some(&was));
+    assert_eq!(
+        (made[0].op, to_string(&made[0].path)),
+        (DeltaOp::Created, "/a/b".into())
+    );
+    // the node itself, and a mapping with a member is no entry
+    let at = Path::parse("/a/b").unwrap();
+    assert_eq!(deltas(&at, Some(&v("{}")), None).len(), 1);
+    let leaf = deltas(&at, Some(&v("{x: 1}")), None);
+    assert_eq!(to_string(&leaf[0].path), "/a/b/x");
+}

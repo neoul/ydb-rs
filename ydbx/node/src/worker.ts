@@ -279,17 +279,13 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           message: e.message ?? "",
           state: OWNER_STATES[e.state] ?? null,
           more: e.more !== 0,
-          contents: array(e.contents, "ydbx_change_content", e.content_count).map((c) => ({
-            path: c.path ?? "",
-            old: c.old_yaml,
-            new: c.new_yaml,
-          })),
           changes: array(e.deltas, "ydbx_delta", e.delta_count).map((d) => ({
             op: DELTA_OPS[d.op]!,
             path: d.path ?? "",
             old: d.old_yaml,
             new: d.new_yaml,
           })),
+          back: e.back !== 0,
         });
       }
       return list;
@@ -317,6 +313,13 @@ function operations(peer: unknown): Record<string, (...args: any[]) => unknown> 
       ),
     read: (datastore, path) =>
       result((out) => c.read(peer, text(datastore), text(path), out), "ydbx_content", c.contentFree, contentOf),
+    trees: (from, id) =>
+      result(
+        (out) => c.changeTrees(peer, text(from), count(id), out),
+        "ydbx_trees",
+        c.treesFree,
+        (found) => ({ old: found.old_yaml, new: found.new_yaml }),
+      ),
     respond: (from, id, yaml) => check(c.respond(peer, text(from), count(id), optional(yaml))),
     respondError: (from, id, code, message) =>
       check(c.respondError(peer, text(from), count(id), text(code), text(message))),

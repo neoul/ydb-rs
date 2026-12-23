@@ -10,6 +10,21 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **`check` and `apply` have `changes`, the list of differences** (docs/transaction-design.md),
+  ABI 13. `changes` replaces `contents`. Each entry has `op`, `path`, `old` and `new` for one
+  leaf, one value of a leaf-list, one list entry or one container with presence. The hub
+  makes the list. An `apply` that takes a change back has `back: true` and the list the other
+  way. `IncomingChange` has `changes` and `back`, and no `contents`. `Peer::trees` gives the
+  data of the paths of the registration before and after the change, as two trees from the
+  root (`ChangeTrees`), from the data that the owner keeps. It is `invalid` without that
+  data, and after the answer. In `libydbx`, `ydbx_event` has `back` and no `contents`, and
+  `ydbx_change_trees` gives `ydbx_trees`. C++: `Event::back`, `Peer::trees`. Python:
+  `Event.back`, `Peer.trees`. Go: `Event.Back`, `Peer.Trees`. Node: `back`, `trees`. The
+  input of the command of `ypeer apply` is a YAML list with `op`, `path`, `old` and `new`.
+- **In a datastore without a schema, a mapping without members is one difference**
+  (docs/transaction-design.md). Before, an owner got no request for a change that only made
+  or removed such a mapping.
+
 - **An owner keeps the data of its paths** (docs/local-data-design.md). A registration with
   the role `owner` has `local` on by default: `Peer::read` and `ydbx_read` give the data of
   its paths, with what other peers wrote there. Before, only a subscriber kept data, and

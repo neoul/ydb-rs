@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 from . import _abi
 from ._abi import lib
 
-__all__ = ["Peer", "Change", "ChangeContent", "Content", "Delta", "Event", "Reply", "Datastore", "PeerSummary", "RegistrationSummary", "YdbxError",
+__all__ = ["Peer", "Change", "Content", "Delta", "Trees", "Event", "Reply", "Datastore", "PeerSummary", "RegistrationSummary", "YdbxError",
            "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic", "InCallback",
            "QueueFull"]
 
@@ -231,11 +231,11 @@ class Reply:
 
 
 @dataclass
-class ChangeContent:
-    """One node of a change that an owner examines or applies: its `path`, and its content
-    before (`old`) and after (`new`) the change, as YAML. `None` is no content."""
+class Trees:
+    """The data of the paths of a registration before (`old`) and after (`new`) a change
+    that its owner examines or applies, each as one tree from the root, as YAML. `None` is
+    no data. `Peer.trees` gives it."""
 
-    path: str
     old: Optional[str] = None
     new: Optional[str] = None
 
@@ -260,12 +260,11 @@ class Event:
     of `"owner"`: `"first"` or `"waiting"`.
 
     `"check"` and `"apply"` are a change at the path of an owner, before the datastore
-    has it (docs/transaction-design.md): `contents` has the nodes that the path of the
-    registration matches and that change, each with its content before and after the
-    change. A path without a pattern gives one node. `changes` are the differences of all
-    the nodes. Answer with `Peer.respond(event)` or `Peer.respond_error`. If a change
-    fails at another owner, a second `"apply"` has `old` and `new` of each node the other
-    way."""
+    has it (docs/transaction-design.md): `changes` are the differences of the nodes that
+    the paths of the registration match. Before the answer, `Peer.trees(event)` gives the
+    data of the paths before and after the change. Answer with `Peer.respond(event)` or
+    `Peer.respond_error`. If a change fails at another owner, a second `"apply"` has
+    `back` and each difference the other way."""
 
     kind: str
     reg: int = 0
@@ -280,8 +279,8 @@ class Event:
     reply: Optional[Reply] = None
     state: Optional[str] = None
     more: bool = False
-    contents: List[ChangeContent] = field(default_factory=list)
     changes: List[Delta] = field(default_factory=list)
+    back: bool = False
 
 
 @dataclass
@@ -501,6 +500,16 @@ class Peer:
         finally:
             lib.ydbx_string_free(reply)
 
+    def trees(self, event):
+        """The data of the paths of the registration before and after the change of
+        `event`, which is a `"check"` or an `"apply"`: each is one tree from the root with
+        all the nodes of the paths, also those that stay. The peer makes them from the
+        data that the registration keeps. It is `Invalid` if the registration keeps no
+        data (`local=False`), or if the event has its answer."""
+        return self._result(lib.ydbx_change_trees, _abi.ydbx_trees, lib.ydbx_trees_free,
+                            lambda t: Trees(_text(t.old_yaml), _text(t.new_yaml)),
+                            _bytes(event.sender), event.id)
+
     def respond(self, call, yaml=None):
         self._call(lib.ydbx_respond, _bytes(call.sender), call.id, _bytes(yaml))
 
@@ -565,10 +574,9 @@ class Peer:
                   _text(e.message), Peer._reply(e.reply),
                   _OWNER_STATES[e.state],
                   bool(e.more),
-                  [ChangeContent(_text(c.path), _text(c.old_yaml), _text(c.new_yaml))
-                   for c in e.contents[:e.content_count]],
                   [Delta(_DELTA_OPS[d.op], _text(d.path), _text(d.old_yaml),
-                         _text(d.new_yaml)) for d in e.deltas[:e.delta_count]])
+                         _text(d.new_yaml)) for d in e.deltas[:e.delta_count]],
+                  bool(e.back))
             for e in found.items[:found.count]
         ]
 

@@ -160,7 +160,7 @@ a lock or the registration of an owner ends.
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
 | `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | both |
 | `lock`, `unlock` | `datastore` | needed | hub | both |
-| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `contents` | needed | owner of the path, to the hub | both |
+| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `changes`, `back` | needed | owner of the path, to the hub | both |
 | `commit` | `datastore`, `timeout_ms` | needed | hub | a candidate |
 | `discard` | `datastore` | needed | hub | a candidate |
 | `validate` | `datastore` | needed | hub | both, with a schema |
@@ -438,66 +438,85 @@ from: yhub
 datastore: running
 reg: 1                  # the registration of the owner
 timeout_ms: 4000
-contents:               # the nodes of the registration that change
-  - path: /if:interfaces
-    old:                # the content of the node before the change
-      interface: !ydb!list:name
-        - {name: eth0, mtu: 1500}
-        - {name: eth1, mtu: 1500}
-    new:                # the content of the node after the change
-      interface: !ydb!list:name
-        - {name: eth0, mtu: 9000, enabled: true}
+changes:                # the differences at the paths of the registration
+  - op: modified
+    path: "/if:interfaces/interface[name=eth0]/mtu"
+    old: 1500
+    new: 9000
+  - op: created
+    path: "/if:interfaces/interface[name=eth0]/enabled"
+    new: true
+  - op: deleted
+    path: "/if:interfaces/interface[name=eth1]"
+    old: {name: eth1, mtu: 1500}
 ```
 
 An owner with the paths `/if:interfaces/interface[name=*]/mtu` and
 `/if:interfaces/interface[name=*]/ospf` gets this for a change of two interfaces:
 
 ```yaml
-contents:
-  - path: "/if:interfaces/interface[name=eth0]/mtu"
+changes:
+  - op: modified
+    path: "/if:interfaces/interface[name=eth0]/mtu"
     old: 1500
     new: 9000
-  - path: "/if:interfaces/interface[name=eth1]/ospf"
+  - op: created
+    path: "/if:interfaces/interface[name=eth1]/ospf"
     new: !ydb!presence {area: 0}
 ```
 
-| Field of an entry of `contents` | Meaning |
+| Field | Meaning |
 |---|---|
-| `path` | the path of one node, without a pattern, in the form of a notice |
-| `old` | the content of the node before the change. Missing if the node had no content. |
-| `new` | the content of the node after the change. Missing if the node has no content after it. |
+| `changes` | the list of differences. A request has one entry at least. |
+| `back` | `true` in an `apply` that takes a change back. Not in other requests. |
 
-- `contents` has one entry for each node that a path of the registration matches and whose
-  content changes. A registration with one path without a pattern gets one entry. A request has
-  one entry at least.
-- The content of a node is the node and all below it. An owner of a list entry gets the whole
-  entry, also the members that did not change. An owner of a leaf gets only the leaf.
-- The order of the entries is the order of the paths of the registration. For one path, the
-  nodes of the new content come first, then the nodes that only the old content has.
+| Field of an entry of `changes` | Meaning |
+|---|---|
+| `op` | `created`, `modified` or `deleted` |
+| `path` | the full path of the entry, without a pattern, in the form of a notice |
+| `old` | the value before the change. Not in a `created` entry. |
+| `new` | the value after the change. Not in a `deleted` entry. |
+
+- The hub makes the list from the content of the datastore before and after the change. It
+  has the entries at each node that a path of the registration matches, and below it.
+- An entry is a leaf, an entry of a leaf-list, an entry of a list, or a container with presence.
+  A list entry or a container with presence that is created or deleted is one entry with its
+  whole value. A leaf that changes in a list entry that stays is one `modified` entry.
+- A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
+  whole value.
+- Without a schema, a mapping without members is one entry (owner, 2026-12-24).
+- Order: the `deleted` entries first. For one node of the registration, a lower entry that is
+  deleted comes before an upper one, and each other entry comes with an upper entry before a
+  lower one. The entries of one level come in the order of their names, not in the order of
+  the schema.
+- A path has one entry. Two paths of one registration that match the same node give its
+  entries once.
 - `*` matches each member of a container and each entry of a list. It does not match the values
   of a leaf-list: the leaf-list is the node.
 
 - `check` asks the owner to examine the change. `apply` asks it to apply the change. An owner
   with `check` and `apply` gets the same entries in each of the two requests.
-- To take a change back, the hub sends `apply` with a new `id` and with `old` and `new` of each
-  entry the other way. There is no other request and no mark for it. An owner needs no memory of a change.
-- The two contents have the values that the datastore has. A leaf with the value of its default
-  is there only if the datastore holds it.
-- A container without presence that has no members is no content, and so is a list or a
-  leaf-list without entries. The two contents do not have them, at each level.
-- A member has the name of its module (`module:name`) if the node above it is of another module,
-  and at the first level below `/`. `Peer` makes the paths of the list of differences from
-  these names, so the paths are in the form of a notice. The name of the module is a mark as a
-  tag is: `Peer` removes it from the content that the program gets. So `old` and `new` of a
-  program have the names that a `get` gives.
-- The hub puts the tags of the schema into the two contents ("YAML tags"): the tags of a list
-  and of a leaf-list, and `!ydb!presence` on a container with presence. Only `check` and `apply`
-  have the tag `!ydb!presence`. In an `edit` it is `bad_request`.
+- To take a change back, the hub sends `apply` with a new `id`, with `back: true` and with the
+  list the other way: `created` for `deleted`, and `old` for `new`. There is no other request.
+  An owner needs no memory of a change.
+- The values are those that the datastore has. A leaf with the value of its default is there
+  only if the datastore holds it.
+- A container without presence that has no members is no entry, and so is a list or a
+  leaf-list without entries.
+- A member of a value has the name of its module (`module:name`) if the node above it is of
+  another module. The name of the module is a mark as a tag is: `Peer` removes it from the
+  values that the program gets. So the values of a program have the names that a `get` gives.
+- The hub puts the tags into the values ("YAML tags"): the tags of a list and of a leaf-list,
+  and `!ydb!presence` on a container with presence. Without a schema, the hub puts the tags
+  of the lists that it knows. Only `check` and `apply` have the tag `!ydb!presence`. In an
+  `edit` it is `bad_request`.
+- A request with a bad list is `bad_request`: an `op` that is not known, or an `op` that
+  does not agree with `old` and `new`.
 
 Who takes part: each owner registration with `check` or `apply` in `handles` that has one node
-at least whose two contents are not equal. A registration with paths and a registration with
+at least that has a difference. A registration with paths and a registration with
 one path at the same node each take part. So do an owner above and an owner below: the hub
-cuts no part out of a content ([write-rule-design.md](write-rule-design.md)). The
+cuts no part out of the list of an owner ([write-rule-design.md](write-rule-design.md)). The
 peer that sends the change takes no part. If no owner takes part, the `edit` works as it does
 without owners, with the same messages.
 
@@ -537,32 +556,16 @@ The order of one change:
 - A reply that comes after the end of the change is dropped.
 
 `Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`:
-`contents`, a list of `ChangeContent` with `path`, and `old` and `new` as YAML without tags,
-and `changes`, the list of differences of all the nodes. `Peer` makes the list from the tags,
-without a schema. `Registration::more_paths` gives the paths after the first one. The program answers with `Peer::respond` or
-`Peer::respond_error`.
-
-The list of differences (`changes`, a list of `Delta`):
-
-| Field | Meaning |
-|---|---|
-| `op` | `created`, `modified` or `deleted` |
-| `path` | the full path of the entry, in the form of a notice |
-| `old` | the value before the change. Not in a `created` entry. |
-| `new` | the value after the change. Not in a `deleted` entry. |
-
-- An entry is a leaf, an entry of a leaf-list, an entry of a list, or a container with presence.
-  A list entry or a container with presence that is created or deleted is one entry with its
-  whole value. A leaf that changes in a list entry that stays is one `modified` entry.
-- A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
-  whole value.
-- Order: the `deleted` entries first, a lower node before an upper node. Then the other entries,
-  an upper node before a lower node. The nodes of one level come in the order of their names,
-  not in the order of the schema.
+`changes`, the list of differences as a list of `Delta` with values as YAML without tags, and
+`back`. `Peer::trees` gives the data of the paths of the registration before and after the
+change, as two trees from the root. `Peer` makes them from the data that the registration
+keeps ([transaction-design.md](transaction-design.md), "One tree for an owner").
+`Registration::more_paths` gives the paths after the first one. The program answers with
+`Peer::respond` or `Peer::respond_error`.
 
 `ypeer apply PATH... COMMAND [--check COMMAND]` runs a command for each request. The last
 argument is the command, and each argument before it is a path. The input of the command is a
-YAML list with `path`, `old` and `new` for each node, without tags.
+YAML list with `op`, `path`, `old` and `new` for each difference, without tags.
 
 ## Ownership
 

@@ -906,32 +906,33 @@ fn ypeer_apply_runs_its_command_for_a_change() {
     let log = d.path("log");
     let command = format!("cat >> {0}; echo end >> {0}", log.display());
     let a = applier(&d, &["/sys", &command]);
-    // content that is new has no old content
+    // a node that is new has no old value
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(text, "- path: \"/t:sys\"\n  new:\n    level: 5\nend\n");
+    let made = "- op: created\n  path: \"/t:sys/level\"\n  new: 5\nend\n";
+    assert_eq!(text, made);
     let o = peer(&d, &["merge", "/sys/level", "6"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.ends_with("- path: \"/t:sys\"\n  old:\n    level: 5\n  new:\n    level: 6\nend\n"),
+        text.ends_with("- op: modified\n  path: \"/t:sys/level\"\n  old: 5\n  new: 6\nend\n"),
         "{text}"
     );
     assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "6");
-    // content that goes has no new content
+    // a node that goes has no new value
     let o = peer(&d, &["delete", "/sys/level"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.ends_with("end\n- path: \"/t:sys\"\n  old:\n    level: 6\nend\n"),
+        text.ends_with("end\n- op: deleted\n  path: \"/t:sys/level\"\n  old: 6\nend\n"),
         "{text}"
     );
     stop(a);
 }
 
 #[test]
-fn ypeer_apply_at_the_root_gives_the_names_that_a_get_gives() {
+fn ypeer_apply_at_the_root_gives_the_differences_below_it() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let log = d.path("log");
@@ -939,9 +940,9 @@ fn ypeer_apply_at_the_root_gives_the_names_that_a_get_gives() {
     let a = applier(&d, &["/", &command]);
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
-    // no name of a module, as in the output of `get /`
+    // the path has the name of the module, as the path of a notice
     let text = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(text, "- path: \"/\"\n  new:\n    sys:\n      level: 5\n");
+    assert_eq!(text, "- op: created\n  path: \"/t:sys/level\"\n  new: 5\n");
     assert_eq!(out(&peer(&d, &["get", "/"])), "sys:\n  level: 5\n");
     stop(a);
 }
@@ -967,8 +968,8 @@ fn ypeer_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
     let text = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
         text,
-        "- path: \"/t:sys/port[name=b]/tag\"\n  new:\n    - up\n\
-         - path: \"/t:sys/level\"\n  old: 1\n  new: 2\n"
+        "- op: created\n  path: \"/t:sys/port[name=b]/tag[.=up]\"\n  new: up\n\
+         - op: modified\n  path: \"/t:sys/level\"\n  old: 1\n  new: 2\n"
     );
     // `find` shows the registration of the peer that applies
     let o = peer(&d, &["find", "ypeer"]);
@@ -1010,7 +1011,7 @@ fn ypeer_apply_runs_its_check_command_before_the_command() {
     let _h = apply_hub(&d);
     let log = d.path("log");
     let command = format!("echo applied >> {}", log.display());
-    let check = "if grep -q 'level: 9'; then echo 'no nine' >&2; exit 1; fi";
+    let check = "if grep -q 'new: 9'; then echo 'no nine' >&2; exit 1; fi";
     let a = applier(&d, &["/sys", &command, "--check", check]);
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
@@ -1022,7 +1023,7 @@ fn ypeer_apply_runs_its_check_command_before_the_command() {
 }
 
 #[test]
-fn ypeer_apply_runs_its_command_again_with_the_content_the_other_way() {
+fn ypeer_apply_runs_its_command_again_with_the_differences_the_other_way() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let log = d.path("log");
@@ -1031,9 +1032,9 @@ fn ypeer_apply_runs_its_command_again_with_the_content_the_other_way() {
     let last = applier(&d, &["/sys/port[name=p1]", "exit 1", "--priority", "1"]);
     let o = peer(&d, &["merge", "/sys", "{level: 5, port: [{name: p1}]}"]);
     assert!(!o.status.success());
-    // the hub takes the change back: the command runs again, with the new content as old
-    let want = "- path: \"/t:sys/level\"\n  new: 5\nend\n\
-                - path: \"/t:sys/level\"\n  old: 5\nend\n";
+    // the hub takes the change back: the command runs again, with the new value as old
+    let want = "- op: created\n  path: \"/t:sys/level\"\n  new: 5\nend\n\
+                - op: deleted\n  path: \"/t:sys/level\"\n  old: 5\nend\n";
     let mut text = String::new();
     for _ in 0..100 {
         text = std::fs::read_to_string(&log).unwrap_or_default();
@@ -1102,20 +1103,14 @@ fn ypeer_apply_gives_a_value_with_members_below_its_name() {
     let text = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
         text,
-        "- path: \"/t:sys\"\n  new:\n    port:\n      - name: a\n"
+        "- op: created\n  path: \"/t:sys/port[name=a]\"\n  new:\n    name: a\n"
     );
     std::fs::remove_file(&log).unwrap();
     let o = peer(&d, &["merge", "/sys/port[name=b]", "{name: b, tag: [x]}"]);
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(
-        text.starts_with("- path: \"/t:sys\"\n  old:\n    port:\n      - name: a\n  new:\n"),
-        "{text}"
-    );
-    assert!(
-        text.ends_with("      - name: b\n        tag:\n          - x\n"),
-        "{text}"
-    );
+    let entry = "- op: created\n  path: \"/t:sys/port[name=b]\"\n  new:\n    name: b\n    tag:\n      - x\n";
+    assert_eq!(text, entry);
     // an owner of a leaf gets a value of one line after the name
     std::fs::remove_file(&log).unwrap();
     let leaf = applier(&d, &["/sys/level", &command]);
@@ -1125,7 +1120,7 @@ fn ypeer_apply_gives_a_value_with_members_below_its_name() {
     assert!(o.status.success(), "{}", err(&o));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.contains("- path: \"/t:sys/level\"\n  old: 5\n  new: 6\n"),
+        text.contains("- op: modified\n  path: \"/t:sys/level\"\n  old: 5\n  new: 6\n"),
         "{text}"
     );
     stop(leaf);

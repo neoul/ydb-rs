@@ -150,8 +150,8 @@ Rules:
    - A registration that matches no node gets no request.
    - The owners get `apply` in the order of the key, the highest first. Owners with the same
      key get `apply` at the same time.
-   - An owner gets one `check` and one `apply` for one change. The request has the old and
-     the new content of each node of its paths that changes.
+   - An owner gets one `check` and one `apply` for one change. The request has the
+     differences at the nodes of its paths.
    - The hub takes a change back in the opposite order of the `apply` requests: the owners
      of the last step first, then those of the step before when these answered.
 5. Only the registrations of one group can have a path with `call` in `handles` (owner,

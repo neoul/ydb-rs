@@ -1,13 +1,13 @@
 //! The owners of a path examine and apply a change before the datastore has it
 //! (docs/transaction-design.md).
 //!
-//! For a change of a datastore that each peer writes, the hub gives each owner the content
-//! of its path before and after the change. It sends `check` to the owners that examine,
+//! For a change of a datastore that each peer writes, the hub gives each owner the list of
+//! differences at its paths. It sends `check` to the owners that examine,
 //! then `apply` to the owners that apply. An owner that writes has its priority as the key
 //! of the order, and an owner that only removes has the opposite of it. The highest key is
 //! first (docs/write-rule-design.md). When each owner answered `ok`, the datastore gets the
-//! change. After an error, the owners that applied get `apply` again, with the two contents
-//! the other way, in the opposite order.
+//! change. After an error, the owners that applied get `apply` again, with the list the
+//! other way, in the opposite order.
 
 use std::collections::HashMap;
 
@@ -16,9 +16,9 @@ use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
 use super::tags::content;
 use super::*;
-use crate::ipc::delta::{deltas, value_at, DeltaOp};
+use crate::ipc::delta::{deltas, value_at, Delta, DeltaOp};
 use crate::ipc::message::Fault;
-use crate::ipc::op::Content;
+use crate::ipc::op::{Difference, DifferenceOp};
 use crate::path::Path;
 
 /// The request that a transaction answers.
@@ -61,7 +61,7 @@ struct Taker {
     /// The nodes that the paths of the registration match and that change: the path of
     /// each in the one form of the hub, and its content before and after the change, with
     /// its tags.
-    contents: Vec<Content>,
+    changes: Vec<Difference>,
     /// The owner got `apply`.
     asked: bool,
     /// The number of the step in which the owner got `apply`.
@@ -130,8 +130,46 @@ impl Txns {
     }
 }
 
+/// The entry of a message for one entry of the list of differences.
+fn difference(d: Delta) -> Difference {
+    Difference {
+        op: match d.op {
+            DeltaOp::Created => DifferenceOp::Created,
+            DeltaOp::Modified => DifferenceOp::Modified,
+            DeltaOp::Deleted => DifferenceOp::Deleted,
+        },
+        path: path::to_string(&d.path),
+        old: d.old,
+        new: d.new,
+    }
+}
+
+/// The differences that take `changes` back, in the order of a list of differences: the
+/// entries that delete first, a lower node before an upper node, then the other entries, an
+/// upper node before a lower node.
+fn taken_back(changes: &[Difference]) -> Vec<Difference> {
+    let of = |op: DifferenceOp| changes.iter().filter(move |c| c.op == op);
+    // The nodes that the change made go, the last one first. The nodes that the change
+    // removed come again, the last one first: the change removed a lower node first.
+    let mut back: Vec<Difference> = of(DifferenceOp::Created)
+        .rev()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .chain(of(DifferenceOp::Deleted).rev())
+        .chain(of(DifferenceOp::Modified))
+        .map(Difference::back)
+        .collect();
+    let depth = |c: &Difference| path::parse_path(&c.path).map_or(0, |p| p.len());
+    let last = back
+        .iter()
+        .take_while(|c| c.op == DifferenceOp::Deleted)
+        .count();
+    back[..last].sort_by_key(|c| std::cmp::Reverse(depth(c)));
+    back
+}
+
 /// The request of `stage` to the owner `k`. To take a change back is an `apply` with the
-/// two contents the other way.
+/// differences the other way.
 fn request(
     id: u64,
     hub: &str,
@@ -141,27 +179,23 @@ fn request(
     timeout_ms: u64,
 ) -> Message {
     let (reg, datastore) = (k.reg, datastore.to_owned());
-    let back = |c: &Content| Content {
-        path: c.path.clone(),
-        old: c.new.clone(),
-        new: c.old.clone(),
-    };
-    let contents = match stage {
-        Stage::Check | Stage::Apply => k.contents.clone(),
-        Stage::Revert => k.contents.iter().map(back).collect(),
+    let changes = match stage {
+        Stage::Check | Stage::Apply => k.changes.clone(),
+        Stage::Revert => taken_back(&k.changes),
     };
     let op = match stage {
         Stage::Check => Operation::Check {
             reg,
             datastore,
             timeout_ms,
-            contents,
+            changes,
         },
         Stage::Apply | Stage::Revert => Operation::Apply {
             reg,
             datastore,
             timeout_ms,
-            contents,
+            changes,
+            back: stage == Stage::Revert,
         },
     };
     Message::Request {
@@ -232,7 +266,7 @@ impl Hub {
         }
         let before = matches!(then, After::Edit { before: true, .. });
         let store = self.stores.get_mut(datastore).expect("known datastore");
-        let old = store.content();
+        let old = store.content_for_owners();
         let new = store.trial(list, before).map_err(write::refused)?;
         // Without a schema, a step of a path is a member of a mapping, and a path has one
         // form (docs/write-rule-design.md).
@@ -258,9 +292,7 @@ impl Hub {
                     }
                 }
             }
-            let mut contents = Vec::new();
-            // the owner writes if a node of its paths is new or has another value
-            let mut writes = false;
+            let mut found: Vec<Delta> = Vec::new();
             for node in nodes {
                 let shown = one_form(&node).unwrap_or(node);
                 let Ok(at) = Path::parse(&path::to_string(&shown)) else {
@@ -272,19 +304,23 @@ impl Hub {
                 };
                 let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
                 if was != now {
-                    let all = deltas(&at, was.as_ref(), now.as_ref());
-                    writes |= all.iter().any(|d| d.op != DeltaOp::Deleted);
-                    contents.push(Content {
-                        path: path::to_string(&shown),
-                        old: was,
-                        new: now,
-                    });
+                    // two paths of one registration can have the same node
+                    for d in deltas(&at, was.as_ref(), now.as_ref()) {
+                        if !found.iter().any(|f| f.path == d.path) {
+                            found.push(d);
+                        }
+                    }
                 }
             }
             // an owner whose content stays takes no part
-            if contents.is_empty() {
+            if found.is_empty() {
                 continue;
             }
+            // the owner writes if a node of its paths is new or has another value
+            let writes = found.iter().any(|d| d.op != DeltaOp::Deleted);
+            // the entries that delete come first
+            found.sort_by_key(|d| d.op != DeltaOp::Deleted);
+            let changes = found.into_iter().map(difference).collect();
             takers.push(Taker {
                 conn,
                 reg: c.reg,
@@ -294,7 +330,7 @@ impl Hub {
                 },
                 checks: c.checks,
                 applies: c.applies,
-                contents,
+                changes,
                 asked: false,
                 step: 0,
                 applied: false,

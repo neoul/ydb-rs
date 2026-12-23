@@ -5,7 +5,7 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 12
+ABI_VERSION = 13
 IGNORE_NOT_OWNER = 1
 ROLE_SUBSCRIBER = 1
 ROLE_OWNER = 2
@@ -52,8 +52,8 @@ class ydbx_delta(ctypes.Structure):
                 ("new_yaml", c_char_p)]
 
 
-class ydbx_change_content(ctypes.Structure):
-    _fields_ = [("path", c_char_p), ("old_yaml", c_char_p), ("new_yaml", c_char_p)]
+class ydbx_trees(ctypes.Structure):
+    _fields_ = [("old_yaml", c_char_p), ("new_yaml", c_char_p)]
 
 
 class ydbx_event(ctypes.Structure):
@@ -61,9 +61,9 @@ class ydbx_event(ctypes.Structure):
                 ("timeout_ms", c_uint64), ("from", c_char_p), ("datastore", c_char_p),
                 ("path", c_char_p), ("yaml", c_char_p), ("code", c_char_p),
                 ("message", c_char_p), ("reply", c_void_p), ("state", c_int),
-                ("more", c_int), ("contents", POINTER(ydbx_change_content)),
-                ("content_count", c_size_t),
-                ("deltas", POINTER(ydbx_delta)), ("delta_count", c_size_t)]
+                ("more", c_int),
+                ("deltas", POINTER(ydbx_delta)), ("delta_count", c_size_t),
+                ("back", c_int)]
 
 
 class ydbx_request(ctypes.Structure):
@@ -118,7 +118,7 @@ class ydbx_reply(ctypes.Structure):
                 ("peers", POINTER(ydbx_peers))]
 
 
-STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_delta, ydbx_change_content, ydbx_event, ydbx_events,
+STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_delta, ydbx_trees, ydbx_event, ydbx_events,
            ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_registration_summary,
            ydbx_peer_summary, ydbx_peers]
 
@@ -171,6 +171,7 @@ for _name, _args in {
     "ydbx_call": (_P, _S, _S, _S, c_uint64, _OUT(c_void_p)),
     "ydbx_respond": (_P, _S, c_uint64, _S),
     "ydbx_respond_error": (_P, _S, c_uint64, _S, _S),
+    "ydbx_change_trees": (_P, _S, c_uint64, _OUT(POINTER(ydbx_trees))),
     "ydbx_poll": (_P, c_uint32, _OUT(POINTER(ydbx_events))),
     "ydbx_start": (_P, POINTER(ydbx_request), _OUT(c_uint64)),
     "ydbx_cancel": (_P, c_uint64),
@@ -186,6 +187,7 @@ _declare("ydbx_hub_id", _S, _P)
 _declare("ydbx_lease_ms", c_uint64, _P)
 _declare("ydbx_fd", c_int, _P)
 _declare("ydbx_content_free", None, POINTER(ydbx_content))
+_declare("ydbx_trees_free", None, POINTER(ydbx_trees))
 _declare("ydbx_events_free", None, POINTER(ydbx_events))
 _declare("ydbx_datastores_free", None, POINTER(ydbx_datastores))
 _declare("ydbx_peers_free", None, POINTER(ydbx_peers))

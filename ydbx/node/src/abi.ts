@@ -4,7 +4,7 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 12;
+export const ABI_VERSION = 13;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
@@ -37,8 +37,7 @@ const ydbx_delta = koffi.struct("ydbx_delta", {
   old_yaml: "str",
   new_yaml: "str",
 });
-const ydbx_change_content = koffi.struct("ydbx_change_content", {
-  path: "str",
+const ydbx_trees = koffi.struct("ydbx_trees", {
   old_yaml: "str",
   new_yaml: "str",
 });
@@ -56,10 +55,9 @@ const ydbx_event = koffi.struct("ydbx_event", {
   reply: "void *",
   state: "int",
   more: "int",
-  contents: "void *",
-  content_count: "size_t",
   deltas: "void *",
   delta_count: "size_t",
+  back: "int",
 });
 const ydbx_registration = koffi.struct("ydbx_registration", {
   roles: "uint32_t",
@@ -136,7 +134,7 @@ export const STRUCTS = {
   ydbx_change,
   ydbx_content,
   ydbx_delta,
-  ydbx_change_content,
+  ydbx_trees,
   ydbx_event,
   ydbx_events: list("ydbx_events"),
   ydbx_datastore,
@@ -179,5 +177,7 @@ export function load() {
     cancel: f("int ydbx_cancel(ydbx_peer *peer, uint64_t id)"),
     read: f("int ydbx_read(ydbx_peer *peer, str datastore, str path, _Out_ ydbx_content **out)"),
     contentFree: f("void ydbx_content_free(ydbx_content *content)"),
+    changeTrees: f("int ydbx_change_trees(ydbx_peer *peer, str from, uint64_t id, _Out_ ydbx_trees **out)"),
+    treesFree: f("void ydbx_trees_free(ydbx_trees *trees)"),
   };
 }

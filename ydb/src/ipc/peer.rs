@@ -18,7 +18,6 @@ use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 
 use super::addr::Address;
-use super::delta;
 use super::hub::path;
 use super::local::{Local, Refused};
 use super::message::{Code, Message, Notice, Reply};
@@ -211,23 +210,21 @@ pub struct Delta {
 pub struct IncomingChange {
     /// The request to answer. Its `path` is the first path of the registration.
     pub request: IncomingCall,
-    /// The nodes that the paths of the registration match and that change. A registration
-    /// with one path without a pattern gives one node.
-    pub contents: Vec<ChangeContent>,
-    /// The differences of all the nodes, which the library computes: the entries that
-    /// delete first, a lower node before an upper node, then the other entries.
+    /// The differences of the nodes that the paths of the registration match, which the hub
+    /// computes: the entries that delete first, then the other entries.
     pub changes: Vec<Delta>,
+    /// The request takes back a change that the owner applied: `changes` is the list of
+    /// that change the other way.
+    pub back: bool,
 }
 
-/// One node of a change, with its content before and after the change. To take a change
-/// back, the hub sends the two contents the other way.
+/// The data of the paths of a registration before and after a change, each as one tree
+/// from the root: the result of [`Peer::trees`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChangeContent {
-    /// The path of the node, in the form of a notice.
-    pub path: String,
-    /// The content before the change, as YAML. `None` is no content.
+pub struct ChangeTrees {
+    /// The tree before the change, as YAML. `None` is no data.
     pub old: Option<String>,
-    /// The content after the change, as YAML. `None` is no content.
+    /// The tree after the change, as YAML. `None` is no data.
     pub new: Option<String>,
 }
 
@@ -658,6 +655,16 @@ impl RegRecord {
     }
 }
 
+/// A `check` or an `apply` that waits for its answer.
+struct Asked {
+    from: String,
+    id: u64,
+    reg: u64,
+    datastore: String,
+    changes: Vec<op::Difference>,
+    back: bool,
+}
+
 /// What the peer does when the hub accepts a request.
 enum Note {
     None,
@@ -801,6 +808,9 @@ pub struct Peer {
     local: Local,
     /// The `unregister` requests that wait: the id of the request and its registration.
     ending: HashMap<u64, u64>,
+    /// The `check` and `apply` requests without an answer, each with its differences as
+    /// the hub sent them.
+    asked: Vec<Asked>,
     /// The replies of the owner registrations whose copy is not complete, by registration.
     /// The program gets the reply with the copy (docs/local-data-design.md).
     copying: HashMap<u64, Incoming>,
@@ -913,6 +923,7 @@ impl Peer {
             local: Local::default(),
             ending: HashMap::new(),
             copying: HashMap::new(),
+            asked: Vec::new(),
             addr: a,
             opts,
             link: Link::Up,
@@ -1004,6 +1015,7 @@ impl Peer {
         for (from, id) in std::mem::take(&mut self.calls) {
             self.inbox.push_back(Incoming::Cancelled { from, id });
         }
+        self.asked.clear();
         // the hub accepted these registrations, and their copies come after the restore
         let mut held: Vec<_> = self.copying.drain().collect();
         held.sort_by_key(|(reg, _)| *reg);
@@ -1458,6 +1470,7 @@ impl Peer {
             } => {
                 let from = from.unwrap_or_default();
                 self.calls.retain(|c| !(c.0 == from && c.1 == target));
+                self.asked.retain(|a| !(a.from == from && a.id == target));
                 Incoming::Cancelled { from, id: target }
             }
             // a reply to no pending request is late or cancelled
@@ -2061,33 +2074,34 @@ impl Peer {
     /// `id`.
     fn change(&mut self, from: String, id: u64, op: Operation) -> Option<Incoming> {
         let check = matches!(op, Operation::Check { .. });
-        let (Operation::Check {
-            reg,
-            datastore,
-            timeout_ms,
-            contents,
-        }
-        | Operation::Apply {
-            reg,
-            datastore,
-            timeout_ms,
-            contents,
-        }) = op
-        else {
-            return None;
+        let (reg, datastore, timeout_ms, changes, back) = match op {
+            Operation::Check {
+                reg,
+                datastore,
+                timeout_ms,
+                changes,
+            } => (reg, datastore, timeout_ms, changes, false),
+            Operation::Apply {
+                reg,
+                datastore,
+                timeout_ms,
+                changes,
+                back,
+            } => (reg, datastore, timeout_ms, changes, back),
+            _ => return None,
         };
-        // the differences of all the nodes: the entries that delete come first
-        let mut found = Vec::new();
-        for c in &contents {
-            if let Ok(at) = crate::Path::parse(&c.path) {
-                found.extend(delta::deltas(&at, c.old.as_ref(), c.new.as_ref()));
-            }
-        }
-        let deleted = |d: &delta::Delta| d.op != delta::DeltaOp::Deleted;
-        found.sort_by_key(deleted);
         let has_schema = |d: &DatastoreInfo| d.name == datastore && d.schema.is_some();
         let modules = self.datastores.iter().any(has_schema);
-        let changes = deltas_of(&found, modules);
+        let shown = |d: &op::Difference| Delta {
+            op: match d.op {
+                op::DifferenceOp::Created => DeltaOp::Created,
+                op::DifferenceOp::Modified => DeltaOp::Modified,
+                op::DifferenceOp::Deleted => DeltaOp::Deleted,
+            },
+            path: d.path.clone(),
+            old: content_yaml(&d.old, modules),
+            new: content_yaml(&d.new, modules),
+        };
         let registered = self.regs.iter().find(|r| r.reg == reg);
         let request = IncomingCall {
             from,
@@ -2101,16 +2115,18 @@ impl Peer {
         self.calls.push((request.from.clone(), id));
         let change = IncomingChange {
             request,
-            contents: contents
-                .iter()
-                .map(|c| ChangeContent {
-                    path: c.path.clone(),
-                    old: content_yaml(&c.old, modules),
-                    new: content_yaml(&c.new, modules),
-                })
-                .collect(),
-            changes,
+            changes: changes.iter().map(shown).collect(),
+            back,
         };
+        // the trees of the change come from this list (`Peer::trees`)
+        self.asked.push(Asked {
+            from: change.request.from.clone(),
+            id,
+            reg,
+            datastore: change.request.datastore.clone(),
+            changes,
+            back,
+        });
         Some(match check {
             true => Incoming::Check(change),
             false => Incoming::Apply(change),
@@ -2126,6 +2142,8 @@ impl Peer {
             return Err(Error::NotConnected("the connection is lost".into()));
         }
         self.calls.retain(|c| !(c.0 == call.from && c.1 == call.id));
+        self.asked
+            .retain(|a| !(a.from == call.from && a.id == call.id));
         self.send(&Message::Reply {
             to: Some(call.from.clone()),
             reply: Reply {
@@ -2137,6 +2155,34 @@ impl Peer {
                 unrefreshed: Vec::new(),
             },
         })
+    }
+
+    /// The data of the paths of the registration before and after `change`, each as one
+    /// tree from the root with all the nodes of the paths, also those that stay
+    /// (docs/transaction-design.md). The peer makes them from the data that the
+    /// registration keeps. It is an error if the registration keeps no data
+    /// ([`Registration::local`]), or if the request has its answer.
+    pub fn trees(&mut self, change: &IncomingChange) -> Result<ChangeTrees> {
+        self.request_trees(&change.request.from, change.request.id)
+    }
+
+    /// [`Peer::trees`] for the `check` or the `apply` with the request id `id` of `from`.
+    pub fn request_trees(&mut self, from: &str, id: u64) -> Result<ChangeTrees> {
+        let Some(asked) = self.asked.iter().find(|a| a.from == from && a.id == id) else {
+            return Err(Error::InvalidValue(format!(
+                "the request {id} of `{from}` has its answer, or it is no `check` and no `apply`"
+            )));
+        };
+        let has_schema = |d: &DatastoreInfo| d.name == asked.datastore && d.schema.is_some();
+        let modules = self.datastores.iter().any(has_schema);
+        let (old, new) = self.local.trees(
+            &asked.datastore,
+            asked.reg,
+            &asked.changes,
+            asked.back,
+            modules,
+        )?;
+        Ok(ChangeTrees { old, new })
     }
 
     /// Answer a call.
@@ -2337,21 +2383,6 @@ fn change_wait(timeout: Option<Duration>) -> Duration {
     timeout.map_or(REPLY_TIMEOUT, |t| {
         t.saturating_mul(2).saturating_add(CALL_MARGIN)
     })
-}
-
-/// The entries of a change as a program gets them.
-fn deltas_of(changes: &[delta::Delta], modules: bool) -> Vec<Delta> {
-    let one = |d: &delta::Delta| Delta {
-        op: match d.op {
-            delta::DeltaOp::Created => DeltaOp::Created,
-            delta::DeltaOp::Modified => DeltaOp::Modified,
-            delta::DeltaOp::Deleted => DeltaOp::Deleted,
-        },
-        path: path::to_string(&d.path),
-        old: content_yaml(&d.old, modules),
-        new: content_yaml(&d.new, modules),
-    };
-    changes.iter().map(one).collect()
 }
 
 /// `d` in whole milliseconds, as the wire has it.

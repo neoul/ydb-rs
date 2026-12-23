@@ -924,44 +924,52 @@ fn a_owner_made_again_keeps_its_refresh() {
 }
 
 #[test]
-fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
-    let (l, addr) = listen("apply-contents");
+fn an_apply_gives_the_differences_of_the_hub_without_tags() {
+    let (l, addr) = listen("apply-changes");
     let ask = |id: u64, op: Operation| Message::Request {
         id: Some(id),
         from: Some("hub".into()),
         op,
     };
     let tagged = |tag: &str, v: Value| Value::Tagged(tag.into(), Box::new(v));
-    let entry = |name: &str| Value::Map(vec![("name".into(), Value::scalar(name))]);
-    let content = |names: &[&str], log: bool| {
-        let list = Value::List(names.iter().map(|n| entry(n)).collect());
-        let mut m = vec![("port".to_owned(), tagged("!ydb!list:name", list))];
-        if log {
-            let level = Value::Map(vec![("level".into(), Value::scalar("3"))]);
-            m.push(("log".into(), tagged("!ydb!presence", level)));
-        }
-        Value::Map(m)
-    };
-    let apply = move |old: Option<Value>, new: Option<Value>| Operation::Apply {
+    let named = |name: &str| ("name".to_owned(), Value::scalar(name));
+    // an entry of a list with a list in it, and a leaf
+    let sub = tagged(
+        "!ydb!list:name",
+        Value::List(vec![Value::Map(vec![named("s1")])]),
+    );
+    let entry = Value::Map(vec![named("p2"), ("sub".into(), sub)]);
+    let changes = vec![
+        op::Difference {
+            op: op::DifferenceOp::Created,
+            path: "/t:a/port[name=p2]".into(),
+            old: None,
+            new: Some(entry),
+        },
+        op::Difference {
+            op: op::DifferenceOp::Modified,
+            path: "/t:a/mtu".into(),
+            old: Some(Value::scalar("1")),
+            new: Some(Value::scalar("2")),
+        },
+    ];
+    let apply = move |back: bool| Operation::Apply {
         reg: 1,
         datastore: "running".into(),
         timeout_ms: 1000,
-        contents: vec![op::Content {
-            path: "/t:a".into(),
-            old,
-            new,
-        }],
+        changes: match back {
+            false => changes.clone(),
+            true => changes.iter().map(op::Difference::back).collect(),
+        },
+        back,
     };
-    let (was, now) = (content(&["p1"], false), content(&["p1", "p2"], true));
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
         c.welcome();
         c.accept_requests(SHORT);
-        c.send(&ask(6, apply(Some(was.clone()), Some(now.clone()))));
-        // the hub takes the change back: the two contents the other way
-        c.send(&ask(7, apply(Some(now.clone()), Some(was))));
-        // content that goes
-        c.send(&ask(8, apply(Some(now), None)));
+        c.send(&ask(6, apply(false)));
+        // the hub takes the change back: the differences the other way
+        c.send(&ask(7, apply(true)));
         c
     });
     let mut p = again(&addr);
@@ -972,7 +980,7 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
     p.register("running", "/a", registration).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     let mut seen = Vec::new();
-    while seen.len() < 3 {
+    while seen.len() < 2 {
         assert!(Instant::now() < end, "{seen:?}");
         let got = p.poll(Duration::from_millis(20)).unwrap();
         seen.extend(got.into_iter().filter_map(|i| match i {
@@ -981,45 +989,40 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
         }));
     }
     let _c = hub.join().unwrap();
-    let entries = |c: &IncomingChange| -> Vec<(DeltaOp, String)> {
-        c.changes.iter().map(|d| (d.op, d.path.clone())).collect()
-    };
-    let (first, back, gone) = (&seen[0], &seen[1], &seen[2]);
+    let (first, back) = (&seen[0], &seen[1]);
     // the request has the path of the registration, and the entries that of the hub
     assert_eq!((first.request.id, first.request.path.as_str()), (6, "/a"));
-    let node = |c: &IncomingChange| c.contents[0].clone();
+    assert!(!first.back && back.back);
+    let made = &first.changes[0];
     assert_eq!(
-        (first.contents.len(), node(first).path.as_str()),
-        (1, "/t:a")
+        (made.op, made.path.as_str()),
+        (DeltaOp::Created, "/t:a/port[name=p2]")
     );
-    let (old, new) = (node(first).old.unwrap(), node(first).new.unwrap());
-    let (old, new) = (old.as_str(), new.as_str());
-    assert!(!old.contains('!') && !new.contains('!'), "{old}{new}");
+    let new = made.new.as_deref().unwrap();
+    assert!(!new.contains('!'), "{new}");
     assert_eq!(
         value_of(new).unwrap(),
-        value_of("{port: [{name: p1}, {name: p2}], log: {level: 3}}").unwrap()
+        value_of("{name: p2, sub: [{name: s1}]}").unwrap()
     );
-    assert_eq!(
-        entries(first),
-        [
-            (DeltaOp::Created, "/t:a/port[name=p2]".to_owned()),
-            (DeltaOp::Created, "/t:a/log".to_owned()),
-        ]
-    );
+    let leaf = Delta {
+        op: DeltaOp::Modified,
+        path: "/t:a/mtu".into(),
+        old: Some("1\n".into()),
+        new: Some("2\n".into()),
+    };
+    assert_eq!(first.changes[1], leaf);
     // a change that the hub takes back is an event of its own
+    assert_eq!(back.changes[0].op, DeltaOp::Deleted);
     assert_eq!(
-        (node(back).old, node(back).new),
-        (node(first).new, node(first).old)
+        (&back.changes[0].old, &back.changes[0].new),
+        (&made.new, &None)
     );
-    assert_eq!(
-        entries(back),
-        [
-            (DeltaOp::Deleted, "/t:a/port[name=p2]".to_owned()),
-            (DeltaOp::Deleted, "/t:a/log".to_owned()),
-        ]
+    // the registration keeps no data, so the peer has no trees for the change
+    let no_copy = p.trees(first);
+    assert!(
+        matches!(no_copy, Err(Error::InvalidValue(_))),
+        "{no_copy:?}"
     );
-    assert_eq!(node(gone).new, None);
-    assert!(entries(gone).iter().all(|(op, _)| *op == DeltaOp::Deleted));
 }
 
 // The payloads of `get_library` and `get_module` (docs/yang-library-design.md).
@@ -1088,17 +1091,14 @@ fn a_module_payload_is_read_and_a_bad_one_is_a_protocol_error() {
 }
 
 #[test]
-fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_program_gets() {
+fn the_names_of_modules_are_in_the_paths_and_not_in_the_values_that_the_program_gets() {
     let (l, addr) = listen("apply-modules");
     // The hub writes the module of a member that is of another module than the node above
     // it, and of each member at the first level.
-    let new = Value::Map(vec![(
-        "t:a".into(),
-        Value::Map(vec![
-            ("name".into(), Value::scalar("r1")),
-            ("x:extra".into(), Value::scalar("e")),
-        ]),
-    )]);
+    let new = Value::Map(vec![
+        ("name".into(), Value::scalar("r1")),
+        ("x:extra".into(), Value::scalar("e")),
+    ]);
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
         c.welcome();
@@ -1110,11 +1110,13 @@ fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_progra
                 reg: 1,
                 datastore: "running".into(),
                 timeout_ms: 1000,
-                contents: vec![op::Content {
-                    path: "/".into(),
+                changes: vec![op::Difference {
+                    op: op::DifferenceOp::Created,
+                    path: "/t:a".into(),
                     old: None,
                     new: Some(new),
                 }],
+                back: false,
             },
         });
         c
@@ -1137,13 +1139,13 @@ fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_progra
             break c;
         }
     };
-    // the content has the names that a `get` gives
-    let got = crate::Node::from_yaml(change.contents[0].new.as_deref().unwrap()).unwrap();
-    let want = crate::Node::from_yaml("a: {name: r1, extra: e}").unwrap();
+    // the value has the names that a `get` gives
+    let got = crate::Node::from_yaml(change.changes[0].new.as_deref().unwrap()).unwrap();
+    let want = crate::Node::from_yaml("{name: r1, extra: e}").unwrap();
     assert_eq!(got.to_json(), want.to_json());
     // the paths are in the form of a notice
     let paths: Vec<&str> = change.changes.iter().map(|d| d.path.as_str()).collect();
-    assert_eq!(paths, ["/t:a/name", "/t:a/x:extra"]);
+    assert_eq!(paths, ["/t:a"]);
     drop(hub.join().unwrap());
 }
 

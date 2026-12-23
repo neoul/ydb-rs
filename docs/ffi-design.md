@@ -189,9 +189,13 @@ Rules for each step:
 ## The content of a change for a program
 
 Decided (owner, 2026-12-23), not built. Now a `check` or an `apply` gives a C program the
-nodes that change (`contents`, each with `path`, `old_yaml` and `new_yaml` as YAML text) and
-the list of differences with values as text. `ydbx_registration` has `more_paths` for an owner
-with more than one path (ABI 12).
+list of differences with values as text (`deltas`) and `back`. `ydbx_change_trees` gives the
+data of the paths of the registration before and after the change, as two YAML texts
+(`ydbx_trees`, freed with `ydbx_trees_free`). It gives `YDBX_INVALID` for a registration
+with `YDBX_REG_NO_LOCAL`, and after the answer to the event
+([transaction-design.md](transaction-design.md), "One tree for an owner").
+`ydbx_registration` has `more_paths` for an owner with more than one path. The ABI version
+is 13.
 A C program must read YAML itself to get a value. The aim is the form of the original libydb:
 a program writes with a format as `fprintf`, and reads values into its variables as `fscanf`.
 

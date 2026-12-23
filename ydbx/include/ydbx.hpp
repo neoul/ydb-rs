@@ -260,10 +260,9 @@ struct Registration {
     mutable std::vector<const char *> more_{};
 };
 
-// One node of a change that an owner examines or applies, with its content before and after
-// the change. nullopt is no content.
-struct ChangeContent {
-    std::string path;
+// The data of the paths of a registration before and after a change that its owner examines
+// or applies, each as one tree from the root. nullopt is no data. Peer::trees() gives it.
+struct Trees {
     std::optional<std::string> old_yaml, new_yaml;
 };
 
@@ -305,12 +304,12 @@ struct Event {
     // the next part comes after it. The change is complete with the first event that has
     // false here.
     bool more = false;
-    // of Kind::Check and Kind::Apply: the nodes that the paths of the registration match and
-    // that change, and the differences of all the nodes. A registration with one path
-    // without a pattern gives one node. If a change fails at another owner, a second
-    // Kind::Apply has the two contents of each node the other way.
-    std::vector<ChangeContent> contents{};
+    // of Kind::Check and Kind::Apply: the differences of the nodes that the paths of the
+    // registration match. Before the answer, Peer::trees() gives the data of the paths
+    // before and after the change. If a change fails at another owner, a second Kind::Apply
+    // has `back` and each difference the other way.
     std::vector<Delta> deltas{};
+    bool back = false;
 };
 
 class Peer;
@@ -371,10 +370,7 @@ inline Event event(const ydbx_event &e) {
               text(e.message), std::nullopt, static_cast<OwnerState>(e.state), e.more != 0};
     if (e.reply)
         out.reply = reply(*e.reply);
-    for (std::size_t i = 0; i < e.content_count; i++) {
-        const ydbx_change_content &c = e.contents[i];
-        out.contents.push_back({text(c.path), optional(c.old_yaml), optional(c.new_yaml)});
-    }
+    out.back = e.back != 0;
     for (std::size_t i = 0; i < e.delta_count; i++) {
         const ydbx_delta &d = e.deltas[i];
         out.deltas.push_back({static_cast<DeltaOp>(d.op), text(d.path), optional(d.old_yaml),
@@ -676,6 +672,17 @@ public:
                                 &out));
         detail::Owned<char, ydbx_string_free> reply(out);
         return detail::optional(reply.get());
+    }
+    // The data of the paths of the registration before and after the change of `event`,
+    // which is of Kind::Check or Kind::Apply: each is one tree from the root with all the
+    // nodes of the paths, also those that stay. The peer makes them from the data that the
+    // registration keeps. It throws Invalid if the registration keeps no data
+    // (`local` false), or if the event has its answer.
+    Trees trees(const Event &event) {
+        ydbx_trees *out = nullptr;
+        detail::check(ydbx_change_trees(peer_.get(), caller(event), event.id, &out));
+        detail::Owned<ydbx_trees, ydbx_trees_free> found(out);
+        return {detail::optional(found->old_yaml), detail::optional(found->new_yaml)};
     }
     void respond(const Event &call, const std::optional<std::string> &yaml = std::nullopt) {
         detail::check(ydbx_respond(peer_.get(), caller(call), call.id, detail::c(yaml)));

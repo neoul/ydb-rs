@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreInfo, Edit, EditOptions, Handle, Incoming, IncomingCall, IncomingChange, OnLost, Peer,
-    PeerOptions, Registration,
+    DatastoreInfo, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingCall, IncomingChange,
+    OnLost, Peer, PeerOptions, Registration,
 };
 
 const USAGE: &str = "\
@@ -32,14 +32,15 @@ commands:
                              removes the data
   apply PATH COMMAND         own PATH. Before a change of another peer
                              at PATH gets into the datastore, run COMMAND with `sh -c`.
-                             Its input is YAML: a list with `path`, `old` and `new`,
-                             the content of a node before and after the change.
+                             Its input is YAML: the list of differences, each with
+                             `op` (created, modified, deleted), `path`, `old` and
+                             `new`. An entry is a leaf, a value of a leaf-list, an
+                             entry of a list or a container with presence.
                              Status 0 accepts the change. Another status refuses it
                              with the first line of stderr. To take a change back,
-                             COMMAND runs again with the two contents the other way.
-                             With more than one PATH before COMMAND, or with `[key=*]`
-                             or `*` in a PATH, the input has only the nodes that a
-                             PATH matches and that change
+                             COMMAND runs again with the list the other way.
+                             PATH can be more than one, and it can have `[key=*]`
+                             or `*`. The input has only the nodes below a PATH
   lock                       lock the datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
@@ -511,9 +512,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The nodes of a change as YAML: a list of mappings with `path`, `old` and `new`. A
-/// content that is missing has no line.
-fn contents_yaml(change: &IncomingChange) -> String {
+/// The differences of a change as YAML: a list of mappings with `op`, `path`, `old` and
+/// `new`. A value that is missing has no line.
+fn changes_yaml(change: &IncomingChange) -> String {
     let mut text = String::new();
     // A scalar of one line goes after its name. A value with members goes below it:
     // `new: name: a` in one line is not YAML.
@@ -531,9 +532,14 @@ fn contents_yaml(change: &IncomingChange) -> String {
             text.push_str(&format!("    {line}\n"));
         }
     };
-    for c in &change.contents {
+    for c in &change.changes {
         let path = c.path.replace('\\', "\\\\").replace('"', "\\\"");
-        text.push_str(&format!("- path: \"{path}\"\n"));
+        let op = match c.op {
+            DeltaOp::Created => "created",
+            DeltaOp::Modified => "modified",
+            DeltaOp::Deleted => "deleted",
+        };
+        text.push_str(&format!("- op: {op}\n  path: \"{path}\"\n"));
         value(&mut text, "old", &c.old);
         value(&mut text, "new", &c.new);
     }
@@ -604,7 +610,7 @@ fn apply_once(
     };
     // threads write the input and read the errors, so a large text does not stop the command
     let mut stdin = child.stdin.take().ok_or("no input of the command")?;
-    let input = contents_yaml(change);
+    let input = changes_yaml(change);
     let writer = std::thread::spawn(move || {
         let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
     });

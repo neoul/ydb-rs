@@ -143,11 +143,9 @@ changes on.
 The owner decided (2026-12-24): "a path that a peer subscribes to or owns is in its local
 data." An owner registration keeps the data of its paths in the local tree by default.
 
-Why: an owner did not know the values at its paths. So each `check` and `apply` had the
-whole content of each node before and after the change, and the hub made that content for
-each owner. With a copy, the message can have the differences only, and the library can
-make the two trees ([transaction-design.md](transaction-design.md), "One tree for an
-owner").
+Why: an owner without a copy does not know the values at its paths. With a copy, a `check`
+or an `apply` has the differences only, and the library makes the two trees from the copy
+([transaction-design.md](transaction-design.md), "One tree for an owner").
 
 - A registration with the role `owner` has `local` on by default, as one with the role
   `subscriber` has.
@@ -170,8 +168,8 @@ owner").
 - `Peer::read` reads the copy.
 - Without a copy, the functions that need it are not for that registration (owner,
   2026-12-24). They give an error, as `Peer::read` does now for a path that the peer does
-  not keep. The functions are `read` and those that give the two trees of a `check` or an
-  `apply`. So a program sees that it asked for data that it turned off.
+  not keep. The functions are `read` and `trees`, which gives the two trees of a `check` or
+  of an `apply`. So a program sees that it asked for data that it turned off.
 
 What this gives also:
 

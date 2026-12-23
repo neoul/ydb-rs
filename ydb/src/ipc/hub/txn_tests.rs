@@ -2,8 +2,7 @@
 //! (docs/transaction-design.md).
 
 use super::*;
-use crate::ipc::delta::{deltas, Delta, DeltaOp};
-use crate::ipc::op::Content;
+use crate::ipc::op::{Difference, DifferenceOp as DeltaOp};
 use crate::ipc::op::{Handle, LostMark, OwnerState, Role as RegRole};
 
 const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
@@ -287,34 +286,20 @@ struct Asked {
     from: String,
     reg: u64,
     datastore: String,
-    /// The path of the registration, in the one form of the hub.
-    path: String,
     timeout_ms: u64,
-    /// The content at the path before and after the change, with its tags.
-    old: Option<Value>,
-    new: Option<Value>,
-    /// All the nodes of the request. `path`, `old` and `new` are of the first one.
-    contents: Vec<Content>,
+    /// The differences of the request, with the tags of their values.
+    changes: Vec<Difference>,
+    /// The request takes a change back.
+    back: bool,
 }
 
 impl Asked {
-    /// The differences that a peer computes from the two contents, each as text: the
-    /// operation, the path, the old and the new value without tags.
+    /// The differences, each as text: the operation, the path, the old and the new value
+    /// without tags.
     fn entries(&self) -> Vec<(DeltaOp, String, Option<Value>, Option<Value>)> {
         let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
-        let text = |d: &Delta| (d.op, path::to_string(&d.path), plain(&d.old), plain(&d.new));
-        let mut all = Vec::new();
-        for c in &self.contents {
-            let at = crate::path::Path::parse(&c.path).unwrap();
-            all.extend(deltas(&at, c.old.as_ref(), c.new.as_ref()));
-        }
-        all.iter().map(text).collect()
-    }
-
-    /// The two contents without tags.
-    fn contents(&self) -> (Option<Value>, Option<Value>) {
-        let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
-        (plain(&self.old), plain(&self.new))
+        let text = |d: &Difference| (d.op, d.path.clone(), plain(&d.old), plain(&d.new));
+        self.changes.iter().map(text).collect()
     }
 }
 
@@ -354,44 +339,50 @@ impl Sim {
             Operation::Apply { .. } => "apply",
             other => panic!("not for a change: {other:?}"),
         };
-        let (Operation::Check {
-            reg,
-            datastore,
-            timeout_ms,
-            contents,
-        }
-        | Operation::Apply {
-            reg,
-            datastore,
-            timeout_ms,
-            contents,
-        }) = op
-        else {
-            unreachable!()
+        let (reg, datastore, timeout_ms, changes, back) = match op {
+            Operation::Check {
+                reg,
+                datastore,
+                timeout_ms,
+                changes,
+            } => (reg, datastore, timeout_ms, changes, false),
+            Operation::Apply {
+                reg,
+                datastore,
+                timeout_ms,
+                changes,
+                back,
+            } => (reg, datastore, timeout_ms, changes, back),
+            _ => unreachable!(),
         };
-        let first = contents[0].clone();
         Asked {
             op: name,
             id,
             from,
             reg,
             datastore,
-            path: first.path,
             timeout_ms,
-            old: first.old,
-            new: first.new,
-            contents,
+            changes,
+            back,
         }
     }
 
     /// The next message for `c`, which takes the change of `first` back: an `apply` with
-    /// the two contents of `first` the other way.
+    /// `back` and each difference of `first` the other way.
     #[track_caller]
     fn taken_back(&mut self, c: u64, first: &Asked) -> Asked {
         let back = self.asked_to(c, "apply");
         assert_ne!(back.id, first.id);
-        assert_eq!((back.reg, &back.path), (first.reg, &first.path));
-        assert_eq!((&back.old, &back.new), (&first.new, &first.old), "{back:?}");
+        assert!(
+            back.reg == first.reg && back.back && !first.back,
+            "{back:?}"
+        );
+        let by_path = |mut all: Vec<Difference>| {
+            all.sort_by(|a, b| a.path.cmp(&b.path));
+            all
+        };
+        let other_way = first.changes.iter().map(Difference::back).collect();
+        assert_eq!(by_path(back.changes.clone()), by_path(other_way));
         back
     }
 
@@ -488,11 +479,7 @@ fn an_owner_gets_apply_with_old_and_new_and_the_edit_waits_for_its_ok() {
     let asked = s.asked_to(a, "apply");
     assert_eq!((asked.reg, asked.datastore.as_str()), (1, "running"));
     assert_eq!(asked.from, s.hub.cfg.hub_id);
-    assert_eq!(asked.path, "/d:sys");
-    // all of the content at the path, also the leaf that stays
-    let (old, new) = asked.contents();
-    assert_eq!(old, Some(v("{mtu: 1500, name: r1}")));
-    assert_eq!(new, Some(v("{mtu: 9000, name: r1}")));
+    // the leaf that changes only, not the leaf that stays
     assert!((1..=4000).contains(&asked.timeout_ms), "{asked:?}");
     let want = (
         DeltaOp::Modified,
@@ -626,7 +613,7 @@ fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_with_no_apply() {
     s.none(both);
     s.says(judge, &c2, Ok(()));
     let apply = s.asked_to(both, "apply");
-    assert_eq!((&apply.old, &apply.new), (&c1.old, &c1.new));
+    assert_eq!(apply.changes, c1.changes);
     s.none(judge);
     s.says(both, &apply, Ok(()));
     s.ack_ok(ui, 2);
@@ -1029,17 +1016,16 @@ fn an_owner_path_without_content_before_gets_no_old() {
     ];
     s.ask(ui, Some(2), edit("running", two, false));
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.old, None);
-    let (_, new) = asked.contents();
-    assert_eq!(new, Some(v("{port: [{id: 1, name: p1}]}")));
-    let ops: Vec<DeltaOp> = asked.entries().iter().map(|e| e.0).collect();
-    assert_eq!(ops, [DeltaOp::Created]);
+    let path = "/d:ports/port[name=p1]".to_owned();
+    let entry = Some(v("{id: 1, name: p1}"));
+    let made = (DeltaOp::Created, path.clone(), None, entry.clone());
+    assert_eq!(asked.entries(), [made]);
     // the owner that takes it back gets no new content
     s.says(a, &asked, Ok(()));
     let to_b = s.asked_to(b, "apply");
     s.says(b, &to_b, Err((Code::Invalid, "no")));
     let back = s.taken_back(a, &asked);
-    assert_eq!(back.new, None);
+    assert_eq!(back.entries(), [(DeltaOp::Deleted, path, entry, None)]);
     s.says(a, &back, Ok(()));
     assert_eq!(s.ack_err(ui, 2), Code::Invalid);
 }
@@ -1053,11 +1039,9 @@ fn an_owner_path_without_content_after_gets_no_new() {
     let delete = change(EditKind::Delete, "/ports/port[name=p1]", None);
     s.ask(ui, Some(3), edit("running", vec![delete], false));
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.new, None);
-    let (old, _) = asked.contents();
-    assert_eq!(old, Some(v("{id: 1, name: p1}")));
-    let ops: Vec<DeltaOp> = asked.entries().iter().map(|e| e.0).collect();
-    assert_eq!(ops, [DeltaOp::Deleted]);
+    let path = "/d:ports/port[name=p1]".to_owned();
+    let gone = (DeltaOp::Deleted, path, Some(v("{id: 1, name: p1}")), None);
+    assert_eq!(asked.entries(), [gone]);
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 3);
 }
@@ -1077,24 +1061,35 @@ fn an_owner_whose_content_stays_gets_no_request() {
 }
 
 #[test]
-fn the_content_for_an_owner_has_the_tags_of_its_lists_and_presence_containers() {
-    let (mut s, ui) = base();
-    let a = s.taker("a", "/", APPLY, 0);
-    s.put(ui, 2, "running", "/ports/port[name=p1]", "{id: 1}");
-    let asked = s.asked_to(a, "apply");
-    let tag = |v: Option<&Value>| match v {
-        Some(Value::Tagged(tag, _)) => tag.clone(),
-        other => panic!("no tag: {other:?}"),
+fn a_value_of_a_difference_has_the_tags_of_the_lists_in_it() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let a = s.plain_taker("a", "/", APPLY);
+    let sub = Value::Tagged("!ydb!list:name".into(), Box::new(v("[{name: s1}]")));
+    let entry = Change {
+        kind: EditKind::Merge,
+        path: "/ports/port[name=p1]".into(),
+        payload: Some(Value::Map(vec![("sub".into(), sub)])),
     };
-    let new = asked.new.as_ref().unwrap();
-    assert_eq!(
-        tag(new.get("d:ports").and_then(|p| p.get("port"))),
-        "!ydb!list:name"
+    s.ask(ui, Some(2), edit("plain", vec![entry], false));
+    let asked = s.asked_to(a, "apply");
+    let [made] = asked.changes.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(made.path, "/ports/port[name=p1]", "{made:?}");
+    // the entry is one difference, and the list in it has its tag
+    let new = made.new.as_ref().unwrap();
+    assert!(!matches!(new, Value::Tagged(..)), "{new:?}");
+    assert!(
+        matches!(new.get("sub"), Some(Value::Tagged(tag, _)) if tag == "!ydb!list:name"),
+        "{new:?}"
     );
-    // the content without tags is the content of the datastore
-    assert!(!asked.old.as_ref().unwrap().has_tag());
+    // a leaf has no tag
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
+    s.put(ui, 3, "plain", "/sys/mtu", "9000");
+    let asked = s.asked_to(a, "apply");
+    assert!(!asked.changes[0].new.as_ref().unwrap().has_tag());
 }
 
 #[test]
@@ -1105,14 +1100,20 @@ fn a_container_without_presence_that_is_empty_is_no_content() {
     let rest = change(EditKind::Delete, "/sys/mtu", None);
     s.ask(ui, Some(2), edit("running", vec![all, rest], false));
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.new, None, "{asked:?}");
+    let ops: Vec<DeltaOp> = asked.entries().iter().map(|e| e.0).collect();
+    assert_eq!(ops, [DeltaOp::Deleted, DeltaOp::Deleted], "{asked:?}");
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
-    // and the first leaf of it has no old content
+    // and the first leaf of it is new
     s.put(ui, 3, "running", "/sys/mtu", "1400");
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.old, None, "{asked:?}");
-    assert_eq!(asked.contents().1, Some(v("{mtu: 1400}")));
+    let made = (
+        DeltaOp::Created,
+        "/d:sys/mtu".to_owned(),
+        None,
+        Some(v("1400")),
+    );
+    assert_eq!(asked.entries(), [made]);
 }
 
 #[test]
@@ -1131,8 +1132,9 @@ fn a_list_without_entries_is_no_content() {
         ),
     );
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.new, None, "{asked:?}");
-    assert_eq!(asked.entries().len(), 1);
+    let path = "/d:ports/port[name=p1]".to_owned();
+    let gone = (DeltaOp::Deleted, path, Some(v("{name: p1}")), None);
+    assert_eq!(asked.entries(), [gone]);
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 3);
 }
@@ -1158,11 +1160,11 @@ impl Sim {
     }
 }
 
-/// The nodes of a request: the path, the old and the new content of each.
+/// The differences of a request: the path, the old and the new value of each.
 fn nodes(asked: &Asked) -> Vec<(&str, Option<Value>, Option<Value>)> {
     let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
     let mut all = Vec::new();
-    for c in &asked.contents {
+    for c in &asked.changes {
         all.push((c.path.as_str(), plain(&c.old), plain(&c.new)));
     }
     all
@@ -1215,7 +1217,7 @@ fn an_owner_with_paths_gets_no_request_for_a_change_of_other_nodes() {
 }
 
 #[test]
-fn an_owner_of_each_entry_of_a_list_gets_the_whole_entry() {
+fn an_owner_of_each_entry_of_a_list_gets_the_differences_of_the_entries() {
     let (mut s, ui) = base();
     s.put(
         ui,
@@ -1235,15 +1237,11 @@ fn an_owner_of_each_entry_of_a_list_gets_the_whole_entry() {
     assert_eq!(
         nodes(&asked),
         [
-            (
-                "/d:ports/port[name=p1]",
-                Some(v("{id: 1, name: p1}")),
-                Some(v("{id: 10, name: p1}"))
-            ),
             ("/d:ports/port[name=p2]", Some(v("{id: 2, name: p2}")), None),
+            ("/d:ports/port[name=p1]/id", Some(v("1")), Some(v("10"))),
         ]
     );
-    // the differences of all the nodes
+    // an entry that goes is one difference, and a leaf of an entry that stays is one
     let found: Vec<_> = asked.entries().into_iter().map(|e| (e.0, e.1)).collect();
     assert!(found.contains(&(DeltaOp::Modified, "/d:ports/port[name=p1]/id".to_owned())));
     assert!(found.contains(&(DeltaOp::Deleted, "/d:ports/port[name=p2]".to_owned())));
@@ -1263,21 +1261,11 @@ fn a_change_that_the_hub_takes_back_has_each_node_the_other_way() {
     ];
     s.ask(ui, Some(2), edit("running", edits, false));
     let first = s.asked_to(a, "apply");
-    assert_eq!(first.contents.len(), 2);
+    assert_eq!(first.changes.len(), 2);
     s.says(a, &first, Ok(()));
     let asked = s.asked_to(last, "apply");
     s.says(last, &asked, Err((Code::Invalid, "no")));
-    let back = s.asked_to(a, "apply");
-    let swapped: Vec<Content> = first
-        .contents
-        .iter()
-        .map(|c| Content {
-            path: c.path.clone(),
-            old: c.new.clone(),
-            new: c.old.clone(),
-        })
-        .collect();
-    assert_eq!(back.contents, swapped);
+    let back = s.taken_back(a, &first);
     s.says(a, &back, Ok(()));
     assert_eq!(s.ack_err(ui, 2), Code::Invalid);
 }
@@ -1608,10 +1596,10 @@ fn without_a_schema_an_owner_that_applies_gets_the_change_of_another_peer() {
     s.put(ui, 3, "plain", "/sys/mtu", "9000");
     let asked = s.asked_to(a, "apply");
     assert_eq!((asked.reg, asked.datastore.as_str()), (1, "plain"));
-    assert_eq!(asked.path, "/sys");
-    let (old, new) = asked.contents();
-    assert_eq!(old, Some(v("{mtu: 1500, name: r1}")));
-    assert_eq!(new, Some(v("{mtu: 9000, name: r1}")));
+    assert_eq!(
+        nodes(&asked),
+        [("/sys/mtu", Some(v("1500")), Some(v("9000")))]
+    );
     // the datastore changes after the answer
     s.none(ui);
     assert_eq!(s.now_at(a, "plain", "/sys/mtu"), Some(v("1500")));
@@ -1659,10 +1647,8 @@ fn without_a_schema_a_change_above_the_path_of_an_owner_goes_to_it() {
     );
     // each owner gets its nodes: the pattern gives the node that it matches
     let (first, second) = (s.asked_to(a, "apply"), s.asked_to(ports, "apply"));
-    assert_eq!(first.path, "/sys");
-    assert_eq!(first.contents(), (None, Some(v("mtu: 9000"))));
-    assert_eq!(second.path, "/ports/p1");
-    assert_eq!(second.contents(), (None, Some(v("speed: 10"))));
+    assert_eq!(nodes(&first), [("/sys/mtu", None, Some(v("9000")))]);
+    assert_eq!(nodes(&second), [("/ports/p1/speed", None, Some(v("10")))]);
     s.says(a, &first, Ok(()));
     s.says(ports, &second, Ok(()));
     s.ack_ok(ui, 3);
@@ -1694,11 +1680,7 @@ fn a_registration_that_waits_gets_no_request() {
     let asked = s.asked_to(a, "apply");
     assert_eq!(
         nodes(&asked),
-        [(
-            "/d:sys",
-            Some(v("{mtu: 1500, name: r1}")),
-            Some(v("{mtu: 9000, name: r1}"))
-        )]
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
     );
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
@@ -1715,11 +1697,7 @@ fn an_owner_without_check_and_apply_gets_no_request() {
     let asked = s.asked_to(a, "apply");
     assert_eq!(
         nodes(&asked),
-        [(
-            "/d:sys",
-            Some(v("{mtu: 1500, name: r1}")),
-            Some(v("{mtu: 9000, name: r1}"))
-        )]
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
     );
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
@@ -1778,15 +1756,11 @@ fn applies(s: &mut Sim, c: u64) -> Asked {
 fn each_owner_whose_path_has_the_node_gets_the_change() {
     let (mut s, ui, a, b) = upper_and_lower(0, 0);
     s.put(ui, 2, "running", "/sys/mtu", "9000");
-    // the upper owner has the whole node, with the part of the lower owner
+    // the upper owner gets the difference of the lower owner too
     let to_a = applies(&mut s, a);
     assert_eq!(
         nodes(&to_a),
-        [(
-            "/d:sys",
-            Some(v("{mtu: 1500, name: r1}")),
-            Some(v("{mtu: 9000, name: r1}"))
-        )]
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
     );
     let to_b = applies(&mut s, b);
     assert_eq!(
@@ -1820,14 +1794,7 @@ fn the_owners_that_only_remove_get_apply_from_the_lowest_priority() {
     let to_b = applies(&mut s, b);
     assert_eq!(nodes(&to_b), [("/d:sys/mtu", Some(v("9000")), None)]);
     let to_a = applies(&mut s, a);
-    assert_eq!(
-        nodes(&to_a),
-        [(
-            "/d:sys",
-            Some(v("{mtu: 9000, name: r1}")),
-            Some(v("{name: r1}"))
-        )]
-    );
+    assert_eq!(nodes(&to_a), [("/d:sys/mtu", Some(v("9000")), None)]);
     s.ack_ok(ui, 3);
 }
 
