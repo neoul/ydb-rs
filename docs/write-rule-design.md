@@ -172,6 +172,9 @@ A group is for an active program and its standby copies (owner, 2026-12-23).
   program cannot have different active peers.
 - The hub does not compare the registrations of the peers of a group (my call). Copies of one
   program make the same registrations.
+- A path that only a peer that waits has is of no peer (owner, 2026-12-24). No peer writes the
+  state there, and the active peer of the group does not write there too: it did not
+  register the path. The peer that waits knows this from the notice `waiting`.
 - The hub tells a registration its state with a `notify` of the kind `owner` (`datastore`,
   `path`, `state`, and the `reg`). A registration that is alone at its path gets no notice. A
   new registration that waits gets `waiting` before the reply to `register`, so a peer that
@@ -278,6 +281,8 @@ For each rule, one test that passes and one that fails, in the hub and through a
   of the two parts goes to the two owners, in the order of `priority`.
 - a group: the first peer is active for all its registrations, the second waits for all, and
   takes all when the first is lost. A peer that comes back waits.
+- a path that only a peer that waits has: no peer writes there, and the peer sends no event
+  there
 - a datastore without a schema: a write by another peer below the path of an owner with
   `check` (the owner gets `check`), and below the path of an owner without it (`not_owner`)
 - a lock does not stop an owner that writes its state, and stops a client
@@ -286,15 +291,10 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 ## Remaining work
 
-- A path at which only a registration that waits exists is of no peer. The active peer of the
-  same group does not write there, also when the path is below a path of its own. The owner
-  decides if the active peer of a group owns each path of the group.
 - With a schema, an owner above gets also the state of a more exact owner without `check`
   and `apply`, if one entry of an edit has that state and configuration.
 - An owner with a pattern gets the content of a node that a fixed path of another owner
   names at the same depth. The two owners get the node.
-- A path of an owner to one value of a leaf-list matches no node of the content for `check`
-  and `apply`. A path below a node of `anydata` has no test.
 - In a datastore without a schema, a path of an owner does not match a list entry in the
   form `[key=value]`. The hub does not know the keys of a sequence. So an owner with `check`
   or `apply` gets the whole sequence at the member that its path names.

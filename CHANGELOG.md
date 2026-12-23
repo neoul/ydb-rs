@@ -632,6 +632,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - The hub: with a schema, a more exact owner without `check` and `apply` takes no part out
   of the content of the owner above. Before, no owner examined that part
   (docs/write-rule-design.md).
+- The hub: an owner with `check` or `apply` at one value of a leaf-list (`[.=value]`) gets the
+  change of that value, and `*` below a leaf-list matches each value. Before, the owner got
+  no request.
+- The hub: `register` with `check` or `apply` is `bad_value` for a path with an entry by its
+  position (`[0]`) and for an entry of a list inside `anydata`. Before, the hub accepted the
+  registration and the owner got no request (docs/register-design.md).
 - The hub: a peer whose registration waits gets `not_owner` for an `event` at its path.
 - The hub: `group` with an empty name is `bad_value`. Before, each program that gave an empty
   name was in one group.

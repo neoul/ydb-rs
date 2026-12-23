@@ -19,6 +19,10 @@ const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
       action reset;
     }
   }
+  container extra {
+    leaf-list dns { type string; }
+    anydata blob;
+  }
 }";
 
 fn datastore(name: &str, schema: Option<&str>) -> Datastore {
@@ -1766,4 +1770,36 @@ fn an_owner_that_examines_takes_its_part_out_of_the_content_of_another_owner() {
     );
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
+}
+
+#[test]
+fn an_owner_of_one_value_of_a_leaf_list_gets_the_change_of_that_value() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/extra/dns[.=d1]", APPLY, 0);
+    s.put(ui, 2, "running", "/extra", "{dns: [d1, d2]}");
+    let asked = s.asked_to(a, "apply");
+    assert_eq!(nodes(&asked), [("/d:extra/dns[.=d1]", None, Some(v("d1")))]);
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+    // a change of another value does not go to it
+    s.put(ui, 3, "running", "/extra", "{dns: [d3]}");
+    s.ack_ok(ui, 3);
+    s.none(a);
+}
+
+#[test]
+fn a_path_that_the_hub_cannot_find_in_a_content_is_refused_for_check_and_apply() {
+    let (mut s, _) = base();
+    let (a, _) = s.join("a");
+    // an entry of a list inside `anydata`, and an entry by its position
+    for (n, path) in [(1, "/extra/blob/l[k=1]"), (2, "/extra/dns[0]")] {
+        s.ask(a, Some(n), owner(n, "running", path, APPLY));
+        assert_eq!(s.ack_err(a, n), Code::BadValue, "{path}");
+        // without `check` and `apply`, the hub looks for no node of the content
+        s.ask(a, Some(n), owner(n, "running", path, &[Handle::Call]));
+        s.ack_ok(a, n);
+    }
+    // a member of a mapping inside `anydata` is found
+    s.ask(a, Some(3), owner(3, "running", "/extra/blob/x", APPLY));
+    s.ack_ok(a, 3);
 }

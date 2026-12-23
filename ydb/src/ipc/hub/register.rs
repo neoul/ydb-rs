@@ -81,6 +81,9 @@ impl Hub {
             }
             let paths = self.owner_paths(peer, &datastore, &texts)?;
             self.one_group(peer, &datastore, &paths, group.as_deref())?;
+            if handles.contains(&Handle::Check) || handles.contains(&Handle::Apply) {
+                self.found_in_content(&datastore, &paths, &texts)?;
+            }
             let on_lost = match on_lost.first() {
                 Some(LostMark::Remove) => OnLost::Remove,
                 Some(LostMark::Keep) => OnLost::Keep,
@@ -174,6 +177,54 @@ impl Hub {
             all.push(pattern);
         }
         Ok(all)
+    }
+
+    /// Refuse a path of an owner with `check` or `apply` that the hub cannot find in a
+    /// content: an entry by its position, and an entry of a list inside `anydata`. The owner
+    /// would get no request (docs/register-design.md).
+    fn found_in_content(
+        &self,
+        datastore: &str,
+        paths: &[Vec<path::Seg>],
+        texts: &[String],
+    ) -> Result<(), Refusal> {
+        let Some(schema) = self.schema_for(datastore) else {
+            return Ok(());
+        };
+        let entry = |level: &str| level.starts_with('[');
+        let position = |level: &str| {
+            let inside = level.trim_start_matches('[').trim_end_matches(']');
+            entry(level) && !inside.is_empty() && inside.bytes().all(|b| b.is_ascii_digit())
+        };
+        for (pattern, text) in paths.iter().zip(texts) {
+            // a step of a pattern that is not fixed is an entry or a member
+            let levels: Vec<&str> = pattern
+                .iter()
+                .map(|s| match s {
+                    path::Seg::Lit(l) => l.as_str(),
+                    _ => "*",
+                })
+                .collect();
+            if levels.iter().any(|l| position(l)) {
+                let m = "`check` and `apply` do not work with an entry by its position";
+                return Err(bad(format!("`{text}`: {m}")));
+            }
+            // the first level inside `anydata`, where the schema has no lists
+            let fixed: Vec<String> = levels
+                .iter()
+                .take_while(|l| **l != "*")
+                .map(|l| (*l).to_owned())
+                .collect();
+            let any = (1..=fixed.len()).find(|&n| {
+                let at = crate::path::Path::parse(&path::to_string(&fixed[..n]));
+                at.is_ok_and(|at| matches!(schema.find(&at), Some(crate::schema::Found::Any(_))))
+            });
+            if any.is_some_and(|n| levels[n - 1..].iter().any(|l| entry(l))) {
+                let m = "`check` and `apply` do not work with an entry of a list in `anydata`";
+                return Err(bad(format!("`{text}`: {m}")));
+            }
+        }
+        Ok(())
     }
 
     /// One path has the owner registrations of one group only (docs/write-rule-design.md).
