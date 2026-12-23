@@ -144,9 +144,8 @@ the second registration to that datastore. So a program has one call for both ar
 
 ## The paths of an owner that examines or applies
 
-Steps 1 and 2 of "Order of the work" are built (owner, 2026-12-23). Step 3 is not built. It is step 3
-of [write-rule-design.md](write-rule-design.md) now: its rule and the field `group` come
-first.
+All of this is built (owner, 2026-12-23). The rule for the owner of a node and the field
+`group` are in [write-rule-design.md](write-rule-design.md).
 
 An owner registration can name more than one path, and a path can be a pattern. This is for
 each handle and each field of an owner, with a schema or without one.
@@ -233,11 +232,9 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 
 ## Remaining work
 
-- The mark `refuse` in `on_lost`, and the state `active`. The hub answers `bad_value` to
-  `refuse` now. For `call`, `refresh` and state writes, only the owner with the highest
-  `priority` of a path is active now, also among peers with different names. For `check` and
-  `apply`, each owner registration takes part, also among peers with the same name
-  ([transaction-design.md](transaction-design.md)).
+- The mark `refuse` in `on_lost`. The hub answers `bad_value` to it now. The field `group`
+  gives the active peer among the copies of one program
+  ([write-rule-design.md](write-rule-design.md), "Groups").
 - `on_lost` is a list on the wire, and the hub uses its first mark. The libraries give one mark.
 - The library does not take the roles from functions ("The library"). `Peer` gets events from
   `poll`, and a program gives the roles and `handles` itself. `libydbx` has callbacks, and it

@@ -145,8 +145,14 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 - Two registrations of one peer that match the same node each get a request.
 - The list of differences goes into the members of an `anydata` node, and of each mapping that
   the schema does not know. No tag marks them as one entry.
-- `Peer` removes the text before `:` from each member name of `old` and `new`. A member of an
-  `anydata` node with `:` in its name loses that part.
+- In a datastore with a schema, `Peer` removes the text before `:` from each member name of
+  `old` and `new`. A member of an `anydata` node with `:` in its name loses that part. Two
+  members of one node whose names differ only in that text keep it.
+- An owner that registers while a change is on its way to the owners does not get that
+  change. The hub does not refuse the registration: `Peer` drops a registration that the
+  hub refuses when it connects again ([reconnect-design.md](reconnect-design.md)).
+- An owner that ends its registration after it got a request stays in that transaction. The
+  hub waits for its answer.
 - `Peer` gives an empty list of differences if it cannot read the `path` of a request. A correct
   hub sends no such path.
 - `check` and `apply` are not sent in parts. The `change` notices are
@@ -155,8 +161,6 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 - The mark `refuse` in `on_lost` is `bad_value` ([register-design.md](register-design.md)).
 - An owner with `initial` does not get all of the configuration as its first `apply`. With two
   trees this is an `apply` without `old`. Not built.
-- Among copies of one program (peers with the same name), each owner registration takes part.
-  The design names one active copy ([register-design.md](register-design.md)).
 - Only the owners at, above or below a path of the entries of the `edit` take part. A change
   that the hub makes at another path as a result, such as the removal of a node whose `when`
   becomes false, reaches no owner of that path.
