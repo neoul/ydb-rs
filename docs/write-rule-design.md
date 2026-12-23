@@ -62,7 +62,7 @@ With a schema, the kind of the node decides what its owner does.
 
 | The node | Who writes it | What its owner does |
 |---|---|---|
-| `config false`, with an owner | the owner only. The others get `not_owner`. | writes the node. `refresh`. `on_lost` when the owner is lost. |
+| `config false`, with an owner | the owner only. The others get `not_owner`. | writes the node, and gets `refresh` if it has that handle |
 | `config false`, without an owner | nobody (`not_owner`) | |
 | `config true`, with an owner | each peer. With a lock, only the holder. | gets `check` and `apply` for each change |
 | `config true`, without an owner | each peer. With a lock, only the holder. | |
@@ -70,7 +70,11 @@ With a schema, the kind of the node decides what its owner does.
 - A path without a registration is open (owner, 2026-12-23). `ypeer merge` writes a
   configuration node without a registration.
 - One registration can have all handles. `check` and `apply` are for the configuration nodes
-  below its paths. `refresh`, `on_lost` and `refresh_ms` are for the state nodes below them.
+  below its paths. `refresh` and `refresh_ms` are for the state nodes below them.
+- `on_lost` is a field of `register`, not a handle and not a message. It says what the hub
+  does with the state nodes of an owner when the owner is lost: `stale` (mark them), `remove`
+  or `keep` ([ipc-design.md](ipc-design.md), "Registrations"). The configuration nodes stay
+  as they are: a client wrote them.
 - A change goes to the owner of each node that changes. An owner above a more exact owner does
   not get the part of the more exact owner (my call). If a change removes an interface, `ifd`
   gets its part and `ospfd` gets the `ospf` part, each in one `check` and one `apply`.
@@ -82,9 +86,13 @@ With a schema, the kind of the node decides what its owner does.
   fact of the device, not a request.
 - A `call` goes to the owner with `call` that has the most exact path
   ([ipc-design.md](ipc-design.md)). An `event` comes from the owner of its path.
-- A datastore without a schema has no kinds of nodes. At or below an owner path, only the
-  owner writes. All other paths are open. `check` and `apply` need a schema (my call).
-  "Remaining work" has what this loses.
+- A datastore without a schema has no kinds of nodes. There the handles of the owner say the
+  kind (owner, 2026-12-23). An owner with `check` or `apply` accepts the changes of other
+  peers: each peer writes at or below its paths, and the owner gets `check` and `apply`. An
+  owner without them is the only writer there. All other paths are open.
+- A program that has state and configuration in a datastore without a schema registers them
+  at different paths. If the registrations of one group at one path differ, `check` or `apply`
+  in one of them is sufficient (my call).
 
 ## Watch the data of a different owner
 
@@ -237,7 +245,8 @@ For each rule, one test that passes and one that fails, in the hub and through a
   of the two parts goes to the two owners, in the order of `priority`.
 - a group: the first peer is active for all its registrations, the second waits for all, and
   takes all when the first is lost. A peer that comes back waits.
-- a datastore without a schema: a write below an owner path by the owner and by another peer
+- a datastore without a schema: a write by another peer below the path of an owner with
+  `check` (the owner gets `check`), and below the path of an owner without it (`not_owner`)
 - a lock does not stop an owner that writes its state, and stops a client
 - a subscriber reads its copy without the option, and has no copy with `local: false`
 - two subscriptions of one peer that overlap: the copy gets each change one time
@@ -251,9 +260,7 @@ For each rule, one test that passes and one that fails, in the hub and through a
   case comes.
 - A change does not show an owner the new values of the nodes that it subscribes to. Its copy
   has them after the change.
-- A datastore without a schema has no `check` and `apply`, and a path is open until its owner
-  registers. One way: there, the handles `check` or `apply` of a registration say that each
-  peer writes below its paths.
+- In a datastore without a schema, a path is open until its owner registers.
 - The settings `content=config`, `config_from` and `commit_to` have the form of RFC 8342. The
   owner does not want the NETCONF datastores as the model of ydb (2026-12-23). The decision if
   they stay in the hub or go to `netconfd` is open.
