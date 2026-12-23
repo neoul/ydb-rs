@@ -21,9 +21,12 @@ impl Hub {
         below: bool,
     ) -> Result<(), Fault> {
         let refuse = |message: &str| not_owner(&path::to_string(path), message);
-        match self.owner_regs.owner(datastore, path) {
-            None => Err(refuse("no provider owns this path")),
-            Some(o) if o.peer != peer => Err(refuse("owned by another peer")),
+        // each owner of the path writes it (docs/write-rule-design.md)
+        let owners = self.owner_regs.owners(datastore, path);
+        let mine = owners.iter().find(|o| o.peer == peer);
+        match mine {
+            None if owners.is_empty() => Err(refuse("no provider owns this path")),
+            None => Err(refuse("owned by another peer")),
             Some(o) if o.waits => Err(refuse("the registration of this peer waits")),
             Some(_) if below && self.owner_regs.foreign_below(peer, datastore, path) => {
                 Err(refuse("another peer owns data below this path"))
@@ -32,32 +35,33 @@ impl Hub {
         }
     }
 
-    /// The node that only its owner writes, of an entry at `path` with `payload`: its path
-    /// and the peer that owns it. `None`: each peer writes at the path
-    /// (docs/write-rule-design.md).
+    /// The node that only its owners write, of an entry at `path` with `payload`: its path
+    /// and the peers that own it. Without a peer, the node has no owner registration. `None`
+    /// for all: each peer writes at the path (docs/write-rule-design.md).
     ///
     /// With a schema, that node is a `config false` node: the path itself, or the first
-    /// one in the payload. Without a schema, it is the path, if it has an owner that does
-    /// not examine and does not apply.
+    /// one in the payload. Without a schema, it is the path, if it has owners and none of
+    /// them examines or applies.
     fn state_owner(
         &self,
         datastore: &str,
         path: &[String],
         payload: Option<&Value>,
-    ) -> Option<(String, Option<String>)> {
-        // An owner registration that waits is of no peer: no peer has an empty id.
-        let writer = |o: &owner_regs::OwnerReg| match o.waits {
-            true => String::new(),
-            false => o.peer.clone(),
+    ) -> Option<(String, Option<Vec<String>>)> {
+        // An owner registration that waits is of no peer.
+        let owners = |p: &[String]| {
+            let all = self.owner_regs.owners(datastore, p);
+            let active = all.iter().filter(|o| !o.waits);
+            (!all.is_empty()).then(|| active.map(|o| o.peer.clone()).collect())
         };
-        let owner = |p: &[String]| self.owner_regs.owner(datastore, p).map(writer);
         let Some(schema) = self.schema_for(datastore) else {
             // an owner that examines or applies takes the changes of the other peers
-            let found = self.owner_regs.owner(datastore, path)?;
-            if found.checks || found.applies {
+            let all = self.owner_regs.owners(datastore, path);
+            let mut active = all.iter().filter(|o| !o.waits);
+            if active.any(|o| o.checks || o.applies) {
                 return None;
             }
-            return Some((path::to_string(path), Some(writer(found))));
+            return Some((path::to_string(path), Some(owners(path)?)));
         };
         // a datastore for configuration only has no state: its store refuses such a node
         let only_config = |d: &Datastore| d.name == datastore && d.content == "config";
@@ -66,7 +70,7 @@ impl Hub {
         }
         let at = config::state_in(schema, path, payload)?.to_slash();
         let levels = path::parse_path(&at).ok()?;
-        Some((at, owner(&levels)))
+        Some((at, owners(&levels)))
     }
 
     /// The version of the known datastore `datastore`, as peers see it.
@@ -118,7 +122,7 @@ impl Hub {
                     open = true;
                     continue;
                 }
-                Some((_, Some(o))) if o == peer => {
+                Some((_, Some(o))) if o.iter().any(|o| o == peer) => {
                     // the state of the peer, and perhaps configuration with it
                     let config = |v| config::has_config(schema?, p, v).then_some(());
                     open |= payload.as_ref().and_then(config).is_some();

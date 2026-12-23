@@ -8,6 +8,27 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ## Unreleased
 
+### Changed
+
+- **Each owner whose path has a node gets its change** (docs/write-rule-design.md). A change
+  goes to each owner registration with `check` or `apply` whose path has a node that
+  changes. Before, an owner above did not get the part of a more exact owner. Example: with
+  an owner of `/sys` and an owner of `/sys/mtu`, a change of the MTU goes to the two, and
+  the content for `/sys` has the MTU.
+- **The order of `apply` is the opposite for a removal** (docs/write-rule-design.md). An
+  owner that only removes nodes gets `apply` after the owners with a lower `priority`.
+  Before, the higher `priority` was always first. A `priority` below 0 puts the owners that
+  remove before the owners that write.
+- **The hub takes a change back in the opposite order** (docs/transaction-design.md). The
+  owners of the last step of `apply` get the request first, and the owners of the step
+  before get it when these answered. Before, each owner got it at the same time.
+- **Owners of more than one group have the same path** (docs/write-rule-design.md). Before,
+  the second registration was `denied`. Each of them writes the state there, each one with
+  `refresh` gets the request of a `get`, and `on_lost` is for the last one. With `call` in
+  `handles`, the second registration of another group is `denied`: a `call` has one answer.
+  In a datastore without a schema, the path is open for the other peers if one of its
+  owners has `check` or `apply`.
+
 ### Added
 
 - **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An

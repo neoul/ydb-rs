@@ -191,11 +191,11 @@ fn the_option_group_puts_an_owner_in_a_group() {
         c
     };
     let mut s = serve("svc");
-    // a peer of another group, or without a group, is refused at the same path
+    // a peer of another group, or without a group, owns the same path too
     for other in [&["--group", "other"][..], &[]] {
         let args = [other, &["--owner", "merge", "/svc", "a: 1"]].concat();
         let o = peer(&d, &args);
-        assert!(err(&o).contains("(denied)"), "{other:?} {}", err(&o));
+        assert!(o.status.success(), "{other:?} {}", err(&o));
     }
     // a peer of the same group registers and waits: it is not the owner now
     let o = peer(&d, &["--group", "svc", "--owner", "merge", "/svc", "a: 1"]);

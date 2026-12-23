@@ -21,7 +21,8 @@ typedef struct {
     volatile int checks, applies;
     size_t count;
     int op;
-    /* the first entry of the differences, then the two contents of the event */
+    /* the entry of the differences for the host or the first one, then the two contents of
+     * the event */
     char path[64], old_yaml[64], new_yaml[64];
     char old_all[64], new_all[64];
     /* the number of nodes, and the path of the last node */
@@ -55,10 +56,17 @@ static void *serve_owner(void *arg) {
             o->nodes = e.content_count;
             copy(o->last_path, e.contents[e.content_count - 1].path);
             o->count = e.delta_count;
-            o->op = e.deltas[0].op;
-            copy(o->path, e.deltas[0].path);
-            copy(o->old_yaml, e.deltas[0].old_yaml);
-            copy(o->new_yaml, e.deltas[0].new_yaml);
+            /* the entry of the host, or the first one */
+            size_t d = 0;
+            for (size_t i = 0; i < e.delta_count; i++) {
+                if (strcmp(e.deltas[i].path, "/s:sys/host") == 0) {
+                    d = i;
+                }
+            }
+            o->op = e.deltas[d].op;
+            copy(o->path, e.deltas[d].path);
+            copy(o->old_yaml, e.deltas[d].old_yaml);
+            copy(o->new_yaml, e.deltas[d].new_yaml);
             usleep(o->slow_ms * 1000);
             if (o->refuse) {
                 OK(ydbx_respond_error(o->p, e.from, e.id, "invalid", "no such host"));
@@ -141,7 +149,7 @@ int main(int argc, char **argv) {
 
     /* An error of an applier is the error of the edit. The applier that applied before
      * it gets a second apply, with the two contents the other way. The owner of a deeper
-     * path gets its part of the change, and the owner above gets the rest. */
+     * path gets its part of the change, and the owner above gets all of it. */
     own(&b, argv[1], "c-refuse", "/sys/note", APPLIER(.priority = -1), &tb);
     b.refuse = 1;
     FAILS(ydbx_merge(ui, "running", "/sys", "{host: r3, note: n3}", 0), YDBX_REMOTE, "invalid");
@@ -163,9 +171,9 @@ int main(int argc, char **argv) {
     c.refuse = 0;
     OK(ydbx_merge(ui, "running", "/sys", "{host: r4, note: n4}", 0));
     CHECK(c.checks == 2 && c.applies == 0 && a.applies == 5);
-    /* each owner gets the content of its own path */
+    /* each owner gets the content of its own path, with the part of an owner below */
     CHECK(strcmp(c.old_all, "(null)") == 0 && strstr(c.new_all, "n4"));
-    CHECK(strstr(a.new_all, "host: r4") && !strstr(a.new_all, "note"));
+    CHECK(strstr(a.new_all, "host: r4") && strstr(a.new_all, "note: n4"));
     end(&c, tc);
 
     /* the time that the owners have */

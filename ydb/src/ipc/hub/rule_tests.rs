@@ -376,11 +376,20 @@ fn one_owner_registration_has_state_at_more_than_one_path() {
         s.rule_merge(ui, "main", "/stats/up", "2"),
         Some(Code::NotOwner)
     );
-    // the same pattern in a second registration of the peer, and of another peer
+    // the same pattern in a second registration of the peer
     s.ask(ifd, Some(2), owner(2, "main", EACH_OPER, &[]));
     assert_eq!(s.ack_err(ifd, 2), Code::BadValue);
+    // another peer takes the same pattern, and then it writes the state too
     s.ask(ui, Some(3), owner(3, "main", EACH_OPER, &[]));
-    assert_eq!(s.ack_err(ui, 3), Code::Denied);
+    s.ack_ok(ui, 3);
+    assert_eq!(
+        s.rule_merge(ui, "main", "/ifs/if[name=e0]/oper", "down"),
+        None
+    );
+    assert_eq!(
+        s.rule_merge(ui, "main", "/stats/up", "2"),
+        Some(Code::NotOwner)
+    );
 }
 
 /// The paths with a stale mark in `main`.

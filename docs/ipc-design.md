@@ -363,7 +363,7 @@ priority: 10
 | `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. A subscriber gets the content and the changes of each path. For an owner, see below. |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
 | `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
-| `priority` | a number, default 0 | `owner` | the higher value gets `apply` first. It does not choose the owner. |
+| `priority` | a number, default 0 | `owner` | the order of `apply`: the higher value is first, and for an owner that only removes nodes the lower value is first ([write-rule-design.md](write-rule-design.md)). It does not choose the owner. |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
 | `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
 | `group` | a name that is not empty | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
@@ -391,7 +391,7 @@ priority: 10
   Then the longer path comes first: `/ports/port[name=*]` comes before `/ports`. Then the
   higher `priority`.
 - An owner registration that waits takes no part in a `call`.
-- The owner of a state node writes it. Each peer writes a configuration node, and its owner
+- Each owner of a state node writes it. Each peer writes a configuration node, and its owner
   answers `check` and `apply` ([write-rule-design.md](write-rule-design.md), "The rule").
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
@@ -414,9 +414,10 @@ answers `bad_value` to a `register` in these cases:
   `refresh_ms: 0`.
 - `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
 
-One path has the owner registrations of one group only. The hub answers `denied` to an owner
-registration at a path that a peer of another group owns. A peer without `group` is a group
-of its own. A longer or more exact path is a different path
+One path can have the owner registrations of more than one group. With `call` in `handles`,
+it has those of one group only: the hub answers `denied` to an owner registration with `call`
+at a path that a peer of another group has with `call`. A peer without `group` is a group of
+its own. A longer or more exact path is a different path
 ([write-rule-design.md](write-rule-design.md)).
 
 ## A change that the owners apply
@@ -495,10 +496,8 @@ contents:
 
 Who takes part: each owner registration with `check` or `apply` in `handles` that has one node
 at least whose two contents are not equal. A registration with paths and a registration with
-one path at the same node each take part, in the order of `priority`. The content of a node
-for an owner does not have the parts below it that a peer of another group owns with `check`
-or `apply`: a change
-goes to the owner of the node that changes ([write-rule-design.md](write-rule-design.md)). The
+one path at the same node each take part. So do an owner above and an owner below: the hub
+cuts no part out of a content ([write-rule-design.md](write-rule-design.md)). The
 peer that sends the change takes no part. If no owner takes part, the `edit` works as it does
 without owners, with the same messages.
 
@@ -507,13 +506,17 @@ The order of one change:
 1. The hub does its own checks, and makes the new content. The datastore does not change.
 2. The owners with `check` get `check` at the same time. If one answers with an error, the
    change fails. No owner got an `apply`, so the hub takes nothing back.
-3. The owners with `apply` get `apply`: first those with the highest `priority`, at the same
-   time. When all of them answered `ok`, the next lower `priority` follows.
+3. The owners with `apply` get `apply` in steps. An owner that writes a node has its
+   `priority` as its key. An owner that only removes nodes has the opposite of its `priority`
+   as its key ([write-rule-design.md](write-rule-design.md)). The owners with the highest key
+   get `apply` first, at the same time. When all of them answered `ok`, the next lower key
+   follows.
 4. When each owner answered `ok`, the datastore gets the change, the subscribers get the
    notices, and the client gets `ok`.
 5. After an error, the hub sends `cancel` for each request without a reply. Each owner that got
-   an `apply` and did not refuse it gets the `apply` the other way, all at the same time. The
-   client gets the error after the replies to these. The datastore stays as it was.
+   an `apply` and did not refuse it gets the `apply` the other way: the owners of the last
+   step first, then those of the step before when these answered. The client gets the error
+   after the replies to these. The datastore stays as it was.
 
 | Case | Result for the client |
 |---|---|
@@ -571,7 +574,7 @@ YAML list with `path`, `old` and `new` for each node, without tags.
   that came first is active and owns the path. The others wait, and the next one by arrival
   takes over when the active peer is lost. The priority does not choose the owner, and a peer
   that comes back waits ([write-rule-design.md](write-rule-design.md), "Groups"). A peer of
-  another group at the same path is `denied`.
+  another group at the same path is an owner too.
 - A write by a peer that does not own the node: the writer chooses with an option
   `reject` (the write fails with an error) or `ignore` (it is dropped, as DDS does).
   Default `reject`, because a silent drop hides mistakes. (Decided that it is optional; the
@@ -1210,6 +1213,7 @@ specifications (which are not in `docs/standards/`):
 | Hub holds merged state; providers own paths; consumers watch paths | owner |
 | The owner with the longest prefix wins | owner |
 | Owners of the same path allowed for the peers of one group. The first peer is active. | owner (2026-12-23) |
+| Owners of more than one group at the same path. Each owner whose path has a node gets its change. | owner (2026-12-24) |
 | Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
 | `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |

@@ -105,22 +105,20 @@ Examples:
 
 ## More than one owner of a path
 
-One path has the owners of one group only (owner, 2026-12-23). Two programs that are not
-copies own different paths. Example: `ifd` owns `/interfaces`, and `ospfd` owns
-`/interfaces/interface[name=*]/ospf`.
+A path can have owners of more than one group, and an owner can have a path above the path
+of another owner (owner, 2026-12-24). Example: `ifd` owns `/interfaces`, and `ospfd` owns
+`/interfaces/interface[name=*]/ospf`. The rules and the reasons are in
+[write-rule-design.md](write-rule-design.md), "More than one owner of a node".
 
 | Task | For one change at the paths of `ifd` (`priority` 10) and of `ospfd` (`priority` 5) |
 |---|---|
-| `check` | each owner that handles it, at the same time, each with its part |
-| `apply` | each owner that handles it, in the order of `priority`: `ifd`, then `ospfd` |
-| an `apply` that takes a change back | each owner that applied, at the same time |
-| state writes | the owner of the node |
-| `call`, `refresh` | the owner with the most exact path that handles the request |
+| `check` | each owner that handles it, at the same time, each with the nodes of its paths |
+| `apply` | each owner that handles it, in the order of `priority`: `ifd`, then `ospfd`. For a change that only removes nodes: `ospfd`, then `ifd` |
+| an `apply` that takes a change back | each owner that applied, in the opposite order |
+| state writes | each owner with the most exact path at the node |
+| `refresh` | each of these owners that handles it |
+| `call` | the owner with the most exact path that handles it. One path has `call` of one group only. |
 
-- For a change of configuration, the owner of the node that changes takes part. An owner above
-  does not get the part of a more exact owner of another group that has `check` or `apply`
-  ([write-rule-design.md](write-rule-design.md)). For state, the owner of the deepest path
-  writes.
 - If no owner handles a `call`, the answer is `no_owner`.
 
 ## The library
@@ -169,9 +167,9 @@ handles: [apply]
 | the pattern | `*` for one level, and `[key=*]` for each entry of a list, as in a subscription. `**` is `bad_value`, because a path names the node and all below it. |
 | one change | The owner gets one `check` and one `apply` for one `edit` or `commit`, with one entry for each node that a path matches and that changes ([transaction-design.md](transaction-design.md)). So the owner knows where the change ends. |
 | two paths of one registration that can match the same node | `bad_value`. Example: `/a` and `/a/b`. |
-| an owner with a pattern and an owner with a fixed path at the same node | the owner with the most exact path owns the node. A change goes to it, and the other owner gets the rest ([write-rule-design.md](write-rule-design.md)). |
+| an owner with a pattern and an owner with a fixed path at the same node | a change of the node goes to the two. The owner with the most exact path writes its state ([write-rule-design.md](write-rule-design.md)). |
 | `path` | the short form of `paths` with one path |
-| `call`, state writes, `refresh` and `on_lost` | An owner with a pattern takes them too (owner, 2026-12-23). The owner with the most exact path gets them: a fixed step comes before a pattern step, then the longer path. `on_lost` is for each node that a path matches when the owner is lost. A `get` above the path asks the owner at the part of the path before the first pattern step. |
+| `call`, state writes, `refresh` and `on_lost` | An owner with a pattern takes them too (owner, 2026-12-23). The owners with the most exact path get them, and for a `call` one of them: a fixed step comes before a pattern step, then the longer path. `on_lost` is for each node that a path matches when the owner is lost. A `get` above the path asks the owner at the part of the path before the first pattern step. |
 
 All of this is built in the hub. The hub has one list of owner registrations.
 

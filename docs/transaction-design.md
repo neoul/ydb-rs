@@ -115,10 +115,12 @@ No message shows this to a client.
    the change back (`Backend::trial`). The datastore does not change yet.
 2. The hub sends `check` to all owners that handle it, at the same time. If one refuses, the
    client gets its error.
-3. The hub sends `apply` to the owners that handle it, the highest `priority` first.
+3. The hub sends `apply` to the owners that handle it, in the order of `priority`. The owners
+   that only remove nodes have the opposite order ([write-rule-design.md](write-rule-design.md),
+   "More than one owner of a node").
 4. If all of them reply `ok`, the hub changes the datastore and answers the client.
-5. If one fails, the hub takes the change back from the owners that got an `apply`. The client
-   gets the first error.
+5. If one fails, the hub takes the change back from the owners that got an `apply`, in the
+   opposite order of the `apply` requests. The client gets the first error.
 
 | # | Point | Decision |
 |---|---|---|
@@ -164,16 +166,12 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 - Only the owners at, above or below a path of the entries of the `edit` take part. A change
   that the hub makes at another path as a result, such as the removal of a node whose `when`
   becomes false, reaches no owner of that path.
-- For an owner with a more exact owner below one of its nodes, the hub copies the old and
-  the new content one more time each, to remove the parts of the other owner.
 - For each change with owners, the hub copies the content of the datastore two times (the old
-  and the new content) and applies the entries two times. The cost for a large datastore is not
-  measured.
+  and the new content) and applies the entries two times. The cost for a large datastore is
+  high ([write-rule-design.md](write-rule-design.md), "Remaining work").
 - An owner that loses its connection after its `apply` gets no request that takes the change
   back. After it connects again, the library does not compare what the program applied with the
   datastore.
-- The owners get the request that takes a change back at the same time. The design names the
-  reverse order of `priority`.
 - The content does not tell the default that applies after a leaf is deleted. An owner that
   applies must know the defaults of its schema.
 - With `--persist-thread`, a write that fails after the last `apply` gives the client

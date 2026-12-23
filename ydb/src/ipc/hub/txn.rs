@@ -3,9 +3,11 @@
 //!
 //! For a change of a datastore that each peer writes, the hub gives each owner the content
 //! of its path before and after the change. It sends `check` to the owners that examine,
-//! then `apply` to the owners that apply, the highest priority first. When each owner
-//! answered `ok`, the datastore gets the change. After an error, the owners that applied
-//! get `apply` again, with the two contents the other way.
+//! then `apply` to the owners that apply. An owner that writes has its priority as the key
+//! of the order, and an owner that only removes has the opposite of it. The highest key is
+//! first (docs/write-rule-design.md). When each owner answered `ok`, the datastore gets the
+//! change. After an error, the owners that applied get `apply` again, with the two contents
+//! the other way, in the opposite order.
 
 use std::collections::HashMap;
 
@@ -14,7 +16,7 @@ use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
 use super::tags::content;
 use super::*;
-use crate::ipc::delta::{remove_at, value_at};
+use crate::ipc::delta::{deltas, value_at, DeltaOp};
 use crate::ipc::message::Fault;
 use crate::ipc::op::Content;
 use crate::path::Path;
@@ -52,7 +54,8 @@ enum Stage {
 struct Taker {
     conn: u64,
     reg: u64,
-    priority: i64,
+    /// The place of the owner in the order of `apply`: the highest key is first.
+    key: i64,
     checks: bool,
     applies: bool,
     /// The nodes that the paths of the registration match and that change: the path of
@@ -61,6 +64,8 @@ struct Taker {
     contents: Vec<Content>,
     /// The owner got `apply`.
     asked: bool,
+    /// The number of the step in which the owner got `apply`.
+    step: usize,
     /// The owner got `apply` and did not refuse it. After a failure it takes the change
     /// back.
     applied: bool,
@@ -79,6 +84,8 @@ struct Txn {
     deadline: Instant,
     takers: Vec<Taker>,
     stage: Stage,
+    /// The number of steps of `apply` that started.
+    steps: usize,
     /// The requests without a reply: the id of each, and its owner in `takers`.
     waiting: HashMap<u64, usize>,
     /// Why the transaction fails.
@@ -88,7 +95,6 @@ struct Txn {
 /// An owner registration that can take part in a change: its paths as patterns.
 struct Candidate {
     peer: String,
-    group: Option<String>,
     reg: u64,
     priority: i64,
     checks: bool,
@@ -212,7 +218,6 @@ impl Hub {
                 if c.peer != peer && !known {
                     regs.push(Candidate {
                         peer: c.peer.clone(),
-                        group: c.group.clone(),
                         reg: c.reg,
                         priority: c.priority,
                         checks: c.checks,
@@ -237,18 +242,6 @@ impl Hub {
             None => nodes::plain_matched(content, pattern),
         };
         let one_form = |path: &[String]| schema.and_then(|s| canon::one_form(s, path));
-        // each owner registration of the datastore: a node below a node of another owner
-        // is not a part of that owner (docs/write-rule-design.md). A registration that waits
-        // owns no node. With a schema, only `check` and `apply` make an owner responsible
-        // for the configuration at its path. Without a schema, an owner without the two is
-        // the only writer of its path.
-        type Owned<'a> = (&'a str, Option<&'a str>, Vec<Vec<Pat>>);
-        let plain = schema.is_none();
-        let of = self.owner_regs.all();
-        let of = of.filter(|r| r.datastore == datastore && !r.waits);
-        let of = of.filter(|r| plain || r.checks || r.applies);
-        let of = of.map(|r| (r.peer.as_str(), r.group.as_deref(), r.paths.clone()));
-        let owned: Vec<Owned> = of.collect();
         let mut takers = Vec::new();
         for c in regs {
             let Some(&conn) = self.by_peer.get(&c.peer) else {
@@ -265,37 +258,9 @@ impl Hub {
                     }
                 }
             }
-            // the content without the parts of the more exact owners
-            let mine =
-                |o: &&Owned| o.0 == c.peer || (c.group.is_some() && o.1 == c.group.as_deref());
-            let mut parts: Vec<Vec<String>> = Vec::new();
-            for (_, _, patterns) in owned.iter().filter(|o| !mine(o)) {
-                for pattern in patterns {
-                    let found = matched(&new, pattern);
-                    let was = matched(&old, pattern);
-                    for part in found.into_iter().chain(was) {
-                        if nodes.iter().any(|n| path::deeper(&part, n)) {
-                            parts.push(part);
-                        }
-                    }
-                }
-            }
-            let without = |content: &Value| {
-                let mut content = content.clone();
-                for part in &parts {
-                    let shown = one_form(part).unwrap_or_else(|| part.clone());
-                    if let Ok(at) = Path::parse(&path::to_string(&shown)) {
-                        remove_at(&mut content, &at);
-                    }
-                }
-                content
-            };
-            let cut = (!parts.is_empty()).then(|| (without(&old), without(&new)));
-            let (old, new) = match &cut {
-                Some((old, new)) => (old, new),
-                None => (&old, &new),
-            };
             let mut contents = Vec::new();
+            // the owner writes if a node of its paths is new or has another value
+            let mut writes = false;
             for node in nodes {
                 let shown = one_form(&node).unwrap_or(node);
                 let Ok(at) = Path::parse(&path::to_string(&shown)) else {
@@ -305,8 +270,10 @@ impl Hub {
                     Some(s) => v.and_then(|v| content(s, &at, v)),
                     None => v.cloned(),
                 };
-                let (was, now) = (tagged(value_at(old, &at)), tagged(value_at(new, &at)));
+                let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
                 if was != now {
+                    let all = deltas(&at, was.as_ref(), now.as_ref());
+                    writes |= all.iter().any(|d| d.op != DeltaOp::Deleted);
                     contents.push(Content {
                         path: path::to_string(&shown),
                         old: was,
@@ -321,11 +288,15 @@ impl Hub {
             takers.push(Taker {
                 conn,
                 reg: c.reg,
-                priority: c.priority,
+                key: match writes {
+                    true => c.priority,
+                    false => c.priority.checked_neg().unwrap_or(i64::MAX),
+                },
                 checks: c.checks,
                 applies: c.applies,
                 contents,
                 asked: false,
+                step: 0,
                 applied: false,
                 gone: false,
             });
@@ -357,6 +328,7 @@ impl Hub {
             deadline: now + limit,
             takers,
             stage: Stage::Check,
+            steps: 0,
             waiting: HashMap::new(),
             error: None,
         };
@@ -399,19 +371,34 @@ impl Hub {
                 Stage::Check => t.stage = Stage::Apply,
                 Stage::Apply => {
                     let open = |k: &Taker| k.applies && !k.asked && !k.gone;
-                    let next = t.takers.iter().filter(|k| open(k)).map(|k| k.priority);
-                    let Some(priority) = next.max() else {
+                    let next = t.takers.iter().filter(|k| open(k)).map(|k| k.key);
+                    let Some(key) = next.max() else {
                         return self.txn_finish(out, datastore, t, now);
                     };
+                    t.steps += 1;
                     for i in 0..t.takers.len() {
                         let k = &mut t.takers[i];
-                        if open(k) && k.priority == priority {
-                            (k.asked, k.applied) = (true, true);
+                        if open(k) && k.key == key {
+                            (k.asked, k.applied, k.step) = (true, true, t.steps);
                             self.txn_ask(out, &mut t, datastore, i, Stage::Apply, now);
                         }
                     }
                 }
-                Stage::Revert => return self.txn_end(out, t, now),
+                // the owners of the last step that is left take the change back
+                Stage::Revert => {
+                    let open = |k: &Taker| k.applied && !k.gone;
+                    let next = t.takers.iter().filter(|k| open(k)).map(|k| k.step);
+                    let Some(step) = next.max() else {
+                        return self.txn_end(out, t, now);
+                    };
+                    for i in 0..t.takers.len() {
+                        let k = &mut t.takers[i];
+                        if open(k) && k.step == step {
+                            k.applied = false;
+                            self.txn_ask(out, &mut t, datastore, i, Stage::Revert, now);
+                        }
+                    }
+                }
             }
         }
     }
@@ -445,7 +432,7 @@ impl Hub {
     }
 
     /// The transaction fails with `fault`. The owners that did not answer give up their
-    /// requests. The owners that applied take the change back, the lowest priority first.
+    /// requests. The owners that applied take the change back, the last step first.
     fn txn_fail(
         &mut self,
         out: &mut Vec<Out>,
@@ -458,13 +445,6 @@ impl Hub {
         self.txn_cancel(out, &mut t, now);
         t.stage = Stage::Revert;
         t.deadline = now + t.limit;
-        let mut back: Vec<usize> = (0..t.takers.len())
-            .filter(|i| t.takers[*i].applied && !t.takers[*i].gone)
-            .collect();
-        back.sort_by_key(|i| t.takers[*i].priority);
-        for i in back {
-            self.txn_ask(out, &mut t, datastore, i, Stage::Revert, now);
-        }
         self.txn_go(out, datastore, t, now);
     }
 

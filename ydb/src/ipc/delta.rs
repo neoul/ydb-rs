@@ -99,64 +99,6 @@ pub(crate) fn value_at<'v>(root: &'v Value, at: &Path) -> Option<&'v Value> {
     Some(value)
 }
 
-/// Remove the value at `at` from `root`. `root` is the content of a datastore.
-pub(crate) fn remove_at(root: &mut Value, at: &Path) {
-    fn inner(value: &mut Value) -> &mut Value {
-        match value {
-            Value::Tagged(_, v) => inner(v),
-            other => other,
-        }
-    }
-    let bare = |name: &str| name.rsplit_once(':').map_or(name, |(_, n)| n).to_owned();
-    let Some((last, above)) = at.segments().split_last() else {
-        return;
-    };
-    let mut value = root;
-    for seg in above.iter().chain([last]) {
-        let here = std::ptr::eq(seg, last);
-        let found = match (seg, inner(value)) {
-            (Seg::Key(k), Value::Map(m)) => {
-                let exact = m.iter().position(|(name, _)| name == k);
-                let i = exact.or_else(|| m.iter().position(|(name, _)| bare(name) == bare(k)));
-                match (i, here) {
-                    (Some(i), true) => {
-                        m.remove(i);
-                        return;
-                    }
-                    (Some(i), false) => &mut m[i].1,
-                    (None, _) => return,
-                }
-            }
-            (Seg::Keys(keys), Value::List(entries)) => {
-                let i = entries.iter().position(|e| {
-                    let e = plain(e);
-                    keys.iter().all(|(k, want)| match k.as_str() {
-                        "." => e.as_str() == Some(want),
-                        _ => e.get(k).and_then(Value::as_str) == Some(want),
-                    })
-                });
-                match (i, here) {
-                    (Some(i), true) => {
-                        entries.remove(i);
-                        return;
-                    }
-                    (Some(i), false) => &mut entries[i],
-                    (None, _) => return,
-                }
-            }
-            (Seg::Index(i), Value::List(entries)) if *i < entries.len() => match here {
-                true => {
-                    entries.remove(*i);
-                    return;
-                }
-                false => &mut entries[*i],
-            },
-            _ => return,
-        };
-        value = found;
-    }
-}
-
 /// The parts of `value`, if the list has an entry for each part and not for the value: the
 /// members of a mapping without a tag, the entries of a list of the system, and the values
 /// of a leaf-list of the system.

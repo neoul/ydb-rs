@@ -290,10 +290,7 @@ fn the_owners_and_the_subscriptions_are_there_again() {
     // the owner registration: with its priority, and not the one that was given up
     p.merge("main", "/a/x", "1", false).unwrap();
     let mut w = peer(&addr, "w");
-    assert_eq!(
-        code(w.register("main", "/a", Registration::owner(2))),
-        "denied"
-    );
+    // the path has its owner, so another peer does not write there
     assert_eq!(code(w.merge("main", "/a/x", "2", false)), "not_owner");
     w.register("main", "/gone", Registration::owner(0)).unwrap();
     w.merge("main", "/gone/x", "2", false).unwrap();

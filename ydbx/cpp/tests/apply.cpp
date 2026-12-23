@@ -105,7 +105,7 @@ int main() {
 
     // An error of an applier is the error of the edit. The applier that applied before it
     // gets a second apply, with the two contents the other way. The owner of a deeper path
-    // gets its part of the change, and the owner above gets the rest.
+    // gets its part of the change, and the owner above gets all of it.
     {
         Owner b(hub.addr, "cpp-refuse", false, true, -1, "/sys/note");
         b.refuse = true;
@@ -117,8 +117,10 @@ int main() {
             CHECK(std::string(e.what()).find("no such host") != std::string::npos);
         }
         wait_for(a.applies, 6);
-        d = a.last.deltas[0];
-        CHECK(d.op == DeltaOp::Modified);
+        // the entries that delete come first: the note goes away, then the host changes
+        CHECK(a.last.deltas.size() == 2 && a.last.deltas[0].op == DeltaOp::Deleted);
+        d = a.last.deltas[1];
+        CHECK(d.op == DeltaOp::Modified && d.path == "/s:sys/host");
         CHECK(d.old_yaml->find("r3") != std::string::npos);
         CHECK(d.new_yaml->find("r2") != std::string::npos);
         CHECK(a.old_yaml()->find("host: r3") != std::string::npos);
@@ -135,10 +137,10 @@ int main() {
         c.refuse = false;
         ui.merge("running", "/sys", "{host: r4, note: n4}");
         CHECK(c.checks == 2 && c.applies == 0 && a.applies == 7);
-        // each owner gets the content of its own path
+        // each owner gets the content of its own path, with the part of an owner below
         CHECK(!c.old_yaml() && c.new_yaml()->find("n4") != std::string::npos);
         CHECK(a.new_yaml()->find("host: r4") != std::string::npos);
-        CHECK(a.new_yaml()->find("note") == std::string::npos);
+        CHECK(a.new_yaml()->find("note: n4") != std::string::npos);
     }
 
     // An owner with more than one path, and with a pattern: it gets only the nodes that its

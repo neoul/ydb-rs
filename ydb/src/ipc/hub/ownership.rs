@@ -151,7 +151,9 @@ impl Hub {
     }
 
     /// Owner registrations were given up or lost. If no peer of the group is left, the
-    /// data at each path is treated as the owner registration said (`on_lost`).
+    /// data at each path is treated as the owner registration said (`on_lost`). A path
+    /// that another registration has stays as it is: that owner writes it
+    /// (docs/write-rule-design.md).
     pub(super) fn released(&mut self, out: &mut Vec<Out>, owner_regs: Vec<OwnerReg>, now: Instant) {
         for c in owner_regs {
             // the next peer of the group takes over, the data stays
@@ -162,7 +164,12 @@ impl Hub {
             if group || c.on_lost == OnLost::Keep {
                 continue;
             }
-            let nodes = c.paths.iter().flat_map(|p| self.nodes_at(&c.datastore, p));
+            let others = |p: &&Vec<Pat>| {
+                let mut of = self.owner_regs.all().filter(|o| o.datastore == c.datastore);
+                !of.any(|o| o.has(p))
+            };
+            let last = c.paths.iter().filter(others);
+            let nodes = last.flat_map(|p| self.nodes_at(&c.datastore, p));
             for node in nodes.collect::<Vec<_>>() {
                 self.lost(out, &c.datastore, &node, c.on_lost, now);
             }
