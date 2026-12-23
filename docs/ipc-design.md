@@ -38,7 +38,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Registration** | What a peer does at a path: `(datastore, path, roles)` and options. The operation `register` makes it, and it has a number, `reg` ("Registrations"). |
 | **Owner** | A registration with the role `owner`, and the peer that has it. The peer writes the data at the path and below it. |
 | **Provider ID** | The id of the peer that owns a path. |
-| **Priority** | Number that ranks the owners of the same path; higher wins. Called *strength* (`OWNERSHIP_STRENGTH`) in DDS. |
+| **Priority** | Number that gives the order of `apply` between the owners that one change goes to. The higher value comes first. |
 | **Merged state** | What the hub holds per datastore: the union of all providers' data. |
 | **Subscription** | A registration with the role `subscriber`: a path (with wildcards) and options. Its peer is a **subscriber**. |
 | **Liveliness** | How the hub knows a peer is alive; see below. |
@@ -125,7 +125,7 @@ A setting follows the datastore name of `yhub`, for example `-D NAME:schema=dev`
 options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore` (default
 `main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--io-threads` and `--persist-thread`
 ([hub-threads-design.md](hub-threads-design.md)), `--daemon`, `--pid-file`,
-`--log-file`, `--verbose`, `--preempt-grace`, `--refresh-min`
+`--log-file`, `--verbose`, `--refresh-min`
 ([pull-read-design.md](pull-read-design.md)), `--txn-timeout` ("A change that the owners
 apply") and the lease and heartbeat options. `yhub --help` shows all of them.
 
@@ -153,7 +153,7 @@ a lock or the registration of an owner ends.
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |
 | `edit` | `datastore`, `edits`, `ack`, `on_not_owner`, `if_version`, `before`, `timeout_ms` | optional | hub | both |
-| `register` | `reg`, `datastore`, `path` or `paths`, `roles`, `handles`, `priority`, `on_lost`, `preempt`, `restore`, `refresh_ms`, `group`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
+| `register` | `reg`, `datastore`, `path` or `paths`, `roles`, `handles`, `priority`, `on_lost`, `refresh_ms`, `group`, `initial`, `tags`, `schema` | needed | hub | both. "Registrations" has the fields that are for one permission only. |
 | `unregister` | `reg` | optional | hub | both |
 | `event` | `datastore`, `path`, `payload` | optional | hub | both |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | both |
@@ -265,7 +265,7 @@ then take 3 to 4 µs.
 | `stale` | `datastore`, `path` | the data belongs to an owner that is gone | the mark stays until a write |
 | `synced` | none | the initial content is complete. A subscription with `initial: false` gets none. | no |
 | `schema` | `digest`, `nodes`, `more` | the subset of the schema for the pattern, or a part of it, for a `register` with `schema` ([peer-schema-design.md](peer-schema-design.md)). It comes before the content of now. | no |
-| `owner` | `datastore`, `path`, `state` | the state of an owner registration at its path: `first` (the peer owns the data) or `waiting` (another owner is before it) ([preempt-design.md](preempt-design.md)) | no |
+| `owner` | `datastore`, `path`, `state` | the state of an owner registration at its path: `first` (the peer owns the data) or `waiting` (another peer of its group is active) ([write-rule-design.md](write-rule-design.md), "Groups") | no |
 
 Each notification has `reg`, the number of its registration. The order for one
 subscription: `reply`, `schema` (if the registration asks for it), `change`,
@@ -363,9 +363,8 @@ priority: 10
 | `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. More than one path is only for an owner that examines or applies (below). |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
 | `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
-| `priority` | a number, default 0 | `owner` | the higher value owns the data ("Ownership") |
+| `priority` | a number, default 0 | `owner` | the higher value gets `apply` first. It does not choose the owner. |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
-| `preempt`, `restore` | `true`, `false` | `owner` | [preempt-design.md](preempt-design.md) |
 | `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
 | `group` | a name | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
 | `initial` | `true` (default), `false` | `subscriber` | send the content of now first |
@@ -376,8 +375,8 @@ priority: 10
 - An owner with only `call`, `check` or `apply` in `handles` can have more than one path, and
   `*` and `[key=*]` in a path. It has the role `owner` only, in a datastore with the write
   permission `any` and a schema. `**`, two paths that can match the same node, a path that the
-  schema does not have, `refresh` in `handles`, and the fields `on_lost`, `refresh_ms` and
-  `preempt: false` are `bad_value`. Such an owner gets only the nodes that its paths match and
+  schema does not have, `refresh` in `handles`, and the fields `on_lost` and `refresh_ms` are
+  `bad_value`. Such an owner gets only the nodes that its paths match and
   that change ("A change that the owners apply"). It does not own the data of its paths.
 - A `call` goes to one owner. Only an owner with `call` in `handles` takes part. An owner
   without `call` hides no other owner: with an owner of `/a/b` without `call`, a call at
@@ -387,7 +386,7 @@ priority: 10
   comes before a pattern step: `/ports/port[name=p1]` comes before `/ports/port[name=*]`.
   Then the longer path comes first: `/ports/port[name=*]` comes before `/ports`. Then the
   higher `priority`.
-- An owner registration that is behind another one, or that waits, takes no part in a `call`.
+- An owner registration that waits takes no part in a `call`.
 - The owner of a state node writes it. Each peer writes a configuration node, and its owner
   answers `check` and `apply` ([write-rule-design.md](write-rule-design.md), "The rule").
 - Without `owner`, the path can be a pattern.
@@ -404,7 +403,7 @@ answers `bad_value` to a `register` in these cases:
 - The peer has a registration with this `reg`.
 - The peer owns the path with another registration.
 - `owner` with a pattern.
-- `handles`, `priority`, `on_lost`, `preempt`, `restore` or `refresh_ms` without `owner`.
+- `handles`, `priority`, `on_lost` or `refresh_ms` without `owner`.
 - `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
   `refresh_ms: 0`.
 - `check` or `apply` in `handles` in a datastore without a schema.
@@ -562,15 +561,11 @@ YAML list with `path`, `old` and `new` for each node, without tags.
   wins**: if P1 owns `/a` and P2 owns `/a/b`, then `/a/b/**` belongs to P2 and the rest of `/a`
   to P1.
   (Decided.)
-- Several providers may register as owner of the **same path**. The one with the highest priority among the
-  alive ones owns it, as DDS `OWNERSHIP` `EXCLUSIVE` does; the owner changes when an owner
-  with a higher priority registers, or when the owner is lost. (Decided; DDS behavior
-  taken from vendor documentation, not from the OMG text.)
-- An owner that a peer registers again after a loss, with `preempt: false`, waits behind each
-  other owner of its path ([preempt-design.md](preempt-design.md)).
-- Equal priorities: the owner that registered first keeps ownership; later ones queue behind
-  it in order and take over in that order when the owner is lost. (My call: the owner does not flap.
-  DDS breaks ties differently, by writer GUID as far as I know; not read in the OMG text.)
+- The peers of one group can register as owner of the **same path**. The peer of the group
+  that came first is active and owns the path. The others wait, and the next one by arrival
+  takes over when the active peer is lost. The priority does not choose the owner, and a peer
+  that comes back waits ([write-rule-design.md](write-rule-design.md), "Groups"). A peer of
+  another group at the same path is `denied`.
 - A write by a peer that does not own the node: the writer chooses with an option
   `reject` (the write fails with an error) or `ignore` (it is dropped, as DDS does).
   Default `reject`, because a silent drop hides mistakes. (Decided that it is optional; the
@@ -605,8 +600,8 @@ the same owner at the same time. (My call, after the comparison with DDS below: 
 reader decides with the writer's `lease_duration`, the specification was ambiguous about it
 (OMG issue DDS15-332), and readers can disagree for a moment.)
 
-When a peer is lost, each of its owner registrations is **released**: the owner with the next
-priority on the same path takes over, and if there is none the path has no owner. What happens to the data the
+When a peer is lost, each of its owner registrations is **released**: the next peer of its
+group takes over, and if there is none the path has no owner. What happens to the data the
 lost provider wrote is the option `on_lost` of the registration: `remove` (delete it, subscribers see
 deletes), `stale` (keep it and mark it as stale) or `keep` (keep it, as today). Default
 `stale`. (The default is my call.) A consumer learns of a mark in three ways: the message `stale` when
@@ -1191,7 +1186,7 @@ specifications (which are not in `docs/standards/`):
 
 | System | Used here for |
 |---|---|
-| DDS `OWNERSHIP`, `OWNERSHIP_STRENGTH`, liveliness | owners of one path ranked by priority (DDS: strength); losing ownership when liveliness is lost |
+| DDS `OWNERSHIP`, liveliness | one owner of a path at a time; losing ownership when liveliness is lost |
 | Zenoh `LinkUnicast`, `EndPoint` (`locator[#config]`) | channel properties (`is_streamed`, MTU, locators) and the address form with options |
 | NATS slow-consumer handling (`max_pending`, `write_deadline`) | a limit on a peer's send queue, the peer is disconnected when it is exceeded (see Backpressure) |
 | the original libydb (`docs/original-libydb.md`, section 1) | confirmation of requests only, wait events with parent and child counting for `sync` to many remotes, a latency allowance on relayed time outs |
@@ -1208,7 +1203,7 @@ specifications (which are not in `docs/standards/`):
 |---|---|
 | Hub holds merged state; providers own paths; consumers watch paths | owner |
 | The owner with the longest prefix wins | owner |
-| Owners of the same path allowed, ranked by priority (DDS style, where it is called strength) | owner |
+| Owners of the same path allowed for the peers of one group. The first peer is active. | owner (2026-12-23) |
 | Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
 | `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |

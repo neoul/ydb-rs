@@ -12,7 +12,6 @@ pub const YDBX_HANDLE_CHECK: u32 = 4;
 pub const YDBX_HANDLE_APPLY: u32 = 8;
 pub const YDBX_REG_LOCAL: u32 = 2;
 pub const YDBX_REG_NO_INITIAL: u32 = 4;
-pub const YDBX_REG_NO_PREEMPT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -168,8 +168,9 @@ pub(crate) struct Hub {
     run: String,
     /// The YANG library of the schemas (docs/yang-library-design.md).
     library: library::Library,
-    /// When the hub started.
-    started: Instant,
+    /// The peers of each group, in the order in which they came. The first one is the
+    /// active peer (docs/write-rule-design.md).
+    groups: HashMap<String, Vec<String>>,
     /// The messages that wait for the disk, with a thread that saves.
     hold: Option<Hold>,
     /// The connection and the id of the request of this step.
@@ -306,7 +307,7 @@ impl Hub {
             reqs: Requests::default(),
             dirty: HashSet::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
-            started: Instant::now(),
+            groups: HashMap::new(),
             hold: None,
             asked: None,
             lazy: false,
@@ -801,9 +802,13 @@ impl Hub {
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
         self.txn_peer_closed(&mut out, conn, now);
-        let before = self.holders_for(&peer);
-        self.txns.remove_peer(&peer);
+        let mut before = self.holders_for(&peer);
+        let with_paths = self.txns.remove_peer(&peer);
         let owner_regs = self.owner_regs.remove_peer(&peer);
+        let groups = owner_regs.iter().filter_map(|c| c.group.clone());
+        let groups = groups.chain(with_paths.into_iter().filter_map(|r| r.group));
+        let started = self.leaves(&peer, groups.collect::<Vec<_>>().into_iter());
+        before.extend(started);
         self.released(&mut out, owner_regs, now);
         self.tell_owners(&mut out, before, now);
         out

@@ -14,7 +14,8 @@ using ydbx::Request;
 using ydbx::RequestKind;
 using std::chrono::milliseconds;
 
-// An owner of /sys in `running` in its own thread, and what it got last.
+// An owner of a path in `running` in its own thread, and what it got last. One path has the
+// owners of one group only, so each owner of the test has a path of its own.
 struct Owner {
     Peer peer;
     std::uint64_t reg = 0;
@@ -36,8 +37,6 @@ struct Owner {
         r.handle_check = check;
         r.handle_apply = apply;
         r.more_paths = std::move(more);
-        // one path has the owners of one group only
-        r.group = "sys";
         reg = peer.register_("running", path, r);
         thread = std::thread([this] { run(); });
     }
@@ -105,12 +104,13 @@ int main() {
     ui.merge("running", "/sys/host", "r2");
 
     // An error of an applier is the error of the edit. The applier that applied before it
-    // gets a second apply, with the two contents the other way.
+    // gets a second apply, with the two contents the other way. The owner of a deeper path
+    // gets its part of the change, and the owner above gets the rest.
     {
-        Owner b(hub.addr, "cpp-refuse", false, true, -1);
+        Owner b(hub.addr, "cpp-refuse", false, true, -1, "/sys/note");
         b.refuse = true;
         try {
-            ui.merge("running", "/sys/host", "r3");
+            ui.merge("running", "/sys", "{host: r3, note: n3}");
             CHECK(false);
         } catch (const ydbx::Remote &e) {
             CHECK(e.code == "invalid");
@@ -128,26 +128,28 @@ int main() {
 
     // an owner that examines: its error ends the edit before an apply
     {
-        Owner c(hub.addr, "cpp-check", true, false);
+        Owner c(hub.addr, "cpp-check", true, false, 0, "/sys/note");
         c.refuse = true;
-        THROWS(ui.merge("running", "/sys/host", "r4"), ydbx::Remote, "invalid");
+        THROWS(ui.merge("running", "/sys", "{host: r4, note: n4}"), ydbx::Remote, "invalid");
         CHECK(c.checks == 1 && a.applies == 6);
         c.refuse = false;
-        ui.merge("running", "/sys/host", "r4");
+        ui.merge("running", "/sys", "{host: r4, note: n4}");
         CHECK(c.checks == 2 && c.applies == 0 && a.applies == 7);
-        CHECK(c.new_yaml() == a.new_yaml() && c.old_yaml() == a.old_yaml());
+        // each owner gets the content of its own path
+        CHECK(!c.old_yaml() && c.new_yaml()->find("n4") != std::string::npos);
+        CHECK(a.new_yaml()->find("host: r4") != std::string::npos);
+        CHECK(a.new_yaml()->find("note") == std::string::npos);
     }
 
     // An owner with more than one path, and with a pattern: it gets only the nodes that its
     // paths match and that change, in one event.
     {
         Owner m(hub.addr, "cpp-paths", false, true, 0, "/sys/host", {"/sys/note"});
-        Owner all(hub.addr, "cpp-pattern", false, true, 0, "/sys/*");
         ui.merge("running", "/sys", "{host: r40, note: n1}");
         CHECK(m.applies == 1 && m.last.contents.size() == 2);
         CHECK(m.last.contents[0].path == "/s:sys/host");
-        CHECK(m.last.contents[1].path == "/s:sys/note" && !m.last.contents[1].old_yaml);
-        CHECK(all.applies == 1 && all.last.contents.size() == 2);
+        CHECK(m.last.contents[1].path == "/s:sys/note");
+        CHECK(m.last.contents[1].old_yaml->find("n4") != std::string::npos);
         ui.merge("running", "/sys/host", "r4");
         CHECK(m.applies == 2 && m.last.contents.size() == 1);
         // two paths that can match one node
@@ -155,6 +157,13 @@ int main() {
         bad.handle_apply = true;
         bad.more_paths = {"/sys"};
         THROWS(ui.register_("running", "/sys/host", bad), ydbx::Remote, "bad_value");
+    }
+    {
+        Owner all(hub.addr, "cpp-pattern", false, true, 0, "/sys/*");
+        ui.merge("running", "/sys", "{host: r41, note: n2}");
+        CHECK(all.applies == 1 && all.last.contents.size() == 2);
+        ui.merge("running", "/sys/host", "r4");
+        CHECK(all.applies == 2 && all.last.contents.size() == 1);
     }
 
     // the time that the owners have
@@ -196,8 +205,6 @@ int main() {
     auto applier = ydbx::Registration::as_owner();
     applier.handle_apply = true;
     THROWS(ui.register_("main", "/sys", applier), ydbx::Remote, "bad_value");
-    // one path has the owners of one group only
-    applier.group = "sys";
 
     // An apply goes to the Callback of its registration. Without a Callback, the answer is
     // no_handler at once.
@@ -207,7 +214,7 @@ int main() {
         std::atomic<int> got{0};
         Request reg{RequestKind::Register};
         reg.datastore = "running";
-        reg.path = "/sys";
+        reg.path = "/sys/note";
         reg.registration = applier;
         reg.registration.priority = 5;
         std::atomic<bool> answer{true};
@@ -224,8 +231,8 @@ int main() {
                 usleep(10 * 1000);
             }
         });
-        ui.merge("running", "/sys/host", "r8");
-        CHECK(got == 1 && host_is(ui, "r8"));
+        ui.merge("running", "/sys/note", "n8");
+        CHECK(got == 1 && host_is(ui, "r7"));
         stop = true;
         serving.join();
     }
@@ -233,15 +240,15 @@ int main() {
         Peer n(hub.addr, "cpp-nobody");
         std::atomic<bool> stop{false};
         applier.priority = 5;
-        n.register_("running", "/sys", applier);
+        n.register_("running", "/sys/note", applier);
         std::thread serving([&] {
             while (!stop) {
                 n.serve();
                 usleep(10 * 1000);
             }
         });
-        THROWS(ui.merge("running", "/sys/host", "r9"), ydbx::Remote, "no_handler");
-        CHECK(host_is(ui, "r8"));
+        THROWS(ui.merge("running", "/sys/note", "n9"), ydbx::Remote, "no_handler");
+        CHECK(host_is(ui, "r7"));
         stop = true;
         serving.join();
     }

@@ -13,6 +13,13 @@ pub(super) struct Held {
     new: Option<String>,
 }
 
+impl Held {
+    /// True if the two are for the same path of the same datastore.
+    pub(super) fn same_place(&self, other: &Held) -> bool {
+        self.datastore == other.datastore && path::same_path(&self.path, &other.path)
+    }
+}
+
 impl Hub {
     /// Add the owner registration of an owner. With `waits`, the owner registration waits if
     /// another peer has a
@@ -39,6 +46,65 @@ impl Hub {
         Ok(vec![held])
     }
 
+    /// `peer` makes an owner registration with `group`. True if the registration waits: the
+    /// group has an active peer, and it is not `peer` (docs/write-rule-design.md). A peer
+    /// without a group is a group of its own.
+    pub(super) fn joins(&mut self, group: Option<&str>, peer: &str) -> bool {
+        let Some(group) = group else {
+            return false;
+        };
+        let peers = self.groups.entry(group.to_owned()).or_default();
+        if !peers.iter().any(|p| p == peer) {
+            peers.push(peer.to_owned());
+        }
+        peers[0] != peer
+    }
+
+    /// Owner registrations of `peer` with `groups` ended. A group that has no registration
+    /// of `peer` now loses the peer. If the peer was active, the peer of the group that came
+    /// first of the others is active: all its registrations of the group start. The answer
+    /// has the paths of these registrations, for [`Hub::tell_owners`].
+    pub(super) fn leaves(&mut self, peer: &str, groups: impl Iterator<Item = String>) -> Vec<Held> {
+        let mut told = Vec::new();
+        for group in groups {
+            let named = Some(group.as_str());
+            let fixed = self
+                .owner_regs
+                .of(peer)
+                .any(|c| c.group.as_deref() == named);
+            let with_paths = self.txns.of_peer(peer).any(|r| r.group.as_deref() == named);
+            let Some(peers) = self.groups.get_mut(&group) else {
+                continue;
+            };
+            let Some(at) = peers.iter().position(|p| p == peer) else {
+                continue;
+            };
+            if fixed || with_paths {
+                continue;
+            }
+            peers.remove(at);
+            let Some(next) = peers.first().cloned() else {
+                self.groups.remove(&group);
+                continue;
+            };
+            if at != 0 {
+                continue;
+            }
+            let starts = self.owner_regs.of(&next);
+            for c in starts.filter(|c| c.group.as_deref() == named) {
+                told.push(Held {
+                    datastore: c.datastore.clone(),
+                    owner: None,
+                    path: c.path.clone(),
+                    new: None,
+                });
+            }
+            self.owner_regs.start(&next, &group);
+            self.txns.start(&next, &group);
+        }
+        told
+    }
+
     /// The owner of the path of each owner registration of `peer`, before the owner registrations
     /// go away.
     pub(super) fn holders_for(&self, peer: &str) -> Vec<Held> {
@@ -55,10 +121,17 @@ impl Hub {
         .collect()
     }
 
-    /// Tell the providers whose state on a path changed (docs/preempt-design.md). A
+    /// Tell the providers whose state on a path changed (docs/write-rule-design.md). A
     /// provider is the owner of its path if the hub does not tell it another thing.
     pub(super) fn tell_owners(&mut self, out: &mut Vec<Out>, before: Vec<Held>, now: Instant) {
+        // a path is there one time
+        let mut places: Vec<Held> = Vec::new();
         for held in before {
+            if !places.iter().any(|p| p.same_place(&held)) {
+                places.push(held);
+            }
+        }
+        for held in places {
             let (datastore, path) = (&held.datastore, &held.path);
             let owner = self
                 .owner_regs
@@ -115,8 +188,10 @@ impl Hub {
             Code::BadValue,
             format!("`{path}` is not owned by this peer"),
         ))?;
+        let mut told = vec![held];
+        told.extend(self.leaves(peer, c.group.iter().cloned()));
         self.released(out, vec![c], now);
-        Ok(vec![held])
+        Ok(told)
     }
 
     /// Owner registrations were given up or lost: where nobody else owns the same path,
@@ -128,8 +203,13 @@ impl Hub {
         now: Instant,
     ) {
         for c in owner_regs {
-            if self.owner_regs.others_on(&c.datastore, &c.path) {
-                continue; // the next owner registration takes over, the data stays
+            // the next owner registration takes over, the data stays
+            let group = c
+                .group
+                .as_ref()
+                .is_some_and(|g| self.groups.contains_key(g));
+            if group || self.owner_regs.others_on(&c.datastore, &c.path) {
+                continue;
             }
             // `on_lost` is for the state of the owner. The configuration below its path is
             // not its data (docs/write-rule-design.md).

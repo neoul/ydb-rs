@@ -65,9 +65,9 @@ struct Own {
     path: String,
     priority: i64,
     on_lost: OnLost,
-    preempt: bool,
-    restore: bool,
     refresh_ms: Option<u64>,
+    /// The peers of a test that own one path are copies of one program.
+    group: Option<String>,
 }
 
 fn own(o: Own) -> Operation {
@@ -86,11 +86,8 @@ fn own(o: Own) -> Operation {
             OnLost::Remove => vec![LostMark::Remove],
             OnLost::Keep => vec![LostMark::Keep],
         },
-        preempt: o.preempt,
-        restore: o.restore,
         refresh_ms: o.refresh_ms,
-        // the peers of a test that own one path are copies of one program
-        group: Some("copies".into()),
+        group: o.group,
         initial: true,
         tags: true,
         schema: None,
@@ -122,8 +119,6 @@ fn watch(
         handles: vec![],
         priority: 0,
         on_lost: vec![],
-        preempt: true,
-        restore: false,
         refresh_ms: None,
         group: None,
         initial,
@@ -149,16 +144,8 @@ impl Sim {
             }],
             // the hub of a test is new, and the tests of an owner registration that waits need an
             // old one
-            preempt_grace_ms: 0,
             ..HubConfig::default()
         })
-    }
-
-    /// A hub that started a short time ago, with the time of `preempt_grace_ms`.
-    fn young(preempt_grace_ms: u64) -> Sim {
-        let mut cfg = Sim::new().hub.cfg.clone();
-        cfg.preempt_grace_ms = preempt_grace_ms;
-        Sim::with(cfg)
     }
 
     fn with(cfg: HubConfig) -> Sim {
@@ -336,41 +323,23 @@ impl Sim {
             path: path.into(),
             priority: prio,
             on_lost,
-            preempt: true,
-            restore: false,
             refresh_ms: None,
+            group: None,
         });
         self.ask(c, Some(id), op);
     }
 
-    /// The owner registration of a peer that connected again, on `/svc`. The hub accepts it.
-    fn again(&mut self, c: u64, prio: i64, preempt: bool) {
+    /// An owner registration of a copy of one program: the peers have one group.
+    fn add_copy(&mut self, c: u64, id: u64, path: &str, on_lost: OnLost) {
         let op = own(Own {
             datastore: "main".into(),
-            path: "/svc".into(),
-            priority: prio,
-            on_lost: OnLost::Stale,
-            preempt,
-            restore: true,
+            path: path.into(),
+            priority: 0,
+            on_lost,
             refresh_ms: None,
+            group: Some("copies".into()),
         });
-        self.ask(c, Some(1), op);
-        self.ack_owner(c, 1);
-    }
-
-    /// The first owner registration of a program on `/svc`. The hub accepts it.
-    fn first(&mut self, c: u64, prio: i64, preempt: bool) {
-        let op = own(Own {
-            datastore: "main".into(),
-            path: "/svc".into(),
-            priority: prio,
-            on_lost: OnLost::Stale,
-            preempt,
-            restore: false,
-            refresh_ms: None,
-        });
-        self.ask(c, Some(1), op);
-        self.ack_owner(c, 1);
+        self.ask(c, Some(id), op);
     }
 
     /// The hub accepted the owner registration `id`. The state of the owner registration comes
@@ -392,12 +361,6 @@ impl Sim {
         let first = self.take(c);
         self.ack_ok(c, id);
         self.inbox.get_mut(&c).unwrap().push_front(first);
-    }
-
-    /// The hub tells `c` that it is, or is not, the owner of `/svc`.
-    #[track_caller]
-    fn owner(&mut self, c: u64, owner: bool) {
-        self.owner_notice(c, "/svc", owner);
     }
 
     #[track_caller]
@@ -724,9 +687,8 @@ fn the_path_and_the_datastore_of_an_owner_must_be_valid() {
             path: "/a".into(),
             priority: 0,
             on_lost: OnLost::Stale,
-            preempt: true,
-            restore: false,
             refresh_ms: None,
+            group: None,
         }),
     );
     assert_eq!(s.ack_err(p, 3), Code::BadValue);
@@ -1091,35 +1053,6 @@ fn events_reach_subscribers_but_are_not_stored() {
 }
 
 #[test]
-fn a_higher_priority_takes_the_path_over_and_the_old_owner_is_refused() {
-    let mut s = Sim::new();
-    let (p1, _) = s.join("p1");
-    let (p2, _) = s.join("p2");
-    s.add_owner(p1, 1, "/a", 1, OnLost::Stale);
-    s.ack_ok(p1, 1);
-    s.add_owner(p2, 1, "/a", 1, OnLost::Stale);
-    s.ack_owner(p2, 1);
-    s.owner_notice(p2, "/a", false);
-    s.write(p2, Some(2), "/a", "x: 1");
-    assert_eq!(
-        s.ack_err(p2, 2),
-        Code::NotOwner,
-        "equal priority: the first keeps it"
-    );
-    // to change its priority, an owner registers again
-    s.ask(p2, Some(3), disown("main", "/a"));
-    s.ack_ok(p2, 3);
-    s.add_owner(p2, 3, "/a", 5, OnLost::Stale);
-    s.ack_ok(p2, 3);
-    s.owner_notice(p1, "/a", false);
-    s.none(p2);
-    s.write(p2, Some(4), "/a", "x: 1");
-    s.ack_ok(p2, 4);
-    s.write(p1, Some(2), "/a", "x: 2");
-    assert_eq!(s.ack_err(p1, 2), Code::NotOwner);
-}
-
-#[test]
 fn a_write_over_the_data_of_another_provider_is_refused() {
     let mut s = Sim::new();
     let (p1, _) = s.join("p1");
@@ -1186,9 +1119,9 @@ fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
     s.none(ui);
     let (q1, _) = s.join("q1");
     let (q2, _) = s.join("q2");
-    s.add_owner(q1, 1, "/k", 0, OnLost::Remove);
+    s.add_copy(q1, 1, "/k", OnLost::Remove);
     s.ack_ok(q1, 1);
-    s.add_owner(q2, 1, "/k", 0, OnLost::Remove);
+    s.add_copy(q2, 1, "/k", OnLost::Remove);
     s.ack_owner(q2, 1);
     s.owner_notice(q2, "/k", false);
     let (u2, _) = s.join("u2");
@@ -2537,153 +2470,6 @@ fn a_owner_of_a_third_peer_in_the_part_of_another_owner_is_kept_from_both() {
         false,
     );
     s.ack_ok(p3, 5);
-}
-
-// An owner registration that does not take the ownership back (docs/preempt-design.md).
-
-#[test]
-fn a_owner_made_again_without_preempt_waits_for_the_owner_that_is_alive() {
-    let mut s = Sim::new();
-    let (backup, _) = s.join("backup");
-    let (primary, _) = s.join("primary");
-    s.first(backup, 5, true);
-    s.again(primary, 10, false);
-    s.owner(primary, false);
-    assert!(s.owns(backup) && !s.owns(primary));
-    s.none(backup);
-    // the owner is lost: the owner registration that waits takes over
-    s.closed_conn(backup);
-    s.owner(primary, true);
-    assert!(s.owns(primary));
-    // the other one comes again with the lower priority
-    let (backup, _) = s.join("backup");
-    s.again(backup, 5, false);
-    s.owner(backup, false);
-    assert!(s.owns(primary) && !s.owns(backup));
-    s.none(primary);
-}
-
-#[test]
-fn a_owner_made_again_with_preempt_takes_the_ownership_by_its_priority() {
-    let mut s = Sim::new();
-    let (backup, _) = s.join("backup");
-    let (primary, _) = s.join("primary");
-    s.first(backup, 5, true);
-    s.again(primary, 10, true);
-    s.owner(backup, false);
-    assert!(s.owns(primary) && !s.owns(backup));
-    s.none(primary);
-}
-
-#[test]
-fn without_the_mark_of_a_restore_a_owner_follows_its_priority() {
-    let mut s = Sim::new();
-    let (backup, _) = s.join("backup");
-    let (primary, _) = s.join("primary");
-    s.first(backup, 5, true);
-    // `preempt: false` does nothing for the first owner registration of a program
-    s.first(primary, 10, false);
-    s.owner(backup, false);
-    assert!(s.owns(primary));
-    // a first owner registration with a lower priority learns that it is not the owner, and when it
-    // is
-    let (low, _) = s.join("low");
-    s.first(low, 1, true);
-    s.owner(low, false);
-    s.closed_conn(primary);
-    s.owner(backup, true);
-    s.none(low);
-    s.ask(backup, Some(2), disown("main", "/svc"));
-    s.ack_ok(backup, 2);
-    s.owner(low, true);
-    s.none(backup);
-}
-
-#[test]
-fn a_owner_that_waits_stays_behind_each_owner_that_does_not_wait() {
-    let mut s = Sim::new();
-    let (backup, _) = s.join("backup");
-    let (primary, _) = s.join("primary");
-    let (third, _) = s.join("third");
-    s.first(backup, 5, true);
-    s.again(primary, 10, false);
-    s.owner(primary, false);
-    // a first owner registration with a priority between the two takes the path from the owner
-    s.first(third, 7, true);
-    s.owner(backup, false);
-    assert!(s.owns(third) && !s.owns(primary));
-    s.none(primary);
-    // the owner registration that waits takes over when no other owner registration is the owner
-    s.closed_conn(third);
-    s.owner(backup, true);
-    s.closed_conn(backup);
-    s.owner(primary, true);
-    assert!(s.owns(primary));
-    // it does not wait again: a first owner registration with a lower priority stays behind it
-    let (low, _) = s.join("low");
-    s.first(low, 9, true);
-    s.owner(low, false);
-    assert!(s.owns(primary));
-}
-
-#[test]
-fn a_hub_that_started_a_short_time_ago_follows_the_priority_of_each_owner() {
-    // Each peer connects again after the hub starts. The order of the connections does
-    // not decide the owner then.
-    let mut s = Sim::young(500);
-    let (backup, _) = s.join("backup");
-    let (primary, _) = s.join("primary");
-    s.again(backup, 5, false);
-    s.none(backup);
-    s.again(primary, 10, false);
-    s.none(primary);
-    s.owner(backup, false);
-    assert!(s.owns(primary) && !s.owns(backup));
-}
-
-#[test]
-fn after_the_time_of_its_start_a_hub_lets_a_owner_wait() {
-    let mut s = Sim::young(500);
-    let (backup, _) = s.join("backup");
-    let (primary, _) = s.join("primary");
-    s.again(backup, 5, false);
-    s.advance(501);
-    s.again(primary, 10, false);
-    s.owner(primary, false);
-    assert!(s.owns(backup) && !s.owns(primary));
-    // the default is the time of 10 s
-    assert_eq!(HubConfig::default().preempt_grace_ms, 10_000);
-}
-
-#[test]
-fn the_first_owner_made_again_at_a_hub_without_owners_is_the_owner() {
-    let mut s = Sim::new();
-    let (backup, _) = s.join("backup");
-    let (primary, _) = s.join("primary");
-    s.again(backup, 5, false);
-    s.none(backup);
-    // the one that comes later waits, also with the higher priority
-    s.again(primary, 10, false);
-    s.owner(primary, false);
-    assert!(s.owns(backup) && !s.owns(primary));
-    // the rule is for the same path only: a longer path has its own owner
-    s.ask(
-        primary,
-        Some(3),
-        own(Own {
-            datastore: "main".into(),
-            path: "/svc/deep".into(),
-            priority: 0,
-            on_lost: OnLost::Stale,
-            preempt: false,
-            restore: true,
-            refresh_ms: None,
-        }),
-    );
-    s.ack_ok(primary, 3);
-    s.none(primary);
-    s.write(primary, Some(4), "/svc/deep/x", "1");
-    s.ack_ok(primary, 4);
 }
 
 /// The cost of an edit above the data of another owner, for docs/write-ownership-design.md:

@@ -71,7 +71,6 @@ fn sim_saved(change: impl FnOnce(&mut HubConfig), save: Option<std::path::PathBu
                 ..datastore("candidate", Some("d"))
             },
         ],
-        preempt_grace_ms: 0,
         ..HubConfig::default()
     };
     change(&mut cfg);
@@ -95,8 +94,6 @@ fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation
         handles: handles.to_vec(),
         priority: 0,
         on_lost: vec![],
-        preempt: true,
-        restore: false,
         refresh_ms: None,
         group: None,
         initial: true,
@@ -205,17 +202,9 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
         assert_eq!(s.ack_err(a, 8), Code::BadValue, "{text}");
         s.none(a);
     }
-    // An owner that applies can have the fields for its state: `on_lost`, `preempt` and
-    // `restore`.
+    // An owner that applies can have the field for its state: `on_lost`.
     let again = with(apply(), &|op| {
-        if let Operation::Register {
-            restore,
-            preempt,
-            on_lost,
-            ..
-        } = op
-        {
-            (*restore, *preempt) = (true, false);
+        if let Operation::Register { on_lost, .. } = op {
             *on_lost = vec![LostMark::Keep];
         }
     });
@@ -1356,11 +1345,6 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
                 *on_lost = vec![LostMark::Keep];
             }
         }),
-        with(two(), &|op| {
-            if let Operation::Register { preempt, .. } = op {
-                *preempt = false;
-            }
-        }),
         // a datastore that only the owner writes, and one without a schema
         with(two(), &|op| {
             if let Operation::Register { datastore, .. } = op {
@@ -1591,5 +1575,52 @@ fn an_owner_above_does_not_get_the_part_of_an_owner_that_does_not_apply() {
     let (_, new) = asked.contents();
     assert_eq!(new, Some(v("{port: [{id: 2, name: p2}]}")), "{asked:?}");
     s.says(ports, &asked, Ok(()));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn only_the_active_peer_of_a_group_examines_and_applies() {
+    let (mut s, ui) = base();
+    let in_group = |mut op: Operation| {
+        if let Operation::Register { group, .. } = &mut op {
+            *group = Some("g".into());
+        }
+        op
+    };
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.ask(a, Some(1), in_group(owner(1, "running", "/sys", APPLY)));
+    s.ack_ok(a, 1);
+    s.ask(b, Some(1), in_group(owner(1, "running", "/sys", APPLY)));
+    assert!(matches!(s.take(b), Message::Notify { .. }));
+    s.ack_ok(b, 1);
+    // an owner with paths waits too
+    s.ask(
+        b,
+        Some(2),
+        in_group(owner_of(2, &["/ports/port[name=*]"], APPLY)),
+    );
+    s.ack_ok(b, 2);
+    let edits = vec![
+        merge("/sys/mtu", "9000"),
+        merge("/ports/port[name=p1]", "{id: 1}"),
+    ];
+    s.ask(ui, Some(2), edit("running", edits.clone(), false));
+    let asked = s.asked_to(a, "apply");
+    s.none(b);
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+    // `b` is active after `a`, with all its registrations
+    s.closed_conn(a);
+    assert!(matches!(s.take(b), Message::Notify { .. }));
+    let edits = vec![
+        merge("/sys/mtu", "1400"),
+        merge("/ports/port[name=p2]", "{id: 2}"),
+    ];
+    s.ask(ui, Some(3), edit("running", edits, false));
+    let first = s.asked_to(b, "apply");
+    let second = s.asked_to(b, "apply");
+    s.says(b, &first, Ok(()));
+    s.says(b, &second, Ok(()));
     s.ack_ok(ui, 3);
 }

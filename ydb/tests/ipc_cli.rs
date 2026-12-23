@@ -378,7 +378,8 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--listen"],
         &["--lease-min", "soon"],
         &["--lease-min", "0"],
-        &["--preempt-grace", "soon"],
+        // a peer that comes back waits: the hub has no such time (docs/write-rule-design.md)
+        &["--preempt-grace", "0"],
         // the registrations say who writes, not a setting (docs/write-rule-design.md)
         &["--datastore", "a:write_permission=any"],
         &["--datastore", "a:schema=device"],
@@ -399,7 +400,7 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
     }
     assert!(run(&["--help"]).status.success());
     // an option with a good value starts the hub
-    let _h = hub(&d, &["--preempt-grace", "0", "--txn-timeout", "60000"]);
+    let _h = hub(&d, &["--txn-timeout", "60000"]);
     let o = run(&["--listen", &d.sock()]);
     assert!(!o.status.success(), "the address is taken");
 }

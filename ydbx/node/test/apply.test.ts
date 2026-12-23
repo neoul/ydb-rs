@@ -8,7 +8,8 @@ import { type Event, type Handle, Peer } from "../src/index.ts";
 import { refused } from "./data.test.ts";
 import { Hub } from "./hub.ts";
 
-// An owner of /sys in `running` that answers its checks and applies. It keeps what it got.
+// An owner of a path in `running` that answers its checks and applies. It keeps what it got.
+// One path has the owners of one group only, so each owner of a test has a path of its own.
 class Owner {
   peer!: Peer;
   reg = 0;
@@ -32,7 +33,6 @@ class Owner {
       handles,
       priority,
       morePaths,
-      group: "sys",
     });
     void owner.#serve();
     return owner;
@@ -88,11 +88,11 @@ test("an applier gets the old and the new content and their differences", async 
 test("an error of an applier is the error of the edit, and the others take it back", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  const a = await Owner.start(t, hub, "a", ["apply"]);
-  const b = await Owner.start(t, hub, "b", ["apply"], -1);
-  await ui.merge("running", "/sys/host", "r2");
+  const a = await Owner.start(t, hub, "a", ["apply"], 0, "/sys/host");
+  const b = await Owner.start(t, hub, "b", ["apply"], -1, "/sys/note");
+  await ui.merge("running", "/sys", "{host: r2, note: n2}");
   b.refuse = true;
-  await assert.rejects(ui.merge("running", "/sys/host", "r3"), (error: any) => {
+  await assert.rejects(ui.merge("running", "/sys", "{host: r3, note: n3}"), (error: any) => {
     assert.equal(error.code, "invalid");
     assert.match(error.message, /no such host/);
     return true;
@@ -100,7 +100,7 @@ test("an error of an applier is the error of the edit, and the others take it ba
   // a second apply, with the two contents the other way
   for (let k = 0; k < 500 && a.count("apply") < 3; k++) await sleep(10);
   assert.equal(a.count("apply"), 3);
-  assert.deepEqual([a.last.contents[0].old!.trim(), a.last.contents[0].new!.trim()], ["host: r3", "host: r2"]);
+  assert.deepEqual([a.last.contents[0].old!.trim(), a.last.contents[0].new!.trim()], ["r3", "r2"]);
   const d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new!.trim()], ["modified", "r3", "r2"]);
   assert.equal(b.count("apply"), 2);
@@ -111,20 +111,30 @@ test("an owner with paths gets only the nodes that change", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
   const two = await Owner.start(t, hub, "two", ["apply"], 0, "/sys/host", ["/sys/note"]);
-  const each = await Owner.start(t, hub, "each", ["apply"], 0, "/sys/*");
   await ui.merge("running", "/sys", "{host: r1, note: n1}");
-  for (const owner of [two, each]) {
-    const nodes = owner.last.contents.map((c) => [c.path, c.old, c.new!.trim()]);
-    assert.deepEqual(nodes, [
+  assert.deepEqual(
+    two.last.contents.map((c) => [c.path, c.old, c.new!.trim()]),
+    [
       ["/s:sys/host", null, "r1"],
       ["/s:sys/note", null, "n1"],
-    ]);
-  }
+    ],
+  );
   await ui.merge("running", "/sys/note", "n2");
   assert.equal(two.count("apply"), 2);
   assert.deepEqual(
     two.last.contents.map((c) => [c.path, c.old!.trim(), c.new!.trim()]),
     [["/s:sys/note", "n1", "n2"]],
+  );
+  // a pattern
+  await two.peer.unregister(two.reg);
+  const each = await Owner.start(t, hub, "each", ["apply"], 0, "/sys/*");
+  await ui.merge("running", "/sys", "{host: r3, note: n3}");
+  assert.deepEqual(
+    each.last.contents.map((c) => [c.path, c.old!.trim(), c.new!.trim()]),
+    [
+      ["/s:sys/host", "r1", "r3"],
+      ["/s:sys/note", "n2", "n3"],
+    ],
   );
   // two paths that can match one node
   await refused(
@@ -137,15 +147,18 @@ test("an owner with paths gets only the nodes that change", async (t) => {
 test("an owner that examines ends the edit before an apply", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  const a = await Owner.start(t, hub, "a", ["apply"]);
-  const c = await Owner.start(t, hub, "c", ["check"]);
+  const a = await Owner.start(t, hub, "a", ["apply"], 0, "/sys/host");
+  const c = await Owner.start(t, hub, "c", ["check"], 0, "/sys/note");
   c.refuse = true;
-  await refused(ui.merge("running", "/sys/host", "r1"), "remote", "invalid");
+  const both = "{host: r1, note: n1}";
+  await refused(ui.merge("running", "/sys", both), "remote", "invalid");
   assert.deepEqual([c.count("check"), a.count("apply")], [1, 0]);
   c.refuse = false;
-  await ui.merge("running", "/sys/host", "r1");
+  await ui.merge("running", "/sys", both);
   assert.deepEqual([c.count("check"), c.count("apply"), a.count("apply")], [2, 0, 1]);
-  assert.deepEqual([c.last.contents[0].old, c.last.contents[0].new], [a.last.contents[0].old, a.last.contents[0].new]);
+  // each owner gets the content of its own path
+  assert.deepEqual([c.last.contents[0].old, c.last.contents[0].new!.trim()], [null, "n1"]);
+  assert.deepEqual([a.last.contents[0].old, a.last.contents[0].new!.trim()], [null, "r1"]);
 });
 
 test("an edit and a commit take the time that the owners have", async (t) => {

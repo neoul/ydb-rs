@@ -30,8 +30,8 @@ pub(crate) struct OwnerReg {
     pub checks: bool,
     /// The owner applies a change.
     pub applies: bool,
-    /// The owner registration is behind each owner registration on its path that does not wait
-    /// (docs/preempt-design.md).
+    /// The peer is not the active peer of its group. The registration does nothing until
+    /// the peer is active (docs/write-rule-design.md).
     pub(crate) waits: bool,
     /// Order of owning, for equal priorities.
     pub(crate) seq: u64,
@@ -119,21 +119,27 @@ pub(crate) struct OwnerRegs {
 }
 
 impl OwnerRegs {
-    /// Add an owner registration. An owner registration with `waits` waits only if another peer has
-    /// an owner registration on the
-    /// path. The hub sets `seq`.
+    /// Add an owner registration. The hub sets `seq`.
     pub(crate) fn add(&mut self, mut owner_reg: OwnerReg) {
         self.next += 1;
-        owner_reg.waits = owner_reg.waits && self.others_on(&owner_reg.datastore, &owner_reg.path);
         owner_reg.seq = self.next;
         self.list.push(owner_reg);
     }
 
     /// The owner registration that is the owner of exactly this path, of the owner registrations on
-    /// it.
+    /// it. A registration that waits is not the owner.
     pub(crate) fn holder(&self, datastore: &str, path: &[String]) -> Option<&OwnerReg> {
         let on = |c: &&OwnerReg| c.datastore == datastore && same_path(&c.path, path);
-        self.list.iter().filter(on).max_by_key(|c| c.rank())
+        let all = self.list.iter().filter(on);
+        all.filter(|c| !c.waits).max_by_key(|c| c.rank())
+    }
+
+    /// The registrations of `peer` with the group `group` do not wait from now on.
+    pub(crate) fn start(&mut self, peer: &str, group: &str) {
+        let of = |c: &&mut OwnerReg| c.peer == peer && c.group.as_deref() == Some(group);
+        for c in self.list.iter_mut().filter(of) {
+            c.waits = false;
+        }
     }
 
     /// The number of the registration of the owner registration of `peer` on exactly this path.
@@ -169,22 +175,6 @@ impl OwnerRegs {
         self.list.iter().filter(move |c| c.peer == peer)
     }
 
-    /// An owner registration that is the owner of its path does not wait again.
-    fn settle(&mut self) {
-        let owners: Vec<usize> = (0..self.list.len())
-            .filter(|i| {
-                let c = &self.list[*i];
-                c.waits
-                    && self
-                        .holder(&c.datastore, &c.path)
-                        .is_some_and(|h| h.seq == c.seq)
-            })
-            .collect();
-        for i in owners {
-            self.list[i].waits = false;
-        }
-    }
-
     /// Drop one owner registration; true if it existed.
     pub(crate) fn remove(
         &mut self,
@@ -196,9 +186,7 @@ impl OwnerRegs {
             .list
             .iter()
             .position(|c| c.peer == peer && c.datastore == datastore && same_path(&c.path, path))?;
-        let gone = self.list.remove(i);
-        self.settle();
-        Some(gone)
+        Some(self.list.remove(i))
     }
 
     /// Drop every owner registration of a peer and return them.
@@ -207,7 +195,6 @@ impl OwnerRegs {
             .into_iter()
             .partition(|c| c.peer == peer);
         self.list = kept;
-        self.settle();
         gone
     }
 
@@ -292,7 +279,7 @@ impl OwnerRegs {
             // first
             let better = zones.nodes[at].best.is_none_or(|(rank, _)| c.rank() > rank);
             if better {
-                zones.nodes[at].best = Some((c.rank(), c.peer == peer));
+                zones.nodes[at].best = Some((c.rank(), c.peer == peer && !c.waits));
             }
         }
         // a node comes after its parent, so the last nodes are the deepest
@@ -332,6 +319,7 @@ impl OwnerRegs {
         self.list
             .iter()
             .filter(|c| c.datastore == datastore && (c.checks || c.applies) && near(c))
+            .filter(|c| !c.waits)
             .collect()
     }
 

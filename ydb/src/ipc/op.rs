@@ -225,8 +225,6 @@ pub(crate) enum Operation {
         handles: Vec<Handle>,
         priority: i64,
         on_lost: Vec<LostMark>,
-        preempt: bool,
-        restore: bool,
         refresh_ms: Option<u64>,
         /// The peers with the same group are copies of one program
         /// (docs/write-rule-design.md).
@@ -517,8 +515,6 @@ impl Operation {
                     handles: names(v, "handles", &HANDLES)?,
                     priority: signed(v, "priority")?.unwrap_or(0),
                     on_lost,
-                    preempt: flag(v, "preempt")?.unwrap_or(true),
-                    restore: flag(v, "restore")?.unwrap_or(false),
                     refresh_ms: opt_num(v, "refresh_ms")?,
                     group: opt_text(v, "group")?,
                     initial: flag(v, "initial")?.unwrap_or(true),
@@ -663,8 +659,6 @@ impl Operation {
                 handles,
                 priority,
                 on_lost,
-                preempt,
-                restore,
                 refresh_ms,
                 group,
                 initial,
@@ -690,12 +684,6 @@ impl Operation {
                 }
                 if !on_lost.is_empty() {
                     write_names(m, "on_lost", &LOST_MARKS, on_lost);
-                }
-                if !preempt {
-                    m.push(s("preempt", preempt));
-                }
-                if *restore {
-                    m.push(s("restore", restore));
                 }
                 if let Some(r) = refresh_ms {
                     m.push(s("refresh_ms", r));

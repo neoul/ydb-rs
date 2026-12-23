@@ -194,7 +194,7 @@ pub(crate) enum Notice {
         nodes: Option<Value>,
         more: bool,
     },
-    /// The state of the owner of a registration at its path (docs/preempt-design.md).
+    /// The state of the owner of a registration at its path (docs/write-rule-design.md).
     Owner {
         datastore: String,
         path: String,
@@ -827,9 +827,7 @@ mod tests {
             "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\n",
             "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\npriority: high\n",
             "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\non_lost: forget\n",
-            "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\npreempt: maybe\n",
             "type: request\nop: edit\ndatastore: main\nedits: []\nbefore: maybe\n",
-            "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\nrestore: 1\n",
             "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\nrefresh_ms: soon\n",
             "type: request\nid: 1\nop: get\ndatastore: main\npath: /a\ntimeout_ms: -1\n",
             "type: request\nop: refresh\ndatastore: main\npath: /a\ntimeout_ms: 5\n",
@@ -927,8 +925,6 @@ mod tests {
             handles: vec![Handle::Call, Handle::Refresh, Handle::Check, Handle::Apply],
             priority: -3,
             on_lost: vec![LostMark::Remove, LostMark::Refuse],
-            preempt: false,
-            restore: true,
             refresh_ms: Some(500),
             group: Some("ifd".into()),
             initial: false,
@@ -944,8 +940,6 @@ mod tests {
             handles: vec![],
             priority: 0,
             on_lost: vec![],
-            preempt: true,
-            restore: false,
             refresh_ms: None,
             group: None,
             initial: true,

@@ -348,6 +348,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **One peer of a group is active** (docs/write-rule-design.md). The peer that makes the
+  first registration with a `group` is active. The registrations of the other peers of the
+  group wait at each path. When the active peer is lost or ends its last registration of the
+  group, the peer that came next is active, and all its registrations of the group start.
+  `on_lost` applies when no peer of the group is left. `priority` does not choose the owner
+  of a path. It gives only the order of `apply`. A peer that comes back waits. Two programs
+  that are not copies cannot examine and apply the same path: each owns a path of its own.
+
 - **A change goes to the owner of the node that changes** (docs/write-rule-design.md). The
   content of `check` and `apply` for an owner does not have the parts below its node that a
   peer of another group owns. An owner whose own part stays gets no request. Before, each
@@ -524,6 +532,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Unresolved`, `Conformance`, ...).
 
 ### Removed
+
+- **The fields `preempt` and `restore` of `register`, and `yhub --preempt-grace`**
+  (docs/write-rule-design.md). `Registration::preempt` of `Peer`,
+  `HubOptions::preempt_grace_ms`, `YDBX_REG_NO_PREEMPT` of libydbx, `Registration::preempt`
+  of C++, `preempt=` of Python, `Registration.NoPreempt` of Go and `preempt` of Node are
+  gone. The document `docs/preempt-design.md` is gone.
 
 - **The setting `write_permission` of a datastore** (docs/write-rule-design.md). `yhub -D`
   refuses the key. The message `welcome`, `DatastoreInfo` of `Peer`, `ydbx_datastore` of

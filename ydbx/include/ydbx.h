@@ -39,10 +39,6 @@ extern "C" {
 /* flags of a registration */
 #define YDBX_REG_LOCAL 2u      /* a subscriber keeps the data in the peer, for ydbx_read */
 #define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now (not with YDBX_REG_LOCAL) */
-/* The owner that the peer registers again after a loss does not take the path from an owner
- * that is alive. The flag is only about a registration that the peer makes again. A hub that
- * started a short time ago (10 s, its option preempt_grace_ms) follows the priority. */
-#define YDBX_REG_NO_PREEMPT 8u
 
 typedef struct ydbx_peer ydbx_peer;
 
@@ -69,7 +65,7 @@ typedef struct ydbx_registration {
     /* An owner: what the hub does with the data when the owner is lost. "stale", "remove",
      * "keep", or NULL for "stale". */
     const char *on_lost;
-    uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_LOCAL, YDBX_REG_NO_PREEMPT */
+    uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_LOCAL */
     /* With YDBX_HANDLE_REFRESH: a get asks the owner for fresh data at most once in this
      * time (docs/pull-read-design.md). An owner with YDBX_HANDLE_REFRESH must give it: with
      * 0 the hub answers bad_value. */

@@ -489,10 +489,6 @@ pub struct HubOptions {
     pub lease_max_ms: u64,
     /// The hub pings a peer it has sent nothing to for this long.
     pub heartbeat_ms: u64,
-    /// For this time after its start, the hub follows the priority of each owner registration: an
-    /// owner registration
-    /// with `preempt: false` does not wait. 0: no such time.
-    pub preempt_grace_ms: u64,
     /// The shortest time between two refreshes of a path for a `get`
     /// (docs/pull-read-design.md). 100 by default.
     pub refresh_min_ms: u64,
@@ -534,7 +530,6 @@ impl Default for HubOptions {
             lease_min_ms: d.lease_min_ms,
             lease_max_ms: d.lease_max_ms,
             heartbeat_ms: d.heartbeat_ms,
-            preempt_grace_ms: d.preempt_grace_ms,
             refresh_min_ms: d.refresh_min_ms,
             txn_timeout_ms: d.txn_timeout_ms,
             max_frame: d.max_frame,
@@ -628,7 +623,6 @@ impl HubServer {
             lease_min_ms: opts.lease_min_ms,
             lease_max_ms: opts.lease_max_ms,
             heartbeat_ms: opts.heartbeat_ms,
-            preempt_grace_ms: opts.preempt_grace_ms,
             refresh_min_ms: opts.refresh_min_ms,
             txn_timeout_ms: opts.txn_timeout_ms,
             max_frame: opts.max_frame,

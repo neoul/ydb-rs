@@ -483,9 +483,6 @@ pub(crate) struct HubConfig {
     pub lease_min_ms: u64,
     pub lease_max_ms: u64,
     pub heartbeat_ms: u64,
-    /// For this time after its start, the hub does not let an owner registration wait
-    /// (docs/preempt-design.md).
-    pub preempt_grace_ms: u64,
     /// The shortest time between two refreshes of a path (docs/pull-read-design.md).
     pub refresh_min_ms: u64,
     /// How long the owners have to examine and apply a change, if the request gives no
@@ -506,7 +503,6 @@ impl Default for HubConfig {
             lease_min_ms: 1_000,
             lease_max_ms: 60_000,
             heartbeat_ms: 3_000,
-            preempt_grace_ms: 10_000,
             refresh_min_ms: 100,
             txn_timeout_ms: 4_000,
             max_frame: STANDARD_MAX_FRAME,

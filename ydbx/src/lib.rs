@@ -383,7 +383,7 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
     if r.handles & !known != 0 {
         return Err(invalid(format!("unknown `handles` {}", r.handles)));
     }
-    if r.flags & !(YDBX_REG_LOCAL | YDBX_REG_NO_INITIAL | YDBX_REG_NO_PREEMPT) != 0 {
+    if r.flags & !(YDBX_REG_LOCAL | YDBX_REG_NO_INITIAL) != 0 {
         return Err(invalid(format!("unknown `flags` {}", r.flags)));
     }
     let mut handles = Vec::new();
@@ -413,7 +413,6 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
         more_paths,
         priority: r.priority,
         on_lost,
-        preempt: r.flags & YDBX_REG_NO_PREEMPT == 0,
         refresh: (r.refresh_ms > 0).then(|| Duration::from_millis(r.refresh_ms)),
         initial: r.flags & YDBX_REG_NO_INITIAL == 0,
         local: r.flags & YDBX_REG_LOCAL != 0,

@@ -13,9 +13,8 @@ impl Sim {
             path: path.into(),
             priority: prio,
             on_lost: OnLost::Stale,
-            preempt: true,
-            restore: false,
             refresh_ms: Some(refresh_ms),
+            group: None,
         });
         self.ask(c, Some(1), op);
         self.ack_owner(c, 1);
@@ -261,10 +260,20 @@ fn a_get_asks_each_owner_below_it_and_waits_for_all() {
 fn a_owner_that_is_not_the_owner_is_not_asked() {
     let mut s = Sim::new();
     let (hi, _) = s.join("hi");
-    s.add_owner(hi, 1, "/if", 5, OnLost::Stale);
+    s.add_copy(hi, 1, "/if", OnLost::Stale);
     s.ack_owner(hi, 1);
+    // a copy of the program that waits
     let (lo, _) = s.join("lo");
-    s.own_refresh(lo, "/if", 1, 1000);
+    let op = own(Own {
+        datastore: "main".into(),
+        path: "/if".into(),
+        priority: 1,
+        on_lost: OnLost::Stale,
+        refresh_ms: Some(1000),
+        group: Some("copies".into()),
+    });
+    s.ask(lo, Some(1), op);
+    s.ack_owner(lo, 1);
     s.owner_notice(lo, "/if", false);
     let (c, _) = s.join("reader");
     s.get(c, 7, "/if", None);
@@ -301,9 +310,8 @@ fn a_owner_with_refresh_ms_zero_is_refused() {
         path: "/if".into(),
         priority: 0,
         on_lost: OnLost::Stale,
-        preempt: true,
-        restore: false,
         refresh_ms: Some(0),
+        group: None,
     });
     s.ask(p, Some(1), op);
     assert_eq!(s.ack_err(p, 1), Code::BadValue);

@@ -78,9 +78,9 @@ func invalid(message string) error { return &Error{Kind: ErrInvalid, Message: me
 
 // Options of Connect. The zero value gives the defaults.
 type Options struct {
-	Lease                  time.Duration // 0: the hub decides
-	ConnectTimeout         time.Duration // 0: 5 s
-	MaxFrame               int           // 0: 16 MiB
+	Lease          time.Duration // 0: the hub decides
+	ConnectTimeout time.Duration // 0: 5 s
+	MaxFrame       int           // 0: 16 MiB
 	// Reconnect makes the peer connect again after the connection is lost. It registers
 	// again, and writes the data of its owners again from its local data.
 	// Events gives Lost and Connected, and stays open.
@@ -153,12 +153,8 @@ type Registration struct {
 	Owner bool
 	// Handles lists the requests that an owner answers.
 	Handles  []Handle
-	Priority int64  // of the owners of a path, the higher priority owns the data
+	Priority int64  // the order of apply between the owners of one change: higher is first
 	OnLost   OnLost // the zero value is OnLostStale
-	// NoPreempt: the owner that the peer registers again after a loss does not take the path
-	// from an owner that is alive. An event of the kind Owner tells the state. A hub that
-	// started a short time ago follows the priority (YDBX_REG_NO_PREEMPT of ydbx.h).
-	NoPreempt bool
 	// Refresh is for HandleRefresh: a get asks the owner for fresh data at most once in this
 	// time (docs/pull-read-design.md). An owner with HandleRefresh must give it. A time
 	// below 1 ms is 1 ms.
@@ -198,9 +194,6 @@ func (r Registration) c(s *cstrings) (*C.ydbx_registration, error) {
 	}
 	if r.NoInitial {
 		c.flags |= C.YDBX_REG_NO_INITIAL
-	}
-	if r.NoPreempt {
-		c.flags |= C.YDBX_REG_NO_PREEMPT
 	}
 	c.refresh_ms = C.uint64_t(refreshMs(r.Refresh))
 	if n := len(r.MorePaths); n > 0 {
@@ -586,8 +579,8 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				From:    C.GoString(e.from), Datastore: C.GoString(e.datastore),
 				Path: C.GoString(e.path), YAML: C.GoString(e.yaml), HasYAML: e.yaml != nil,
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
-				State: OwnerState(e.state),
-				More:  e.more != 0,
+				State:    OwnerState(e.state),
+				More:     e.more != 0,
 				Contents: contentsOf(e), Changes: deltasOf(e),
 			})
 		}
@@ -663,7 +656,7 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 		summary := PeerSummary{
 			ID: C.GoString(q.id), Name: C.GoString(q.name),
 			Transport: C.GoString(q.transport),
-			Info: map[string]string{},
+			Info:      map[string]string{},
 		}
 		for _, pair := range unsafe.Slice(q.info, q.info_count) {
 			summary.Info[C.GoString(pair.name)] = C.GoString(pair.value)
@@ -1075,7 +1068,7 @@ func (p *Peer) Datastores() ([]Datastore, error) {
 		defer C.ydbx_datastores_free(out)
 		for _, d := range unsafe.Slice(out.items, out.count) {
 			list = append(list, Datastore{
-				Name: C.GoString(d.name),
+				Name:   C.GoString(d.name),
 				Schema: C.GoString(d.schema), Content: C.GoString(d.content),
 				ConfigFrom: C.GoString(d.config_from), MessageDefaults: C.GoString(d.message_defaults),
 				CommitTo: C.GoString(d.commit_to),

@@ -51,7 +51,6 @@ impl Hub {
                 config("candidate", Some("running")),
             ],
             // a test starts the hub again and needs an owner registration that waits at once
-            preempt_grace_ms: 0,
             ..HubOptions::default()
         })
         .unwrap();

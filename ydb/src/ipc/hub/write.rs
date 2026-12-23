@@ -43,7 +43,12 @@ impl Hub {
         path: &[String],
         payload: Option<&Value>,
     ) -> Option<(String, Option<String>)> {
-        let owner = |p: &[String]| self.owner_regs.owner(datastore, p).map(|o| o.peer.clone());
+        // An owner registration that waits is of no peer: no peer has an empty id.
+        let writer = |o: &owner_regs::OwnerReg| match o.waits {
+            true => String::new(),
+            false => o.peer.clone(),
+        };
+        let owner = |p: &[String]| self.owner_regs.owner(datastore, p).map(writer);
         let Some(schema) = self.schema_for(datastore) else {
             return owner(path).map(|o| (path::to_string(path), Some(o)));
         };

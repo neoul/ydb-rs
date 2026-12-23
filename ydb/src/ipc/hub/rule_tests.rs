@@ -43,7 +43,6 @@ fn sim() -> Sim {
     schemas.sets.insert("w".into(), std::sync::Arc::new(set));
     let cfg = HubConfig {
         datastores: vec![datastore("main", Some("w")), datastore("plain", None)],
-        preempt_grace_ms: 0,
         ..HubConfig::default()
     };
     let mut s = Sim::with(HubConfig::default());
@@ -61,8 +60,6 @@ fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation
         handles: handles.to_vec(),
         priority: 0,
         on_lost: vec![],
-        preempt: true,
-        restore: false,
         refresh_ms: None,
         group: None,
         initial: true,

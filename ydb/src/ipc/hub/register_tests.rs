@@ -14,8 +14,6 @@ fn reg(n: u64, path: &str, roles: &[RegRole]) -> Operation {
         handles: vec![],
         priority: 0,
         on_lost: vec![],
-        preempt: true,
-        restore: false,
         refresh_ms: None,
         group: None,
         initial: true,
@@ -30,8 +28,6 @@ fn with(mut op: Operation, change: impl FnOnce(&mut Fields)) -> Operation {
         handles,
         priority,
         on_lost,
-        preempt,
-        restore,
         refresh_ms,
         group,
         initial,
@@ -43,8 +39,6 @@ fn with(mut op: Operation, change: impl FnOnce(&mut Fields)) -> Operation {
             handles: vec![],
             priority: 0,
             on_lost: vec![],
-            preempt: true,
-            restore: false,
             refresh_ms: None,
             initial: true,
             datastore: "main".into(),
@@ -52,7 +46,7 @@ fn with(mut op: Operation, change: impl FnOnce(&mut Fields)) -> Operation {
         };
         change(&mut f);
         (*handles, *priority, *on_lost) = (f.handles, f.priority, f.on_lost);
-        (*preempt, *restore, *refresh_ms) = (f.preempt, f.restore, f.refresh_ms);
+        *refresh_ms = f.refresh_ms;
         (*initial, *datastore, *group) = (f.initial, f.datastore, f.group);
     }
     op
@@ -62,8 +56,6 @@ struct Fields {
     handles: Vec<Handle>,
     priority: i64,
     on_lost: Vec<LostMark>,
-    preempt: bool,
-    restore: bool,
     refresh_ms: Option<u64>,
     initial: bool,
     datastore: String,
@@ -210,8 +202,6 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         with(reg(2, "/a", SUBSCRIBER), |f| {
             f.on_lost = vec![LostMark::Keep]
         }),
-        with(reg(2, "/a", SUBSCRIBER), |f| f.preempt = false),
-        with(reg(2, "/a", SUBSCRIBER), |f| f.restore = true),
         with(reg(2, "/a", SUBSCRIBER), |f| f.refresh_ms = Some(5)),
         // `check` and `apply` need a schema
         with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Check]),
@@ -659,4 +649,138 @@ fn an_owner_of_another_group_takes_a_deeper_path_and_the_path_of_no_group() {
     // a peer without a group is a group of its own
     s.ask(a, Some(3), in_group(3, "/other", None));
     assert_eq!(s.ack_err(a, 3), Code::Denied);
+}
+
+/// True if the hub accepts a write of `c` at `path`.
+fn writes(s: &mut Sim, c: u64, path: &str) -> bool {
+    s.write(c, Some(90), path, "1");
+    match s.take(c) {
+        Message::Reply { reply, .. } => reply.result.is_ok(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The next message for `c`: a notice `owner`. It gives the path and the state.
+#[track_caller]
+fn told(s: &mut Sim, c: u64) -> (String, OwnerState) {
+    match s.take(c) {
+        Message::Notify {
+            notice: Notice::Owner { path, state, .. },
+            ..
+        } => (path, state),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A hub with the peers `a` and `b` of the group `g`. `a` owns `/x`, and `b` came later with
+/// `/y` and `/x`.
+fn two_of_a_group() -> (Sim, u64, u64) {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.ask(a, Some(1), in_group(1, "/x", Some("g")));
+    s.ack_ok(a, 1);
+    for (n, path) in [(1, "/y"), (2, "/x")] {
+        s.ask(b, Some(n), in_group(n, path, Some("g")));
+        assert_eq!(told(&mut s, b), (path.to_owned(), OwnerState::Waiting));
+        s.ack_ok(b, n);
+    }
+    (s, a, b)
+}
+
+#[test]
+fn the_first_peer_of_a_group_is_active_and_the_others_wait_at_each_path() {
+    let (mut s, a, b) = two_of_a_group();
+    assert!(writes(&mut s, a, "/x/v"));
+    // `b` waits at `/y` too, where no other peer has a registration
+    assert!(!writes(&mut s, b, "/x/v"));
+    assert!(!writes(&mut s, b, "/y/v"));
+    // and no other peer writes there
+    assert!(!writes(&mut s, a, "/y/v"));
+}
+
+#[test]
+fn a_higher_priority_does_not_make_a_peer_of_a_group_active() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.ask(a, Some(1), in_group(1, "/x", Some("g")));
+    s.ack_ok(a, 1);
+    let high = with(reg(1, "/x", OWNER), |f| {
+        f.group = Some("g".into());
+        f.priority = 9;
+    });
+    s.ask(b, Some(1), high);
+    assert_eq!(told(&mut s, b), ("/x".to_owned(), OwnerState::Waiting));
+    s.ack_ok(b, 1);
+    s.none(a);
+    assert!(writes(&mut s, a, "/x/v"));
+    assert!(!writes(&mut s, b, "/x/v"));
+}
+
+#[test]
+fn the_next_peer_of_a_group_is_active_when_the_active_peer_is_lost() {
+    let (mut s, a, b) = two_of_a_group();
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), in_group(1, "/x", Some("g")));
+    assert_eq!(told(&mut s, c).1, OwnerState::Waiting);
+    s.ack_ok(c, 1);
+    assert!(writes(&mut s, a, "/x/v"));
+    s.closed_conn(a);
+    // all the registrations of `b` start at the same time
+    let mut started = [told(&mut s, b), told(&mut s, b)];
+    started.sort_by(|x, y| x.0.cmp(&y.0));
+    let first = |path: &str| (path.to_owned(), OwnerState::First);
+    assert_eq!(started, [first("/x"), first("/y")]);
+    s.none(b);
+    s.none(c);
+    assert!(writes(&mut s, b, "/x/v") && writes(&mut s, b, "/y/v"));
+    assert!(!writes(&mut s, c, "/x/v"));
+    // the data of the peer that was lost is not stale: the group has a peer
+    get(&mut s, c, 5, "main", "/x");
+    let (_, stale) = content(&mut s, c);
+    assert_eq!(stale, Vec::<String>::new());
+}
+
+#[test]
+fn on_lost_is_for_the_last_peer_of_a_group() {
+    let (mut s, a, b) = two_of_a_group();
+    let (ui, _) = s.join("ui");
+    assert!(writes(&mut s, a, "/x/v"));
+    s.closed_conn(a);
+    told(&mut s, b);
+    told(&mut s, b);
+    s.closed_conn(b);
+    get(&mut s, ui, 5, "main", "/x");
+    let (_, stale) = content(&mut s, ui);
+    assert_eq!(stale, ["/x"]);
+}
+
+#[test]
+fn a_peer_that_ends_its_registrations_of_a_group_and_comes_back_waits() {
+    let (mut s, a, b) = two_of_a_group();
+    s.ask(a, Some(2), Operation::Unregister { reg: 1 });
+    s.ack_ok(a, 2);
+    let mut started = [told(&mut s, b), told(&mut s, b)];
+    started.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(started[0], ("/x".to_owned(), OwnerState::First));
+    assert!(writes(&mut s, b, "/x/v"));
+    // `a` comes back: it does not take the group back
+    s.ask(a, Some(3), in_group(3, "/x", Some("g")));
+    assert_eq!(told(&mut s, a), ("/x".to_owned(), OwnerState::Waiting));
+    s.ack_ok(a, 3);
+    assert!(!writes(&mut s, a, "/x/v"));
+    assert!(writes(&mut s, b, "/x/v"));
+}
+
+#[test]
+fn a_peer_with_a_registration_left_in_the_group_stays_active() {
+    let (mut s, a, b) = two_of_a_group();
+    s.ask(a, Some(2), in_group(2, "/z", Some("g")));
+    s.ack_ok(a, 2);
+    s.ask(a, Some(3), Operation::Unregister { reg: 1 });
+    s.ack_ok(a, 3);
+    s.none(b);
+    assert!(writes(&mut s, a, "/z/v"));
+    assert!(!writes(&mut s, b, "/y/v"));
 }

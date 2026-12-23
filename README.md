@@ -325,7 +325,7 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 
 - **provider의 오류 상세**: provider가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
 - **callback**: C API는 `ydbx_serve`로, C++ header는 `Peer::serve`로 요청마다 callback을 부릅니다. Python package에는 아직 callback이 없고, blocking `ydbx_register`는 callback을 받지 않습니다([docs/callback-design.md](docs/callback-design.md)).
-- **register**: `on_lost`의 `refuse`는 아직 없고 hub가 `bad_value`로 거절합니다. `call`·`refresh`와 state 쓰기는 path에서 `priority`가 가장 높은 owner 하나만 맡습니다.
+- **register**: `on_lost`의 `refuse`는 아직 없고 hub가 `bad_value`로 거절합니다. 같은 `group`의 peer 가운데 먼저 등록한 peer 하나가 active이고, `call`·`refresh`·`check`·`apply`와 state 쓰기는 active peer만 맡습니다. group 안에서 선호하는 active peer를 정하는 순위는 아직 없습니다([docs/write-rule-design.md](docs/write-rule-design.md)).
 - **transaction**: schema가 있는 datastore에서 `edit`·`commit`은 path의 owner에게 `check`·`apply`를 path의 old·new content와 함께 보내고, 실패하면 old와 new를 바꾼 `apply`를 다시 보냅니다. owner 등록 하나에 path 여러 개와 pattern을 주면 그 node 가운데 바뀐 것만 받습니다. pattern owner의 state 쓰기와 `refresh`(결정됨), 여러 message로 나눠 보내기, owner가 다시 접속한 뒤의 재적용, stub tool은 아직 없습니다([docs/transaction-design.md](docs/transaction-design.md)의 "Remaining work").
 - **register의 library**: library가 등록한 함수로 role을 정하는 기능도 없습니다([docs/register-design.md](docs/register-design.md)의 "Remaining work").
 - **pull on read**: `handles`에 `refresh`를 넣은 owner에게 `get` 때 최신 값을 요청합니다(간격은 `refresh_ms`). 구독의 initial 내용은 refresh를 일으키지 않고, hub가 다시 시작하면 guard 시간을 잊습니다([docs/pull-read-design.md](docs/pull-read-design.md)).

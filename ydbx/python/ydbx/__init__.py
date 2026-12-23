@@ -182,7 +182,7 @@ _HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH,
             "check": _abi.HANDLE_CHECK, "apply": _abi.HANDLE_APPLY}
 
 
-def _registration(subscriber, owner, handles, priority, on_lost, preempt, refresh, initial,
+def _registration(subscriber, owner, handles, priority, on_lost, refresh, initial,
                   local, more_paths=(), group=None):
     """The `ydbx_registration` of the arguments of `Peer.register`."""
     if on_lost not in _ON_LOST:
@@ -199,8 +199,7 @@ def _registration(subscriber, owner, handles, priority, on_lost, preempt, refres
     registration = _abi.ydbx_registration(
         (_abi.ROLE_SUBSCRIBER if subscriber else 0) | (_abi.ROLE_OWNER if owner else 0),
         bits, priority, _bytes(on_lost),
-        (_abi.REG_LOCAL if local else 0) | (0 if initial else _abi.REG_NO_INITIAL)
-        | (0 if preempt else _abi.REG_NO_PREEMPT),
+        (_abi.REG_LOCAL if local else 0) | (0 if initial else _abi.REG_NO_INITIAL),
         # a time below 1 ms is 1 ms, and not 0, which is no time
         0 if not refresh else max(1, _milliseconds(refresh)))
     paths = [_bytes(p) for p in more_paths]
@@ -399,7 +398,7 @@ class Peer:
                             _peers, _bytes(name))
 
     def register(self, datastore, path, *, subscriber=False, owner=False, handles=(),
-                 priority=0, on_lost="stale", preempt=True, refresh=None, initial=True,
+                 priority=0, on_lost="stale", refresh=None, initial=True,
                  local=False, more_paths=(), group=None):
         """Say what the peer does at `path` (docs/register-design.md). The number that
         comes back tags the events of the registration, and `unregister` takes it.
@@ -409,23 +408,22 @@ class Peer:
         asks the peer for fresh data first, at most once in `refresh` seconds (an owner
         with `"refresh"` must give the time): an event of
         kind `"refresh"` asks, then write the data and answer with `respond(event)`.
-        `on_lost` says what the hub does with the data of a lost owner. With
-        `preempt=False`, the owner that the peer registers again after a loss does not
-        take the path from an owner that is alive. An event of kind `"owner"` tells the
-        state.
+        `on_lost` says what the hub does with the data of a lost owner. An event of kind
+        `"owner"` tells the state of the owner.
 
         An owner that only has `"call"`, `"check"` or `"apply"` can have `more_paths`, and
         `[key=*]` and `*` in a path. It gets only the nodes that its paths match and that
         change.
 
         The owners with the same `group` are copies of one program. One path has the
-        owners of one group only. Without `group`, the peer is a group of its own.
+        owners of one group only. The peer of a group that came first is active, and the
+        others wait. Without `group`, the peer is a group of its own.
 
         With `subscriber`, the peer gets what changes at `path`, which can be a pattern.
         With `initial`, the content of now comes first. With `local`, the peer also keeps
         what the pattern matches, for `read()`."""
         registration = _registration(subscriber, owner, handles, priority, on_lost,
-                                     preempt, refresh, initial, local, more_paths, group)
+                                     refresh, initial, local, more_paths, group)
         reg = ctypes.c_uint64()
         self._call(lib.ydbx_register, _bytes(datastore), _bytes(path),
                    ctypes.byref(registration), ctypes.byref(reg))
@@ -514,7 +512,7 @@ class Peer:
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               subscriber=False, owner=False, handles=(), priority=0, on_lost="stale",
               changes=(), if_version=None, ignore_not_owner=False, initial=True,
-              local=False, reg=0, timeout=None, preempt=True, refresh=None):
+              local=False, reg=0, timeout=None, refresh=None):
         """Send a request and return its id at once. `kind` is the name of a method
         (`"get"`, `"call"`, `"register"`, ...). The reply is an event of kind `"reply"`
         from `poll()`. The id of a `"register"` request is the number of the
@@ -531,7 +529,7 @@ class Peer:
         request.name = _bytes(name)
         if kind == "register":
             registration = _registration(subscriber, owner, handles, priority, on_lost,
-                                         preempt, refresh, initial, local)
+                                         refresh, initial, local)
             request.registration = ctypes.pointer(registration)
         request.changes = array
         request.change_count = len(changes)

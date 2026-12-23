@@ -34,8 +34,6 @@ impl Hub {
             handles,
             priority,
             on_lost,
-            preempt,
-            restore,
             refresh_ms,
             group,
             initial,
@@ -55,7 +53,7 @@ impl Hub {
             let checked = match known {
                 true => Err(bad(format!("registration {reg} exists"))),
                 false => {
-                    let state = !on_lost.is_empty() || refresh_ms.is_some() || !preempt;
+                    let state = !on_lost.is_empty() || refresh_ms.is_some();
                     let all = std::iter::once(&path).chain(&more_paths);
                     let made = self.paths_reg(
                         peer, reg, &datastore, all, &roles, &handles, priority, state,
@@ -67,7 +65,8 @@ impl Hub {
                     })
                 }
             };
-            let result = checked.map(|r| {
+            let result = checked.map(|mut r| {
+                r.waits = self.joins(r.group.as_deref(), peer);
                 self.txns.add(r);
                 None
             });
@@ -86,9 +85,9 @@ impl Hub {
             };
             if !owner {
                 let none = handles.is_empty() && on_lost.is_empty() && refresh_ms.is_none();
-                if !none || priority != 0 || !preempt || restore {
-                    let m = "`handles`, `priority`, `on_lost`, `preempt`, `restore` and \
-                             `refresh_ms` are for the role `owner`";
+                if !none || priority != 0 {
+                    let m = "`handles`, `priority`, `on_lost` and `refresh_ms` are for the \
+                             role `owner`";
                     return Err(bad(m));
                 }
                 return Ok((sub, None));
@@ -128,12 +127,7 @@ impl Hub {
             Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
         };
         if let Some((p, on_lost, refresh_ms)) = owner_reg {
-            // A hub that started a short time ago has no owners from before. Each peer
-            // connects again then, and the first one is not the owner from before. So the
-            // hub follows the priority for that time (docs/preempt-design.md).
-            let grace = Duration::from_millis(self.cfg.preempt_grace_ms);
-            let young = now.saturating_duration_since(self.started) < grace;
-            let yields = restore && !preempt && !young;
+            let waits = self.joins(group.as_deref(), peer);
             let owner_reg = OwnerReg {
                 peer: peer.to_owned(),
                 datastore: datastore.clone(),
@@ -146,7 +140,7 @@ impl Hub {
                 calls: handles.contains(&Handle::Call),
                 checks: handles.contains(&Handle::Check),
                 applies: handles.contains(&Handle::Apply),
-                waits: yields,
+                waits,
                 seq: 0,
             };
             let told = match self.add_owner(owner_reg) {
@@ -223,8 +217,8 @@ impl Hub {
             return Err(bad(m));
         }
         if state {
-            let m = "`refresh_ms`, `on_lost` and `preempt: false` are not for an owner that \
-                     only examines and applies";
+            let m = "`refresh_ms` and `on_lost` are not for an owner that only examines and \
+                     applies";
             return Err(bad(m));
         }
         let mut all: Vec<Vec<path::Seg>> = Vec::new();
@@ -251,6 +245,7 @@ impl Hub {
             reg,
             priority,
             group: None,
+            waits: false,
             calls: handles.contains(&Handle::Call),
             checks: handles.contains(&Handle::Check),
             applies: handles.contains(&Handle::Apply),
@@ -268,8 +263,8 @@ impl Hub {
         reg: u64,
         now: Instant,
     ) -> Result<Vec<Held>, Refusal> {
-        if self.txns.unregister(peer, reg) {
-            return Ok(Vec::new());
+        if let Some(gone) = self.txns.unregister(peer, reg) {
+            return Ok(self.leaves(peer, gone.group.iter().cloned()));
         }
         let subscribed = self.subs.remove(conn, reg);
         let owner_reg = self.owner_regs.registered(peer, reg);

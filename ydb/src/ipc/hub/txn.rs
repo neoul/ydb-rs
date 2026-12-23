@@ -93,6 +93,8 @@ pub(super) struct PathsReg {
     pub reg: u64,
     pub priority: i64,
     pub group: Option<String>,
+    /// The peer is not the active peer of its group (docs/write-rule-design.md).
+    pub waits: bool,
     pub calls: bool,
     pub checks: bool,
     pub applies: bool,
@@ -159,7 +161,7 @@ impl Txns {
         for r in self
             .regs
             .iter()
-            .filter(|r| r.calls && r.datastore == datastore)
+            .filter(|r| r.calls && !r.waits && r.datastore == datastore)
         {
             for e in r.paths.iter().filter_map(|p| exact(p, path)) {
                 let better = best
@@ -187,15 +189,30 @@ impl Txns {
         self.regs.iter().any(|r| r.peer == peer && r.reg == reg)
     }
 
-    /// End the registration `reg` of `peer`. False if there is none.
-    pub(crate) fn unregister(&mut self, peer: &str, reg: u64) -> bool {
-        let before = self.regs.len();
-        self.regs.retain(|r| !(r.peer == peer && r.reg == reg));
-        self.regs.len() < before
+    /// End the registration `reg` of `peer`, and give it. `None` if there is none.
+    pub(crate) fn unregister(&mut self, peer: &str, reg: u64) -> Option<PathsReg> {
+        let i = self
+            .regs
+            .iter()
+            .position(|r| r.peer == peer && r.reg == reg)?;
+        Some(self.regs.remove(i))
     }
 
-    pub(crate) fn remove_peer(&mut self, peer: &str) {
-        self.regs.retain(|r| r.peer != peer);
+    /// End the registrations of `peer`, and give them.
+    pub(crate) fn remove_peer(&mut self, peer: &str) -> Vec<PathsReg> {
+        let (gone, kept) = std::mem::take(&mut self.regs)
+            .into_iter()
+            .partition(|r| r.peer == peer);
+        self.regs = kept;
+        gone
+    }
+
+    /// The registrations of `peer` with the group `group` do not wait from now on.
+    pub(crate) fn start(&mut self, peer: &str, group: &str) {
+        let of = |r: &&mut PathsReg| r.peer == peer && r.group.as_deref() == Some(group);
+        for r in self.regs.iter_mut().filter(of) {
+            r.waits = false;
+        }
     }
 
     /// If `id` is a request of a transaction without a reply.
@@ -310,7 +327,8 @@ impl Hub {
         }
         for c in &self.txns.regs {
             let near = |p: &Vec<String>| c.paths.iter().any(|pat| path::relevant(pat, p));
-            if c.datastore == datastore && c.peer != peer && list.iter().any(|e| near(&e.1)) {
+            let takes = c.datastore == datastore && c.peer != peer && !c.waits;
+            if takes && list.iter().any(|e| near(&e.1)) {
                 regs.push(Candidate {
                     peer: c.peer.clone(),
                     group: c.group.clone(),

@@ -196,12 +196,9 @@ struct Registration {
     // For a datastore that each peer writes and that has a schema (docs/transaction-design.md).
     bool handle_check = false; // Kind::Check: say if a change at the path is good
     bool handle_apply = false; // Kind::Apply: apply a change at the path, or take it back
-    std::int64_t priority = 0;   // of the owners of a path, the higher priority owns the data
+    // The order of apply between the owners of one change: the higher priority comes first.
+    std::int64_t priority = 0;
     OnLost on_lost = OnLost::Stale; // what the hub does with the data of a lost owner
-    // False: the owner that the peer registers again after a loss does not take the path from
-    // an owner that is alive. An event of Kind::Owner tells the state. A hub that started a
-    // short time ago follows the priority (see YDBX_REG_NO_PREEMPT).
-    bool preempt = true;
     // With handle_refresh: a get asks the owner for fresh data at most once in this time.
     // An owner with handle_refresh must give it: with 0 the hub answers bad_value.
     std::chrono::milliseconds refresh{0};
@@ -239,8 +236,7 @@ struct Registration {
                     (handle_apply ? YDBX_HANDLE_APPLY : 0u);
         r.priority = priority;
         r.on_lost = names[static_cast<int>(on_lost)];
-        r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? YDBX_REG_LOCAL : 0u) |
-                  (preempt ? 0u : YDBX_REG_NO_PREEMPT);
+        r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? YDBX_REG_LOCAL : 0u);
         r.refresh_ms = static_cast<std::uint64_t>(refresh.count());
         more_.clear();
         for (const std::string &p : more_paths)

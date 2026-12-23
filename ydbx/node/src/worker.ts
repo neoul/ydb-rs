@@ -117,7 +117,7 @@ function fields(op: string, args: any[]): Record<string, unknown> {
           handles,
           priority,
           on_lost: onLost,
-          flags: (r.local ? 2 : 0) | (r.initial === false ? 4 : 0) | (r.preempt === false ? 8 : 0),
+          flags: (r.local ? 2 : 0) | (r.initial === false ? 4 : 0),
           refresh_ms: count(r.refreshMs ?? 0),
           more_paths: morePaths.length > 0 ? morePaths : null,
           more_path_count: morePaths.length,

@@ -32,7 +32,6 @@ This is the index. Each topic has one document. The rules for documents are in
 | [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with another owner below its path |
 | [write-rule-design.md](write-rule-design.md) | the registrations decide who writes a node: one group of owners for one path, in place of a setting of the datastore (step 1 built) |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its registrations and data |
-| [preempt-design.md](preempt-design.md) | an owner that does not take the ownership back after its peer connected again |
 | [pull-read-design.md](pull-read-design.md) | a `get` that asks the provider for fresh data first, with a guard against repeated requests |
 | [callback-design.md](callback-design.md) | a function of the program that a peer calls for each event of a request, for loops such as the thread library of Zebra |
 | [hub-threads-design.md](hub-threads-design.md) | options that move the sockets, the YAML and the saving of the hub to other threads (in work), and the measurements of the hub |

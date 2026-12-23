@@ -1,7 +1,7 @@
 # The registrations decide who writes a node
 
-Status: the owner decided the direction on 2026-12-23. Step 1 of "Order of the work" is
-built. The setting `write_permission` of a datastore is gone. This document says what is in
+Status: the owner decided the direction on 2026-12-23. Steps 1 and 2 of "Order of
+the work" are built. The setting `write_permission` of a datastore is gone. This document says what is in
 its place. The decisions that the owner did not make are marked "my call".
 
 ## Intent
@@ -168,6 +168,16 @@ A group is for an active program and its standby copies (owner, 2026-12-23).
   program cannot have different active peers.
 - The hub does not compare the registrations of the peers of a group (my call). Copies of one
   program make the same registrations.
+- The hub tells a registration its state with a `notify` of the kind `owner` (`datastore`,
+  `path`, `state`, and the `reg`). A registration that is alone at its path gets no notice. A
+  new registration that waits gets `waiting` before the reply to `register`, so a peer that
+  connects again knows the state before `Connected`. A registration that starts gets `first`.
+  The program gets the event `Owner` (C: `YDBX_EVENT_OWNER` with `YDBX_OWNER_FIRST` or
+  `YDBX_OWNER_WAITING`).
+- While a registration waits, the hub drops the data that the peer writes again when it
+  connects again, and the local data of the peer becomes that of the hub
+  ([reconnect-design.md](reconnect-design.md)). The peer does not write by itself when it
+  becomes active. The program writes its data when it gets `Owner` with the state `first`.
 - The role `subscriber` is not part of this. A peer that waits gets its changes, so its copy
   of the data is current when it becomes active.
 
@@ -181,7 +191,7 @@ configuration to the other.
 |---|---|
 | the setting `write_permission`: `-D name:write_permission=`, `DatastoreSpec`, `welcome`, `DatastoreInfo`, `ydbx_datastore`, the four packages, `ypeer info` | "The rule" |
 | "the owner with the higher `priority` owns the path, the other waits" | `group` |
-| `preempt`, `restore`, `preempt_grace_ms`, `yhub --preempt-grace` ([preempt-design.md](preempt-design.md)) | a peer that comes back waits |
+| `preempt`, `restore`, `preempt_grace_ms`, `yhub --preempt-grace` | a peer that comes back waits |
 | two programs that examine and apply the same path, in the order of `priority` (owner, 2026-12-21) | each program owns a more exact path of its own, and subscribes to the rest |
 | `event`, `refresh`, `on_lost`: only for an `owner` datastore | for each owner. `refresh` and `on_lost` are for its state nodes. |
 | a pattern owner: only for an `any` datastore with a schema | for each owner |
@@ -227,8 +237,9 @@ Each step keeps all tests green.
    - Built: the setting `write_permission` is gone in the hub, `Peer`, libydbx, the four
      packages, `ypeer` and the documents. `ypeer` has `--owner` and `--group`. Not built:
      ydb-netconf.
-2. One active peer for each group. The choice by `priority`, `preempt`, `restore` and
-   `preempt_grace_ms` go away.
+2. Built: one active peer for each group. The choice by `priority`, and `preempt`, `restore`,
+   `preempt_grace_ms` and `yhub --preempt-grace` are gone in the hub, `Peer`, libydbx, the four
+   packages and the documents.
 3. A pattern or more than one path for each owner, with all handles. The two lists of owner
    registrations of the hub become one.
 4. The subscriber: `paths`, and the copy of the data by default.
@@ -275,9 +286,6 @@ For each rule, one test that passes and one that fails, in the hub and through a
   of state gets the full validation too, until step 5.
 - A datastore with `content=config` has no state. A state node there is `invalid`, not
   `not_owner`.
-- Until step 2, each peer of a group that does not wait takes part in `check` and `apply` at
-  a shared path. The tests of libydbx and of the four packages use one group for their
-  owners of `/sys`. Step 2 gives each of these owners a path of its own.
 - `list_peers` does not give the `group` of a registration.
 - A peer that is not the owner of a node cannot examine its change. Example: `ospfd` refuses
   `enabled: false` for an interface that OSPF uses. Two ways: a `check` for a peer that is not
@@ -295,5 +303,10 @@ For each rule, one test that passes and one that fails, in the hub and through a
 - The first `apply` of a peer that becomes active: it gets no content of the configuration
   ([transaction-design.md](transaction-design.md), "Remaining work").
 - The memory of a copy for a wide subscription was not measured.
-- [preempt-design.md](preempt-design.md) changes with step 2.
-  [local-data-design.md](local-data-design.md) changes with step 4.
+- [local-data-design.md](local-data-design.md) changes with step 4.
+- A hub that starts again has no memory of the active peer of a group. The peer that connects
+  first is active.
+- A peer does not learn of an owner registration on a longer path that takes a part of its
+  data.
+- A peer cannot give the active state away without `unregister`.
+- RFC 9568 was read only for `Preempt_Mode` (§3, §6.1, §6.4.2, §6.4.3, §8.3.2).

@@ -355,15 +355,11 @@ pub struct Registration {
     /// `[key=*]` and `*` in a path. It gets only the nodes that its paths match and that
     /// change (docs/register-design.md).
     pub more_paths: Vec<String>,
-    /// Of the owners of a path, the higher priority owns the data.
+    /// The order of `apply` between the owners that one change goes to: the higher
+    /// priority comes first.
     pub priority: i64,
     /// What the hub does with the data when the owner is lost.
     pub on_lost: OnLost,
-    /// `false`: after the peer connected again, the owner does not take the path from an
-    /// owner that is alive. It waits until no other owner has the path. A hub that
-    /// started a short time ago (10 s, `preempt_grace_ms` of the hub) follows the
-    /// priority (docs/preempt-design.md).
-    pub preempt: bool,
     /// With [`Handle::Refresh`]: a `get` asks the owner for fresh data at most once in
     /// this time. An owner with [`Handle::Refresh`] must give it. The hub uses at least its
     /// own shortest time (100 ms).
@@ -389,7 +385,6 @@ impl Default for Registration {
             more_paths: Vec::new(),
             priority: 0,
             on_lost: OnLost::Stale,
-            preempt: true,
             refresh: None,
             initial: true,
             local: false,
@@ -609,7 +604,7 @@ struct RegRecord {
 
 impl RegRecord {
     /// The wire operation of the registration.
-    fn operation(&self, restore: bool, schema: Option<String>) -> Operation {
+    fn operation(&self, schema: Option<String>) -> Operation {
         let r = &self.r;
         let mut roles = Vec::new();
         roles.extend(r.subscriber.then_some(op::Role::Subscriber));
@@ -635,8 +630,6 @@ impl RegRecord {
             handles: r.handles.iter().map(handle).collect(),
             priority: r.priority,
             on_lost,
-            preempt: r.preempt,
-            restore: restore && r.owner,
             refresh_ms: r.refresh.map(millis),
             group: r.group.clone(),
             initial: r.initial || r.local,
@@ -1082,7 +1075,7 @@ impl Peer {
     fn register_again(&mut self, c: RegRecord) -> bool {
         // the hub does not send a subset again that the peer has
         let digest = || self.local.digest(c.reg).unwrap_or("true".into());
-        let op = c.operation(true, c.r.local.then(digest));
+        let op = c.operation(c.r.local.then(digest));
         if c.r.subscriber {
             self.local.again(c.reg);
         }
@@ -1643,7 +1636,7 @@ impl Peer {
             // does not use the subset of the schema, so it does not ask for it
             // (docs/peer-schema-design.md).
             let schema = (c.r.local && self.opts.reconnect).then(|| "true".to_owned());
-            let op = c.operation(false, schema);
+            let op = c.operation(schema);
             let (reg, datastore) = (c.reg, c.datastore.clone());
             let id = self.begin(Some(reg), op, Kind::Done, REPLY_TIMEOUT, Note::Register(c))?;
             self.next_id += 1;

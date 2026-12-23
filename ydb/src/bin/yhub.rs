@@ -29,8 +29,6 @@ usage: yhub [options]
       --lease-min MS      shortest lease (default 1000)
       --lease-max MS      longest lease (default 60000)
       --heartbeat MS      ping a peer that heard nothing for this long (default 3000)
-      --preempt-grace MS  after the start, follow the priority of each owner_reg for this
-                          long: a owner_reg with preempt false does not wait (default 10000)
       --refresh-min MS    a get asks the owner of a path for fresh data at most once in
                           this time, also if its owner_reg asks for less (default 100)
       --txn-timeout MS    the owners examine and apply a change in this time, if the
@@ -203,7 +201,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--lease-min" => o.lease_min_ms = num(val()?)?,
             "--lease-max" => o.lease_max_ms = num(val()?)?,
             "--heartbeat" => o.heartbeat_ms = num(val()?)?,
-            "--preempt-grace" => o.preempt_grace_ms = num(val()?)?,
             "--refresh-min" => o.refresh_min_ms = num(val()?)?,
             "--txn-timeout" => o.txn_timeout_ms = num(val()?)?,
             "--max-frame" => o.max_frame = num(val()?)? as usize,

@@ -36,14 +36,10 @@
 
 // The registration of an owner that answers calls.
 inline ydbx::Registration as_owner(std::int64_t priority = 0,
-                                   ydbx::OnLost on_lost = ydbx::OnLost::Stale,
-                                   bool preempt = true) {
+                                   ydbx::OnLost on_lost = ydbx::OnLost::Stale) {
     auto r = ydbx::Registration::as_owner(priority);
     r.handle_call = true;
     r.on_lost = on_lost;
-    r.preempt = preempt;
-    // the peers of a test that own one path are copies of one program
-    r.group = "copies";
     return r;
 }
 // An owner that answers calls and gives fresh data, at most once in `every`.
@@ -88,7 +84,7 @@ public:
             // a check that fails ends the test without destructors: the hub goes too
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             std::freopen("/dev/null", "w", stderr);
-            execl(yhub, yhub, "-l", addr.c_str(), "--preempt-grace", "0", "--schema",
+            execl(yhub, yhub, "-l", addr.c_str(), "--schema",
                   schema.c_str(), "-D", "main",
                   "-D", "shared", "-D", running.c_str(), "-D",
                   candidate.c_str(), static_cast<char *>(nullptr));

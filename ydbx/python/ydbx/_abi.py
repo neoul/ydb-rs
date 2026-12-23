@@ -15,7 +15,6 @@ HANDLE_CHECK = 4
 HANDLE_APPLY = 8
 REG_LOCAL = 2
 REG_NO_INITIAL = 4
-REG_NO_PREEMPT = 8
 
 
 class ydbx_registration(ctypes.Structure):

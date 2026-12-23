@@ -102,15 +102,17 @@ Examples:
 
 ## More than one owner of a path
 
-More than one peer can own the same path, as in FRR (owner, 2026-12-21).
+One path has the owners of one group only (owner, 2026-12-23). Two programs that are not
+copies own different paths. Example: `ifd` owns `/interfaces`, and `ospfd` owns
+`/interfaces/interface[name=*]/ospf`.
 
-| Task | With `ifd` (`priority` 10) and `ospfd` (`priority` 5) on `/interfaces` |
+| Task | For one change at the paths of `ifd` (`priority` 10) and of `ospfd` (`priority` 5) |
 |---|---|
-| `check` | each owner that handles it, at the same time |
+| `check` | each owner that handles it, at the same time, each with its part |
 | `apply` | each owner that handles it, in the order of `priority`: `ifd`, then `ospfd` |
 | an `apply` that takes a change back | each owner that applied, at the same time |
-| state writes | the owner with the highest `priority`: `ifd` |
-| `call`, `refresh` | the owner with the highest `priority` that handles the request |
+| state writes | the owner of the node |
+| `call`, `refresh` | the owner with the most exact path that handles the request |
 
 - For a change of configuration, the owner of the node that changes takes part. An owner above
   does not get the part of a more exact owner of another group
@@ -182,30 +184,28 @@ only.
 
 | Field | Values | Meaning | Was |
 |---|---|---|---|
-| `priority` | a number, default 0 | the higher value comes first: it writes the state, and it gets `apply` first | `priority` of `claim` |
+| `priority` | a number, default 0 | the higher value gets `apply` first | `priority` of `claim` |
 | `initial` | `true`, `false` | send the content of now first. An owner that handles `apply` gets it as its first `apply`. | `initial` of `subscribe` |
 | `tags`, `schema` | as now | the form of the content that the peer gets | `subscribe` |
 | `on_lost` | a list, see "A lost peer" | what the hub does when the peer is lost | `on_lost` of `claim` |
-| `preempt`, `restore` | as now | see "Active and waiting" | `claim` |
 | `refresh_ms` | a number | a `get` asks the owner for fresh data | `claim` |
 
 - An owner that handles `check` or `apply` gets the content and the changes, because it needs the
   data near a change. It needs no `subscriber` role. `subscriber` adds the `change` events for
   the program.
-- `handles`, `priority`, `on_lost`, `preempt`, `restore` and `refresh_ms` are for an owner.
+- `handles`, `priority`, `on_lost` and `refresh_ms` are for an owner.
   Without `owner` they are `bad_value`.
 - A registration that gets no content ignores `initial`, `tags` and `schema`.
 
 ## Copies of one program
 
-Peers with the same name are copies of one program for redundancy
-([ipc-design.md](ipc-design.md)). Among the owners of a path with the same name, one is active
-and the others wait, by the rules of [preempt-design.md](preempt-design.md) with `priority`,
-`preempt` and `restore`. Owners with different names are all active.
+The peers with the same `group` are copies of one program for redundancy. One peer of a
+group is active, and the others wait ([write-rule-design.md](write-rule-design.md), "Groups").
+Peers without `group`, or with different groups, are all active, and they own different paths.
 
-- Only an active owner gets `check`, `apply`, `call` and `refresh`, and writes state.
-- The notice `owner` tells a registration its state: `first` (active, and the highest
-  `priority` of the path), `active` or `waiting`. `first` and `waiting` are built.
+- Only the active peer gets `check`, `apply`, `call` and `refresh`, and writes state.
+- The notice `owner` tells a registration its state: `first` (its peer is active) or
+  `waiting`.
 - An owner that becomes active applies all of the configuration.
 
 ## A lost owner

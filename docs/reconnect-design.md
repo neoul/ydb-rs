@@ -78,9 +78,9 @@ today.
 After `welcome`, the peer sends these requests in this order, without a wait for the
 replies. The hub handles the requests of one connection in order.
 
-1. Each owner registration of the record, with the same `reg` and options, and with the mark
-   `restore` ([preempt-design.md](preempt-design.md)). A registration with the two roles is in
-   this step.
+1. Each owner registration of the record, with the same `reg` and options. A registration
+   with the two roles is in this step. If another peer of the group is active at the hub now,
+   the registration waits ([write-rule-design.md](write-rule-design.md), "Groups").
 2. For each owner registration whose data the peer holds: one `edit` with `replace` at the
    path of the registration and the data of the local tree. If the local tree has no data
    there, the edit is a `remove`. The edit has `on_not_owner: ignore`. The local tree can hold the data of

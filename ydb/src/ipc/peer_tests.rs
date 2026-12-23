@@ -325,7 +325,7 @@ fn a_connection_that_ends_at_the_restore_is_not_told_as_connected() {
     assert!(p.connected());
     let restored = hub.join().unwrap();
     assert!(
-        matches!(&restored[..], [Operation::Register { restore: true, .. }]),
+        matches!(&restored[..], [Operation::Register { .. }]),
         "{restored:?}"
     );
 }
@@ -362,10 +362,7 @@ fn a_loss_after_the_restore_requests_keeps_the_records_for_the_next_try() {
     assert!(
         matches!(
             &restored[..],
-            [
-                Operation::Register { restore: true, .. },
-                Operation::Register { restore: false, .. }
-            ]
+            [Operation::Register { .. }, Operation::Register { .. }]
         ),
         "{restored:?}"
     );
@@ -479,10 +476,7 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
     assert!(
         matches!(
             &restored[..],
-            [
-                Operation::Register { restore: true, .. },
-                Operation::Register { restore: false, .. }
-            ]
+            [Operation::Register { .. }, Operation::Register { .. }]
         ),
         "{restored:?}"
     );
@@ -530,7 +524,7 @@ fn a_peer_on_tcp_sees_the_loss_by_the_silence_of_the_hub_and_connects_again() {
     told.send(()).unwrap();
     let restored = hub.join().unwrap();
     assert!(
-        matches!(&restored[..], [Operation::Register { restore: true, .. }]),
+        matches!(&restored[..], [Operation::Register { .. }]),
         "{restored:?}"
     );
 }
@@ -893,7 +887,6 @@ fn a_owner_made_again_keeps_its_refresh() {
             &first[..],
             [Operation::Register {
                 refresh_ms: Some(500),
-                restore: false,
                 ..
             }]
         ),
@@ -904,7 +897,6 @@ fn a_owner_made_again_keeps_its_refresh() {
             &restored[..],
             [Operation::Register {
                 refresh_ms: Some(500),
-                restore: true,
                 ..
             }]
         ),

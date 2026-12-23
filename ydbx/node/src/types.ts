@@ -19,10 +19,6 @@ export interface Registration {
   priority?: number;
   // What the hub does with the data of a lost owner. Default "stale".
   onLost?: OnLost;
-  // False: the owner that the peer registers again after a loss does not take the path
-  // from an owner that is alive. An event of the kind "owner" tells the state. A hub that
-  // started a short time ago follows the priority (YDBX_REG_NO_PREEMPT of ydbx.h).
-  preempt?: boolean;
   // With the handle "refresh": a get asks the owner for fresh data at most once in this
   // time (docs/pull-read-design.md). An owner with "refresh" must give it (1 or more).
   refreshMs?: number;

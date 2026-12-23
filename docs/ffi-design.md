@@ -65,8 +65,7 @@ void        ydbx_events_free(ydbx_events *);
 
 The other methods of `Peer` have a function of the same name. `event` is `ydbx_event_send` and `datastores` is `ydbx_get_datastores`, because a type has the
 shorter name. `ydbx_register` takes a `ydbx_registration` for the `Registration` of
-`Peer::register`: bits for the roles and for `handles`, and `flags` for `local`, `initial` and
-`preempt`. `ydbx_respond` takes `from` and `id` of the call. An owner with `YDBX_HANDLE_CHECK`
+`Peer::register`: bits for the roles and for `handles`, and `flags` for `local` and `initial`. `ydbx_respond` takes `from` and `id` of the call. An owner with `YDBX_HANDLE_CHECK`
 or `YDBX_HANDLE_APPLY` gets `YDBX_EVENT_CHECK` and `YDBX_EVENT_APPLY` with the entries of a change
 (`ydbx_delta`), and answers them with `ydbx_respond` too ([ipc-design.md](ipc-design.md), "A
 change that the owners apply"). `ydbx_edit_within` and `ydbx_commit_within` give the owners a
