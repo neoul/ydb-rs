@@ -7,8 +7,8 @@ call".
 
 ## Intent
 
-The setting `write_permission` of a datastore goes away. A registration says who writes the
-data at its path. The reasons of the owner (2026-12-23):
+The setting `write_permission` of a datastore goes away. A registration says who is
+responsible for the data at its path. The reasons of the owner (2026-12-23):
 
 1. The border between `owner` and `any` is not clear. The setting decides six things at one
    time: who sends an `edit`, how many owners a path has, what an owner does, what occurs when
@@ -26,71 +26,121 @@ write. No setting is necessary for it.
 
 | | Who writes a node | For | Against |
 |---|---|---|---|
-| **A (chosen)** | the registrations at its path say it | one rule for each datastore. gNMI and NETCONF map to it in their daemons. | the hub tests and each layer change |
-| B | the kind of the node in the schema, with `write_permission` for the configuration nodes | small change | the setting stays, with a narrower meaning. A datastore without a schema has a different rule. |
+| **A (chosen)** | the owner of the node and the kind of the node say it | one rule for each datastore. No new field for the permission. gNMI and NETCONF map to it in their daemons. | one path has one responsible program |
+| A with a field `exclusive` | each registration says if only its owner writes | a program can own the configuration nodes for its own writes | one more field. A container with configuration and state needs two registrations or a third value. |
+| B | the kind of the node in the schema, with `write_permission` for the configuration nodes | small change | the setting stays, with a narrower meaning |
 | C | the datastore, as now | no change | a management daemon and a daemon with state cannot use one datastore |
+
+The owner chose A without the field (2026-12-23): "owners of the same path only in the same
+group. A deeper path can have a different owner."
+
+## The owner of a node
+
+- One path has the owner registrations of one group only ("Groups"). A registration of a
+  different group at the same path is refused with `denied` (the code is my call).
+- "The same path" is the same text after the canonical form. A longer or more exact path is a
+  different path. It can have a different owner.
+- The owner of a node is the registration with the most exact path at the node or above it, as
+  now ([write-ownership-design.md](write-ownership-design.md)). So a node has one owner or
+  none.
+
+```yaml
+# ifd is responsible for each interface.
+{op: register, reg: 1, datastore: main, path: "/interfaces/interface[name=*]",
+ roles: [owner], handles: [check, apply], on_lost: [stale], group: ifd}
+# ospfd is responsible for the ospf part of each interface. Its path is more exact.
+{op: register, reg: 1, datastore: main, path: "/interfaces/interface[name=*]/ospf",
+ roles: [owner], handles: [check, apply], group: ospfd}
+```
+
+`/interfaces/interface[name=eth0]/mtu` has the owner `ifd`.
+`/interfaces/interface[name=eth0]/ospf/cost` has the owner `ospfd`.
 
 ## The rule
 
-For a write of one node, the hub uses the first row that fits.
+With a schema, the kind of the node decides what its owner does.
 
-| The node | Who writes it | The others get |
+| The node | Who writes it | What its owner does |
 |---|---|---|
-| is at or below a path of an owner registration with `exclusive: true` | the peer of that registration, if it is active ("Groups") | `not_owner` |
-| is a `config false` node of a schema | nobody | `not_owner` |
-| all other nodes | each peer. With a lock, only the holder. | `in_use` with a lock |
+| `config false`, with an owner | the owner only. The others get `not_owner`. | writes the node. `refresh`. `on_lost` when the owner is lost. |
+| `config false`, without an owner | nobody (`not_owner`) | |
+| `config true`, with an owner | each peer. With a lock, only the holder. | gets `check` and `apply` for each change |
+| `config true`, without an owner | each peer. With a lock, only the holder. | |
 
-- A path without a registration is open (owner, 2026-12-23). `ypeer merge` writes it without a
-  registration. The schema keeps a client from a state node.
-- A datastore without a schema has no kinds of nodes. A path there is open until an exclusive
-  owner registers. A program that needs the protection registers before the others write.
-- If two exclusive registrations fit, the one with the most exact path owns the node, as now
-  ([write-ownership-design.md](write-ownership-design.md)). `on_not_owner: ignore` stays.
-- A write of an exclusive owner does not go to `check` and `apply`. It is a fact of the device,
-  not a request. `check` and `apply` are for the nodes that each peer writes
-  ([transaction-design.md](transaction-design.md)).
+- A path without a registration is open (owner, 2026-12-23). `ypeer merge` writes a
+  configuration node without a registration.
+- One registration can have all handles. `check` and `apply` are for the configuration nodes
+  below its paths. `refresh`, `on_lost` and `refresh_ms` are for the state nodes below them.
+- A change goes to the owner of each node that changes. An owner above a more exact owner does
+  not get the part of the more exact owner (my call). If a change removes an interface, `ifd`
+  gets its part and `ospfd` gets the `ospf` part, each in one `check` and one `apply`.
+- `priority` gives the order of `apply` between the owners that one change goes to. It does
+  not choose between owners of one path: the group does that (my call).
+- An owner that writes a `config true` node is a client for that write. The change goes to
+  `check` and `apply`, also to its own.
+- A write of a `config false` node by its owner does not go to `check` and `apply`. It is a
+  fact of the device, not a request.
+- A `call` goes to the owner with `call` that has the most exact path
+  ([ipc-design.md](ipc-design.md)). An `event` comes from the owner of its path.
+- A datastore without a schema has no kinds of nodes. At or below an owner path, only the
+  owner writes. All other paths are open. `check` and `apply` need a schema (my call).
+  "Remaining work" has what this loses.
+
+## Watch the data of a different owner
+
+To watch is the role `subscriber`, not the role `owner`. The limit "one group for one path" is
+for owners only. Each peer can subscribe to each path.
+
+| | `owner` | `subscriber` |
+|---|---|---|
+| meaning | the peer is responsible for the node | the peer watches the node |
+| at one path | one group | no limit |
+| gets | `check`, `apply`, before the change | `change`, after the change |
+| can refuse a change | yes | no |
+| writes state | yes | no |
+
+`ospfd` must know if an interface is up. `ifd` is responsible for that state, and `ospfd`
+watches it:
+
+```yaml
+{op: register, reg: 2, datastore: main,
+ paths: ["/interfaces/interface[name=*]/oper-status",
+         "/interfaces/interface[name=*]/enabled"],
+ roles: [subscriber]}
+```
+
+The library of the peer keeps the data of a subscription and applies each change to it
+([local-data-design.md](local-data-design.md)). The program reads it without a message to the
+hub: `Peer::read`, `ydbx_read`. So `ospfd` reads `oper-status` of `eth0` while it applies an
+OSPF change.
+
+Today this is the option `local`, and it is off by default. It becomes the default for the
+role `subscriber` (owner, 2026-12-23). What follows (my call):
+
+- `local: false` stays, for a peer that only passes the changes on, such as `netconfd`.
+- A subscription with `initial: false` keeps no data. A copy needs the content of now.
+- Two local subscriptions of one peer cannot have the same data today. With the default on,
+  subscriptions that overlap are common. The peer puts them into one tree and applies each
+  change one time.
+- A subscriber registration takes `paths`, as an owner registration does.
+
+What the copy does not give:
+
+- The copy has the value after a change. `ospfd` cannot refuse a change of `enabled`, and
+  cannot act before `ifd` applies it. Only the owner of a node gets its `check`.
+- If one request changes `enabled` and `ospf`, the copy of `ospfd` has the old `enabled`
+  while `ospfd` examines the `ospf` part.
 
 ## The fields of `register`
 
-Two new fields, for the role `owner`:
+One new field, for the role `owner`:
 
 | Field | Values | Default | Meaning |
 |---|---|---|---|
-| `exclusive` | `true`, `false` | `false` | `true`: only this owner writes the data at its paths |
-| `group` | a name | none | the peers with the same `group` are copies of one function. One of them is active. |
+| `group` | a name | none | the peers with the same `group` are copies of one program. One of them is active. |
 
-What an owner registration can have:
-
-| | `exclusive: true` | `exclusive: false` |
-|---|---|---|
-| who writes at the path | this owner | each peer |
-| `handles` | `call`, `refresh` | `call`, `check`, `apply` |
-| `on_lost`, `refresh_ms` | yes | `bad_value` |
-| more than one registration at the same path | only in one `group`. One is active. | each one takes part, in the order of `priority` |
-| `priority` | no effect at the same path. It decides a `call` between paths of the same exactness. | the order of `apply`, and of a `call` |
-| a pattern, or more than one path | yes | yes |
-| the owner is lost | `on_lost` for the data at its paths | nothing. The data stays. |
-
-- `check` and `apply` in an exclusive registration are `bad_value`: nobody other than the owner
-  writes there. `refresh`, `on_lost` and `refresh_ms` without `exclusive` are `bad_value`: the
-  owner has no data of its own there.
-- A program that writes state and applies configuration makes two registrations: an exclusive
-  one for its state paths, and one with `check` and `apply` for its configuration paths.
-- An `event` comes from an active owner of its path, exclusive or not (my call).
-- A second exclusive registration at the same path, from a peer that is not in the same
-  `group`, is refused with `denied` (owner, 2026-12-23. The code `denied` is my call). Two
-  programs that write the same state are an error of the setup, not redundancy. "The same
-  path" is the same text after the canonical form. A longer or more exact path is not the same
-  path: it owns its part.
-
-```yaml
-# ifd: the state of each interface. Only ifd writes it.
-{op: register, reg: 1, datastore: main, path: "/interfaces/interface[name=*]/state",
- roles: [owner], exclusive: true, on_lost: [stale], group: ifd}
-# ifd: the configuration of each interface. A client writes it, ifd applies it.
-{op: register, reg: 2, datastore: main, path: "/interfaces/interface[name=*]/config",
- roles: [owner], handles: [check, apply], priority: 10, group: ifd}
-```
+A peer that gives no `group` is a group of its own. So two registrations of one peer at one
+path are permitted, and a registration of a different peer at that path is `denied`.
 
 ## Groups
 
@@ -98,27 +148,24 @@ A group is for an active program and its standby copies (owner, 2026-12-23).
 
 - The hub has one active peer for each group. It is the peer that made the first registration
   with that group.
-- Only the registrations of the active peer work: its writes, `call`, `refresh`, `check`,
-  `apply` and `event`. The registrations of the other peers of the group wait. A write of a
-  peer that waits is `not_owner`.
+- Only the registrations of the active peer work: its writes of state, `call`, `refresh`,
+  `check`, `apply` and `event`. The registrations of the other peers of the group wait. A
+  write of state by a peer that waits is `not_owner`.
 - The notice `owner` tells each registration its state: `first` or `waiting`, as now.
 - When the active peer is lost, or ends its last registration of the group, the peer of the
   group that came first of the others is active. All its registrations of the group start at
-  the same time.
+  the same time. `on_lost` is for the time when no peer of the group is left.
 - A peer that comes back waits. It does not take the group back.
 - A group is for the whole hub, not for one datastore or one path. So the registrations of one
   program cannot have different active peers.
-- A registration without `group` is a group of its own.
-- Registrations of different groups work together as now: each one takes part in `check` and
-  `apply`.
 - The hub does not compare the registrations of the peers of a group (my call). Copies of one
   program make the same registrations.
-- The role `subscriber` is not part of this. A peer that waits gets its changes.
+- The role `subscriber` is not part of this. A peer that waits gets its changes, so its copy
+  of the data is current when it becomes active.
 
 Why the group and not the path decides: a program makes more than one registration. If each
 path had its own choice, a start in a bad order gave the state to one copy and the
-configuration to the other. And `priority` then had two meanings, so a failover changed the
-order of `apply`.
+configuration to the other.
 
 ## What goes away
 
@@ -127,14 +174,15 @@ order of `apply`.
 | the setting `write_permission`: `-D name:write_permission=`, `DatastoreSpec`, `welcome`, `DatastoreInfo`, `ydbx_datastore`, the four packages, `ypeer info` | "The rule" |
 | "the owner with the higher `priority` owns the path, the other waits" | `group` |
 | `preempt`, `restore`, `preempt_grace_ms`, `yhub --preempt-grace` ([preempt-design.md](preempt-design.md)) | a peer that comes back waits |
-| `event`, `refresh`, `on_lost`: only for an `owner` datastore | only for an exclusive registration (`event`: for each owner) |
-| a pattern owner: only for an `any` datastore with a schema | for each owner. `check` and `apply` need a schema. |
-| `lock`: only for an `any` datastore | for each datastore. It does not stop an exclusive owner. |
-| a second owner of a path and a `call`: by the datastore | by `exclusive` |
-| `ypeer merge` registers as owner first in an `owner` datastore | it writes without a registration |
+| two programs that examine and apply the same path, in the order of `priority` (owner, 2026-12-21) | each program owns a more exact path of its own, and subscribes to the rest |
+| `event`, `refresh`, `on_lost`: only for an `owner` datastore | for each owner. `refresh` and `on_lost` are for its state nodes. |
+| a pattern owner: only for an `any` datastore with a schema | for each owner |
+| `lock`: only for an `any` datastore | for each datastore. It does not stop an owner that writes its state. |
+| `ypeer merge` registers as owner first in an `owner` datastore | it writes without a registration. A state node needs `--owner`. |
+| the option `local` is off by default | on by default for a subscriber |
 
 `validate` had a default that followed the permission: `syntax` for `owner`, `full` for `any`.
-New default (my call): a write of an exclusive owner gets the syntax check (RFC 8342 §5.3 for
+New default (my call): a write of state by its owner gets the syntax check (RFC 8342 §5.3 for
 state). Each other write gets the full check, if the datastore has a schema. The setting
 `validate` of a datastore, if it is there, is for all writes. A candidate keeps `syntax`.
 
@@ -163,43 +211,60 @@ use, as the `config` and `state` containers of OpenConfig. Or the hub has two da
 
 Each step keeps all tests green.
 
-1. `exclusive` in `register`, and "The rule" in the hub in place of the permission of the
-   datastore. The setting `write_permission` goes away in the hub, `Peer`, libydbx, the four
-   packages, `ypeer` and the documents. ydb-netconf follows.
-2. `group`. The choice by `priority`, `preempt`, `restore` and `preempt_grace_ms` go away.
-3. An exclusive owner with a pattern or with more than one path. The two lists of owner
+1. "The owner of a node" and "The rule" in the hub, in place of the permission of the
+   datastore. The field `group`, with `denied` for a different group at the same path. The
+   setting `write_permission` goes away in the hub, `Peer`, libydbx, the four packages,
+   `ypeer` and the documents. ydb-netconf follows.
+2. One active peer for each group. The choice by `priority`, `preempt`, `restore` and
+   `preempt_grace_ms` go away.
+3. A pattern or more than one path for each owner, with all handles. The two lists of owner
    registrations of the hub become one.
-4. `lock` and `validate` as "What goes away" says, and `content` of `get`.
+4. The subscriber: `paths`, and the copy of the data by default.
+5. `lock` and `validate` as "What goes away" says, and `content` of `get`.
 
 ## Tests
 
 For each rule, one test that passes and one that fails, in the hub and through a peer:
 
-- a write at an exclusive path by its owner, and by another peer (`not_owner`)
-- a write of a `config false` node without an owner (`not_owner`), and of a `config true` node
-- a write at a path without a registration, with a schema and without one
-- `check` or `apply` with `exclusive` (`bad_value`), `refresh` or `on_lost` without it
-  (`bad_value`)
-- a second exclusive registration at the same path: in the same group it waits, in another
-  group it is `denied`
+- a write of a state node by its owner, by another peer (`not_owner`), and without an owner
+  (`not_owner`)
+- a write of a configuration node with an owner (the owner gets `check` and `apply`) and
+  without one
+- a write of a configuration node by its owner: its own `check` and `apply` get it
+- a second owner registration at the same path: in the same group it waits, in another group
+  it is `denied`
+- a more exact path of another group: accepted. A change of its part goes to it only. A change
+  of the two parts goes to the two owners, in the order of `priority`.
 - a group: the first peer is active for all its registrations, the second waits for all, and
   takes all when the first is lost. A peer that comes back waits.
-- two groups at one path without `exclusive`: the two get `apply`
-- a lock does not stop an exclusive owner, and stops a client
+- a datastore without a schema: a write below an owner path by the owner and by another peer
+- a lock does not stop an owner that writes its state, and stops a client
+- a subscriber reads its copy without the option, and has no copy with `local: false`
+- two subscriptions of one peer that overlap: the copy gets each change one time
 
 ## Remaining work
 
 - All steps of "Order of the work".
+- A peer that is not the owner of a node cannot examine its change. Example: `ospfd` refuses
+  `enabled: false` for an interface that OSPF uses. Two ways: a `check` for a peer that is not
+  the owner, or a `must` of YANG. Not designed. The first one fits this structure when a real
+  case comes.
+- A change does not show an owner the new values of the nodes that it subscribes to. Its copy
+  has them after the change.
+- A datastore without a schema has no `check` and `apply`, and a path is open until its owner
+  registers. One way: there, the handles `check` or `apply` of a registration say that each
+  peer writes below its paths.
 - The settings `content=config`, `config_from` and `commit_to` have the form of RFC 8342. The
   owner does not want the NETCONF datastores as the model of ydb (2026-12-23). The decision if
   they stay in the hub or go to `netconfd` is open.
 - A group has no order of its peers other than the time of arrival. A device that wants a
   preferred active peer needs a rank in the group. Not designed.
 - The hub does not check that the peers of a group make the same registrations.
-- In a datastore without a schema, a path is open until its exclusive owner registers.
 - The first `apply` of a peer that becomes active: it gets no content of the configuration
   ([transaction-design.md](transaction-design.md), "Remaining work").
+- The memory of a copy for a wide subscription was not measured.
 - The documents that describe the permission of a datastore change with step 1:
   [any-datastore-design.md](any-datastore-design.md), [datastores.md](datastores.md) section
   2.1, [preempt-design.md](preempt-design.md), [write-ownership-design.md](write-ownership-design.md)
   and "The combined datastore" of [datastore-pair-design.md](datastore-pair-design.md).
+  [local-data-design.md](local-data-design.md) changes with step 4.

@@ -30,7 +30,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [nonblocking-design.md](nonblocking-design.md) | requests of a peer that do not block, and use by many threads |
 | [local-data-design.md](local-data-design.md) | the current values that a peer keeps and reads itself |
 | [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with another owner below its path |
-| [write-rule-design.md](write-rule-design.md) | the registrations decide who writes a node: `exclusive` and `group` in place of `write_permission` (decided, not built) |
+| [write-rule-design.md](write-rule-design.md) | the registrations decide who writes a node: one group of owners for one path, in place of `write_permission` (decided, not built) |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its registrations and data |
 | [preempt-design.md](preempt-design.md) | an owner that does not take the ownership back after its peer connected again |
 | [pull-read-design.md](pull-read-design.md) | a `get` that asks the provider for fresh data first, with a guard against repeated requests |
