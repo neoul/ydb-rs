@@ -531,7 +531,10 @@ func TestOnLostOfARegisterRequest(t *testing.T) {
 // The local data of a peer (docs/local-data-design.md).
 func TestLocalData(t *testing.T) {
 	p := startHub(t).peer(t, "p")
-	register(t, p, "/x", asOwner())
+	// an owner without the copy of its data: the test is about a subscription
+	own := asOwner()
+	own.NoLocal = true
+	register(t, p, "/x", own)
 	ok(t, p.Merge("main", "/x/if[name=e0]/mtu", "1500"))
 	_, err := p.Read("main", "/x")
 	refused(t, err, ydbx.ErrInvalid, "")

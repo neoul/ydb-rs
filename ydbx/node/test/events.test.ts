@@ -287,7 +287,7 @@ test("a thread of the program with an open peer can be terminated", async (t) =>
 test("local data", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
-  await p.register("main", "/x", { owner: true, handles: ["call"] });
+  await p.register("main", "/x", { owner: true, handles: ["call"], local: false });
   await p.merge("main", "/x/if[name=e0]/mtu", "1500");
   await refused(p.read("main", "/x"), "invalid");
   // without `local`, the peer keeps nothing

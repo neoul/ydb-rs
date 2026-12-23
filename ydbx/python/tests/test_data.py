@@ -71,7 +71,7 @@ class DataTest(HubTest):
         own = p.register("main", "/x", owner=True, handles=["call"])
         (me,) = p.list_peers("py")
         self.assertEqual(me.registrations, [ydbx.RegistrationSummary(
-            own, "main", ["/x"], False, True, ["call"], 0)])
+            own, "main", ["/x"], True, True, ["call"], 0)])
         p.merge("main", "/x/y", "text with 한글")
         content = p.get("main", "/x/y")
         self.assertIn("text with 한글", content.yaml)

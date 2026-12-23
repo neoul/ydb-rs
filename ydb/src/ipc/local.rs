@@ -42,6 +42,10 @@ struct Kept {
     told: bool,
     /// The nodes of the parts of a subset that came, while more parts come.
     parts: Vec<Value>,
+    /// The copy of an owner registration that is not a subscriber. The peer does not write
+    /// its data again after it connects again: the copy has the configuration of the other
+    /// peers too (docs/local-data-design.md).
+    copy: bool,
 }
 
 impl Kept {
@@ -284,7 +288,7 @@ impl Local {
         paths.map(|p| parse_pattern(p).map_err(invalid)).collect()
     }
 
-    pub(crate) fn add(&mut self, datastore: &str, sub: u64, patterns: Vec<Vec<Part>>) {
+    pub(crate) fn add(&mut self, datastore: &str, sub: u64, patterns: Vec<Vec<Part>>, copy: bool) {
         let tree = self
             .trees
             .entry(datastore.to_owned())
@@ -301,6 +305,7 @@ impl Local {
             subset: None,
             told: false,
             parts: Vec::new(),
+            copy,
         });
     }
 
@@ -407,7 +412,7 @@ impl Local {
     pub(crate) fn held(&self, datastore: &str, path: &str) -> Option<Option<Value>> {
         let parts = parse_path(path).ok()?;
         let tree = self.trees.get(datastore)?;
-        let known = |k: &Kept| k.synced && k.holds(&parts);
+        let known = |k: &Kept| k.synced && !k.copy && k.holds(&parts);
         tree.kept.iter().find(|k| known(k))?;
         let node = match parts.as_slice() {
             [] => Some(tree.db.root()).filter(|n| !n.is_empty()),
@@ -425,7 +430,7 @@ impl Local {
             return false;
         };
         let mut kept = tree.kept.iter();
-        kept.any(|k| k.synced && k.holds(&parts))
+        kept.any(|k| k.synced && !k.copy && k.holds(&parts))
     }
 
     /// Apply the changes of an edit to the local data: all of them, or none. The peer has

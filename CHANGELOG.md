@@ -10,6 +10,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **An owner keeps the data of its paths** (docs/local-data-design.md). A registration with
+  the role `owner` has `local` on by default: `Peer::read` and `ydbx_read` give the data of
+  its paths, with what other peers wrote there. Before, only a subscriber kept data, and
+  `local` with an owner was `invalid`. The reply to `register` comes when the data is in the
+  peer. The list of peers shows such an owner as `subscriber,owner`. `local: false`,
+  `YDBX_REG_NO_LOCAL` and `NoLocal` turn it off. `ypeer` keeps no data.
+
 - **Each owner whose path has a node gets its change** (docs/write-rule-design.md). A change
   goes to each owner registration with `check` or `apply` whose path has a node that
   changes. Before, an owner above did not get the part of a more exact owner. Example: with

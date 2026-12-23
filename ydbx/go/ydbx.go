@@ -174,7 +174,7 @@ type Registration struct {
 	// below 1 ms is 1 ms.
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
-	NoLocal   bool // a subscriber: do not keep what the pattern matches in the peer
+	NoLocal   bool // do not keep what the paths match in the peer
 	// MorePaths are more paths of the registration. An owner can also have `[key=*]` and `*`
 	// in a path. It owns the nodes that its paths match, and for a change it gets only those
 	// that change (docs/register-design.md). A subscriber gets the changes of each path.

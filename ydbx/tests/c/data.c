@@ -53,7 +53,8 @@ int main(int argc, char **argv) {
     const ydbx_registration_summary *rs = &peers->items[0].registrations[0];
     CHECK(rs->reg == own && strcmp(rs->datastore, "main") == 0 && rs->priority == 0);
     CHECK(rs->path_count == 1 && strcmp(rs->paths[0], "/x") == 0);
-    CHECK(rs->roles == YDBX_ROLE_OWNER && rs->handles == YDBX_HANDLE_CALL);
+    /* an owner keeps the data of its path, so it is a subscriber for the hub too */
+    CHECK(rs->roles == (YDBX_ROLE_OWNER | YDBX_ROLE_SUBSCRIBER) && rs->handles == YDBX_HANDLE_CALL);
     ydbx_peers_free(peers);
     OK(ydbx_merge(p, "main", "/x/y", "text with spaces", 0));
     FAILS(ydbx_merge(p, "main", "/x", "[", 0), YDBX_INVALID, NULL);

@@ -109,7 +109,8 @@ The owner chose T (2026-12-23).
 
 ## One tree for an owner
 
-Not built. The owner decided this on 2026-12-24, in three steps:
+The owner decided this on 2026-12-24, in three steps. Step 3 is built. Steps 1 and 2 are
+not built:
 
 1. "An `apply` gets a part of the tree from the root, not a value for each path. Then the
    owner sees the data that it needs."

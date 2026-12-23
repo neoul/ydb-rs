@@ -167,6 +167,14 @@ fn until(p: &mut Peer, last: &Incoming) -> Vec<Incoming> {
 
 const SHORT: Duration = Duration::from_millis(300);
 
+/// An owner that keeps no copy of its data: the hub of these tests sends no content for it.
+fn owner_only() -> Registration {
+    Registration {
+        local: false,
+        ..Registration::owner(0)
+    }
+}
+
 #[test]
 fn a_local_subscription_without_its_first_content_does_not_restore_data() {
     let (l, addr) = listen("first-content");
@@ -196,7 +204,7 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
         (restored, c.accept_requests(SHORT))
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     assert_eq!(
         p.register(
             "main",
@@ -262,7 +270,7 @@ fn a_local_subscription_with_a_part_of_its_new_content_does_not_restore_data() {
         (restored, c.accept_requests(SHORT))
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     assert_eq!(
         p.register(
             "main",
@@ -318,7 +326,7 @@ fn a_connection_that_ends_at_the_restore_is_not_told_as_connected() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     until(&mut p, &Incoming::Lost);
     // the peer sends `hello`, then reads nothing until the hub closed
     let end = Instant::now() + Duration::from_secs(10);
@@ -357,7 +365,7 @@ fn a_loss_after_the_restore_requests_keeps_the_records_for_the_next_try() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     assert_eq!(
         p.register("main", "/x/**", Registration::subscriber())
             .unwrap(),
@@ -405,7 +413,7 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     until(&mut p, &Incoming::Lost);
     let start = Instant::now();
     let mut events = Vec::new();
@@ -459,7 +467,7 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     assert_eq!(
         p.register(
             "main",
@@ -517,7 +525,7 @@ fn a_peer_on_tcp_sees_the_loss_by_the_silence_of_the_hub_and_connects_again() {
         restored
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     let start = Instant::now();
     until(&mut p, &Incoming::Lost);
     // three times the heartbeat of 100 ms
@@ -655,7 +663,7 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
     };
     let tag = |t: &str| Some(t.to_owned());
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     p.register(
         "main",
         "/x/**",
@@ -724,7 +732,7 @@ fn a_subset_that_the_peer_cannot_read_is_not_used() {
         c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     p.register(
         "main",
         "/x/**",
@@ -785,7 +793,7 @@ fn the_parts_of_a_subset_are_one_subset_if_they_give_its_digest() {
         c.accept_requests(SHORT);
     });
     let mut p = again(&addr);
-    p.register("main", "/x", Registration::owner(0)).unwrap();
+    p.register("main", "/x", owner_only()).unwrap();
     p.register(
         "main",
         "/x/**",
@@ -886,7 +894,7 @@ fn a_owner_made_again_keeps_its_refresh() {
         Registration {
             handles: vec![Handle::Refresh],
             refresh: Some(every),
-            ..Registration::owner(0)
+            ..owner_only()
         },
     )
     .unwrap();
@@ -959,7 +967,7 @@ fn an_apply_gives_the_two_contents_without_tags_and_their_differences() {
     let mut p = again(&addr);
     let registration = Registration {
         handles: vec![Handle::Apply],
-        ..Registration::owner(0)
+        ..owner_only()
     };
     p.register("running", "/a", registration).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
@@ -1114,7 +1122,7 @@ fn the_names_of_modules_in_a_content_are_in_the_paths_and_not_in_what_the_progra
     let mut p = again(&addr);
     let registration = Registration {
         handles: vec![Handle::Apply],
-        ..Registration::owner(0)
+        ..owner_only()
     };
     p.register("running", "/", registration).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
@@ -1164,4 +1172,51 @@ fn a_content_of_a_datastore_without_a_schema_keeps_its_names() {
     let v = value_of("{'a:b': 1, b: 2}").unwrap();
     let text = content_yaml(&Some(v.clone()), false).unwrap();
     assert_eq!(value_of(&text).unwrap(), v);
+}
+
+#[test]
+fn the_reply_of_an_owner_registration_comes_when_its_copy_is_complete() {
+    let (l, addr) = listen("copy-reply");
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        // the reply comes, and the content of now comes later
+        let seen = c.accept_requests(SHORT);
+        let [Operation::Register { reg, roles, .. }] = seen.as_slice() else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(roles, &[RegRole::Subscriber, RegRole::Owner]);
+        let _ = wait.recv();
+        c.send(&Message::Notify {
+            reg: *reg,
+            notice: Notice::Synced,
+        });
+        // a registration without the copy gets its reply at once
+        assert_eq!(c.accept_requests(SHORT).len(), 1);
+        let _ = wait.recv();
+    });
+    let mut p = Peer::connect(&addr, PeerOptions::new("p")).unwrap();
+    let register = |registration| Request::Register {
+        datastore: "main".into(),
+        path: "/x".into(),
+        registration,
+    };
+    let id = p.start(register(Registration::owner(0))).unwrap();
+    // the hub accepted the registration, and the copy is not complete
+    assert_eq!(p.poll(SHORT * 2).unwrap(), []);
+    go.send(()).unwrap();
+    let reply = Incoming::Reply {
+        id,
+        result: Ok(Answer::Done),
+    };
+    assert_eq!(until(&mut p, &reply), [reply]);
+    let id = p.start(register(owner_only())).unwrap();
+    let reply = Incoming::Reply {
+        id,
+        result: Ok(Answer::Done),
+    };
+    assert_eq!(until(&mut p, &reply), [reply]);
+    go.send(()).unwrap();
+    hub.join().unwrap();
 }

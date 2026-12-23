@@ -366,9 +366,10 @@ pub struct Registration {
     pub refresh: Option<Duration>,
     /// The subscriber gets the current content first, then [`Incoming::Synced`].
     pub initial: bool,
-    /// The peer keeps the data of the subscriber, for [`Peer::read`]
-    /// (docs/local-data-design.md). [`Registration::subscriber`] sets it. The peer keeps
-    /// only what the pattern matches. Without `initial`, the peer keeps nothing.
+    /// The peer keeps the data of the registration, for [`Peer::read`]
+    /// (docs/local-data-design.md). [`Registration::subscriber`] and
+    /// [`Registration::owner`] set it. The peer keeps only what the paths match. Without
+    /// `initial`, the peer keeps nothing.
     pub local: bool,
     /// The peers with the same group are copies of one program. One of them is active
     /// (docs/write-rule-design.md).
@@ -403,18 +404,26 @@ impl Registration {
         }
     }
 
-    /// True if the peer keeps the data of the registration: a subscriber with `local`
-    /// that gets the current content. A copy needs that content.
+    /// True if the peer keeps the data of the registration: one with `local` that gets
+    /// the current content. A copy needs that content.
     pub(crate) fn keeps(&self) -> bool {
-        self.local && self.subscriber && self.initial
+        self.local && (self.subscriber || self.owner) && self.initial
+    }
+
+    /// True if the registration is that of an owner that keeps its data and is not a
+    /// subscriber. For the hub it is a subscriber too. The program gets no event of the
+    /// copy.
+    pub(crate) fn copies(&self) -> bool {
+        self.owner && !self.subscriber && self.keeps()
     }
 
     /// The peer owns the path with `priority`. It answers no request: see
-    /// [`Registration::handles`].
+    /// [`Registration::handles`]. It keeps the data of the path, for [`Peer::read`].
     pub fn owner(priority: i64) -> Self {
         Registration {
             owner: true,
             priority,
+            local: true,
             ..Registration::default()
         }
     }
@@ -616,7 +625,8 @@ impl RegRecord {
     fn operation(&self, schema: Option<String>) -> Operation {
         let r = &self.r;
         let mut roles = Vec::new();
-        roles.extend(r.subscriber.then_some(op::Role::Subscriber));
+        // the hub sends the content and the changes for the copy of an owner
+        roles.extend((r.subscriber || r.copies()).then_some(op::Role::Subscriber));
         roles.extend(r.owner.then_some(op::Role::Owner));
         let handle = |h: &Handle| match h {
             Handle::Call => op::Handle::Call,
@@ -791,6 +801,9 @@ pub struct Peer {
     local: Local,
     /// The `unregister` requests that wait: the id of the request and its registration.
     ending: HashMap<u64, u64>,
+    /// The replies of the owner registrations whose copy is not complete, by registration.
+    /// The program gets the reply with the copy (docs/local-data-design.md).
+    copying: HashMap<u64, Incoming>,
     addr: Address,
     opts: PeerOptions,
     link: Link,
@@ -899,6 +912,7 @@ impl Peer {
             closed: false,
             local: Local::default(),
             ending: HashMap::new(),
+            copying: HashMap::new(),
             addr: a,
             opts,
             link: Link::Up,
@@ -990,6 +1004,10 @@ impl Peer {
         for (from, id) in std::mem::take(&mut self.calls) {
             self.inbox.push_back(Incoming::Cancelled { from, id });
         }
+        // the hub accepted these registrations, and their copies come after the restore
+        let mut held: Vec<_> = self.copying.drain().collect();
+        held.sort_by_key(|(reg, _)| *reg);
+        self.inbox.extend(held.into_iter().map(|(_, i)| i));
         if self.link == Link::Up {
             self.wait = FIRST_WAIT;
             self.inbox.push_back(Incoming::Lost);
@@ -1093,7 +1111,7 @@ impl Peer {
         // the hub does not send a subset again that the peer has
         let digest = || self.local.digest(c.reg).unwrap_or("true".into());
         let op = c.operation(c.r.keeps().then(digest));
-        if c.r.subscriber {
+        if c.r.subscriber || c.r.copies() {
             self.local.again(c.reg);
         }
         self.restore_with(Some(c.reg), op, Restored::Reg(c.reg))
@@ -1313,6 +1331,11 @@ impl Peer {
         Ok(out)
     }
 
+    /// True if the registration `reg` is the copy of an owner that is not a subscriber.
+    fn copy_only(&self, reg: u64) -> bool {
+        self.regs.iter().any(|c| c.reg == reg && c.r.copies())
+    }
+
     fn keep(&mut self, m: Message) {
         let i = match m {
             Message::Notify { reg, notice } => match notice {
@@ -1325,6 +1348,9 @@ impl Peer {
                 } => {
                     self.local
                         .change(&datastore, reg, &path, delete, payload.as_ref());
+                    if self.copy_only(reg) {
+                        return;
+                    }
                     Incoming::Change {
                         reg,
                         path,
@@ -1339,10 +1365,18 @@ impl Peer {
                 },
                 Notice::Stale { datastore, path } => {
                     self.local.stale(&datastore, reg, &path);
+                    if self.copy_only(reg) {
+                        return;
+                    }
                     Incoming::Stale { reg, path }
                 }
                 Notice::Synced => {
                     self.local.synced(reg);
+                    if self.copy_only(reg) {
+                        // the copy is complete: the program gets the reply now
+                        self.inbox.extend(self.copying.remove(&reg));
+                        return;
+                    }
                     Incoming::Synced { reg }
                 }
                 // the subset is for the library, not for the program
@@ -1444,10 +1478,16 @@ impl Peer {
                         (Ok(_), None) => self.record(p.note),
                         _ => {}
                     }
-                    Incoming::Reply {
-                        id: reply.id,
+                    let id = reply.id;
+                    let i = Incoming::Reply {
+                        id,
                         result: answer(p.kind, reply),
+                    };
+                    if self.copy_only(id) && !self.local.complete(id) {
+                        self.copying.insert(id, i);
+                        return;
                     }
+                    i
                 }
                 None => {
                     log::debug!("ypeer: a late reply to {}", reply.id);
@@ -1629,11 +1669,6 @@ impl Peer {
                         "a registration needs the role subscriber or owner".into(),
                     ));
                 }
-                if registration.local && !registration.subscriber {
-                    return Err(Error::InvalidValue(
-                        "only a subscriber keeps the data in the peer".into(),
-                    ));
-                }
                 Some(RegRecord {
                     // the id of the request is the number of the registration
                     reg: self.next_id,
@@ -1648,7 +1683,12 @@ impl Peer {
             let kept = match c.r.keeps() {
                 true => {
                     let paths = std::iter::once(&c.path).chain(&c.r.more_paths);
-                    Some(self.local.patterns(paths)?)
+                    match self.local.patterns(paths) {
+                        Ok(patterns) => Some(patterns),
+                        // the hub refuses the path of an owner with its own error
+                        Err(_) if c.r.copies() => None,
+                        Err(e) => return Err(e),
+                    }
                 }
                 false => None,
             };
@@ -1657,11 +1697,11 @@ impl Peer {
             // (docs/peer-schema-design.md).
             let schema = (c.r.keeps() && self.opts.reconnect).then(|| "true".to_owned());
             let op = c.operation(schema);
-            let (reg, datastore) = (c.reg, c.datastore.clone());
+            let (reg, datastore, copies) = (c.reg, c.datastore.clone(), c.r.copies());
             let id = self.begin(Some(reg), op, Kind::Done, REPLY_TIMEOUT, Note::Register(c))?;
             self.next_id += 1;
             if let Some(root) = kept {
-                self.local.add(&datastore, id, root);
+                self.local.add(&datastore, id, root, copies);
             }
             return Ok(id);
         }

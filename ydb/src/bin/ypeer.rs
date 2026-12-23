@@ -226,8 +226,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     };
     // with `--owner`, a write registers the peer as the owner of the path first
     let owned = o.owner;
+    // `ypeer` passes the data on and keeps no copy of it (docs/local-data-design.md)
     let owner = |priority: i64| Registration {
         group: o.group.clone(),
+        local: false,
         ..Registration::owner(priority)
     };
     // the time of a `call` and of a `get`

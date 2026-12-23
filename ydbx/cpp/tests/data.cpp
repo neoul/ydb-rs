@@ -36,7 +36,7 @@ int main() {
     const auto own = p.register_("main", "/x", as_owner());
     const auto regs = p.list_peers("cpp")[0].registrations;
     CHECK(regs.size() == 1 && regs[0].reg == own && regs[0].datastore == "main");
-    CHECK(regs[0].paths == std::vector<std::string>{"/x"} && regs[0].owner && !regs[0].subscriber);
+    CHECK(regs[0].paths == std::vector<std::string>{"/x"} && regs[0].owner && regs[0].subscriber);
     CHECK(regs[0].handle_call && !regs[0].handle_apply && regs[0].priority == 0);
     p.merge("main", "/x/y", "text with spaces");
     auto content = p.get("main", "/x/y");

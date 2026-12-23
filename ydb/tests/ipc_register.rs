@@ -174,13 +174,6 @@ fn a_registration_without_a_role_is_refused() {
         code(fan.register("main", "/fan", handles).unwrap_err()),
         "bad_value"
     );
-    // only a subscriber keeps the data in the peer
-    let local = Registration {
-        local: true,
-        ..Registration::owner(0)
-    };
-    let local = fan.register("main", "/fan", local);
-    assert!(matches!(local, Err(Error::InvalidValue(_))), "{local:?}");
     // nothing stays of them
     fan.register("main", "/fan", Registration::owner(0))
         .unwrap();

@@ -38,7 +38,7 @@ extern "C" {
 #define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
 #define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
 /* flags of a registration */
-#define YDBX_REG_NO_LOCAL 2u   /* a subscriber does not keep the data in the peer */
+#define YDBX_REG_NO_LOCAL 2u   /* the peer does not keep the data of the registration */
 #define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now, and keeps no data */
 
 typedef struct ydbx_peer ydbx_peer;
@@ -300,9 +300,10 @@ ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydb
 /* Register at `path`. `*reg` gets the number of the registration: it tags the events of
  * the registration, and ydbx_unregister takes it. With YDBX_ROLE_OWNER, the peer writes the
  * data at `path` and below it. With YDBX_ROLE_SUBSCRIBER and the flags 0, the content of
- * now comes first, then the event of kind synced. The peer also keeps the data, for
- * ydbx_read: it keeps only what the pattern matches. With YDBX_REG_NO_LOCAL or
- * YDBX_REG_NO_INITIAL, it keeps nothing. */
+ * now comes first, then the event of kind synced. The peer also keeps the data of each
+ * registration, for ydbx_read: it keeps only what the paths match. With YDBX_REG_NO_LOCAL
+ * or YDBX_REG_NO_INITIAL, it keeps nothing. An owner without YDBX_ROLE_SUBSCRIBER gets no
+ * event for the data that the peer keeps (docs/local-data-design.md). */
 ydbx_status ydbx_register(ydbx_peer *peer, const char *datastore, const char *path,
                           const ydbx_registration *registration, uint64_t *reg);
 /* End a registration. What happens to the data of an owner is its on_lost. */

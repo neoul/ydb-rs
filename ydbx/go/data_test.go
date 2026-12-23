@@ -114,7 +114,7 @@ func TestMergeGetAndClaim(t *testing.T) {
 	ok(t, err)
 	regs := peers[0].Registrations
 	if len(regs) != 1 || regs[0].Reg != own || regs[0].Datastore != "main" ||
-		len(regs[0].Paths) != 1 || regs[0].Paths[0] != "/x" || regs[0].Subscriber ||
+		len(regs[0].Paths) != 1 || regs[0].Paths[0] != "/x" || !regs[0].Subscriber ||
 		!regs[0].Owner || len(regs[0].Handles) != 1 || regs[0].Handles[0] != ydbx.HandleCall {
 		t.Fatalf("%+v", regs)
 	}

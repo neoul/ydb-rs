@@ -4,7 +4,10 @@
 int main() {
     Hub hub("local");
     ydbx::Peer p(hub.addr, "p");
-    p.register_("main", "/x", as_owner());
+    // an owner without the copy of its data: the tests are about a subscription
+    auto own = as_owner();
+    own.local = false;
+    p.register_("main", "/x", own);
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
 
     THROWS(p.read("main", "/x"), ydbx::Invalid, "");

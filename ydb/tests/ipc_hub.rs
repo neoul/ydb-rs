@@ -340,7 +340,8 @@ fn the_list_of_peers_has_the_registrations_of_each_peer() {
         (r.datastore.as_str(), &r.paths),
         ("main", &vec!["/fan".to_string()])
     );
-    assert!(r.owner && !r.subscriber);
+    // an owner keeps the data of its path, so it is a subscriber for the hub too
+    assert!(r.owner && r.subscriber);
     assert_eq!((&r.handles, r.priority), (&vec![Handle::Call], 5));
     let r = regs.iter().find(|r| r.reg == sub).unwrap();
     assert_eq!(r.paths, ["/led/**"]);

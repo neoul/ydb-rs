@@ -416,8 +416,7 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
         on_lost,
         refresh: (r.refresh_ms > 0).then(|| Duration::from_millis(r.refresh_ms)),
         initial: r.flags & YDBX_REG_NO_INITIAL == 0,
-        // only a subscriber keeps data
-        local: subscriber && r.flags & YDBX_REG_NO_LOCAL == 0,
+        local: r.flags & YDBX_REG_NO_LOCAL == 0,
         group: optional(r.group, "group")?.map(str::to_owned),
     })
 }
