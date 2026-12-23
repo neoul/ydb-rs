@@ -1,6 +1,6 @@
 # The registrations decide who writes a node
 
-Status: the owner decided the direction on 2026-12-23. Steps 1 to 4 of "Order of
+Status: the owner decided the direction on 2026-12-23. Steps 1 to 5 of "Order of
 the work" are built. The setting `write_permission` of a datastore is gone. This document says what is in
 its place. The decisions that the owner did not make are marked "my call".
 
@@ -200,9 +200,12 @@ configuration to the other.
 | the option `local` is off by default | on by default for a subscriber |
 
 `validate` had a default that followed the permission: `syntax` for `owner`, `full` for `any`.
-New default (my call): a write of state by its owner gets the syntax check (RFC 8342 §5.3 for
-state). Each other write gets the full check, if the datastore has a schema. The setting
-`validate` of a datastore, if it is there, is for all writes. A candidate keeps `syntax`.
+New default (my call, built): a write of state by its owner gets the syntax check (RFC 8342
+§5.3 for state). Each other write gets the full check, if the datastore has a schema. The
+setting `validate` of a datastore, if it is there, is for all writes. A candidate keeps
+`syntax`. The hub does this in the full check: without the setting, a problem at a state node
+is no problem. So the state can break a `must`, and a later write of configuration is not
+refused for it.
 
 ## The datastores
 
@@ -218,8 +221,13 @@ How the standards map to one datastore `main` with a schema:
 | NETCONF `<get>`, `<get-data>` of `operational` | all nodes | none |
 | gNMI `Get` with `type` CONFIG, STATE or ALL | the nodes of that kind | `Set`: `edit` |
 
-`get` needs a field `content` with `all`, `config` or `state` for it
-([datastores.md](datastores.md), section 3). It is not built.
+`get` has the field `content` with `all`, `config` or `state` for it
+([datastores.md](datastores.md), section 3). The default is `all`. `config` gives the
+`config true` nodes. `state` gives the `config false` nodes, and the keys of the list
+entries that have such a node. A path that has only nodes of the other kind has no content.
+`config` and `state` need a datastore with a schema, else the hub answers `bad_value`. A
+value that is not one of the three is `bad_request`. Rust has `Peer::get_nodes`, and
+`ypeer get` has `--content`.
 
 Limit: a node has one value. A device that uses `mtu` 1500 while the configuration says 9000
 cannot show the two values in one datastore. The schema then has a state node for the value in
@@ -245,7 +253,8 @@ Each step keeps all tests green.
    does not write the data of such an owner again after it connects again
    ([register-design.md](register-design.md), "Remaining work").
 4. Built: the subscriber has `paths`, and its peer keeps the copy of the data by default.
-5. `lock` and `validate` as "What goes away" says, and `content` of `get`.
+5. Built: `lock` and `validate` as "What goes away" says, and `content` of `get`. `lock` came
+   with step 1.
 6. `check` and `apply` in a datastore without a schema. Today the hub makes the content for
    an owner with the schema, and refuses these handles without one.
 
@@ -284,8 +293,11 @@ For each rule, one test that passes and one that fails, in the hub and through a
   client can be refused as a write of the state. A replace of one entry keeps the state.
 - `on_lost: remove` at a path with configuration and state is treated as `stale`, and `stale`
   marks the whole path.
-- A datastore with a schema and without `commit_to` has `validate: full` by default. A write
-  of state gets the full validation too, until step 5.
+- A write of state runs the full check of the whole tree, and the hub then drops the
+  problems at state nodes. The cost for a datastore with much state was not measured.
+- A `must` or a `when` of a configuration node that reads a state node gets the full check.
+  A state value can then make a write of configuration fail.
+- libydbx and the packages do not have `content` of `get`. Only Rust and `ypeer` have it.
 - A datastore with `content=config` has no state. A state node there is `invalid`, not
   `not_owner`.
 - `list_peers` does not give the `group` of a registration.

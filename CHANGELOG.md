@@ -10,6 +10,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **`get` gives the configuration or the state of a path** (docs/write-rule-design.md). It is for the
+  `content` parameter of RFC 8040 §4.8.1 and for the `type` of a gNMI `Get` (§3.3.1). The request has the field `content`: `all`
+  (default), `config` or `state`. `state` has the keys of the list entries too. `config` and
+  `state` need a datastore with a schema, else `bad_value`. Rust: `Peer::get_nodes` and
+  `Nodes`, and `content` in `Request::Get`. `ypeer get` has `--content`.
+
 - **One path has the owners of one group only** (docs/write-rule-design.md). `register` takes
   `group`, a name. The peers with the same `group` are copies of one program. The hub answers
   `denied` to an owner registration at a path that a peer of another group owns. A peer
@@ -347,6 +353,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   (`docs/yang/` for modules), with `ydb/tests/standard_modules.rs` loading them.
 
 ### Changed
+
+- **The state can break a constraint of the schema** (RFC 8342 §5.3,
+  docs/write-rule-design.md). In a datastore with a schema and without the setting `validate`,
+  the full check does not refuse a write for a problem at a `config false` node. The types
+  and the names of the state are checked as before. With `validate=full`, each write gets the
+  full check of all nodes, as before.
 
 - **A subscriber registration can have more than one path** (docs/register-design.md,
   docs/ipc-design.md). The content of each path comes first, then one `synced`. Paths that

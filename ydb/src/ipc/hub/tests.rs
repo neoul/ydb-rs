@@ -846,6 +846,7 @@ fn get(s: &mut Sim, c: u64, id: u64, datastore: &str, path: &str) {
         datastore: datastore.into(),
         path: path.into(),
         timeout_ms: None,
+        content: crate::ipc::op::Nodes::All,
     };
     s.ask(c, Some(id), op);
 }
@@ -1603,6 +1604,7 @@ fn read(s: &mut Sim, c: u64, path: &str) -> Option<Value> {
         datastore: "running".into(),
         path: path.into(),
         timeout_ms: None,
+        content: crate::ipc::op::Nodes::All,
     };
     s.ask(c, Some(99), op);
     match s.take(c) {

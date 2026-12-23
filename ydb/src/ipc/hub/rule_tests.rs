@@ -95,6 +95,7 @@ impl Sim {
             datastore: datastore.into(),
             path: path.into(),
             timeout_ms: None,
+            content: crate::ipc::op::Nodes::All,
         };
         self.ask(c, Some(51), op);
         match self.take(c) {
@@ -458,6 +459,7 @@ fn a_get_asks_an_owner_with_a_pattern_for_fresh_data() {
         datastore: "main".into(),
         path: path.into(),
         timeout_ms: None,
+        content: crate::ipc::op::Nodes::All,
     };
     // at a node of the owner: the owner gets the path of the `get`
     s.ask(ui, Some(5), get("/ifs/if[name=e0]/oper"));
@@ -514,6 +516,7 @@ fn a_get_above_an_owner_with_a_pattern_asks_it_at_the_fixed_part_of_its_path() {
         datastore: "main".into(),
         path: path.into(),
         timeout_ms: None,
+        content: crate::ipc::op::Nodes::All,
     };
     s.ask(ui, Some(5), get("/ifs"));
     let asked = s.take(ifd);
@@ -529,4 +532,158 @@ fn a_get_above_an_owner_with_a_pattern_asks_it_at_the_fixed_part_of_its_path() {
     s.ask(other, Some(6), get("/stats"));
     s.ack_ok(other, 6);
     s.none(ifd);
+}
+
+const LIMITS: &str = "module v { yang-version 1.1; namespace urn:v; prefix v;
+  container sys { leaf mtu { type uint16; must '. > 67'; } }
+  container stats { config false; leaf up { type uint32; must '. < 10'; } }
+}";
+
+/// A hub with `main` and the schema `LIMITS`. `validate` is the setting of the datastore.
+fn limits(validate: Option<&str>) -> Sim {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("ydb-hub-limits-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("v.yang"), LIMITS).unwrap();
+    let mut set = crate::schema::SchemaSet::new();
+    set.load_file(dir.join("v.yang")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let mut schemas = schemas::Schemas::default();
+    schemas.sets.insert("v".into(), std::sync::Arc::new(set));
+    if let Some(level) = validate {
+        schemas.validate.insert("main".into(), level.into());
+    }
+    let cfg = HubConfig {
+        datastores: vec![datastore("main", Some("v"))],
+        ..HubConfig::default()
+    };
+    let mut s = Sim::with(HubConfig::default());
+    s.hub = Hub::with_schemas(cfg, &schemas).unwrap();
+    s
+}
+
+#[test]
+fn a_write_of_state_by_its_owner_gets_the_syntax_check_by_default() {
+    let mut s = limits(None);
+    let (ui, _) = s.join("ui");
+    let ifd = s.rule_owner("ifd", "main", "/stats", &[]);
+    // RFC 8342 section 5.3: the state can break a constraint of the schema
+    assert_eq!(s.rule_merge(ifd, "main", "/stats/up", "20"), None);
+    assert_eq!(s.rule_get(ui, "main", "/stats/up"), Some(v("20")));
+    // the syntax check stays: the type of the value
+    assert_eq!(
+        s.rule_merge(ifd, "main", "/stats/up", "many"),
+        Some(Code::Invalid)
+    );
+    // a write of configuration gets the full check of the configuration
+    assert_eq!(
+        s.rule_merge(ui, "main", "/sys/mtu", "10"),
+        Some(Code::Invalid)
+    );
+    assert_eq!(s.rule_merge(ui, "main", "/sys/mtu", "1500"), None);
+}
+
+#[test]
+fn the_setting_validate_of_a_datastore_is_for_each_write() {
+    let mut s = limits(Some("full"));
+    let ifd = s.rule_owner("ifd", "main", "/stats", &[]);
+    assert_eq!(
+        s.rule_merge(ifd, "main", "/stats/up", "20"),
+        Some(Code::Invalid)
+    );
+    assert_eq!(s.rule_merge(ifd, "main", "/stats/up", "5"), None);
+    let mut s = limits(Some("syntax"));
+    let (ui, _) = s.join("ui");
+    assert_eq!(s.rule_merge(ui, "main", "/sys/mtu", "10"), None);
+}
+
+impl Sim {
+    /// The result of a `get` of the nodes of one kind.
+    fn rule_nodes(
+        &mut self,
+        c: u64,
+        datastore: &str,
+        path: &str,
+        content: crate::ipc::op::Nodes,
+    ) -> Result<Option<Value>, Code> {
+        let op = Operation::Get {
+            datastore: datastore.into(),
+            path: path.into(),
+            timeout_ms: None,
+            content,
+        };
+        self.ask(c, Some(53), op);
+        match self.take(c) {
+            Message::Reply { reply, .. } => reply.result.map_err(|e| e.0),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_get_gives_the_configuration_or_the_state_of_a_path() {
+    use crate::ipc::op::Nodes;
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let ifd = s.rule_owner("ifd", "main", "/ifs/if[name=*]/oper", &[]);
+    let stats = s.rule_owner("stats", "main", "/stats", &[]);
+    assert_eq!(s.rule_merge(ui, "main", E0, "mtu: 1500"), None);
+    assert_eq!(
+        s.rule_merge(ui, "main", "/ifs/if[name=e1]", "mtu: 9000"),
+        None
+    );
+    assert_eq!(s.rule_merge(ifd, "main", &format!("{E0}/oper"), "up"), None);
+    assert_eq!(s.rule_merge(stats, "main", "/stats/up", "7"), None);
+    let mut get = |path: &str, nodes| s.rule_nodes(ui, "main", path, nodes).unwrap();
+    // the configuration: no state node
+    assert_eq!(
+        get("/ifs", Nodes::Config),
+        Some(v("if: [{mtu: 1500, name: e0}, {mtu: 9000, name: e1}]"))
+    );
+    assert_eq!(
+        get("/", Nodes::Config),
+        Some(v(
+            "ifs: {if: [{mtu: 1500, name: e0}, {mtu: 9000, name: e1}]}"
+        ))
+    );
+    // The state: the state nodes, and the keys of their list entries. An entry without
+    // state is not there.
+    assert_eq!(
+        get("/ifs", Nodes::State),
+        Some(v("if: [{name: e0, oper: up}]"))
+    );
+    assert_eq!(
+        get("/", Nodes::State),
+        Some(v("{ifs: {if: [{name: e0, oper: up}]}, stats: {up: 7}}"))
+    );
+    assert_eq!(get(E0, Nodes::State), Some(v("{name: e0, oper: up}")));
+    assert_eq!(get(&format!("{E0}/oper"), Nodes::State), Some(v("up")));
+    assert_eq!(get("/stats", Nodes::State), Some(v("up: 7")));
+    // a path with nodes of the other kind only has no content
+    assert_eq!(get("/stats", Nodes::Config), None);
+    assert_eq!(get(&format!("{E0}/oper"), Nodes::Config), None);
+    assert_eq!(get(&format!("{E0}/mtu"), Nodes::State), None);
+    assert_eq!(get("/ifs/if[name=e1]", Nodes::State), None);
+    assert_eq!(get(&format!("{E0}/mtu"), Nodes::Config), Some(v("1500")));
+    // all nodes, as without the field
+    assert_eq!(
+        get(E0, Nodes::All),
+        Some(v("{mtu: 1500, name: e0, oper: up}"))
+    );
+}
+
+#[test]
+fn a_get_of_one_kind_of_nodes_needs_a_schema() {
+    use crate::ipc::op::Nodes;
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    assert_eq!(s.rule_merge(ui, "plain", "/a", "x: 1"), None);
+    for nodes in [Nodes::Config, Nodes::State] {
+        assert_eq!(s.rule_nodes(ui, "plain", "/a", nodes), Err(Code::BadValue));
+    }
+    assert_eq!(
+        s.rule_nodes(ui, "plain", "/a", Nodes::All),
+        Ok(Some(v("x: 1")))
+    );
 }

@@ -236,6 +236,7 @@ fn an_owner_that_leaves_a_datastore_that_each_peer_writes_marks_no_data() {
         datastore: "running".into(),
         path: "/sys".into(),
         timeout_ms: None,
+        content: crate::ipc::op::Nodes::All,
     };
     s.ask(ui, Some(4), get);
     match s.take(ui) {
@@ -434,6 +435,7 @@ impl Sim {
             datastore: datastore.into(),
             path: path.into(),
             timeout_ms: None,
+            content: crate::ipc::op::Nodes::All,
         };
         self.ask(c, Some(99), op);
         match self.take(c) {

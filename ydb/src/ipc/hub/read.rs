@@ -342,7 +342,7 @@ impl Hub {
         id: u64,
         datastore: &str,
         path_text: &str,
-        timeout_ms: Option<u64>,
+        (timeout_ms, nodes): (Option<u64>, Nodes),
         now: Instant,
     ) {
         let timeout = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
@@ -350,6 +350,13 @@ impl Hub {
             .known(datastore)
             .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadValue, e)))
             .and_then(|p| self.path_in_schema(datastore, &p).map(|_| p))
+            .and_then(|p| match self.schema_for(datastore) {
+                None if nodes != Nodes::All => {
+                    let m = "`content` needs a datastore with a schema";
+                    Err((Code::BadValue, m.to_owned()))
+                }
+                _ => Ok(p),
+            })
             .and_then(|p| match timeout {
                 1..=MAX_TIMEOUT_MS => Ok(p),
                 _ => Err((
@@ -365,10 +372,10 @@ impl Hub {
             }
         };
         let deadline = now + Duration::from_millis(timeout);
-        if self.ask_refresh(out, conn, id, datastore, &p, deadline, now) {
+        if self.ask_refresh(out, conn, id, datastore, (&p, nodes), deadline, now) {
             return;
         }
-        self.send_content(out, conn, id, datastore, &p, Vec::new(), now);
+        self.send_content(out, conn, id, datastore, (&p, nodes), Vec::new(), now);
     }
 
     /// The reply to `get` `id`: the content of the datastore at `p` now.
@@ -379,7 +386,7 @@ impl Hub {
         conn: u64,
         id: u64,
         datastore: &str,
-        p: &[String],
+        (p, nodes): (&[String], Nodes),
         unrefreshed: Vec<String>,
         now: Instant,
     ) {
@@ -392,7 +399,7 @@ impl Hub {
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let reply = Reply {
             id,
-            result: Ok(s.get(&p)),
+            result: Ok(s.get_nodes(&p, nodes)),
             stale,
             version,
             detail: None,

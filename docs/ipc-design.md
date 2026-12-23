@@ -112,7 +112,7 @@ The registrations of a datastore tell who can change a node, not a setting of th
 | Setting | Values | Default | Rule |
 |---|---|---|---|
 | `schema` | a schema name | none | [schema-datastore-design.md](schema-datastore-design.md) |
-| `validate` | `syntax`, `full` | `syntax` for a candidate, `full` for the others | needs `schema` |
+| `validate` | `syntax`, `full` | `syntax` for a candidate. For the others `full`, but the state can break a constraint ([write-rule-design.md](write-rule-design.md)). | needs `schema`. A setting is for each write. |
 | `persist` | a directory | none | not for a candidate ([persist-design.md](persist-design.md)) |
 | `persist_content` | `all`, `config` | `all` | needs `persist`. `config` needs `schema`. |
 | `restore` | `current`, `stale` | `current` | needs `persist` |
@@ -148,7 +148,7 @@ a lock or the registration of an owner ends.
 
 | `op` | Parameters | `id` | Answer from | Datastore |
 |---|---|---|---|---|
-| `get` | `datastore`, `path`, `timeout_ms` | needed | hub | both |
+| `get` | `datastore`, `path`, `timeout_ms`, `content` | needed | hub | both |
 | `list_peers` | `name` | needed | hub | no datastore |
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |

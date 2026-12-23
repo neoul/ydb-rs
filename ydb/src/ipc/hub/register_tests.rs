@@ -284,6 +284,7 @@ fn a_get_asks_only_an_owner_that_handles_refresh() {
         datastore: "main".into(),
         path: path.into(),
         timeout_ms: None,
+        content: crate::ipc::op::Nodes::All,
     };
     let fresh = with(reg(1, "/with", OWNER), |f| {
         f.handles = vec![Handle::Refresh];
@@ -406,6 +407,7 @@ fn a_call_and_a_refresh_carry_the_registration_of_the_owner() {
         datastore: "main".into(),
         path: "/svc".into(),
         timeout_ms: None,
+        content: crate::ipc::op::Nodes::All,
     };
     s.ask(c, Some(6), get);
     assert!(matches!(

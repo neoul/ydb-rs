@@ -87,6 +87,12 @@ impl Schemas {
                 ))
             }
         };
-        Ok(TreeStore::checked(name, set.clone(), full))
+        let store = TreeStore::checked(name, set.clone(), full);
+        // The setting `validate`, if it is there, is for each write. Without it, the state
+        // can break a constraint (docs/write-rule-design.md).
+        Ok(match level {
+            None => store.state_free(),
+            Some(_) => store,
+        })
     }
 }

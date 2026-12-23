@@ -646,6 +646,7 @@ mod tests {
                     datastore: ds(),
                     path: p("/system"),
                     timeout_ms: None,
+                    content: crate::ipc::op::Nodes::All,
                 },
             ),
             request(
@@ -674,6 +675,7 @@ mod tests {
                     datastore: ds(),
                     path: p("/if"),
                     timeout_ms: Some(200),
+                    content: crate::ipc::op::Nodes::State,
                 },
             ),
             Message::Request {
@@ -830,6 +832,7 @@ mod tests {
             "type: request\nop: edit\ndatastore: main\nedits: []\nbefore: maybe\n",
             "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\nrefresh_ms: soon\n",
             "type: request\nid: 1\nop: get\ndatastore: main\npath: /a\ntimeout_ms: -1\n",
+            "type: request\nid: 1\nop: get\ndatastore: main\npath: /a\ncontent: some\n",
             "type: request\nop: refresh\ndatastore: main\npath: /a\ntimeout_ms: 5\n",
             "type: request\nid: 1\nop: refresh\ndatastore: main\npath: /a\n",
             "type: reply\nid: 1\nstatus: ok\nunrefreshed: /a\n",

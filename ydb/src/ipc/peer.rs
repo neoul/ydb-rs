@@ -22,7 +22,7 @@ use super::delta;
 use super::hub::path;
 use super::local::{Local, Refused};
 use super::message::{Code, Message, Notice, Reply};
-use super::op::{self, Ack, Change, EditKind, LostMark, OnLost, Operation, OwnerState};
+use super::op::{self, Ack, Change, EditKind, LostMark, Nodes, OnLost, Operation, OwnerState};
 use super::session::{Hello, Range, Session};
 use super::transport::{self, Channel, Limits, Queued};
 use super::wire::{self, Value};
@@ -498,6 +498,8 @@ pub enum Request {
         path: String,
         /// How long the hub waits for fresh data from the owners. `None`: 5 s.
         timeout: Option<Duration>,
+        /// The kind of the nodes of the answer.
+        content: Nodes,
     },
     /// [`Peer::call`]. Only this request can be cancelled.
     Call {
@@ -1941,7 +1943,20 @@ impl Peer {
     /// names the stale paths that touch it. If an owner wants it, the hub first asks it for
     /// fresh data and waits up to 5 s ([`Handle::Refresh`]).
     pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
-        self.get_request(datastore, path, None)
+        self.get_request(datastore, path, None, Nodes::All)
+    }
+
+    /// [`Peer::get`] of the nodes of one kind: the configuration or the state of the
+    /// schema (docs/write-rule-design.md). The datastore must have a schema. `timeout` is
+    /// that of [`Peer::get_within`].
+    pub fn get_nodes(
+        &mut self,
+        datastore: &str,
+        path: &str,
+        nodes: Nodes,
+        timeout: Option<Duration>,
+    ) -> Result<Content> {
+        self.get_request(datastore, path, timeout, nodes)
     }
 
     /// [`Peer::get`] that waits up to `timeout` for fresh data from the owners (1 ms to
@@ -1952,7 +1967,7 @@ impl Peer {
         path: &str,
         timeout: Duration,
     ) -> Result<Content> {
-        self.get_request(datastore, path, Some(timeout))
+        self.get_request(datastore, path, Some(timeout), Nodes::All)
     }
 
     fn get_request(
@@ -1960,11 +1975,13 @@ impl Peer {
         datastore: &str,
         path: &str,
         timeout: Option<Duration>,
+        content: Nodes,
     ) -> Result<Content> {
         let request = Request::Get {
             datastore: datastore.into(),
             path: path.into(),
             timeout,
+            content,
         };
         match self.ask(request)?.1 {
             Answer::Content(content) => Ok(content),
@@ -2226,11 +2243,13 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             datastore,
             path,
             timeout,
+            content,
         } => Ok((
             Operation::Get {
                 datastore,
                 path,
                 timeout_ms: timeout.map(millis),
+                content,
             },
             Kind::Content,
             timeout.map_or(REPLY_TIMEOUT, |t| t.saturating_add(CALL_MARGIN)),

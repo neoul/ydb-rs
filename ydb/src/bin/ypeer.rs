@@ -57,6 +57,9 @@ options:
                              what happens to the data when this peer is lost
                              (merge: default keep; serve: default stale)
       --no-initial           watch: do not print the current content first
+      --content all|config|state
+                             get: the kind of the nodes (default all). config and
+                             state need a datastore with a schema
   -c, --count N              watch, serve, provide, apply: stop after N messages
   -T, --timeout MS           call, get: time out (default 5000). get: the longest
                              time that the hub waits for fresh data. merge, delete,
@@ -106,6 +109,7 @@ struct Opts {
     group: Option<String>,
     on_lost: Option<String>,
     initial: bool,
+    content: ydb::Nodes,
     count: Option<usize>,
     timeout: Option<u64>,
     check: Option<String>,
@@ -144,6 +148,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         group: None,
         on_lost: None,
         initial: true,
+        content: ydb::Nodes::All,
         count: None,
         timeout: None,
         check: None,
@@ -165,6 +170,16 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
             "--on-lost" => o.on_lost = Some(val()?),
             "--no-initial" => o.initial = false,
+            "--content" => {
+                o.content = match val()?.as_str() {
+                    "all" => ydb::Nodes::All,
+                    "config" => ydb::Nodes::Config,
+                    "state" => ydb::Nodes::State,
+                    other => {
+                        return Err(format!("content is all, config or state, not `{other}`").into())
+                    }
+                }
+            }
             "-c" | "--count" => {
                 o.count = Some(val()?.parse().map_err(|_| "count must be a number")?)
             }
@@ -274,7 +289,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "get" => {
-            let c = p.get_within(&inst, arg(0, "PATH")?, wait)?;
+            let c = p.get_nodes(&inst, arg(0, "PATH")?, o.content, Some(wait))?;
             for path in &c.stale {
                 eprintln!("ypeer: stale: {path}");
             }

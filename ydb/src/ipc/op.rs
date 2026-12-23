@@ -191,6 +191,18 @@ pub(crate) struct Change {
     pub payload: Option<Value>,
 }
 
+/// The kind of the nodes that a `get` gives (docs/write-rule-design.md).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Nodes {
+    /// Each node.
+    #[default]
+    All,
+    /// The `config true` nodes of the schema.
+    Config,
+    /// The `config false` nodes of the schema, and the keys of their list entries.
+    State,
+}
+
 /// The operation of a `request`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
@@ -201,6 +213,8 @@ pub(crate) enum Operation {
         /// How long the hub waits for the owners that it asks for fresh data
         /// (docs/pull-read-design.md).
         timeout_ms: Option<u64>,
+        /// The kind of the nodes of the answer.
+        content: Nodes,
     },
     /// Ask the hub for the peers (all, or those called `name`).
     ListPeers { name: Option<String> },
@@ -495,6 +509,12 @@ impl Operation {
                 datastore: datastore()?,
                 path: path()?,
                 timeout_ms: opt_num(v, "timeout_ms")?,
+                content: match opt_text(v, "content")?.as_deref() {
+                    None | Some("all") => Nodes::All,
+                    Some("config") => Nodes::Config,
+                    Some("state") => Nodes::State,
+                    Some(o) => return Err(format!("`content` is all, config or state, not `{o}`")),
+                },
             },
             "register" => {
                 let roles = names(v, "roles", &ROLES)?;
@@ -631,10 +651,16 @@ impl Operation {
                 datastore,
                 path,
                 timeout_ms,
+                content,
             } => {
                 at(m, datastore, path);
                 if let Some(t) = timeout_ms {
                     m.push(s("timeout_ms", t));
+                }
+                match content {
+                    Nodes::All => {}
+                    Nodes::Config => m.push(s("content", "config")),
+                    Nodes::State => m.push(s("content", "state")),
                 }
             }
             Operation::Refresh {

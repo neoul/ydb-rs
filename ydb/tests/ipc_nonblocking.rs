@@ -143,6 +143,7 @@ fn get(path: &str) -> Request {
         datastore: "main".into(),
         path: path.into(),
         timeout: None,
+        content: ydb::Nodes::All,
     }
 }
 
@@ -243,6 +244,7 @@ fn each_request_gets_its_answer() {
             datastore: "nothing".into(),
             path: "/x".into(),
             timeout: None,
+            content: ydb::Nodes::All,
         })
         .unwrap();
     assert_eq!(refused(reply(&mut p, id)), "bad_value");

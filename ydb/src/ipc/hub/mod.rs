@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 use super::directory::Directory;
 use super::handshake::{accept, Accepted};
 use super::message::{Code, Message, Notice, Reply};
-use super::op::{OnLost, Operation};
+use super::op::{Nodes, OnLost, Operation};
 use super::session::{Datastore, ErrorCode, Failure, HubConfig, Session, HANDSHAKE_MAX_FRAME};
 use super::transport::Remote;
 use super::wire::{Limits, Value};
@@ -660,7 +660,11 @@ impl Hub {
                 datastore,
                 path,
                 timeout_ms,
-            } => self.get(out, conn, asked, &datastore, &path, timeout_ms, now),
+                content,
+            } => {
+                let limits = (timeout_ms, content);
+                self.get(out, conn, asked, &datastore, &path, limits, now)
+            }
             op
             @ (Operation::Refresh { .. } | Operation::Check { .. } | Operation::Apply { .. }) => {
                 let e = (

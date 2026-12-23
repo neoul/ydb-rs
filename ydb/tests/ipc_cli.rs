@@ -1151,3 +1151,45 @@ fn ypeer_apply_answers_when_its_command_leaves_a_process_that_runs() {
     assert!(o.status.success(), "{}", err(&o));
     stop(a);
 }
+
+#[test]
+fn ypeer_get_gives_the_configuration_or_the_state() {
+    let d = Dir::new();
+    let file = d.path("t.yang");
+    std::fs::write(
+        &file,
+        "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; } }
+           container stats { config false; leaf up { type uint32; } } }",
+    )
+    .unwrap();
+    let schema = format!("device={}", file.display());
+    let _h = hub(
+        &d,
+        &[
+            "--schema",
+            &schema,
+            "-D",
+            "main:schema=device",
+            "-D",
+            "plain",
+        ],
+    );
+    let o = peer(&d, &["merge", "/sys/level", "3"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["--owner", "merge", "/stats/up", "7"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let get = |content: &str| out(&peer(&d, &["--content", content, "get", "/"]));
+    assert_eq!(get("config"), "sys:\n  level: 3\n");
+    assert_eq!(get("state"), "stats:\n  up: 7\n");
+    assert_eq!(get("all"), "stats:\n  up: 7\nsys:\n  level: 3\n");
+    // a kind that is not there, and a datastore without a schema
+    let o = peer(&d, &["--content", "some", "get", "/"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("all, config or state"), "{}", err(&o));
+    let o = peer(
+        &d,
+        &["--datastore", "plain", "--content", "state", "get", "/"],
+    );
+    assert!(!o.status.success());
+    assert!(err(&o).contains("bad_value"), "{}", err(&o));
+}

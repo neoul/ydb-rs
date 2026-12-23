@@ -25,6 +25,7 @@ impl Sim {
             datastore: "main".into(),
             path: path.into(),
             timeout_ms,
+            content: crate::ipc::op::Nodes::All,
         };
         self.ask(c, Some(id), op);
     }

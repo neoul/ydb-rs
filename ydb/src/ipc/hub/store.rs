@@ -18,7 +18,7 @@ use super::persist::{Later, Record, Saved};
 use super::undo::Undo;
 use crate::error::{ErrorDetail, Layer};
 use crate::ipc::message::Fault;
-use crate::ipc::op::EditKind;
+use crate::ipc::op::{EditKind, Nodes};
 use crate::ipc::wire::Value;
 use crate::node::Node;
 use crate::path::{Path, Seg};
@@ -141,6 +141,11 @@ pub(crate) trait Backend: Send {
     fn delete(&mut self, path: &[String]) -> Result<(), EditError>;
     /// The content at `path`, if there is any.
     fn get(&mut self, path: &[String]) -> Option<Value>;
+    /// The nodes of the kind `nodes` at `path`, if there are any.
+    fn get_nodes(&mut self, path: &[String], nodes: Nodes) -> Option<Value> {
+        let _ = nodes;
+        self.get(path)
+    }
     /// Apply all the entries in their order, or none of them.
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
         self.edit_owned(entries, None, false)
@@ -226,6 +231,9 @@ pub(crate) struct TreeStore {
     config_only: bool,
     /// Hold only the `config true` nodes (`content=config`).
     no_state: bool,
+    /// The full check does not cover the state: the default of a datastore
+    /// (docs/write-rule-design.md, RFC 8342 §5.3).
+    state_free: bool,
     /// Add the default values to the messages of `call` and `event`
     /// (`message_defaults=add`).
     add_defaults: bool,
@@ -340,6 +348,7 @@ impl TreeStore {
             unsaved: Vec::new(),
             config_only: false,
             no_state: false,
+            state_free: false,
             add_defaults: false,
             version: 0,
         }
@@ -517,7 +526,7 @@ impl TreeStore {
             }
         }
         if matches!(self.checks, Checks::Full { .. }) {
-            if let Some(issue) = self.db.validate().first() {
+            if let Some(issue) = self.first_issue() {
                 return Err(fail(issue.to_string()));
             }
         }
@@ -824,6 +833,7 @@ impl TreeStore {
             unsaved: Vec::new(),
             config_only: false,
             no_state: false,
+            state_free: false,
             add_defaults: false,
             version: 0,
         }
@@ -861,6 +871,25 @@ impl TreeStore {
             "a `config false` node in a configuration datastore".into(),
             Some(Box::new(detail)),
         ))
+    }
+
+    /// The full check does not cover the state.
+    pub(crate) fn state_free(mut self) -> TreeStore {
+        self.state_free = true;
+        self
+    }
+
+    /// The first problem that the full check finds. With `state_free`, a problem at a
+    /// state node is no problem.
+    fn first_issue(&self) -> Option<crate::schema::Issue> {
+        let state = |issue: &crate::schema::Issue| {
+            let path = parse_path(&issue.path.to_slash()).ok();
+            let part = path
+                .zip(self.db.schema())
+                .map(|(p, s)| super::config::part(s, &p));
+            self.state_free && part == Some(super::config::Part::State)
+        };
+        self.db.validate().into_iter().find(|i| !state(i))
     }
 
     /// A datastore with a schema; `full` checks every constraint after each edit.
@@ -914,10 +943,10 @@ impl TreeStore {
                 });
             }
         }
-        match self.db.validate().first() {
+        match self.first_issue() {
             Some(issue) => Err(EditError::Invalid(
                 issue.message.clone(),
-                Some(Box::new(ErrorDetail::from(issue))),
+                Some(Box::new(ErrorDetail::from(&issue))),
             )),
             None => Ok(()),
         }
@@ -1081,6 +1110,14 @@ impl Backend for TreeStore {
         Some(value_of_json(&j))
     }
 
+    fn get_nodes(&mut self, path: &[String], nodes: Nodes) -> Option<Value> {
+        let place = Path::parse(&to_string(path)).ok();
+        match (nodes, self.db.schema(), place) {
+            (Nodes::All, _, _) | (_, None, _) | (_, _, None) => self.get(path),
+            (_, Some(s), Some(place)) => super::config::nodes_at(s, self.db.root(), &place, nodes),
+        }
+    }
+
     fn mark_stale(&mut self, path: &[String]) {
         self.stale.insert(path.to_vec());
     }
@@ -1098,10 +1135,10 @@ impl Backend for TreeStore {
     }
 
     fn validate(&self) -> Result<(), EditError> {
-        match self.db.validate().first() {
+        match self.first_issue() {
             Some(issue) => Err(EditError::Invalid(
                 issue.message.clone(),
-                Some(Box::new(ErrorDetail::from(issue))),
+                Some(Box::new(ErrorDetail::from(&issue))),
             )),
             None => Ok(()),
         }
