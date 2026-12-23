@@ -37,7 +37,7 @@ fn options(txn_timeout_ms: u64) -> HubOptions {
     let config = |name: &str| DatastoreSpec {
         schema: Some("sys".into()),
         content: Some("config".into()),
-        ..DatastoreSpec::any(name)
+        ..DatastoreSpec::new(name)
     };
     HubOptions {
         schemas: vec![SchemaSpec {

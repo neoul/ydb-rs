@@ -82,7 +82,7 @@ fn with_module(module: &str) -> Hub {
         }],
         datastores: vec![DatastoreSpec {
             schema: Some("dev".into()),
-            ..DatastoreSpec::any("running")
+            ..DatastoreSpec::new("running")
         }],
         ..HubOptions::default()
     });

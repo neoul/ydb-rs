@@ -46,7 +46,6 @@ class DataTest(HubTest):
         p = self.peer("py")
         stores = p.datastores()
         self.assertEqual([d.name for d in stores], ["main", "shared", "running", "candidate"])
-        self.assertEqual(stores[0].write_permission, "owner")
         self.assertIsNone(stores[0].schema)
         self.assertEqual(stores[3].commit_to, "running")
         (me,) = p.list_peers("py")

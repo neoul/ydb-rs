@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
     ydbx_datastores *ds = NULL;
     OK(ydbx_get_datastores(p, &ds));
     CHECK(ds->count == 4 && strcmp(ds->items[0].name, "main") == 0);
-    CHECK(strcmp(ds->items[0].write_permission, "owner") == 0 && !ds->items[0].schema);
+    CHECK(!ds->items[0].schema);
     CHECK(strcmp(ds->items[3].commit_to, "running") == 0);
     ydbx_datastores_free(ds);
 

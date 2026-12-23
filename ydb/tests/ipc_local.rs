@@ -170,7 +170,7 @@ fn the_local_data_follows_the_hub_with_a_schema() {
         }],
         datastores: vec![DatastoreSpec {
             schema: Some("dev".into()),
-            ..DatastoreSpec::any("running")
+            ..DatastoreSpec::new("running")
         }],
         ..HubOptions::default()
     });

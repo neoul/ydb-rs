@@ -394,7 +394,7 @@ type Reply struct {
 
 // Datastore is one datastore of the hub. An empty string is a value that is not set.
 type Datastore struct {
-	Name, WritePermission, Schema, Content, ConfigFrom, MessageDefaults, CommitTo string
+	Name, Schema, Content, ConfigFrom, MessageDefaults, CommitTo string
 }
 
 // RegistrationSummary is one registration of a peer, as ListPeers gives it.
@@ -1075,7 +1075,7 @@ func (p *Peer) Datastores() ([]Datastore, error) {
 		defer C.ydbx_datastores_free(out)
 		for _, d := range unsafe.Slice(out.items, out.count) {
 			list = append(list, Datastore{
-				Name: C.GoString(d.name), WritePermission: C.GoString(d.write_permission),
+				Name: C.GoString(d.name),
 				Schema: C.GoString(d.schema), Content: C.GoString(d.content),
 				ConfigFrom: C.GoString(d.config_from), MessageDefaults: C.GoString(d.message_defaults),
 				CommitTo: C.GoString(d.commit_to),

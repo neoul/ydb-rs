@@ -14,7 +14,7 @@ later, on the same datastores.
 |---|---|---|---|
 | **A** | the hub store gets a schema | keeps the undo log and the lock. Works for `operational`. | the hub must build `commit`, `copy` and saved data |
 | B | the hub uses `Yangdb` | has commit and saved data | 68 ms for one leaf with 10,000 list entries. Three fixed names. Two lock systems. |
-| C | A with type checks only | smallest | an `any` datastore keeps configuration that breaks the model |
+| C | A with type checks only | smallest | a datastore keeps configuration that breaks the model |
 
 The owner chose A on 2026-12-13.
 
@@ -23,7 +23,7 @@ The owner chose A on 2026-12-13.
 ```
 yhub --yang-path /usr/share/yang \
      --schema device=ietf-interfaces.yang,ietf-ip.yang \
-     -D running:schema=device,write_permission=any \
+     -D running:schema=device \
      -D operational:schema=device
 ```
 
@@ -118,6 +118,6 @@ Not built:
 - a list with two or more keys as a mapping: the names of its entries are not checked
 - a refused merge of a mapping into data that exists can leave the members that it merged
   before the refusal
-- `full` in an `owner` datastore: the writes of `on_lost: remove` are not checked
+- `full`: the writes of `on_lost: remove` are not checked
 - defaults in the answer of `get` (RFC 6243 is not read)
 - the choice of features

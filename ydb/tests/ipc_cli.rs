@@ -96,7 +96,7 @@ fn put_get_find_and_delete_through_a_hub() {
     assert!(o.status.success(), "{}", err(&o));
     let t = out(&o);
     assert!(
-        t.contains("peer: ypeer.") && t.contains("datastore: main (owner)"),
+        t.contains("peer: ypeer.") && t.contains("datastore: main\n"),
         "{t}"
     );
 
@@ -142,10 +142,64 @@ fn a_peer_that_does_not_own_the_path_is_refused() {
     let o = peer(&d, &["merge", "/svc", "a: 1"]);
     assert!(!o.status.success());
     assert!(
-        err(&o).contains("protocol access-denied (denied)"),
+        err(&o).contains("protocol access-denied (not_owner)"),
         "{}",
         err(&o)
     );
+    let _ = s.kill();
+    let _ = s.wait();
+}
+
+#[test]
+fn a_write_registers_an_owner_only_with_the_option_owner() {
+    let d = Dir::new();
+    let file = d.path("s.yang");
+    let module = "module s { namespace urn:s; prefix s;
+        container stats { config false; leaf rx { type uint32; } } }";
+    std::fs::write(&file, module).unwrap();
+    let schema = format!("dev={}", file.display());
+    let _h = hub(&d, &["--schema", &schema, "-D", "main:schema=dev"]);
+    // a state node has no owner: the write is refused
+    let o = peer(&d, &["merge", "/stats", "rx: 1"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("(not_owner)"), "{}", err(&o));
+    for command in [&["delete", "/stats/rx"][..], &["remove", "/stats/rx"]] {
+        let o = peer(&d, command);
+        assert!(err(&o).contains("(not_owner)"), "{command:?} {}", err(&o));
+    }
+    // with `--owner`, the peer registers as the owner of the path first
+    let o = peer(&d, &["--owner", "merge", "/stats", "rx: 1"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let o = peer(&d, &["get", "/stats/rx"]);
+    assert!(out(&o).contains('1'), "{}", out(&o));
+    let o = peer(&d, &["--owner", "delete", "/stats/rx"]);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn the_option_group_puts_an_owner_in_a_group() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let serve = |group: &str| {
+        let c = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+            .args(["--addr", &d.sock(), "--group", group, "serve", "/svc"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        c
+    };
+    let mut s = serve("svc");
+    // a peer of another group, or without a group, is refused at the same path
+    for other in [&["--group", "other"][..], &[]] {
+        let args = [other, &["--owner", "merge", "/svc", "a: 1"]].concat();
+        let o = peer(&d, &args);
+        assert!(err(&o).contains("(denied)"), "{other:?} {}", err(&o));
+    }
+    // a peer of the same group registers and waits: it is not the owner now
+    let o = peer(&d, &["--group", "svc", "--owner", "merge", "/svc", "a: 1"]);
+    assert!(err(&o).contains("(not_owner)"), "{}", err(&o));
     let _ = s.kill();
     let _ = s.wait();
 }
@@ -290,7 +344,7 @@ fn the_hub_takes_datastores_and_lease_options() {
             "--datastore",
             "one",
             "-D",
-            "two:write_permission=owner",
+            "two",
             "--lease-default",
             "2000",
             "--id",
@@ -301,8 +355,8 @@ fn the_hub_takes_datastores_and_lease_options() {
     let t = out(&o);
     assert!(
         t.contains("hub: hub-x")
-            && t.contains("datastore: one (owner)")
-            && t.contains("datastore: two (owner)"),
+            && t.contains("datastore: one\n")
+            && t.contains("datastore: two\n"),
         "{t}"
     );
     assert!(t.contains("lease_ms: 2000"), "{t}");
@@ -325,7 +379,8 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--lease-min", "soon"],
         &["--lease-min", "0"],
         &["--preempt-grace", "soon"],
-        &["--datastore", "a:write_permission=mine"],
+        // the registrations say who writes, not a setting (docs/write-rule-design.md)
+        &["--datastore", "a:write_permission=any"],
         &["--datastore", "a:schema=device"],
         &["--datastore", "a:colour=red"],
         &["--listen", "carrier-pigeon://x"],
@@ -431,7 +486,15 @@ fn get_warns_about_stale_data_on_standard_error() {
     let _h = hub(&d, &[]);
     let o = peer(
         &d,
-        &["merge", "/sys/fan", "speed: 10", "--on-lost", "stale"],
+        // an owner that is lost leaves its data stale
+        &[
+            "--owner",
+            "merge",
+            "/sys/fan",
+            "speed: 10",
+            "--on-lost",
+            "stale",
+        ],
     );
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["get", "/sys"]);
@@ -445,7 +508,7 @@ fn get_warns_about_stale_data_on_standard_error() {
 fn any_datastore_is_written_without_a_owner_and_locked_by_a_command() {
     use std::io::BufRead;
     let d = Dir::new();
-    let _h = hub(&d, &["-D", "running:write_permission=any"]);
+    let _h = hub(&d, &["-D", "running"]);
     let o = peer(&d, &["merge", "/a", "v: 1"]);
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["delete", "/a/v"]);
@@ -491,11 +554,7 @@ fn yhub_loads_a_schema_and_ypeer_is_told_what_is_invalid() {
     let schema = format!("device={}", file.display());
     let _h = hub(&d, &["--schema", &schema, "-D", "main:schema=device"]);
     let o = peer(&d, &["info"]);
-    assert!(
-        out(&o).contains("main (owner, schema device)"),
-        "{}",
-        out(&o)
-    );
+    assert!(out(&o).contains("main (schema device)"), "{}", out(&o));
     let o = peer(&d, &["merge", "/sys/level", "3"]);
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["merge", "/sys/level", "many"]);
@@ -815,7 +874,7 @@ fn apply_hub(d: &Dir) -> Hub {
     )
     .unwrap();
     let schema = format!("device={}", file.display());
-    let settings = "schema=device,write_permission=any,content=config";
+    let settings = "schema=device,content=config";
     let running = format!("running:{settings}");
     let candidate = format!("candidate:{settings},commit_to=running");
     hub(d, &["--schema", &schema, "-D", &running, "-D", &candidate])

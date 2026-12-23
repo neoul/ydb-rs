@@ -21,8 +21,6 @@ release build): an append with `fdatasync` took 1.4 ms.
 
 ## Configuration
 
-The settings do not depend on the write permission.
-
 ```
 yhub -D running:schema=device,persist=/var/ydb/running,persist_content=config
 yhub -D operational:persist=/var/ydb/operational,restore=stale

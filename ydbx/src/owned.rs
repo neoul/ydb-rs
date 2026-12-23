@@ -311,7 +311,6 @@ pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {
         .iter()
         .map(|d| ydbx_datastore {
             name: a.text(&d.name),
-            write_permission: a.text(&d.write_permission),
             schema: a.opt(d.schema.as_deref()),
             content: a.text(&d.content),
             config_from: a.opt(d.config_from.as_deref()),

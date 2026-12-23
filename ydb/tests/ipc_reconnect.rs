@@ -60,7 +60,7 @@ impl Drop for Hub {
 
 fn owner() -> HubOptions {
     HubOptions {
-        datastores: vec![DatastoreSpec::owner("main")],
+        datastores: vec![DatastoreSpec::new("main")],
         ..HubOptions::default()
     }
 }
@@ -231,7 +231,7 @@ fn the_owners_and_the_subscriptions_are_there_again() {
     let saved = || HubOptions {
         datastores: vec![DatastoreSpec {
             persist: Some(dir.clone()),
-            ..DatastoreSpec::owner("main")
+            ..DatastoreSpec::new("main")
         }],
         ..HubOptions::default()
     };
@@ -327,7 +327,7 @@ fn the_owners_and_the_subscriptions_are_there_again() {
 fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again() {
     let addr = address();
     let two = || HubOptions {
-        datastores: vec![DatastoreSpec::owner("main"), DatastoreSpec::owner("more")],
+        datastores: vec![DatastoreSpec::new("main"), DatastoreSpec::new("more")],
         ..HubOptions::default()
     };
     let hub = run(&addr, two());
@@ -380,7 +380,7 @@ fn the_data_of_a_provider_is_written_again_from_its_local_data() {
         let options = || HubOptions {
             datastores: vec![DatastoreSpec {
                 persist: kept.then(|| dir.clone()),
-                ..DatastoreSpec::owner("main")
+                ..DatastoreSpec::new("main")
             }],
             ..HubOptions::default()
         };
@@ -599,7 +599,7 @@ fn with_module(dir: &std::path::Path, module: &str, validate: Option<&str>) -> H
             schema: Some("dev".into()),
             // the tests of this file write the values in use, which are not complete
             validate: Some(validate.unwrap_or("syntax").to_owned()),
-            ..DatastoreSpec::owner("main")
+            ..DatastoreSpec::new("main")
         }],
         ..HubOptions::default()
     }
@@ -644,7 +644,7 @@ fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
         let options = || HubOptions {
             datastores: vec![DatastoreSpec {
                 persist: kept.then(|| dir.clone()),
-                ..DatastoreSpec::owner("main")
+                ..DatastoreSpec::new("main")
             }],
             ..HubOptions::default()
         };

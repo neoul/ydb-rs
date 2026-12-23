@@ -23,7 +23,7 @@ makes it. The program gets the error at once, for that write only.
 | C | B and `must`, `when`, `leafref`, `unique` | the `full` check | Needs XPath in the peer and data outside the subscription. The result can differ from that of the hub. |
 
 The hub has two levels of checks ([schema-datastore-design.md](schema-datastore-design.md)).
-`syntax` is the default of an `owner` datastore: unknown node, type, `range`, `length`,
+`syntax` examines these: unknown node, type, `range`, `length`,
 `pattern`, and the keys of a list entry. Level B gives the peer all that `syntax` needs. So
 for a datastore with `syntax`, the peer and the hub refuse the same writes.
 

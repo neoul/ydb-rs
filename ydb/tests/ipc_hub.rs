@@ -78,7 +78,6 @@ fn a_peer_gets_an_id_and_sees_the_datastores() {
         p.datastores(),
         [DatastoreInfo {
             name: "main".into(),
-            write_permission: "owner".into(),
             schema: None,
             content: "all".into(),
             config_from: None,
@@ -406,17 +405,11 @@ fn a_hub_refuses_bad_settings() {
     bad(|o| o.max_frame = 10);
     bad(|o| {
         o.datastores = vec![DatastoreSpec {
-            write_permission: "mine".into(),
-            ..DatastoreSpec::owner("a")
-        }]
-    });
-    bad(|o| {
-        o.datastores = vec![DatastoreSpec {
             schema: Some("device".into()),
-            ..DatastoreSpec::owner("a")
+            ..DatastoreSpec::new("a")
         }]
     });
-    bad(|o| o.datastores = vec![DatastoreSpec::owner("a"), DatastoreSpec::owner("a")]);
+    bad(|o| o.datastores = vec![DatastoreSpec::new("a"), DatastoreSpec::new("a")]);
     assert!(HubServer::new(HubOptions::default()).is_ok());
 }
 
@@ -546,11 +539,10 @@ fn delete_needs_a_node_and_remove_does_not() {
 #[test]
 fn a_lock_keeps_other_peers_from_writing_an_any_datastore() {
     let hub = Hub::start(HubOptions {
-        datastores: vec![DatastoreSpec::any("running")],
+        datastores: vec![DatastoreSpec::new("running")],
         ..HubOptions::default()
     });
     let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
-    assert_eq!(a.datastores()[0].write_permission, "any");
     b.merge("running", "/x", "1", false).unwrap();
     a.lock("running").unwrap();
     assert_eq!(code(b.lock("running").unwrap_err()), "lock_denied");
@@ -589,7 +581,7 @@ fn a_datastore_with_a_schema_refuses_what_the_modules_do_not_permit() {
     let datastore = |schema: &str, validate: Option<&str>| DatastoreSpec {
         schema: Some(schema.into()),
         validate: validate.map(str::to_owned),
-        ..DatastoreSpec::any("running")
+        ..DatastoreSpec::new("running")
     };
     let options = |s, d| HubOptions {
         schemas: s,
@@ -605,7 +597,7 @@ fn a_datastore_with_a_schema_refuses_what_the_modules_do_not_permit() {
             good(),
             DatastoreSpec {
                 validate: Some("full".into()),
-                ..DatastoreSpec::any("running")
+                ..DatastoreSpec::new("running")
             },
         ),
         options(
@@ -675,11 +667,11 @@ fn with_schema(name: &str, spec: DatastoreSpec) -> DatastoreSpec {
 fn two_datastores() -> Vec<DatastoreSpec> {
     let running = DatastoreSpec {
         content: Some("config".into()),
-        ..with_schema("running", DatastoreSpec::any("running"))
+        ..with_schema("running", DatastoreSpec::new("running"))
     };
     let operational = DatastoreSpec {
         config_from: Some("running".into()),
-        ..with_schema("operational", DatastoreSpec::owner("operational"))
+        ..with_schema("operational", DatastoreSpec::new("operational"))
     };
     vec![running, operational]
 }
@@ -701,7 +693,7 @@ fn apply_and_report(program: &mut Peer, datastore: &str) -> String {
 
 #[test]
 fn one_program_works_with_one_datastore_and_with_two() {
-    let one = vec![with_schema("main", DatastoreSpec::owner("main"))];
+    let one = vec![with_schema("main", DatastoreSpec::new("main"))];
     for (n, (datastores, config, work)) in [
         (one, "main", "main"),
         (two_datastores(), "running", "operational"),
@@ -809,7 +801,7 @@ fn saved_state_stops_a_datastore_that_now_takes_configuration_only() {
     let saved = |content: Option<&str>| DatastoreSpec {
         persist: Some(dir.clone()),
         content: content.map(str::to_owned),
-        ..with_schema("running", DatastoreSpec::any("running"))
+        ..with_schema("running", DatastoreSpec::new("running"))
     };
     {
         let hub = Hub::start(pair_options("saved", vec![saved(None)]));
@@ -880,7 +872,7 @@ fn defaults_options(name: &str, message_defaults: Option<&str>) -> HubOptions {
         datastores: vec![DatastoreSpec {
             schema: Some("def".into()),
             message_defaults: message_defaults.map(str::to_owned),
-            ..DatastoreSpec::owner("main")
+            ..DatastoreSpec::new("main")
         }],
         ..HubOptions::default()
     }
@@ -1070,7 +1062,7 @@ fn candidate_datastores() -> Vec<DatastoreSpec> {
         schema: Some("cand".into()),
         content: Some("config".into()),
         commit_to: commit_to.map(str::to_owned),
-        ..DatastoreSpec::any(name)
+        ..DatastoreSpec::new(name)
     };
     vec![
         config("running", None),
@@ -1333,7 +1325,7 @@ fn settings_of_a_candidate_that_cannot_work_stop_the_hub() {
 /// A hub with one `any` datastore `running` and the given `max_frame`.
 fn frame_hub(max_frame: usize) -> Hub {
     Hub::start(HubOptions {
-        datastores: vec![DatastoreSpec::any("running")],
+        datastores: vec![DatastoreSpec::new("running")],
         max_frame,
         ..HubOptions::default()
     })
@@ -1650,7 +1642,7 @@ fn list_hub() -> Hub {
         }],
         datastores: vec![DatastoreSpec {
             schema: Some("d".into()),
-            ..DatastoreSpec::owner("main")
+            ..DatastoreSpec::new("main")
         }],
         ..HubOptions::default()
     });
@@ -1837,7 +1829,7 @@ fn a_version_of_another_hub_run_does_not_match() {
 
 #[test]
 fn a_change_of_state_alone_keeps_the_version() {
-    let datastores = vec![with_schema("main", DatastoreSpec::owner("main"))];
+    let datastores = vec![with_schema("main", DatastoreSpec::new("main"))];
     let hub = Hub::start(pair_options("version", datastores));
     let mut a = hub.peer("a");
     a.register("main", "/ports", Registration::owner(0))
@@ -2061,7 +2053,7 @@ fn a_provider_writes_above_the_data_of_another_provider() {
             datastores: vec![DatastoreSpec {
                 schema: with_schema.then(|| "own".into()),
                 persist: Some(dir.join("saved")),
-                ..DatastoreSpec::owner("main")
+                ..DatastoreSpec::new("main")
             }],
             ..HubOptions::default()
         };
@@ -2141,7 +2133,7 @@ fn an_edit_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
     let options = || HubOptions {
         datastores: vec![DatastoreSpec {
             persist: Some(dir.clone()),
-            ..DatastoreSpec::owner("main")
+            ..DatastoreSpec::new("main")
         }],
         ..HubOptions::default()
     };
@@ -2227,7 +2219,7 @@ fn saved_hub(dir: &std::path::Path, persist_thread: PersistThread) -> Hub {
     Hub::start(HubOptions {
         datastores: vec![DatastoreSpec {
             persist: Some(dir.to_owned()),
-            ..DatastoreSpec::owner("main")
+            ..DatastoreSpec::new("main")
         }],
         persist_thread,
         ..HubOptions::default()
@@ -2507,9 +2499,9 @@ fn library_hub(dir: &std::path::Path) -> Hub {
         datastores: vec![
             DatastoreSpec {
                 schema: Some("device".into()),
-                ..DatastoreSpec::owner("running")
+                ..DatastoreSpec::new("running")
             },
-            DatastoreSpec::owner("scratch"),
+            DatastoreSpec::new("scratch"),
         ],
         ..HubOptions::default()
     })

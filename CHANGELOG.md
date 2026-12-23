@@ -352,8 +352,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   With a schema, only the owner of a `config false` node writes it, and each peer writes a
   `config true` node. Without a schema, only the owner writes a path that has an owner, and
   the other paths are open. A write at a path without an owner was `not_owner` in a datastore
-  with `write_permission=owner`. The hub accepts the setting `write_permission` and does not
-  use it. Each datastore has a lock. The lock does not stop an owner that writes its state.
+  with `write_permission=owner`. Each datastore has a lock. The lock does not stop an owner that writes its state.
   An `event` is permitted in each datastore. A datastore with a schema and without
   `commit_to` has `validate: full` by default. The time limit `timeout_ms` of an `edit` is 1
   to 60000 in each datastore.
@@ -520,6 +519,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Unresolved`, `Conformance`, ...).
 
 ### Removed
+
+- **The setting `write_permission` of a datastore** (docs/write-rule-design.md). `yhub -D`
+  refuses the key. The message `welcome`, `DatastoreInfo` of `Peer`, `ydbx_datastore` of
+  libydbx and `Datastore` of C++, Python, Go and Node do not have it. `DatastoreSpec::new`
+  is in place of `DatastoreSpec::owner` and `DatastoreSpec::any`. `ypeer merge`, `delete` and
+  `remove` register no owner. The new option `--owner` registers one first, for a state
+  node. The new option `--group` of `ypeer` gives the group of an owner. `ypeer info` prints
+  no permission.
 
 - **The roles of the handshake** (docs/ipc-design.md). `hello` has no `roles`, and each peer can
   register as an owner. Before, an owner needed the role `provider`, and the answer was

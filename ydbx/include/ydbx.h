@@ -219,7 +219,6 @@ typedef struct {
 
 typedef struct {
     const char *name;
-    const char *write_permission; /* "owner" or "any" */
     const char *schema;           /* NULL: no schema */
     const char *content;          /* "all" or "config" */
     const char *config_from;      /* NULL if not set */

@@ -155,7 +155,7 @@ struct Content {
 };
 
 struct Datastore {
-    std::string name, write_permission;
+    std::string name;
     std::optional<std::string> schema;
     std::string content;
     std::optional<std::string> config_from;
@@ -632,7 +632,7 @@ public:
         std::vector<Datastore> list;
         for (std::size_t i = 0; i < found->count; i++) {
             const ydbx_datastore &d = found->items[i];
-            list.push_back({d.name, d.write_permission, detail::optional(d.schema), d.content,
+            list.push_back({d.name, detail::optional(d.schema), d.content,
                             detail::optional(d.config_from), d.message_defaults,
                             detail::optional(d.commit_to)});
         }

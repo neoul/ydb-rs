@@ -262,15 +262,15 @@ ypeer watch '/system/**'                         # 현재 내용, synced, 이후
 ypeer serve /svc 'state: reset' &                # /svc의 owner로 등록하고 호출에 답함
 ypeer call /svc/reset 'kind: hard'               # 소유자에게 동작 요청
 ypeer provide /stats 'cat /tmp/stats.yaml' &     # get 때 command를 실행해 최신 값을 씀 (docs/pull-read-design.md)
-yhub --schema dev=a.yang,b.yang --yang-path DIR -D running:schema=dev,write_permission=any   # schema 검사
-yhub -D running:write_permission=any,persist=/var/ydb/running               # 저장
+yhub --schema dev=a.yang,b.yang --yang-path DIR -D running:schema=dev   # schema 검사
+yhub -D running:persist=/var/ydb/running               # 저장
 # 설정/상태를 datastore 둘로 (하나로 쓰려면 datastore 하나만 만듭니다. docs/datastore-pair-design.md)
-yhub --schema sys=sys.yang -D running:write_permission=any,schema=sys,content=config -D operational:schema=sys,config_from=running
+yhub --schema sys=sys.yang -D running:schema=sys,content=config -D operational:schema=sys,config_from=running
 # candidate에 모아 쓰고 한 번에 반영 (docs/candidate-design.md): 위 두 -D에 더해
-#   -D candidate:write_permission=any,schema=sys,content=config,commit_to=running
+#   -D candidate:schema=sys,content=config,commit_to=running
 ypeer -D candidate commit                                                   # discard, validate
 ypeer -D running apply /system 'cat >> /tmp/changes.yaml' &   # /system의 변경을 datastore에 들어가기 전에 받아 command로 적용 (docs/transaction-design.md)
-ypeer -D running lock                             # any datastore 잠금 (멈출 때까지; yhub -D running:write_permission=any)
+ypeer -D running lock                             # datastore 잠금 (멈출 때까지)
 ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
 ```
 
@@ -326,7 +326,7 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 - **provider의 오류 상세**: provider가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
 - **callback**: C API는 `ydbx_serve`로, C++ header는 `Peer::serve`로 요청마다 callback을 부릅니다. Python package에는 아직 callback이 없고, blocking `ydbx_register`는 callback을 받지 않습니다([docs/callback-design.md](docs/callback-design.md)).
 - **register**: `on_lost`의 `refuse`는 아직 없고 hub가 `bad_value`로 거절합니다. `call`·`refresh`와 state 쓰기는 path에서 `priority`가 가장 높은 owner 하나만 맡습니다.
-- **transaction**: `write_permission=any`이고 schema가 있는 datastore에서 `edit`·`commit`은 path의 owner에게 `check`·`apply`를 path의 old·new content와 함께 보내고, 실패하면 old와 new를 바꾼 `apply`를 다시 보냅니다. owner 등록 하나에 path 여러 개와 pattern을 주면 그 node 가운데 바뀐 것만 받습니다. pattern owner의 state 쓰기와 `refresh`(결정됨), 여러 message로 나눠 보내기, owner가 다시 접속한 뒤의 재적용, stub tool은 아직 없습니다([docs/transaction-design.md](docs/transaction-design.md)의 "Remaining work").
+- **transaction**: schema가 있는 datastore에서 `edit`·`commit`은 path의 owner에게 `check`·`apply`를 path의 old·new content와 함께 보내고, 실패하면 old와 new를 바꾼 `apply`를 다시 보냅니다. owner 등록 하나에 path 여러 개와 pattern을 주면 그 node 가운데 바뀐 것만 받습니다. pattern owner의 state 쓰기와 `refresh`(결정됨), 여러 message로 나눠 보내기, owner가 다시 접속한 뒤의 재적용, stub tool은 아직 없습니다([docs/transaction-design.md](docs/transaction-design.md)의 "Remaining work").
 - **register의 library**: library가 등록한 함수로 role을 정하는 기능도 없습니다([docs/register-design.md](docs/register-design.md)의 "Remaining work").
 - **pull on read**: `handles`에 `refresh`를 넣은 owner에게 `get` 때 최신 값을 요청합니다(간격은 `refresh_ms`). 구독의 initial 내용은 refresh를 일으키지 않고, hub가 다시 시작하면 guard 시간을 잊습니다([docs/pull-read-design.md](docs/pull-read-design.md)).
 - **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), 요청 payload의 `!ydb!` tag는 `edit`의 list tag만 가능, peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)). `Peer` 재접속([docs/reconnect-design.md](docs/reconnect-design.md))은 option `reconnect`를 켜야 하고, 주소 하나에만 다시 붙으며, 끊긴 동안의 write는 peer가 local data로 가진 owner registration에만 가능하고 hub가 재접속 때 owner registration 단위로 통째로 거절할 수 있음.

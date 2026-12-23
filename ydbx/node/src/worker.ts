@@ -308,7 +308,6 @@ function operations(peer: unknown): Record<string, (...args: any[]) => unknown> 
         (found) =>
           array(found.items, "ydbx_datastore", found.count).map((d) => ({
             name: d.name,
-            writePermission: d.write_permission,
             schema: d.schema,
             content: d.content,
             configFrom: d.config_from,

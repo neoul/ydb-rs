@@ -1,4 +1,4 @@
-//! The lock of a datastore (docs/any-datastore-design.md, RFC 6241 §7.5 and §7.6). It stops
+//! The lock of a datastore (docs/lock-design.md, RFC 6241 §7.5 and §7.6). It stops
 //! the peers that write what each peer can write. It does not stop an owner that writes its
 //! state (docs/write-rule-design.md).
 

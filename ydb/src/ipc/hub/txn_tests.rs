@@ -21,10 +21,9 @@ const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
   }
 }";
 
-fn datastore(name: &str, permission: &str, schema: Option<&str>) -> Datastore {
+fn datastore(name: &str, schema: Option<&str>) -> Datastore {
     Datastore {
         name: name.into(),
-        write_permission: permission.into(),
         schema: schema.map(str::to_owned),
         content: "all".into(),
         config_from: None,
@@ -62,14 +61,14 @@ fn sim_saved(change: impl FnOnce(&mut HubConfig), save: Option<std::path::PathBu
         datastores: vec![
             Datastore {
                 content: "config".into(),
-                ..datastore("running", "any", Some("d"))
+                ..datastore("running", Some("d"))
             },
-            datastore("plain", "any", None),
-            datastore("main", "owner", None),
+            datastore("plain", None),
+            datastore("main", None),
             Datastore {
                 commit_to: Some("running".into()),
                 content: "config".into(),
-                ..datastore("candidate", "any", Some("d"))
+                ..datastore("candidate", Some("d"))
             },
         ],
         preempt_grace_ms: 0,

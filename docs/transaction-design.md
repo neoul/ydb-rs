@@ -127,7 +127,7 @@ No message shows this to a client.
 | P5 | the peer that sends the change owns the path | the hub does not ask it. It knows its own change, and a peer that waits for a reply cannot answer an `apply`. |
 | P6 | another change or a `lock` of the datastore during this | `in_use` |
 | P7 | the error for the client | that of the owner that refused, `timeout`, or `owner_lost` |
-| P8 | an owner in a datastore with `write_permission=any` | valid. The setting tells who can send an `edit`. The owner there does not write the data. It handles `check`, `apply` and `call`. |
+| P8 | an owner of a configuration node | valid. Each peer can send an `edit` for the node. The owner does not write it. It handles `check`, `apply` and `call`. |
 | P10 | a `check` or an `apply` that is larger than the largest message of an owner | the change fails with `bad_value` |
 
 The owner confirmed P4, P8 and P10 in words. The other points are decisions of the plan of

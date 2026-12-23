@@ -721,8 +721,6 @@ pub struct Content {
 pub struct DatastoreInfo {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// `owner` or `any`.
-    pub write_permission: String,
     /// The name of the schema of the datastore, if it has one.
     pub schema: Option<String>,
     /// `all`, or `config`: it holds no `config false` node.
@@ -938,7 +936,6 @@ impl Peer {
                     .into_iter()
                     .map(|i| DatastoreInfo {
                         name: i.name,
-                        write_permission: i.write_permission,
                         schema: i.schema,
                         content: i.content,
                         config_from: i.config_from,

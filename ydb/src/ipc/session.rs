@@ -87,12 +87,11 @@ pub(crate) struct Hello {
     pub features: Vec<String>,
 }
 
-/// One datastore the hub owns. `write_permission` is `owner` or `any`.
+/// One datastore the hub owns.
 /// `schema` names the YANG schema the datastore uses (none: schemaless).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Datastore {
     pub name: String,
-    pub write_permission: String,
     pub schema: Option<String>,
     /// `all`, or `config`: no `config false` node (docs/datastore-pair-design.md).
     pub content: String,
@@ -282,7 +281,6 @@ fn welcome_from(v: &Value) -> Result<Welcome, String> {
             .map(|i| {
                 Ok(Datastore {
                     name: text(i, "name")?.to_owned(),
-                    write_permission: text(i, "write_permission")?.to_owned(),
                     schema: match i.get("schema") {
                         None => None,
                         Some(_) => Some(text(i, "schema")?.to_owned()),
@@ -380,13 +378,7 @@ impl Session {
                         w.datastores
                             .iter()
                             .map(|i| {
-                                let mut m = vec![
-                                    ("name".into(), Value::scalar(&i.name)),
-                                    (
-                                        "write_permission".into(),
-                                        Value::scalar(&i.write_permission),
-                                    ),
-                                ];
+                                let mut m = vec![("name".into(), Value::scalar(&i.name))];
                                 if let Some(s) = &i.schema {
                                     m.push(("schema".into(), Value::scalar(s)));
                                 }
@@ -603,7 +595,6 @@ mod tests {
             datastores: vec![
                 Datastore {
                     name: "main".into(),
-                    write_permission: "owner".into(),
                     schema: None,
                     content: "all".into(),
                     config_from: None,
@@ -612,7 +603,6 @@ mod tests {
                 },
                 Datastore {
                     name: "running".into(),
-                    write_permission: "any".into(),
                     schema: Some("device".into()),
                     content: "config".into(),
                     config_from: Some("main".into()),

@@ -237,10 +237,6 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
   `priority` of a path is active now, also among peers with different names. For `check` and
   `apply`, each owner registration takes part, also among peers with the same name
   ([transaction-design.md](transaction-design.md)).
-- In a datastore with the write permission `any`, an owner has no state: `refresh`,
-  `refresh_ms`, `on_lost` and `preempt: false` are `bad_value` there, and the owner gets no
-  notice `owner`. The combined datastore changes this
-  ([datastore-pair-design.md](datastore-pair-design.md)).
 - `on_lost` is a list on the wire, and the hub uses its first mark. The libraries give one mark.
 - The library does not take the roles from functions ("The library"). `Peer` gets events from
   `poll`, and a program gives the roles and `handles` itself. `libydbx` has callbacks, and it
@@ -251,7 +247,7 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
   `register` with the same `reg` and path as an update, is not decided.
 - An owner with more than one path, or with a pattern, writes no state and gets no `refresh`
   ("The paths of an owner that examines or applies", step 3). It is only for a datastore with
-  the write permission `any` and a schema. The hub refuses `refresh` in its `handles`, and the
+  a schema. The hub refuses `refresh` in its `handles`, and the
   role `subscriber`, with `bad_value`.
 - An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
   earlier edit to refuse if it fails. The result goes to `operational`. This is not built.

@@ -83,7 +83,7 @@ class ydbx_events(ctypes.Structure):
 
 
 class ydbx_datastore(ctypes.Structure):
-    _fields_ = [("name", c_char_p), ("write_permission", c_char_p), ("schema", c_char_p),
+    _fields_ = [("name", c_char_p), ("schema", c_char_p),
                 ("content", c_char_p), ("config_from", c_char_p),
                 ("message_defaults", c_char_p), ("commit_to", c_char_p)]
 

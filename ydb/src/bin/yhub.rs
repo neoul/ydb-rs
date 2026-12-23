@@ -16,9 +16,8 @@ usage: yhub [options]
                           default unix-abstract://yhub)
   -D, --datastore NAME[:KEY=VALUE,...]
                           a datastore of the hub, repeatable (default main).
-                          Keys: write_permission=owner|any (default owner),
-                          schema=NAME (default none), validate=syntax|full
-                          (default syntax for owner, full for any), persist=DIR,
+                          Keys: schema=NAME (default none), validate=syntax|full
+                          (default full, syntax for a candidate), persist=DIR,
                           persist_content=all|config (default all), restore=current|stale,
                           content=all|config (default all), config_from=NAME,
                           message_defaults=keep|add (default keep), commit_to=NAME.
@@ -144,10 +143,9 @@ fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
     if name.is_empty() {
         return Err(format!("datastore `{text}` has no name"));
     }
-    let mut d = DatastoreSpec::owner(name);
+    let mut d = DatastoreSpec::new(name);
     for item in rest.split(',').filter(|i| !i.is_empty()) {
         match item.split_once('=') {
-            Some(("write_permission", v)) => d.write_permission = v.to_owned(),
             Some(("schema", v)) => d.schema = Some(v.to_owned()),
             Some(("validate", v)) => d.validate = Some(v.to_owned()),
             Some(("content", v)) => d.content = Some(v.to_owned()),
@@ -294,13 +292,11 @@ mod tests {
     #[test]
     fn a_datastore_option_has_a_name_and_optional_settings() {
         let d = parse_datastore("main").unwrap();
-        assert_eq!(
-            (d.name.as_str(), d.write_permission.as_str(), d.schema),
-            ("main", "owner", None)
-        );
-        let d = parse_datastore("running:write_permission=any,schema=device").unwrap();
+        assert_eq!((d.name.as_str(), d.schema), ("main", None));
+        // the registrations say who writes, not a setting (docs/write-rule-design.md)
+        assert!(parse_datastore("running:write_permission=any").is_err());
+        let d = parse_datastore("running:schema=device").unwrap();
         assert_eq!(d.name, "running");
-        assert_eq!(d.write_permission, "any");
         assert_eq!(d.schema.as_deref(), Some("device"));
         let d = parse_datastore("operational:content=all,config_from=running,message_defaults=add")
             .unwrap();

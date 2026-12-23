@@ -33,10 +33,10 @@ class HubTest(unittest.TestCase):
     def start_hub(self):
         """Start the hub at the address of the test. It has no data."""
         module = self.module
-        schema = "write_permission=any,schema=s,content=config"
+        schema = "schema=s,content=config"
         self.hub = subprocess.Popen(
             [os.environ["YHUB"], "-l", self.addr, "--preempt-grace", "0", "--schema", f"s={module}",
-             "-D", "main", "-D", "shared:write_permission=any",
+             "-D", "main", "-D", "shared",
              "-D", f"running:{schema}",
              "-D", f"candidate:{schema},commit_to=running"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

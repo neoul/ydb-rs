@@ -141,7 +141,6 @@ impl Sim {
         Sim::with(HubConfig {
             datastores: vec![Datastore {
                 name: "main".into(),
-                write_permission: "owner".into(),
                 schema: None,
                 content: "all".into(),
                 config_from: None,
@@ -599,9 +598,8 @@ fn response_code(m: Message) -> (u64, Code) {
 
 #[test]
 fn a_hub_needs_owner_datastores_with_distinct_names() {
-    let inst = |n: &str, k: &str| Datastore {
+    let inst = |n: &str| Datastore {
         name: n.into(),
-        write_permission: k.into(),
         schema: None,
         content: "all".into(),
         config_from: None,
@@ -610,7 +608,6 @@ fn a_hub_needs_owner_datastores_with_distinct_names() {
     };
     let with_schema = Datastore {
         name: "a".into(),
-        write_permission: "owner".into(),
         schema: Some("device".into()),
         content: "all".into(),
         config_from: None,
@@ -621,12 +618,10 @@ fn a_hub_needs_owner_datastores_with_distinct_names() {
         datastores: i,
         ..HubConfig::default()
     };
-    assert!(Hub::new(cfg(vec![inst("a", "owner"), inst("b", "owner")])).is_ok());
+    assert!(Hub::new(cfg(vec![inst("a"), inst("b")])).is_ok());
     assert!(Hub::new(cfg(vec![])).is_ok());
-    assert!(Hub::new(cfg(vec![inst("a", "any")])).is_ok());
-    assert!(Hub::new(cfg(vec![inst("a", "mine")])).is_err());
     assert!(Hub::new(cfg(vec![with_schema])).is_err());
-    assert!(Hub::new(cfg(vec![inst("a", "owner"), inst("a", "owner")])).is_err());
+    assert!(Hub::new(cfg(vec![inst("a"), inst("a")])).is_err());
 }
 
 #[test]
@@ -953,7 +948,6 @@ fn an_answer_larger_than_the_frame_limit_is_an_error() {
     let mut s = Sim::with(HubConfig {
         datastores: vec![Datastore {
             name: "main".into(),
-            write_permission: "owner".into(),
             schema: None,
             content: "all".into(),
             config_from: None,
@@ -1637,11 +1631,10 @@ fn a_peer_may_not_send_what_only_the_hub_sends() {
     }
 }
 
-/// A hub with the `owner` datastore `main` and the `any` datastore `running`, and two peers.
+/// A hub with the datastores `main` and `running`, and two peers.
 fn shared() -> (Sim, u64, u64) {
-    let ds = |name: &str, permission: &str| Datastore {
+    let ds = |name: &str| Datastore {
         name: name.into(),
-        write_permission: permission.into(),
         schema: None,
         content: "all".into(),
         config_from: None,
@@ -1649,7 +1642,7 @@ fn shared() -> (Sim, u64, u64) {
         commit_to: None,
     };
     let mut s = Sim::with(HubConfig {
-        datastores: vec![ds("main", "owner"), ds("running", "any")],
+        datastores: vec![ds("main"), ds("running")],
         ..HubConfig::default()
     });
     // no role is needed to write an `any` datastore
@@ -1835,7 +1828,6 @@ fn ops_with(max_frame: usize) -> (Sim, u64, String, u64) {
     let cfg = HubConfig {
         datastores: vec![Datastore {
             name: "main".into(),
-            write_permission: "owner".into(),
             schema: Some("o".into()),
             content: "all".into(),
             config_from: None,
@@ -2168,7 +2160,6 @@ fn every_refusal_has_a_layer_and_a_tag() {
     let mut s = Sim::with(HubConfig {
         datastores: vec![Datastore {
             name: "running".into(),
-            write_permission: "any".into(),
             schema: None,
             content: "all".into(),
             config_from: None,
@@ -3344,7 +3335,6 @@ fn library_sim(schemas: &[LibSchema<'_>], datastores: &[(&str, Option<&str>)]) -
             .iter()
             .map(|(name, schema)| Datastore {
                 name: (*name).into(),
-                write_permission: "owner".into(),
                 schema: schema.map(str::to_owned),
                 content: "all".into(),
                 config_from: None,

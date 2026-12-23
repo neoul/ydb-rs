@@ -20,7 +20,6 @@ fn datastore(name: &str, schema: Option<&str>) -> Datastore {
     Datastore {
         name: name.into(),
         // the hub does not read it
-        write_permission: "owner".into(),
         schema: schema.map(str::to_owned),
         content: "all".into(),
         config_from: None,

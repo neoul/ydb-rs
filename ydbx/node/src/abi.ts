@@ -101,7 +101,6 @@ const ydbx_reply = koffi.struct("ydbx_reply", {
 const list = (name: string) => koffi.struct(name, { items: "void *", count: "size_t" });
 const ydbx_datastore = koffi.struct("ydbx_datastore", {
   name: "str",
-  write_permission: "str",
   schema: "str",
   content: "str",
   config_from: "str",

@@ -131,8 +131,8 @@ Example. With `default` `Merge`:
 The hub `edit` gets the entry `none`. It has no payload. It changes nothing. If the node does
 not exist, the error is `missing` (`data-missing`). `Peer::edit` sends `EditOp::None` as this
 entry. `ydbx` and the bindings have it too (built). The table of entries is in
-[ipc-design.md](ipc-design.md). In an `owner` datastore, the peer must own the path of a `none`
-entry, as for the other entries.
+[ipc-design.md](ipc-design.md). The rule of the writer is the same for a `none` entry as for
+the other entries.
 
 ### Points below `replace`
 

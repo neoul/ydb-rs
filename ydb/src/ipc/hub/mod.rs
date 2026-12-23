@@ -282,14 +282,6 @@ impl Hub {
     pub(crate) fn with_schemas(cfg: HubConfig, schemas: &Schemas) -> Result<Hub, String> {
         let mut stores = HashMap::new();
         for i in &cfg.datastores {
-            // The hub does not read the setting. It goes away with the next step
-            // (docs/write-rule-design.md).
-            if !matches!(i.write_permission.as_str(), "owner" | "any") {
-                return Err(format!(
-                    "datastore `{}`: write permission is `owner` or `any`, not `{}`",
-                    i.name, i.write_permission
-                ));
-            }
             check_pair(i, &cfg.datastores)?;
             check_candidate(i, &cfg.datastores, schemas)?;
             let backend: Box<dyn Backend> = Box::new(schemas.store(i)?);

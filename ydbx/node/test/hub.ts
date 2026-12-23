@@ -26,10 +26,10 @@ export class Hub {
   #spawn(): void {
     const module = join(this.#dir, "s.yang");
     writeFileSync(module, MODULE);
-    const config = "write_permission=any,schema=s,content=config";
+    const config = "schema=s,content=config";
     this.#child = spawn(
       process.env.YHUB!,
-      ["-l", this.addr, "--schema", `s=${module}`, "-D", "main", "-D", "shared:write_permission=any",
+      ["-l", this.addr, "--schema", `s=${module}`, "-D", "main", "-D", "shared",
         "-D", `running:${config}`, "-D", `candidate:${config},commit_to=running`],
       { stdio: "ignore" },
     );

@@ -288,7 +288,6 @@ class Event:
 @dataclass
 class Datastore:
     name: str
-    write_permission: str
     schema: Optional[str]
     content: str
     config_from: Optional[str]

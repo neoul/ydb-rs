@@ -79,7 +79,7 @@ public:
         const char *yhub = std::getenv("YHUB");
         CHECK(yhub);
         const std::string schema = "s=" + module;
-        const std::string config = "write_permission=any,schema=s,content=config";
+        const std::string config = "schema=s,content=config";
         const std::string running = "running:" + config;
         const std::string candidate = "candidate:" + config + ",commit_to=running";
         pid_ = fork();
@@ -90,7 +90,7 @@ public:
             std::freopen("/dev/null", "w", stderr);
             execl(yhub, yhub, "-l", addr.c_str(), "--preempt-grace", "0", "--schema",
                   schema.c_str(), "-D", "main",
-                  "-D", "shared:write_permission=any", "-D", running.c_str(), "-D",
+                  "-D", "shared", "-D", running.c_str(), "-D",
                   candidate.c_str(), static_cast<char *>(nullptr));
             std::_Exit(127);
         }

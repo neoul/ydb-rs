@@ -55,7 +55,7 @@ Not read: RFC 8525 §4 (the YANG module) and §5 to §7. RFC 6022 §2.1.1, §2.1
 
 ### The operation `get_library`
 
-| `op` | Parameters | `id` | Answer from | `write_permission` |
+| `op` | Parameters | `id` | Answer from | Datastore |
 |---|---|---|---|---|
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |

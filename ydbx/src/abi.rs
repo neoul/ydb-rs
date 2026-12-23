@@ -208,7 +208,6 @@ pub struct ydbx_events {
 #[repr(C)]
 pub struct ydbx_datastore {
     pub name: *const c_char,
-    pub write_permission: *const c_char,
     pub schema: *const c_char,
     pub content: *const c_char,
     pub config_from: *const c_char,

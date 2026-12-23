@@ -24,7 +24,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | R7 | The same channel carries commands, status and other information. |
 | R8 | The transport can be extended; the serialization is YAML to start with and can be replaced. |
 | R9 | The hub can be redundant (two or more processes). |
-| R10 | The hub owns several datastores. A datastore has a write permission and an optional schema. |
+| R10 | The hub owns several datastores. A datastore has a name and an optional schema. |
 
 ## Concepts
 
@@ -34,7 +34,7 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 | **Peer** | One connection to the hub. |
 | **Provider** | A name for a peer that registers as the owner of paths. It is not a field of the protocol. |
 | **Consumer** | A name for a peer that registers as a subscriber, reads, or calls owners. It is not a field of the protocol. A peer can be the two. |
-| **Datastore** | A named store of data that the hub owns. It has a write permission (`owner` or `any`) and an optional schema. Requests address a datastore and a path. See [datastores.md](datastores.md). |
+| **Datastore** | A named store of data that the hub owns. It has an optional schema. Requests address a datastore and a path. See [datastores.md](datastores.md). |
 | **Registration** | What a peer does at a path: `(datastore, path, roles)` and options. The operation `register` makes it, and it has a number, `reg` ("Registrations"). |
 | **Owner** | A registration with the role `owner`, and the peer that has it. The peer writes the data at the path and below it. |
 | **Provider ID** | The id of the peer that owns a path. |
@@ -107,13 +107,10 @@ path: /sys/fan
 ### Datastore settings
 
 The registrations of a datastore tell who can change a node, not a setting of the datastore
-([write-rule-design.md](write-rule-design.md), "The rule"). The hub accepts the setting
-`write_permission` with the values `owner` and `any`, and does not use it. The setting goes
-away ([write-rule-design.md](write-rule-design.md), "Order of the work").
+([write-rule-design.md](write-rule-design.md), "The rule").
 
 | Setting | Values | Default | Rule |
 |---|---|---|---|
-| `write_permission` | `owner`, `any` | `owner` | not used |
 | `schema` | a schema name | none | [schema-datastore-design.md](schema-datastore-design.md) |
 | `validate` | `syntax`, `full` | `syntax` for a candidate, `full` for the others | needs `schema` |
 | `persist` | a directory | none | not for a candidate ([persist-design.md](persist-design.md)) |
@@ -142,7 +139,7 @@ a lock or the registration of an owner ends.
 | read | `get`, `list_peers` | read content |
 | write | `edit` | change the stored content |
 | candidate | `commit`, `discard`, `validate` | apply or drop the candidate, or check a datastore |
-| lock | `lock`, `unlock` | keep the other peers from changing an `any` datastore (RFC 6241 §7.5, §7.6) |
+| lock | `lock`, `unlock` | keep the other peers from changing a datastore (RFC 6241 §7.5, §7.6) |
 | registration | `register`, `unregister` | tell what the peer does at a path: it owns the path, it watches the content, or both ("Registrations"). No content changes, but `unregister` of an owner follows `on_lost`. |
 | refresh | `refresh` | the hub asks an owner for fresh data before it answers a `get` ([pull-read-design.md](pull-read-design.md)). Only the hub sends it. |
 | change | `check`, `apply` | the hub asks the owners of a path to examine a change or to apply it, before the datastore has it ("A change that the owners apply"). Only the hub sends them. |
@@ -191,8 +188,9 @@ edits:                  # all of them apply, or none
 | `remove` | none | delete the node if it exists | |
 | `none` | none | change nothing. The node must exist ([edit-tree-design.md](edit-tree-design.md)) | `missing` |
 
-In an `owner` datastore the peer must own every path of the `edit`. If it does not own one of
-them, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
+An entry at a node that only its owner writes needs that owner as the sender
+([write-rule-design.md](write-rule-design.md), "The rule"). If one entry is refused, nothing
+changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
 An entry changes only the data of its owner. The data that another peer owns below the path
 stays ([write-ownership-design.md](write-ownership-design.md)).
 The operations are those of `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-design.md)).
@@ -208,7 +206,7 @@ the entries before it.
 | `create` | the error is `exists` if the node was there before the `edit` |
 | `delete` | the error is `missing` if the node was not there before the `edit`. If the node is there now, the hub deletes it. |
 | `none` | the error is `missing` if the node was not there before the `edit` |
-| `merge` | below an earlier `replace` entry of the same `edit`: the hub first writes back the data that was at the path before the `edit`, then it merges the payload. In an `owner` datastore, the data of another owner below the path stays as it is now. |
+| `merge` | below an earlier `replace` entry of the same `edit`: the hub first writes back the data that was at the path before the `edit`, then it merges the payload. The data of another owner below the path stays as it is now. |
 | `replace`, `remove` | no change |
 
 For example, `/sys/l[k=1]` exists. The entries are `replace /sys` with `{}` and `delete
@@ -409,11 +407,7 @@ answers `bad_value` to a `register` in these cases:
 - `handles`, `priority`, `on_lost`, `preempt`, `restore` or `refresh_ms` without `owner`.
 - `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
   `refresh_ms: 0`.
-- `check` or `apply` in `handles` in a datastore without a schema, or with the write permission
-  `owner`.
-- `refresh` in `handles`, `refresh_ms`, `on_lost` or `preempt: false` in a datastore with the
-  write permission `any`. The hub accepts `restore` there and does nothing with it, because a
-  peer that connects again sets it.
+- `check` or `apply` in `handles` in a datastore without a schema.
 - `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
 
 One path has the owner registrations of one group only. The hub answers `denied` to an owner
@@ -423,7 +417,7 @@ of its own. A longer or more exact path is a different path
 
 ## A change that the owners apply
 
-In a datastore with the write permission `any` and a schema, the owners of a path examine and
+In a datastore with a schema, the owners of a path examine and
 apply a change before the datastore has it. The reasons are in
 [transaction-design.md](transaction-design.md) and in
 [change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
@@ -579,8 +573,8 @@ YAML list with `path`, `old` and `new` for each node, without tags.
   `reject` (the write fails with an error) or `ignore` (it is dropped, as DDS does).
   Default `reject`, because a silent drop hides mistakes. (Decided that it is optional; the
   default is my call.)
-- In an `owner` datastore a consumer changes nothing. It asks the owner with `call`. A peer
-  that wants to write there is a provider. (Decided.)
+- A peer that is not the owner of a state node does not change it. It asks the owner with
+  `call`. (Decided.)
 
 ### Liveliness
 
@@ -843,10 +837,10 @@ requests in flight); it is my call and not backed by DDS.
 
 ## The hub and its datastores
 
-- The hub owns any number of datastores. A datastore has a name, a write permission and an
+- The hub owns any number of datastores. A datastore has a name and an
   optional schema. A schema is a named set of YANG modules. Several datastores can use one
   schema.
-- The write permission and the other settings are in "Datastore settings".
+- The settings are in "Datastore settings".
 - Requests carry the datastore name in the field `datastore`. The path is the plain path of
   the data. Decision D1 of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/architecture.md) of ydb-stack.
 
@@ -1108,22 +1102,18 @@ hub:
   state: active          # or standby (redundancy, open)
 datastores:
   - name: main
-    write_permission: owner
     content: all
     message_defaults: keep
   - name: running
-    write_permission: any
     schema: device       # optional; the key is absent for a schemaless datastore
     content: config      # `all` or `config`
     message_defaults: keep # `keep` or `add`
   - name: candidate
-    write_permission: any
     schema: device
     content: config
     message_defaults: keep
     commit_to: running   # optional: this datastore is a candidate
   - name: operational
-    write_permission: owner
     schema: device
     content: all
     message_defaults: keep
@@ -1341,9 +1331,9 @@ specifications (which are not in `docs/standards/`):
 
 Everything else below is open.
 
-- **Datastore settings:** the operations `copy` and `union_replace` of an `any` datastore, and an operation that lists the datastores (like gNMI
+- **Datastore settings:** the operations `copy` and `union_replace` of a datastore, and an operation that lists the datastores (like gNMI
   `Capabilities`) are not built.
-- **Events in an `any` datastore:** not decided. No replay: a subscriber that comes later does
+- **Events:** no replay: a subscriber that comes later does
   not get an event. Decide this with `netconfd`, after RFC 5277 and RFC 8639 are read.
 - **`mid` and `re`** belong to the message layer. Only `ping` has `mid`.
 - **Redundancy:** not built. The open decisions are in "Remaining work" of

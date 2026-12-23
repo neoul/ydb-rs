@@ -157,7 +157,6 @@ export interface Event {
 
 export interface Datastore {
   name: string;
-  writePermission: string;
   schema: string | null;
   content: string;
   configFrom: string | null;

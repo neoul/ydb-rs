@@ -1,13 +1,12 @@
 # The registrations decide who writes a node
 
-Status: the owner decided the direction on 2026-12-23. Not built. The hub of today has the
-setting `write_permission` ([ipc-design.md](ipc-design.md), "Datastore settings"). This
-document says what replaces it. The decisions that the owner did not make are marked "my
-call".
+Status: the owner decided the direction on 2026-12-23. Step 1 of "Order of the work" is
+built. The setting `write_permission` of a datastore is gone. This document says what is in
+its place. The decisions that the owner did not make are marked "my call".
 
 ## Intent
 
-The setting `write_permission` of a datastore goes away. A registration says who is
+A datastore has no setting `write_permission`. A registration says who is
 responsible for the data at its path. The reasons of the owner (2026-12-23):
 
 1. The border between `owner` and `any` is not clear. The setting decides six things at one
@@ -223,11 +222,11 @@ Each step keeps all tests green.
 1. Three parts:
    - Built: the field `group`, with `denied` for a different group at the same path, in the
      hub, `Peer`, libydbx and the four packages.
-   - Built: "The rule" in the hub, in place of the permission of the datastore. The hub
-     accepts the setting and does not use it. Each datastore has a lock. Not built: a change
-     goes to the owner of the changed node only.
-   - The setting `write_permission` goes away in the hub, `Peer`, libydbx, the four
-     packages, `ypeer` and the documents. ydb-netconf follows.
+   - Built: "The rule" in the hub, in place of the permission of the datastore. Each
+     datastore has a lock. Not built: a change goes to the owner of the changed node only.
+   - Built: the setting `write_permission` is gone in the hub, `Peer`, libydbx, the four
+     packages, `ypeer` and the documents. `ypeer` has `--owner` and `--group`. Not built:
+     ydb-netconf.
 2. One active peer for each group. The choice by `priority`, `preempt`, `restore` and
    `preempt_grace_ms` go away.
 3. A pattern or more than one path for each owner, with all handles. The two lists of owner
@@ -276,13 +275,10 @@ For each rule, one test that passes and one that fails, in the hub and through a
   of state gets the full validation too, until step 5.
 - A datastore with `content=config` has no state. A state node there is `invalid`, not
   `not_owner`.
-- The documents of the other topics and the README name the setting `write_permission` until
-  it goes away.
 - Until step 2, each peer of a group that does not wait takes part in `check` and `apply` at
   a shared path. The tests of libydbx and of the four packages use one group for their
   owners of `/sys`. Step 2 gives each of these owners a path of its own.
 - `list_peers` does not give the `group` of a registration.
-- `ypeer` has no option for `group`.
 - A peer that is not the owner of a node cannot examine its change. Example: `ospfd` refuses
   `enabled: false` for an interface that OSPF uses. Two ways: a `check` for a peer that is not
   the owner, or a `must` of YANG. Not designed. The first one fits this structure when a real
@@ -299,8 +295,5 @@ For each rule, one test that passes and one that fails, in the hub and through a
 - The first `apply` of a peer that becomes active: it gets no content of the configuration
   ([transaction-design.md](transaction-design.md), "Remaining work").
 - The memory of a copy for a wide subscription was not measured.
-- The documents that describe the permission of a datastore change with step 1:
-  [any-datastore-design.md](any-datastore-design.md), [datastores.md](datastores.md) section
-  2.1, [preempt-design.md](preempt-design.md), [write-ownership-design.md](write-ownership-design.md)
-  and "The combined datastore" of [datastore-pair-design.md](datastore-pair-design.md).
+- [preempt-design.md](preempt-design.md) changes with step 2.
   [local-data-design.md](local-data-design.md) changes with step 4.

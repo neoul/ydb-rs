@@ -53,7 +53,7 @@ The owner approved the design and this order (2026-12-12).
 3. Done: measure the cost of `edit`, and use an undo log in place of the copy of the whole
    datastore ([ipc-design.md](ipc-design.md), "Cost of `edit`").
 4. Done: `any` datastores with `lock` and `unlock`
-   ([any-datastore-design.md](any-datastore-design.md)). Schema
+   ([lock-design.md](lock-design.md)). Schema
    ([schema-datastore-design.md](schema-datastore-design.md)), `candidate` and `commit`
    ([candidate-design.md](candidate-design.md)) and saved data
    ([persist-design.md](persist-design.md)) are built too.

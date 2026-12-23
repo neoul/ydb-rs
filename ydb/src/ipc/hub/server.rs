@@ -403,10 +403,6 @@ impl Server {
 pub struct DatastoreSpec {
     /// The name that messages use to select the datastore.
     pub name: String,
-    /// Who can change the content: `owner` (only the peer that owns a path by an owner
-    /// registration)
-    /// or `any` (each peer, unless another peer holds the lock).
-    pub write_permission: String,
     /// The name of the YANG schema of the datastore ([`HubOptions::schemas`]). `None`
     /// means no schema.
     pub schema: Option<String>,
@@ -459,19 +455,10 @@ impl SchemaSpec {
 }
 
 impl DatastoreSpec {
-    /// A schemaless datastore with the write permission `any`.
-    pub fn any(name: &str) -> DatastoreSpec {
-        DatastoreSpec {
-            write_permission: "any".into(),
-            ..DatastoreSpec::owner(name)
-        }
-    }
-
-    /// A schemaless datastore with the write permission `owner`.
-    pub fn owner(name: &str) -> DatastoreSpec {
+    /// A datastore without a schema and with the default settings.
+    pub fn new(name: &str) -> DatastoreSpec {
         DatastoreSpec {
             name: name.into(),
-            write_permission: "owner".into(),
             schema: None,
             validate: None,
             persist: None,
@@ -540,7 +527,7 @@ impl Default for HubOptions {
     fn default() -> Self {
         let d = HubConfig::default();
         HubOptions {
-            datastores: vec![DatastoreSpec::owner("main")],
+            datastores: vec![DatastoreSpec::new("main")],
             schemas: Vec::new(),
             id: String::new(),
             lease_default_ms: d.lease_default_ms,
@@ -650,7 +637,6 @@ impl HubServer {
                 .into_iter()
                 .map(|d| Datastore {
                     name: d.name,
-                    write_permission: d.write_permission,
                     schema: d.schema,
                     content: d.content.unwrap_or_else(|| "all".to_owned()),
                     config_from: d.config_from,
