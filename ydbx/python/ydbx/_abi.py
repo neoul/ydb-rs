@@ -5,15 +5,13 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 15
+ABI_VERSION = 16
 IGNORE_NOT_OWNER = 1
 ROLE_SUBSCRIBER = 1
 ROLE_OWNER = 2
 HANDLE_CALL = 1
 HANDLE_REFRESH = 2
 HANDLE_CHECK = 4
-HANDLE_APPLY = 8
-HANDLE_LOAD = 16
 REG_NO_LOCAL = 2
 REG_NO_INITIAL = 4
 
@@ -58,8 +56,8 @@ class ydbx_trees(ctypes.Structure):
 
 
 class ydbx_restore_failure(ctypes.Structure):
-    _fields_ = [("part", c_int), ("reg", c_uint64), ("datastore", c_char_p),
-                ("path", c_char_p), ("code", c_char_p), ("message", c_char_p)]
+    _fields_ = [("reg", c_uint64), ("datastore", c_char_p), ("path", c_char_p),
+                ("code", c_char_p), ("message", c_char_p)]
 
 
 class ydbx_event(ctypes.Structure):
@@ -126,7 +124,7 @@ class ydbx_reply(ctypes.Structure):
                 ("peers", POINTER(ydbx_peers))]
 
 
-STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_delta, ydbx_trees, ydbx_event, ydbx_events,
+STRUCTS = [ydbx_registration, ydbx_request, ydbx_reply, ydbx_change, ydbx_options, ydbx_error, ydbx_content, ydbx_delta, ydbx_trees, ydbx_restore_failure, ydbx_event, ydbx_events,
            ydbx_datastore, ydbx_datastores, ydbx_pair, ydbx_registration_summary,
            ydbx_peer_summary, ydbx_peers]
 

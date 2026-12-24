@@ -172,6 +172,14 @@ static void on_demo(ydbx_peer *peer, const ydbx_event *e, void *arg) {
         merge(peer, "/demo/stats", "rx: 42", on_demo);
         check(ydbx_respond(peer, e->from, e->id, NULL), "respond");
         break;
+    case YDBX_EVENT_LOAD:
+        /* the hub asks each owner for its data: this one has none at its start */
+        check(ydbx_respond(peer, e->from, e->id, NULL), "respond");
+        break;
+    case YDBX_EVENT_APPLY:
+        /* a change of another peer at /demo: this program accepts each one */
+        check(ydbx_respond(peer, e->from, e->id, NULL), "respond");
+        break;
     default:
         break;
     }

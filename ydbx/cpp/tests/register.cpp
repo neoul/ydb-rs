@@ -48,7 +48,8 @@ int main() {
     CHECK(e.reg == watch && e.path == "/x/y");
     // only an event of the kind Owner has a state
     CHECK(e.state == ydbx::OwnerState::None);
-    THROWS(ui.merge("main", "/x/y", "2"), ydbx::Remote, "not_owner");
+    // the owner did not give its data, so its path is closed for the other peers
+    THROWS(ui.merge("main", "/x/y", "2"), ydbx::Remote, "owner_lost");
 
     // a call goes only to an owner that handles calls
     p.register_("main", "/quiet", ydbx::Registration::as_owner());
@@ -89,6 +90,13 @@ int main() {
         case ydbx::Kind::Call:
             s.calls++;
             peer.respond(event, "done: 1");
+            break;
+        case ydbx::Kind::Load:
+            // each owner gives its data: this one has none
+            peer.respond(event);
+            break;
+        case ydbx::Kind::Loaded:
+            CHECK(event.code.empty());
             break;
         default: s.other++;
         }

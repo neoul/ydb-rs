@@ -217,12 +217,14 @@ func TestAGetAsksTheProviderForFreshData(t *testing.T) {
 	ok(t, wait(t, reply).Err)
 }
 
-// owner makes a provider of /x and a caller.
+// owner makes a provider of /x and a caller. The provider gave its load, and it has no
+// event that waits.
 func owner(t *testing.T) (p, ui *ydbx.Peer) {
 	t.Helper()
 	h := startHub(t)
 	p, ui = h.peer(t, "p"), h.peer(t, "ui")
 	register(t, p, "/x", asOwner())
+	giveLoad(t, p, "")
 	return p, ui
 }
 

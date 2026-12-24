@@ -12,8 +12,11 @@ static ydbx::Event wait_for(ydbx::Peer &p, ydbx::Kind kind, ydbx::Kind never = y
     auto &kept = all[&p];
     for (int tries = 0; tries < 400; tries++) {
         if (kept.empty())
-            for (auto &event : p.poll(std::chrono::milliseconds(50)))
+            for (auto &event : p.poll(std::chrono::milliseconds(50))) {
+                // the program gives back the data that the peer held
+                answer_load(p, event);
                 kept.push_back(std::move(event));
+            }
         while (!kept.empty()) {
             ydbx::Event event = std::move(kept.front());
             kept.pop_front();
@@ -35,6 +38,7 @@ int main() {
     ydbx::Peer p(hub.addr, "p", options);
     CHECK(p.connected() && plain.connected());
     p.register_("main", "/x", as_owner());
+    give_load(p);
     p.register_("main", "/x/**", as_subscriber());
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
     // two owners of one path: the second one learns that it waits
@@ -42,12 +46,14 @@ int main() {
     auto copy = as_owner(10);
     copy.group = "y";
     p.register_("main", "/y", copy);
+    give_load(p);
     auto backup = std::make_unique<ydbx::Peer>(hub.addr, "backup", options);
     copy.priority = 5;
     backup->register_("main", "/y", copy);
     const auto behind = wait_for(*backup, ydbx::Kind::Owner);
     CHECK(behind.state == ydbx::OwnerState::Waiting && behind.datastore == "main" && behind.path == "/y");
     const std::uint64_t gone = p.register_("shared", "/z", as_owner());
+    give_load(p);
     // a call that the peer does not answer
     ydbx::Request asked{ydbx::RequestKind::Call};
     asked.datastore = "main";
@@ -85,11 +91,10 @@ int main() {
     const auto failed = wait_for(p, ydbx::Kind::RestoreFailed, ydbx::Kind::Connected);
     CHECK(failed.failures.size() == 1);
     const ydbx::RestoreFailure &f = failed.failures[0];
-    CHECK(f.part == ydbx::RestorePart::Registration && f.reg == gone);
+    CHECK(f.reg == gone);
     CHECK(f.datastore == "shared" && f.path == "/z" && f.code == "bad_value" && !f.message.empty());
     CHECK(p.connected());
     THROWS(p.merge("shared", "/z/v", "1"), ydbx::Remote, "bad_value");
-    THROWS(p.merge("main", "/y/v", "1"), ydbx::Remote, "not_owner");
     backup->merge("main", "/y/v", "2");
     backup.reset();
     CHECK(wait_for(p, ydbx::Kind::Owner).state == ydbx::OwnerState::First);

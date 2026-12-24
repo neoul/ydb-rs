@@ -4,7 +4,7 @@ import time
 import unittest
 
 import ydbx
-from hub import HubTest
+from hub import HubTest, give_load
 
 
 class RegisterTest(HubTest):
@@ -30,7 +30,23 @@ class RegisterTest(HubTest):
         p.merge("main", "/x/y", "1")
         e = self.next(ui, "change")
         self.assertEqual((e.reg, e.path), (watch, "/x/y"))
-        self.refused(ydbx.Remote, "not_owner", ui.merge, "main", "/x/y", "2")
+        # the owner did not give its data, so its path is closed for the other peers
+        self.refused(ydbx.Remote, "owner_lost", ui.merge, "main", "/x/y", "2")
+        # After the load, a change of another peer goes to the owner. The load replaces
+        # the data of the path.
+        give_load(p, "x: {y: 1}")
+        asked = ui.start("edit", "main", changes=[ydbx.Change("merge", "/x/y", "2")])
+        apply = self.next(p, "apply")
+        self.assertEqual((apply.reg, apply.path), (own, "/x"))
+        p.respond_error(apply, "denied", "not today")
+        done = self.next(ui, "reply")
+        self.assertEqual((done.id, done.reply.error.code), (asked, "denied"))
+        self.assertEqual(ui.get("main", "/x/y").yaml.strip(), "1")
+        asked = ui.start("edit", "main", changes=[ydbx.Change("merge", "/x/y", "3")])
+        p.respond(self.next(p, "apply"))
+        done = self.next(ui, "reply")
+        self.assertEqual((done.id, done.reply.error), (asked, None))
+        self.assertEqual(ui.get("main", "/x/y").yaml.strip(), "3")
         p.unregister(own)
         self.refused(ydbx.Remote, "bad_value", p.unregister, own)
         self.refused(ydbx.Remote, "not_owner", p.event, "main", "/x", "alarm")
@@ -72,8 +88,10 @@ class RegisterTest(HubTest):
         p = self.peer("p")
         self.refused(ydbx.Invalid, None, p.register, "main", "/a")  # no role
         self.refused(ydbx.Invalid, None, p.start, "register", "main", "/a")
-        self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,
-                     handles=["revert"])
+        # the events "apply" and "load" have no handle
+        for name in ("revert", "apply", "load"):
+            self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,
+                         handles=[name])
         self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,
                      on_lost="forget")
         self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,

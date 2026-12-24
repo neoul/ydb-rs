@@ -379,11 +379,7 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
             r.roles
         )));
     }
-    let known = YDBX_HANDLE_CALL
-        | YDBX_HANDLE_REFRESH
-        | YDBX_HANDLE_CHECK
-        | YDBX_HANDLE_APPLY
-        | YDBX_HANDLE_LOAD;
+    let known = YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH | YDBX_HANDLE_CHECK;
     if r.handles & !known != 0 {
         return Err(invalid(format!("unknown `handles` {}", r.handles)));
     }
@@ -394,8 +390,6 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
     handles.extend((r.handles & YDBX_HANDLE_CALL != 0).then_some(Handle::Call));
     handles.extend((r.handles & YDBX_HANDLE_REFRESH != 0).then_some(Handle::Refresh));
     handles.extend((r.handles & YDBX_HANDLE_CHECK != 0).then_some(Handle::Check));
-    handles.extend((r.handles & YDBX_HANDLE_APPLY != 0).then_some(Handle::Apply));
-    handles.extend((r.handles & YDBX_HANDLE_LOAD != 0).then_some(Handle::Load));
     let on_lost = match optional(r.on_lost, "on_lost")? {
         Some(name) => name.parse::<OnLost>()?,
         None => OnLost::Stale,

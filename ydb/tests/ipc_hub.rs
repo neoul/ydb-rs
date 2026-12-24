@@ -50,6 +50,9 @@ impl Drop for Hub {
     }
 }
 
+mod support;
+use support::{own, with_owner};
+
 fn code(e: Error) -> String {
     match e {
         Error::Remote { code, .. } => code,
@@ -149,17 +152,25 @@ fn state_flows_from_the_owner_to_subscribers_and_snapshots() {
 }
 
 #[test]
-fn writes_by_a_non_owner_and_to_unknown_datastores_fail_with_codes() {
+fn a_write_that_the_owner_refuses_and_a_write_to_an_unknown_datastore_fail_with_codes() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut other = hub.peer("other");
-    fan.register("main", "/fan", Registration::owner(0))
-        .unwrap();
+    own(&mut fan, "main", "/fan", Registration::owner(0));
+    // the owner gets the write of another peer as `apply`
+    let refused = with_owner(&mut fan, false, || {
+        other.merge("main", "/fan", "x: 1", false)
+    });
+    assert_eq!(code(refused.unwrap_err()), "denied");
+    assert_eq!(other.get("main", "/fan").unwrap().yaml, None);
+    with_owner(&mut fan, true, || {
+        other.merge("main", "/fan", "x: 1", false)
+    })
+    .unwrap();
     assert_eq!(
-        code(other.merge("main", "/fan", "x: 1", false).unwrap_err()),
-        "not_owner"
+        other.get("main", "/fan/x").unwrap().yaml.unwrap().trim(),
+        "1"
     );
-    other.merge("main", "/fan", "x: 1", true).unwrap();
     assert_eq!(
         code(fan.merge("nope", "/fan", "x: 1", false).unwrap_err()),
         "bad_value"
@@ -241,15 +252,11 @@ fn a_request_that_is_not_answered_times_out_and_a_lost_owner_is_reported() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
-    fan.register(
-        "main",
-        "/fan",
-        Registration {
-            handles: vec![Handle::Call],
-            ..Registration::owner(0)
-        },
-    )
-    .unwrap();
+    let calls = Registration {
+        handles: vec![Handle::Call],
+        ..Registration::owner(0)
+    };
+    own(&mut fan, "main", "/fan", calls);
     let e = ui
         .call("main", "/fan", None, Duration::from_millis(200))
         .unwrap_err();
@@ -473,7 +480,7 @@ fn a_peer_makes_several_changes_at_once_or_none() {
 fn a_peer_edits_with_the_datastore_before_the_edit() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
-    p.register("main", "/a", Registration::owner(0)).unwrap();
+    own(&mut p, "main", "/a", Registration::owner(0));
     p.merge("main", "/a", "x: 1\nb: {c: 1, d: 2}", false)
         .unwrap();
     let edits = [
@@ -515,9 +522,11 @@ fn a_peer_edits_with_the_datastore_before_the_edit() {
         ignore: true,
         ..EditOptions::default()
     };
-    other
-        .edit_with("main", &[Edit::merge("/a/z", "5")], &ignore)
-        .unwrap();
+    // the owner gets the write of another peer, also with `ignore`
+    let refused = with_owner(&mut p, false, || {
+        other.edit_with("main", &[Edit::merge("/a/z", "5")], &ignore)
+    });
+    assert_eq!(code(refused.unwrap_err()), "denied");
     assert_eq!(p.get("main", "/a/z").unwrap().yaml.unwrap().trim(), "4");
 }
 
@@ -525,16 +534,17 @@ fn a_peer_edits_with_the_datastore_before_the_edit() {
 fn delete_needs_a_node_and_remove_does_not() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
-    p.register("main", "/a", Registration::owner(0)).unwrap();
+    own(&mut p, "main", "/a", Registration::owner(0));
     p.merge("main", "/a", "x: 1\ny: 2", false).unwrap();
     p.remove("main", "/a/x").unwrap();
     assert_eq!(p.get("main", "/a/x").unwrap().yaml, None);
     p.remove("main", "/a/x").unwrap();
     assert_eq!(code(p.delete("main", "/a/x").unwrap_err()), "missing");
     p.delete("main", "/a/y").unwrap();
-    // only the owner removes
+    // the owner refuses the removal of another peer
     let mut other = hub.peer("other");
-    assert_eq!(code(other.remove("main", "/a").unwrap_err()), "not_owner");
+    let refused = with_owner(&mut p, false, || other.remove("main", "/a"));
+    assert_eq!(code(refused.unwrap_err()), "denied");
 }
 
 #[test]
@@ -1575,17 +1585,17 @@ fn every_spelling_of_a_node_meets_the_same_owner() {
         handles: vec![Handle::Call],
         ..Registration::owner(priority)
     };
-    let reg = a.register("main", "/if/eth[name=e0]", calls(5)).unwrap();
+    let reg = own(&mut a, "main", "/if/eth[name=e0]", calls(5));
     a.merge("main", "/if/eth[name=e0]/m:mtu", "1500", false)
         .unwrap();
     for spelling in ["/if/eth/e0", "/if/eth[name='e0']", "/if/eth[name=\"e0\"]"] {
         // each spelling is the same path, and one path has `call` of one group
         let e = b.register("main", spelling, calls(0)).unwrap_err();
         assert_eq!(code(e), "denied", "{spelling}");
-        let e = b
-            .merge("main", &format!("{spelling}/mtu"), "9", false)
-            .unwrap_err();
-        assert_eq!(code(e), "not_owner", "{spelling}");
+        // the owner gets the write of each spelling
+        let at = format!("{spelling}/mtu");
+        let refused = with_owner(&mut a, false, || b.merge("main", &at, "9", false));
+        assert_eq!(refused.map_err(code), Err("denied".into()), "{spelling}");
     }
     // the owner writes with any of them
     a.merge("main", "/if/eth/e0/mtu", "1400", false).unwrap();
@@ -1928,7 +1938,7 @@ fn the_fd_is_readable_only_when_something_arrived() {
 fn what_arrived_during_a_call_makes_the_fd_readable() {
     let hub = Hub::start(HubOptions::default());
     let mut a = hub.peer("a");
-    a.register("main", "/x", Registration::owner(0)).unwrap();
+    own(&mut a, "main", "/x", Registration::owner(0));
     a.register(
         "main",
         "/x/**",
@@ -1952,15 +1962,11 @@ fn a_peer_that_only_watches_its_fd_keeps_its_lease() {
     let mut o = PeerOptions::new("loop");
     o.lease_ms = Some(600);
     let mut p = Peer::connect(&hub.addr, o).unwrap();
-    p.register(
-        "main",
-        "/x",
-        Registration {
-            on_lost: OnLost::Remove,
-            ..Registration::owner(0)
-        },
-    )
-    .unwrap();
+    let removes = Registration {
+        on_lost: OnLost::Remove,
+        ..Registration::owner(0)
+    };
+    own(&mut p, "main", "/x", removes);
     p.merge("main", "/x", "1", false).unwrap();
     // an event loop: wait for the fd, then serve the peer without waiting
     let end = std::time::Instant::now() + Duration::from_secs(2);
@@ -2613,4 +2619,42 @@ fn a_peer_compiles_the_schema_of_the_hub_from_the_texts() {
         given.to_xml(&data, &root).unwrap(),
         files.to_xml(&data, &root).unwrap()
     );
+}
+
+// The data of a `load` can have the tag of a list (docs/owner-load-design.md).
+#[test]
+fn a_load_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
+    let data = "ifs: {if: !ydb!list:name [{name: e0, mtu: 1}]}";
+    support::own_with(&mut a, "main", "/ifs", Registration::owner(0), Some(data));
+    // the entries merge by their key: the sequence is a list
+    a.merge(
+        "main",
+        "/ifs",
+        "if: !ydb!list:name [{name: e0, mtu: 2}]",
+        false,
+    )
+    .unwrap();
+    let now = b.get("main", "/ifs").unwrap().yaml.unwrap();
+    assert_eq!(now, "if:\n  - mtu: 2\n    name: e0\n");
+    // the answer to a call takes no tag
+    let calls = Registration {
+        handles: vec![Handle::Call],
+        ..Registration::owner(0)
+    };
+    own(&mut a, "main", "/svc", calls);
+    let wait = Duration::from_millis(500);
+    let answered = std::thread::scope(|s| {
+        let t = s.spawn(|| b.call("main", "/svc", None, wait));
+        loop {
+            for i in a.poll(Duration::from_millis(10)).unwrap() {
+                if let Incoming::Call(c) = i {
+                    a.respond(&c, Some("tag: !ydb!leaf-list [x]")).unwrap();
+                    return t.join().unwrap();
+                }
+            }
+        }
+    });
+    assert!(answered.is_err(), "{answered:?}");
 }

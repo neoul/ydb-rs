@@ -428,19 +428,13 @@ impl Hub {
             subscriber: bool,
             owner: Option<(Vec<&'static str>, i64)>,
         }
-        let names = |on: [(bool, &'static str); 5]| -> Vec<&'static str> {
+        let names = |on: [(bool, &'static str); 3]| -> Vec<&'static str> {
             on.iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect()
         };
         let mut all: std::collections::BTreeMap<u64, Entry> = Default::default();
         for o in self.owner_regs.of(peer) {
             let refresh = o.refresh_ms.is_some();
-            let handles = names([
-                (o.calls, "call"),
-                (refresh, "refresh"),
-                (o.checks, "check"),
-                (o.applies, "apply"),
-                (o.loads, "load"),
-            ]);
+            let handles = names([(o.calls, "call"), (refresh, "refresh"), (o.checks, "check")]);
             let entry = Entry {
                 datastore: o.datastore.clone(),
                 paths: match o.fixed() {

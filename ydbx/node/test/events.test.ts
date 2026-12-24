@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { Peer } from "../src/index.ts";
 import { refused } from "./data.test.ts";
-import { Hub, next, quiet } from "./hub.ts";
+import { Hub, next, own, quiet } from "./hub.ts";
 
 test("subscribe", async (t) => {
   const hub = await Hub.start(t);
@@ -80,7 +80,8 @@ async function owner(t: TestContext): Promise<{ p: Peer; ui: Peer }> {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
-  await p.register("main", "/x", { owner: true, handles: ["call"] });
+  // with the answer to its load, no event waits at the owner
+  await own(p, "main", "/x", { handles: ["call"] });
   return { p, ui };
 }
 

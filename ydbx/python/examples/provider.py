@@ -16,18 +16,30 @@ async def serve(addr):
     with ydbx.Peer(addr, "provider") as peer:
         # the data goes when this program goes
         peer.register("main", "/demo", owner=True, handles=["call"], on_lost="remove")
-        peer.merge("main", "/demo", "{level: 1}")
+        level = "1"
+        # The hub asks for the data of /demo with the event "load". The path is closed
+        # for the other peers until the hub has the answer (docs/owner-load-design.md).
+        loaded = False
+        while not loaded:
+            for event in peer.poll(1):
+                if event.kind == "load":
+                    peer.respond(event, f"demo: {{level: {level}}}")
+                loaded = loaded or event.kind == "loaded"
         print("ready", flush=True)
         loop = asyncio.get_running_loop()
         lost = loop.create_future()
 
         def on_readable():
+            nonlocal level
             try:
                 for event in peer.poll():
+                    if event.kind == "load":
+                        peer.respond(event, f"demo: {{level: {level}}}")
                     if event.kind != "call":
                         continue
                     if event.yaml:
-                        peer.merge("main", "/demo/level", event.yaml)
+                        level = event.yaml.strip()
+                        peer.merge("main", "/demo/level", level)
                         peer.respond(event, "done")
                     else:
                         peer.respond_error(event, "bad_value", "no level")

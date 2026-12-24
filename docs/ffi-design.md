@@ -65,8 +65,8 @@ void        ydbx_events_free(ydbx_events *);
 
 The other methods of `Peer` have a function of the same name. `event` is `ydbx_event_send` and `datastores` is `ydbx_get_datastores`, because a type has the
 shorter name. `ydbx_register` takes a `ydbx_registration` for the `Registration` of
-`Peer::register`: bits for the roles and for `handles`, and `flags` for `local` and `initial`. `ydbx_respond` takes `from` and `id` of the call. An owner with `YDBX_HANDLE_CHECK`
-or `YDBX_HANDLE_APPLY` gets `YDBX_EVENT_CHECK` and `YDBX_EVENT_APPLY` with the entries of a change
+`Peer::register`: bits for the roles and for `handles`, and `flags` for `local` and `initial`. `ydbx_respond` takes `from` and `id` of the call. Each owner gets `YDBX_EVENT_APPLY`, and an owner with `YDBX_HANDLE_CHECK` gets
+`YDBX_EVENT_CHECK` before it, with the entries of a change
 (`ydbx_delta`), and answers them with `ydbx_respond` too ([ipc-design.md](ipc-design.md), "A
 change that the owners apply"). `ydbx_edit_within` and `ydbx_commit_within` give the owners a
 time limit. `ydbx_start` takes one struct
@@ -198,10 +198,10 @@ with `YDBX_REG_NO_LOCAL`, and after the answer to the event
 `YDBX_EVENT_RESTORE_FAILED` has the list of what a peer did not restore after it connected
 again: `failures` and `failure_count` of `ydbx_event`
 ([reconnect-design.md](reconnect-design.md), "The result of the restore").
-An owner with `YDBX_HANDLE_LOAD` gets `YDBX_EVENT_LOAD` and answers with `ydbx_respond` and
-its data. `YDBX_EVENT_LOADED` has the result: `code` and `message` of an error, and
-`warnings` with `warning_count` ([owner-load-design.md](owner-load-design.md)). The ABI
-version is 15.
+Each owner gets `YDBX_EVENT_LOAD` and answers with `ydbx_respond` and its data. After the
+peer connected again, the event has the data that the peer held as `yaml`.
+`YDBX_EVENT_LOADED` has the result: `code` and `message` of an error, and `warnings` with
+`warning_count` ([owner-load-design.md](owner-load-design.md)). The ABI version is 16.
 A C program must read YAML itself to get a value. The aim is the form of the original libydb:
 a program writes with a format as `fprintf`, and reads values into its variables as `fscanf`.
 

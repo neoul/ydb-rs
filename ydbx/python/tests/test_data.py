@@ -58,14 +58,17 @@ class DataTest(HubTest):
 
     def test_merge_get_and_claim(self):
         p = self.peer("py")
-        # a path without an owner is open, and the path of another owner is not
+        # A path without an owner is open. The path of an owner that did not give its
+        # data is closed for the other peers.
         holder = self.peer("holder")
         holder.register("main", "/held", owner=True)
-        e = self.refused(ydbx.Remote, "not_owner", p.merge, "main", "/held", "1")
-        self.assertEqual(e.error_path, "/held")
-        p.merge("main", "/held", "1", ignore_not_owner=True)
+        e = self.refused(ydbx.Remote, "owner_lost", p.merge, "main", "/held", "1")
+        self.assertIn("/held", e.message)
+        # the flag changes nothing at an open path
+        p.merge("main", "/open", "1", ignore_not_owner=True)
+        self.assertEqual(p.get("main", "/open").yaml.strip(), "1")
         self.assertIsNone(p.get("main", "/held").yaml)
-        self.refused(ydbx.Remote, "not_owner", p.remove, "main", "/held")
+        self.refused(ydbx.Remote, "owner_lost", p.remove, "main", "/held")
         with self.assertRaises(ydbx.Invalid):
             p.register("main", "/x", owner=True, on_lost="forget")
         own = p.register("main", "/x", owner=True, handles=["call"])

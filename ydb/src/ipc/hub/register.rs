@@ -83,9 +83,7 @@ impl Hub {
             if handles.contains(&Handle::Call) {
                 self.one_caller(peer, &datastore, &paths, group.as_deref())?;
             }
-            if handles.contains(&Handle::Check) || handles.contains(&Handle::Apply) {
-                self.found_in_content(&datastore, &paths, &texts)?;
-            }
+            self.found_in_content(&datastore, &paths, &texts)?;
             let on_lost = match on_lost.first() {
                 Some(LostMark::Remove) => OnLost::Remove,
                 Some(LostMark::Keep) => OnLost::Keep,
@@ -103,9 +101,7 @@ impl Hub {
                 group: group.clone(),
                 calls: handles.contains(&Handle::Call),
                 checks: handles.contains(&Handle::Check),
-                applies: handles.contains(&Handle::Apply),
-                loads: handles.contains(&Handle::Load),
-                loaded: !handles.contains(&Handle::Load),
+                loaded: false,
                 fresh: false,
                 waits: false,
                 seq: 0,
@@ -121,8 +117,8 @@ impl Hub {
         let mut listed = None;
         if let Some(mut owner_reg) = owner_reg {
             owner_reg.waits = self.joins(group.as_deref(), peer);
-            load = owner_reg.loads && !owner_reg.waits;
-            listed = owner_reg.loads.then(|| owner_reg.texts.clone());
+            load = !owner_reg.waits;
+            listed = Some(owner_reg.texts.clone());
             let told = match self.add_owner(owner_reg) {
                 Ok(told) => told,
                 Err(e) => {

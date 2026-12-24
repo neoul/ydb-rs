@@ -1,8 +1,8 @@
 /* An owner gives its data when the hub asks with `load` (docs/owner-load-design.md). */
 #include "check.h"
 
-#define LOADER (&(ydbx_registration){.roles = YDBX_ROLE_OWNER, \
-                                     .handles = YDBX_HANDLE_APPLY | YDBX_HANDLE_LOAD})
+/* each owner gets `load`: the registration names no handle for it */
+#define LOADER (&(ydbx_registration){.roles = YDBX_ROLE_OWNER})
 
 /* Wait for the next event of `kind` of `p`, and give the list that has it. */
 static const ydbx_event *next(ydbx_peer *p, int kind, ydbx_events **list) {
@@ -45,7 +45,7 @@ static const char *load(const char *addr, const char *name, const char *path, co
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 15 && YDBX_ABI_VERSION == 15);
+    CHECK(ydbx_abi_version() == 16 && YDBX_ABI_VERSION == 16);
     ydbx_peer *ui = join(argv[1], "c-ui");
     ydbx_peer *a = NULL, *b = NULL;
 
@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
 
     /* a handle that the library does not know */
     FAILS(ydbx_register(ui, "running", "/sys",
-                        &(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = 32u}, &reg_),
+                        &(ydbx_registration){.roles = YDBX_ROLE_OWNER, .handles = 8u}, &reg_),
           YDBX_INVALID, NULL);
     ydbx_close(b);
     ydbx_close(a);

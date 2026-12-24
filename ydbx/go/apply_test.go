@@ -11,7 +11,7 @@ import (
 )
 
 // applier is an owner of a path in `running` that answers its checks and applies in a
-// goroutine. It keeps what it got. One path has the owners of one group only, so each owner
+// goroutine. Its answer to the load keeps the data of the hub. It keeps what it got. One path has the owners of one group only, so each owner
 // of a test has a path of its own.
 type applier struct {
 	peer   *ydbx.Peer
@@ -45,6 +45,10 @@ func ownWith(t *testing.T, h *hub, name string, registration ydbx.Registration,
 	reg, err := a.peer.Register("running", path, registration)
 	ok(t, err)
 	a.reg = reg
+	keepLoad(t, a.peer, "running")
+	// An owner that goes without this is lost, and its path stays closed. The cleanups run
+	// last in, first out, so this runs before the peer closes.
+	t.Cleanup(func() { _ = a.peer.Unregister(reg) })
 	go func() {
 		for e := range a.peer.Events() {
 			if e.Kind != ydbx.Checked && e.Kind != ydbx.Applied {
@@ -121,7 +125,7 @@ func host(t *testing.T, ui *ydbx.Peer) string {
 func TestAnApplierGetsTheDifferencesAndTheTwoTreesOfItsPath(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
-	a := own(t, h, "a", 0, ydbx.HandleApply)
+	a := own(t, h, "a", 0)
 	ok(t, ui.Merge("running", "/sys/host", "r1"))
 	e := a.last(t)
 	if e.Kind != ydbx.Applied || e.Reg != a.reg || e.Datastore != "running" ||
@@ -166,7 +170,7 @@ func TestAnOwnerWithoutTheDataOfItsPathGetsNoTrees(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
 	a := ownWith(t, h, "a", ydbx.Registration{
-		Owner: true, Handles: []ydbx.Handle{ydbx.HandleApply}, NoLocal: true}, "/sys")
+		Owner: true, NoLocal: true}, "/sys")
 	ok(t, ui.Merge("running", "/sys/host", "r1"))
 	if e := a.last(t); len(e.Changes) != 1 || a.trees[0] != nil {
 		t.Fatalf("%+v %+v", e, a.trees[0])
@@ -176,8 +180,8 @@ func TestAnOwnerWithoutTheDataOfItsPathGetsNoTrees(t *testing.T) {
 func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
-	a := ownAt(t, h, "a", []string{"/sys/host"}, 0, ydbx.HandleApply)
-	b := ownAt(t, h, "b", []string{"/sys/note"}, -1, ydbx.HandleApply)
+	a := ownAt(t, h, "a", []string{"/sys/host"}, 0)
+	b := ownAt(t, h, "b", []string{"/sys/note"}, -1)
 	ok(t, ui.Merge("running", "/sys", "{host: r2, note: n2}"))
 	b.refuse.Store(true)
 	e := refused(t, ui.Merge("running", "/sys", "{host: r3, note: n3}"), ydbx.ErrRemote, "invalid")
@@ -209,7 +213,7 @@ func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.
 func TestAnOwnerWithPathsGetsOnlyTheNodesThatChange(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
-	two := ownAt(t, h, "two", []string{"/sys/host", "/sys/note"}, 0, ydbx.HandleApply)
+	two := ownAt(t, h, "two", []string{"/sys/host", "/sys/note"}, 0)
 	ok(t, ui.Merge("running", "/sys", "{host: r1, note: n1}"))
 	c := two.last(t).Changes
 	if len(c) != 2 || c[0].Path != "/s:sys/host" || c[0].HasOld ||
@@ -225,11 +229,11 @@ func TestAnOwnerWithPathsGetsOnlyTheNodesThatChange(t *testing.T) {
 	}
 	// two paths that can match one node
 	_, err := ui.Register("running", "/sys/host", ydbx.Registration{
-		Owner: true, Handles: []ydbx.Handle{ydbx.HandleApply}, MorePaths: []string{"/sys"}})
+		Owner: true, MorePaths: []string{"/sys"}})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	// a pattern
 	ok(t, two.peer.Unregister(two.reg))
-	each := ownAt(t, h, "each", []string{"/sys/*"}, 0, ydbx.HandleApply)
+	each := ownAt(t, h, "each", []string{"/sys/*"}, 0)
 	ok(t, ui.Merge("running", "/sys", "{host: r3, note: n3}"))
 	c = each.last(t).Changes
 	if len(c) != 2 || c[0].Path != "/s:sys/host" || strings.TrimSpace(c[0].Old) != "r1" ||
@@ -242,7 +246,7 @@ func TestAnOwnerWithPathsGetsOnlyTheNodesThatChange(t *testing.T) {
 func TestAnOwnerThatExaminesEndsTheEditBeforeAnApply(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
-	a := ownAt(t, h, "a", []string{"/sys/host"}, 0, ydbx.HandleApply)
+	a := ownAt(t, h, "a", []string{"/sys/host"}, 0)
 	c := ownAt(t, h, "c", []string{"/sys/note"}, 0, ydbx.HandleCheck)
 	c.refuse.Store(true)
 	both := "{host: r1, note: n1}"
@@ -252,10 +256,11 @@ func TestAnOwnerThatExaminesEndsTheEditBeforeAnApply(t *testing.T) {
 	}
 	c.refuse.Store(false)
 	ok(t, ui.Merge("running", "/sys", both))
-	// each owner gets the data of its own path
+	// each owner applies, also one that names only the check, and gets the data of its own
+	// path
 	_, note := c.lastTrees(t)
 	_, name := a.lastTrees(t)
-	if c.count(ydbx.Checked) != 2 || c.count(ydbx.Applied) != 0 ||
+	if c.count(ydbx.Checked) != 2 || c.count(ydbx.Applied) != 1 ||
 		a.count(ydbx.Applied) != 1 || note != "sys:\n  note: n1\n" ||
 		name != "sys:\n  host: r1\n" {
 		t.Fatalf("%+v %+v %q %q", c.last(t), a.last(t), note, name)
@@ -265,7 +270,7 @@ func TestAnOwnerThatExaminesEndsTheEditBeforeAnApply(t *testing.T) {
 func TestAnEditAndACommitTakeTheTimeThatTheOwnersHave(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
-	a := own(t, h, "a", 0, ydbx.HandleApply)
+	a := own(t, h, "a", 0)
 	change := []ydbx.Change{{Op: ydbx.OpMerge, Path: "/sys/host", YAML: "r1"}}
 	a.slow.Store(500)
 	refused(t, ui.EditWithin("running", change, 100*time.Millisecond), ydbx.ErrRemote, "timeout")
@@ -311,12 +316,12 @@ func TestAnEditAndACommitTakeTheTimeThatTheOwnersHave(t *testing.T) {
 func TestAnOwnerThatAppliesHasAPathOfTheSchema(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
-	r := ydbx.Registration{Owner: true, Handles: []ydbx.Handle{ydbx.HandleCheck, ydbx.HandleApply}}
+	r := ydbx.Registration{Owner: true, Handles: []ydbx.Handle{ydbx.HandleCheck}}
 	_, err := ui.Register("running", "/nothing", r)
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	_, err = ui.Register("running", "/sys", r)
 	ok(t, err)
-	// only a call, a refresh, a check and an apply have an answer
+	// only a call, a refresh, a check, an apply and a load have an answer
 	refused(t, ui.Respond(ydbx.Event{Kind: ydbx.Changed}, ""), ydbx.ErrInvalid, "")
 	refused(t, ui.RespondError(ydbx.Event{Kind: ydbx.Synced}, "invalid", "no"), ydbx.ErrInvalid, "")
 }

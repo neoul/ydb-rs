@@ -62,12 +62,8 @@ pub(crate) struct OwnerReg {
     pub group: Option<String>,
     /// The owner examines a change (docs/transaction-design.md).
     pub checks: bool,
-    /// The owner applies a change.
-    pub applies: bool,
-    /// The owner gives its data when the hub asks (docs/owner-load-design.md).
-    pub loads: bool,
-    /// The hub has the data of the first load of the registration, or the registration
-    /// has no `load`.
+    /// The hub has the data of the first load of the registration
+    /// (docs/owner-load-design.md).
     pub loaded: bool,
     /// The list of the owners did not have the registration before it came
     /// (docs/owner-load-design.md).
@@ -311,19 +307,16 @@ impl OwnerRegs {
     }
 
     /// The owners of the owned paths of `datastore`, as `peer` sees them. With `open`, the
-    /// datastore has no schema: a path without an owner is of each peer, and so is a path
-    /// of an owner that examines or applies.
-    pub(crate) fn zones(&self, peer: &str, datastore: &str, open: bool) -> Zones {
+    /// datastore has no schema: a path without an owner is of each peer. With `agreed`,
+    /// the other owners applied the change, so their nodes are not closed for `peer`.
+    pub(crate) fn zones(&self, peer: &str, datastore: &str, open: bool, agreed: bool) -> Zones {
         let mut zones = Zones {
             nodes: vec![ZNode::default()],
             patterns: Vec::new(),
             open,
         };
         for c in self.list.iter().filter(|c| c.datastore == datastore) {
-            // Without a schema, an owner that examines or applies takes the changes of each
-            // peer: its nodes are not closed for `peer`.
-            let takes = open && (c.checks || c.applies);
-            let mine = (c.peer == peer && !c.waits) || takes;
+            let mine = (c.peer == peer && !c.waits) || agreed;
             let rank: Mine = (!c.waits, mine, std::cmp::Reverse(c.seq));
             for pattern in &c.paths {
                 let levels: Option<Vec<&String>> = pattern
@@ -409,7 +402,7 @@ impl OwnerRegs {
         let near = |c: &OwnerReg| c.paths.iter().any(|p| relevant(p, path));
         self.list
             .iter()
-            .filter(|c| c.datastore == datastore && (c.checks || c.applies) && near(c))
+            .filter(|c| c.datastore == datastore && near(c))
             .filter(|c| !c.waits)
             .collect()
     }
@@ -442,8 +435,6 @@ mod tests {
             group: None,
             calls: true,
             checks: false,
-            applies: prio == 7,
-            loads: false,
             loaded: true,
             fresh: false,
             waits: false,
@@ -452,14 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn the_takers_of_a_path_are_the_appliers_at_it_above_it_and_below_it() {
+    fn the_takers_of_a_path_are_the_owners_at_it_above_it_and_below_it() {
         let mut c = OwnerRegs::default();
-        // priority 7 makes an owner that applies
         add(&mut c, "above", "/a", 7);
         add(&mut c, "at", "/a/b", 7);
         add(&mut c, "below", "/a/b/c", 7);
         add(&mut c, "beside", "/a/x", 7);
-        add(&mut c, "plain", "/a/b", 0);
         add(&mut c, "each", "/a/*/c", 7);
         let names = |c: &OwnerRegs, datastore: &str, path: &str| -> Vec<String> {
             let takers = c.takers(datastore, &p(path));
@@ -576,7 +565,7 @@ mod tests {
         add(&mut c, "me", "/a/*/oper", 0);
         add(&mut c, "other", "/a/b/oper", 0);
         add(&mut c, "other", "/s", 0);
-        let closed = c.zones("me", "main", false);
+        let closed = c.zones("me", "main", false, false);
         assert_eq!(closed.zone(&p("/a/x/oper")), Zone::Own);
         assert_eq!(closed.zone(&p("/a/x/oper/deep")), Zone::Own);
         assert_eq!(closed.zone(&p("/a/b/oper")), Zone::Foreign);
@@ -585,10 +574,14 @@ mod tests {
         // a path above the two owners, and above one of them
         assert_eq!(closed.zone(&p("/a")), Zone::Mixed);
         assert_eq!(closed.zone(&p("/a/x")), Zone::Mixed);
-        let open = c.zones("me", "main", true);
+        let open = c.zones("me", "main", true, false);
         assert_eq!(open.zone(&p("/a/x/mtu")), Zone::Own);
         assert_eq!(open.zone(&p("/a/x")), Zone::Own);
         assert_eq!(open.zone(&p("/a/b")), Zone::Mixed);
         assert_eq!(open.zone(&p("/s")), Zone::Foreign);
+        // the other owners applied the change
+        let agreed = c.zones("me", "main", true, true);
+        assert_eq!(agreed.zone(&p("/a/b")), Zone::Own);
+        assert_eq!(agreed.zone(&p("/s")), Zone::Own);
     }
 }

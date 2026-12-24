@@ -128,7 +128,7 @@ fn put_get_find_and_delete_through_a_hub() {
 }
 
 #[test]
-fn a_peer_that_does_not_own_the_path_is_refused() {
+fn ypeer_serve_accepts_the_write_of_another_peer_and_an_owner_writes_its_path() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
     // `serve` holds the owner registration
@@ -139,13 +139,10 @@ fn a_peer_that_does_not_own_the_path_is_refused() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
+    // the owner gets the write as `apply`, and `serve` accepts each one
     let o = peer(&d, &["merge", "/svc", "a: 1"]);
-    assert!(!o.status.success());
-    assert!(
-        err(&o).contains("protocol access-denied (not_owner)"),
-        "{}",
-        err(&o)
-    );
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&peer(&d, &["get", "/svc/a"])).trim(), "1");
     let _ = s.kill();
     let _ = s.wait();
 }
@@ -197,9 +194,10 @@ fn the_option_group_puts_an_owner_in_a_group() {
         let o = peer(&d, &args);
         assert!(o.status.success(), "{other:?} {}", err(&o));
     }
-    // a peer of the same group registers and waits: it is not the owner now
-    let o = peer(&d, &["--group", "svc", "--owner", "merge", "/svc", "a: 1"]);
-    assert!(err(&o).contains("(not_owner)"), "{}", err(&o));
+    // A peer of the same group registers and waits: it is not the owner now. Its write
+    // goes to the active peer as `apply`, and `serve` accepts it.
+    let o = peer(&d, &["--group", "svc", "--owner", "merge", "/svc", "a: 2"]);
+    assert!(o.status.success(), "{}", err(&o));
     let _ = s.kill();
     let _ = s.wait();
 }
@@ -722,7 +720,7 @@ fn ypeer_provide_writes_the_output_of_its_command_on_each_get() {
     assert_eq!(out(&o).trim(), "2", "{}", err(&o));
     let o = s.wait_with_output().unwrap();
     assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(out(&o), "refresh /stats\nrefresh /stats/rx\n");
+    assert_eq!(out(&o), "load\nrefresh /stats\nrefresh /stats/rx\n");
 }
 
 #[test]
@@ -974,7 +972,7 @@ fn ypeer_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
     // `find` shows the registration of the peer that applies
     let o = peer(&d, &["find", "ypeer"]);
     let t = out(&o);
-    let line = "\t1\trunning\towner\tapply\t0\t/sys/port[name=*]/tag /sys/level\n";
+    let line = "\t1\trunning\towner\t\t0\t/sys/port[name=*]/tag /sys/level\n";
     assert!(t.contains(line), "{t}");
     stop(a);
     // a path that is no path of the schema

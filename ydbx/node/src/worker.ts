@@ -5,7 +5,7 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 
 import { array, koffi, load } from "./abi.ts";
 import {
-  DELTA_OPS, ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS, RESTORE_PARTS,
+  DELTA_OPS, ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS,
   type Change, type EditOptions, type Event, type Failure, type Options, type Registration,
 } from "./types.ts";
 import { wait, type Pipe } from "./wake.ts";
@@ -287,7 +287,6 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
           })),
           back: e.back !== 0,
           failures: array(e.failures, "ydbx_restore_failure", e.failure_count).map((f) => ({
-            part: RESTORE_PARTS[f.part]!,
             reg: Number(f.reg),
             datastore: f.datastore ?? "",
             path: f.path ?? "",

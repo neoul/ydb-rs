@@ -1,8 +1,7 @@
 # The owner gives its data when it connects (`load`)
 
-Status: the owner decided the rules on 2026-12-24. The hub has the first part: "What the
-hub has now". The rest is not built. The other documents tell how the system works now.
-"Remaining work" has the list of what changes.
+Status: the owner decided the rules on 2026-12-24. The hub, `Peer`, libydbx, the four
+packages and `ypeer` have them. "Remaining work" has the list of what is open.
 
 ## Intent
 
@@ -93,8 +92,8 @@ error.
 
 ## A lost owner
 
-- The hub keeps the list of the owner registrations with `load`: datastore, paths, name of
-  the peer and group. A datastore with `persist` saves the list with its data
+- The hub keeps the list of the owner registrations: datastore, paths, name of the peer
+  and group. A datastore with `persist` saves the list with its data
   ([persist-design.md](persist-design.md)). A hub that starts again reads the list. A path
   of the list has no owner then, so a change of configuration at it fails with
   `owner_lost` until its owner registers again. The saved state is stale until the `load`.
@@ -117,8 +116,24 @@ error.
 
 Each owner handles `apply`, so the hub has one rule: a write of another peer at the path
 of an owner goes to the owner as `check` and `apply`. An owner that accepts no change of
-other peers answers `apply` with an error. The rule "a path is open for the other peers if
-one of its owners has `check` or `apply`" goes away, because each owner has `apply`.
+other peers answers `apply` with an error.
+
+The hub has no schema that tells configuration from state, so it uses the writer
+([write-rule-design.md](write-rule-design.md)):
+
+| The path of the write | The result |
+|---|---|
+| no owner at it, above it or below it | each peer writes |
+| the writer is an active owner of it | the data of that owner. The hub asks no owner. The part of another owner below it stays. |
+| other active owners | the owners get `check` and `apply`, also for the part of the writer in the same edit |
+| each owner of it waits in its group | `not_owner` |
+
+A path `/if/eth[name=e0]` and a path `/if/eth/e0` name the same node. A list that came
+with the tag of a list has its keys in the tree, so an owner of `/if/eth[name=e0]` gets
+the write with each spelling.
+
+The option `ignore` of an edit drops nothing in such a datastore: the owner gets the
+write.
 
 ## A change that failed
 
@@ -199,9 +214,43 @@ My calls, for the owner to change:
 - The time of the timer is `restore_wait_ms` of the hub, 3000 by default
   (`yhub --restore-wait MS`).
 
+## The form of `load` and `apply`
+
+- `handles` of `register` names `call`, `refresh` and `check` only. `apply` or `load` in
+  `handles` is an unknown entry: the session error `bad_request`. Each registration with
+  the role `owner` gets `load` and `apply`.
+- A write of another peer at the path of an owner goes to the owner as `apply`, with a
+  schema and without one. An owner with `check` gets `check` first.
+- The rule of a path that the hub cannot find in a content applies to each owner: an entry
+  by its position, and an entry of a list inside `anydata`
+  ([register-design.md](register-design.md)).
+- The libraries give events, and the program answers them. So a library cannot know at
+  `register` if the program answers. A program that does not answer a `load` gets the
+  result `timeout`, and its paths stay closed. A program that does not answer an `apply`
+  makes that change fail with `timeout`.
+- `ydbx_serve` gives a `load` and an `apply` to the function of the registration. Without
+  a function, it answers `no_handler`, as it does for the other requests
+  ([callback-design.md](callback-design.md)). Rule 7 says "an error of the library": this
+  is that error, because a library knows the function only after `register`.
+- No library answers a `load` or an `apply` itself.
+- When a peer connects again, it registers again, and the hub asks each owner registration
+  for its data. The peer writes no data at the restore. While the connection is lost, a
+  write still goes into the data that the peer holds
+  ([reconnect-design.md](reconnect-design.md)). The `load` of a registration after the
+  peer connected again has that data: one tree from the root, with the tags of its
+  lists. A program without another record of its data answers with it.
+- The data of a `load` can have the tag of a list (`!ydb!list:key`, `!ydb!leaf-list`), as
+  an edit can. No other reply has a tag.
+- `ypeer serve` and `ypeer apply` answer a `load` with the output of `--load COMMAND`.
+  Without the option, they give the data that the hub has. `ypeer provide` gives the
+  output of `--load COMMAND`, or no data. `serve` and `provide` answer each `check` and
+  each `apply` with `ok`.
+- `ypeer merge`, `delete` and `remove` with `--owner`, and `ypeer event`, end their
+  registration with `unregister`, so the path does not stay closed.
+
 ## What the hub has now
 
-An owner registration with `load` in `handles` gets the request.
+Each owner registration gets the request.
 
 ```yaml
 # hub to owner, after the reply to `register`
@@ -232,7 +281,8 @@ message: ...
 ```
 
 - The hub takes from the tree only the nodes that the paths of the registration match. It
-  replaces each of them. A node of the datastore that a path matches and that the tree
+  replaces each of them. A node that the hub has with the same data stays, so no
+  subscriber gets a change for it. A node with a mark `stale` is written again. A node of the datastore that a path matches and that the tree
   does not have goes away. A reply without a payload removes all of them.
 - The data of another owner below a path stays
   ([write-ownership-design.md](write-ownership-design.md)).
@@ -242,10 +292,9 @@ message: ...
   warning.
 - The subscribers get the changes, and a candidate that follows the datastore gets them
   ([candidate-design.md](candidate-design.md)).
-- Each other owner with `apply` that has a node that changed gets one `apply` with the
-  differences, after the datastore has the data. The peer of the load gets none. An error
-  in the answer changes nothing, and the hub writes a warning. An owner that only examines
-  gets no request.
+- Each other owner that has a node that changed gets one `apply` with the differences,
+  after the datastore has the data. The peer of the load gets none. An error in the
+  answer changes nothing, and the hub writes a warning. No owner gets a `check`.
 - An error in the reply, or no reply in the time, changes nothing. `loaded` has the error
   of the owner, or `timeout` after a `cancel`.
 - Until the hub has the data of the first `load` of a registration, a change of another
@@ -257,14 +306,14 @@ message: ...
 
 ### The libraries
 
-| Library | The handle | The request | The result |
-|---|---|---|---|
-| Rust `Peer` | `Handle::Load` | `Incoming::Load` | `Incoming::Loaded` |
-| C (libydbx) | `YDBX_HANDLE_LOAD` | `YDBX_EVENT_LOAD` | `YDBX_EVENT_LOADED` |
-| C++ | `handle_load` | `Kind::Load` | `Kind::Loaded` |
-| Python | `"load"` | `"load"` | `"loaded"` |
-| Go | `HandleLoad` | `Load` | `Loaded` |
-| Node | `"load"` | `"load"` | `"loaded"` |
+| Library | The request | The result |
+|---|---|---|
+| Rust `Peer` | `Incoming::Load` | `Incoming::Loaded` |
+| C (libydbx) | `YDBX_EVENT_LOAD` | `YDBX_EVENT_LOADED` |
+| C++ | `Kind::Load` | `Kind::Loaded` |
+| Python | `"load"` | `"loaded"` |
+| Go | `Load` | `Loaded` |
+| Node | `"load"` | `"loaded"` |
 
 - The program answers the request as a `call`: with one tree from the root as YAML,
   without a payload if it has no data, or with an error.
@@ -273,24 +322,27 @@ message: ...
 - The copy that an owner keeps of its data comes from the hub, as each change does
   ([local-data-design.md](local-data-design.md)). So the copy has the data of the `load`
   after the hub took it.
-- `ypeer apply --load COMMAND` answers a `load` with the output of the command.
-- A `Peer` that connects again does not write the data of an owner registration with
-  `load`. The hub asks for it ([reconnect-design.md](reconnect-design.md)).
+- A `Peer` that connects again does not write the data of an owner registration. The hub
+  asks for it ([reconnect-design.md](reconnect-design.md)).
 
 My calls:
 
 - The time limit of a `load` is `txn_timeout_ms` of the hub.
 - A lock of the datastore by another peer does not stop a `load`. The data is a fact.
-- While `load` is not necessary, `handles` names it. When each owner has it, the entry goes
-  away.
+- The rules of "A datastore without a schema": the writer decides, and `ignore` drops
+  nothing.
+- The data that the peer held is in the `load` after the peer connected again.
+- `ypeer serve` and `ypeer apply` without `--load` give the data of the hub.
 
 ## Tests
 
-`ydb/src/ipc/hub/load_tests.rs` has the tests of "What the hub has now". The others, to
-write first, in the hub and through a peer:
+`ydb/src/ipc/hub/load_tests.rs`, `rule_tests.rs` and `txn_tests.rs` have the tests of the
+hub. `ydb/tests/ipc_owner_load.rs`, `ipc_apply.rs`, `ipc_hub.rs` and `ipc_reconnect.rs` go
+through a peer. `ydb/tests/support/mod.rs` has the owner of a test that answers `load`.
+The cases:
 
 - a first registration: the hub asks for `load`, and the datastore has the data,
-- an owner without `apply` or without `load`: an error,
+- `apply` or `load` in `handles`: an error,
 - a lost owner: `get` works, an edit of configuration at the path is `owner_lost`, and an
   edit at another path works,
 - the owner connects again: its data replaces the data of the hub, and the edit works,
@@ -311,10 +363,10 @@ The parts, in the order of the work:
 - After a `load` that failed, the hub does not ask again. The owner must end the
   registration and register again.
 - The hub gives only the first error of the check of the whole datastore as a warning.
-- The hub: `load` and `apply` are necessary for each owner registration. Now `load` is an
-  entry of `handles`, and an owner without `apply` registers.
-- A lost owner closes its path only if its registration has `load`. This changes when
-  `load` is necessary for each owner.
+- A node of a `load` that differs, or that has a mark `stale`, is replaced as a whole. A
+  subscriber gets a delete and the new data, not only the leaves that changed.
+- A write with `ignore` at the path of an owner that did not give its data fails with
+  `owner_lost`. The option does not drop it.
 - The hub writes the list of the owners in its own thread, without `fdatasync`, also with
   the option `persist_thread`. If the write fails, the hub writes a log line and goes on.
 - The saved copy is not in the list of the datastores that the hub tells a peer, and not
@@ -329,20 +381,14 @@ The parts, in the order of the work:
   owner, for example when the datastore has nothing there. Then the whole entry stays out
   until that owner gave its data.
 - A request that removes the list entry of a program that is gone. Its form is not decided.
-- `Peer`: an owner registration without `load` writes the data that the peer holds at the
-  restore, and `RestorePart::Data` is there for it. The two go away when `load` is
-  necessary ([reconnect-design.md](reconnect-design.md)).
-- libydbx and the four packages: `apply` and `load` as necessary parts of an owner
-  registration.
-- The callback functions of the libraries (`ydbx_serve`, `Peer::serve`) give a `load` to
-  the function of the registration. No library answers a `load` itself.
+- The error `owner_lost` of a change at a closed path has no error path. Its message names
+  the path.
+- The `load` after a reconnect has the held data only if a registration with the role
+  `subscriber` holds the paths. The copy that an owner keeps by default does not count
+  ([reconnect-design.md](reconnect-design.md)).
 - ydb-netconf gives each error of the hub as an `rpc-error`, so `owner_lost` is
   `operation-failed` with the message of the hub. It has no test of this error: its `rev`
   of ydb-rs does not have `load` yet.
-- The documents that tell the rules of now change with the code: `register-design.md`
-  (`handles`, `on_lost: refuse`, `initial` of an owner), `write-rule-design.md` (a datastore
-  without a schema), `reconnect-design.md` (restore), `transaction-design.md`,
-  `persist-design.md` (start) and `local-data-design.md`.
 - Not decided: what a `load` larger than the largest message does.
 - Not decided: when the hub calls `load` after the connection (rule 4 names "other times").
 - Not measured: the cost of a `load` of a large owner at each connection.

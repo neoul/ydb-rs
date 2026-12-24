@@ -11,6 +11,9 @@ use ydb::{
     Incoming, IncomingChange, Peer, PeerOptions, Registration, SchemaSpec,
 };
 
+mod support;
+use support::own;
+
 static N: AtomicUsize = AtomicUsize::new(0);
 
 const MODULE: &str = r#"
@@ -186,12 +189,26 @@ impl Owner {
                 ..Registration::owner(priority)
             };
             let reg = p.register(&datastore, &paths[0], registration).unwrap();
-            ready.send(reg).unwrap();
+            let mut ready = Some(ready);
             while !stop2.load(Ordering::SeqCst) {
                 for i in p.poll(Duration::from_millis(10)).unwrap_or_default() {
                     let (kind, change) = match i {
                         Incoming::Check(c) => ("check", c),
                         Incoming::Apply(c) => ("apply", c),
+                        // the system of the owner has the data of the hub
+                        Incoming::Load(call) => {
+                            let now = p.get(&datastore, "/").unwrap();
+                            p.respond(&call, now.yaml.as_deref()).unwrap();
+                            continue;
+                        }
+                        // the path is open for the other peers now
+                        Incoming::Loaded { error, .. } => {
+                            assert_eq!(error, None);
+                            if let Some(ready) = ready.take() {
+                                ready.send(reg).unwrap();
+                            }
+                            continue;
+                        }
                         _ => continue,
                     };
                     let trees = p.trees(&change).ok();
@@ -215,7 +232,7 @@ impl Owner {
 
     /// An owner that applies and answers `ok`.
     fn applier(addr: &str, name: &str) -> Owner {
-        Owner::start(addr, name, &[Handle::Apply], 0, Duration::ZERO, |_| Ok(()))
+        Owner::start(addr, name, &[], 0, Duration::ZERO, |_| Ok(()))
     }
 
     /// What the owner got until now.
@@ -275,7 +292,7 @@ fn an_owner_gets_the_list_of_differences_and_the_two_trees_of_its_paths() {
     ui.merge("running", "/ports/port[name=p1]", "mtu: 1500", false)
         .unwrap();
     let slow = Duration::from_millis(150);
-    let owner = Owner::start(&hub.addr, "fwd", &[Handle::Apply], 0, slow, |_| Ok(()));
+    let owner = Owner::start(&hub.addr, "fwd", &[], 0, slow, |_| Ok(()));
     let start = Instant::now();
     ui.merge("running", "/ports/port[name=p1]/mtu", "9000", false)
         .unwrap();
@@ -307,14 +324,7 @@ fn an_error_of_an_applier_is_the_error_of_the_edit_and_the_data_stays() {
     let hub = Hub::start();
     let mut ui = hub.peer("ui");
     let refuse = |_: &IncomingChange| Err(("invalid", "the port has no such mtu"));
-    let owner = Owner::start(
-        &hub.addr,
-        "fwd",
-        &[Handle::Apply],
-        0,
-        Duration::ZERO,
-        refuse,
-    );
+    let owner = Owner::start(&hub.addr, "fwd", &[], 0, Duration::ZERO, refuse);
     let e = ui
         .merge("running", "/ports/port[name=p1]", "mtu: 1500", false)
         .unwrap_err();
@@ -334,7 +344,7 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
         .unwrap();
     let ok = |_: &IncomingChange| Ok(());
     let refuse = |_: &IncomingChange| Err(("invalid", "no"));
-    let apply = [Handle::Apply];
+    let apply = [];
     // one path has one owner, so each owner has its entries
     let two = ["/ports/port[name=p1]", "/ports/port[name=p2]"];
     let (addr, zero) = (&hub.addr, Duration::ZERO);
@@ -392,14 +402,14 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
 }
 
 #[test]
-fn a_checker_refuses_and_no_applier_is_asked() {
+fn a_checker_refuses_and_no_owner_applies() {
     let hub = Hub::start();
     let mut ui = hub.peer("ui");
     let refuse = |c: &IncomingChange| match entries(c)[0].3.as_deref() {
         Some("9999") => Err(("invalid", "too large")),
         _ => Ok(()),
     };
-    let (check, apply) = ([Handle::Check], [Handle::Apply]);
+    let (check, apply) = ([Handle::Check], []);
     let (addr, zero) = (&hub.addr, Duration::ZERO);
     let one = ["/ports/port[name=p1]"];
     let judge = Owner::start_at(addr, "judge", &one, &check, 0, zero, refuse);
@@ -419,8 +429,10 @@ fn a_checker_refuses_and_no_applier_is_asked() {
     let r = ui.edit("running", &both("9999"), false);
     assert_eq!(code(r), "invalid");
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(judge.seen().len(), 2);
-    assert_eq!(fwd.seen().len(), 1, "the applier was asked");
+    // the first change: `check` and `apply`. The second one: `check` only
+    let kinds: Vec<&str> = judge.seen().iter().map(|g| g.0).collect();
+    assert_eq!(kinds, ["check", "apply", "check"]);
+    assert_eq!(fwd.seen().len(), 1, "the other owner was asked");
     assert_eq!(mtu(&mut ui, "running").as_deref(), Some("1500"));
 }
 
@@ -458,7 +470,7 @@ fn an_edit_with_a_long_limit_waits_for_a_slow_applier() {
     let addr = format!("unix-abstract://ydb-apply-long-{}-{n}", std::process::id());
     let hub = Hub::at(&addr, options(100));
     let slow = Duration::from_millis(500);
-    let _owner = Owner::start(&addr, "fwd", &[Handle::Apply], 0, slow, |_| Ok(()));
+    let _owner = Owner::start(&addr, "fwd", &[], 0, slow, |_| Ok(()));
     let mut ui = hub.peer("ui");
     // the time of the hub is too short for this owner
     let r = ui.merge("running", "/ports/port[name=p1]/mtu", "1500", false);
@@ -483,7 +495,7 @@ fn an_edit_with_a_long_limit_waits_for_a_slow_applier() {
 fn an_edit_with_a_short_limit_is_timeout_and_the_data_stays() {
     let hub = Hub::start();
     let slow = Duration::from_millis(400);
-    let owner = Owner::start(&hub.addr, "fwd", &[Handle::Apply], 0, slow, |_| Ok(()));
+    let owner = Owner::start(&hub.addr, "fwd", &[], 0, slow, |_| Ok(()));
     let mut ui = hub.peer("ui");
     let short = EditOptions {
         timeout: Some(Duration::from_millis(50)),
@@ -525,7 +537,7 @@ fn an_owner_examines_and_applies_a_change_in_a_datastore_without_a_schema() {
     let hub = Hub::at(&addr, HubOptions::default());
     let mut ui = hub.peer("ui");
     ui.merge("main", "/sys", "mtu: 1500", false).unwrap();
-    let handles = [Handle::Check, Handle::Apply];
+    let handles = [Handle::Check];
     let answer = |c: &IncomingChange| match &c.changes[0].new {
         Some(new) if new.contains("bad") => Err(("invalid", "no")),
         _ => Ok(()),
@@ -568,7 +580,7 @@ fn the_trees_have_only_the_data_of_the_paths_of_the_registration() {
         false,
     )
     .unwrap();
-    let (apply, zero) = ([Handle::Apply], Duration::ZERO);
+    let (apply, zero) = ([], Duration::ZERO);
     let ok = |_: &IncomingChange| Ok(());
     let owner = Owner::start_in(&addr, "o", "main", &["/a/c", "/b/d"], &apply, 0, zero, ok);
     // the same peer program with a second registration does not change the trees
@@ -616,11 +628,11 @@ fn an_owner_without_the_data_of_its_paths_gets_no_trees() {
     let mut ui = hub.peer("ui");
     let mut p = hub.peer("p");
     let no_copy = Registration {
-        handles: vec![Handle::Apply],
+        handles: vec![],
         local: false,
         ..Registration::owner(0)
     };
-    p.register("running", "/ports", no_copy).unwrap();
+    own(&mut p, "running", "/ports", no_copy);
     let edit =
         std::thread::spawn(move || ui.merge("running", "/ports/port[name=p1]/mtu", "9000", false));
     let end = Instant::now() + Duration::from_secs(10);
@@ -720,7 +732,7 @@ fn a_container_with_presence_without_members_is_in_the_trees() {
         &hub.addr,
         "late",
         &["/ports/port[name=*]/ssh"],
-        &[Handle::Apply],
+        &[],
         0,
         Duration::ZERO,
         |_| Ok(()),
@@ -785,7 +797,7 @@ fn without_a_schema_a_mapping_without_members_is_in_the_trees() {
     let mut ui = hub.peer("ui");
     ui.merge("main", "/", "{a: {other: 1}, q: {z: 1}}", false)
         .unwrap();
-    let (apply, zero) = ([Handle::Apply], Duration::ZERO);
+    let (apply, zero) = ([], Duration::ZERO);
     let ok = |_: &IncomingChange| Ok(());
     let owner = Owner::start_in(&addr, "o", "main", &["/a/b", "/q/r"], &apply, 0, zero, ok);
     // the change makes the mapping
@@ -818,7 +830,7 @@ fn without_a_schema_a_member_name_with_a_colon_is_whole_in_the_trees() {
     let hub = Hub::at(&addr, HubOptions::default());
     let mut ui = hub.peer("ui");
     ui.merge("main", "/a", "{other: 1}", false).unwrap();
-    let (apply, zero) = ([Handle::Apply], Duration::ZERO);
+    let (apply, zero) = ([], Duration::ZERO);
     let ok = |_: &IncomingChange| Ok(());
     let owner = Owner::start_in(&addr, "o", "main", &["/a"], &apply, 0, zero, ok);
     // the change makes a mapping with a member that has `:` in its name

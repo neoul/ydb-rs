@@ -19,6 +19,9 @@ use ydb::{
     Registration,
 };
 
+mod support;
+use support::{own, with_owner};
+
 static N: AtomicUsize = AtomicUsize::new(0);
 
 struct Hub {
@@ -79,8 +82,7 @@ fn wait_for(p: &mut Peer, mut want: impl FnMut(&Incoming) -> bool) -> Incoming {
 fn a_subscriber_gets_what_an_owner_writes() {
     let hub = Hub::start();
     let mut fan = hub.peer("fan");
-    fan.register("main", "/fan", Registration::owner(0))
-        .unwrap();
+    own(&mut fan, "main", "/fan", Registration::owner(0));
     fan.merge("main", "/fan", "speed: 1", false).unwrap();
     let mut ui = hub.peer("ui");
     let reg = ui
@@ -100,11 +102,11 @@ fn a_subscriber_gets_what_an_owner_writes() {
     assert!(
         matches!(next, Incoming::Change { reg: r, yaml: Some(y), .. } if r == reg && y.contains('2'))
     );
-    // a peer that does not own the path cannot write it
-    assert_eq!(
-        code(ui.merge("main", "/fan", "speed: 3", false).unwrap_err()),
-        "not_owner"
-    );
+    // the owner gets the write of another peer, and refuses it
+    let refused = with_owner(&mut fan, false, || {
+        ui.merge("main", "/fan", "speed: 3", false)
+    });
+    assert_eq!(code(refused.unwrap_err()), "denied");
 }
 
 #[test]
@@ -262,21 +264,16 @@ fn an_owner_that_handles_refresh_states_the_interval() {
 }
 
 #[test]
-fn an_owner_with_a_pattern_is_the_only_writer_of_the_nodes_that_it_matches() {
+fn an_owner_with_a_pattern_gets_the_writes_at_the_nodes_that_it_matches() {
     let hub = Hub::start();
     let mut portd = hub.peer("portd");
     let mut ui = hub.peer("ui");
-    let reg = portd
-        .register("main", "/ports/*/oper", Registration::owner(0))
-        .unwrap();
+    let reg = own(&mut portd, "main", "/ports/*/oper", Registration::owner(0));
     portd.merge("main", "/ports/p1/oper", "up", false).unwrap();
-    assert_eq!(
-        code(
-            ui.merge("main", "/ports/p1/oper", "down", false)
-                .unwrap_err()
-        ),
-        "not_owner"
-    );
+    let refused = with_owner(&mut portd, false, || {
+        ui.merge("main", "/ports/p1/oper", "down", false)
+    });
+    assert_eq!(code(refused.unwrap_err()), "denied");
     // a node that the pattern does not match is open
     ui.merge("main", "/ports/p1/mtu", "1500", false).unwrap();
     let now = ui.get("main", "/ports/p1/oper").unwrap().yaml;

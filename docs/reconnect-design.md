@@ -9,10 +9,11 @@ gives `NotConnected`, and the program must make a new `Peer`, register again and
 data again.
 
 With the option `reconnect`, the `Peer` connects again by itself. It makes each registration
-again. It writes the data of the provider again from the
-[local tree](local-data-design.md). While the connection is lost, the provider can continue
-to write its own data. The writes go into the local tree, and the hub checks them when
-the connection is there again.
+again. The hub then asks each owner registration for its data with `load`
+([owner-load-design.md](owner-load-design.md)), and the program answers. While the
+connection is lost, the provider can continue to write its own data. The writes go into the
+[local tree](local-data-design.md). The `load` has the data of the local tree, so the
+program can give it back, and the hub checks it then.
 
 ```text
 connected --(connection lost)--> lost --(a try is due)--> hello sent --(welcome)--> restoring
@@ -21,25 +22,22 @@ connected --(connection lost)--> lost --(a try is due)--> hello sent --(welcome)
     +-----------------------(all restore requests have a reply)------------------------+
 
 lost:       event Lost. The requests that wait fail with NotConnected.
-restoring:  register as owner again -> write own data again -> register as subscriber again
-connected:  event Connected
+restoring:  register as owner again -> register as subscriber again
+connected:  event Connected. Each owner registration gets its `load`.
 ```
 
 The hub gives a new `peer_id` to the new connection and keeps nothing of the old one
-([ipc-design.md](ipc-design.md)). The restore uses two rules of the hub:
-[a write changes only the data of its owner](write-ownership-design.md), and an `edit` can
-have the tag of a list.
+([ipc-design.md](ipc-design.md)).
 
 ## Approaches
 
-An owner registration with `load` gives its data when the hub asks, and the peer writes
-nothing for it ([owner-load-design.md](owner-load-design.md)). For the other owner
-registrations, who writes the data of a provider again:
+Who gives the data of a provider again:
 
 | | Approach | Result |
 |---|---|---|
 | A | The program writes again when it gets `Connected` | Simple. Each provider program must handle the event. |
-| **Chosen (owner)** | The peer writes again from the local tree. While the connection is lost, a write goes into the local tree, and the hub checks it later | The program does nothing. It also restores a hub that started again without data. A refusal comes later, as an event. |
+| B | The peer writes again from the local tree | The program does nothing. But the local tree is a copy, and the system of the owner has the facts. Removed (owner, 2026-12-24). |
+| **Chosen (owner)** | The hub asks the owner with `load`, and the program answers | One way for the first connection and for each later one. The data of the owner replaces the data of the hub. |
 | Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. A smaller form is built: the hub sends the subset of the schema, and the peer checks the types with it ([peer-schema-design.md](peer-schema-design.md)). |
 
 A request that waits for its reply is not sent again. The hub possibly applied it before
@@ -83,28 +81,30 @@ replies. The hub handles the requests of one connection in order.
 1. Each owner registration of the record, with the same `reg` and options. A registration
    with the two roles is in this step. If another peer of the group is active at the hub now,
    the registration waits ([write-rule-design.md](write-rule-design.md), "Groups").
-2. For each owner registration whose data the peer holds: one `edit` with `replace` at the
-   path of the registration and the data of the local tree. If the local tree has no data
-   there, the edit is a `remove`. The edit has `on_not_owner: ignore`. The local tree can hold the data of
-   another provider below the path, and the peer does not know which data that is. The hub
-   drops those parts and applies the rest ([write-ownership-design.md](write-ownership-design.md)).
-   The payload has the tags of the lists of the local tree, so a datastore without a
-   schema gets its lists again ([ipc-design.md](ipc-design.md)).
-3. Each registration of the record without the role `owner`, with the same `reg` and options.
+2. Each registration of the record without the role `owner`, with the same `reg` and options.
+
+The peer writes no data. The hub sends a `load` for each owner registration that is active,
+and the program answers it ([owner-load-design.md](owner-load-design.md)). Before the peer
+registers again, it takes the data that it holds at the paths of each owner registration.
+The `load` event of that registration has this data as its payload: one tree from the
+root, with the tags of the lists of the local tree. So a datastore without a schema gets
+its lists again. A program that has no other record of its data answers the `load` with
+the payload. A program that reads its system gives what the system has. Without an
+answer, the paths of the registration stay closed.
 
 The copy that an owner registration keeps by default is not such a subscription
 ([local-data-design.md](local-data-design.md), "The copy of an owner"). Only a registration
-that the program made with the role `subscriber` holds data for the restore.
+that the program made with the role `subscriber` holds data for the `load`.
 
 The peer holds the data of an owner registration if one local subscription has the path of
 the owner registration, or a path above it, with all that is below, and that subscription got
 the content of now one time or more (`synced`). Before that, the local tree is empty or not
-complete, and a restore from it would remove data of the peer in the hub. `/a/**` and `/a`
+complete, and a `load` from it would remove data of the peer in the hub. `/a/**` and `/a`
 hold the owner registration `/a/b`. `/a/*/x`
 does not. A write while the connection is lost also needs a subscription that has the path
 of the write. `/wrong:a/x` is below the owner registration `/a`, but the pattern `/m:a/**`
-does not have it. For an owner registration whose data the peer does not hold, step 2 does
-nothing, and the program writes its data again after `Connected`.
+does not have it. For an owner registration whose data the peer does not hold, the `load`
+has no payload, and the program gives its data from its own record.
 
 If the peer cannot send a restore request because the connection ended again, the try
 failed: no event comes, and the peer tries again later. When each restore request has a
@@ -115,20 +115,15 @@ the restore"). The content of now of a subscription can come before that event o
 - If the hub refuses a registration, the peer removes its record, and the list of
   `RestoreFailed` has an entry for it. A restore request with no reply in 10 s is handled
   as a refusal.
-- If the hub refuses the edit of step 2, the list of `RestoreFailed` has an entry with the
-  error of the hub. All changes of that owner registration from the time without a
-  connection are lost. The peer keeps the registration and does not try the edit again. The
-  causes:
-  - a value that the schema refuses,
-  - data that is larger than `max_frame`.
-- If another provider is the owner of the path now, the hub drops the edit without an
-  error. The same occurs if the hub did not yet see that the old connection ended. This is
-  possible with TCP. A unix socket tells the hub at once. The program gets no event for
-  it. The local tree then shows the data of the hub.
+- If the hub refuses the data of a `load`, the event `Loaded` has the error, and the paths
+  of the registration stay closed ([owner-load-design.md](owner-load-design.md)). A value
+  that breaks a `must` is a warning in `Loaded`, and the hub takes the data.
+- If another peer of the group is active now, the registration waits and gets no `load`.
+  The local tree then shows the data of the hub.
 - A local subscription gets the content of now again. Before the peer merges the first
   `change`, it removes the data that this subscription holds. A `synced` without a
   `change` removes it too. From then until `synced`, the subscription does not hold its
-  data: a restore does not write it, and a write without a connection is refused. A
+  data: a `load` does not have it, and a write without a connection is refused. A
   connection that ends between two parts leaves only a part of the content. The data of other subscriptions stays. So the local tree is
   equal to the hub again, also after a refusal.
 - A subscription with the content of now gives that content to the program again, then
@@ -140,8 +135,8 @@ the restore"). The content of now of a subscription can come before that event o
 Decided by the owner on 2026-12-24.
 
 The event `Connected` tells the program that the peer has its state of before the loss
-again. If one part of the restore fails, the program cannot do its work: it is not the
-owner, or the hub does not have its data, or it gets no changes. So `Connected` comes only
+again. If one registration is not restored, the program cannot do its work: it is not the
+owner, or it gets no changes. So `Connected` comes only
 if each restore request has the reply `ok`.
 
 | Result of the restore | Event |
@@ -151,38 +146,27 @@ if each restore request has the reply `ok`.
 | the connection ended again during the restore | none. The peer tries again later. |
 
 After `RestoreFailed` the connection works: `Peer::connected()` is `true`, and each request
-goes to the hub. The program decides what to do. It can write its data again, register
-again, or stop. A program that only waits for `Connected` does not continue, so it cannot
+goes to the hub. The program decides what to do. It can register again, or stop. A program that only waits for `Connected` does not continue, so it cannot
 do its work with a part of its state.
 
-One entry of the list is one failure:
+One entry of the list is one registration that the hub refused:
 
 | Member | Meaning |
 |---|---|
-| `part` | `registration`: the hub refused a registration. `data`: the hub refused the data of an owner registration. |
 | `reg` | the number of the registration |
 | `datastore`, `path` | those of the registration |
 | `code`, `message` | the error of the hub. `timeout` if no reply came in 10 s. The error of the peer if the request is larger than `max_frame`, and the peer did not send it. |
 
-What the peer keeps after a failure:
-
-- After a refused registration, the peer removes the record of the registration and the
-  data that it holds for it. A later loss does not restore it.
-- After refused data, the peer keeps the registration. The changes of that registration
-  from the time without a connection are lost.
+After a refused registration, the peer removes the record of the registration and the
+data that it holds for it. A later loss does not restore it.
 
 Not a failure:
 
 - A registration of a group that waits because another peer of the group is active
-  ([write-rule-design.md](write-rule-design.md), "Groups"). Its reply is `ok`. The hub
-  drops the data that the peer writes again, by the rule of the group. The program gets
-  `Owner` with the state `waiting` before `Connected`.
-- The data of another provider below the path of an owner registration. The hub drops those
-  parts and applies the rest ("Restore", step 2).
-
-The hub has no part in this result: the hub drops all the data of an owner registration only if
-the registration was refused or waits. The peer knows the two cases from the reply to the
-registration and from the notice `owner`.
+  ([write-rule-design.md](write-rule-design.md), "Groups"). Its reply is `ok`. The program
+  gets `Owner` with the state `waiting` before `Connected`.
+- Data of a `load` that the hub refuses. The result of a `load` is the event `Loaded`. It
+  comes after `Connected`, because the program answers the `load`.
 
 My calls:
 
@@ -220,13 +204,13 @@ Rules of such a write:
 - A delete of a key leaf of a list entry is an error (`invalid`), as in a hub with a schema.
 - With the subset of the schema, the peer checks a type and a range
   ([peer-schema-design.md](peer-schema-design.md)). It does not check a `must`. The hub
-  checks all at the restore.
+  checks the data of the `load`.
 - The peer knows a list from its tag in the local tree or from a key in the path
   (`if[name=e0]`). A sequence in the YAML for a node that has no tag of a list or a
   leaf-list is an error (`bad_value`): the peer cannot know the keys. The program then
   writes with the key in the path, or gives the tag in the YAML (`!ydb!list:name`).
-- `read` gives the guess of the peer until the restore. The hub can remove data for a
-  `when` or a `choice` (RFC 7950 §8.2). The local tree shows that after the restore.
+- `read` gives the guess of the peer until the `load`. The hub can remove data for a
+  `when` or a `choice` (RFC 7950 §8.2). The local tree shows that after the `load`.
 - The program gets no `change` event for the write. `read` gives the new data at once.
 
 ## Interface
@@ -238,7 +222,8 @@ In Rust:
 | `reconnect: bool` in `PeerOptions` | Default `false`: the peer works as today |
 | `Incoming::Lost` | The connection is lost. The peer tries to connect again. |
 | `Incoming::Connected` | The connection is there again, and each restore request has the reply `ok` |
-| `Incoming::RestoreFailed` | The connection is there again, and a part of the state is not restored. `failures` is the list: each `RestoreFailure` has `part` (`RestorePart`), `reg`, `datastore`, `path`, `code` and `message`. |
+| `Incoming::Load` | After the peer connected again, `payload` has the data that the peer held at the paths of the registration |
+| `Incoming::RestoreFailed` | The connection is there again, and a part of the state is not restored. `failures` is the list: each `RestoreFailure` has `reg`, `datastore`, `path`, `code` and `message`. |
 | `Peer::connected()` | `true` between `Connected` or `RestoreFailed` (or the first connect) and `Lost` |
 
 `Peer::id`, `Peer::hub_id` and `Peer::datastores` give the values of the new connection.
@@ -257,9 +242,9 @@ Without `reconnect`, nothing changes: no `Lost` event, and each function gives
 | Node | option `reconnect` | `"lost"`, `"connected"`, `"restore_failed"` | `connected` |
 
 The event of a failed restore has the list of the failures. In C, `ydbx_event` has
-`failures` (an array of `ydbx_restore_failure`) and `failure_count`. `part` is
-`YDBX_RESTORE_REGISTRATION` or `YDBX_RESTORE_DATA`. In the packages, the event has
-`failures` (`Failures` in Go) with `part`, `reg`, `datastore`, `path`, `code` and `message`.
+`failures` (an array of `ydbx_restore_failure`) and `failure_count`. In the packages, the
+event has `failures` (`Failures` in Go) with `reg`, `datastore`, `path`, `code` and
+`message`. The event of a `load` has the data that the peer held as its YAML.
 A callback of `ydbx_serve` for a registration that the list names as refused is forgotten.
 
 `ydbx_options` has the member, so `YDBX_ABI_VERSION` changed (the header has its value). Without `reconnect`, Go closes
@@ -273,8 +258,8 @@ pointer from `ydbx_id` before the loss stays valid until `ydbx_close`.
 The main tests compare `read` of the provider with `get` of the hub after a loss, writes
 during the loss, and the restore. They run with a hub that kept its data and with a hub
 that lost it. Failure cases: a write outside a held owner registration, a write with
-`if_version` or `before`, a new list as a sequence, a value that the schema refuses at the restore, another owner at the
-restore, a datastore that is gone, and a peer without the option. `libydbx` and each
+`if_version` or `before`, a new list as a sequence, a value that breaks a `must` in the
+`load` (a warning), another owner at the restore, a datastore that is gone, and a peer without the option. `libydbx` and each
 package have one test of a peer that connects again, one of a registration that is not
 restored (the new hub does not have its datastore) and one of a peer without the option
 (`ydbx/tests/c/reconnect.c`, `ydbx/cpp/tests/reconnect.cpp`,
@@ -284,9 +269,9 @@ restored (the new hub does not have its datastore) and one of a peer without the
 `ydb/src/ipc/peer_tests.rs` has a hub that the test controls message by message. Its cases:
 a loss before the first content of a local subscription, a hub that closes at once after
 `welcome`, a hub that closes after it got the restore requests, a restore request without
-a reply, data that is larger than `max_frame` of the new hub, and a hub on TCP that
-becomes silent. For the result of the restore: a refused registration, refused data, two
-failures in one event, and a registration of a group that waits. One test of `ydb/tests/ipc_reconnect.rs` uses a real hub on TCP. Each
+a reply, and a hub on TCP that becomes silent. For the result of the restore: a refused
+registration, two failures in one event, a registration of a group that waits, and a peer
+that writes no data of an owner. One test of `ydb/tests/ipc_reconnect.rs` uses a real hub on TCP. Each
 package has a test of the call that is cancelled at the loss.
 
 ## Remaining work
@@ -300,7 +285,8 @@ package has a test of the call that is cancelled at the loss.
 - While the connection is lost, the peer checks a write with the subset of the schema
   ([peer-schema-design.md](peer-schema-design.md)): the types and the unknown nodes. It
   does not check `must`, `when`, `mandatory` and `unique`, and it does not add
-  `ordered-by user` positions (`insert`). The hub checks these at the restore.
+  `ordered-by user` positions (`insert`). The hub checks the types at the `load`, and gives
+  the first error of the other rules as a warning.
 - The content of now of a subscription comes in parts if it is large
   ([ipc-design.md](ipc-design.md), "Content in parts"). If one value of it is larger than
   `max_frame`, the hub closes the connection. The peer then tries again each 5 s without an
@@ -309,9 +295,12 @@ package has a test of the call that is cancelled at the loss.
 - A TCP try to connect can block the function for as long as the operating system waits.
   A unix socket answers at once.
 - The times of the tries (100 ms to 5 s) are fixed.
-- A refusal at the restore drops all changes of that owner registration from the time without
-  a connection, also if only one value is wrong.
-- No list of the changes that were lost by a refusal.
+- If the hub refuses the data of a `load`, the paths of the registration stay closed, also
+  if only one value is wrong. The peer keeps the data in its local tree until the content
+  of the hub comes.
+- The `load` after a reconnect has the held data only one time. If the program does not
+  answer it, the data of the time without a connection is in the local tree until the hub
+  sends its content.
 - A subscription without the content of now misses the changes of the time without a
   connection. This stays (owner, 2026-12-15): such a subscription never gets the content
   and never gets `synced`, also not at the restore. A program that needs the data of now
@@ -319,5 +308,4 @@ package has a test of the call that is cancelled at the loss.
   is an error for that request only.
 - A write while the connection is lost has no size limit and is not saved to disk.
 - The other peers see the writes of the time without a connection as one `replace`.
-- An owner registration whose data the peer does not hold is not restored with its data.
 - An event that a provider sends while the connection is lost is not kept.

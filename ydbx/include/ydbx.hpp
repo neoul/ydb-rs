@@ -119,20 +119,21 @@ enum class Kind {
     // A change at the path of an owner, before the datastore has it (docs/transaction-design.md).
     Check, // say if the change is good, and change nothing: respond() or respond_error()
     Apply, // apply the change, then respond()
-    // After Lost: the connection is there again, and a part of the state of the peer is not
-    // restored. No Connected comes. The connection works (docs/reconnect-design.md).
+    // After Lost: the connection is there again, and the hub refused a registration of the
+    // peer. No Connected comes. The connection works (docs/reconnect-design.md).
     RestoreFailed,
-    // The hub asks an owner with handle_load for all its data at the paths of the
-    // registration: respond() with one tree from the root as YAML, without it if the owner
-    // has no data, or respond_error() (docs/owner-load-design.md).
+    // The hub asks an owner for all its data at the paths of the registration: respond()
+    // with one tree from the root as YAML, without it if the owner has no data, or
+    // respond_error(). The data replaces what the hub has at the paths. Each owner gets it
+    // when it registers and when it becomes the active peer of its group. Its paths are
+    // closed for the other peers until the hub has the answer. After the peer connected
+    // again, `yaml` is the data that the peer held at the paths before the loss
+    // (docs/owner-load-design.md).
     Load,
     // The result of a Load in the hub. `code` and `message` are empty if the hub has the
     // data. With a code, the paths stay closed for a change of another peer.
     Loaded
 };
-// Registration: the hub refused the registration, and the peer does not have it now.
-// Data: the hub refused the data of an owner registration, and the registration stays.
-enum class RestorePart { Registration, Data };
 enum class DeltaOp { Created, Modified, Deleted };
 enum class RequestKind {
     Register, Unregister, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Get, Call,
@@ -191,12 +192,10 @@ struct RegistrationSummary {
     std::vector<std::string> paths; // one path, or the paths of an owner with more than one
     bool subscriber = false;
     bool owner = false;
-    // The requests that the owner answers.
+    // The requests that the owner answers because it names them.
     bool handle_call = false;
     bool handle_refresh = false;
     bool handle_check = false;
-    bool handle_apply = false;
-    bool handle_load = false;
     std::int64_t priority = 0; // of the owner. 0 without the role owner
 };
 
@@ -212,16 +211,15 @@ struct PeerSummary {
 struct Registration {
     bool subscriber = false; // the peer gets what changes at the path, which can be a pattern
     bool owner = false;      // the peer writes the data at the path and below it
-    // The requests that an owner answers.
+    // The requests that an owner answers if it names them. Each owner answers two more,
+    // and they have no name here. Kind::Load: give all the data of the paths. Kind::Apply:
+    // apply a change of another peer at the paths, or take it back
+    // (docs/owner-load-design.md).
     bool handle_call = false;    // Kind::Call: a call at the path or below it
     bool handle_refresh = false; // Kind::Refresh: fresh data before a get
-    // The owner gets a change of another peer at its path before the datastore has it
-    // (docs/transaction-design.md, docs/write-rule-design.md).
+    // The owner gets a change of another peer at its path before each owner applies it
+    // (docs/transaction-design.md).
     bool handle_check = false; // Kind::Check: say if a change at the path is good
-    bool handle_apply = false; // Kind::Apply: apply a change at the path, or take it back
-    // Kind::Load: give all the data of the paths, when the peer registers and when it
-    // becomes the active peer of its group (docs/owner-load-design.md).
-    bool handle_load = false;
     // The order of apply between the owners of one change: the higher priority comes first.
     std::int64_t priority = 0;
     OnLost on_lost = OnLost::Stale; // what the hub does with the data of a lost owner
@@ -259,9 +257,7 @@ struct Registration {
         r.roles = (subscriber ? YDBX_ROLE_SUBSCRIBER : 0u) | (owner ? YDBX_ROLE_OWNER : 0u);
         r.handles = (handle_call ? YDBX_HANDLE_CALL : 0u) |
                     (handle_refresh ? YDBX_HANDLE_REFRESH : 0u) |
-                    (handle_check ? YDBX_HANDLE_CHECK : 0u) |
-                    (handle_apply ? YDBX_HANDLE_APPLY : 0u) |
-                    (handle_load ? YDBX_HANDLE_LOAD : 0u);
+                    (handle_check ? YDBX_HANDLE_CHECK : 0u);
         r.priority = priority;
         r.on_lost = names[static_cast<int>(on_lost)];
         r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? 0u : YDBX_REG_NO_LOCAL);
@@ -307,9 +303,9 @@ struct Reply {
     bool ok() const { return !error; }
 };
 
-// A part of the state of a peer that is not restored after the peer connected again.
+// A registration that is not restored after the peer connected again: the hub refused it.
+// The peer does not have it now, and its Callback gets no more events.
 struct RestoreFailure {
-    RestorePart part;
     std::uint64_t reg;           // the number of the registration
     std::string datastore, path; // of the registration
     std::string code;            // the error code of the hub, or "timeout"
@@ -337,7 +333,7 @@ struct Event {
     // has `back` and each difference the other way.
     std::vector<Delta> deltas{};
     bool back = false;
-    // of Kind::RestoreFailed: the parts that are not restored.
+    // of Kind::RestoreFailed: the registrations that are not restored.
     std::vector<RestoreFailure> failures{};
     // of Kind::Loaded: what the check of the whole datastore found after the load. The hub
     // has the data.
@@ -375,8 +371,6 @@ inline std::vector<PeerSummary> peers(const ydbx_peers &found) {
             one.handle_call = (r.handles & YDBX_HANDLE_CALL) != 0;
             one.handle_refresh = (r.handles & YDBX_HANDLE_REFRESH) != 0;
             one.handle_check = (r.handles & YDBX_HANDLE_CHECK) != 0;
-            one.handle_apply = (r.handles & YDBX_HANDLE_APPLY) != 0;
-            one.handle_load = (r.handles & YDBX_HANDLE_LOAD) != 0;
             one.priority = r.priority;
             s.registrations.push_back(std::move(one));
         }
@@ -411,8 +405,8 @@ inline Event event(const ydbx_event &e) {
     }
     for (std::size_t i = 0; i < e.failure_count; i++) {
         const ydbx_restore_failure &f = e.failures[i];
-        out.failures.push_back({static_cast<RestorePart>(f.part), f.reg, text(f.datastore),
-                                text(f.path), text(f.code), text(f.message)});
+        out.failures.push_back({f.reg, text(f.datastore), text(f.path), text(f.code),
+                                text(f.message)});
     }
     for (std::size_t i = 0; i < e.warning_count; i++)
         out.warnings.push_back(text(e.warnings[i]));

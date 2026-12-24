@@ -115,15 +115,21 @@ fn a_subscriber_gets_the_content_and_each_change() {
 }
 
 #[test]
-fn an_owner_writes_its_path_and_another_peer_does_not() {
+fn an_owner_writes_its_path_and_gets_the_write_of_another_peer() {
     let mut s = Sim::new();
     let (a, _) = s.join("a");
     let (b, _) = s.join("b");
     s.ask(a, Some(1), reg(1, "/svc", OWNER));
     s.ack_ok(a, 1);
     assert!(s.owns(a));
+    // the hub asks the owner, and the owner refuses
     s.write(b, Some(9), "/svc/x", "2");
-    assert_eq!(s.ack_err(b, 9), Code::NotOwner);
+    assert!(s.answer_changes(false));
+    assert_eq!(s.ack_err(b, 9), Code::Denied);
+    // the owner accepts
+    s.write(b, Some(9), "/svc/x", "2");
+    assert!(s.answer_changes(true));
+    s.ack_ok(b, 9);
 }
 
 #[test]
@@ -706,11 +712,7 @@ fn an_owner_of_another_group_takes_a_deeper_path_and_the_same_path() {
 
 /// True if the hub accepts a write of `c` at `path`.
 fn writes(s: &mut Sim, c: u64, path: &str) -> bool {
-    s.write(c, Some(90), path, "1");
-    match s.take(c) {
-        Message::Reply { reply, .. } => reply.result.is_ok(),
-        other => panic!("{other:?}"),
-    }
+    s.writes_as_owner(c, path)
 }
 
 /// The next message for `c`: a notice `owner`. It gives the path and the state.

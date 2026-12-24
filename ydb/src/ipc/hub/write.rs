@@ -40,10 +40,12 @@ impl Hub {
     /// for all: each peer writes at the path (docs/write-rule-design.md).
     ///
     /// With a schema, that node is a `config false` node: the path itself, or the first
-    /// one in the payload. Without a schema, it is the path, if it has owners and none of
-    /// them examines or applies.
+    /// one in the payload. Without a schema, it is the path, if `peer` is one of its owners,
+    /// or if each of its owners waits. A path of other owners is for all: its owners get the
+    /// change as `apply` (docs/owner-load-design.md).
     fn state_owner(
         &self,
+        peer: &str,
         datastore: &str,
         path: &[String],
         payload: Option<&Value>,
@@ -55,13 +57,12 @@ impl Hub {
             (!all.is_empty()).then(|| active.map(|o| o.peer.clone()).collect())
         };
         let Some(schema) = self.schema_for(datastore) else {
-            // an owner that examines or applies takes the changes of the other peers
-            let all = self.owner_regs.owners(datastore, path);
-            let mut active = all.iter().filter(|o| !o.waits);
-            if active.any(|o| o.checks || o.applies) {
+            // the owners take the changes of the other peers with `apply`
+            let active: Vec<String> = owners(path)?;
+            if !active.is_empty() && !active.iter().any(|o| o == peer) {
                 return None;
             }
-            return Some((path::to_string(path), Some(owners(path)?)));
+            return Some((path::to_string(path), Some(active)));
         };
         // a datastore for configuration only has no state: its store refuses such a node
         let only_config = |d: &Datastore| d.name == datastore && d.content == "config";
@@ -120,7 +121,7 @@ impl Hub {
         let mut open = false;
         let schema = self.schema_for(datastore);
         for (_, p, payload) in &list {
-            let refusal = match self.state_owner(datastore, p, payload.as_ref()) {
+            let refusal = match self.state_owner(peer, datastore, p, payload.as_ref()) {
                 None => {
                     open = true;
                     continue;
@@ -210,8 +211,14 @@ impl Hub {
             return Ok(applied);
         };
         // Without a schema, a path without an owner is of each peer. With a schema, the
-        // configuration is of each peer, and the state is of its owner.
-        let zones = owner_regs.zones(peer, datastore, schema.is_none());
+        // configuration is of each peer, and the state is of its owner. Without a schema,
+        // a write at the path of another owner comes here after that owner applied it.
+        let own = |e: &Entry| {
+            let all = owner_regs.owners(datastore, &e.1);
+            all.iter().any(|o| !o.waits && o.peer == peer)
+        };
+        let agreed = schema.is_none() && !list.iter().all(own);
+        let zones = owner_regs.zones(peer, datastore, schema.is_none(), agreed);
         let zone = |path: &[String]| match schema.as_deref().map(|s| config::part(s, path)) {
             None | Some(config::Part::State) => zones.zone(path),
             Some(config::Part::Config) => Zone::Own,

@@ -95,8 +95,8 @@ type Options struct {
 	ConnectTimeout time.Duration // 0: 5 s
 	MaxFrame       int           // 0: 16 MiB
 	// Reconnect makes the peer connect again after the connection is lost. It registers
-	// again, and writes the data of its owners again from its local data.
-	// Events gives Lost and Connected, and stays open.
+	// again. The hub then asks each owner for its data with an event of the kind Load.
+	// Events gives Lost and Connected, and stays open (docs/reconnect-design.md).
 	Reconnect bool
 	// SendQueue is the most bytes that wait to go to the hub (0: 128 MiB). A request that
 	// does not fit is ErrQueueFull.
@@ -127,7 +127,10 @@ func (o OnLost) name() string {
 	return "unknown"
 }
 
-// Handle is a request that an owner answers.
+// Handle is a request that an owner answers if its registration names it. Each owner
+// answers two more, and they have no Handle. Load: give all the data of the paths. Applied:
+// apply a change of another peer at the paths, or take it back
+// (docs/owner-load-design.md).
 type Handle uint32
 
 const (
@@ -135,19 +138,10 @@ const (
 	HandleCall Handle = C.YDBX_HANDLE_CALL
 	// HandleRefresh: an event of the kind Refresh, for fresh data before a get.
 	HandleRefresh Handle = C.YDBX_HANDLE_REFRESH
-	// HandleCheck and HandleApply: the owner gets a change of another peer at its path
-	// before the datastore has it (docs/transaction-design.md). In a datastore without a
-	// schema, the other peers write at the path of an owner only if it has one of the two
-	// (docs/write-rule-design.md).
-	// HandleCheck: an event of the kind Checked. The owner says if the change is good.
+	// HandleCheck: an event of the kind Checked. The owner gets a change of another peer at
+	// its path before each owner applies it, and says if the change is good
+	// (docs/transaction-design.md).
 	HandleCheck Handle = C.YDBX_HANDLE_CHECK
-	// HandleApply: an event of the kind Applied. The owner applies the change, or takes it
-	// back.
-	HandleApply Handle = C.YDBX_HANDLE_APPLY
-	// HandleLoad: an event of the kind Load. The owner gives all the data of its paths,
-	// when it registers and when it becomes the active peer of its group
-	// (docs/owner-load-design.md).
-	HandleLoad Handle = C.YDBX_HANDLE_LOAD
 )
 
 // OwnerState is the state of an owner at its path.
@@ -292,8 +286,8 @@ const (
 	Cancelled Kind = C.YDBX_EVENT_CANCELLED
 	Failure   Kind = C.YDBX_EVENT_ERROR
 	// Lost, Connected and RestoreFailed come only with Options.Reconnect. After Lost,
-	// Connected tells that the peer has its state of before the loss again. If a part of
-	// the state is not restored, RestoreFailed comes with Failures, and no Connected. The
+	// Connected tells that the peer has its registrations of before the loss again. If the
+	// hub refused one of them, RestoreFailed comes with Failures, and no Connected. The
 	// connection works then, and the program decides what to do
 	// (docs/reconnect-design.md).
 	Lost          Kind = C.YDBX_EVENT_LOST
@@ -302,9 +296,14 @@ const (
 	// Owner tells the state of an owner registration of the peer: Event.State, Datastore
 	// and Path.
 	Owner Kind = C.YDBX_EVENT_OWNER
-	// Load asks an owner with HandleLoad for all its data at the paths of the registration.
-	// Answer with Respond and one tree from the root as YAML, with an empty yaml if the
-	// owner has no data, or with RespondError (docs/owner-load-design.md).
+	// Load asks an owner for all its data at the paths of the registration. Each owner gets
+	// it after it registers, and when it becomes the active peer of its group. Answer with
+	// Respond and one tree from the root as YAML, with an empty yaml if the owner has no
+	// data, or with RespondError. The data replaces what the hub has at the paths. Until
+	// the hub has the answer, the paths are closed for the other peers
+	// (docs/owner-load-design.md). After the peer connected again, YAML is the data that the
+	// peer held at the paths before the loss, with the tags of its lists. A program without
+	// another record of its data gives it back.
 	Load Kind = C.YDBX_EVENT_LOAD
 	// Loaded is the result of a Load in the hub. Code and Message are empty if the hub has
 	// the data, and Warnings is what the check of the whole datastore found. With a Code,
@@ -320,25 +319,14 @@ const (
 	Checked Kind = C.YDBX_EVENT_CHECK
 	// Applied asks the owner to apply a change: Changes and Back. Answer with Respond or
 	// RespondError. An error stops the change for all the owners. If the change fails at
-	// another owner, a second event has Back and each difference the other way. Only an
-	// owner with HandleApply gets it.
+	// another owner, a second event has Back and each difference the other way. Each owner
+	// gets it.
 	Applied Kind = C.YDBX_EVENT_APPLY
 )
 
-// RestorePart is the part of the state of a peer that is not restored.
-type RestorePart int
-
-const (
-	// RestoreRegistration: the hub refused the registration. The peer does not have it now.
-	RestoreRegistration RestorePart = C.YDBX_RESTORE_REGISTRATION
-	// RestoreData: the hub refused the data of an owner registration. The registration stays.
-	RestoreData RestorePart = C.YDBX_RESTORE_DATA
-)
-
-// RestoreFailure is a part of the state of a peer that is not restored after the peer
-// connected again.
+// RestoreFailure is a registration that is not restored after the peer connected again:
+// the hub refused it. The peer does not have it now.
 type RestoreFailure struct {
-	Part            RestorePart
 	Reg             uint64 // the number of the registration
 	Datastore, Path string // of the registration
 	Code            string // the error code of the hub, or "timeout"
@@ -384,7 +372,7 @@ type Event struct {
 	Changes []Delta
 	// Back is of the kind Applied: the event takes back a change that the owner applied.
 	Back bool
-	// Failures is of the kind RestoreFailed: the parts that are not restored.
+	// Failures is of the kind RestoreFailed: the registrations that are not restored.
 	Failures []RestoreFailure
 	// Warnings is of the kind Loaded.
 	Warnings []string
@@ -605,7 +593,7 @@ func deltasOf(e C.ydbx_event) []Delta {
 	return list
 }
 
-// failuresOf gives the parts that a restore did not restore.
+// failuresOf gives the registrations that a restore did not restore.
 func failuresOf(e C.ydbx_event) []RestoreFailure {
 	if e.failure_count == 0 {
 		return nil
@@ -613,7 +601,7 @@ func failuresOf(e C.ydbx_event) []RestoreFailure {
 	list := make([]RestoreFailure, 0, int(e.failure_count))
 	for _, f := range unsafe.Slice(e.failures, e.failure_count) {
 		list = append(list, RestoreFailure{
-			Part: RestorePart(f.part), Reg: uint64(f.reg),
+			Reg:       uint64(f.reg),
 			Datastore: C.GoString(f.datastore), Path: C.GoString(f.path),
 			Code: C.GoString(f.code), Message: C.GoString(f.message),
 		})
@@ -743,7 +731,7 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 				Owner:      r.roles&C.YDBX_ROLE_OWNER != 0,
 				Priority:   int64(r.priority),
 			}
-			for _, h := range []Handle{HandleCall, HandleRefresh, HandleCheck, HandleApply, HandleLoad} {
+			for _, h := range []Handle{HandleCall, HandleRefresh, HandleCheck} {
 				if Handle(r.handles)&h != 0 {
 					one.Handles = append(one.Handles, h)
 				}

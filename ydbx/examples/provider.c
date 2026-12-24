@@ -13,6 +13,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "ydbx.h"
 
@@ -36,9 +37,11 @@ int main(int argc, char **argv) {
                                .on_lost = "remove"};
     uint64_t reg = 0;
     check(ydbx_register(peer, "main", "/demo", &owner, &reg), "register");
-    check(ydbx_merge(peer, "main", "/demo", "{level: 1}", 0), "merge");
-    puts("ready");
-    fflush(stdout);
+    /* The hub asks each owner for its data with a load. The answer is one tree from the
+     * root. Until the hub has it, the other peers cannot change /demo
+     * (docs/owner-load-design.md). */
+    char level[64] = "1";
+    int ready = 0;
 
     for (;;) {
         /* a program with more to do adds its own fds to this poll */
@@ -51,9 +54,22 @@ int main(int argc, char **argv) {
         check(ydbx_poll(peer, 0, &events), "poll");
         for (size_t i = 0; i < events->count; i++) {
             const ydbx_event *e = &events->items[i];
+            if (e->kind == YDBX_EVENT_LOAD) {
+                char data[96];
+                snprintf(data, sizeof data, "demo: {level: %s}", level);
+                check(ydbx_respond(peer, e->from, e->id, data), "respond");
+            } else if (e->kind == YDBX_EVENT_LOADED && !ready++) {
+                puts("ready");
+                fflush(stdout);
+            } else if (e->kind == YDBX_EVENT_APPLY) {
+                /* a change of another peer at /demo: this program accepts each one */
+                check(ydbx_respond(peer, e->from, e->id, NULL), "respond");
+            }
             if (e->kind != YDBX_EVENT_CALL)
                 continue;
             if (e->yaml) {
+                snprintf(level, sizeof level, "%s", e->yaml);
+                level[strcspn(level, "\n")] = 0;
                 check(ydbx_merge(peer, "main", "/demo/level", e->yaml, 0), "merge");
                 check(ydbx_respond(peer, e->from, e->id, "done"), "respond");
             } else {

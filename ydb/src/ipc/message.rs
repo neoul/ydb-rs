@@ -556,7 +556,8 @@ impl Message {
 
     /// Read a message. A `type` that is none of the known ones gives
     /// `unknown_type`; the session messages are read too.
-    /// True if a payload has a tag, and the message is not an edit.
+    /// True if a payload has a tag, and the message is not an edit and no reply. A reply
+    /// to a `load` can have the tag of a list, and the hub knows which reply that is.
     pub(crate) fn has_tag_outside_edit(&self) -> bool {
         let tagged = |v: &Option<Value>| v.as_ref().is_some_and(Value::has_tag);
         match self {
@@ -564,7 +565,6 @@ impl Message {
                 op: Operation::Call { payload, .. } | Operation::Event { payload, .. },
                 ..
             } => tagged(payload),
-            Message::Reply { reply, .. } => reply.result.as_ref().is_ok_and(tagged),
             _ => false,
         }
     }
@@ -991,7 +991,7 @@ mod tests {
             path: "/system/fan".into(),
             more_paths: Vec::new(),
             roles: vec![Role::Subscriber, Role::Owner],
-            handles: vec![Handle::Call, Handle::Refresh, Handle::Check, Handle::Apply],
+            handles: vec![Handle::Call, Handle::Refresh, Handle::Check],
             priority: -3,
             on_lost: vec![LostMark::Remove, LostMark::Refuse],
             refresh_ms: Some(500),

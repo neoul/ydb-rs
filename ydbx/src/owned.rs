@@ -246,6 +246,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             }
             Incoming::Load(c) => {
                 e.kind = YDBX_EVENT_LOAD;
+                // the data that the peer held before it connected again
+                e.yaml = a.opt(c.payload.as_deref());
                 e.id = c.id;
                 e.reg = c.reg;
                 e.timeout_ms = c.timeout_ms;
@@ -336,12 +338,6 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 let entries: Vec<ydbx_restore_failure> = list
                     .iter()
                     .map(|f| ydbx_restore_failure {
-                        part: match f.part {
-                            ydb::RestorePart::Registration => {
-                                ydbx_restore_part::YDBX_RESTORE_REGISTRATION
-                            }
-                            ydb::RestorePart::Data => ydbx_restore_part::YDBX_RESTORE_DATA,
-                        },
                         reg: f.reg,
                         datastore: a.text(&f.datastore),
                         path: a.text(&f.path),
@@ -437,8 +433,6 @@ pub(crate) fn peers(list: &[PeerSummary]) -> *mut ydbx_peers {
                     ydb::Handle::Call => YDBX_HANDLE_CALL,
                     ydb::Handle::Refresh => YDBX_HANDLE_REFRESH,
                     ydb::Handle::Check => YDBX_HANDLE_CHECK,
-                    ydb::Handle::Apply => YDBX_HANDLE_APPLY,
-                    ydb::Handle::Load => YDBX_HANDLE_LOAD,
                 };
                 ydbx_registration_summary {
                     reg: r.reg,

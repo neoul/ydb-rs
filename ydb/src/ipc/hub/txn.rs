@@ -64,7 +64,6 @@ struct Taker {
     /// The place of the owner in the order of `apply`: the highest key is first.
     key: i64,
     checks: bool,
-    applies: bool,
     /// The nodes that the paths of the registration match and that change: the path of
     /// each in the one form of the hub, and its content before and after the change, with
     /// its tags.
@@ -115,7 +114,6 @@ struct Candidate {
     reg: u64,
     priority: i64,
     checks: bool,
-    applies: bool,
     paths: Vec<Vec<Pat>>,
 }
 
@@ -353,7 +351,7 @@ impl Hub {
         for p in touched {
             for c in self.owner_regs.takers(datastore, p) {
                 let known = regs.iter().any(|r| r.peer == c.peer && r.reg == c.reg);
-                if c.peer != peer && c.applies && !known {
+                if c.peer != peer && !known {
                     regs.push(c);
                 }
             }
@@ -376,7 +374,6 @@ impl Hub {
                 reg: c.reg,
                 key: 0,
                 checks: false,
-                applies: true,
                 changes: found.into_iter().map(difference).collect(),
                 asked: true,
                 step: 0,
@@ -442,7 +439,6 @@ impl Hub {
                         reg: c.reg,
                         priority: c.priority,
                         checks: c.checks,
-                        applies: c.applies,
                         paths: c.paths.clone(),
                     });
                 }
@@ -490,7 +486,6 @@ impl Hub {
                     false => c.priority.checked_neg().unwrap_or(i64::MAX),
                 },
                 checks: c.checks,
-                applies: c.applies,
                 changes,
                 asked: false,
                 step: 0,
@@ -506,7 +501,7 @@ impl Hub {
         // connection. The id and the time of the real request are not longer than these.
         for k in &takers {
             let max = self.frame_limit(k.conn);
-            let stages = [(Stage::Check, k.checks), (Stage::Apply, k.applies)];
+            let stages = [(Stage::Check, k.checks), (Stage::Apply, true)];
             for (stage, _) in stages.into_iter().filter(|(_, on)| *on) {
                 let hub = &self.cfg.hub_id;
                 let m = request(u64::MAX, hub, stage, k, datastore, MAX_TIMEOUT_MS);
@@ -568,7 +563,7 @@ impl Hub {
             match t.stage {
                 Stage::Check => t.stage = Stage::Apply,
                 Stage::Apply => {
-                    let open = |k: &Taker| k.applies && !k.asked && !k.gone;
+                    let open = |k: &Taker| !k.asked && !k.gone;
                     let next = t.takers.iter().filter(|k| open(k)).map(|k| k.key);
                     let Some(key) = next.max() else {
                         return self.txn_finish(out, datastore, t, now);
@@ -760,7 +755,7 @@ impl Hub {
                 let asked = t.waiting.len();
                 t.waiting.retain(|_, taker| *taker != i);
                 let waited = t.waiting.len() < asked;
-                lost |= waited || (t.takers[i].applies && !t.takers[i].asked);
+                lost |= waited || !t.takers[i].asked;
             }
             if lost && t.stage != Stage::Revert {
                 let m = "an owner of the change was lost".to_owned();
@@ -866,6 +861,17 @@ pub(super) mod former {
                 return;
             }
             let want = self.differences(patterns);
+            if self.schema.is_none() {
+                // The former way does not find an entry of a list without a schema. The
+                // tree has the keys of such a list in its tag.
+                let found = sorted(found);
+                let missing: Vec<String> = sorted(&want)
+                    .into_iter()
+                    .filter(|w| !found.contains(w))
+                    .collect();
+                assert!(missing.is_empty(), "the tree gives no {missing:?}");
+                return;
+            }
             assert_eq!(
                 sorted(found),
                 sorted(&want),

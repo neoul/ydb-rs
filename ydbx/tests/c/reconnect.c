@@ -48,7 +48,7 @@ static int result_of(const ydbx_event *e) {
         return -1;
     CHECK(e->failure_count == 1 && e->failures);
     const ydbx_restore_failure *f = &e->failures[0];
-    CHECK(f->part == YDBX_RESTORE_REGISTRATION && f->reg == gone_);
+    CHECK(f->reg == gone_);
     CHECK(!strcmp(f->datastore, "shared") && !strcmp(f->path, "/z"));
     CHECK(!strcmp(f->code, "bad_value") && strlen(f->message) > 0);
     return YDBX_EVENT_RESTORE_FAILED;
@@ -61,8 +61,12 @@ static int restore_result(ydbx_peer *p) {
         ydbx_events *events = NULL;
         OK(ydbx_poll(p, 50, &events));
         int result = -1;
-        for (size_t i = 0; i < events->count && result == -1; i++)
-            result = result_of(&events->items[i]);
+        for (size_t i = 0; i < events->count; i++) {
+            /* the program gives back the data that the peer held */
+            answer_load(p, &events->items[i]);
+            if (result == -1)
+                result = result_of(&events->items[i]);
+        }
         ydbx_events_free(events);
         if (result != -1)
             return result;
@@ -80,6 +84,7 @@ static int owner_is(ydbx_peer *p, int owner) {
         int found = 0, connected = -1;
         for (size_t i = 0; i < events->count; i++) {
             const ydbx_event *e = &events->items[i];
+            answer_load(p, e);
             if (result_of(e) != -1)
                 connected = result_of(e);
             if (e->kind != YDBX_EVENT_OWNER)
@@ -116,10 +121,12 @@ int main(int argc, char **argv) {
     const char *first_id = ydbx_id(p);
     uint64_t sub = 0;
     OK(ydbx_register(p, "main", "/x", OWNER(), &reg_));
+    give_load(p, NULL);
     OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(), &sub));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
     /* two owner registrations on one path: the second one learns that it is not the owner */
     OK(ydbx_register(p, "main", "/y", OWNER(.priority = 10, .group = "y"), &reg_));
+    give_load(p, NULL);
     ydbx_options_init(&o, "c-backup");
     o.reconnect = 1;
     ydbx_peer *backup = NULL;
@@ -127,6 +134,7 @@ int main(int argc, char **argv) {
     OK(ydbx_register(backup, "main", "/y", OWNER(.priority = 5, .group = "y"), &reg_));
     owner_is(backup, 0);
     OK(ydbx_register(p, "shared", "/z", OWNER(), &gone_));
+    give_load(p, NULL);
     /* a call that the peer does not answer */
     ydbx_request r;
     ydbx_request_init(&r, YDBX_REQ_CALL);
@@ -174,7 +182,6 @@ int main(int argc, char **argv) {
         result = restore_result(p);
     CHECK(result == YDBX_EVENT_RESTORE_FAILED && ydbx_connected(p) == 1);
     FAILS(ydbx_merge(p, "shared", "/z/v", "1", 0), YDBX_REMOTE, "bad_value");
-    FAILS(ydbx_merge(p, "main", "/y/v", "1", 0), YDBX_REMOTE, "not_owner");
     OK(ydbx_merge(backup, "main", "/y/v", "2", 0));
     ydbx_close(backup);
     owner_is(p, 1);

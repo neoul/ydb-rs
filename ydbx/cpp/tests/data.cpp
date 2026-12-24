@@ -27,17 +27,19 @@ int main() {
     CHECK(peers[0].info.count("pid") == 1 && peers[0].registrations.empty());
     CHECK(p.list_peers("nobody").empty());
 
-    // a path without an owner is open, and the path of another owner is not
+    // A path without an owner is open. The path of an owner that did not give its data is
+    // closed for the other peers.
     ydbx::Peer holder(hub.addr, "holder");
     holder.register_("main", "/held", as_owner());
-    THROWS(p.merge("main", "/held", "1"), ydbx::Remote, "not_owner");
-    p.merge("main", "/held", "1", true);
+    THROWS(p.merge("main", "/held", "1"), ydbx::Remote, "owner_lost");
+    // the flag changes nothing at an open path
+    p.merge("main", "/open", "1", true);
     CHECK(!p.get("main", "/held").yaml);
     const auto own = p.register_("main", "/x", as_owner());
     const auto regs = p.list_peers("cpp")[0].registrations;
     CHECK(regs.size() == 1 && regs[0].reg == own && regs[0].datastore == "main");
     CHECK(regs[0].paths == std::vector<std::string>{"/x"} && regs[0].owner && regs[0].subscriber);
-    CHECK(regs[0].handle_call && !regs[0].handle_apply && regs[0].priority == 0);
+    CHECK(regs[0].handle_call && !regs[0].handle_check && regs[0].priority == 0);
     p.merge("main", "/x/y", "text with spaces");
     auto content = p.get("main", "/x/y");
     CHECK(content.yaml && content.yaml->find("text with spaces") != std::string::npos);
@@ -65,7 +67,8 @@ int main() {
     p.erase("main", "/x/a");
     THROWS(p.erase("main", "/x/a"), ydbx::Remote, "missing");
     p.remove("main", "/x/a");
-    THROWS(p.remove("main", "/held"), ydbx::Remote, "not_owner");
+    // the path of the owner that did not give its data is closed for a delete also
+    THROWS(p.remove("main", "/held"), ydbx::Remote, "owner_lost");
     p.unregister(own);
     THROWS(p.unregister(own), ydbx::Remote, "bad_value");
 

@@ -476,6 +476,24 @@ impl Local {
         Some(node.map(|n| with_tags(n, &value_of_json(&n.to_json()))))
     }
 
+    /// The data at `paths` as YAML: one tree from the root, with the tags of its lists.
+    /// `None`: no local subscription holds a path, or no data is there.
+    pub(crate) fn held_tree(&self, datastore: &str, paths: &[&str]) -> Option<String> {
+        let mut db = Ydb::new(datastore);
+        for path in paths {
+            let Some(Some(value)) = self.held(datastore, path) else {
+                continue;
+            };
+            let parts = parse_path(path).ok()?;
+            db.put(&to_string(&parts), node_of(&value)).ok()?;
+        }
+        let root = Some(db.root()).filter(|n| !n.is_empty())?;
+        Some(wire::emit(&with_tags(
+            root,
+            &value_of_json(&root.to_json()),
+        )))
+    }
+
     /// True if a local subscription that got the content of now has `path` in its data.
     pub(crate) fn holds(&self, datastore: &str, path: &str) -> bool {
         let (Ok(parts), Some(tree)) = (parse_path(path), self.trees.get(datastore)) else {

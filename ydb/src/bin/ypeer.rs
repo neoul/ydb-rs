@@ -68,10 +68,12 @@ options:
                              the change (default: the time of the hub)
       --check COMMAND        apply: run COMMAND first, for all the owners. It says if
                              the change is good, and it changes nothing
-      --load COMMAND         apply: when the hub asks for the data of the owner, run
-                             COMMAND. Its output (YAML, one tree from the root) is
-                             the data at the paths. No output is no data. Until it
-                             ends with status 0, no other peer changes the paths
+      --load COMMAND         serve, provide, apply: when the hub asks for the data of
+                             the owner, run COMMAND. Its output (YAML, one tree from
+                             the root) is the data at the paths. No output is no
+                             data. Until it ends with status 0, no other peer
+                             changes the paths. Without the option, serve and apply
+                             give the data that the hub has, and provide gives none
       --refresh MS           provide: run COMMAND at most once in this time (default 1000)
       --max-frame BYTES      largest message (default 16777216, at most 33554432)
   -h, --help";
@@ -313,17 +315,20 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         }
         "merge" => {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);
-            if owned {
-                p.register(
-                    &inst,
-                    path,
-                    Registration {
-                        on_lost: o.on_lost.as_deref().unwrap_or("keep").parse()?,
-                        ..owner(o.priority)
-                    },
-                )?;
-            }
+            let keep = Registration {
+                on_lost: o.on_lost.as_deref().unwrap_or("keep").parse()?,
+                ..owner(o.priority)
+            };
+            let reg = match owned {
+                true => Some(p.register(&inst, path, keep)?),
+                false => None,
+            };
             p.edit_with(&inst, &[Edit::merge(path, yaml)], &limit)?;
+            // An owner that goes without `unregister` is lost, and its path stays closed
+            // for the other peers (docs/owner-load-design.md).
+            if let Some(reg) = reg {
+                p.unregister(reg)?;
+            }
         }
         "delete" | "remove" => {
             let path = arg(0, "PATH")?;
@@ -425,14 +430,28 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 },
             )?;
             let mut n = 0usize;
+            // the requests that arrived while a command ran
+            let mut queue = VecDeque::new();
+            let duty = Duty {
+                datastore: &inst,
+                load: Some(o.load.as_deref().map_or(Load::Hub, Load::Command)),
+                accept: true,
+            };
             while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
-                for i in p.poll(Duration::from_millis(200))? {
-                    if let Incoming::Call(r) = i {
-                        n += 1;
-                        println!("call {} {} from {}", r.id, r.path, r.from);
-                        let answer = reply.clone().or_else(|| r.payload.clone());
-                        p.respond(&r, answer.as_deref())?;
-                    }
+                if queue.is_empty() {
+                    queue.extend(p.poll(Duration::from_millis(200))?);
+                }
+                let Some(i) = queue.pop_front() else {
+                    continue;
+                };
+                if duty.done(&mut p, &i, &mut queue)? {
+                    continue;
+                }
+                if let Incoming::Call(r) = i {
+                    n += 1;
+                    println!("call {} {} from {}", r.id, r.path, r.from);
+                    let answer = reply.clone().or_else(|| r.payload.clone());
+                    p.respond(&r, answer.as_deref())?;
                 }
             }
         }
@@ -451,9 +470,20 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let mut n = 0usize;
             // the refreshes that arrived while a command ran
             let mut queue = VecDeque::new();
+            // The data of this owner comes from COMMAND at each read. So it gives no data
+            // at a `load`, if no `--load` command gives it.
+            let duty = Duty {
+                datastore: &inst,
+                load: o.load.as_deref().map(Load::Command),
+                accept: true,
+            };
             while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
                 if queue.is_empty() {
-                    for i in p.poll(Duration::from_millis(200))? {
+                    let mut others = VecDeque::from(p.poll(Duration::from_millis(200))?);
+                    while let Some(i) = others.pop_front() {
+                        if duty.done(&mut p, &i, &mut others)? {
+                            continue;
+                        }
                         if let Incoming::Refresh(r) = i {
                             queue.push_back(r);
                         }
@@ -471,9 +501,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let (path, _) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
             let command = args[args.len() - 1].as_str();
             let more_paths = args[1..args.len() - 1].to_vec();
-            let mut handles = vec![Handle::Apply];
+            let mut handles = Vec::new();
             handles.extend(o.check.is_some().then_some(Handle::Check));
-            handles.extend(o.load.is_some().then_some(Handle::Load));
             p.register(
                 &inst,
                 path,
@@ -486,30 +515,24 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let mut n = 0usize;
             // the requests that arrived while a command ran
             let mut queue = VecDeque::new();
+            let duty = Duty {
+                datastore: &inst,
+                load: Some(o.load.as_deref().map_or(Load::Hub, Load::Command)),
+                accept: false,
+            };
             while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
                 if queue.is_empty() {
                     queue.extend(p.poll(Duration::from_millis(200))?);
                 }
-                let (check, change) = match queue.pop_front() {
-                    Some(Incoming::Check(c)) => (true, c),
-                    Some(Incoming::Apply(c)) => (false, c),
-                    Some(Incoming::Load(r)) => {
-                        println!("load");
-                        let command = o.load.as_deref().unwrap_or("true");
-                        load_once(&mut p, command, &r, &mut queue)?;
-                        continue;
-                    }
-                    Some(Incoming::Loaded {
-                        error, warnings, ..
-                    }) => {
-                        if let Some((code, message)) = error {
-                            eprintln!("ypeer: the hub did not take the data: {code}: {message}");
-                        }
-                        for w in warnings {
-                            eprintln!("ypeer: warning: {w}");
-                        }
-                        continue;
-                    }
+                let Some(i) = queue.pop_front() else {
+                    continue;
+                };
+                if duty.done(&mut p, &i, &mut queue)? {
+                    continue;
+                }
+                let (check, change) = match i {
+                    Incoming::Check(c) => (true, c),
+                    Incoming::Apply(c) => (false, c),
                     _ => continue,
                 };
                 n += 1;
@@ -678,6 +701,66 @@ fn apply_once(
     Ok(p.respond_error(r, "invalid", &m)?)
 }
 
+/// Where the data of an owner comes from when the hub asks for it with `load`.
+#[derive(Clone, Copy)]
+enum Load<'a> {
+    /// The output of this command.
+    Command(&'a str),
+    /// The data that the hub has: the program takes the datastore as its state.
+    Hub,
+}
+
+/// What each owner does for the hub, and what a command of `ypeer` does not do itself
+/// (docs/owner-load-design.md).
+struct Duty<'a> {
+    datastore: &'a str,
+    /// `None`: the owner has no data.
+    load: Option<Load<'a>>,
+    /// Answer each `check` and each `apply` with `ok`.
+    accept: bool,
+}
+
+impl Duty<'_> {
+    /// Handle `i` if it is a `load`, the result of a `load` or, with `accept`, a change
+    /// of another peer. True if it was one of these. The requests that arrive while a
+    /// command runs go to `queue`.
+    fn done(
+        &self,
+        p: &mut Peer,
+        i: &Incoming,
+        queue: &mut VecDeque<Incoming>,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        match i {
+            Incoming::Load(r) => {
+                println!("load");
+                match self.load {
+                    Some(Load::Command(command)) => load_once(p, command, r, queue)?,
+                    Some(Load::Hub) => {
+                        let now = p.get(self.datastore, "/")?;
+                        p.respond(r, now.yaml.as_deref())?;
+                    }
+                    None => p.respond(r, None)?,
+                }
+            }
+            Incoming::Loaded {
+                error, warnings, ..
+            } => {
+                if let Some((code, message)) = error {
+                    eprintln!("ypeer: the hub did not take the data: {code}: {message}");
+                }
+                for w in warnings {
+                    eprintln!("ypeer: warning: {w}");
+                }
+            }
+            Incoming::Check(c) | Incoming::Apply(c) if self.accept => {
+                p.respond(&c.request, None)?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
 /// Run `command` for the load `r`, and answer with its output as the data of the owner.
 /// No output is no data. A status that is not 0 answers `denied`. The requests that arrive
 /// while the command runs go to `queue`.
@@ -804,8 +887,6 @@ fn handle_name(h: &Handle) -> &'static str {
         Handle::Call => "call",
         Handle::Refresh => "refresh",
         Handle::Check => "check",
-        Handle::Apply => "apply",
-        Handle::Load => "load",
     }
 }
 

@@ -19,7 +19,16 @@ int main(int argc, char **argv) try {
     owner.handle_call = true;
     owner.on_lost = ydbx::OnLost::Remove;
     peer.register_("main", "/demo", owner);
-    peer.merge("main", "/demo", "{level: 1}");
+    // The hub asks each owner for its data with a load. The answer is one tree from the
+    // root. Until the hub has it, /demo is closed for the other peers.
+    for (bool loaded = false; !loaded;) {
+        for (const ydbx::Event &event : peer.poll(std::chrono::seconds(1))) {
+            if (event.kind == ydbx::Kind::Load)
+                peer.respond(event, "demo: {level: 1}");
+            else if (event.kind == ydbx::Kind::Loaded)
+                loaded = event.code.empty();
+        }
+    }
     std::cout << "ready" << std::endl;
 
     for (;;) {
