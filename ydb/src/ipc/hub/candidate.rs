@@ -73,10 +73,11 @@ impl Hub {
             let then = txn::After::Commit {
                 candidate: candidate.to_owned(),
             };
-            if self.txn_start(out, asks, peer, &target, &list, then, now)? {
-                return Ok(true);
-            }
-            self.apply(out, &target, &list, None, false, now)?;
+            let trial = match self.txn_start(out, asks, peer, &target, &list, then, now)? {
+                txn::Started::Yes => return Ok(true),
+                txn::Started::No(trial) => trial,
+            };
+            self.apply(out, &target, &list, None, false, trial, now)?;
         }
         self.committed(out, candidate, now);
         Ok(false)
@@ -125,7 +126,7 @@ impl Hub {
         if list.is_empty() {
             return;
         }
-        if let Err(f) = self.apply(out, datastore, &list, None, false, now) {
+        if let Err(f) = self.apply(out, datastore, &list, None, false, None, now) {
             log::error!(
                 "ydb hub: `{datastore}` cannot follow `{target}`: {}",
                 f.message

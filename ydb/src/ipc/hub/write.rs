@@ -147,20 +147,26 @@ impl Hub {
             return Err((Code::VersionMismatch, m).into());
         }
         let writer = Some((peer, ignore));
+        let mut trial = None;
         if open {
             self.txn_free(datastore)?;
             let then = txn::After::Edit { before, ignore };
-            if self.txn_start(out, asks, peer, datastore, &list, then, now)? {
-                return Ok(true);
+            match self.txn_start(out, asks, peer, datastore, &list, then, now)? {
+                txn::Started::Yes => return Ok(true),
+                txn::Started::No(tree) => trial = tree,
             }
         }
-        if self.apply(out, datastore, &list, writer, before, now)? {
+        if self.apply(out, datastore, &list, writer, before, trial, now)? {
             self.changed(out, datastore, now);
         }
         Ok(false)
     }
 
-    /// Change the store, and tell the subscribers. True if something changed.
+    /// Change the store, and tell the subscribers. True if something changed. `trial` is
+    /// the result of [`Backend::trial`] with `list`, if the caller has it. The store takes its
+    /// tree if no data of another owner is below a path of `list`
+    /// (docs/transaction-design.md).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply(
         &mut self,
         out: &mut Vec<Out>,
@@ -168,6 +174,7 @@ impl Hub {
         list: &[Entry],
         owner: Option<(&str, bool)>,
         before_edit: bool,
+        trial: Option<store::Trial>,
         now: Instant,
     ) -> Result<bool, Fault> {
         let s = self.stores.get_mut(datastore).expect("known datastore");
@@ -183,7 +190,12 @@ impl Hub {
             state || owner_regs.others_below(peer, datastore, list.iter().map(|e| &e.1))
         });
         let Some((peer, ignore)) = owner else {
-            let done = s.edit_owned(list, None, before_edit).map_err(refused)?;
+            // the tree of a trial of these entries is the result of this edit
+            let done = match trial.and_then(|t| s.adopt(t, list)) {
+                Some(done) => done,
+                None => s.edit_owned(list, None, before_edit),
+            };
+            let done = done.map_err(refused)?;
             let changed = !done.is_empty();
             for d in done {
                 self.notify(out, datastore, &d.path, d.delete, d.payload, now);

@@ -92,6 +92,16 @@ struct Txn {
     waiting: HashMap<u64, usize>,
     /// Why the transaction fails.
     error: Option<Fault>,
+    /// The tree after the change, for the write (docs/transaction-design.md).
+    trial: Option<store::Trial>,
+}
+
+/// What [`Hub::txn_start`] did.
+pub(super) enum Started {
+    /// The owners are asked. The answer for the client comes later.
+    Yes,
+    /// No owner takes part. With a tree, the store can take it for the write.
+    No(Option<store::Trial>),
 }
 
 /// An owner registration that can take part in a change: its paths as patterns.
@@ -320,9 +330,9 @@ impl Hub {
         }
     }
 
-    /// Start the transaction of `list`, which `peer` asks for. `Ok(true)`: the owners are
-    /// asked, and the reply to `asks` comes later. `Ok(false)`: no owner takes part, and
-    /// the caller changes the datastore.
+    /// Start the transaction of `list`, which `peer` asks for. [`Started::Yes`]: the owners
+    /// are asked, and the reply to `asks` comes later. [`Started::No`]: no owner takes part,
+    /// and the caller changes the datastore.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn txn_start(
         &mut self,
@@ -333,11 +343,11 @@ impl Hub {
         list: &[Entry],
         then: After,
         now: Instant,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Started, Fault> {
         // no owner of the datastore examines or applies: the store makes the change once
         let others = |c: &&owner_regs::OwnerReg| c.peer != peer;
         if !self.owner_regs.takers(datastore, &[]).iter().any(others) {
-            return Ok(false);
+            return Ok(Started::No(None));
         }
         let named = |p: &[String]| self.owner_regs.takers(datastore, p).iter().any(others);
         let named = list.iter().any(|(_, p, _)| named(p));
@@ -346,7 +356,7 @@ impl Hub {
         let trial = match store.trial(list, before) {
             Ok(trial) => trial,
             // no owner is at a path of the request: the edit gives its error as always
-            Err(_) if !named => return Ok(false),
+            Err(_) if !named => return Ok(Started::No(None)),
             Err(e) => return Err(write::refused(e)),
         };
         // The owners at the paths that the change touched, without the peer of the change.
@@ -368,7 +378,7 @@ impl Hub {
             }
         }
         if regs.is_empty() {
-            return Ok(false);
+            return Ok(Started::No(Some(trial)));
         }
         let store = self.stores.get(datastore).expect("known datastore");
         // The store has the tree before the change, and `trial` has the tree after it.
@@ -418,7 +428,7 @@ impl Hub {
             });
         }
         if takers.is_empty() {
-            return Ok(false);
+            return Ok(Started::No(Some(trial)));
         }
         let limit = self.txn_time(asks.timeout_ms)?;
         // An owner cannot read a message that is larger than the largest message of its
@@ -447,6 +457,7 @@ impl Hub {
             steps: 0,
             waiting: HashMap::new(),
             error: None,
+            trial: Some(trial),
         };
         for i in 0..t.takers.len() {
             if t.takers[i].checks {
@@ -454,7 +465,7 @@ impl Hub {
             }
         }
         self.txn_go(out, datastore, t, now);
-        Ok(true)
+        Ok(Started::Yes)
     }
 
     /// Send the request of `stage` to the owner `i` of `t`.
@@ -520,14 +531,15 @@ impl Hub {
     }
 
     /// Each owner answered `ok`: the datastore gets the change.
-    fn txn_finish(&mut self, out: &mut Vec<Out>, datastore: &str, t: Txn, now: Instant) {
+    fn txn_finish(&mut self, out: &mut Vec<Out>, datastore: &str, mut t: Txn, now: Instant) {
         let before = matches!(t.after, After::Edit { before: true, .. });
         // the state below a path of the change stays with its owner
         let writer = match t.after {
             After::Edit { ignore, .. } => Some((t.peer.as_str(), ignore)),
             After::Commit { .. } => None,
         };
-        match self.apply(out, datastore, &t.list, writer, before, now) {
+        let trial = t.trial.take();
+        match self.apply(out, datastore, &t.list, writer, before, trial, now) {
             Ok(changed) => {
                 match &t.after {
                     After::Edit { .. } if changed => self.changed(out, datastore, now),

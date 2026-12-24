@@ -232,8 +232,8 @@ Measured on 2026-12-24 with the test `the_time_of_a_change_of_a_large_datastore`
 
 | Entries of the list | Time for one change |
 |---|---|
-| 1 000 | 9.3 ms |
-| 10 000 | 115 ms |
+| 1 000 | 5.1 ms |
+| 10 000 | 62 ms |
 
 The parts of the time for 10 000 entries:
 
@@ -243,11 +243,11 @@ The parts of the time for 10 000 entries:
 | the entries of the request | less than 0.1 ms |
 | the check of the whole tree with the schema, in `Backend::trial` | 50 to 60 ms |
 | the list of differences of one owner | less than 0.5 ms |
-| the write to the datastore, with the check of the whole tree again | 55 to 70 ms |
 
 - The list of differences does not grow with the datastore. It grows with the change.
-- The check of the whole tree with the schema is the largest part. It runs two times for
-  one change.
+- The check of the whole tree with the schema is the largest part. It runs one time for one
+  change ("The write of a change that the owners accepted"). With a second check in the
+  write, the time for 10 000 entries was 115 ms.
 - A datastore that follows this one (`commit_to`) adds its own cost. See "Remaining work".
 
 ## The differences from the two trees
@@ -287,14 +287,40 @@ My calls:
 - If no owner is at a path of the request and `Backend::trial` fails, the edit runs without
   the owners and gives its error as it does without owners.
 
+## The write of a change that the owners accepted
+
+The store checks a change with the schema one time. `Backend::trial` makes the tree after
+the change and checks it. When each owner answered `ok`, the store takes that tree
+(`Backend::adopt`). It does not apply the entries again and does not check the tree again.
+
+- `Backend::trial` gives the tree, the list of what changed, and the marks of the store
+  after the change. It also gives the number of writes of the store at that time.
+- `Backend::adopt` takes the tree only if the number of writes of the store is the same.
+  Each write of the tree adds one to this number. If the numbers differ, the store applies
+  the entries as an edit (`Backend::edit_owned`). An owner that goes away with
+  `on_lost: remove` is such a write.
+- The files, the version, the notices and the take back after a failed write of the files
+  are those of an edit.
+- If the data of another owner is below a path of the change, the store applies the
+  entries as an edit. An edit keeps that data ([write-rule-design.md](write-rule-design.md)),
+  and `Backend::trial` does not.
+
+My call: the transaction keeps the tree while the owners answer. This is one more copy of
+the datastore in memory for that time.
+
 ## Remaining work
 
-- The check of the whole tree with the schema runs two times for one change: in
-  `Backend::trial` and in the write ("The cost of one change"). The write can take the tree
-  of `Backend::trial`. Not done.
+- If the data of another owner is below a path of a change, the check of the whole tree
+  with the schema runs two times: in `Backend::trial` and in the write ("The write of a
+  change that the owners accepted").
+- The check with the schema covers the whole tree for each change, not only the part that
+  changed ("The cost of one change").
 - After each change of a datastore that another datastore follows (`commit_to`), the hub
   compares all the content of the two datastores. With 10 000 entries this took 855 ms for
   one change (measured on 2026-12-24). The cost grows faster than the number of entries.
+  The hub can give the follower the entries of the change, because the follower has the
+  content of before. It is not checked that the deletes of RFC 7950 §8.2 are then the same
+  in the two datastores.
 - An owner of a container above a change gets the value of the whole container copied for
   each change ("The differences from the two trees").
 - `Peer::trees` makes a copy of the data of the datastore that the peer keeps, for each call.

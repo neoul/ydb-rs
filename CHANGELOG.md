@@ -22,9 +22,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Event.back`, `Peer.trees`. Go: `Event.Back`, `Peer.Trees`. Node: `back`, `trees`. The
   input of the command of `ypeer apply` is a YAML list with `op`, `path`, `old` and `new`.
 - **A change is faster for an owner with a pattern** (docs/transaction-design.md). With an
-  owner of each entry of a list of 1 000 entries, one change takes 9 ms. Before, it took
+  owner of each entry of a list of 1 000 entries, one change takes 5 ms. Before, it took
   772 ms. The hub compares the tree before and after the change at the paths that the
-  change touched.
+  change touched, and it checks the change with the schema one time.
 - **In a datastore without a schema, a mapping that comes or goes is one difference**
   (docs/transaction-design.md). The entry has the path of the mapping and its whole value,
   with or without members. Before, the entries were those of its leaves, and an owner got
