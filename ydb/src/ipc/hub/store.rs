@@ -182,6 +182,14 @@ pub(crate) trait Backend: Send {
     /// tree. `None`: the datastore changed after the trial, and nothing is done
     /// (docs/transaction-design.md).
     fn adopt(&mut self, trial: Trial, entries: &[Entry]) -> Option<Result<Vec<Done>, EditError>>;
+    /// The directory of the saved data, if the datastore has one.
+    fn saved_dir(&self) -> Option<std::path::PathBuf>;
+    /// A store without data and with the schema of this one. It checks the names, the
+    /// types and the keys of each written value (docs/owner-load-design.md).
+    fn empty(&self) -> Box<dyn Backend>;
+    /// With `on`, an edit does not check the whole tree, and it deletes no node for a
+    /// `when` or a `choice`. For the data of a `load` (docs/owner-load-design.md).
+    fn syntax_only(&mut self, on: bool);
     /// The tree of the datastore.
     fn tree(&self) -> &Node;
     /// Mark `path` and everything below it as stale.
@@ -245,6 +253,8 @@ pub(crate) struct TreeStore {
     db: Ydb,
     stale: BTreeSet<Vec<String>>,
     checks: Checks,
+    /// The checks of the store while [`Backend::syntax_only`] is on.
+    full: Option<Checks>,
     /// Where the data is saved, if it is.
     saved: Option<Saved>,
     /// The edits that are not on the disk, each with its ticket and the way back.
@@ -369,6 +379,7 @@ impl TreeStore {
             db,
             stale: BTreeSet::new(),
             checks: Checks::None,
+            full: None,
             saved: None,
             unsaved: Vec::new(),
             config_only: false,
@@ -856,6 +867,7 @@ impl TreeStore {
             db: Ydb::new(name),
             stale: BTreeSet::new(),
             checks: Checks::None,
+            full: None,
             saved: None,
             unsaved: Vec::new(),
             config_only: false,
@@ -1118,6 +1130,32 @@ impl Backend for TreeStore {
                 stale: marks,
                 writes,
             }),
+        }
+    }
+
+    fn saved_dir(&self) -> Option<std::path::PathBuf> {
+        self.saved.as_ref().map(|s| s.dir().to_owned())
+    }
+
+    fn empty(&self) -> Box<dyn Backend> {
+        let name = self.db.name();
+        Box::new(match self.db.schema_shared() {
+            Some(schema) => TreeStore::checked(name, schema, false),
+            None => TreeStore::new(name),
+        })
+    }
+
+    fn syntax_only(&mut self, on: bool) {
+        match (on, self.checks, self.full) {
+            (true, Checks::Full { .. }, _) => {
+                self.full = Some(self.checks);
+                self.checks = Checks::Syntax;
+            }
+            (false, _, Some(full)) => {
+                self.checks = full;
+                self.full = None;
+            }
+            _ => {}
         }
     }
 

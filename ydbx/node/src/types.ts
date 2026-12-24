@@ -2,7 +2,7 @@ export type OnLost = "remove" | "stale" | "keep";
 // A request that an owner answers: an event of the kind "call", "refresh", "check" or
 // "apply". With "check" and "apply", the owner gets a change of another peer at its path
 // before the datastore has it (docs/transaction-design.md, docs/write-rule-design.md).
-export type Handle = "call" | "refresh" | "check" | "apply";
+export type Handle = "call" | "refresh" | "check" | "apply" | "load";
 // The state of an owner at its path: it waits behind another owner, or it is the first.
 export type OwnerState = "waiting" | "first";
 
@@ -41,9 +41,12 @@ export type Op = "merge" | "replace" | "create" | "delete" | "remove" | "none";
 // an owner registration of the peer. "refresh" asks for fresh data: write it, then respond
 // (docs/pull-read-design.md). "check" and "apply" are a change at the path of an owner,
 // before the datastore has it: examine it or apply it, then respond (docs/transaction-design.md).
+// "load" asks an owner with the handle "load" for all its data at the paths of the
+// registration: respond with one tree from the root as YAML, or without it if the owner has
+// no data. "loaded" is the result in the hub (docs/owner-load-design.md).
 export type Kind =
   | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
-  | "owner" | "refresh" | "check" | "apply" | "restore_failed";
+  | "owner" | "refresh" | "check" | "apply" | "restore_failed" | "load" | "loaded";
 export type DeltaOp = "created" | "modified" | "deleted";
 // "in_callback" comes only from the C library: the package does not use callbacks.
 // "queue_full": the send queue of the peer is full. The connection is there: try again later.
@@ -57,13 +60,15 @@ export const ON_LOST: readonly OnLost[] = ["remove", "stale", "keep"];
 // By ydbx_owner_state. 0 is no state.
 export const OWNER_STATES: readonly (OwnerState | null)[] = [null, "waiting", "first"];
 // YDBX_HANDLE_CALL and YDBX_HANDLE_REFRESH
-export const HANDLES: Readonly<Record<Handle, number>> = { call: 1, refresh: 2, check: 4, apply: 8 };
+export const HANDLES: Readonly<Record<Handle, number>> = {
+  call: 1, refresh: 2, check: 4, apply: 8, load: 16,
+};
 export const DELTA_OPS: readonly DeltaOp[] = ["created", "modified", "deleted"];
 export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remove", "none"];
 // null: the reply to a request, which is no event
 export const KINDS: readonly (Kind | null)[] = [
   "change", "event", "stale", "synced", "call", "cancelled", "error", null, "lost", "connected",
-  "owner", "refresh", "check", "apply", "restore_failed",
+  "owner", "refresh", "check", "apply", "restore_failed", "load", "loaded",
 ];
 // ydbx_restore_part
 export const RESTORE_PARTS: readonly RestorePart[] = ["registration", "data"];
@@ -172,6 +177,10 @@ export interface Event {
   // a part is not restored, it gives "restore_failed" and no "connected". The connection
   // works then, and the program decides what to do.
   failures: RestoreFailure[];
+  // of the kind "loaded": `code` and `message` are empty if the hub has the data. With a
+  // code, the paths of the registration stay closed for a change of another peer.
+  // `warnings` is what the check of the whole datastore found after the load.
+  warnings: string[];
 }
 
 export interface Datastore {

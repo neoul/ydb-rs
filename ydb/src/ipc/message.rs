@@ -200,6 +200,14 @@ pub(crate) enum Notice {
         path: String,
         state: OwnerState,
     },
+    /// The hub handled the answer of an owner to a `load` (docs/owner-load-design.md).
+    /// With `error`, the datastore did not change. Each warning is an error of the check
+    /// of the whole datastore after the load.
+    Loaded {
+        datastore: String,
+        error: Option<(Code, String)>,
+        warnings: Vec<String>,
+    },
 }
 
 /// A message after the handshake.
@@ -344,6 +352,28 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
                 Some(_) => return Err("`nodes` is not a list".into()),
             },
             more: more(v, "nodes")?,
+        },
+        "loaded" => Notice::Loaded {
+            datastore: need("datastore")?,
+            error: match opt_text(v, "code")? {
+                None => None,
+                Some(c) => Some((
+                    Code::parse(&c).ok_or_else(|| format!("unknown error code `{c}`"))?,
+                    opt_text(v, "message")?.unwrap_or_default(),
+                )),
+            },
+            warnings: match v.get("warnings") {
+                None => Vec::new(),
+                Some(Value::List(l)) => l
+                    .iter()
+                    .map(|w| {
+                        w.as_str()
+                            .map(str::to_owned)
+                            .ok_or("a warning must be a text")
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err("`warnings` is not a list".into()),
+            },
         },
         "owner" => Notice::Owner {
             datastore: need("datastore")?,
@@ -496,6 +526,22 @@ impl Message {
                         m.push(s("kind", "owner"));
                         at(&mut m, datastore, path);
                         m.push(s("state", state.as_str()));
+                    }
+                    Notice::Loaded {
+                        datastore,
+                        error,
+                        warnings,
+                    } => {
+                        m.push(s("kind", "loaded"));
+                        m.push(s("datastore", datastore));
+                        if let Some((code, message)) = error {
+                            m.push(s("code", code.as_str()));
+                            m.push(s("message", message));
+                        }
+                        if !warnings.is_empty() {
+                            let l = warnings.iter().map(Value::scalar).collect();
+                            m.push(("warnings".into(), Value::List(l)));
+                        }
                     }
                 }
             }
@@ -658,6 +704,16 @@ mod tests {
                 },
             ),
             Message::Request {
+                id: Some(8),
+                from: Some(p("hub")),
+                op: Operation::Load {
+                    reg: Some(3),
+                    datastore: ds(),
+                    paths: vec![p("/system"), p("/ports/port[name=*]")],
+                    timeout_ms: 4000,
+                },
+            },
+            Message::Request {
                 id: Some(7),
                 from: Some(p("a.1234")),
                 op: Operation::Call {
@@ -738,6 +794,16 @@ mod tests {
                 path: p("/a"),
             }),
             notify(Notice::Synced),
+            notify(Notice::Loaded {
+                datastore: ds(),
+                error: None,
+                warnings: vec![p("a `must` is false")],
+            }),
+            notify(Notice::Loaded {
+                datastore: ds(),
+                error: Some((Code::Invalid, p("a wrong type"))),
+                warnings: vec![],
+            }),
             notify(Notice::Schema {
                 digest: p("5d41402abc4b2a76"),
                 nodes: Some(Value::List(vec![doc()])),
@@ -1198,6 +1264,11 @@ mod tests {
             Message::Request { id: Some(3), op: Operation::Unknown { name }, .. } if name == "dance"
         ));
         assert!(read("type: request\nid: 3\n").is_err());
+        // a `load` names its paths as a list
+        let load = "type: request\nid: 3\nop: load\ndatastore: d\ntimeout_ms: 5\n";
+        assert!(read(load).is_err());
+        assert!(read(&format!("{load}paths: /a\n")).is_err());
+        assert!(read(&format!("{load}paths: [/a]\n")).is_ok());
     }
 
     #[test]

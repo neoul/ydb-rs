@@ -121,7 +121,14 @@ enum class Kind {
     Apply, // apply the change, then respond()
     // After Lost: the connection is there again, and a part of the state of the peer is not
     // restored. No Connected comes. The connection works (docs/reconnect-design.md).
-    RestoreFailed
+    RestoreFailed,
+    // The hub asks an owner with handle_load for all its data at the paths of the
+    // registration: respond() with one tree from the root as YAML, without it if the owner
+    // has no data, or respond_error() (docs/owner-load-design.md).
+    Load,
+    // The result of a Load in the hub. `code` and `message` are empty if the hub has the
+    // data. With a code, the paths stay closed for a change of another peer.
+    Loaded
 };
 // Registration: the hub refused the registration, and the peer does not have it now.
 // Data: the hub refused the data of an owner registration, and the registration stays.
@@ -189,6 +196,7 @@ struct RegistrationSummary {
     bool handle_refresh = false;
     bool handle_check = false;
     bool handle_apply = false;
+    bool handle_load = false;
     std::int64_t priority = 0; // of the owner. 0 without the role owner
 };
 
@@ -211,6 +219,9 @@ struct Registration {
     // (docs/transaction-design.md, docs/write-rule-design.md).
     bool handle_check = false; // Kind::Check: say if a change at the path is good
     bool handle_apply = false; // Kind::Apply: apply a change at the path, or take it back
+    // Kind::Load: give all the data of the paths, when the peer registers and when it
+    // becomes the active peer of its group (docs/owner-load-design.md).
+    bool handle_load = false;
     // The order of apply between the owners of one change: the higher priority comes first.
     std::int64_t priority = 0;
     OnLost on_lost = OnLost::Stale; // what the hub does with the data of a lost owner
@@ -249,7 +260,8 @@ struct Registration {
         r.handles = (handle_call ? YDBX_HANDLE_CALL : 0u) |
                     (handle_refresh ? YDBX_HANDLE_REFRESH : 0u) |
                     (handle_check ? YDBX_HANDLE_CHECK : 0u) |
-                    (handle_apply ? YDBX_HANDLE_APPLY : 0u);
+                    (handle_apply ? YDBX_HANDLE_APPLY : 0u) |
+                    (handle_load ? YDBX_HANDLE_LOAD : 0u);
         r.priority = priority;
         r.on_lost = names[static_cast<int>(on_lost)];
         r.flags = (initial ? 0u : YDBX_REG_NO_INITIAL) | (local ? 0u : YDBX_REG_NO_LOCAL);
@@ -327,6 +339,9 @@ struct Event {
     bool back = false;
     // of Kind::RestoreFailed: the parts that are not restored.
     std::vector<RestoreFailure> failures{};
+    // of Kind::Loaded: what the check of the whole datastore found after the load. The hub
+    // has the data.
+    std::vector<std::string> warnings{};
 };
 
 class Peer;
@@ -361,6 +376,7 @@ inline std::vector<PeerSummary> peers(const ydbx_peers &found) {
             one.handle_refresh = (r.handles & YDBX_HANDLE_REFRESH) != 0;
             one.handle_check = (r.handles & YDBX_HANDLE_CHECK) != 0;
             one.handle_apply = (r.handles & YDBX_HANDLE_APPLY) != 0;
+            one.handle_load = (r.handles & YDBX_HANDLE_LOAD) != 0;
             one.priority = r.priority;
             s.registrations.push_back(std::move(one));
         }
@@ -398,6 +414,8 @@ inline Event event(const ydbx_event &e) {
         out.failures.push_back({static_cast<RestorePart>(f.part), f.reg, text(f.datastore),
                                 text(f.path), text(f.code), text(f.message)});
     }
+    for (std::size_t i = 0; i < e.warning_count; i++)
+        out.warnings.push_back(text(e.warnings[i]));
     return out;
 }
 
@@ -815,9 +833,9 @@ public:
 private:
     static const char *caller(const Event &call) {
         if (call.kind != Kind::Call && call.kind != Kind::Refresh &&
-            call.kind != Kind::Check && call.kind != Kind::Apply)
+            call.kind != Kind::Check && call.kind != Kind::Apply && call.kind != Kind::Load)
             throw Invalid(YDBX_INVALID,
-                          "the event is not a call, a refresh, a check or an apply");
+                          "the event is not a call, a refresh, a check, an apply or a load");
         return detail::c(call.from);
     }
     // The time that the owners have for a change. 0 is the time of the hub.

@@ -10,6 +10,10 @@ const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
     leaf name { type string; }
     leaf mtu { type uint16; }
   }
+  container clock {
+    leaf zone { type string; }
+    leaf ticks { config false; type uint32; }
+  }
   container ports {
     list port {
       key name;
@@ -42,12 +46,27 @@ fn datastore(name: &str, schema: Option<&str>) -> Datastore {
 
 /// A hub with `running` (each peer writes it, with a schema), `plain` (each peer writes it,
 /// without a schema) and `main` (only the owner writes it).
-fn sim_with(change: impl FnOnce(&mut HubConfig)) -> Sim {
+pub(super) fn sim_with(change: impl FnOnce(&mut HubConfig)) -> Sim {
     sim_saved(change, None)
 }
 
 /// [`sim_with`], and with `save` the hub keeps `running` in that directory.
-fn sim_saved(change: impl FnOnce(&mut HubConfig), save: Option<std::path::PathBuf>) -> Sim {
+pub(super) fn sim_saved(
+    change: impl FnOnce(&mut HubConfig),
+    save: Option<std::path::PathBuf>,
+) -> Sim {
+    let spec = |dir| schemas::SaveSpec {
+        dir: Some(dir),
+        ..schemas::SaveSpec::default()
+    };
+    hub_saved(change, save.map(spec)).map(Sim::of).unwrap()
+}
+
+/// The hub of [`sim_with`], with the settings `save` of the saved data of `running`.
+pub(super) fn hub_saved(
+    change: impl FnOnce(&mut HubConfig),
+    save: Option<schemas::SaveSpec>,
+) -> Result<Hub, String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("ydb-hub-txn-{}-{n}", std::process::id()));
@@ -58,11 +77,7 @@ fn sim_saved(change: impl FnOnce(&mut HubConfig), save: Option<std::path::PathBu
     std::fs::remove_dir_all(dir).unwrap();
     let mut schemas = schemas::Schemas::default();
     schemas.sets.insert("d".into(), std::sync::Arc::new(set));
-    if let Some(dir) = save {
-        let spec = schemas::SaveSpec {
-            dir: Some(dir),
-            ..schemas::SaveSpec::default()
-        };
+    if let Some(spec) = save {
         schemas.save.insert("running".into(), spec);
     }
     let mut cfg = HubConfig {
@@ -82,17 +97,23 @@ fn sim_saved(change: impl FnOnce(&mut HubConfig), save: Option<std::path::PathBu
         ..HubConfig::default()
     };
     change(&mut cfg);
-    let mut s = Sim::with(HubConfig::default());
-    s.hub = Hub::with_schemas(cfg, &schemas).unwrap();
-    s
+    Hub::with_schemas(cfg, &schemas)
 }
 
-fn sim() -> Sim {
+impl Sim {
+    pub(super) fn of(hub: Hub) -> Sim {
+        let mut s = Sim::with(HubConfig::default());
+        s.hub = hub;
+        s
+    }
+}
+
+pub(super) fn sim() -> Sim {
     sim_with(|_| {})
 }
 
 /// An owner registration of `path` in `datastore` with `handles`.
-fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation {
+pub(super) fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation {
     Operation::Register {
         reg,
         datastore: datastore.into(),
@@ -285,7 +306,7 @@ fn the_time_limit_of_an_edit_and_of_a_commit_is_1_to_60000() {
 
 /// What the hub asked an owner.
 #[derive(Debug)]
-struct Asked {
+pub(super) struct Asked {
     op: &'static str,
     id: u64,
     from: String,
@@ -295,24 +316,30 @@ struct Asked {
     /// The differences of the request, with the tags of their values.
     changes: Vec<Difference>,
     /// The request takes a change back.
-    back: bool,
+    pub(super) back: bool,
 }
 
 impl Asked {
     /// The differences, each as text: the operation, the path, the old and the new value
     /// without tags.
-    fn entries(&self) -> Vec<(DeltaOp, String, Option<Value>, Option<Value>)> {
+    pub(super) fn entries(&self) -> Vec<(DeltaOp, String, Option<Value>, Option<Value>)> {
         let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
         let text = |d: &Difference| (d.op, d.path.clone(), plain(&d.old), plain(&d.new));
         self.changes.iter().map(text).collect()
     }
 }
 
-const APPLY: &[Handle] = &[Handle::Apply];
+pub(super) const APPLY: &[Handle] = &[Handle::Apply];
 
 impl Sim {
     /// A peer that owns `path` of `running` with `handles` and `priority`.
-    fn taker(&mut self, name: &str, path: &str, handles: &[Handle], priority: i64) -> u64 {
+    pub(super) fn taker(
+        &mut self,
+        name: &str,
+        path: &str,
+        handles: &[Handle],
+        priority: i64,
+    ) -> u64 {
         let (c, _) = self.join(name);
         self.own_more(c, 1, path, handles, priority);
         c
@@ -393,14 +420,14 @@ impl Sim {
 
     /// [`Sim::asked`], which must be `op`.
     #[track_caller]
-    fn asked_to(&mut self, c: u64, op: &str) -> Asked {
+    pub(super) fn asked_to(&mut self, c: u64, op: &str) -> Asked {
         let a = self.asked(c);
         assert_eq!(a.op, op, "{a:?}");
         a
     }
 
     /// The owner `c` answers `asked`.
-    fn says(&mut self, c: u64, asked: &Asked, result: Result<(), (Code, &str)>) {
+    pub(super) fn says(&mut self, c: u64, asked: &Asked, result: Result<(), (Code, &str)>) {
         let reply = Reply {
             id: asked.id,
             result: result.map(|_| None).map_err(|(c, m)| (c, m.to_owned())),
@@ -425,7 +452,7 @@ impl Sim {
     }
 
     /// The content of `datastore` at `path`.
-    fn now_at(&mut self, c: u64, datastore: &str, path: &str) -> Option<Value> {
+    pub(super) fn now_at(&mut self, c: u64, datastore: &str, path: &str) -> Option<Value> {
         let op = Operation::Get {
             datastore: datastore.into(),
             path: path.into(),
@@ -443,19 +470,19 @@ impl Sim {
     }
 
     /// An `edit` of `datastore` that merges `yaml` at `path`.
-    fn put(&mut self, c: u64, id: u64, datastore: &str, path: &str, yaml: &str) {
+    pub(super) fn put(&mut self, c: u64, id: u64, datastore: &str, path: &str, yaml: &str) {
         self.ask(c, Some(id), edit(datastore, vec![merge(path, yaml)], false));
     }
 }
 
 /// A hub with the client `ui` and `mtu: 1500` in `running`.
-fn base() -> (Sim, u64) {
+pub(super) fn base() -> (Sim, u64) {
     base_with(4000)
 }
 
 /// [`base`] with the time `ms` for the owners. A peer of [`Sim`] has a lease of 2 s, so a
 /// test that lets the time pass uses a short time.
-fn base_with(ms: u64) -> (Sim, u64) {
+pub(super) fn base_with(ms: u64) -> (Sim, u64) {
     let mut s = sim_with(|cfg| cfg.txn_timeout_ms = ms);
     let (ui, _) = s.join("ui");
     s.put(ui, 1, "running", "/sys", "{name: r1, mtu: 1500}");

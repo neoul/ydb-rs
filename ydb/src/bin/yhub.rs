@@ -18,7 +18,8 @@ usage: yhub [options]
                           a datastore of the hub, repeatable (default main).
                           Keys: schema=NAME (default none), validate=syntax|full
                           (default full, syntax for a candidate), persist=DIR,
-                          persist_content=all|config (default all), restore=current|stale,
+                          persist_content=all|config (default all),
+                          restore=current|stale|after_load,
                           content=all|config (default all), config_from=NAME,
                           message_defaults=keep|add (default keep), commit_to=NAME.
       --schema NAME=FILE[,FILE]
@@ -33,6 +34,8 @@ usage: yhub [options]
                           this time, also if its owner_reg asks for less (default 100)
       --txn-timeout MS    the owners examine and apply a change in this time, if the
                           request gives no time (default 4000, 1 to 60000)
+      --restore-wait MS   with restore=after_load, the saved configuration goes in when
+                          no owner gave data for this time (default 3000)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
       --io-threads N      threads for the sockets and the YAML of the messages (default 0:
                           the thread of the hub does this; at most 64)
@@ -203,6 +206,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--heartbeat" => o.heartbeat_ms = num(val()?)?,
             "--refresh-min" => o.refresh_min_ms = num(val()?)?,
             "--txn-timeout" => o.txn_timeout_ms = num(val()?)?,
+            "--restore-wait" => o.restore_wait_ms = num(val()?)?,
             "--max-frame" => o.max_frame = num(val()?)? as usize,
             "--io-threads" => o.io_threads = num(val()?)? as usize,
             "--persist-thread" => o.persist_thread = PersistThread::Wait,

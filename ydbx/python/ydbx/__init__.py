@@ -170,7 +170,8 @@ def _peers(found):
 
 # in the order of `ydbx_event_kind`
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
-          "lost", "connected", "owner", "refresh", "check", "apply", "restore_failed"]
+          "lost", "connected", "owner", "refresh", "check", "apply", "restore_failed",
+          "load", "loaded"]
 # in the order of `ydbx_restore_part`
 _RESTORE_PARTS = ["registration", "data"]
 # in the order of `ydbx_delta_op`
@@ -181,7 +182,8 @@ _REQUESTS = ["register", "unregister", "lock", "unlock", "commit", "discard", "v
 # in the order of `ydbx_owner_state`
 _OWNER_STATES = [None, "waiting", "first"]  # by ydbx_owner_state. 0 is no state.
 _HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH,
-            "check": _abi.HANDLE_CHECK, "apply": _abi.HANDLE_APPLY}
+            "check": _abi.HANDLE_CHECK, "apply": _abi.HANDLE_APPLY,
+            "load": _abi.HANDLE_LOAD}
 
 
 def _registration(subscriber, owner, handles, priority, on_lost, refresh, initial,
@@ -287,7 +289,14 @@ class Event:
     After `"lost"`, a peer with `reconnect` gives `"connected"` when it has its state of
     before the loss again. If a part of the state is not restored, it gives
     `"restore_failed"` with `failures`, and no `"connected"`. The connection works then,
-    and the program decides what to do."""
+    and the program decides what to do.
+
+    `"load"` asks an owner with the handle `"load"` for all its data at the paths of the
+    registration (docs/owner-load-design.md). Answer with `Peer.respond(event, yaml)` and
+    one tree from the root, without `yaml` if the owner has no data, or with
+    `Peer.respond_error`. `"loaded"` is the result in the hub: `code` and `message` are
+    `None` if the hub has the data, and `warnings` is what the check of the whole
+    datastore found. With a `code`, the paths stay closed for a change of another peer."""
 
     kind: str
     reg: int = 0
@@ -305,6 +314,7 @@ class Event:
     changes: List[Delta] = field(default_factory=list)
     back: bool = False
     failures: List[RestoreFailure] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -603,7 +613,8 @@ class Peer:
                   bool(e.back),
                   [RestoreFailure(_RESTORE_PARTS[f.part], f.reg, _text(f.datastore),
                                   _text(f.path), _text(f.code), _text(f.message))
-                   for f in e.failures[:e.failure_count]])
+                   for f in e.failures[:e.failure_count]],
+                  [_text(w) for w in e.warnings[:e.warning_count]])
             for e in found.items[:found.count]
         ]
 

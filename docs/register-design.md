@@ -211,10 +211,12 @@ Peers without `group`, or with different groups, are all active, and they own di
 | Mark | When the owner is lost |
 |---|---|
 | `stale` (default), `remove`, `keep` | the hub marks its state stale, removes it, or keeps it |
-| `refuse` | the hub refuses each edit of configuration at the path, with `owner_lost`, until a peer with the same name registers the path again. Without the mark, the hub accepts the edit. |
+
+What a lost owner does to a change at its path is in
+[owner-load-design.md](owner-load-design.md).
 
 ```yaml
-on_lost: [stale, refuse]
+on_lost: [stale]
 ```
 
 ## Requests of the hub to a peer
@@ -230,9 +232,6 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 
 ## Remaining work
 
-- The mark `refuse` in `on_lost`. The hub answers `bad_value` to it now. The field `group`
-  gives the active peer among the copies of one program
-  ([write-rule-design.md](write-rule-design.md), "Groups").
 - `on_lost` is a list on the wire, and the hub uses its first mark. The libraries give one mark.
 - The library does not take the roles from functions ("The library"). `Peer` gets events from
   `poll`, and a program gives the roles and `handles` itself. `libydbx` has callbacks, and it

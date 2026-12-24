@@ -379,7 +379,11 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
             r.roles
         )));
     }
-    let known = YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH | YDBX_HANDLE_CHECK | YDBX_HANDLE_APPLY;
+    let known = YDBX_HANDLE_CALL
+        | YDBX_HANDLE_REFRESH
+        | YDBX_HANDLE_CHECK
+        | YDBX_HANDLE_APPLY
+        | YDBX_HANDLE_LOAD;
     if r.handles & !known != 0 {
         return Err(invalid(format!("unknown `handles` {}", r.handles)));
     }
@@ -391,6 +395,7 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
     handles.extend((r.handles & YDBX_HANDLE_REFRESH != 0).then_some(Handle::Refresh));
     handles.extend((r.handles & YDBX_HANDLE_CHECK != 0).then_some(Handle::Check));
     handles.extend((r.handles & YDBX_HANDLE_APPLY != 0).then_some(Handle::Apply));
+    handles.extend((r.handles & YDBX_HANDLE_LOAD != 0).then_some(Handle::Load));
     let on_lost = match optional(r.on_lost, "on_lost")? {
         Some(name) => name.parse::<OnLost>()?,
         None => OnLost::Stale,
@@ -975,7 +980,9 @@ pub unsafe extern "C" fn ydbx_serve(
             Some(c) => (c.f)(peer, items.add(k), c.arg),
             None => {
                 let unanswered = match event {
-                    Incoming::Call(call) | Incoming::Refresh(call) => Some(call),
+                    Incoming::Call(call) | Incoming::Refresh(call) | Incoming::Load(call) => {
+                        Some(call)
+                    }
                     Incoming::Check(c) | Incoming::Apply(c) => Some(&c.request),
                     _ => None,
                 };

@@ -66,6 +66,8 @@ pub(crate) enum Handle {
     Refresh,
     Check,
     Apply,
+    /// The owner gives its data of now when the hub asks (docs/owner-load-design.md).
+    Load,
 }
 
 /// One mark of `on_lost`: what the hub does when the owner is lost.
@@ -78,7 +80,8 @@ pub(crate) enum LostMark {
 }
 
 const ROLES: [(&str, Role); 2] = [("subscriber", Role::Subscriber), ("owner", Role::Owner)];
-const HANDLES: [(&str, Handle); 4] = [
+const HANDLES: [(&str, Handle); 5] = [
+    ("load", Handle::Load),
     ("call", Handle::Call),
     ("refresh", Handle::Refresh),
     ("check", Handle::Check),
@@ -289,6 +292,15 @@ pub(crate) enum Operation {
         reg: Option<u64>,
         datastore: String,
         path: String,
+        timeout_ms: u64,
+    },
+    /// The hub asks an owner for all its data of now at the paths of the registration
+    /// `reg`. The payload of the reply is one tree from the root. Only the hub sends it
+    /// (docs/owner-load-design.md).
+    Load {
+        reg: Option<u64>,
+        datastore: String,
+        paths: Vec<String>,
         timeout_ms: u64,
     },
     /// Give up the call with the id `target`.
@@ -507,6 +519,7 @@ impl Operation {
             Operation::Event { .. } => "event",
             Operation::Call { .. } => "call",
             Operation::Refresh { .. } => "refresh",
+            Operation::Load { .. } => "load",
             Operation::Cancel { .. } => "cancel",
             Operation::Lock { .. } => "lock",
             Operation::Unlock { .. } => "unlock",
@@ -530,6 +543,7 @@ impl Operation {
                 | Operation::GetModule { .. }
                 | Operation::Call { .. }
                 | Operation::Refresh { .. }
+                | Operation::Load { .. }
                 | Operation::Lock { .. }
                 | Operation::Unlock { .. }
                 | Operation::Commit { .. }
@@ -638,6 +652,18 @@ impl Operation {
                 path: path()?,
                 timeout_ms: num(v, "timeout_ms")?,
             },
+            "load" => Operation::Load {
+                reg: opt_num(v, "reg")?,
+                datastore: datastore()?,
+                paths: v
+                    .get("paths")
+                    .and_then(Value::as_list)
+                    .ok_or("`paths` must be a list")?
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_owned).ok_or("a path must be a text"))
+                    .collect::<Result<_, _>>()?,
+                timeout_ms: num(v, "timeout_ms")?,
+            },
             "cancel" => Operation::Cancel {
                 target: num(v, "target")?,
             },
@@ -716,6 +742,20 @@ impl Operation {
                     m.push(s("reg", reg));
                 }
                 at(m, datastore, path);
+                m.push(s("timeout_ms", timeout_ms));
+            }
+            Operation::Load {
+                reg,
+                datastore,
+                paths,
+                timeout_ms,
+            } => {
+                if let Some(reg) = reg {
+                    m.push(s("reg", reg));
+                }
+                m.push(s("datastore", datastore));
+                let paths = paths.iter().map(Value::scalar).collect();
+                m.push(("paths".into(), Value::List(paths)));
                 m.push(s("timeout_ms", timeout_ms));
             }
             Operation::Unregister { reg } => m.push(s("reg", reg)),

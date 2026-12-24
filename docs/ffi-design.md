@@ -197,8 +197,11 @@ with `YDBX_REG_NO_LOCAL`, and after the answer to the event
 `ydbx_registration` has `more_paths` for an owner with more than one path.
 `YDBX_EVENT_RESTORE_FAILED` has the list of what a peer did not restore after it connected
 again: `failures` and `failure_count` of `ydbx_event`
-([reconnect-design.md](reconnect-design.md), "The result of the restore"). The ABI version
-is 14.
+([reconnect-design.md](reconnect-design.md), "The result of the restore").
+An owner with `YDBX_HANDLE_LOAD` gets `YDBX_EVENT_LOAD` and answers with `ydbx_respond` and
+its data. `YDBX_EVENT_LOADED` has the result: `code` and `message` of an error, and
+`warnings` with `warning_count` ([owner-load-design.md](owner-load-design.md)). The ABI
+version is 15.
 A C program must read YAML itself to get a value. The aim is the form of the original libydb:
 a program writes with a format as `fprintf`, and reads values into its variables as `fscanf`.
 

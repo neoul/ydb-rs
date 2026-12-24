@@ -294,6 +294,7 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
             code: f.code ?? "",
             message: f.message ?? "",
           })),
+          warnings: array(e.warnings, "str", e.warning_count),
         });
       }
       return list;

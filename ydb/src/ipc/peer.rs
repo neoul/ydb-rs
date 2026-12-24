@@ -291,6 +291,24 @@ pub enum Incoming {
     /// answer with [`Peer::respond`] (no payload) or [`Peer::respond_error`]. Only an owner
     /// with [`Handle::Refresh`] gets it (docs/pull-read-design.md).
     Refresh(IncomingCall),
+    /// The hub asks the owner for all its data at the paths of the registration. Answer
+    /// with [`Peer::respond`] and one tree from the root as YAML, or without a payload if
+    /// the owner has no data. The data replaces what the hub has at the paths. Only an owner
+    /// with [`Handle::Load`] gets it (docs/owner-load-design.md).
+    Load(IncomingCall),
+    /// The result of an [`Incoming::Load`] in the hub.
+    Loaded {
+        /// The registration.
+        reg: u64,
+        /// The datastore of the registration.
+        datastore: String,
+        /// The code and the message of the error, if the hub did not take the data. Then
+        /// the paths of the registration stay closed for a change of another peer.
+        error: Option<(String, String)>,
+        /// What the check of the whole datastore found after the load. The hub has the
+        /// data.
+        warnings: Vec<String>,
+    },
     /// The caller gave up (or is gone).
     Cancelled {
         /// The requester's peer id.
@@ -370,6 +388,10 @@ pub enum Handle {
     /// A change at the path or below it, before the datastore has it: the peer gets
     /// [`Incoming::Apply`] and applies it.
     Apply,
+    /// The data of the owner at its paths, when it registers and when it becomes the
+    /// active peer of its group: the peer gets [`Incoming::Load`]
+    /// (docs/owner-load-design.md).
+    Load,
 }
 
 /// What a peer does at a path: the argument of [`Peer::register`]
@@ -665,6 +687,7 @@ impl RegRecord {
             Handle::Refresh => op::Handle::Refresh,
             Handle::Check => op::Handle::Check,
             Handle::Apply => op::Handle::Apply,
+            Handle::Load => op::Handle::Load,
         };
         let on_lost = match r.on_lost {
             // the default of the wire
@@ -1120,7 +1143,9 @@ impl Peer {
         let regs = self.regs.clone();
         // the data that the peer holds, before a registration gets the content of the hub
         let mut data = Vec::new();
-        for c in regs.iter().filter(|c| c.r.owner) {
+        // an owner with `load` gives its data when the hub asks (docs/owner-load-design.md)
+        let writes = |c: &&RegRecord| c.r.owner && !c.r.handles.contains(&Handle::Load);
+        for c in regs.iter().filter(writes) {
             // the peer does not hold the data of this owner
             let Some(held) = self.local.held(&c.datastore, &c.path) else {
                 continue;
@@ -1473,6 +1498,16 @@ impl Peer {
                     path,
                     state,
                 },
+                Notice::Loaded {
+                    datastore,
+                    error,
+                    warnings,
+                } => Incoming::Loaded {
+                    reg,
+                    datastore,
+                    error: error.map(|(code, message)| (code.as_str().to_owned(), message)),
+                    warnings,
+                },
             },
             Message::Request {
                 id: Some(id),
@@ -1519,6 +1554,31 @@ impl Peer {
                 timeout_ms,
                 payload: None,
             }),
+            Message::Request {
+                id: Some(id),
+                from,
+                op:
+                    Operation::Load {
+                        reg,
+                        datastore,
+                        timeout_ms,
+                        ..
+                    },
+            } => {
+                let from = from.unwrap_or_default();
+                self.calls.push((from.clone(), id));
+                let reg = reg.unwrap_or(0);
+                let registered = self.regs.iter().find(|r| r.reg == reg);
+                Incoming::Load(IncomingCall {
+                    from,
+                    id,
+                    reg,
+                    datastore,
+                    path: registered.map(|r| r.path.clone()).unwrap_or_default(),
+                    timeout_ms,
+                    payload: None,
+                })
+            }
             Message::Request {
                 id: Some(id),
                 from,
@@ -2640,6 +2700,7 @@ fn registration_summary(v: &Value) -> RegistrationSummary {
         "refresh" => Some(Handle::Refresh),
         "check" => Some(Handle::Check),
         "apply" => Some(Handle::Apply),
+        "load" => Some(Handle::Load),
         _ => None,
     };
     RegistrationSummary {

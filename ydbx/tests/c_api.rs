@@ -186,6 +186,11 @@ fn a_c_program_examines_and_applies_changes() {
 }
 
 #[test]
+fn a_c_program_gives_its_data_with_load() {
+    run("load");
+}
+
+#[test]
 fn a_c_program_gets_its_events_in_callbacks() {
     run("callbacks");
 }

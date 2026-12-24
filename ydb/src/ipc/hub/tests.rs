@@ -9,6 +9,10 @@ use std::collections::VecDeque;
 
 #[path = "later_tests.rs"]
 mod later;
+#[path = "load_tests.rs"]
+mod load;
+#[path = "saved_tests.rs"]
+mod saved;
 
 #[path = "refresh_tests.rs"]
 mod refresh;

@@ -56,11 +56,42 @@ impl Schemas {
         let stale = match spec.restore.as_deref() {
             None | Some("current") => false,
             Some("stale") => true,
-            Some(_) => return fail("`restore` is `current` or `stale`"),
+            // the saved copy has the files (docs/owner-load-design.md)
+            Some("after_load") => return Ok(()),
+            Some(_) => return fail("`restore` is `current`, `stale` or `after_load`"),
         };
         store
             .open_saved(dir, config_only, stale)
             .map_err(|m| format!("datastore `{name}`: {m}"))
+    }
+
+    /// The saved copy of the datastore `d`, if it has `restore=after_load`: a store with
+    /// the saved configuration (docs/owner-load-design.md).
+    pub(super) fn saved_copy(&self, d: &Datastore) -> Result<Option<TreeStore>, String> {
+        use super::store::Backend;
+        let name = &d.name;
+        let spec = self.save.get(name);
+        let Some(spec) = spec.filter(|s| s.restore.as_deref() == Some("after_load")) else {
+            return Ok(None);
+        };
+        let fail = |m: &str| Err(format!("datastore `{name}`: {m}"));
+        let Some(dir) = &spec.dir else {
+            return fail("`persist_content` and `restore` need `persist`");
+        };
+        if d.schema.is_none() {
+            return fail("`restore=after_load` needs a schema");
+        }
+        if spec.content.as_deref() == Some("all") {
+            return fail("`restore=after_load` saves the configuration only");
+        }
+        let mut store = self.checked(d)?;
+        store.only_config(true);
+        // the owners and the datastore examine the saved configuration when it goes in
+        store.syntax_only(true);
+        store
+            .open_saved(dir, false, false)
+            .map_err(|m| format!("datastore `{name}`: {m}"))?;
+        Ok(Some(store))
     }
 
     fn checked(&self, d: &Datastore) -> Result<TreeStore, String> {

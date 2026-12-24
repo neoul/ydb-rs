@@ -47,9 +47,10 @@ class Owner {
       if (e.kind !== "check" && e.kind !== "apply") continue;
       if (this.slowMs > 0) await sleep(this.slowMs);
       this.trees.push(await this.peer.trees(e).catch(() => null));
+      // before the answer: the request of the client ends when the hub has the answer
+      this.got.push(e);
       if (this.refuse) await this.peer.respondError(e, "invalid", "no such host");
       else await this.peer.respond(e);
-      this.got.push(e);
     }
   }
 

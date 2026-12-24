@@ -5,6 +5,7 @@
 //! no I/O, so every rule is tested without sockets; [`server`] connects it to
 //! the transport.
 
+mod away;
 mod candidate;
 mod canon;
 mod config;
@@ -12,6 +13,7 @@ mod delivery;
 mod hold;
 mod io;
 mod library;
+mod load;
 mod lock;
 mod nodes;
 mod operation;
@@ -28,6 +30,7 @@ pub(crate) use read::digest_of;
 mod refresh;
 mod register;
 pub(crate) mod requests;
+mod saved;
 #[cfg(test)]
 mod schema_tests;
 pub(crate) mod schemas;
@@ -179,6 +182,16 @@ pub(crate) struct Hub {
     lazy: bool,
     /// The refreshes in flight and the `get`s that wait for them (docs/pull-read-design.md).
     refreshes: refresh::Refreshes,
+    /// The loads that an owner did not answer yet (docs/owner-load-design.md).
+    loads: load::Loads,
+    /// The paths of the owners that are lost (docs/owner-load-design.md).
+    away: Vec<away::Away>,
+    /// Datastore → its saved copy (docs/owner-load-design.md).
+    copies: HashMap<String, String>,
+    /// Datastore → when its saved configuration goes in.
+    restore_due: HashMap<String, Instant>,
+    /// No step of time came after the start.
+    restore_first: bool,
     /// The changes that the owners examine and apply now (docs/transaction-design.md).
     txns: txn::Txns,
 }
@@ -282,7 +295,14 @@ impl Hub {
     /// A hub with the datastores of `cfg`, which can name the schemas of `schemas`.
     pub(crate) fn with_schemas(cfg: HubConfig, schemas: &Schemas) -> Result<Hub, String> {
         let mut stores = HashMap::new();
+        let mut copies = HashMap::new();
+        let mut saved: Vec<(String, Box<dyn Backend>)> = Vec::new();
         for i in &cfg.datastores {
+            if let Some(copy) = schemas.saved_copy(i)? {
+                let name = saved::copy_name(&i.name);
+                copies.insert(i.name.clone(), name.clone());
+                saved.push((name, Box::new(copy)));
+            }
             check_pair(i, &cfg.datastores)?;
             check_candidate(i, &cfg.datastores, schemas)?;
             let backend: Box<dyn Backend> = Box::new(schemas.store(i)?);
@@ -291,6 +311,11 @@ impl Hub {
             }
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
+            }
+        }
+        for (name, copy) in saved {
+            if stores.insert(name.clone(), copy).is_some() {
+                return Err(format!("datastore `{name}` is the name of a saved copy"));
             }
         }
         let library = library::Library::build(&schemas.sets, &cfg.datastores);
@@ -312,9 +337,15 @@ impl Hub {
             asked: None,
             lazy: false,
             refreshes: refresh::Refreshes::default(),
+            loads: load::Loads::default(),
+            away: Vec::new(),
+            copies,
+            restore_due: HashMap::new(),
+            restore_first: true,
             txns: txn::Txns::default(),
         };
         hub.fill_candidates()?;
+        hub.read_owners()?;
         Ok(hub)
     }
 
@@ -665,8 +696,10 @@ impl Hub {
                 let limits = (timeout_ms, content);
                 self.get(out, conn, asked, &datastore, &path, limits, now)
             }
-            op
-            @ (Operation::Refresh { .. } | Operation::Check { .. } | Operation::Apply { .. }) => {
+            op @ (Operation::Refresh { .. }
+            | Operation::Load { .. }
+            | Operation::Check { .. }
+            | Operation::Apply { .. }) => {
                 let e = (
                     Code::BadRequest,
                     format!("only the hub sends `{}`", op.name()),
@@ -786,7 +819,7 @@ impl Hub {
             return out;
         };
         self.by_peer.remove(&peer);
-        self.dir.remove(&peer);
+        let name = self.dir.remove(&peer).map(|r| r.name);
         self.subs.remove_conn(conn);
         for datastore in self.unlock_all(&peer) {
             self.drop_changes(&mut out, &datastore, now);
@@ -805,10 +838,12 @@ impl Hub {
             self.send(&mut out, p.requester_conn, &m, now);
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
+        self.load_peer_closed(conn);
         self.txn_peer_closed(&mut out, conn, now);
         let owner_regs = self.owner_regs.remove_peer(&peer);
         let groups: Vec<String> = owner_regs.iter().filter_map(|c| c.group.clone()).collect();
         let started = self.leaves(&peer, groups.into_iter());
+        self.went_away(name.as_deref().unwrap_or_default(), &owner_regs);
         self.released(&mut out, owner_regs, now);
         self.tell_owners(&mut out, started, now);
         out
@@ -834,6 +869,8 @@ impl Hub {
             self.send(&mut out, p.owner_conn, &c, now);
         }
         self.refresh_tick(&mut out, now);
+        self.load_tick(&mut out, now);
+        self.restore_tick(&mut out, now);
         self.txn_tick(&mut out, now);
         let heartbeat = Duration::from_millis(self.cfg.heartbeat_ms);
         let mut slow = Vec::new();
@@ -891,6 +928,8 @@ impl Hub {
             .reqs_deadlines()
             .into_iter()
             .chain(self.refreshes.deadlines())
+            .chain(self.loads.deadlines())
+            .chain(self.restore_deadlines())
             .chain(self.txns.deadlines())
         {
             wait = wait.min(p.saturating_duration_since(now));

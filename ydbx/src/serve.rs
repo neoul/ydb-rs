@@ -71,6 +71,7 @@ impl Routes {
             | Incoming::Event { reg, .. }
             | Incoming::Stale { reg, .. }
             | Incoming::Synced { reg }
+            | Incoming::Loaded { reg, .. }
             | Incoming::Owner { reg, .. } => self.regs.get(reg).copied(),
             // the hub tells the registration of the owner, so the path does not choose
             Incoming::Call(c) => {
@@ -80,7 +81,7 @@ impl Routes {
                 }
                 found
             }
-            Incoming::Refresh(c) => self.regs.get(&c.reg).copied(),
+            Incoming::Refresh(c) | Incoming::Load(c) => self.regs.get(&c.reg).copied(),
             Incoming::Check(c) | Incoming::Apply(c) => {
                 let found = self.regs.get(&c.request.reg).copied();
                 if let Some(f) = found {

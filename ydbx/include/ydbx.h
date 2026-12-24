@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 14
+#define YDBX_ABI_VERSION 15
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -37,6 +37,9 @@ extern "C" {
  * write at the path of an owner only if it has one of the two (docs/write-rule-design.md). */
 #define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
 #define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
+/* YDBX_EVENT_LOAD: give all the data of the paths, when the peer registers and when it
+ * becomes the active peer of its group (docs/owner-load-design.md). */
+#define YDBX_HANDLE_LOAD 16u
 /* flags of a registration */
 #define YDBX_REG_NO_LOCAL 2u   /* the peer does not keep the data of the registration */
 #define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now, and keeps no data */
@@ -175,7 +178,19 @@ typedef enum {
     /* failures, failure_count: the connection is there again, and these parts of the state
      * of the peer are not restored. No YDBX_EVENT_CONNECTED comes. The connection works,
      * and the program decides what to do (docs/reconnect-design.md). */
-    YDBX_EVENT_RESTORE_FAILED
+    YDBX_EVENT_RESTORE_FAILED,
+    /* reg (of the owner), from, id, datastore, path (the first path of the registration),
+     * timeout_ms: the hub asks for all the data of the owner at the paths of the
+     * registration. Answer with ydbx_respond and one tree from the root as YAML (NULL if
+     * the owner has no data), or with ydbx_respond_error. The data replaces what the hub has
+     * at the paths. Only an owner with YDBX_HANDLE_LOAD gets it
+     * (docs/owner-load-design.md). */
+    YDBX_EVENT_LOAD,
+    /* reg, datastore, code, message, warnings, warning_count: the result of a
+     * YDBX_EVENT_LOAD in the hub. code and message are NULL if the hub has the data. With
+     * a code, the hub did not take the data, and the paths of the registration stay closed
+     * for a change of another peer. */
+    YDBX_EVENT_LOADED
 } ydbx_event_kind;
 
 typedef enum {
@@ -233,6 +248,10 @@ typedef struct {
     /* YDBX_EVENT_RESTORE_FAILED: the parts that are not restored. */
     const ydbx_restore_failure *failures;
     size_t failure_count;
+    /* YDBX_EVENT_LOADED: what the check of the whole datastore found after the load. The
+     * hub has the data. NULL if there is none. */
+    const char *const *warnings;
+    size_t warning_count;
 } ydbx_event;
 
 typedef struct {

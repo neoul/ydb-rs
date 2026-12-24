@@ -84,7 +84,7 @@ static bool host_is(Peer &ui, const char *want) {
 }
 
 int main() {
-    CHECK(ydbx_abi_version() == 14);
+    CHECK(ydbx_abi_version() == 15);
     Hub hub("apply");
     Peer ui(hub.addr, "cpp-ui");
 

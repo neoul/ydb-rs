@@ -68,6 +68,10 @@ options:
                              the change (default: the time of the hub)
       --check COMMAND        apply: run COMMAND first, for all the owners. It says if
                              the change is good, and it changes nothing
+      --load COMMAND         apply: when the hub asks for the data of the owner, run
+                             COMMAND. Its output (YAML, one tree from the root) is
+                             the data at the paths. No output is no data. Until it
+                             ends with status 0, no other peer changes the paths
       --refresh MS           provide: run COMMAND at most once in this time (default 1000)
       --max-frame BYTES      largest message (default 16777216, at most 33554432)
   -h, --help";
@@ -114,6 +118,7 @@ struct Opts {
     count: Option<usize>,
     timeout: Option<u64>,
     check: Option<String>,
+    load: Option<String>,
     refresh: u64,
     max_frame: Option<usize>,
 }
@@ -153,6 +158,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         count: None,
         timeout: None,
         check: None,
+        load: None,
         refresh: 1000,
         max_frame: None,
     };
@@ -191,6 +197,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 o.timeout = Some(val()?.parse().map_err(|_| "timeout must be a number")?)
             }
             "--check" => o.check = Some(val()?),
+            "--load" => o.load = Some(val()?),
             "--refresh" => o.refresh = val()?.parse().map_err(|_| "refresh must be a number")?,
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -466,6 +473,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let more_paths = args[1..args.len() - 1].to_vec();
             let mut handles = vec![Handle::Apply];
             handles.extend(o.check.is_some().then_some(Handle::Check));
+            handles.extend(o.load.is_some().then_some(Handle::Load));
             p.register(
                 &inst,
                 path,
@@ -485,6 +493,23 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 let (check, change) = match queue.pop_front() {
                     Some(Incoming::Check(c)) => (true, c),
                     Some(Incoming::Apply(c)) => (false, c),
+                    Some(Incoming::Load(r)) => {
+                        println!("load");
+                        let command = o.load.as_deref().unwrap_or("true");
+                        load_once(&mut p, command, &r, &mut queue)?;
+                        continue;
+                    }
+                    Some(Incoming::Loaded {
+                        error, warnings, ..
+                    }) => {
+                        if let Some((code, message)) = error {
+                            eprintln!("ypeer: the hub did not take the data: {code}: {message}");
+                        }
+                        for w in warnings {
+                            eprintln!("ypeer: warning: {w}");
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 n += 1;
@@ -653,6 +678,60 @@ fn apply_once(
     Ok(p.respond_error(r, "invalid", &m)?)
 }
 
+/// Run `command` for the load `r`, and answer with its output as the data of the owner.
+/// No output is no data. A status that is not 0 answers `denied`. The requests that arrive
+/// while the command runs go to `queue`.
+fn load_once(
+    p: &mut Peer,
+    command: &str,
+    r: &IncomingCall,
+    queue: &mut VecDeque<Incoming>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let spawned = Command::new("sh")
+        .args(["-c", command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .process_group(0) // to stop the command with its children
+        .spawn();
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            let m = format!("the command did not start: {e}");
+            eprintln!("ypeer: {m}");
+            return Ok(p.respond_error(r, "denied", &m)?);
+        }
+    };
+    // a thread reads the output, so a large output does not stop the command
+    let mut stdout = child.stdout.take().ok_or("no output of the command")?;
+    let reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = stdout.read_to_end(&mut b);
+        b
+    });
+    let (status, cancelled) = wait_child(p, &mut child, r, |i| queue.push_back(i))?;
+    let Some(status) = status else {
+        if !STOP.load(Ordering::SeqCst) && !cancelled {
+            let m = "the command did not end in the time of the load";
+            eprintln!("ypeer: {m}");
+            p.respond_error(r, "timeout", m)?;
+        }
+        return Ok(());
+    };
+    if !status.success() {
+        let m = format!("the command failed: {status}");
+        eprintln!("ypeer: {m}");
+        return Ok(p.respond_error(r, "denied", &m)?);
+    }
+    let output = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    let data = (!output.trim().is_empty()).then_some(output.as_str());
+    if let Err(e) = p.respond(r, data) {
+        eprintln!("ypeer: {e}");
+        return Ok(p.respond_error(r, "invalid", &e.to_string())?);
+    }
+    Ok(())
+}
+
 /// Run `command` for the refresh `r`, put its output at `path`, then answer. While the
 /// command runs, the peer serves its connection, so it keeps its lease. The command stops
 /// at the time-out of the refresh, at its cancel and at SIGTERM. Refreshes that arrive go to
@@ -726,6 +805,7 @@ fn handle_name(h: &Handle) -> &'static str {
         Handle::Refresh => "refresh",
         Handle::Check => "check",
         Handle::Apply => "apply",
+        Handle::Load => "load",
     }
 }
 
