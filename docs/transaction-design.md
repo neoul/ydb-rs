@@ -248,7 +248,8 @@ The parts of the time for 10 000 entries:
 - The check of the whole tree with the schema is the largest part. It runs one time for one
   change ("The write of a change that the owners accepted"). With a second check in the
   write, the time for 10 000 entries was 115 ms.
-- A datastore that follows this one (`commit_to`) adds its own cost. See "Remaining work".
+- With a candidate that follows the datastore, the time for 10 000 entries is 66 ms
+  ([candidate-design.md](candidate-design.md)).
 
 ## The differences from the two trees
 
@@ -315,12 +316,6 @@ the datastore in memory for that time.
   change that the owners accepted").
 - The check with the schema covers the whole tree for each change, not only the part that
   changed ("The cost of one change").
-- After each change of a datastore that another datastore follows (`commit_to`), the hub
-  compares all the content of the two datastores. With 10 000 entries this took 855 ms for
-  one change (measured on 2026-12-24). The cost grows faster than the number of entries.
-  The hub can give the follower the entries of the change, because the follower has the
-  content of before. It is not checked that the deletes of RFC 7950 §8.2 are then the same
-  in the two datastores.
 - An owner of a container above a change gets the value of the whole container copied for
   each change ("The differences from the two trees").
 - `Peer::trees` makes a copy of the data of the datastore that the peer keeps, for each call.

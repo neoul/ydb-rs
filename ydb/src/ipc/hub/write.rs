@@ -156,8 +156,9 @@ impl Hub {
                 txn::Started::No(tree) => trial = tree,
             }
         }
-        if self.apply(out, datastore, &list, writer, before, trial, now)? {
-            self.changed(out, datastore, now);
+        let applied = self.apply(out, datastore, &list, writer, before, trial, now)?;
+        if applied.changed {
+            self.changed(out, datastore, applied.replay, now);
         }
         Ok(false)
     }
@@ -176,7 +177,9 @@ impl Hub {
         before_edit: bool,
         trial: Option<store::Trial>,
         now: Instant,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Applied, Fault> {
+        // a candidate that follows this datastore gets what the edit changes
+        let follows = self.follower(datastore).is_some();
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let owner_regs = &self.owner_regs;
         let schema = s.schema_shared();
@@ -196,11 +199,11 @@ impl Hub {
                 None => s.edit_owned(list, None, before_edit),
             };
             let done = done.map_err(refused)?;
-            let changed = !done.is_empty();
+            let applied = Applied::with(&done, follows);
             for d in done {
                 self.notify(out, datastore, &d.path, d.delete, d.payload, now);
             }
-            return Ok(changed);
+            return Ok(applied);
         };
         // Without a schema, a path without an owner is of each peer. With a schema, the
         // configuration is of each peer, and the state is of its owner.
@@ -238,14 +241,42 @@ impl Hub {
             .into_iter()
             .filter(|m| before.contains(m))
             .collect();
-        let changed = !done.is_empty();
+        let applied = Applied::with(&done, follows);
         for d in done {
             self.notify(out, datastore, &d.path, d.delete, d.payload, now);
         }
         for m in stay {
             self.notify_stale(out, datastore, &m, now);
         }
-        Ok(changed)
+        Ok(applied)
+    }
+}
+
+/// What [`Hub::apply`] did.
+pub(super) struct Applied {
+    /// Something changed.
+    pub changed: bool,
+    /// What changed, as entries of an edit: a removal for each node that went, and a merge
+    /// for each value that was written. Only if a candidate follows the datastore
+    /// (docs/candidate-design.md).
+    pub replay: Option<Vec<Entry>>,
+}
+
+impl Applied {
+    fn with(done: &[store::Done], follows: bool) -> Applied {
+        let entry = |d: &store::Done| match (d.delete, &d.payload) {
+            (true, _) => Some((crate::ipc::op::EditKind::Remove, d.path.clone(), None)),
+            (false, Some(v)) => Some((
+                crate::ipc::op::EditKind::Merge,
+                d.path.clone(),
+                Some(v.clone()),
+            )),
+            (false, None) => None,
+        };
+        Applied {
+            changed: !done.is_empty(),
+            replay: follows.then(|| done.iter().filter_map(entry).collect()),
+        }
     }
 }
 

@@ -734,6 +734,67 @@ fn an_owner_gets_the_node_that_another_case_of_a_choice_removes() {
 }
 
 #[test]
+fn a_candidate_without_changes_gets_what_an_edit_of_its_target_changed() {
+    let (mut s, ui) = base();
+    let put = |s: &mut Sim, id: u64, path: &str, yaml: &str| {
+        s.ask(
+            ui,
+            Some(id),
+            edit("running", vec![merge(path, yaml)], false),
+        );
+        s.ack_ok(ui, id);
+    };
+    put(&mut s, 2, "/cond", "{mode: fast, speed: 9, wire: w0}");
+    put(&mut s, 3, "/ports/port[name=p1]", "{id: 1}");
+    assert_eq!(s.now_at(ui, "candidate", "/cond/speed"), Some(v("9")));
+    // RFC 7950 §8.2: the edit removes `speed` and `wire`, which it does not name
+    put(&mut s, 4, "/cond", "{mode: slow, radio: r0}");
+    assert_eq!(s.now_at(ui, "candidate", "/cond/speed"), None);
+    assert_eq!(s.now_at(ui, "candidate", "/cond/wire"), None);
+    assert_eq!(s.now_at(ui, "candidate", "/cond/radio"), Some(v("r0")));
+    // a removal, and a `replace`
+    s.ask(
+        ui,
+        Some(5),
+        edit(
+            "running",
+            vec![change(EditKind::Delete, "/ports/port[name=p1]", None)],
+            false,
+        ),
+    );
+    s.ack_ok(ui, 5);
+    assert_eq!(s.now_at(ui, "candidate", "/ports/port[name=p1]"), None);
+    let replace = change(EditKind::Replace, "/sys", Some("{name: r7}"));
+    s.ask(ui, Some(6), edit("running", vec![replace], false));
+    s.ack_ok(ui, 6);
+    assert_eq!(
+        s.now_at(ui, "candidate", "/sys"),
+        s.now_at(ui, "running", "/sys")
+    );
+    assert_eq!(s.now_at(ui, "candidate", "/sys/mtu"), None);
+}
+
+#[test]
+fn a_candidate_with_changes_does_not_get_what_an_edit_of_its_target_changed() {
+    let (mut s, ui) = base();
+    s.ask(
+        ui,
+        Some(2),
+        edit("candidate", vec![merge("/sys/name", "mine")], false),
+    );
+    s.ack_ok(ui, 2);
+    s.ask(
+        ui,
+        Some(3),
+        edit("running", vec![merge("/sys/mtu", "9000")], false),
+    );
+    s.ack_ok(ui, 3);
+    assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("9000")));
+    assert_eq!(s.now_at(ui, "candidate", "/sys/mtu"), Some(v("1500")));
+    assert_eq!(s.now_at(ui, "candidate", "/sys/name"), Some(v("mine")));
+}
+
+#[test]
 fn an_edit_that_changes_nothing_asks_no_owner() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/sys", APPLY, 0);

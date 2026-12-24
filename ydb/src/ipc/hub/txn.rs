@@ -540,9 +540,11 @@ impl Hub {
         };
         let trial = t.trial.take();
         match self.apply(out, datastore, &t.list, writer, before, trial, now) {
-            Ok(changed) => {
+            Ok(applied) => {
                 match &t.after {
-                    After::Edit { .. } if changed => self.changed(out, datastore, now),
+                    After::Edit { .. } if applied.changed => {
+                        self.changed(out, datastore, applied.replay, now);
+                    }
                     After::Edit { .. } => {}
                     After::Commit { candidate } => self.committed(out, candidate, now),
                 }

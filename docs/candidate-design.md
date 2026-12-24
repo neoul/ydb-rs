@@ -52,6 +52,20 @@ without changes follows `NAME`: it gets the content of `NAME` at the start and a
 before this peer started to work. A candidate with changes stays as it is, and its `commit`
 replaces the whole content of `NAME`.
 
+How a candidate without changes follows `NAME`:
+
+- After an `edit` of `NAME`, the hub gives the candidate what the edit changed in `NAME`: a
+  removal for each node that went, and a merge for each value that was written. This is the
+  list that the subscribers of `NAME` get as notices. It has the deletes of RFC 7950 §8.2.
+  The candidate had the content of `NAME` before the edit, so it has the content of `NAME`
+  after it. The cost grows with the change, not with the datastore.
+- At the start, after a `commit` and after a `discard`, the two datastores can differ in
+  each place. Then the hub compares all the content of the two datastores and gives the
+  candidate the differences.
+- If the candidate refuses what the edit changed, the hub compares all the content.
+- The tests of the hub compare all the content after each edit of `NAME`, and fail if the
+  candidate differs.
+
 A hub with one datastore for configuration and state has no candidate. An `edit` applies at
 once, as today ([datastore-pair-design.md](datastore-pair-design.md)).
 
@@ -85,6 +99,15 @@ hub.
 
 ## Remaining work
 
+- After a `commit` and after a `discard`, the hub compares all the content of the candidate
+  and of `NAME`. For a list, it looks for each entry in a sequence, so the cost grows with
+  the square of the number of entries that differ in place. With 10 000 entries, one such
+  comparison with a difference took 855 ms (measured on 2026-12-24).
+- A candidate without changes that differs from `NAME` gets the content of `NAME` again only
+  at the next `commit` or `discard`. An edit of `NAME` gives it only what the edit changed.
+  No way to such a difference is known.
+- The step that compares all the content when the candidate refuses what an edit changed
+  has no test. No edit is known that the candidate refuses.
 - **A `commit` does not wait for the device (RFC 6241 §8.3.4.1).** The section says:
   - `commit` tells the device to implement the configuration in the candidate.
   - If the device cannot commit all of the changes, `running` MUST stay as it was.
