@@ -138,7 +138,7 @@ static void host_is(ydbx_peer *ui, const char *want) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 14 && YDBX_ABI_VERSION == 14);
+    CHECK(ydbx_abi_version() == 15 && YDBX_ABI_VERSION == 15);
     ydbx_peer *ui = join(argv[1], "c-ui");
 
     /* An applier gets the differences of a change, and the data of its path before and
@@ -219,7 +219,7 @@ int main(int argc, char **argv) {
     CHECK(r.timeout_ms == 5000);
 
     /* a handle that the library does not know */
-    ydbx_registration bad = {.roles = YDBX_ROLE_OWNER, .handles = 16};
+    ydbx_registration bad = {.roles = YDBX_ROLE_OWNER, .handles = 32};
     FAILS(ydbx_register(ui, "running", "/sys", &bad, &reg_), YDBX_INVALID, NULL);
     /* a path that the schema does not have */
     FAILS(ydbx_register(ui, "running", "/nothing", APPLIER(), &reg_), YDBX_REMOTE, "bad_value");

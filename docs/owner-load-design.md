@@ -201,8 +201,7 @@ My calls, for the owner to change:
 
 ## What the hub has now
 
-An owner registration with `load` in `handles` gets the request. `Peer`, libydbx and the
-packages do not have `load` yet, so only a program that writes the messages itself uses it.
+An owner registration with `load` in `handles` gets the request.
 
 ```yaml
 # hub to owner, after the reply to `register`
@@ -256,6 +255,27 @@ message: ...
 - A registration of a group that waits gets no `load`. It gets the `load` when it becomes
   active, after the notice `owner`.
 
+### The libraries
+
+| Library | The handle | The request | The result |
+|---|---|---|---|
+| Rust `Peer` | `Handle::Load` | `Incoming::Load` | `Incoming::Loaded` |
+| C (libydbx) | `YDBX_HANDLE_LOAD` | `YDBX_EVENT_LOAD` | `YDBX_EVENT_LOADED` |
+| C++ | `handle_load` | `Kind::Load` | `Kind::Loaded` |
+| Python | `"load"` | `"load"` | `"loaded"` |
+| Go | `HandleLoad` | `Load` | `Loaded` |
+| Node | `"load"` | `"load"` | `"loaded"` |
+
+- The program answers the request as a `call`: with one tree from the root as YAML,
+  without a payload if it has no data, or with an error.
+- The result has the code and the message of the error, if the hub did not take the data,
+  and the warnings.
+- The copy that an owner keeps of its data comes from the hub, as each change does
+  ([local-data-design.md](local-data-design.md)). So the copy has the data of the `load`
+  after the hub took it.
+- A `Peer` that connects again does not write the data of an owner registration with
+  `load`. The hub asks for it ([reconnect-design.md](reconnect-design.md)).
+
 My calls:
 
 - The time limit of a `load` is `txn_timeout_ms` of the hub.
@@ -308,10 +328,14 @@ The parts, in the order of the work:
   owner, for example when the datastore has nothing there. Then the whole entry stays out
   until that owner gave its data.
 - A request that removes the list entry of a program that is gone. Its form is not decided.
-- `Peer`: `load`, no write of the local tree at the restore, and no `RestorePart::Data`
-  ([reconnect-design.md](reconnect-design.md)).
-- libydbx and the four packages: `load`, and `apply` as a necessary part of an owner
-  registration. A new ABI version.
+- `Peer`: an owner registration without `load` writes the data that the peer holds at the
+  restore, and `RestorePart::Data` is there for it. The two go away when `load` is
+  necessary ([reconnect-design.md](reconnect-design.md)).
+- libydbx and the four packages: `apply` and `load` as necessary parts of an owner
+  registration.
+- `ypeer` has no command that answers a `load`.
+- The callback functions of the libraries (`ydbx_serve`, `Peer::serve`) give a `load` to
+  the function of the registration. No library answers a `load` itself.
 - `ypeer` and ydb-netconf: the error `owner_lost` of an edit.
 - The documents that tell the rules of now change with the code: `register-design.md`
   (`handles`, `on_lost: refuse`, `initial` of an owner), `write-rule-design.md` (a datastore

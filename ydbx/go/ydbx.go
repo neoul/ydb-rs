@@ -144,6 +144,10 @@ const (
 	// HandleApply: an event of the kind Applied. The owner applies the change, or takes it
 	// back.
 	HandleApply Handle = C.YDBX_HANDLE_APPLY
+	// HandleLoad: an event of the kind Load. The owner gives all the data of its paths,
+	// when it registers and when it becomes the active peer of its group
+	// (docs/owner-load-design.md).
+	HandleLoad Handle = C.YDBX_HANDLE_LOAD
 )
 
 // OwnerState is the state of an owner at its path.
@@ -298,6 +302,14 @@ const (
 	// Owner tells the state of an owner registration of the peer: Event.State, Datastore
 	// and Path.
 	Owner Kind = C.YDBX_EVENT_OWNER
+	// Load asks an owner with HandleLoad for all its data at the paths of the registration.
+	// Answer with Respond and one tree from the root as YAML, with an empty yaml if the
+	// owner has no data, or with RespondError (docs/owner-load-design.md).
+	Load Kind = C.YDBX_EVENT_LOAD
+	// Loaded is the result of a Load in the hub. Code and Message are empty if the hub has
+	// the data, and Warnings is what the check of the whole datastore found. With a Code,
+	// the paths stay closed for a change of another peer.
+	Loaded Kind = C.YDBX_EVENT_LOADED
 	// Refresh asks for fresh data at Path, because a peer reads it. Write the data, then
 	// answer with Respond or RespondError. Only an owner with HandleRefresh gets it.
 	Refresh Kind = C.YDBX_EVENT_REFRESH
@@ -374,6 +386,8 @@ type Event struct {
 	Back bool
 	// Failures is of the kind RestoreFailed: the parts that are not restored.
 	Failures []RestoreFailure
+	// Warnings is of the kind Loaded.
+	Warnings []string
 }
 
 // Trees is the data of the paths of a registration before and after a change that its
@@ -607,6 +621,18 @@ func failuresOf(e C.ydbx_event) []RestoreFailure {
 	return list
 }
 
+// warningsOf gives the warnings of a load.
+func warningsOf(e C.ydbx_event) []string {
+	if e.warning_count == 0 {
+		return nil
+	}
+	list := make([]string, 0, int(e.warning_count))
+	for _, w := range unsafe.Slice(e.warnings, e.warning_count) {
+		list = append(list, C.GoString(w))
+	}
+	return list
+}
+
 // receive moves what arrived to the inbox. False: the connection is lost.
 func (p *Peer) receive(peer *C.ydbx_peer) bool {
 	var out *C.ydbx_events
@@ -628,6 +654,7 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				More:    e.more != 0,
 				Changes: deltasOf(e), Back: e.back != 0,
 				Failures: failuresOf(e),
+				Warnings: warningsOf(e),
 			})
 		}
 		C.ydbx_events_free(out)
@@ -716,7 +743,7 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 				Owner:      r.roles&C.YDBX_ROLE_OWNER != 0,
 				Priority:   int64(r.priority),
 			}
-			for _, h := range []Handle{HandleCall, HandleRefresh, HandleCheck, HandleApply} {
+			for _, h := range []Handle{HandleCall, HandleRefresh, HandleCheck, HandleApply, HandleLoad} {
 				if Handle(r.handles)&h != 0 {
 					one.Handles = append(one.Handles, h)
 				}
@@ -1239,10 +1266,10 @@ func (p *Peer) call(ctx context.Context, datastore, path, yaml string,
 // answerable says if an event has an answer.
 func answerable(e Event) error {
 	switch e.Kind {
-	case Called, Refresh, Checked, Applied:
+	case Called, Refresh, Checked, Applied, Load:
 		return nil
 	}
-	return invalid("the event is not a call, a refresh, a check or an apply")
+	return invalid("the event is not a call, a refresh, a check, an apply or a load")
 }
 
 // Trees gives the data of the paths of the registration before and after the change of a
@@ -1276,8 +1303,8 @@ func (p *Peer) Trees(event Event) (Trees, error) {
 	return trees, err
 }
 
-// Respond answers a Called, Refresh, Checked or Applied event. An empty yaml is a reply
-// without data.
+// Respond answers a Called, Refresh, Checked, Applied or Load event. An empty yaml is a
+// reply without data.
 func (p *Peer) Respond(call Event, yaml string) error {
 	if err := answerable(call); err != nil {
 		return err
@@ -1293,7 +1320,7 @@ func (p *Peer) Respond(call Event, yaml string) error {
 	})
 }
 
-// RespondError answers a Called, Refresh, Checked or Applied event with a failure.
+// RespondError answers a Called, Refresh, Checked, Applied or Load event with a failure.
 func (p *Peer) RespondError(call Event, code, message string) error {
 	if err := answerable(call); err != nil {
 		return err

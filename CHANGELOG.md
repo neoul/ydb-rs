@@ -84,7 +84,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   at the paths of the registration. The hub checks the names, the types and the keys, and
   it gives an error of the check of the whole datastore as a warning in the notice
   `loaded`. Each other owner with `apply` at a node that changed gets an `apply` with the
-  differences. `Peer`, libydbx and the packages do not have `load` yet.
+  differences.
 - A change of configuration at the path of an owner with `load` fails with `owner_lost`
   before the first `load`, and after the connection of the owner ended without
   `unregister`. A datastore with saved data keeps the list of these owners in `owners.yaml`,
@@ -95,6 +95,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   is in the datastore `NAME-saved`. When no `load` came for `yhub --restore-wait MS` (3000
   by default), the hub puts the saved configuration in as one change, and the owners get
   `check` and `apply` for it (`docs/owner-load-design.md`).
+- `load` in `Peer`, libydbx and the four packages, ABI 15. An owner with the handle
+  (`Handle::Load`, `YDBX_HANDLE_LOAD`, `handle_load`, `"load"`, `HandleLoad`) gets the
+  request (`Incoming::Load`, `YDBX_EVENT_LOAD`, `Kind::Load`, `"load"`, `Load`) and answers
+  with its data as one tree. The result comes as `Incoming::Loaded`, `YDBX_EVENT_LOADED`,
+  `Kind::Loaded`, `"loaded"` or `Loaded`, with the error or the warnings. `ydbx_event` has
+  the new members `warnings` and `warning_count` at its end. A peer that connects again
+  does not write the data of an owner registration with `load`
+  (`docs/owner-load-design.md`).
 - **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An
   owner with `check` or `apply` in `handles` takes the changes of the other peers at its
   paths: each peer writes there, and the owner examines and applies the change. Before, the

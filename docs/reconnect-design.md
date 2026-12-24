@@ -32,7 +32,9 @@ have the tag of a list.
 
 ## Approaches
 
-Who writes the data of a provider again:
+An owner registration with `load` gives its data when the hub asks, and the peer writes
+nothing for it ([owner-load-design.md](owner-load-design.md)). For the other owner
+registrations, who writes the data of a provider again:
 
 | | Approach | Result |
 |---|---|---|

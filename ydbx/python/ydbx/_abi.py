@@ -5,7 +5,7 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 14
+ABI_VERSION = 15
 IGNORE_NOT_OWNER = 1
 ROLE_SUBSCRIBER = 1
 ROLE_OWNER = 2
@@ -13,6 +13,7 @@ HANDLE_CALL = 1
 HANDLE_REFRESH = 2
 HANDLE_CHECK = 4
 HANDLE_APPLY = 8
+HANDLE_LOAD = 16
 REG_NO_LOCAL = 2
 REG_NO_INITIAL = 4
 
@@ -69,7 +70,8 @@ class ydbx_event(ctypes.Structure):
                 ("more", c_int),
                 ("deltas", POINTER(ydbx_delta)), ("delta_count", c_size_t),
                 ("back", c_int),
-                ("failures", POINTER(ydbx_restore_failure)), ("failure_count", c_size_t)]
+                ("failures", POINTER(ydbx_restore_failure)), ("failure_count", c_size_t),
+                ("warnings", POINTER(c_char_p)), ("warning_count", c_size_t)]
 
 
 class ydbx_request(ctypes.Structure):

@@ -428,7 +428,7 @@ impl Hub {
             subscriber: bool,
             owner: Option<(Vec<&'static str>, i64)>,
         }
-        let names = |on: [(bool, &'static str); 4]| -> Vec<&'static str> {
+        let names = |on: [(bool, &'static str); 5]| -> Vec<&'static str> {
             on.iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect()
         };
         let mut all: std::collections::BTreeMap<u64, Entry> = Default::default();
@@ -439,6 +439,7 @@ impl Hub {
                 (refresh, "refresh"),
                 (o.checks, "check"),
                 (o.applies, "apply"),
+                (o.loads, "load"),
             ]);
             let entry = Entry {
                 datastore: o.datastore.clone(),

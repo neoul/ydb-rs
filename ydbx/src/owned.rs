@@ -162,6 +162,7 @@ pub(crate) type EventItems = (
     Replies,
     Vec<Vec<ydbx_delta>>,
     Vec<Vec<ydbx_restore_failure>>,
+    Vec<Vec<*const c_char>>,
 );
 
 pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
@@ -172,6 +173,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     let mut deltas: Vec<Vec<ydbx_delta>> = Vec::new();
     // the failures of each restore, kept in the same way
     let mut failures: Vec<Vec<ydbx_restore_failure>> = Vec::new();
+    // the warnings of each load, kept in the same way
+    let mut warnings: Vec<Vec<*const c_char>> = Vec::new();
     let mut items = Vec::with_capacity(list.len());
     for i in list {
         let null = std::ptr::null();
@@ -194,6 +197,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             delta_count: 0,
             failures: std::ptr::null(),
             failure_count: 0,
+            warnings: std::ptr::null(),
+            warning_count: 0,
         };
         match i {
             Incoming::Change {
@@ -238,6 +243,35 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.from = a.text(&c.from);
                 e.datastore = a.text(&c.datastore);
                 e.path = a.text(&c.path);
+            }
+            Incoming::Load(c) => {
+                e.kind = YDBX_EVENT_LOAD;
+                e.id = c.id;
+                e.reg = c.reg;
+                e.timeout_ms = c.timeout_ms;
+                e.from = a.text(&c.from);
+                e.datastore = a.text(&c.datastore);
+                e.path = a.text(&c.path);
+            }
+            Incoming::Loaded {
+                reg,
+                datastore,
+                error,
+                warnings: list,
+            } => {
+                e.kind = YDBX_EVENT_LOADED;
+                e.reg = *reg;
+                e.datastore = a.text(datastore);
+                if let Some((code, message)) = error {
+                    e.code = a.text(code);
+                    e.message = a.text(message);
+                }
+                let entries: Vec<*const c_char> = list.iter().map(|w| a.text(w)).collect();
+                if !entries.is_empty() {
+                    e.warnings = start(&entries);
+                    e.warning_count = entries.len();
+                    warnings.push(entries);
+                }
             }
             Incoming::Cancelled { from, id } => {
                 e.kind = YDBX_EVENT_CANCELLED;
@@ -331,7 +365,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         items: start(&items),
         count: items.len(),
     };
-    Owned::new(head, a, (items, replies, deltas, failures)).give()
+    Owned::new(head, a, (items, replies, deltas, failures, warnings)).give()
 }
 
 pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {
@@ -404,6 +438,7 @@ pub(crate) fn peers(list: &[PeerSummary]) -> *mut ydbx_peers {
                     ydb::Handle::Refresh => YDBX_HANDLE_REFRESH,
                     ydb::Handle::Check => YDBX_HANDLE_CHECK,
                     ydb::Handle::Apply => YDBX_HANDLE_APPLY,
+                    ydb::Handle::Load => YDBX_HANDLE_LOAD,
                 };
                 ydbx_registration_summary {
                     reg: r.reg,

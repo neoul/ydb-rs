@@ -726,6 +726,7 @@ fn handle_name(h: &Handle) -> &'static str {
         Handle::Refresh => "refresh",
         Handle::Check => "check",
         Handle::Apply => "apply",
+        Handle::Load => "load",
     }
 }
 
