@@ -557,6 +557,7 @@ impl Hub {
     fn txn_go(&mut self, out: &mut Vec<Out>, datastore: &str, mut t: Txn, now: Instant) {
         loop {
             if !t.waiting.is_empty() {
+                self.refreshes.overtaken(datastore);
                 self.txns.flights.insert(datastore.to_owned(), t);
                 return;
             }

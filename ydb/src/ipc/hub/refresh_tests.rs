@@ -3,7 +3,7 @@
 use super::*;
 
 /// A `get` that the hub sent because a peer reads: (from, id, path, timeout_ms).
-type Asked = (String, u64, String, u64);
+pub(super) type Asked = (String, u64, String, u64);
 
 impl Sim {
     /// An owner registration of `path` that the hub refreshes at most each `refresh_ms`.
@@ -32,7 +32,7 @@ impl Sim {
 
     /// The next message, which must be the `get` of the hub for a read.
     #[track_caller]
-    fn refresh(&mut self, c: u64) -> Asked {
+    pub(super) fn refresh(&mut self, c: u64) -> Asked {
         match self.take(c) {
             Message::Request {
                 id: Some(id),
@@ -60,13 +60,13 @@ impl Sim {
     }
 
     /// `c` answers with `yaml`, one tree from the root.
-    fn read_gives(&mut self, c: u64, asked: &Asked, yaml: &str) {
+    pub(super) fn read_gives(&mut self, c: u64, asked: &Asked, yaml: &str) {
         self.answer_with(c, &asked.0, asked.1, yaml);
     }
 
     /// The next message, which must be the content for `get` `id`: (payload, unrefreshed).
     #[track_caller]
-    fn content_for(&mut self, c: u64, id: u64) -> (Option<Value>, Vec<String>) {
+    pub(super) fn content_for(&mut self, c: u64, id: u64) -> (Option<Value>, Vec<String>) {
         match self.take(c) {
             Message::Reply {
                 reply:
@@ -479,7 +479,7 @@ fn with_schema(refresh_ms: u64, first: &str) -> (Sim, u64, u64) {
     (s, p, c)
 }
 
-fn owner_at(paths: &[&str], refresh_ms: u64) -> Operation {
+pub(super) fn owner_at(paths: &[&str], refresh_ms: u64) -> Operation {
     Operation::Register {
         reg: 7,
         datastore: "running".into(),
@@ -499,7 +499,7 @@ fn owner_at(paths: &[&str], refresh_ms: u64) -> Operation {
 
 impl Sim {
     /// `c` reads `path` in `running` with the kind `content`.
-    fn read(&mut self, c: u64, id: u64, path: &str, content: crate::ipc::op::Nodes) {
+    pub(super) fn read(&mut self, c: u64, id: u64, path: &str, content: crate::ipc::op::Nodes) {
         let op = Operation::Get {
             datastore: "running".into(),
             path: path.into(),
@@ -510,7 +510,7 @@ impl Sim {
     }
 }
 
-const ALL: crate::ipc::op::Nodes = crate::ipc::op::Nodes::All;
+pub(super) const ALL: crate::ipc::op::Nodes = crate::ipc::op::Nodes::All;
 
 #[test]
 fn a_read_takes_the_configuration_and_the_state() {
@@ -768,4 +768,73 @@ fn a_read_without_a_schema_and_without_data_removes_the_path() {
     s.send(p, &answer(Some(&asked.0), asked.1, None));
     let (payload, unrefreshed) = s.content_for(c, 7);
     assert_eq!((payload, unrefreshed), (None, vec![]));
+}
+
+#[test]
+fn a_read_leaves_the_configuration_of_another_owner_below() {
+    let (mut s, p, c) = with_schema(1000, "if: {port: [{name: a, mtu: 1}]}");
+    let (q, _) = s.join("portd");
+    s.manual_load = true;
+    s.ask(
+        q,
+        Some(1),
+        super::txn::owner(7, "running", "/if/port[name=b]", &[]),
+    );
+    s.ack_ok(q, 1);
+    let asked = s.load(q);
+    s.answer_with(q, &asked.0, asked.1, "if: {port: [{name: b, mtu: 5}]}");
+    assert_eq!(s.loaded(q), (None, vec![]));
+    let told = s.asked_to(p, "apply");
+    s.says(p, &told, Ok(()));
+    // the answer does not have the entry of the other owner, then it has another value
+    for (id, given) in [
+        (7, "{name: a, mtu: 2}"),
+        (8, "{name: a, mtu: 2}, {name: b, mtu: 6}"),
+    ] {
+        s.read(c, id, "/if", ALL);
+        let asked = s.refresh(p);
+        s.read_gives(p, &asked, &format!("if: {{port: [{given}]}}"));
+        let want = v("{port: [{mtu: 2, name: a}, {mtu: 5, name: b}]}");
+        assert_eq!(s.content_for(c, id), (Some(want), vec![]));
+        s.none(q);
+        s.advance(1100);
+    }
+}
+
+#[test]
+fn a_read_after_a_change_that_failed_asks_the_owner_again() {
+    let (mut s, p, c) = with_schema(60_000, "if: {port: [{name: a, mtu: 1}]}");
+    let (r, _) = s.join("other");
+    s.read(r, 6, "/if", ALL);
+    let early = s.refresh(p);
+    s.put(c, 7, "running", "/if/port[name=a]/mtu", "2");
+    let apply = s.asked_to(p, "apply");
+    s.read_gives(p, &early, "if: {port: [{name: a, mtu: 2}]}");
+    assert_eq!(s.content_for(r, 6).1, ["/d:if"]);
+    s.says(p, &apply, Err((Code::Denied, "no")));
+    s.take(c);
+    // the hub did not use the answer, so the interval did not start
+    s.read(r, 8, "/if", ALL);
+    let asked = s.refresh(p);
+    s.read_gives(p, &asked, "if: {port: [{name: a, mtu: 1, rx: 3}]}");
+    let want = v("{port: [{mtu: 1, name: a, rx: 3}]}");
+    assert_eq!(s.content_for(r, 8), (Some(want), vec![]));
+}
+
+#[test]
+fn an_answer_from_before_a_change_does_not_take_the_change_back() {
+    let (mut s, p, c) = with_schema(60_000, "if: {port: [{name: a, mtu: 1}]}");
+    let (r, _) = s.join("other");
+    s.read(r, 6, "/if", ALL);
+    let early = s.refresh(p);
+    // the change starts and ends while the owner makes its answer
+    s.put(c, 7, "running", "/if/port[name=a]/mtu", "2");
+    let apply = s.asked_to(p, "apply");
+    s.says(p, &apply, Ok(()));
+    s.ack_ok(c, 7);
+    s.read_gives(p, &early, "if: {port: [{name: a, mtu: 1}]}");
+    let want = v("{port: [{mtu: 2, name: a}]}");
+    assert_eq!(s.content_for(r, 6), (Some(want), vec!["/d:if".to_owned()]));
+    s.read(r, 8, "/if", ALL);
+    s.refresh(p);
 }

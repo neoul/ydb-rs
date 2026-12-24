@@ -73,7 +73,8 @@ With a schema, the kind of the node decides what its owner does.
   configuration node without a registration.
 - One registration can have all handles. `check` and `apply` are for the configuration nodes
   below its paths. Each owner gets `apply`, and `handles` names `check`
-  ([owner-load-design.md](owner-load-design.md)). `refresh_ms` is for the state nodes below them.
+  ([owner-load-design.md](owner-load-design.md)). With `refresh_ms`, the hub
+  asks for the state and the configuration below them ([pull-read-design.md](pull-read-design.md)).
 - `on_lost` is a field of `register`, not a handle and not a message. It says what the hub
   does with the state nodes of an owner when the owner is lost: `stale` (mark them), `remove`
   or `keep` ([ipc-design.md](ipc-design.md), "Registrations"). The configuration nodes stay

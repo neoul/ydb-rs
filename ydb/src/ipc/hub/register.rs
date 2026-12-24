@@ -96,6 +96,7 @@ impl Hub {
                 checks: handles.contains(&Handle::Check),
                 loaded: false,
                 fresh: false,
+                settled: false,
                 waits: false,
                 seq: 0,
             };

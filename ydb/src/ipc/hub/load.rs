@@ -3,13 +3,14 @@
 //!
 //! In the code, a load is the first `get` of a registration and its answer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::store::Entry;
 use super::*;
 use crate::ipc::delta::{inside, PRESENCE_TAG};
 use crate::ipc::op::EditKind;
-use crate::path::Path;
+use crate::node::Node;
+use crate::path::{Path, Seg};
 
 /// The owner registration that gives data.
 pub(super) struct Giver {
@@ -85,6 +86,56 @@ fn kind_of(value: &Value) -> Option<&str> {
     match value {
         Value::Tagged(tag, _) if tag != PRESENCE_TAG => Some(tag),
         _ => None,
+    }
+}
+
+/// `value` with the tags that the lists of `node` have, where `value` has none. A list gets
+/// the tag only if each entry has its keys and no entry is there twice. Without a schema, a
+/// program that reads its data and gives it back has no other way to know the tags.
+fn with_known_tags(node: &Node, value: Value) -> Value {
+    use crate::yang::Schema;
+    match value {
+        Value::Map(m) => {
+            let below = |(k, v): (String, Value)| {
+                let v = match node.get(&k) {
+                    Some(n) => with_known_tags(n, v),
+                    None => v,
+                };
+                (k, v)
+            };
+            Value::Map(m.into_iter().map(below).collect())
+        }
+        Value::List(l) => {
+            let steps: Option<Vec<Seg>> = match (node.schema(), crate::yang::list_keys(node)) {
+                (Some(Schema::List { .. }), Some((_, keys, _))) => {
+                    let step = |e| match tags::entry_step(&keys, e, 0) {
+                        Seg::Index(_) => None,
+                        step => Some(step),
+                    };
+                    l.iter().map(step).collect()
+                }
+                (Some(Schema::LeafList { .. }), _) => {
+                    let step = |v: &Value| v.as_str().map(|text| Seg::Key(text.to_owned()));
+                    l.iter().map(step).collect()
+                }
+                _ => None,
+            };
+            let once = |s: &Vec<Seg>| {
+                let mut seen = HashSet::new();
+                s.iter().all(|step| seen.insert(format!("{step:?}")))
+            };
+            let Some(steps) = steps.filter(once) else {
+                return Value::List(l);
+            };
+            let below = |(step, v): (Seg, Value)| match node.child(&step) {
+                Some(n) => with_known_tags(n, v),
+                None => v,
+            };
+            let entries = steps.into_iter().zip(l).map(below).collect();
+            let tag = node.tag().unwrap_or_default().to_owned();
+            Value::Tagged(tag, Box::new(Value::List(entries)))
+        }
+        other => other,
     }
 }
 
@@ -320,17 +371,14 @@ impl Hub {
             None => owner_reg.paths.clone(),
             Some(at) => read_patterns(&owner_reg.paths, at),
         };
-        let open = self.stores.get(&f.datastore).ok_or_else(gone)?;
-        let open = open.schema_shared().is_none();
-        // the data of another registration stays, also of a lost owner
-        let lost = self.away_paths(&f.datastore);
-        let zones = self
-            .owner_regs
-            .zones(&f.writer(), &f.datastore, open, false, &lost);
-        let store = self.stores.get_mut(&f.datastore).ok_or_else(gone)?;
+        let store = self.stores.get(&f.datastore).ok_or_else(gone)?;
+        let open = store.schema_shared().is_none();
         // A second store makes the tree of the data, and it checks the data as an edit.
         let mut given = store.empty();
-        if let Some(data) = data {
+        if let Some(mut data) = data {
+            if open {
+                data = with_known_tags(store.tree(), data);
+            }
             let all = [(EditKind::Merge, Vec::new(), Some(data))];
             let merged = given.edit_owned(&all, None, false);
             merged.map_err(|e| {
@@ -338,6 +386,13 @@ impl Hub {
                 (fault.code, fault.message)
             })?;
         }
+        self.gives_away(f, given.tree());
+        // the data of another registration stays, also of a lost owner
+        let lost = self.away_paths(&f.datastore);
+        let zones = self
+            .owner_regs
+            .zones(&f.writer(), &f.datastore, open, false, &lost);
+        let store = self.stores.get_mut(&f.datastore).ok_or_else(gone)?;
         let schema = store.schema_shared();
         let found = |tree: &crate::Node| -> Vec<Vec<String>> {
             let at = |p: &Vec<path::Seg>| nodes::near(schema.as_deref(), tree, p, &[]);
@@ -384,8 +439,7 @@ impl Hub {
         let store = self.stores.get_mut(&f.datastore).expect("known datastore");
         let schema = store.schema_shared();
         let part = |p: &[String]| schema.as_deref().map(|s| config::part(s, p));
-        let config = |p: &[String]| part(p) == Some(config::Part::Config);
-        list.retain(|e| config(&e.1) || zones.zone(&e.1) != owner_regs::Zone::Foreign);
+        list.retain(|e| zones.zone(&e.1) != owner_regs::Zone::Foreign);
         // the tree before the change, if another owner applies a change at these paths
         let touched: Vec<Vec<String>> = list.iter().map(|e| e.1.clone()).collect();
         let applier = |c: &&owner_regs::OwnerReg| c.peer != f.peer;
@@ -401,6 +455,10 @@ impl Hub {
         store.syntax_only(false);
         let applied = applied.map_err(|fault| (fault.code, fault.message))?;
         if applied.changed {
+            let reg = self.owner_regs.registered(&f.peer, f.reg);
+            if reg.is_some_and(|r| r.settled) {
+                self.copy_follows(out, &f.datastore, applied.replay.as_ref(), now);
+            }
             self.candidate_follows(out, &f.datastore, applied.replay, now);
         }
         if let Some(old) = old.filter(|_| applied.changed) {

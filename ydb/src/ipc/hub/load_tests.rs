@@ -663,3 +663,63 @@ fn untagged(value: Value) -> Value {
         leaf => leaf,
     }
 }
+
+#[test]
+fn a_load_without_tags_keeps_the_lists_of_the_datastore() {
+    // `ypeer own` without a command gives the data of the hub, and a reply has no tags
+    let same = "[{name: e0, rx: 1}]";
+    let list = |l: &str| eth(Some("!ydb!list:name"), l);
+    for (path, given, want, change) in [
+        ("/if", same, list(same), None),
+        ("/if/eth[name=e0]", same, list(same), None),
+        (
+            "/if",
+            "[{name: e0, rx: 2}]",
+            list("[{name: e0, rx: 2}]"),
+            Some("/if/eth[name=e0]/rx"),
+        ),
+        // an entry without its key cannot be in the list
+        ("/if", "[{rx: 2}]", eth(None, "[{rx: 2}]"), Some("/if/eth")),
+    ] {
+        let mut s = sim();
+        let store = s.hub.stores.get_mut("plain").unwrap();
+        store.put(&[], &list(same)).unwrap();
+        let (ui, _) = s.join("ui");
+        s.ask(ui, Some(2), watch("plain", "/**", false, true, None));
+        s.ack_ok(ui, 2);
+        let (q, asked) = s.loader("second", "plain", path);
+        s.answer_with(q, &asked.0, asked.1, &format!("if: {{eth: {given}}}"));
+        assert_eq!(s.loaded(q).0, None, "{path} {given}");
+        let store = &s.hub.stores["plain"];
+        assert_eq!(store.tagged(&[], &store.content()), want, "{path} {given}");
+        let (changes, _) = drain(&mut s, ui);
+        let paths: Vec<&str> = changes.iter().map(|c| c.0.as_str()).collect();
+        assert!(paths.iter().all(|p| Some(*p) == change), "{paths:?}");
+        assert_eq!(paths.is_empty(), change.is_none(), "{path} {given}");
+    }
+}
+
+#[test]
+fn a_program_that_comes_back_with_a_path_above_gives_the_data_of_its_old_path() {
+    for (given, want, open) in [
+        (
+            "if: {mtu: 1, eth0: {rx: 5}}",
+            "{eth0: {rx: 5}, mtu: 1}",
+            true,
+        ),
+        // another registration of the program can still come and give the data
+        ("if: {mtu: 1}", "{eth0: {rx: 1}, mtu: 1}", false),
+    ] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        let (p, asked) = s.loader("ifd", "plain", "/if/eth0");
+        s.answer_with(p, &asked.0, asked.1, "if: {eth0: {rx: 1}}");
+        assert_eq!(s.loaded(p).0, None);
+        s.closed_conn(p);
+        let (p, asked) = s.loader("ifd", "plain", "/if");
+        s.answer_with(p, &asked.0, asked.1, given);
+        assert_eq!(s.loaded(p).0, None);
+        assert_eq!(s.now_at(ui, "plain", "/if"), Some(v(want)), "{given}");
+        assert_eq!(s.hub.away.is_empty(), open, "{given}");
+    }
+}

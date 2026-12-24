@@ -75,9 +75,10 @@ reader ◄── reply (the store after it) ─┘
   the check of the whole datastore. An error of that check is a warning in the notice
   `loaded`, and the data stays.
 - Another owner of a node that changed gets an `apply` without `check`, as for a load.
-- While the owners examine or apply a change of the datastore, the hub does not ask, and it
-  does not use a reply that comes. An owner can have a part of that change, and the change
-  can fail.
+- While the owners examine or apply a change of the datastore, the hub does not ask. It does
+  not use a reply if such a change started after the request, also if the change ended. The
+  data can be from before the change, or it can have a part of a change that fails. The
+  next `get` asks the owner again.
 
 A path is in `unrefreshed`, and the datastore keeps its data, in these cases:
 
@@ -88,7 +89,7 @@ A path is in `unrefreshed`, and the datastore keeps its data, in these cases:
 | the hub refuses the data of the reply | the notice `loaded` with the error |
 | the connection of the owner ends | |
 | the registration did not give its data after `register` yet | no request |
-| the owners examine or apply a change of the datastore | no request, or nothing after its reply |
+| the owners examine or apply a change of the datastore, or did so after the request | no request, or nothing after its reply |
 
 ## The commands and the libraries
 
@@ -111,7 +112,8 @@ The code is in `ydb/src/ipc/hub/refresh.rs`.
   above covers the paths below it. The hub compares the nodes that the paths name, not their
   text ([ipc-design.md](ipc-design.md), "Paths"). A `refresh_ms` below the setting
   `refresh_min_ms` of the hub counts as `refresh_min_ms`.
-- **Failures count too.** A request that failed also starts the interval. So an owner that
+- **Failures count too.** A request that failed also starts the interval. A reply that the
+  hub did not use because of a change does not start it. So an owner that
   does not answer is not asked again at each `get`.
 - **One request at a time.** A `get` that needs a request which is in flight, for the same
   registration and the same path or a path above, waits for it. It does not send a second

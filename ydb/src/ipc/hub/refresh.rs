@@ -15,6 +15,9 @@ struct Flight {
     deadline: Instant,
     /// The interval of the owner registration.
     interval: Duration,
+    /// The owners got a change of the datastore after this request. The answer can be from
+    /// before the change, or it can have a change that fails.
+    overtaken: bool,
 }
 
 /// A `get` that waits for refreshes.
@@ -67,6 +70,15 @@ struct Target {
 }
 
 impl Refreshes {
+    /// The owners of `datastore` get a change: the answers to the refreshes in flight are of
+    /// no use.
+    pub(super) fn overtaken(&mut self, datastore: &str) {
+        let of = |f: &&mut Flight| f.datastore == datastore;
+        for f in self.flights.values_mut().filter(of) {
+            f.overtaken = true;
+        }
+    }
+
     /// The id of the next request that the hub sends to a peer.
     pub(super) fn next_id(&mut self) -> u64 {
         self.next += 1;
@@ -247,6 +259,7 @@ impl Hub {
             path: t.path,
             deadline,
             interval: t.interval,
+            overtaken: false,
         };
         self.refreshes.flights.insert(id, flight);
         id
@@ -272,11 +285,10 @@ impl Hub {
             datastore: f.datastore.clone(),
         };
         let path = f.path.clone();
-        // An owner that applies a change now can give data of that change, and the change can
-        // fail. The hub does not know which data that is.
-        let busy = self.txn_free(&from.datastore).is_err();
+        let overtaken = f.overtaken;
         let ok = match reply.result {
-            Ok(_) if busy => false,
+            // the next `get` asks again, without the interval
+            Ok(_) if overtaken => return self.refresh_ended(out, reply.id, (false, None), now),
             Ok(data) => match self.take_read(out, &from, &path, data, now) {
                 Ok(warnings) => {
                     if !warnings.is_empty() {
@@ -294,11 +306,18 @@ impl Hub {
                 false
             }
         };
-        self.refresh_ended(out, reply.id, ok, now);
+        self.refresh_ended(out, reply.id, (ok, Some(now)), now);
     }
 
-    /// The refresh `id` ended. Answer each `get` that waited only for it.
-    fn refresh_ended(&mut self, out: &mut Vec<Out>, id: u64, ok: bool, now: Instant) {
+    /// The refresh `id` ended. `ok`: the hub has the data. The interval starts at `from`.
+    /// Answer each `get` that waited only for it.
+    fn refresh_ended(
+        &mut self,
+        out: &mut Vec<Out>,
+        id: u64,
+        (ok, from): (bool, Option<Instant>),
+        now: Instant,
+    ) {
         let Some(f) = self.refreshes.flights.remove(&id) else {
             return;
         };
@@ -306,8 +325,10 @@ impl Hub {
         self.refreshes
             .ended
             .retain(|_, (at, every)| now.saturating_duration_since(*at) < *every);
-        let key = (f.owner.clone(), f.reg, f.datastore.clone(), f.path.clone());
-        self.refreshes.ended.insert(key, (now, f.interval));
+        if let Some(from) = from {
+            let key = (f.owner.clone(), f.reg, f.datastore.clone(), f.path.clone());
+            self.refreshes.ended.insert(key, (from, f.interval));
+        }
         for w in &mut self.refreshes.waiting {
             if let Some(i) = w.left.iter().position(|l| *l == id) {
                 w.left.remove(i);
@@ -350,7 +371,7 @@ impl Hub {
             let c = cancel_of(id, &self.cfg.hub_id);
             let owner_conn = f.owner_conn;
             self.send(out, owner_conn, &c, now);
-            self.refresh_ended(out, id, false, now);
+            self.refresh_ended(out, id, (false, Some(now)), now);
         }
         let (late, wait): (Vec<Waiting>, _) = std::mem::take(&mut self.refreshes.waiting)
             .into_iter()
@@ -385,7 +406,7 @@ impl Hub {
             .map(|(id, _)| *id)
             .collect();
         for id in gone {
-            self.refresh_ended(out, id, false, now);
+            self.refresh_ended(out, id, (false, Some(now)), now);
         }
     }
 }

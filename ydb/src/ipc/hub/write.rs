@@ -233,6 +233,8 @@ impl Hub {
         let zones = owner_regs.zones(&writer, datastore, schema.is_none(), agreed, &lost);
         let zone = |path: &[String]| match schema.as_deref().map(|s| config::part(s, path)) {
             None | Some(config::Part::State) => zones.zone(path),
+            // the owner that gives its data does not change that of another owner
+            Some(_) if gives => zones.zone(path),
             Some(config::Part::Config) => Zone::Own,
             Some(config::Part::Both) => match zones.zone(path) {
                 Zone::Own => Zone::Own,

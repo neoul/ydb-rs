@@ -176,8 +176,9 @@ pub struct IncomingGet {
     pub paths: Vec<String>,
     /// Time left, as the hub counts it.
     pub timeout_ms: u64,
-    /// The first request of the registration: the hub takes the configuration and the
-    /// state. Without it, another peer reads the path, and the hub takes the state.
+    /// The first request of the registration. Without it, another peer reads the path. For
+    /// both, the hub takes the configuration and the state, and the data at the paths that
+    /// the answer does not have goes away.
     pub initial: bool,
     /// The data that the peer held at the paths of the registration when it connected
     /// again, with the writes of the time without a connection: one tree from the root as

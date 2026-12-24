@@ -196,8 +196,10 @@ My calls, for the owner to change:
 - The files of `persist` hold the saved copy, not the datastore
   ([persist-design.md](persist-design.md)).
 - The saved copy follows each `edit` and each `commit` that changed the datastore: it takes
-  the configuration at each path that changed. It does not follow a load. So after a
-  load the difference of the two datastores is the configuration that the hub puts in.
+  the configuration at each path that changed. It does not follow a load. So
+  after a load the difference of the two datastores is the configuration that the hub puts
+  in. It follows the data of a read only after the saved configuration went in for that
+  owner or was refused.
 - When the timer ends, the hub compares the configuration of the datastore with the saved
   copy. The entries that are different make one change. An entry at the path of a lost
   owner, above it or below it, or of an owner without its first load, stays out.
@@ -283,9 +285,16 @@ message: ...
 - A node with a mark `stale` is written again as a whole, and the mark ends.
 - What the datastore has at the paths and the tree does not have goes away. A reply without
   a payload removes all of it.
+- If the data has a list without a tag, and the datastore without a schema has a list with a
+  tag there, the list keeps its tag. Each entry must have its keys. So a program can read
+  its data and give it back.
 - The data of another registration below a path stays, also if the registration is of the
   same peer. The data of a lost owner stays too
-  ([write-ownership-design.md](write-ownership-design.md)).
+  ([write-ownership-design.md](write-ownership-design.md)). This applies to the configuration
+  too.
+- A program can come back with other paths, for example `/if` in place of `/if/eth0`. If its
+  data has nodes at the lost path, the hub takes them, and the path is no more lost. If not,
+  the old data stays, because another registration of the program can still come.
 - The hub checks the names, the types and the keys. If this check fails, the datastore
   does not change, and `loaded` has the error.
 - After the change, the hub checks the whole datastore and gives the first error as a
