@@ -136,12 +136,11 @@ a lock or the registration of an owner ends.
 
 | Group | `op` | What it does |
 |---|---|---|
-| read | `get`, `list_peers` | read content |
+| read | `get`, `list_peers` | read content. The hub also sends `get` to an owner, to ask for its data ([owner-load-design.md](owner-load-design.md), "The request"). |
 | write | `edit` | change the stored content |
 | candidate | `commit`, `discard`, `validate` | apply or drop the candidate, or check a datastore |
 | lock | `lock`, `unlock` | keep the other peers from changing a datastore (RFC 6241 §7.5, §7.6) |
 | registration | `register`, `unregister` | tell what the peer does at a path: it owns the path, it watches the content, or both ("Registrations"). No content changes, but `unregister` of an owner follows `on_lost`. |
-| refresh | `refresh` | the hub asks an owner for fresh data before it answers a `get` ([pull-read-design.md](pull-read-design.md)). Only the hub sends it. |
 | change | `check`, `apply` | the hub asks the owners of a path to examine a change or to apply it, before the datastore has it ("A change that the owners apply"). Only the hub sends them. |
 | library | `get_library`, `get_module` | give the YANG modules of the schemas of the hub, and their texts ([yang-library-design.md](yang-library-design.md)) |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
@@ -149,6 +148,7 @@ a lock or the registration of an owner ends.
 | `op` | Parameters | `id` | Answer from | Datastore |
 |---|---|---|---|---|
 | `get` | `datastore`, `path`, `timeout_ms`, `content` | needed | hub | both |
+| `get` of the hub | `datastore`, `reg`, `paths`, `timeout_ms`, `initial` | needed | the owner, to the hub | both |
 | `list_peers` | `name` | needed | hub | no datastore |
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |
@@ -158,7 +158,6 @@ a lock or the registration of an owner ends.
 | `event` | `datastore`, `path`, `payload` | optional | hub | both |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | both |
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
-| `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | both |
 | `lock`, `unlock` | `datastore` | needed | hub | both |
 | `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `changes`, `back` | needed | owner of the path, to the hub | both |
 | `commit` | `datastore`, `timeout_ms` | needed | hub | a candidate |
@@ -353,7 +352,7 @@ reg: 7                 # chosen by the peer, unique on its connection
 datastore: main
 path: /interfaces
 roles: [owner, subscriber]
-handles: [call, refresh]
+handles: [call]
 priority: 10
 ```
 
@@ -362,10 +361,10 @@ priority: 10
 | `reg` | a number | all | the number of the registration. Each notification of it has this number, and `unregister` takes it. |
 | `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. A subscriber gets the content and the changes of each path. For an owner, see below. |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
-| `handles` | a list of `call`, `refresh`, `check` | `owner` | the requests that the owner answers if it names them. Each owner answers `load` and `apply` ([owner-load-design.md](owner-load-design.md)). |
+| `handles` | a list of `call`, `check` | `owner` | the requests that the owner answers if it names them. Each owner answers `get` and `apply` ([owner-load-design.md](owner-load-design.md)). |
 | `priority` | a number, default 0 | `owner` | the order of `apply`: the higher value is first, and for an owner that only removes nodes the lower value is first ([write-rule-design.md](write-rule-design.md)). It does not choose the owner. |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
-| `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
+| `refresh_ms` | 1 or more | `owner` | the hub asks the owner for fresh data at a `get` of a peer, at most once in this time ("Reading once: `get`") |
 | `group` | a name that is not empty | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
 | `initial` | `true` (default), `false` | `subscriber` | send the content of now first |
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
@@ -395,8 +394,8 @@ priority: 10
   answers `check` and `apply` ([write-rule-design.md](write-rule-design.md), "The rule").
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
-- A `get` asks only an owner with `refresh` in `handles` for fresh data.
-- In a `call` or a `refresh` to an owner, the hub writes `reg`: the registration of that owner.
+- A `get` asks only an owner with `refresh_ms` for fresh data.
+- In a `call` to an owner, the hub writes `reg`: the registration of that owner.
   The hub does not use a `reg` that a requester writes.
 - `unregister` with `reg` ends the registration. For an owner, the hub follows `on_lost`.
 - A peer can have more than one registration. It can own a path only once.
@@ -410,8 +409,7 @@ answers `bad_value` to a `register` in these cases:
   the schema does not have.
 - A path of a subscriber that is not a pattern, or that the schema does not have.
 - `handles`, `priority`, `on_lost` or `refresh_ms` without `owner`.
-- `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
-  `refresh_ms: 0`.
+- `refresh_ms: 0`.
 - `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
 
 One path can have the owner registrations of more than one group. With `call` in `handles`,
@@ -666,7 +664,7 @@ A path of the hub is `/` and the levels of the data tree. A list entry is `eth[n
 
 (Owner's direction, 2026-12-12.) The operation `get` reads the content at one path without a
 subscription. The hub answers from its datastore, and any peer may read. If an owner at, above
-or below the path handles `refresh`, the hub first asks its owner for fresh data
+or below the path has `refresh_ms`, the hub first asks it for fresh data
 ([pull-read-design.md](pull-read-design.md)).
 
 - The path has no wildcard (`bad_value`). An unknown datastore is `bad_value`.
@@ -674,13 +672,13 @@ or below the path handles `refresh`, the hub first asks its owner for fresh data
   waits for the owners.
 - `unrefreshed` in the `reply` lists the paths whose owner did not give fresh data: it refused,
   it did not answer in time, or it was lost. The content at these paths is from before.
-- `refresh_ms` of a `register` (1 or more, else `bad_value`) is the shortest time between two
-  refreshes of the owner. It needs `refresh` in `handles`, and an owner with `refresh` must give
-  it. The hub uses at least its own setting `refresh_min_ms` (100,
-  `yhub --refresh-min`).
-- The hub sends `refresh` to the owner with the path and the time that is left. The owner
-  writes the data with `edit`, then answers with a `reply` to the hub. A peer that sends
-  `refresh` to the hub gets `bad_request`. The hub sends `cancel` when the time is over.
+- `refresh_ms` of a `register` (1 or more, else `bad_value`) makes the hub ask the owner at a
+  `get`. It is the shortest time between two requests. The hub uses at least its own setting
+  `refresh_min_ms` (100, `yhub --refresh-min`).
+- The hub sends a `get` to the owner with `reg`, `paths` and the time that is left. The owner
+  answers with its data ([owner-load-design.md](owner-load-design.md), "The request"). A peer
+  that sends a `get` with `reg`, `paths` or `initial` to the hub gets `bad_request`. The hub
+  sends `cancel` when the time is over.
 - The hub runs on one thread, so the answer is the content of one moment.
 - The `reply` has no `payload` if there is nothing at the path (`status` is still `ok`).
 - `stale` in the `reply` lists the stale marks at, below or above the path. A mark means the
@@ -961,7 +959,7 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
     2026-12-15). In a datastore without a
     schema, a sequence with the tag of a list becomes a list: its entries merge by their
     keys. Without the tag it is a plain sequence, and a merge adds entries to it. The
-    reply to a `load` can have these tags too ([owner-load-design.md](owner-load-design.md)).
+    reply of an owner to a `get` of the hub can have these tags too ([owner-load-design.md](owner-load-design.md)).
     A subscription with `tags: false` gets the payload without them;
   - `old` and `new` of a `check` and of an `apply` have the three tags ("A change that the
     owners apply"). Only the hub sends the tag `!ydb!presence`, and only a peer reads it;

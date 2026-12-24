@@ -97,10 +97,10 @@ event of the request ([callback-design.md](callback-design.md)):
 | 3. When the fd is readable | `ydbx_serve(peer, max, NULL)` | `peer.serve(max)` |
 
 - The function of a registration also gets its change, event, stale, synced and owner
-  events. The function of an owner also gets the call, refresh and cancelled events at its
+  events. The function of an owner also gets the call, get, check, apply and cancelled events at its
   path.
 - `max` is the most events in one call (0: all). The fd stays readable for the rest.
-- A call or a refresh that no function gets is answered with `no_handler`
+- A call or another request of the hub that no function gets is answered with `no_handler`
   ([errors.md](errors.md)).
 - A program uses `ydbx_serve` or `ydbx_poll`, not both.
 

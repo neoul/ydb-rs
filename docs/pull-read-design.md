@@ -1,10 +1,15 @@
-# Pull on read: a provider makes data when a peer reads it
+# Pull on read: an owner makes data when a peer reads it
 
-Some data, such as interface statistics, changes all the time. If a provider writes it to the
-hub each time it changes, it sends many writes that nobody reads. The owner decided on
-2026-12-17: the hub asks the provider for fresh data when a peer reads it, and a guard keeps
-the hub from asking too often. When the guard stops a request, the hub answers from its
-datastore.
+Some data, such as interface statistics, changes all the time. If an owner writes it to the
+hub each time it changes, it sends many writes that nobody reads. The owner of the project
+decided on 2026-12-17: the hub asks the owner of the path for fresh data when a peer reads
+it, and a guard keeps the hub from asking too often. When the guard stops a request, the hub
+answers from its datastore.
+
+Status: built with the request `refresh`, an `edit` of the owner and an empty reply. On
+2026-12-24 the owner of the project decided the form in this document: the request is the
+`get` of the hub, and the data is in the reply. The parts that are not built are in
+"Remaining work" of [owner-load-design.md](owner-load-design.md).
 
 The original libydb did a similar thing with read hooks and `sync-before-read`, without a
 guard ([original-libydb.md](original-libydb.md), section 2).
@@ -13,91 +18,121 @@ guard ([original-libydb.md](original-libydb.md), section 2).
 
 | Approach | Advantage | Disadvantage |
 |---|---|---|
-| **The hub asks the provider at a `get`**, chosen | Consumers, NETCONF and gNMI do not change. The guard is in one place. | The hub must answer a `get` later, and ask more than one provider for one `get`. |
-| A consumer calls the provider, then reads | It works today, without a change of the hub. | Each consumer must know the provider. Each consumer has its own guard. |
-| The provider writes on a timer while a peer reads | Simple for the provider. | A `get` still reads data from some time before. |
+| **The hub asks the owner at a `get`**, chosen | Readers, NETCONF and gNMI do not change. The guard is in one place. | The hub must answer a `get` later, and ask more than one owner for one `get`. |
+| A reader calls the owner, then reads | It works without a change of the hub. | Each reader must know the owner. Each reader has its own guard. |
+| The owner writes on a timer while a peer reads | Simple for the owner. | A `get` still reads data from some time before. |
+
+How the owner gives the data:
+
+| Approach | Advantage | Disadvantage |
+|---|---|---|
+| **The data is in the reply**, chosen (2026-12-24) | One request and one reply. It is the request that the hub sends after `register`, so a program has one function for its data. | The hub must compare the reply with its datastore. |
+| The owner writes with `edit`, then sends an empty reply | The hub handles a usual edit. | Four messages. A reply without the edit before it looks like a success, and the reader gets old data. |
 
 ## How it works
 
 ```
-consumer ── get /if/eth0/statistics ──► hub
-                                          │ the owner handles refresh, and the guard lets it
-                                          ├── refresh (path, timeout) ──► provider
-                                          │        provider: reads its counters, edit, answer
-                                          │ ◄── edit (the store changes, subscribers are told)
-                                          │ ◄── answer
-consumer ◄── reply (the store after the edit) ─┘
+reader ── get /if/eth0/statistics ──► hub
+                                       │ the registration has refresh_ms, and the guard lets it
+                                       ├── get (reg, paths, timeout) ──► owner
+                                       │ ◄── reply with the data ───────┘
+                                       │ the store changes, subscribers are told
+reader ◄── reply (the store after it) ─┘
 ```
 
-1. **The registration.** A provider registers as owner of a path with `refresh` in `handles`
-   (`Handle::Refresh` in the `Registration` of `Peer::register`). `refresh_ms`
-   (`Registration::refresh`) is the shortest time between two refreshes. An owner with
-   `refresh` must give it (`bad_value` if not). The hub uses at least its own shortest time. An owner without `refresh` in `handles` is not asked. A
-   peer that connects again registers again with the same `handles` and `refresh_ms`.
-2. **The `get`.** The hub finds the owners to ask: the owner of the path of the `get`, and
-   each owner below the path that owns its own path. It asks only an owner that has `refresh`
-   in `handles`. It does not ask the peer that sent the `get`, because that peer waits for the
-   reply and cannot answer. If there is none to ask, the hub answers at once, as before.
-3. **The request.** The hub sends `refresh` to each provider to ask, with a path and the time
-   that is left. The path is the path of the `get` if the owner is at or above it, or else the
-   path of the owner. The provider gets `Incoming::Refresh`.
-4. **The answer.** The provider writes the data with an `edit`, then answers with
-   `Peer::respond` or `Peer::respond_error`. A peer sends its messages in order, so the hub has
-   applied the edit when the answer comes. The edit is a usual edit: the hub checks the owner
-   and the schema, and tells the subscribers.
-5. **The reply to the `get`.** When each provider answered, or at the time-out of the `get`,
+1. **The registration.** An owner registers a path with `refresh_ms`
+   (`Registration::refresh` of `Peer::register`). That is the statement "ask me when a peer
+   reads". It is also the shortest time between two requests. The hub uses at least its own
+   shortest time. An owner without `refresh_ms` is not asked at a read. An owner with fast
+   data at one part of its tree makes a second registration for that part, for example
+   `/if/*/statistics`.
+2. **The `get` of the reader.** The hub finds the registrations to ask: those of the owners
+   of the path, and those with a path below it. It does not ask the peer that sent the
+   `get`, because that peer waits for the reply and cannot answer. If there is none to ask,
+   the hub answers at once.
+3. **The request to the owner.** It is the operation `get` with the number of the
+   registration and one path. The path is the path of the reader if the registration is at
+   or above it, or else the path of the registration. The form is in
+   [owner-load-design.md](owner-load-design.md), "The request".
+4. **The reply of the owner.** It has the data of now at that path, as one tree from the
+   root. The hub puts it into the datastore ("What the hub takes") and tells the
+   subscribers.
+5. **The reply to the reader.** When each owner answered, or at the time-out of the `get`,
    the hub reads its datastore and answers. `unrefreshed` (`Content::unrefreshed` in `Peer`)
-   lists the paths whose refresh failed for this `get`: an error, no answer in time, or a lost
-   provider. Of the path of the refresh and the path of the `get`, it names the deeper one.
+   lists the paths without fresh data for this `get`. Of the path of the request and the
+   path of the reader, it names the deeper one.
 
-The C API has `ydbx_register`, `ydbx_get_within`, the event `YDBX_EVENT_REFRESH` and
-`unrefreshed` in `ydbx_content`. A `ydbx_registration` has `YDBX_HANDLE_REFRESH` in `handles`,
-and `refresh_ms`. A request of `ydbx_start` has the
-`ydbx_registration` for a `register` and `timeout_ms` for a `get` (0: none). Each binding has
-the same: Python `register(.., handles=("refresh",), refresh=)` and `get(timeout=)`, C++
-`Registration::handle_refresh`, `Registration::refresh` and `get(.., timeout)`, Go
-`HandleRefresh`, `Registration.Refresh` and `GetWithin`, Node
-`register(.., {handles: ["refresh"], refreshMs})` and `get(.., {timeoutMs})`. An owner
-that handles `refresh` must give the refresh time. Without it, or with 0, the hub answers
-`bad_value`. Each binding refuses a negative time with `invalid`. Go and Python make a time
-below 1 ms 1 ms.
+## What the hub takes
 
-From the command line, `ypeer provide PATH COMMAND --refresh MS` is a provider that runs the
-command for each refresh. The output is all the data of the path: it replaces the data, and
-no output removes it. While the command runs, `ypeer` serves its connection, so it keeps its
-lease. The command stops at the time-out of the refresh, at its cancel and at SIGTERM. `ypeer get` names the paths without fresh data
-on stderr (`ypeer: unrefreshed: PATH`). `yhub --refresh-min MS` sets `refresh_min_ms`.
+- With a schema, the hub takes the state nodes (`config false`) of the reply. The
+  configuration stays as it is, also if the reply has other values or does not have it. The
+  owner has the configuration from `apply`, and a program that gives only its counters does
+  not remove it. (My call.)
+- Without a schema, the hub takes all the data at the path.
+- State at the path that the reply does not have goes away. A reply without a payload
+  removes all of it.
+- The data of another owner below the path stays.
+- Data outside the path of the request, or outside the paths of the registration, is not
+  used.
+- Only the nodes that differ change, so a subscriber gets one change for one leaf.
+- The hub checks the names, the types and the keys. It does not run the check of the whole
+  datastore.
+- No other owner gets an `apply` for it: it is data of the owner, as its `edit` is.
+
+A path is in `unrefreshed`, and the datastore keeps its data, in these cases:
+
+| Case | What the owner gets |
+|---|---|
+| the owner answers with an error | nothing |
+| the owner does not answer in the time of the `get` | `cancel` |
+| the hub refuses the data of the reply | the notice `loaded` with the error |
+| the connection of the owner ends | |
+| the registration did not give its data after `register` yet | no request |
+
+## The commands and the libraries
+
+The names in each library are in [owner-load-design.md](owner-load-design.md), "The
+libraries". Each binding refuses a negative `refresh` time with `invalid`. Go and Python make
+a time below 1 ms 1 ms. A `get` with a time-out is `ydbx_get_within` in C, and `get` with a
+time-out in the packages.
+
+`ypeer get` names the paths without fresh data on stderr (`ypeer: unrefreshed: PATH`).
+`yhub --refresh-min MS` sets `refresh_min_ms`. [guides/commands.md](guides/commands.md) has an
+example of an owner that runs a command.
 
 The wire fields and their limits are in [ipc-design.md](ipc-design.md) ("Reading once: `get`").
 The code is in `ydb/src/ipc/hub/refresh.rs`.
 
 ## The guard
 
-- **Interval.** The hub keeps the time when the last refresh of a path ended, for each
-  provider. A `get` does not ask again before `refresh_ms` passed. A refresh of a path above
-  covers the paths below it. The hub compares the nodes that the paths name, not their text
-  ([ipc-design.md](ipc-design.md), "Paths"). A `refresh_ms` below the setting `refresh_min_ms`
-  of the hub counts as `refresh_min_ms`.
-- **Failures count too.** A refresh that failed also starts the interval. So a provider that
+- **Interval.** The hub keeps the time when the last request for a path ended, for each
+  registration. A `get` does not ask again before `refresh_ms` passed. A request for a path
+  above covers the paths below it. The hub compares the nodes that the paths name, not their
+  text ([ipc-design.md](ipc-design.md), "Paths"). A `refresh_ms` below the setting
+  `refresh_min_ms` of the hub counts as `refresh_min_ms`.
+- **Failures count too.** A request that failed also starts the interval. So an owner that
   does not answer is not asked again at each `get`.
-- **One refresh at a time.** A `get` that needs a refresh which is in flight, for the same
-  path or a path above, waits for it. It does not send a second request.
-- **Time.** A refresh has the time-out of the `get` that started it. A `get` that waits for a
-  refresh that another `get` started answers at its own time-out at the latest.
-- **Loss.** A provider that is lost fails its refreshes. A `get` whose peer is lost is
-  dropped, and its refreshes go on for the other `get`s.
+- **One request at a time.** A `get` that needs a request which is in flight, for the same
+  registration and the same path or a path above, waits for it. It does not send a second
+  request.
+- **Time.** A request has the time-out of the `get` that started it. A `get` that waits for a
+  request that another `get` started answers at its own time-out at the latest.
+- **Loss.** An owner that is lost fails its requests. A `get` whose peer is lost is
+  dropped, and its requests go on for the other `get`s.
 
 ## What it does not do
 
-- **Subscriptions do not cause a refresh** (owner, 2026-12-17). A subscriber gets the change
-  of a refresh that a `get` caused, as each other change.
-- **The local data of a peer** (`Peer::read`) does not cause a refresh. Its reads do not go
+- **Subscriptions do not cause a request** (owner, 2026-12-17). A subscriber gets the change
+  that a `get` caused, as each other change.
+- **The local data of a peer** (`Peer::read`) does not cause a request. Its reads do not go
   to the hub.
-- A refresh is for the state nodes of an owner. The configuration nodes below its path get
-  none ([write-rule-design.md](write-rule-design.md)).
+- A `get` with `content: config` causes no request in a datastore with a schema: the answer
+  would change only state.
 
 ## Remaining work
 
-- The content of now at the start of a subscription does not cause a refresh. It could, as a
+- The content of now at the start of a subscription does not cause a request. It could, as a
   `get` does.
 - The hub forgets the times of the guard when it starts again.
+- The answer after `register` does not start the interval. So a `get` right after it asks
+  the owner again.

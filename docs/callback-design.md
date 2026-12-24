@@ -52,16 +52,16 @@ callback, because each event of the request has the id. Without a callback a NUL
 | Request | Events that go to its callback | Until |
 |---|---|---|
 | each request | `YDBX_EVENT_REPLY` of the request | the reply |
-| `YDBX_REQ_REGISTER` | also `CHANGE`, `EVENT`, `STALE`, `SYNCED` and `OWNER` of the registration. For an owner: also `CALL`, `REFRESH`, `LOAD`, `LOADED`, `CHECK` and `APPLY` that name the registration (`reg`), and `CANCELLED` of a call, a check or an apply that went to this callback | the reply of a successful unregister, or a failed reply of the register |
+| `YDBX_REQ_REGISTER` | also `CHANGE`, `EVENT`, `STALE`, `SYNCED` and `OWNER` of the registration. For an owner: also `CALL`, `GET`, `LOADED`, `CHECK` and `APPLY` that name the registration (`reg`), and `CANCELLED` of a call, a check or an apply that went to this callback | the reply of a successful unregister, or a failed reply of the register |
 
-- The hub writes the registration of the owner in each call, refresh, load, check and apply. The library uses that
+- The hub writes the registration of the owner in each call, get, check and apply. The library uses that
   number, and not the path, to find the callback.
 - Two subscriptions that match one change each get the change, because the hub sends it to each
   subscription. The original libydb runs only the nearest hook. ydbx does not do that.
 - These events go to the callback of the peer: `LOST`, `CONNECTED`, `ERROR`, and the events of
   a request without a callback. A registration of the function that waits (`ydbx_register`)
   has no callback, so its events also go there.
-- If no function gets an event, `ydbx_serve` drops it. A `CALL`, a `REFRESH`, a `CHECK` or an
+- If no function gets an event, `ydbx_serve` drops it. A `CALL`, a `GET`, a `CHECK` or an
   `APPLY` that is dropped gets an error answer with the code `no_handler` ([errors.md](errors.md)), so the caller
   does not wait for the time-out. The owner chose a new code on 2026-12-17, because `denied`
   tells of a permission. An owner without a callback is not an error. A provider that only
