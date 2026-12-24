@@ -25,6 +25,7 @@ const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
   container cond {
     leaf mode { type string; }
     leaf speed { when '../mode = "fast"'; type uint32; }
+    choice link { leaf wire { type string; } leaf radio { type string; } }
   }
 }"#;
 
@@ -701,6 +702,34 @@ fn an_owner_gets_the_node_that_the_change_removes_at_another_path() {
     // an owner of a path that the change does not touch gets no request
     s.none(other);
     s.says(speed, &asked, Ok(()));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn an_owner_gets_the_node_that_another_case_of_a_choice_removes() {
+    // RFC 7950 §7.9: a node of one case removes the nodes of the other cases.
+    let (mut s, ui) = base();
+    s.ask(
+        ui,
+        Some(2),
+        edit("running", vec![merge("/cond/wire", "w0")], false),
+    );
+    s.ack_ok(ui, 2);
+    let wire = s.taker("wire", "/cond/wire", APPLY, 0);
+    s.ask(
+        ui,
+        Some(3),
+        edit("running", vec![merge("/cond/radio", "r0")], false),
+    );
+    let asked = s.asked_to(wire, "apply");
+    let gone = (
+        DeltaOp::Deleted,
+        "/d:cond/wire".to_owned(),
+        Some(v("w0")),
+        None,
+    );
+    assert_eq!(asked.entries(), vec![gone]);
+    s.says(wire, &asked, Ok(()));
     s.ack_ok(ui, 3);
 }
 
