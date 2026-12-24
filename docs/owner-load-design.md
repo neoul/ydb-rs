@@ -208,6 +208,10 @@ message: ...
   warning.
 - The subscribers get the changes, and a candidate that follows the datastore gets them
   ([candidate-design.md](candidate-design.md)).
+- Each other owner with `apply` that has a node that changed gets one `apply` with the
+  differences, after the datastore has the data. The peer of the load gets none. An error
+  in the answer changes nothing, and the hub writes a warning. An owner that only examines
+  gets no request.
 - An error in the reply, or no reply in the time, changes nothing. `loaded` has the error
   of the owner, or `timeout` after a `cancel`.
 
@@ -242,7 +246,6 @@ write first, in the hub and through a peer:
 
 The parts, in the order of the work:
 
-- The hub: `apply` to the other owners of the nodes that a `load` changes.
 - The hub: a registration without its first `load` takes no part in a change, and a change
   at its path fails with `owner_lost`.
 - The hub: a peer of a group that becomes active gets no `load`. A waiting registration

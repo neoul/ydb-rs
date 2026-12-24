@@ -21,15 +21,23 @@ struct Flight {
 #[derive(Default)]
 pub(crate) struct Loads {
     flights: HashMap<u64, Flight>,
+    /// The `apply` requests that tell another owner the change of a load: the connection
+    /// of each and the end of its time. The answer changes nothing.
+    told: HashMap<u64, (u64, Instant)>,
 }
 
 impl Loads {
     pub(crate) fn has(&self, id: u64) -> bool {
-        self.flights.contains_key(&id)
+        self.flights.contains_key(&id) || self.told.contains_key(&id)
     }
 
     pub(crate) fn deadlines(&self) -> Vec<Instant> {
-        self.flights.values().map(|f| f.deadline).collect()
+        let told = self.told.values().map(|t| t.1);
+        self.flights
+            .values()
+            .map(|f| f.deadline)
+            .chain(told)
+            .collect()
     }
 }
 
@@ -79,6 +87,17 @@ impl Hub {
         reply: Reply,
         now: Instant,
     ) {
+        if let Some(&(owner, _)) = self.loads.told.get(&reply.id) {
+            if owner != conn {
+                return;
+            }
+            self.loads.told.remove(&reply.id);
+            // the change is a fact: an error of the owner changes nothing
+            if let Err((code, message)) = &reply.result {
+                log::warn!("ydb hub: an owner refused the change of a load: {code:?} {message}");
+            }
+            return;
+        }
         if self.loads.flights[&reply.id].conn != conn {
             log::debug!("ydb hub: load {} answered by another peer", reply.id);
             return;
@@ -162,6 +181,12 @@ impl Hub {
             let value = given.get(&levels);
             list.push((EditKind::Replace, levels, value));
         }
+        // the tree before the change, if another owner applies a change at these paths
+        let touched: Vec<Vec<String>> = list.iter().map(|e| e.1.clone()).collect();
+        let applier = |c: &&owner_regs::OwnerReg| c.peer != f.peer && c.applies;
+        let takers = |p: &Vec<String>| self.owner_regs.takers(&f.datastore, p);
+        let others = touched.iter().any(|p| takers(p).iter().any(applier));
+        let old = others.then(|| store.tree().clone());
         store.syntax_only(true);
         let writer = Some((f.peer.as_str(), true));
         let applied = self.apply(out, &f.datastore, &list, writer, false, None, now);
@@ -174,6 +199,12 @@ impl Hub {
         let applied = applied.map_err(|fault| (fault.code, fault.message))?;
         if applied.changed {
             self.changed(out, &f.datastore, applied.replay, now);
+        }
+        if let Some(old) = old.filter(|_| applied.changed) {
+            let end = now + Duration::from_millis(self.cfg.txn_timeout_ms);
+            for (id, conn) in self.tell_fact(out, &f.peer, &f.datastore, &old, &touched, now) {
+                self.loads.told.insert(id, (conn, end));
+            }
         }
         Ok(warnings)
     }
@@ -189,10 +220,18 @@ impl Hub {
             let e = (Code::Timeout, "no answer to `load` in time".to_owned());
             self.tell_loaded(out, &f, Err(e), now);
         }
+        let late = |(id, t): (&u64, &(u64, Instant))| (t.1 <= now).then_some((*id, t.0));
+        let late: Vec<(u64, u64)> = self.loads.told.iter().filter_map(late).collect();
+        for (id, conn) in late {
+            self.loads.told.remove(&id);
+            let c = cancel_of(id, &self.cfg.hub_id);
+            self.send(out, conn, &c, now);
+        }
     }
 
     /// The connection `conn` closed: its loads end.
     pub(super) fn load_peer_closed(&mut self, conn: u64) {
         self.loads.flights.retain(|_, f| f.conn != conn);
+        self.loads.told.retain(|_, t| t.0 != conn);
     }
 }

@@ -285,7 +285,7 @@ fn the_time_limit_of_an_edit_and_of_a_commit_is_1_to_60000() {
 
 /// What the hub asked an owner.
 #[derive(Debug)]
-struct Asked {
+pub(super) struct Asked {
     op: &'static str,
     id: u64,
     from: String,
@@ -295,24 +295,30 @@ struct Asked {
     /// The differences of the request, with the tags of their values.
     changes: Vec<Difference>,
     /// The request takes a change back.
-    back: bool,
+    pub(super) back: bool,
 }
 
 impl Asked {
     /// The differences, each as text: the operation, the path, the old and the new value
     /// without tags.
-    fn entries(&self) -> Vec<(DeltaOp, String, Option<Value>, Option<Value>)> {
+    pub(super) fn entries(&self) -> Vec<(DeltaOp, String, Option<Value>, Option<Value>)> {
         let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
         let text = |d: &Difference| (d.op, d.path.clone(), plain(&d.old), plain(&d.new));
         self.changes.iter().map(text).collect()
     }
 }
 
-const APPLY: &[Handle] = &[Handle::Apply];
+pub(super) const APPLY: &[Handle] = &[Handle::Apply];
 
 impl Sim {
     /// A peer that owns `path` of `running` with `handles` and `priority`.
-    fn taker(&mut self, name: &str, path: &str, handles: &[Handle], priority: i64) -> u64 {
+    pub(super) fn taker(
+        &mut self,
+        name: &str,
+        path: &str,
+        handles: &[Handle],
+        priority: i64,
+    ) -> u64 {
         let (c, _) = self.join(name);
         self.own_more(c, 1, path, handles, priority);
         c
@@ -393,14 +399,14 @@ impl Sim {
 
     /// [`Sim::asked`], which must be `op`.
     #[track_caller]
-    fn asked_to(&mut self, c: u64, op: &str) -> Asked {
+    pub(super) fn asked_to(&mut self, c: u64, op: &str) -> Asked {
         let a = self.asked(c);
         assert_eq!(a.op, op, "{a:?}");
         a
     }
 
     /// The owner `c` answers `asked`.
-    fn says(&mut self, c: u64, asked: &Asked, result: Result<(), (Code, &str)>) {
+    pub(super) fn says(&mut self, c: u64, asked: &Asked, result: Result<(), (Code, &str)>) {
         let reply = Reply {
             id: asked.id,
             result: result.map(|_| None).map_err(|(c, m)| (c, m.to_owned())),

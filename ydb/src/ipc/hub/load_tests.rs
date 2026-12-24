@@ -195,3 +195,44 @@ fn a_subscriber_gets_the_changes_of_a_load() {
     assert_eq!(path, "/d:sys");
     assert_eq!(s.loaded(sysd), (None, vec![]));
 }
+
+#[test]
+fn another_owner_of_a_node_gets_apply_for_the_change_of_a_load() {
+    use crate::ipc::op::DifferenceOp as Op;
+    let (mut s, ui) = base();
+    // an owner of the same node, an owner of another path, and an owner that only examines
+    let ospfd = s.taker("ospfd", "/sys", super::txn::APPLY, 0);
+    let other = s.taker("other", "/ports", super::txn::APPLY, 0);
+    let looks = s.taker("looks", "/sys/name", &[Handle::Check], 0);
+    let (sysd, asked) = s.loader("sysd", "running", "/sys");
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r2, mtu: 1500}");
+    // the datastore has the data before the other owner answers: it is a fact
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    assert_eq!(s.now_at(ui, "running", "/sys/name"), Some(v("r2")));
+    let apply = s.asked_to(ospfd, "apply");
+    assert!(!apply.back);
+    let changed = (
+        Op::Modified,
+        "/d:sys/name".to_owned(),
+        Some(v("r1")),
+        Some(v("r2")),
+    );
+    assert_eq!(apply.entries(), [changed]);
+    s.none(other);
+    s.none(looks);
+    // an error of the other owner changes nothing, and the peer of the load is not asked
+    s.says(ospfd, &apply, Err((Code::Invalid, "no")));
+    s.none(ospfd);
+    s.none(sysd);
+    assert_eq!(s.now_at(ui, "running", "/sys/name"), Some(v("r2")));
+}
+
+#[test]
+fn a_load_that_changes_nothing_asks_no_other_owner() {
+    let (mut s, _) = base();
+    let ospfd = s.taker("ospfd", "/sys", super::txn::APPLY, 0);
+    let (sysd, asked) = s.loader("sysd", "running", "/sys");
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    s.none(ospfd);
+}

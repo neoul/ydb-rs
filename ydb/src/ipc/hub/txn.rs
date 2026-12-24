@@ -330,6 +330,72 @@ impl Hub {
         }
     }
 
+    /// Tell the owners that apply a change of `datastore` that is a fact: `peer` gave data
+    /// at the paths `touched` with a `load`, and the datastore has it. `old` is the tree
+    /// before the change. Each owner with a node that changed gets one `apply`. The result
+    /// has the id of each request and its connection. The answers change nothing
+    /// (docs/owner-load-design.md).
+    pub(super) fn tell_fact(
+        &mut self,
+        out: &mut Vec<Out>,
+        peer: &str,
+        datastore: &str,
+        old: &Node,
+        touched: &[Vec<String>],
+        now: Instant,
+    ) -> Vec<(u64, u64)> {
+        let mut regs: Vec<&owner_regs::OwnerReg> = Vec::new();
+        for p in touched {
+            for c in self.owner_regs.takers(datastore, p) {
+                let known = regs.iter().any(|r| r.peer == c.peer && r.reg == c.reg);
+                if c.peer != peer && c.applies && !known {
+                    regs.push(c);
+                }
+            }
+        }
+        let store = self.stores.get(datastore).expect("known datastore");
+        let (schema, new) = (store.schema(), store.tree());
+        let at = |p: &Vec<String>| Path::parse(&path::to_string(p)).ok();
+        let touched: Vec<Path> = touched.iter().filter_map(at).collect();
+        let mut requests = Vec::new();
+        for c in regs {
+            let Some(&conn) = self.by_peer.get(&c.peer) else {
+                continue;
+            };
+            let found = differences(schema, old, new, &c.paths, &touched);
+            if found.is_empty() {
+                continue;
+            }
+            let k = Taker {
+                conn,
+                reg: c.reg,
+                key: 0,
+                checks: false,
+                applies: true,
+                changes: found.into_iter().map(difference).collect(),
+                asked: true,
+                step: 0,
+                applied: true,
+                gone: false,
+            };
+            requests.push(k);
+        }
+        let mut sent = Vec::new();
+        for k in requests {
+            let id = self.refreshes.next_id();
+            let (hub, ms) = (&self.cfg.hub_id, self.cfg.txn_timeout_ms);
+            let m = request(id, hub, Stage::Apply, &k, datastore, ms);
+            if m.to_bytes().len() > self.frame_limit(k.conn) {
+                let reg = k.reg;
+                log::warn!("ydb hub: the change of a load is too large for registration {reg}");
+                continue;
+            }
+            self.send(out, k.conn, &m, now);
+            sent.push((id, k.conn));
+        }
+        sent
+    }
+
     /// Start the transaction of `list`, which `peer` asks for. [`Started::Yes`]: the owners
     /// are asked, and the reply to `asks` comes later. [`Started::No`]: no owner takes part,
     /// and the caller changes the datastore.
