@@ -810,3 +810,26 @@ fn without_a_schema_a_mapping_without_members_is_in_the_trees() {
     let now = ui.get("main", "/a/b").unwrap().yaml.unwrap();
     assert_eq!(json(&now), json("{e: {}, c: 1}"));
 }
+
+#[test]
+fn without_a_schema_a_member_name_with_a_colon_is_whole_in_the_trees() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let addr = format!("unix-abstract://ydb-apply-colon-{}-{n}", std::process::id());
+    let hub = Hub::at(&addr, HubOptions::default());
+    let mut ui = hub.peer("ui");
+    ui.merge("main", "/a", "{other: 1}", false).unwrap();
+    let (apply, zero) = ([Handle::Apply], Duration::ZERO);
+    let ok = |_: &IncomingChange| Ok(());
+    let owner = Owner::start_in(&addr, "o", "main", &["/a"], &apply, 0, zero, ok);
+    // the change makes a mapping with a member that has `:` in its name
+    ui.merge("main", "/a/b", "{\"x:y\": 1}", false).unwrap();
+    ui.merge("main", "/a/b/c", "2", false).unwrap();
+    let seen = owner.wait_for(2);
+    let tree = |n: usize, new: bool| {
+        let trees = seen[n].2.as_ref().unwrap();
+        let yaml = if new { &trees.new } else { &trees.old };
+        yaml.as_deref().map(json)
+    };
+    assert_eq!(tree(0, true), Some(json("a: {other: 1, b: {\"x:y\": 1}}")));
+    assert_eq!(tree(1, false), Some(json("a: {other: 1, b: {\"x:y\": 1}}")));
+}

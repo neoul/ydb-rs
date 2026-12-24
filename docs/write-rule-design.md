@@ -382,11 +382,6 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 ## Remaining work
 
-- The time of a change of a large datastore is high: about 0.8 s for one change of one leaf
-  with 1 000 entries of a list and 20 owners (release build, machine of the developer,
-  2026-12-24, the test `the_time_of_a_change_of_a_large_datastore`). The value was 0.88 s
-  before "More than one owner of a node". The cause was not measured. The hub copies the
-  whole content two times for each change and checks all of it.
 - `Peer`, libydbx and the four packages have no test with two owners of one path.
 - Two owners of one state node: the hub does not know which owner wrote a node, so the state
   of an owner that is lost has no mark while another owner has the path.

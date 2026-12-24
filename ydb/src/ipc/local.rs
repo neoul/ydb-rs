@@ -606,7 +606,13 @@ impl Local {
             match &d.new {
                 None => copy.delete(&parts),
                 Some(v) => {
-                    copy.db.put(&to_string(&parts), node_of(&bare_names(v)))?;
+                    // only a name of a datastore with a schema has the name of its module
+                    let node = if modules {
+                        node_of(&bare_names(v))
+                    } else {
+                        node_of(v)
+                    };
+                    copy.db.put(&to_string(&parts), node)?;
                 }
             }
         }
