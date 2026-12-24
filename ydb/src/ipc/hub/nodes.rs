@@ -4,6 +4,7 @@
 use super::path::{same, to_string, Seg as Pat};
 use super::tags::entry_step;
 use crate::ipc::wire::Value;
+use crate::node::Node;
 use crate::path::{Path, Seg};
 use crate::schema::{Found, SKind, SchemaSet};
 
@@ -99,6 +100,126 @@ pub(super) fn plain_matched(content: &Value, pattern: &[Pat]) -> Vec<Vec<String>
     }
     let mut found = Vec::new();
     walk(content, pattern, &mut Vec::new(), &mut found);
+    found
+}
+
+/// The level of a step of a path: `[name=e0]` for an entry, else the name.
+fn level(step: Seg) -> String {
+    if let Seg::Key(name) = step {
+        return name;
+    }
+    let text = Path::root()
+        .join(Seg::Key("x".into()))
+        .join(step)
+        .to_slash();
+    text.strip_prefix("/x").map_or(text.clone(), str::to_owned)
+}
+
+/// The members of `node`, which is at `levels`, each with its level. With `only`, the
+/// result can have only the member that this step names: this is a shorter way, and a
+/// result with more members is correct too. `None`: the content of the node has no members
+/// that a path can name.
+fn members<'n>(
+    schema: Option<&SchemaSet>,
+    levels: &[String],
+    node: &'n Node,
+    only: Option<&Seg>,
+) -> Option<Vec<(String, &'n Node)>> {
+    use crate::yang::Schema as Tag;
+    let list = matches!(node.schema(), Some(Tag::List { .. }));
+    if node.is_mapping() && !list {
+        // Without a schema, a step of a path is a member of a mapping.
+        if schema.is_none() && matches!(node.schema(), Some(Tag::LeafList { .. })) {
+            return None;
+        }
+        if let Some(Seg::Key(_)) = only {
+            let one = node.entry_at(only?);
+            return Some(one.map(|(_, seg, n)| (level(seg), n)).into_iter().collect());
+        }
+        let all = node.children().map(|(k, n)| (level(k.to_seg()), n));
+        return Some(all.collect());
+    }
+    if !node.is_branch() {
+        return None;
+    }
+    // a list or a leaf-list: the schema tells what an entry is
+    let at = Path::parse(&to_string(levels)).ok()?;
+    let Some(Found::Node(found)) = schema?.find(&at) else {
+        return None;
+    };
+    match &found.kind {
+        SKind::List { keys, .. } => {
+            let step = |entry: &Node, i: usize| {
+                let values = crate::yang::key_values(entry, keys).filter(|v| !v.is_empty());
+                match values {
+                    Some(v) => {
+                        let pair = |(k, v): (&String, &str)| (k.clone(), v.to_owned());
+                        Seg::Keys(keys.iter().zip(v).map(pair).collect())
+                    }
+                    None => Seg::Index(i),
+                }
+            };
+            if let Some((i, _, entry)) = only.and_then(|seg| node.entry_at(seg)) {
+                return Some(vec![(level(step(entry, i)), entry)]);
+            }
+            if only.is_some_and(|seg| matches!(seg, Seg::Keys(_))) && list {
+                // the list has no entry with these keys
+                return Some(Vec::new());
+            }
+            let all = node.children().enumerate();
+            Some(all.map(|(i, (_, e))| (level(step(e, i)), e)).collect())
+        }
+        SKind::LeafList { .. } => {
+            let value = |n: &'n Node| {
+                let step = Seg::Keys(vec![(".".into(), n.as_str()?.to_owned())]);
+                Some((level(step), n))
+            };
+            node.children().map(|(_, n)| value(n)).collect()
+        }
+        _ => None,
+    }
+}
+
+/// The nodes of the tree `root` that `pattern` matches and that are at the path `touched`,
+/// above it or below it, each with its path. `schema` is the schema of the datastore, if
+/// it has one. The result can have more nodes that the pattern matches: a caller that
+/// compares two trees finds no difference there (docs/transaction-design.md).
+pub(super) fn near<'n>(
+    schema: Option<&SchemaSet>,
+    root: &'n Node,
+    pattern: &[Pat],
+    touched: &[Seg],
+) -> Vec<(Vec<String>, &'n Node)> {
+    fn walk<'n>(
+        schema: Option<&SchemaSet>,
+        levels: &mut Vec<String>,
+        node: &'n Node,
+        pattern: &[Pat],
+        touched: &[Seg],
+        found: &mut Vec<(Vec<String>, &'n Node)>,
+    ) {
+        let Some((first, rest)) = pattern.split_first() else {
+            return found.push((levels.clone(), node));
+        };
+        let fits = |level: &str| match first {
+            Pat::Lit(l) => l.starts_with('[') == level.starts_with('[') && same(l, level),
+            Pat::One => true,
+            Pat::Any => false,
+        };
+        let Some(below) = members(schema, levels, node, touched.first()) else {
+            return;
+        };
+        let touched = touched.get(1..).unwrap_or_default();
+        for (level, child) in below {
+            if fits(&level) {
+                levels.push(level);
+                walk(schema, levels, child, rest, touched, found);
+                levels.pop();
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(schema, &mut Vec::new(), root, pattern, touched, &mut found);
     found
 }
 
@@ -199,6 +320,100 @@ mod tests {
         assert_eq!(found("/ifs/tag[.=b]"), ["/ifs/tag[.=b]"]);
         assert_eq!(found("/ifs/tag/*"), ["/ifs/tag[.=a]", "/ifs/tag[.=b]"]);
         assert!(found("/ifs/tag[.=c]").is_empty());
+    }
+
+    /// The nodes of the tree of the same content that `pattern` matches near `touched`, in
+    /// the order of their paths.
+    fn found_near(pattern: &str, touched: &str) -> Vec<String> {
+        use crate::ipc::hub::path::parse_path;
+        use crate::ipc::hub::store::{Backend, TreeStore};
+        use crate::ipc::op::EditKind;
+        let schema = std::sync::Arc::new(schema());
+        let mut store = TreeStore::checked("s", schema.clone(), false);
+        let content = parse(
+            "{ifs: {limit: 4, tag: [a, b], interface: [\
+               {name: e0, mtu: 1500, ospf: {area: 0}, unit: [{id: '0', vlan: 10}, {id: '1'}]}, \
+               {name: e1, unit: [{id: '0', vlan: 20}]}]}}",
+            &Default::default(),
+        )
+        .unwrap();
+        store
+            .edit(&[(EditKind::Merge, Vec::new(), Some(content))])
+            .unwrap();
+        let pattern = parse_pattern(pattern).unwrap();
+        let touched = Path::parse(&to_string(&parse_path(touched).unwrap())).unwrap();
+        let all = near(Some(&schema), store.tree(), &pattern, touched.segments());
+        let mut all: Vec<String> = all.iter().map(|(p, _)| to_string(p)).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_pattern_near_a_touched_path_gives_the_nodes_at_it_above_it_and_below_it() {
+        // above the touched path, and at it
+        let mtu = "/ifs/interface[name=e0]/mtu";
+        assert_eq!(
+            found_near("/ifs/interface[name=*]", mtu),
+            ["/ifs/interface[name=e0]"]
+        );
+        assert_eq!(found_near("/ifs/interface[name=*]/mtu", mtu), [mtu]);
+        assert_eq!(found_near("/", mtu), ["/"]);
+        assert_eq!(found_near("/ifs/interface", mtu), ["/ifs/interface"]);
+        // below the touched path: each node that the pattern matches there
+        assert_eq!(
+            found_near(
+                "/ifs/interface[name=*]/unit[id=*]/vlan",
+                "/ifs/interface[name=e0]"
+            ),
+            ["/ifs/interface[name=e0]/unit[id=0]/vlan"]
+        );
+        assert_eq!(
+            found_near("/ifs/interface[name=*]", "/ifs"),
+            ["/ifs/interface[name=e0]", "/ifs/interface[name=e1]"]
+        );
+        assert_eq!(
+            found_near("/ifs/interface[name=*]", "/"),
+            ["/ifs/interface[name=e0]", "/ifs/interface[name=e1]"]
+        );
+        // a value of a leaf-list
+        assert!(found_near("/ifs/tag[.=b]", "/ifs/tag").contains(&"/ifs/tag[.=b]".to_owned()));
+        assert!(found_near("/ifs/tag/*", "/ifs/tag[.=a]").contains(&"/ifs/tag[.=a]".to_owned()));
+    }
+
+    #[test]
+    fn a_pattern_gives_no_node_that_is_not_near_the_touched_path() {
+        let mtu = "/ifs/interface[name=e0]/mtu";
+        // another entry, another member, and a node that the tree does not have
+        assert!(found_near("/ifs/interface[name=e1]", mtu).is_empty());
+        assert!(found_near("/ifs/limit", mtu).is_empty());
+        assert!(found_near("/ifs/interface[name=*]/ospf", mtu).is_empty());
+        assert!(found_near("/ifs/interface[name=*]", "/ifs/interface[name=e9]/mtu").is_empty());
+        assert!(found_near("/ifs/interface[name=*]/mtu", "/ifs/interface[name=e1]").is_empty());
+        assert!(found_near("/other", "/").is_empty());
+    }
+
+    #[test]
+    fn without_a_schema_a_pattern_near_a_touched_path_follows_the_mappings() {
+        use crate::ipc::hub::store::{Backend, TreeStore};
+        use crate::ipc::op::EditKind;
+        let mut store = TreeStore::new("s");
+        let content = parse("{a: {b: {c: 1}, d: {c: 2}}, x: 1}", &Default::default()).unwrap();
+        store
+            .edit(&[(EditKind::Merge, Vec::new(), Some(content))])
+            .unwrap();
+        let found = |pattern: &str, touched: &str| {
+            let pattern = parse_pattern(pattern).unwrap();
+            let touched = Path::parse(touched).unwrap();
+            let all = near(None, store.tree(), &pattern, touched.segments());
+            let mut all: Vec<String> = all.iter().map(|(p, _)| to_string(p)).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(found("/a/*", "/a/b/c"), ["/a/b"]);
+        assert_eq!(found("/a/*/c", "/a"), ["/a/b/c", "/a/d/c"]);
+        assert_eq!(found("/a/b", "/a/b"), ["/a/b"]);
+        assert!(found("/a/d", "/a/b/c").is_empty());
+        assert!(found("/a/b/c/e", "/a/b").is_empty());
     }
 
     #[test]

@@ -197,8 +197,10 @@ mapping that comes or goes and a mapping that stays), `ydb/src/ipc/peer_tests.rs
 
 No message shows this to a client.
 
-1. The hub applies the entries of the request to the store, reads the new content, and takes
-   the change back (`Backend::trial`). The datastore does not change yet.
+1. The hub applies the entries of the request to the store, takes the new tree and the paths
+   that the change touched, and takes the change back (`Backend::trial`). The datastore
+   does not change yet. "The differences from the two trees" tells how the hub makes the
+   list of each owner.
 2. The hub sends `check` to all owners that handle it, at the same time. If one refuses, the
    client gets its error.
 3. The hub sends `apply` to the owners that handle it, in the order of `priority`. The owners
@@ -210,7 +212,7 @@ No message shows this to a client.
 
 | # | Point | Decision |
 |---|---|---|
-| P2 | which owners take part | each owner registration with `check` or `apply` whose content changes at its path or below it |
+| P2 | which owners take part | each owner registration with `check` or `apply` whose content changes at its path or below it. This includes a node that a delete of RFC 7950 §8.2 removes, at a path that the request does not name. |
 | P4 | the time limit | the client gives `timeout_ms`. Without it, the setting `txn_timeout_ms` of the hub applies. `Peer` waits two times the limit and 2 s for the reply, because the hub has the time once more to take a change back. |
 | P5 | the peer that sends the change owns the path | the hub does not ask it. It knows its own change, and a peer that waits for a reply cannot answer an `apply`. |
 | P6 | another change or a `lock` of the datastore during this | `in_use` |
@@ -224,39 +226,77 @@ The owner confirmed P4, P8 and P10 in words. The other points are decisions of t
 ## The cost of one change
 
 Measured on 2026-12-24 with the test `the_time_of_a_change_of_a_large_datastore` of
-`ydb/src/ipc/hub/txn_tests.rs`, in a release build: one list, 20 owners with `apply`, and a
-change of one leaf. One owner has the pattern `/ports/port[name=*]`. The time is that of the
-hub for one change, without a network.
+`ydb/src/ipc/hub/txn_tests.rs`, in a release build: one datastore with a schema, one list,
+20 owners with `apply`, and a change of one leaf. One owner has the pattern
+`/ports/port[name=*]`. The time is that of the hub for one change, without a network.
 
 | Entries of the list | Time for one change |
 |---|---|
-| 1 000 | 37 ms |
-| 10 000 | 1.7 s |
+| 1 000 | 9.3 ms |
+| 10 000 | 115 ms |
 
-The parts of the time for 1 000 entries:
+The parts of the time for 10 000 entries:
 
 | Part | Time |
 |---|---|
-| the copy of the content before the change | 0.1 to 0.3 ms |
-| the new content (`Backend::trial`) | 1.8 ms |
-| the nodes that the paths of the owners match | 3.6 ms |
-| the differences of these nodes | 20 ms |
-| the write to the datastore and the notices | 9.5 ms |
+| the copy of the tree before the change | 4 to 6 ms |
+| the entries of the request | less than 0.1 ms |
+| the check of the whole tree with the schema, in `Backend::trial` | 50 to 60 ms |
+| the list of differences of one owner | less than 0.5 ms |
+| the write to the datastore, with the check of the whole tree again | 55 to 70 ms |
 
-- Before 2026-12-24 the time for 1 000 entries was 772 ms, and a change with 10 000 entries
-  did not end in 15 minutes. The hub compared each node of a pattern with each other node
-  to find a node that two paths match. Now it compares a node only with the nodes that have
-  the same key.
-- The two copies of the content are not the cause. They take 2 ms of 37 ms.
-- The time grows faster than the number of entries. For each node of a pattern, the hub
-  looks for the node in the old and in the new content from the root, and a list is
-  searched entry by entry.
+- The list of differences does not grow with the datastore. It grows with the change.
+- The check of the whole tree with the schema is the largest part. It runs two times for
+  one change.
+- A datastore that follows this one (`commit_to`) adds its own cost. See "Remaining work".
+
+## The differences from the two trees
+
+The owner decided this on 2026-12-24: the hub compares the tree of the datastore before and
+after the change, and it starts at the paths that the change touched. The tree has a list
+as a map of its entries, so the hub finds an entry by its key.
+
+The steps for one change:
+
+1. The store keeps its tree, applies the entries and the deletes of RFC 7950 §8.2, and gives
+   the new tree and the paths that it touched (`Backend::trial`). Then the store has its
+   first tree again. A touched path is the path of an entry of the request, or the path of
+   a node that §8.2 deleted.
+2. The hub takes the owner registrations with `check` or `apply` that are at a touched
+   path, above it or below it.
+3. For each path of an owner and each touched path, the hub finds the nodes of the owner
+   that are at the touched path, above it or below it (`nodes::near`). It follows the
+   touched path with the maps of the tree. Below the end of the touched path, it looks at
+   each member that the pattern matches. It does this in the two trees.
+4. For each node that it found, the hub makes the value of the node before and after, with
+   its tags, and makes the list of differences from the two values.
+
+- A node of an owner that is not at a touched path, above one or below one does not change.
+  The hub does not look at it.
+- The nodes of one path of an owner come in the order of their paths.
+- The tests of the hub make the list a second time, from all the content of the datastore
+  as values of a message, and compare the two lists (`txn::former`). So each test of a
+  change checks that no entry is lost.
+
+My calls:
+
+- The second way of the tests stays in the code of the tests as the reference.
+- The value of a node of an owner is copied as a whole. An owner of a large container above
+  the change (`/ports` for a change of one port) costs the size of that container for
+  each change. An owner that names the entries (`/ports/port[name=*]`) costs one entry.
+- If no owner is at a path of the request and `Backend::trial` fails, the edit runs without
+  the owners and gives its error as it does without owners.
 
 ## Remaining work
 
-- For an owner with a pattern that matches each entry of a large list, the time of a change
-  grows with the square of the number of entries ("The cost of one change"). The hub can
-  take the values while it matches the pattern.
+- The check of the whole tree with the schema runs two times for one change: in
+  `Backend::trial` and in the write ("The cost of one change"). The write can take the tree
+  of `Backend::trial`. Not done.
+- After each change of a datastore that another datastore follows (`commit_to`), the hub
+  compares all the content of the two datastores. With 10 000 entries this took 855 ms for
+  one change (measured on 2026-12-24). The cost grows faster than the number of entries.
+- An owner of a container above a change gets the value of the whole container copied for
+  each change ("The differences from the two trees").
 - `Peer::trees` makes a copy of the data of the datastore that the peer keeps, for each call.
   The cost is not measured.
 - With a schema, a `get` gives a container without presence that lost its last member as
@@ -268,8 +308,7 @@ The parts of the time for 1 000 entries:
   removes it. It is not checked that `Peer::read` of `/` gives the names of a `get`.
 - The entries of one request must fit into the largest message of the owner. If they do
   not, the change fails with `bad_value`.
-- The hub looks for the nodes of each registration with paths in the old and in the new
-  content of the datastore, for each change. The cost for many registrations is not measured.
+- The cost of a change for many registrations is not measured.
 - Two registrations of one peer that match the same node each get a request.
 - The list of differences goes into the members of an `anydata` node, and of each mapping that
   the schema does not know. No tag marks them as one entry.

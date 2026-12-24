@@ -5,7 +5,7 @@ use super::*;
 use crate::ipc::op::{Difference, DifferenceOp as DeltaOp};
 use crate::ipc::op::{Handle, LostMark, OwnerState, Role as RegRole};
 
-const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
+const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
   container sys {
     leaf name { type string; }
     leaf mtu { type uint16; }
@@ -22,7 +22,11 @@ const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
     leaf-list dns { type string; }
     anydata blob;
   }
-}";
+  container cond {
+    leaf mode { type string; }
+    leaf speed { when '../mode = "fast"'; type uint32; }
+  }
+}"#;
 
 fn datastore(name: &str, schema: Option<&str>) -> Datastore {
     Datastore {
@@ -662,6 +666,42 @@ fn an_owner_gets_only_the_entries_at_its_path() {
     s.says(sys, &to_sys, Ok(()));
     s.says(id, &to_id, Ok(()));
     s.ack_ok(ui, 2);
+}
+
+#[test]
+fn an_owner_gets_the_node_that_the_change_removes_at_another_path() {
+    // RFC 7950 §8.2: a node whose `when` is false after the change goes. No entry of the
+    // request names it.
+    let (mut s, ui) = base();
+    s.ask(
+        ui,
+        Some(2),
+        edit(
+            "running",
+            vec![merge("/cond", "{mode: fast, speed: 9}")],
+            false,
+        ),
+    );
+    s.ack_ok(ui, 2);
+    let speed = s.taker("speed", "/cond/speed", APPLY, 0);
+    let other = s.taker("other", "/sys", APPLY, 0);
+    s.ask(
+        ui,
+        Some(3),
+        edit("running", vec![merge("/cond/mode", "slow")], false),
+    );
+    let asked = s.asked_to(speed, "apply");
+    let gone = (
+        DeltaOp::Deleted,
+        "/d:cond/speed".to_owned(),
+        Some(v("9")),
+        None,
+    );
+    assert_eq!(asked.entries(), vec![gone]);
+    // an owner of a path that the change does not touch gets no request
+    s.none(other);
+    s.says(speed, &asked, Ok(()));
+    s.ack_ok(ui, 3);
 }
 
 #[test]
@@ -1945,7 +1985,14 @@ fn the_time_of_a_change_of_a_large_datastore() {
     const PORTS: usize = 1_000;
     const OWNERS: usize = 20;
     const CHANGES: u64 = 20;
-    let (mut s, ui) = base_with(60_000);
+    // the time is that of the hub, without the comparison of the tests
+    super::super::txn::former::OFF.with(|off| off.set(true));
+    // one datastore: a datastore that follows `running` adds its own cost to each change
+    let mut s = sim_with(|cfg| {
+        cfg.txn_timeout_ms = 60_000;
+        cfg.datastores.retain(|d| d.name == "running");
+    });
+    let (ui, _) = s.join("ui");
     let mut ports = String::from("{port: [");
     for n in 0..PORTS {
         ports.push_str(&format!("{{name: p{n}, id: {n}}},"));

@@ -22,8 +22,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Event.back`, `Peer.trees`. Go: `Event.Back`, `Peer.Trees`. Node: `back`, `trees`. The
   input of the command of `ypeer apply` is a YAML list with `op`, `path`, `old` and `new`.
 - **A change is faster for an owner with a pattern** (docs/transaction-design.md). With an
-  owner of each entry of a list of 1 000 entries, one change takes 37 ms. Before, it took
-  772 ms.
+  owner of each entry of a list of 1 000 entries, one change takes 9 ms. Before, it took
+  772 ms. The hub compares the tree before and after the change at the paths that the
+  change touched.
 - **In a datastore without a schema, a mapping that comes or goes is one difference**
   (docs/transaction-design.md). The entry has the path of the mapping and its whole value,
   with or without members. Before, the entries were those of its leaves, and an owner got
@@ -662,6 +663,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- The hub: an owner gets `check` and `apply` for a node that a change removes at a path
+  that the request does not name (RFC 7950 §8.2, a `when` that is false or another case of
+  a `choice`). Before, the hub took the owners only from the paths of the request.
 - Go and C++: `Connect` and the constructor of `Peer` refuse a libydbx whose ABI version is
   not that of the header (`ErrFailed`, `ydbx::Failed`). Before, only Python and Node made
   this check.

@@ -74,7 +74,9 @@ fn plain(value: &Value) -> &Value {
     }
 }
 
-/// The value at `at` in `root`, with its tag. `root` is the content of a datastore.
+/// The value at `at` in `root`, with its tag. `root` is the content of a datastore. The
+/// tests use it: the hub reads the tree of the datastore (docs/transaction-design.md).
+#[cfg(test)]
 pub(crate) fn value_at<'v>(root: &'v Value, at: &Path) -> Option<&'v Value> {
     // a name of a path can have its module, and a name of the content can have it too
     let bare = |name: &str| name.rsplit_once(':').map_or(name, |(_, n)| n).to_owned();

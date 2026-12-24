@@ -34,6 +34,15 @@ pub(crate) struct Done {
     pub payload: Option<Value>,
 }
 
+/// What [`Backend::trial`] gives: the datastore as it is after the entries.
+pub(crate) struct Trial {
+    /// The tree after the entries.
+    pub tree: Node,
+    /// The paths that the entries touched: the path of each entry that changed the tree,
+    /// and the path of each node that a delete of RFC 7950 §8.2 removed.
+    pub touched: Vec<Vec<String>>,
+}
+
 /// Why an edit was not applied.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EditError {
@@ -161,15 +170,13 @@ pub(crate) trait Backend: Send {
     ) -> Result<Vec<Done>, EditError>;
     /// The content after `entries`. The datastore does not change: the entries are taken
     /// back (docs/transaction-design.md).
-    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Value, EditError>;
+    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Trial, EditError>;
+    /// The tree of the datastore.
+    fn tree(&self) -> &Node;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
     /// All the content, each text as it is.
     fn content(&self) -> Value;
-    /// All the content, for the differences that the owners get. Without a schema it has
-    /// the tags of the lists of the tree: a peer needs them to apply a difference to its
-    /// data (docs/transaction-design.md). With a schema, the schema gives the tags later.
-    fn content_for_owners(&self) -> Value;
     fn schema(&self) -> Option<&SchemaSet>;
     /// The schema, for a holder that outlives a borrow of the store.
     fn schema_shared(&self) -> Option<std::sync::Arc<SchemaSet>>;
@@ -1046,7 +1053,7 @@ impl Backend for TreeStore {
         }
     }
 
-    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Value, EditError> {
+    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Trial, EditError> {
         for (kind, path, value) in entries {
             if let (true, Some(v)) = (kind.has_payload(), value) {
                 self.refuse_state(path, v)?;
@@ -1063,18 +1070,24 @@ impl Backend for TreeStore {
                 Ok(done)
             });
         }
-        let content = r.map(|_| self.content_for_owners());
-        self.go_back(Back {
-            tree: Ok(root),
-            stale,
-            version,
-        });
-        match content {
+        // the store gets its first tree again, and the tree with the entries goes out
+        let tree = std::mem::replace(self.db.root_mut(), root);
+        self.stale = stale;
+        self.version = version;
+        match r {
             Err(EditError::Bad(m, d)) if self.checks != Checks::None => {
                 Err(EditError::Invalid(m, d))
             }
-            content => content,
+            Err(e) => Err(e),
+            Ok(done) => Ok(Trial {
+                tree,
+                touched: done.into_iter().map(|d| d.path).collect(),
+            }),
         }
+    }
+
+    fn tree(&self) -> &Node {
+        self.db.root()
     }
 
     /// Merge `value` at `path`; a write above stale paths makes them current.
@@ -1128,14 +1141,6 @@ impl Backend for TreeStore {
 
     fn content(&self) -> Value {
         value_of(self.db.root())
-    }
-
-    fn content_for_owners(&self) -> Value {
-        let content = self.content();
-        match self.db.schema() {
-            Some(_) => content,
-            None => with_tags(self.db.root(), &content),
-        }
     }
 
     fn schema(&self) -> Option<&SchemaSet> {
