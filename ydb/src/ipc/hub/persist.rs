@@ -188,6 +188,11 @@ impl Saved {
         Ok((saved, Loaded { snapshot, lines }))
     }
 
+    /// The directory of the files.
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// From now on, the thread that reads the jobs of `later` writes the files.
     pub(super) fn save_later(&mut self, later: Later) {
         self.later = Some(later);

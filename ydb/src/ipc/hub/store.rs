@@ -182,6 +182,8 @@ pub(crate) trait Backend: Send {
     /// tree. `None`: the datastore changed after the trial, and nothing is done
     /// (docs/transaction-design.md).
     fn adopt(&mut self, trial: Trial, entries: &[Entry]) -> Option<Result<Vec<Done>, EditError>>;
+    /// The directory of the saved data, if the datastore has one.
+    fn saved_dir(&self) -> Option<std::path::PathBuf>;
     /// A store without data and with the schema of this one. It checks the names, the
     /// types and the keys of each written value (docs/owner-load-design.md).
     fn empty(&self) -> Box<dyn Backend>;
@@ -1129,6 +1131,10 @@ impl Backend for TreeStore {
                 writes,
             }),
         }
+    }
+
+    fn saved_dir(&self) -> Option<std::path::PathBuf> {
+        self.saved.as_ref().map(|s| s.dir().to_owned())
     }
 
     fn empty(&self) -> Box<dyn Backend> {

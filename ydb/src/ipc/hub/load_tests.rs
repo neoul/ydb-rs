@@ -236,3 +236,197 @@ fn a_load_that_changes_nothing_asks_no_other_owner() {
     assert_eq!(s.loaded(sysd), (None, vec![]));
     s.none(ospfd);
 }
+
+#[test]
+fn before_its_first_load_a_registration_closes_its_path() {
+    let (mut s, ui) = base();
+    let (sysd, asked) = s.loader("sysd", "running", "/sys");
+    // a change at the path of the owner, and a change above it
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    assert_eq!(response_code(s.take(ui)), (2, Code::OwnerLost));
+    s.put(ui, 3, "running", "/", "{sys: {mtu: 9000}}");
+    assert_eq!(response_code(s.take(ui)), (3, Code::OwnerLost));
+    // a change at another path works, and the owner writes its own data
+    s.put(ui, 4, "running", "/ports", "{port: [{name: e0}]}");
+    s.ack_ok(ui, 4);
+    s.put(sysd, 5, "running", "/sys/mtu", "1400");
+    s.ack_ok(sysd, 5);
+    // a commit that changes the path is refused too
+    s.put(ui, 6, "candidate", "/sys/mtu", "9000");
+    s.ack_ok(ui, 6);
+    let commit = Operation::Commit {
+        datastore: "candidate".into(),
+        timeout_ms: None,
+    };
+    s.ask(ui, Some(7), commit);
+    assert_eq!(response_code(s.take(ui)), (7, Code::OwnerLost));
+    // after the load, the owner takes part in a change
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    s.put(ui, 8, "running", "/sys/mtu", "9000");
+    let apply = s.asked_to(sysd, "apply");
+    s.says(sysd, &apply, Ok(()));
+    s.ack_ok(ui, 8);
+}
+
+#[test]
+fn a_load_that_failed_keeps_the_path_closed() {
+    let (mut s, ui) = base();
+    let (sysd, asked) = s.loader("sysd", "running", "/sys");
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {mtu: many}");
+    assert_eq!(s.loaded(sysd).0, Some(Code::Invalid));
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    assert_eq!(response_code(s.take(ui)), (2, Code::OwnerLost));
+    // the registration ends: the path is open again
+    s.ask(sysd, Some(3), Operation::Unregister { reg: 7 });
+    s.ack_ok(sysd, 3);
+    s.put(ui, 4, "running", "/sys/mtu", "9000");
+    s.ack_ok(ui, 4);
+}
+
+#[test]
+fn a_peer_of_a_group_gets_the_load_when_it_becomes_active() {
+    let (mut s, _) = base();
+    let copy = || {
+        let mut op = owner(7, "running", "/sys", LOAD);
+        if let Operation::Register { group, .. } = &mut op {
+            *group = Some("sys".into());
+        }
+        op
+    };
+    let (first, _) = s.join("first");
+    s.ask(first, Some(1), copy());
+    s.ack_ok(first, 1);
+    s.load(first);
+    // the second peer of the group waits: no load
+    let (second, _) = s.join("second");
+    s.ask(second, Some(1), copy());
+    let waits = |m: Message, state: OwnerState| matches!(m, Message::Notify { notice: Notice::Owner { state: s, .. }, .. } if s == state);
+    assert!(waits(s.take(second), OwnerState::Waiting));
+    s.ack_ok(second, 1);
+    s.none(second);
+    // the first peer goes: the second one is active and gets the load
+    s.closed_conn(first);
+    assert!(waits(s.take(second), OwnerState::First));
+    let asked = s.load(second);
+    assert_eq!(asked.2, 7);
+    s.none(second);
+}
+
+/// A hub with `mtu: 1500` in `running`, the client `ui`, and the owner `sysd` of `/sys`
+/// that gave its data.
+fn with_owner() -> (Sim, u64, u64) {
+    let (mut s, ui) = base();
+    let (sysd, asked) = s.loader("sysd", "running", "/sys");
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    (s, ui, sysd)
+}
+
+#[test]
+fn a_lost_owner_closes_its_path_until_a_peer_with_its_name_gives_its_data() {
+    let (mut s, ui, sysd) = with_owner();
+    s.closed_conn(sysd);
+    // a read works, and a change at the path does not
+    assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    assert_eq!(response_code(s.take(ui)), (2, Code::OwnerLost));
+    s.put(ui, 3, "running", "/ports", "{port: [{name: e0}]}");
+    s.ack_ok(ui, 3);
+    // a peer with another name does not open the path
+    let other = s.taker("other", "/sys/name", super::txn::APPLY, 0);
+    s.put(ui, 4, "running", "/sys/mtu", "9000");
+    assert_eq!(response_code(s.take(ui)), (4, Code::OwnerLost));
+    s.closed_conn(other);
+    // the owner is there again: the path opens with its data
+    let (sysd, asked) = s.loader("sysd", "running", "/sys");
+    s.put(ui, 5, "running", "/sys/mtu", "9000");
+    assert_eq!(response_code(s.take(ui)), (5, Code::OwnerLost));
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1400}");
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    s.put(ui, 6, "running", "/sys/mtu", "9000");
+    let apply = s.asked_to(sysd, "apply");
+    s.says(sysd, &apply, Ok(()));
+    s.ack_ok(ui, 6);
+}
+
+#[test]
+fn an_owner_that_ends_its_registration_leaves_its_path_open() {
+    let (mut s, ui, sysd) = with_owner();
+    s.ask(sysd, Some(3), Operation::Unregister { reg: 7 });
+    s.ack_ok(sysd, 3);
+    s.closed_conn(sysd);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn a_hub_that_starts_again_keeps_the_path_of_an_owner_closed() {
+    let dir = std::env::temp_dir().join(format!("ydb-hub-load-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = || {
+        let mut s = super::txn::sim_saved(|_| {}, Some(dir.clone()));
+        let (ui, _) = s.join("ui");
+        (s, ui)
+    };
+    let (mut s, ui) = start();
+    let (sysd, asked) = s.loader("sysd", "running", "/sys");
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    let (portd, asked) = s.loader("portd", "running", "/ports");
+    s.answer_with(portd, &asked.0, asked.1, "");
+    assert_eq!(s.loaded(portd), (None, vec![]));
+    // this owner ends its registration: the new hub does not wait for it
+    s.ask(portd, Some(3), Operation::Unregister { reg: 7 });
+    s.ack_ok(portd, 3);
+    drop(s);
+    // the new hub has the data, and no owner
+    let (mut s, ui2) = start();
+    assert_eq!(ui, ui2);
+    assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    assert_eq!(response_code(s.take(ui)), (2, Code::OwnerLost));
+    s.put(ui, 3, "running", "/ports", "{port: [{name: e0}]}");
+    s.ack_ok(ui, 3);
+    let (sysd, asked) = s.loader("sysd", "running", "/sys");
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    s.put(ui, 4, "running", "/sys/mtu", "9000");
+    let apply = s.asked_to(sysd, "apply");
+    s.says(sysd, &apply, Ok(()));
+    s.ack_ok(ui, 4);
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_lost_owner_of_a_group_with_another_peer_leaves_the_path_open() {
+    let (mut s, ui) = base();
+    let copy = || {
+        let mut op = owner(7, "running", "/sys", LOAD);
+        if let Operation::Register { group, .. } = &mut op {
+            *group = Some("sys".into());
+        }
+        op
+    };
+    let (first, _) = s.join("first");
+    s.ask(first, Some(1), copy());
+    s.ack_ok(first, 1);
+    let asked = s.load(first);
+    s.answer_with(first, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+    assert_eq!(s.loaded(first), (None, vec![]));
+    let (second, _) = s.join("second");
+    s.ask(second, Some(1), copy());
+    s.take(second);
+    s.ack_ok(second, 1);
+    // the first peer goes, and the second one gives its data: the path is open
+    s.closed_conn(first);
+    s.take(second);
+    let asked = s.load(second);
+    s.answer_with(second, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+    assert_eq!(s.loaded(second), (None, vec![]));
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let apply = s.asked_to(second, "apply");
+    s.says(second, &apply, Ok(()));
+    s.ack_ok(ui, 2);
+}

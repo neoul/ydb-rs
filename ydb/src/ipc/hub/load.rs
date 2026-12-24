@@ -31,6 +31,13 @@ impl Loads {
         self.flights.contains_key(&id) || self.told.contains_key(&id)
     }
 
+    /// If the registration `reg` of the connection `conn` has a load without an answer.
+    pub(crate) fn asked(&self, conn: u64, reg: u64) -> bool {
+        self.flights
+            .values()
+            .any(|f| f.conn == conn && f.reg == reg)
+    }
+
     pub(crate) fn deadlines(&self) -> Vec<Instant> {
         let told = self.told.values().map(|t| t.1);
         self.flights
@@ -197,6 +204,7 @@ impl Hub {
             Err(e) => vec![write::refused(e).message],
         };
         let applied = applied.map_err(|fault| (fault.code, fault.message))?;
+        self.owner_regs.set_loaded(&f.peer, f.reg);
         if applied.changed {
             self.changed(out, &f.datastore, applied.replay, now);
         }
@@ -207,6 +215,28 @@ impl Hub {
             }
         }
         Ok(warnings)
+    }
+
+    /// Refuse a change of `list` by `peer` at the path of an owner registration that did
+    /// not give its first load: the hub does not have the data of that owner.
+    pub(super) fn loaded_for(
+        &self,
+        peer: &str,
+        datastore: &str,
+        list: &[Entry],
+    ) -> Result<(), Fault> {
+        for e in list {
+            let at = || self.shown(datastore, &e.1);
+            if let Some(name) = self.away_at(datastore, &e.1) {
+                let m = format!("the owner `{name}` at `{}` is lost", at());
+                return Err((Code::OwnerLost, m).into());
+            }
+            if self.owner_regs.not_loaded(peer, datastore, &e.1) {
+                let m = format!("the owner at `{}` did not give its data", at());
+                return Err((Code::OwnerLost, m).into());
+            }
+        }
+        Ok(())
     }
 
     /// Time passed: end the loads whose time is over.

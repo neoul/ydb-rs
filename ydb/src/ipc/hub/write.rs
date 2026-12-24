@@ -149,6 +149,7 @@ impl Hub {
         let writer = Some((peer, ignore));
         let mut trial = None;
         if open {
+            self.loaded_for(peer, datastore, &list)?;
             self.txn_free(datastore)?;
             let then = txn::After::Edit { before, ignore };
             match self.txn_start(out, asks, peer, datastore, &list, then, now)? {

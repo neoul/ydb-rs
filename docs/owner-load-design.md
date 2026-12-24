@@ -93,19 +93,25 @@ error.
 
 ## A lost owner
 
-- The hub keeps the list of the owner registrations: datastore, paths, name of the peer and
-  group. A datastore with `persist` saves the list with its data
+- The hub keeps the list of the owner registrations with `load`: datastore, paths, name of
+  the peer and group. A datastore with `persist` saves the list with its data
   ([persist-design.md](persist-design.md)). A hub that starts again reads the list. A path
   of the list has no owner then, so a change of configuration at it fails with
   `owner_lost` until its owner registers again. The saved state is stale until the `load`.
+- When the connection of an owner ends without `unregister`, its paths stay in the list.
+  An `edit` or a `commit` that changes configuration at such a path, above it or below it
+  fails with `owner_lost`. A `get` works. An owner of another registration writes its own
+  state there.
+- The owner is there again when a peer with the same name, or of the same group, registers
+  one of the paths as an owner. The path opens after the first `load` of that registration.
 - An entry leaves the list only with `unregister`. A program that is gone for good needs a
   request of an administrator that removes its entry. Without it, the path stays closed.
 - A datastore without `persist` has no saved list. After a start of the hub, its paths are
   open until an owner registers.
 - If another peer of the group takes over, the path has an owner, and nothing fails
   ([write-rule-design.md](write-rule-design.md), "Groups").
-- The marks `stale`, `remove` and `keep` of `on_lost` stay for the state. The mark `refuse`
-  goes away: it is the rule now.
+- The marks `stale`, `remove` and `keep` of `on_lost` stay for the state. `on_lost` has no
+  mark `refuse`: it is the rule.
 
 ## A datastore without a schema
 
@@ -214,6 +220,12 @@ message: ...
   gets no request.
 - An error in the reply, or no reply in the time, changes nothing. `loaded` has the error
   of the owner, or `timeout` after a `cancel`.
+- Until the hub has the data of the first `load` of a registration, a change of another
+  peer at its path, above it or below it fails with `owner_lost`. This applies to `edit`
+  and to `commit`. The owner itself writes. After a `load` that failed, the path stays
+  closed until the registration ends.
+- A registration of a group that waits gets no `load`. It gets the `load` when it becomes
+  active, after the notice `owner`.
 
 My calls:
 
@@ -246,15 +258,15 @@ write first, in the hub and through a peer:
 
 The parts, in the order of the work:
 
-- The hub: a registration without its first `load` takes no part in a change, and a change
-  at its path fails with `owner_lost`.
-- The hub: a peer of a group that becomes active gets no `load`. A waiting registration
-  gets none.
+- After a `load` that failed, the hub does not ask again. The owner must end the
+  registration and register again.
 - The hub gives only the first error of the check of the whole datastore as a warning.
 - The hub: `load` and `apply` are necessary for each owner registration. Now `load` is an
   entry of `handles`, and an owner without `apply` registers.
-- The hub: `owner_lost` for a change at the path of a lost owner, and the list of the
-  owner registrations in the saved data.
+- A lost owner closes its path only if its registration has `load`. This changes when
+  `load` is necessary for each owner.
+- The hub writes the list of the owners in its own thread, without `fdatasync`, also with
+  the option `persist_thread`. If the write fails, the hub writes a log line and goes on.
 - The hub: the saved copy and the change that puts it in.
 - A request that removes the list entry of a program that is gone. Its form is not decided.
 - `Peer`: `load`, no write of the local tree at the restore, and no `RestorePart::Data`

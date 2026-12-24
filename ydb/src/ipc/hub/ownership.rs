@@ -108,7 +108,17 @@ impl Hub {
                 state: t.state,
             };
             let reg = t.reg;
+            let first = t.state == OwnerState::First;
             self.send(out, conn, &Message::Notify { reg, notice }, now);
+            // a registration that becomes active gives its data (docs/owner-load-design.md)
+            let waits_for_load = |c: &owner_regs::OwnerReg| c.loads && !c.loaded;
+            let load = self
+                .owner_regs
+                .registered(&t.peer, reg)
+                .is_some_and(waits_for_load);
+            if first && load && !self.loads.asked(conn, reg) {
+                self.ask_load(out, conn, &t.peer, reg, now);
+            }
         }
     }
 
@@ -123,6 +133,9 @@ impl Hub {
         let none = || (Code::BadValue, format!("no registration {reg}"));
         let c = self.owner_regs.remove(peer, reg).ok_or_else(none)?;
         let told = self.leaves(peer, c.group.iter().cloned());
+        if c.loads {
+            self.save_owners(&c.datastore);
+        }
         self.released(out, vec![c], now);
         Ok(told)
     }

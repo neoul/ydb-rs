@@ -66,6 +66,9 @@ pub(crate) struct OwnerReg {
     pub applies: bool,
     /// The owner gives its data when the hub asks (docs/owner-load-design.md).
     pub loads: bool,
+    /// The hub has the data of the first load of the registration, or the registration
+    /// has no `load`.
+    pub loaded: bool,
     /// The peer is not the active peer of its group. The registration does nothing until
     /// the peer is active (docs/write-rule-design.md).
     pub(crate) waits: bool,
@@ -369,6 +372,22 @@ impl OwnerRegs {
         zones
     }
 
+    /// An owner registration of another peer than `peer` that is at `path`, above it or
+    /// below it, and that did not give its first load (docs/owner-load-design.md).
+    pub(crate) fn not_loaded(&self, peer: &str, datastore: &str, path: &[String]) -> bool {
+        let near = |c: &OwnerReg| c.paths.iter().any(|p| relevant(p, path));
+        let open = |c: &&OwnerReg| c.datastore == datastore && c.peer != peer && !c.waits;
+        self.list.iter().filter(open).any(|c| !c.loaded && near(c))
+    }
+
+    /// The hub has the data of the first load of the registration `reg` of `peer`.
+    pub(crate) fn set_loaded(&mut self, peer: &str, reg: u64) {
+        let of = |c: &&mut OwnerReg| c.peer == peer && c.reg == reg;
+        if let Some(c) = self.list.iter_mut().find(of) {
+            c.loaded = true;
+        }
+    }
+
     /// The owner registrations with a path that can match a node below `path`.
     pub(crate) fn below(&self, datastore: &str, path: &[String]) -> Vec<&OwnerReg> {
         let of = self.list.iter().filter(|c| c.datastore == datastore);
@@ -415,6 +434,7 @@ mod tests {
             checks: false,
             applies: prio == 7,
             loads: false,
+            loaded: true,
             waits: false,
             seq: 0,
         });

@@ -105,6 +105,7 @@ impl Hub {
                 checks: handles.contains(&Handle::Check),
                 applies: handles.contains(&Handle::Apply),
                 loads: handles.contains(&Handle::Load),
+                loaded: !handles.contains(&Handle::Load),
                 waits: false,
                 seq: 0,
             };
@@ -115,9 +116,12 @@ impl Hub {
             Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
         };
         let mut load = false;
+        // a registration with `load` is in the list of the owners of the datastore
+        let mut listed = None;
         if let Some(mut owner_reg) = owner_reg {
             owner_reg.waits = self.joins(group.as_deref(), peer);
             load = owner_reg.loads && !owner_reg.waits;
+            listed = owner_reg.loads.then(|| owner_reg.texts.clone());
             let told = match self.add_owner(owner_reg) {
                 Ok(told) => told,
                 Err(e) => {
@@ -141,6 +145,15 @@ impl Hub {
                 };
                 self.subscribe(out, id, sub, options, now);
             }
+        }
+        if let Some(texts) = listed {
+            let name = self
+                .dir
+                .get(peer)
+                .map(|r| r.name.clone())
+                .unwrap_or_default();
+            self.came_back(&name, &datastore, group.as_deref(), &texts);
+            self.save_owners(&datastore);
         }
         // the request comes after the reply to the registration
         if load {

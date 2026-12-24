@@ -5,6 +5,7 @@
 //! no I/O, so every rule is tested without sockets; [`server`] connects it to
 //! the transport.
 
+mod away;
 mod candidate;
 mod canon;
 mod config;
@@ -182,6 +183,8 @@ pub(crate) struct Hub {
     refreshes: refresh::Refreshes,
     /// The loads that an owner did not answer yet (docs/owner-load-design.md).
     loads: load::Loads,
+    /// The paths of the owners that are lost (docs/owner-load-design.md).
+    away: Vec<away::Away>,
     /// The changes that the owners examine and apply now (docs/transaction-design.md).
     txns: txn::Txns,
 }
@@ -316,9 +319,11 @@ impl Hub {
             lazy: false,
             refreshes: refresh::Refreshes::default(),
             loads: load::Loads::default(),
+            away: Vec::new(),
             txns: txn::Txns::default(),
         };
         hub.fill_candidates()?;
+        hub.read_owners()?;
         Ok(hub)
     }
 
@@ -792,7 +797,7 @@ impl Hub {
             return out;
         };
         self.by_peer.remove(&peer);
-        self.dir.remove(&peer);
+        let name = self.dir.remove(&peer).map(|r| r.name);
         self.subs.remove_conn(conn);
         for datastore in self.unlock_all(&peer) {
             self.drop_changes(&mut out, &datastore, now);
@@ -816,6 +821,7 @@ impl Hub {
         let owner_regs = self.owner_regs.remove_peer(&peer);
         let groups: Vec<String> = owner_regs.iter().filter_map(|c| c.group.clone()).collect();
         let started = self.leaves(&peer, groups.into_iter());
+        self.went_away(name.as_deref().unwrap_or_default(), &owner_regs);
         self.released(&mut out, owner_regs, now);
         self.tell_owners(&mut out, started, now);
         out

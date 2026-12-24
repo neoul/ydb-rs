@@ -47,7 +47,10 @@ pub(super) fn sim_with(change: impl FnOnce(&mut HubConfig)) -> Sim {
 }
 
 /// [`sim_with`], and with `save` the hub keeps `running` in that directory.
-fn sim_saved(change: impl FnOnce(&mut HubConfig), save: Option<std::path::PathBuf>) -> Sim {
+pub(super) fn sim_saved(
+    change: impl FnOnce(&mut HubConfig),
+    save: Option<std::path::PathBuf>,
+) -> Sim {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("ydb-hub-txn-{}-{n}", std::process::id()));

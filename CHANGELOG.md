@@ -85,6 +85,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   it gives an error of the check of the whole datastore as a warning in the notice
   `loaded`. Each other owner with `apply` at a node that changed gets an `apply` with the
   differences. `Peer`, libydbx and the packages do not have `load` yet.
+- A change of configuration at the path of an owner with `load` fails with `owner_lost`
+  before the first `load`, and after the connection of the owner ended without
+  `unregister`. A datastore with saved data keeps the list of these owners in `owners.yaml`,
+  so the paths stay closed after a start of the hub. A peer of a group gets its `load` when
+  it becomes active (`docs/owner-load-design.md`).
 - **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An
   owner with `check` or `apply` in `handles` takes the changes of the other peers at its
   paths: each peer writes there, and the owner examines and applies the change. Before, the
