@@ -1188,3 +1188,27 @@ fn ypeer_get_gives_the_configuration_or_the_state() {
     assert!(!o.status.success());
     assert!(err(&o).contains("bad_value"), "{}", err(&o));
 }
+
+#[test]
+fn ypeer_apply_with_load_gives_the_output_of_its_command_to_the_hub() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let a = applier(&d, &["--load", "echo 'sys: {level: 7}'", "/sys", "true"]);
+    assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "7");
+    // the owner takes part in a change after its load
+    let o = peer(&d, &["merge", "/sys/level", "8"]);
+    assert!(o.status.success(), "{}", err(&o));
+    stop(a);
+}
+
+#[test]
+fn ypeer_apply_with_a_load_command_that_fails_keeps_the_path_closed() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let a = applier(&d, &["--load", "exit 3", "/sys", "true"]);
+    assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "");
+    let o = peer(&d, &["merge", "/sys/level", "8"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("owner_lost"), "{}", err(&o));
+    stop(a);
+}

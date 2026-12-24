@@ -273,6 +273,7 @@ message: ...
 - The copy that an owner keeps of its data comes from the hub, as each change does
   ([local-data-design.md](local-data-design.md)). So the copy has the data of the `load`
   after the hub took it.
+- `ypeer apply --load COMMAND` answers a `load` with the output of the command.
 - A `Peer` that connects again does not write the data of an owner registration with
   `load`. The hub asks for it ([reconnect-design.md](reconnect-design.md)).
 
@@ -333,7 +334,6 @@ The parts, in the order of the work:
   necessary ([reconnect-design.md](reconnect-design.md)).
 - libydbx and the four packages: `apply` and `load` as necessary parts of an owner
   registration.
-- `ypeer` has no command that answers a `load`.
 - The callback functions of the libraries (`ydbx_serve`, `Peer::serve`) give a `load` to
   the function of the registration. No library answers a `load` itself.
 - `ypeer` and ydb-netconf: the error `owner_lost` of an edit.

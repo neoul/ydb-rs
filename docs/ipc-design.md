@@ -567,7 +567,9 @@ keeps ([transaction-design.md](transaction-design.md), "One tree for an owner").
 
 `ypeer apply PATH... COMMAND [--check COMMAND]` runs a command for each request. The last
 argument is the command, and each argument before it is a path. The input of the command is a
-YAML list with `op`, `path`, `old` and `new` for each difference, without tags.
+YAML list with `op`, `path`, `old` and `new` for each difference, without tags. With
+`--load COMMAND`, the owner answers a `load` of the hub with the output of that command
+([owner-load-design.md](owner-load-design.md)).
 
 ## Ownership
 

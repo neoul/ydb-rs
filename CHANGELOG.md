@@ -103,6 +103,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   the new members `warnings` and `warning_count` at its end. A peer that connects again
   does not write the data of an owner registration with `load`
   (`docs/owner-load-design.md`).
+- `ypeer apply --load COMMAND`: the owner answers a `load` of the hub with the output of
+  the command.
 - **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An
   owner with `check` or `apply` in `handles` takes the changes of the other peers at its
   paths: each peer writes there, and the owner examines and applies the change. Before, the
