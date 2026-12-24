@@ -133,6 +133,80 @@ of now of a subscription can come before `Connected` or after it.
   `Synced`. A subscription without it gives nothing. It missed the changes of the time
   without a connection.
 
+## The result of the restore
+
+Decided by the owner on 2026-12-24. Not built: see "Remaining work". The other sections
+tell how the peer works now.
+
+The event `Connected` tells the program that the peer has its state of before the loss
+again. If one part of the restore fails, the program cannot do its work: it is not the
+owner, or the hub does not have its data, or it gets no changes. So `Connected` comes only
+if each restore request has the reply `ok`.
+
+| Result of the restore | Event |
+|---|---|
+| each restore request has the reply `ok` | `Connected` |
+| one or more requests failed | `RestoreFailed`, with the list of the failures. No `Connected` comes. |
+| the connection ended again during the restore | none. The peer tries again later, as now. |
+
+After `RestoreFailed` the connection works: `Peer::connected()` is `true`, and each request
+goes to the hub. The program decides what to do. It can write its data again, register
+again, or stop. A program that only waits for `Connected` does not continue, so it cannot
+do its work with a part of its state.
+
+One entry of the list is one failure:
+
+| Member | Meaning |
+|---|---|
+| `part` | `registration`: the hub refused a registration. `data`: the hub refused the data of an owner registration. |
+| `reg` | the number of the registration |
+| `datastore`, `path` | those of the registration |
+| `code`, `message` | the error of the hub. `timeout` if no reply came in 10 s. The error of the peer if the request is larger than `max_frame`, and the peer did not send it. |
+
+What the peer keeps after a failure does not change:
+
+- After a refused registration, the peer removes the record of the registration and the
+  data that it holds for it. A later loss does not restore it.
+- After refused data, the peer keeps the registration. The changes of that registration
+  from the time without a connection are lost.
+
+Not a failure:
+
+- A registration of a group that waits because another peer of the group is active
+  ([write-rule-design.md](write-rule-design.md), "Groups"). Its reply is `ok`. The hub
+  drops the data that the peer writes again, by the rule of the group. The program gets
+  `Owner` with the state `waiting` before `Connected`, as now.
+- The data of another provider below the path of an owner registration. The hub drops those
+  parts and applies the rest ("Restore", step 2).
+
+Why the hub does not change: the hub drops all the data of an owner registration only if
+the registration was refused or waits. The peer knows the two cases from the reply to the
+registration and from the notice `owner`.
+
+My calls:
+
+- The name of the event is `RestoreFailed`.
+- The event `Error` for a failure of the restore goes away. The list of `RestoreFailed` has
+  the same facts, and one failure has one place.
+- The wait between two tries goes back to 100 ms after `RestoreFailed` too. The connection
+  works.
+- The content of now of a subscription can come before `RestoreFailed` or after it, as with
+  `Connected`.
+- In C, the event is `YDBX_EVENT_RESTORE_FAILED` with the number of the failures and an
+  array of them. `YDBX_ABI_VERSION` changes. Each package gets the event with the list.
+
+Tests to write first, with the hub of `ydb/src/ipc/peer_tests.rs` that the test controls:
+
+- each restore request `ok`: `Connected`, no `RestoreFailed`,
+- a refused registration: `RestoreFailed` with one `registration` entry, no `Connected`, no
+  `Error`, and a request after it goes to the hub,
+- refused data: one `data` entry, and the registration stays,
+- no reply in 10 s: an entry with `timeout`,
+- data larger than `max_frame`: an entry, and the other parts are restored,
+- two failures: one event with two entries,
+- a registration of a group that waits: `Connected`,
+- the connection ends during the restore: no event, and the next try gives the result.
+
 ## Writes while the connection is lost
 
 An `edit` (and `merge`, `delete`, `remove`) is applied to the local tree, and the function
@@ -215,6 +289,8 @@ package has a test of the call that is cancelled at the loss.
 
 ## Remaining work
 
+- "The result of the restore" is not built. Now the program gets `Connected` when each
+  restore request has a reply, also a refusal, and an `Error` event for each refusal.
 - Not tested: a real network. The TCP tests use the loopback address, where a try to
   connect fails at once. A loss while the peer reads the content of now again.
 - The CLI `ypeer` has no option for it.
