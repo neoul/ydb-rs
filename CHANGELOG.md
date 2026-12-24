@@ -10,6 +10,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- `ypeer serve PATH...` takes more than one path, and each path can be a pattern. The
+  answer to a call is the option `--reply YAML`, not the argument after the path. An
+  argument that does not start with `/` is an error. `ypeer provide` refuses more than one
+  path.
 - **Each owner answers `load` and `apply`** (docs/owner-load-design.md), ABI 16. `handles`
   of `register` names only `call`, `refresh` and `check`. An entry `apply` or `load` is the
   session error `bad_request`. Each owner registration gets `load` after `register`, and

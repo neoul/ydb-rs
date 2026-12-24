@@ -212,9 +212,11 @@ fn request_and_serve() {
             &d.sock(),
             "serve",
             "/svc",
+            "/tool",
+            "--reply",
             "state: reset",
             "-c",
-            "2",
+            "3",
         ])
         .stdout(Stdio::piped())
         .spawn()
@@ -222,12 +224,52 @@ fn request_and_serve() {
     std::thread::sleep(Duration::from_millis(500));
     let o = peer(&d, &["call", "/svc/reset", "kind: hard"]);
     assert!(out(&o).contains("state: reset"), "{} {}", out(&o), err(&o));
-    // without a reply text the server echoes the payload
+    // each PATH has the owner
+    let o = peer(&d, &["call", "/tool/run"]);
+    assert!(out(&o).contains("state: reset"), "{} {}", out(&o), err(&o));
     let o = peer(&d, &["call", "/svc/x", "a: 1"]);
     assert!(o.status.success());
     let o = s.wait_with_output().unwrap();
     let t = String::from_utf8_lossy(&o.stdout);
-    assert_eq!(t.matches("call ").count(), 2, "{t}");
+    assert_eq!(t.matches("call ").count(), 3, "{t}");
+}
+
+#[test]
+fn serve_without_the_option_reply_gives_the_payload_back() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let s = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "serve", "/svc", "-c", "1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let o = peer(&d, &["call", "/svc/x", "a: 1"]);
+    assert!(out(&o).contains("a: 1"), "{} {}", out(&o), err(&o));
+    let _ = s.wait_with_output().unwrap();
+}
+
+#[test]
+fn an_argument_that_is_not_a_path_is_refused_where_a_path_goes() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    // the reply of `serve` is an option, so a text after the path is an error
+    let o = peer(&d, &["serve", "/svc", "state: reset"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("--reply"), "{}", err(&o));
+    let o = peer(&d, &["serve"]);
+    assert!(err(&o).contains("PATH"), "{}", err(&o));
+    // `provide` has one path and one command
+    let o = peer(&d, &["provide", "/a", "/b", "true"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("one PATH"), "{}", err(&o));
+    // nothing is registered
+    let o = peer(&d, &["find"]);
+    assert!(
+        !out(&o).contains("/svc") && !out(&o).contains("/a"),
+        "{}",
+        out(&o)
+    );
 }
 
 #[test]

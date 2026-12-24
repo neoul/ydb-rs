@@ -259,7 +259,7 @@ export YDB_HUB=unix:///run/ydb.sock                 # 또는 ypeer --addr ...
 ypeer merge /system/fan 'speed: 10'                 # owner로 등록한 뒤 쓰기 (접속이 끊겨도 data를 남김)
 ypeer get /system/fan
 ypeer watch '/system/**'                         # 현재 내용, synced, 이후 변경
-ypeer serve /svc 'state: reset' &                # /svc의 owner로 등록하고 호출에 답함
+ypeer serve /svc --reply 'state: reset' &        # /svc의 owner로 등록하고 호출에 답함 (path는 여러 개 가능)
 ypeer call /svc/reset 'kind: hard'               # 소유자에게 동작 요청
 ypeer provide /stats 'cat /tmp/stats.yaml' &     # get 때 command를 실행해 최신 값을 씀 (docs/pull-read-design.md)
 yhub --schema dev=a.yang,b.yang --yang-path DIR -D running:schema=dev   # schema 검사

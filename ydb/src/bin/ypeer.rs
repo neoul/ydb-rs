@@ -26,7 +26,9 @@ commands:
   event PATH YAML            own PATH and send an event
   watch PATTERN              print changes under PATTERN (* one segment, ** any);
                              `(more)` marks a part of a change that is not the last
-  serve PATH [REPLY_YAML]    own PATH and answer its calls (default: echo)
+  serve PATH...              own each PATH and answer its calls with the YAML of
+                             --reply (default: the payload of the call). A PATH
+                             can have `[key=*]` or `*`
   provide PATH COMMAND       own PATH. When a peer reads it, run COMMAND with `sh -c`.
                              Its output (YAML) replaces the data at PATH. No output
                              removes the data
@@ -68,6 +70,7 @@ options:
                              the change (default: the time of the hub)
       --check COMMAND        apply: run COMMAND first, for all the owners. It says if
                              the change is good, and it changes nothing
+      --reply YAML           serve: the answer to each call
       --load COMMAND         serve, provide, apply: when the hub asks for the data of
                              the owner, run COMMAND. Its output (YAML, one tree from
                              the root) is the data at the paths. No output is no
@@ -121,6 +124,7 @@ struct Opts {
     timeout: Option<u64>,
     check: Option<String>,
     load: Option<String>,
+    reply: Option<String>,
     refresh: u64,
     max_frame: Option<usize>,
 }
@@ -161,6 +165,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         timeout: None,
         check: None,
         load: None,
+        reply: None,
         refresh: 1000,
         max_frame: None,
     };
@@ -200,6 +205,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
             "--check" => o.check = Some(val()?),
             "--load" => o.load = Some(val()?),
+            "--reply" => o.reply = Some(val()?),
             "--refresh" => o.refresh = val()?.parse().map_err(|_| "refresh must be a number")?,
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -418,13 +424,19 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             p.unregister(sub)?;
         }
         "serve" => {
+            // each argument is a path, and the reply is an option
             let path = arg(0, "PATH")?;
-            let reply = args.get(1).cloned();
+            if let Some(text) = args.iter().find(|a| !a.starts_with('/')) {
+                let m = format!("`{text}` is not a PATH. The reply goes in --reply YAML");
+                return Err(m.into());
+            }
+            let reply = o.reply.clone();
             p.register(
                 &inst,
                 path,
                 Registration {
                     handles: vec![Handle::Call],
+                    more_paths: args[1..].to_vec(),
                     on_lost: o.on_lost.as_deref().unwrap_or("stale").parse()?,
                     ..owner(o.priority)
                 },
@@ -457,6 +469,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         }
         "provide" => {
             let (path, command) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
+            // the output of COMMAND is the data of one path
+            if args.len() > 2 {
+                return Err("provide has one PATH and one COMMAND".into());
+            }
             p.register(
                 &inst,
                 path,
