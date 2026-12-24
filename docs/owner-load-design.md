@@ -139,7 +139,7 @@ did, the first `load` of an owner with its default values replaced it.
 - After the change, the saved copy follows the configuration of the datastore. It does not
   save state.
 
-My calls, for the owner to change:
+The owner decided these two points on 2026-12-24:
 
 - The hub waits a fixed time for all owners of the saved list. Then it puts the saved
   configuration in as one change, so the full check sees all of it. After that time, it
@@ -149,6 +149,9 @@ My calls, for the owner to change:
   and the hub writes a warning. The saved copy keeps its values at the paths of that owner
   until a change at these paths succeeds. An operator can read the two datastores and
   compare them.
+
+My calls, for the owner to change:
+
 - The saved copy does not change at a path before the saved configuration of that path
   went in or was refused.
 - The name of the function is `load`, and the entry of `handles` is not written: an owner
