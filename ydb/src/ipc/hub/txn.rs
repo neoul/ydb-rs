@@ -334,7 +334,7 @@ impl Hub {
     }
 
     /// Tell the owners that apply a change of `datastore` that is a fact: `peer` gave data
-    /// at the paths `touched` with a `load`, and the datastore has it. `old` is the tree
+    /// at the paths `touched` with a load, and the datastore has it. `old` is the tree
     /// before the change. Each owner with a node that changed gets one `apply`. The result
     /// has the id of each request and its connection. The answers change nothing
     /// (docs/owner-load-design.md).

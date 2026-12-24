@@ -1,8 +1,8 @@
-"""The consumer of consumer.py, with `asyncio`: no function waits for the hub
-(docs/event-loop.md). It works with provider.py.
+"""The subscriber of subscriber.py, with `asyncio`: no function waits for the hub
+(docs/event-loop.md). It works with owner.py.
 
     YDBX_LIBRARY=.../libydbx.so PYTHONPATH=ydbx/python \\
-        python3 ydbx/python/examples/asyncio_consumer.py [hub address]
+        python3 ydbx/python/examples/asyncio_subscriber.py [hub address]
 """
 
 import asyncio

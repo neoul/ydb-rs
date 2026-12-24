@@ -11,7 +11,7 @@ data again.
 With the option `reconnect`, the `Peer` connects again by itself. It makes each registration
 again. The hub then asks each owner registration for its data with its first `get`
 ([owner-load-design.md](owner-load-design.md)), and the program answers. While the
-connection is lost, the provider can continue to write its own data. The writes go into the
+connection is lost, the owner can continue to write its own data. The writes go into the
 [local tree](local-data-design.md). The event of that `get` has the data of the local tree, so the
 program can give it back, and the hub checks it then.
 
@@ -31,11 +31,11 @@ The hub gives a new `peer_id` to the new connection and keeps nothing of the old
 
 ## Approaches
 
-Who gives the data of a provider again:
+Who gives the data of an owner again:
 
 | | Approach | Result |
 |---|---|---|
-| A | The program writes again when it gets `Connected` | Simple. Each provider program must handle the event. |
+| A | The program writes again when it gets `Connected` | Simple. Each owner program must handle the event. |
 | B | The peer writes again from the local tree | The program does nothing. But the local tree is a copy, and the system of the owner has the facts. Removed (owner, 2026-12-24). |
 | **Chosen (owner)** | The hub asks the owner with `get`, and the program answers | One way for the first connection and for each later one. The data of the owner replaces the data of the hub. |
 | Schema in the peer | The peer gets the YANG modules of the hub and checks each write itself | The owner did not accept it: each daemon would load a schema, and that is too heavy for IPC. A smaller form is built: the hub sends the subset of the schema, and the peer checks the types with it ([peer-schema-design.md](peer-schema-design.md)). |
@@ -256,7 +256,7 @@ pointer from `ydbx_id` before the loss stays valid until `ydbx_close`.
 ## Tests
 
 `ydb/tests/ipc_reconnect.rs` has the tests, with a real hub that stops and starts again.
-The main tests compare `read` of the provider with `get` of the hub after a loss, writes
+The main tests compare `read` of the owner with `get` of the hub after a loss, writes
 during the loss, and the restore. They run with a hub that kept its data and with a hub
 that lost it. Failure cases: a write outside a held owner registration, a write with
 `if_version` or `before`, a new list as a sequence, a value that breaks a `must` in the
@@ -309,4 +309,4 @@ package has a test of the call that is cancelled at the loss.
   is an error for that request only.
 - A write while the connection is lost has no size limit and is not saved to disk.
 - The other peers see the writes of the time without a connection as one `replace`.
-- An event that a provider sends while the connection is lost is not kept.
+- An event that an owner sends while the connection is lost is not kept.

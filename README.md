@@ -213,7 +213,7 @@ schema invalid-value (invalid): /n: `x` is not a valid uint8
 
 ```rust
 match e.code() {
-    "no_owner" => wait_for_provider(),
+    "no_owner" => wait_for_owner(),
     "invalid" => show(e.error_path(), e.message()),
     _ => return Err(e),
 }
@@ -251,7 +251,7 @@ match e.code() {
 
 ## IPC hub와 peer
 
-설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, peer는 `register`로 path에서 맡을 역할을 알립니다. provider는 path의 **owner**로 등록해서 쓰고, consumer는 **subscriber**로 등록해 변경을 받거나 owner를 **호출**(`call`)합니다([docs/register-design.md](docs/register-design.md)). 메시지는 `request`, `reply`, `notify` 셋이고, 하는 일은 `op`가 정합니다(docs/ipc-design.md의 "Structure").
+설계는 [docs/ipc-design.md](docs/ipc-design.md)입니다. 모든 peer가 hub 하나에 접속하는 구조입니다. hub가 합쳐진 상태를 들고 있고, peer는 `register`로 path에서 맡을 역할을 알립니다. owner는 path의 **owner**로 등록해서 쓰고, subscriber는 **subscriber**로 등록해 변경을 받거나 owner를 **호출**(`call`)합니다([docs/register-design.md](docs/register-design.md)). 메시지는 `request`, `reply`, `notify` 셋이고, 하는 일은 `op`가 정합니다(docs/ipc-design.md의 "Structure").
 
 ```sh
 yhub --daemon --listen unix:///run/ydb.sock --pid-file /run/ydb.pid --log-file /var/log/yhub.log
@@ -259,9 +259,9 @@ export YDB_HUB=unix:///run/ydb.sock                 # 또는 ypeer --addr ...
 ypeer merge /system/fan 'speed: 10'                 # owner로 등록한 뒤 쓰기 (접속이 끊겨도 data를 남김)
 ypeer get /system/fan
 ypeer watch '/system/**'                         # 현재 내용, synced, 이후 변경
-ypeer serve /svc --reply 'state: reset' &        # /svc의 owner로 등록하고 호출에 답함 (path는 여러 개 가능)
+ypeer own /svc --reply 'state: reset' &          # /svc의 owner로 등록하고 호출에 답함 (path는 여러 개 가능)
 ypeer call /svc/reset 'kind: hard'               # 소유자에게 동작 요청
-ypeer provide /stats 'cat /tmp/stats.yaml' &     # get 때 command를 실행해 최신 값을 씀 (docs/pull-read-design.md)
+ypeer own /stats --get 'cat /tmp/stats.yaml' --refresh 1000 &   # get 때 command를 실행해 최신 값을 줌 (docs/pull-read-design.md)
 yhub --schema dev=a.yang,b.yang --yang-path DIR -D running:schema=dev   # schema 검사
 yhub -D running:persist=/var/ydb/running               # 저장
 # 설정/상태를 datastore 둘로 (하나로 쓰려면 datastore 하나만 만듭니다. docs/datastore-pair-design.md)
@@ -269,7 +269,7 @@ yhub --schema sys=sys.yang -D running:schema=sys,content=config -D operational:s
 # candidate에 모아 쓰고 한 번에 반영 (docs/candidate-design.md): 위 두 -D에 더해
 #   -D candidate:schema=sys,content=config,commit_to=running
 ypeer -D candidate commit                                                   # discard, validate
-ypeer -D running apply /system 'cat >> /tmp/changes.yaml' &   # /system의 변경을 datastore에 들어가기 전에 받아 command로 적용 (docs/transaction-design.md)
+ypeer -D running own /system --apply 'cat >> /tmp/changes.yaml' &   # /system의 변경을 datastore에 들어가기 전에 받아 command로 적용 (docs/transaction-design.md)
 ypeer -D running lock                             # datastore 잠금 (멈출 때까지)
 ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
 ```
@@ -297,13 +297,13 @@ cargo build --release                      # target/release/libydbx.so, libydbx.
 target/release/yhub &
 
 # C
-cc -Iydbx/include -o provider ydbx/examples/provider.c -Ltarget/release -lydbx -Wl,-rpath,$PWD/target/release
-cc -Iydbx/include -o consumer ydbx/examples/consumer.c -Ltarget/release -lydbx -Wl,-rpath,$PWD/target/release
+cc -Iydbx/include -o owner ydbx/examples/owner.c -Ltarget/release -lydbx -Wl,-rpath,$PWD/target/release
+cc -Iydbx/include -o subscriber ydbx/examples/subscriber.c -Ltarget/release -lydbx -Wl,-rpath,$PWD/target/release
 
 # Python
 export YDBX_LIBRARY=$PWD/target/release/libydbx.so PYTHONPATH=$PWD/ydbx/python
-python3 ydbx/python/examples/provider.py & # "ready"를 출력하고 대기
-./consumer                                 # C, C++, Python, Go, Node의 sample은 서로 섞어 쓸 수 있음
+python3 ydbx/python/examples/owner.py & # "ready"를 출력하고 대기
+./subscriber                               # C, C++, Python, Go, Node의 sample은 서로 섞어 쓸 수 있음
 # C++, Go, Node sample: ydbx/{cpp,go,node}/examples/ (실행 명령은 각 파일의 첫 주석)
 ```
 
@@ -323,13 +323,13 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 
 ## 미완료 항목
 
-- **provider의 오류 상세**: provider가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
+- **owner의 오류 상세**: owner가 `call`을 거절할 때 `code`와 문장만 보낼 수 있습니다. `error-tag`, `error-path` 등을 싣는 API는 후작업입니다([docs/errors.md](docs/errors.md)).
 - **callback**: C API는 `ydbx_serve`로, C++ header는 `Peer::serve`로 요청마다 callback을 부릅니다. Python package에는 아직 callback이 없고, blocking `ydbx_register`는 callback을 받지 않습니다([docs/callback-design.md](docs/callback-design.md)).
-- **register**: 모든 owner는 `load`(자기 data 전체를 hub에 줌)와 `apply`에 답해야 하고, `handles`에는 `call`·`refresh`·`check`만 적습니다. owner가 `load`에 답하기 전과 `unregister` 없이 끊긴 뒤에는 그 path의 변경이 `owner_lost`로 거절됩니다. 사라진 program의 목록 entry를 지우는 administrator 요청은 아직 없습니다([docs/owner-load-design.md](docs/owner-load-design.md)). 같은 `group`의 peer 가운데 먼저 등록한 peer 하나가 active이고, `load`·`call`·`refresh`·`check`·`apply`와 state 쓰기는 active peer만 맡습니다. 서로 다른 group은 같은 path를 가질 수 있고(`call`은 한 path에 한 group만), 변경은 그 node를 path로 덮는 owner 모두에게 갑니다. group 안에서 선호하는 active peer를 정하는 순위는 아직 없습니다([docs/write-rule-design.md](docs/write-rule-design.md)).
+- **register**: 모든 owner는 `get`(자기 data를 hub에 줌)과 `apply`에 답해야 하고, `handles`에는 `call`·`check`만 적습니다. owner가 첫 `get`에 답하기 전과 `unregister` 없이 끊긴 뒤에는 그 path의 변경이 `owner_lost`로 거절됩니다. 사라진 program의 목록 entry를 지우는 administrator 요청은 아직 없습니다([docs/owner-load-design.md](docs/owner-load-design.md)). 같은 `group`의 peer 가운데 먼저 등록한 peer 하나가 active이고, `get`·`call`·`check`·`apply`와 state 쓰기는 active peer만 맡습니다. 서로 다른 group은 같은 path를 가질 수 있고(`call`은 한 path에 한 group만), 변경은 그 node를 path로 덮는 owner 모두에게 갑니다. group 안에서 선호하는 active peer를 정하는 순위는 아직 없습니다([docs/write-rule-design.md](docs/write-rule-design.md)).
 - **transaction**: `edit`·`commit`은 path의 owner에게 `check`·`apply`를 그 path에서 바뀐 것의 목록(`changes`)과 함께 보내고, 실패하면 목록을 뒤집은 `apply`(`back: true`)를 다시 보냅니다. owner는 자기 path의 data를 local에 보관하고, `Peer::trees`가 변경 전후의 tree 두 개를 root부터 만들어 줍니다. member가 없는 presence container는 tree에 남고(hub가 `!ydb!presence` tag로 알려 줌), hub가 취소한 요청과 이미 답한 요청은 tree를 주지 않습니다. 여러 message로 나눠 보내기, stub tool은 아직 없습니다([docs/transaction-design.md](docs/transaction-design.md)의 "Remaining work").
 - **register의 library**: library가 등록한 함수로 role을 정하는 기능도 없습니다([docs/register-design.md](docs/register-design.md)의 "Remaining work").
-- **pull on read**: `handles`에 `refresh`를 넣은 owner에게 `get` 때 최신 값을 요청합니다(간격은 `refresh_ms`). 구독의 initial 내용은 refresh를 일으키지 않고, hub가 다시 시작하면 guard 시간을 잊습니다([docs/pull-read-design.md](docs/pull-read-design.md)).
-- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), 요청 payload의 `!ydb!` tag는 `edit`의 list tag만 가능, peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)). `Peer` 재접속([docs/reconnect-design.md](docs/reconnect-design.md))은 option `reconnect`를 켜야 하고, 주소 하나에만 다시 붙으며, 끊긴 동안의 write는 peer가 local data로 가진 owner registration에만 가능하고, 재접속 뒤 `load` event의 payload로 program에 돌아오며 program이 그것으로 답해야 hub에 들어감.
+- **pull on read**: `refresh_ms`를 적은 owner에게 다른 peer의 `get` 때 최신 값을 요청합니다(`refresh_ms`가 최소 간격). 구독의 initial 내용은 이 요청을 일으키지 않고, hub가 다시 시작하면 guard 시간을 잊습니다([docs/pull-read-design.md](docs/pull-read-design.md)).
+- **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), 요청 payload의 `!ydb!` tag는 `edit`의 list tag만 가능, peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)). `Peer` 재접속([docs/reconnect-design.md](docs/reconnect-design.md))은 option `reconnect`를 켜야 하고, 주소 하나에만 다시 붙으며, 끊긴 동안의 write는 peer가 local data로 가진 owner registration에만 가능하고, 재접속 뒤 `get` event의 payload로 program에 돌아오며 program이 그것으로 답해야 hub에 들어감.
 - **edit tree**: `SchemaSet::edits_from_tree`는 NETCONF `insert`·`key`·`value` attribute를 거절하고, leaf point 옆의 다른 annotation도 거절합니다. `Yangdb::apply`와 `ydbx`, binding에는 edit option `before`가 없습니다([docs/edit-tree-design.md](docs/edit-tree-design.md)).
 - **YANG library**: hub의 `get_library`·`get_module`은 Rust `Peer`에만 있습니다. `ydbx`와 각 언어 package에는 아직 없고, `max_frame`보다 큰 module text는 보낼 수 없습니다([docs/yang-library-design.md](docs/yang-library-design.md)).
 

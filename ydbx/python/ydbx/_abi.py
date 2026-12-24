@@ -5,13 +5,12 @@ import ctypes.util
 import os
 from ctypes import POINTER, c_char_p, c_int, c_size_t, c_uint, c_uint32, c_uint64, c_void_p
 
-ABI_VERSION = 16
+ABI_VERSION = 17
 IGNORE_NOT_OWNER = 1
 ROLE_SUBSCRIBER = 1
 ROLE_OWNER = 2
 HANDLE_CALL = 1
-HANDLE_REFRESH = 2
-HANDLE_CHECK = 4
+HANDLE_CHECK = 2
 REG_NO_LOCAL = 2
 REG_NO_INITIAL = 4
 
@@ -69,7 +68,8 @@ class ydbx_event(ctypes.Structure):
                 ("deltas", POINTER(ydbx_delta)), ("delta_count", c_size_t),
                 ("back", c_int),
                 ("failures", POINTER(ydbx_restore_failure)), ("failure_count", c_size_t),
-                ("warnings", POINTER(c_char_p)), ("warning_count", c_size_t)]
+                ("warnings", POINTER(c_char_p)), ("warning_count", c_size_t),
+                ("initial", c_int), ("paths", POINTER(c_char_p)), ("path_count", c_size_t)]
 
 
 class ydbx_request(ctypes.Structure):
@@ -104,7 +104,7 @@ class ydbx_pair(ctypes.Structure):
 class ydbx_registration_summary(ctypes.Structure):
     _fields_ = [("reg", c_uint64), ("datastore", c_char_p), ("paths", POINTER(c_char_p)),
                 ("path_count", c_size_t), ("roles", c_uint32), ("handles", c_uint32),
-                ("priority", ctypes.c_int64)]
+                ("priority", ctypes.c_int64), ("refresh_ms", c_uint64)]
 
 
 class ydbx_peer_summary(ctypes.Structure):

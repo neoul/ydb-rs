@@ -8,48 +8,51 @@ import (
 	ydbx "github.com/neoul/ydb-rs/ydbx/go"
 )
 
-// giveLoad answers the Load of the hub for a new owner registration of `p` with `yaml`. An
+// giveData answers the first Get of the hub for a new owner registration of `p` with `yaml`. An
 // empty yaml tells that the owner has no data. It waits for the result. After it, the paths
 // of the registration are open for the other peers (docs/owner-load-design.md). The other
 // events of that time are lost.
-func giveLoad(t *testing.T, p *ydbx.Peer, yaml string) {
+func giveData(t *testing.T, p *ydbx.Peer, yaml string) {
 	t.Helper()
-	ok(t, p.Respond(next(t, p, ydbx.Load), yaml))
+	ok(t, p.Respond(next(t, p, ydbx.Get), yaml))
 	if told := next(t, p, ydbx.Loaded); told.Code != "" {
 		t.Fatalf("%+v", told)
 	}
 }
 
-// keepLoad is giveLoad for an owner whose data is what the hub has in `datastore` now.
-func keepLoad(t *testing.T, p *ydbx.Peer, datastore string) {
+// keepData is giveData for an owner whose data is what the hub has in `datastore` now.
+func keepData(t *testing.T, p *ydbx.Peer, datastore string) {
 	t.Helper()
 	now, err := p.Get(datastore, "/")
 	ok(t, err)
-	giveLoad(t, p, now.YAML)
+	giveData(t, p, now.YAML)
 }
 
-// answerLoad answers `e` with the data that the peer held before it connected again, if
-// `e` is a Load. After the first registration, that is no data.
-func answerLoad(t *testing.T, p *ydbx.Peer, e ydbx.Event) {
+// answerGet answers `e` with the data that the peer held before it connected again, if
+// `e` is a Get. After the first registration, that is no data.
+func answerGet(t *testing.T, p *ydbx.Peer, e ydbx.Event) {
 	t.Helper()
-	if e.Kind == ydbx.Load {
+	if e.Kind == ydbx.Get {
 		ok(t, p.Respond(e, e.YAML))
 	}
 }
 
-// load makes an owner of `path` in `running` that answers its Load with `yaml`. The result
+// load makes an owner of `path` in `running` that answers its first Get with `yaml`. The result
 // is the event Loaded (docs/owner-load-design.md).
 func load(t *testing.T, p *ydbx.Peer, path, yaml string) ydbx.Event {
 	t.Helper()
-	// each owner gets the Load: the registration names no handle for it
+	// each owner gets the Get: the registration names no handle for it
 	reg, err := p.Register("running", path, ydbx.Registration{Owner: true})
 	ok(t, err)
-	asked := next(t, p, ydbx.Load)
+	asked := next(t, p, ydbx.Get)
 	if asked.Reg != reg || asked.Datastore != "running" || asked.Path != path {
 		t.Fatalf("%+v", asked)
 	}
-	// only a Load after the peer connected again has the data that the peer held
+	// only a Get after the peer connected again has the data that the peer held
 	if asked.From == "" || asked.Timeout <= 0 || asked.HasYAML {
+		t.Fatalf("%+v", asked)
+	}
+	if !asked.Initial || len(asked.Paths) != 1 || asked.Paths[0] != path {
 		t.Fatalf("%+v", asked)
 	}
 	ok(t, p.Respond(asked, yaml))
@@ -72,7 +75,7 @@ func TestTheHubHasTheDataOfAnOwnerAfterItsAnswerToLoad(t *testing.T) {
 	if !strings.Contains(c.YAML, "r1") {
 		t.Fatalf("%+v", c)
 	}
-	// the load and the apply have no handle in the summary of the peer
+	// the get and the apply have no handle in the summary of the peer
 	peers, err := ui.ListPeers("p")
 	ok(t, err)
 	if got := peers[0].Registrations[0].Handles; len(got) != 0 {
@@ -95,7 +98,7 @@ func TestTheAnswerToALoadReplacesTheDataOfTheHub(t *testing.T) {
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
 	ok(t, ui.Merge("main", "/x", "{a: 1, b: 2}"))
 	reg := register(t, p, "/x", ydbx.Registration{Owner: true})
-	giveLoad(t, p, "x: {a: 3}")
+	giveData(t, p, "x: {a: 3}")
 	c, err := ui.Get("main", "/x")
 	ok(t, err)
 	if !strings.Contains(c.YAML, "a: 3") || strings.Contains(c.YAML, "b:") {
@@ -104,7 +107,7 @@ func TestTheAnswerToALoadReplacesTheDataOfTheHub(t *testing.T) {
 	// an answer without data deletes the data
 	ok(t, p.Unregister(reg))
 	register(t, p, "/x", ydbx.Registration{Owner: true})
-	giveLoad(t, p, "")
+	giveData(t, p, "")
 	c, err = ui.Get("main", "/x")
 	ok(t, err)
 	if c.Found {
@@ -116,7 +119,7 @@ func TestAnErrorAnswerToALoadKeepsThePathClosed(t *testing.T) {
 	h := startHub(t)
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
 	register(t, p, "/x", ydbx.Registration{Owner: true})
-	ok(t, p.RespondError(next(t, p, ydbx.Load), "denied", "no data now"))
+	ok(t, p.RespondError(next(t, p, ydbx.Get), "denied", "no data now"))
 	if told := next(t, p, ydbx.Loaded); told.Code != "denied" {
 		t.Fatalf("%+v", told)
 	}
@@ -131,7 +134,7 @@ func TestAWriteOfAnotherPeerGoesToTheOwnerAfterItsLoad(t *testing.T) {
 	register(t, p, "/x", ydbx.Registration{Owner: true})
 	// until the owner answers its load, its path is closed for the other peers
 	refused(t, ui.Merge("main", "/x/v", "1"), ydbx.ErrRemote, "owner_lost")
-	giveLoad(t, p, "")
+	giveData(t, p, "")
 	write := func() <-chan ydbx.Reply {
 		t.Helper()
 		_, reply, err := ui.Start(ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "main",
@@ -166,7 +169,7 @@ func TestThePathOfAnOwnerThatIsLostStaysClosed(t *testing.T) {
 	p, err := ydbx.Connect(h.addr, "p", nil)
 	ok(t, err)
 	register(t, p, "/x", ydbx.Registration{Owner: true})
-	giveLoad(t, p, "")
+	giveData(t, p, "")
 	// the owner goes without Unregister
 	p.Close()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -183,12 +186,12 @@ func TestThePathOfAnOwnerThatIsLostStaysClosed(t *testing.T) {
 	// an owner with another name at that path does not open it
 	q := h.peer(t, "q")
 	register(t, q, "/x", ydbx.Registration{Owner: true})
-	giveLoad(t, q, "")
+	giveData(t, q, "")
 	refused(t, ui.Merge("main", "/x/v", "1"), ydbx.ErrRemote, "owner_lost")
 	// a peer with the name of the lost owner opens it with its load
 	again := h.peer(t, "p")
 	register(t, again, "/x", ydbx.Registration{Owner: true})
-	giveLoad(t, again, "")
+	giveData(t, again, "")
 	change := []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}
 	refused(t, ui.EditWithin("main", change, 100*time.Millisecond), ydbx.ErrRemote, "timeout")
 }

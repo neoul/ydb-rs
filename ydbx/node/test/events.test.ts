@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { Peer } from "../src/index.ts";
 import { refused } from "./data.test.ts";
-import { Hub, next, own, quiet } from "./hub.ts";
+import { Hub, giveData, next, own, quiet } from "./hub.ts";
 
 test("subscribe", async (t) => {
   const hub = await Hub.start(t);
@@ -109,28 +109,29 @@ test("call and respond", async (t) => {
   await refused(p.respond({ kind: "synced", sub: 1 } as never), "invalid");
 });
 
-test("a get asks the provider for fresh data", async (t) => {
+test("a get asks the owner for fresh data", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
-  // an owner that gives fresh data states the time
-  await refused(p.register("main", "/stats", { owner: true, handles: ["refresh"] }), "remote", "bad_value");
-  // a time is only for an owner that gives fresh data
-  await refused(p.register("main", "/stats", { owner: true, refreshMs: 5 }), "remote", "bad_value");
-  await p.register("main", "/stats", { owner: true, handles: ["refresh"], refreshMs: 1 });
+  // a time is only for an owner
+  await refused(p.register("main", "/stats", { subscriber: true, refreshMs: 5 }), "remote", "bad_value");
+  await p.register("main", "/stats", { owner: true, refreshMs: 1 });
+  await giveData(p);
+  // the hub lists the time
+  assert.equal((await ui.listPeers("p"))[0]!.registrations[0]!.refreshMs, 1);
   const fresh = ui.get("main", "/stats");
-  const asked = await next(p, "refresh");
+  const asked = await next(p, "get");
   assert.equal(asked.path, "/stats");
   assert.equal(asked.datastore, "main");
   assert.equal(asked.yaml, null);
-  await p.merge("main", "/stats", "rx: 5");
-  await p.respond(asked);
+  assert.deepEqual([asked.initial, asked.paths], [false, ["/stats"]]);
+  await p.respond(asked, "stats: {rx: 5}");
   const got = await fresh;
   assert.match(got.yaml!, /rx: 5/);
   assert.deepEqual(got.unrefreshed, []);
   await sleep(150);
   const old = ui.get("main", "/stats", { timeoutMs: 2000 });
-  await p.respondError(await next(p, "refresh"), "denied", "no counters");
+  await p.respondError(await next(p, "get"), "denied", "no counters");
   assert.deepEqual((await old).unrefreshed, ["/stats"]);
   await refused(ui.get("main", "/stats", { timeoutMs: 0 }), "invalid");
 });
@@ -238,19 +239,19 @@ test("examples", async (t) => {
     return [out];
   };
   const pairs = [
-    [node("provider"), node("consumer")],
-    [node("provider"), c("consumer")],
-    [c("provider"), node("consumer")],
+    [node("owner"), node("subscriber")],
+    [node("owner"), c("subscriber")],
+    [c("owner"), node("subscriber")],
   ];
-  for (const [[provider, ...providerArgs], [consumer, ...consumerArgs]] of pairs) {
+  for (const [[owner, ...ownerArgs], [subscriber, ...subscriberArgs]] of pairs) {
     const hub = await Hub.start(t);
-    const serving = spawn(provider, [...providerArgs, hub.addr], { stdio: ["ignore", "pipe", "ignore"] });
+    const serving = spawn(owner, [...ownerArgs, hub.addr], { stdio: ["ignore", "pipe", "ignore"] });
     t.after(() => serving.kill("SIGKILL"));
     const [line] = await once(createInterface({ input: serving.stdout }), "line");
     assert.equal(line, "ready");
-    const result = spawnSync(consumer, [...consumerArgs, hub.addr], { timeout: 20_000 });
+    const result = spawnSync(subscriber, [...subscriberArgs, hub.addr], { timeout: 20_000 });
     assert.equal(String(result.stdout), "level before: 1\nreply: done\nchange: /demo/level = 5\n", String(result.stderr));
-    // a provider whose hub is gone ends with a failure
+    // an owner whose hub is gone ends with a failure
     const exited = once(serving, "exit");
     hub.stop();
     assert.equal((await exited)[0], 1);

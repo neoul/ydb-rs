@@ -141,7 +141,7 @@ must give the same tree. So:
   list stands for its list, so that the order stays.
 
 Result: an entry that state created stays after a restart, with its keys and its configuration.
-It stays also if its provider is gone. `config` is a property of the schema node and does not
+It stays also if its owner is gone. `config` is a property of the schema node and does not
 say who made an entry. The hub does not record that (see "Remaining work").
 
 ## YAML round trip

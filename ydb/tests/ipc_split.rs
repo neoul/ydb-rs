@@ -1,6 +1,6 @@
 //! Content that is larger than one message comes in parts (docs/ipc-design.md).
 //!
-//! Each test has two consumers on one hub. `whole` has the standard `max_frame` and gets the
+//! Each test has two subscribers on one hub. `whole` has the standard `max_frame` and gets the
 //! content in one message. `parts` has the smallest `max_frame` and gets it in parts. Their
 //! local data must be the same.
 

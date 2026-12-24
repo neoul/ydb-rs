@@ -1,6 +1,7 @@
-//! The data of an owner at a connection (docs/owner-load-design.md): the hub asks an owner
-//! registration with `load` for all its data, and the answer replaces the data of the
-//! datastore at the paths of the registration.
+//! The data of an owner (docs/owner-load-design.md): the first `get` of an owner registration,
+//! and what the hub does with the data of an answer, also when a peer reads (`refresh.rs`).
+//!
+//! In the code, a load is the first `get` of a registration and its answer.
 
 use std::collections::HashMap;
 
@@ -9,13 +10,19 @@ use super::*;
 use crate::ipc::delta::inside;
 use crate::ipc::op::EditKind;
 use crate::path::Path;
+use crate::schema::SchemaSet;
 
-/// A `load` that an owner did not answer yet.
+/// The owner registration that gives data.
+pub(super) struct Giver {
+    pub conn: u64,
+    pub peer: String,
+    pub reg: u64,
+    pub datastore: String,
+}
+
+/// A load that an owner did not answer yet.
 struct Flight {
-    conn: u64,
-    peer: String,
-    reg: u64,
-    datastore: String,
+    from: Giver,
     deadline: Instant,
 }
 
@@ -35,14 +42,14 @@ impl Loads {
 
     /// If a load of `datastore` has no answer.
     pub(crate) fn waits_for(&self, datastore: &str) -> bool {
-        self.flights.values().any(|f| f.datastore == datastore)
+        self.flights.values().any(|f| f.from.datastore == datastore)
     }
 
     /// If the registration `reg` of the connection `conn` has a load without an answer.
     pub(crate) fn asked(&self, conn: u64, reg: u64) -> bool {
         self.flights
             .values()
-            .any(|f| f.conn == conn && f.reg == reg)
+            .any(|f| f.from.conn == conn && f.from.reg == reg)
     }
 
     pub(crate) fn deadlines(&self) -> Vec<Instant> {
@@ -100,6 +107,84 @@ fn differing(
     }
 }
 
+/// The nodes to take from the answer to a read at `at`, for a registration with `paths`:
+/// `at` itself if a path of the registration is at or above it, or else the paths below it.
+fn read_patterns(paths: &[Vec<path::Seg>], at: &[String]) -> Vec<Vec<path::Seg>> {
+    let above = |p: &&Vec<path::Seg>| p.len() <= at.len() && path::relevant(p, at);
+    if paths.iter().any(|p| above(&p)) {
+        return vec![at.iter().cloned().map(path::Seg::Lit).collect()];
+    }
+    let below = |p: &&Vec<path::Seg>| path::relevant(p, at);
+    paths.iter().filter(below).cloned().collect()
+}
+
+/// The entries that give `store` the state of `given` at the `places`. The configuration
+/// of the two is not used. The key of a list entry with state names the entry.
+fn state_entries(
+    schema: &SchemaSet,
+    store: &mut dyn super::store::Backend,
+    given: &mut dyn super::store::Backend,
+    places: &[Vec<String>],
+    list: &mut Vec<Entry>,
+) {
+    let view = |s: &mut dyn super::store::Backend, at: &[String]| {
+        let value = s.get_nodes(at, Nodes::State)?;
+        Some(unordered(s.tagged(at, &value)))
+    };
+    let mut written = Vec::new();
+    for levels in places {
+        let Ok(at) = Path::parse(&path::to_string(levels)) else {
+            continue;
+        };
+        let mut gone = Vec::new();
+        match (view(store, levels), view(given, levels)) {
+            (Some(had), Some(value)) => {
+                differing(&at, &had, &value, &mut gone, &mut written);
+            }
+            (None, Some(value)) => written.push((EditKind::Merge, levels.clone(), Some(value))),
+            (Some(_), None) => gone.push((EditKind::Remove, levels.clone(), None)),
+            (None, None) => {}
+        }
+        for (_, levels, _) in gone {
+            let value = store
+                .get_nodes(&levels, Nodes::State)
+                .map(|v| store.tagged(&levels, &v));
+            if let (Ok(at), Some(value)) = (Path::parse(&path::to_string(&levels)), value) {
+                state_gone(schema, &at, &value, list);
+            }
+        }
+    }
+    list.append(&mut written);
+}
+
+/// The entries that remove the state in `value`, which is at `at`. The configuration stays.
+fn state_gone(schema: &SchemaSet, at: &Path, value: &Value, list: &mut Vec<Entry>) {
+    let levels = path::parse_path(&at.to_slash()).unwrap_or_default();
+    match config::part(schema, &levels) {
+        config::Part::State => list.push((EditKind::Remove, levels, None)),
+        config::Part::Config => {}
+        config::Part::Both => {
+            for (seg, value) in inside(value).into_iter().flatten() {
+                state_gone(schema, &at.join(seg), value, list);
+            }
+        }
+    }
+}
+
+/// `value` without the order of its lists. `ordered-by` is ignored for state data
+/// (RFC 7950 section 7.7.7), so a read compares the entries by their keys.
+fn unordered(value: Value) -> Value {
+    match value {
+        Value::Map(m) => Value::Map(m.into_iter().map(|(k, v)| (k, unordered(v))).collect()),
+        Value::List(l) => Value::List(l.into_iter().map(unordered).collect()),
+        Value::Tagged(tag, v) => {
+            let tag = tag.replace("!ydb!user-list:", "!ydb!list:");
+            Value::Tagged(tag, Box::new(unordered(*v)))
+        }
+        leaf => leaf,
+    }
+}
+
 /// If `value` has the tag of a leaf-list.
 fn leaf_list(value: &Value) -> bool {
     matches!(value, Value::Tagged(tag, _) if tag.ends_with("leaf-list"))
@@ -125,19 +210,22 @@ impl Hub {
         let m = Message::Request {
             id: Some(id),
             from: Some(self.cfg.hub_id.clone()),
-            op: Operation::Load {
-                reg: Some(reg),
+            op: Operation::OwnerGet {
+                reg,
                 datastore: datastore.clone(),
                 paths,
                 timeout_ms,
+                initial: true,
             },
         };
         self.send(out, conn, &m, now);
         let flight = Flight {
-            conn,
-            peer: peer.to_owned(),
-            reg,
-            datastore,
+            from: Giver {
+                conn,
+                peer: peer.to_owned(),
+                reg,
+                datastore,
+            },
             deadline: now + Duration::from_millis(timeout_ms),
         };
         self.loads.flights.insert(id, flight);
@@ -162,22 +250,22 @@ impl Hub {
             }
             return;
         }
-        if self.loads.flights[&reply.id].conn != conn {
+        if self.loads.flights[&reply.id].from.conn != conn {
             log::debug!("ydb hub: load {} answered by another peer", reply.id);
             return;
         }
-        let f = self.loads.flights.remove(&reply.id).expect("checked");
+        let f = self.loads.flights.remove(&reply.id).expect("checked").from;
         let result = reply
             .result
             .and_then(|data| self.take_load(out, &f, data, now));
         self.tell_loaded(out, &f, result, now);
     }
 
-    /// Tell the owner what the hub did with its answer to a load.
-    fn tell_loaded(
+    /// Tell the owner what the hub did with its data.
+    pub(super) fn tell_loaded(
         &mut self,
         out: &mut Vec<Out>,
-        f: &Flight,
+        f: &Giver,
         result: Result<Vec<String>, (Code, String)>,
         now: Instant,
     ) {
@@ -186,11 +274,11 @@ impl Hub {
             Err(e) => (Some(e), Vec::new()),
         };
         for w in &warnings {
-            log::warn!("ydb hub: load of {} in `{}`: {w}", f.peer, f.datastore);
+            log::warn!("ydb hub: data of {} in `{}`: {w}", f.peer, f.datastore);
         }
         if let Some((code, message)) = &error {
             let (peer, datastore) = (&f.peer, &f.datastore);
-            log::warn!("ydb hub: load of {peer} in `{datastore}` failed: {code:?} {message}");
+            log::warn!("ydb hub: data of {peer} in `{datastore}` failed: {code:?} {message}");
         }
         let notice = Notice::Loaded {
             datastore: f.datastore.clone(),
@@ -208,16 +296,52 @@ impl Hub {
     fn take_load(
         &mut self,
         out: &mut Vec<Out>,
-        f: &Flight,
+        f: &Giver,
         data: Option<Value>,
         now: Instant,
     ) -> Result<Vec<String>, (Code, String)> {
+        self.take(out, f, None, data, now)?;
+        let store = self.stores.get(&f.datastore).expect("known datastore");
+        let warnings = match store.validate() {
+            Ok(()) => Vec::new(),
+            Err(e) => vec![write::refused(e).message],
+        };
+        self.owner_regs.set_loaded(&f.peer, f.reg);
+        self.restore_later(&f.datastore, now);
+        Ok(warnings)
+    }
+
+    /// As [`Hub::take_load`], for the answer to a `get` that the hub sent because a peer
+    /// reads: only the data at `path`, and with a schema only the state
+    /// (docs/pull-read-design.md).
+    pub(super) fn take_read(
+        &mut self,
+        out: &mut Vec<Out>,
+        f: &Giver,
+        path: &[String],
+        data: Option<Value>,
+        now: Instant,
+    ) -> Result<(), (Code, String)> {
+        self.take(out, f, Some(path), data, now)
+    }
+
+    fn take(
+        &mut self,
+        out: &mut Vec<Out>,
+        f: &Giver,
+        read: Option<&[String]>,
+        data: Option<Value>,
+        now: Instant,
+    ) -> Result<(), (Code, String)> {
         let gone = || (Code::BadValue, format!("no registration {}", f.reg));
         let owner_reg = self
             .owner_regs
             .registered(&f.peer, f.reg)
             .ok_or_else(gone)?;
-        let patterns = owner_reg.paths.clone();
+        let patterns = match read {
+            None => owner_reg.paths.clone(),
+            Some(at) => read_patterns(&owner_reg.paths, at),
+        };
         let store = self.stores.get_mut(&f.datastore).ok_or_else(gone)?;
         // A second store makes the tree of the data, and it checks the data as an edit.
         let mut given = store.empty();
@@ -233,11 +357,19 @@ impl Hub {
         let found = |tree: &crate::Node| -> Vec<Vec<String>> {
             let at = |p: &Vec<path::Seg>| nodes::near(schema.as_deref(), tree, p, &[]);
             let levels = patterns.iter().flat_map(at).map(|(levels, _)| levels);
-            levels.collect()
+            let asked = |l: &Vec<String>| read.is_none_or(|at| path::starts_with(l, at));
+            levels.filter(asked).collect()
         };
         let new = found(given.tree());
         let old = found(store.tree());
         let mut list: Vec<Entry> = Vec::new();
+        // with a schema, a read changes only the state
+        if let (Some(schema), Some(_)) = (schema.as_deref(), read) {
+            let mut places = new.clone();
+            places.extend(old.iter().filter(|o| !new.contains(o)).cloned());
+            state_entries(schema, store.as_mut(), given.as_mut(), &places, &mut list);
+            return self.put_data(out, f, list, now);
+        }
         for levels in old.into_iter().filter(|o| !new.contains(o)) {
             list.push((EditKind::Remove, levels, None));
         }
@@ -256,6 +388,20 @@ impl Hub {
             }
         }
         list.append(&mut written);
+        self.put_data(out, f, list, now)
+    }
+
+    /// Change the datastore by `list`, the data of the owner `f`, and tell the subscribers
+    /// and the other owners.
+    fn put_data(
+        &mut self,
+        out: &mut Vec<Out>,
+        f: &Giver,
+        mut list: Vec<Entry>,
+        now: Instant,
+    ) -> Result<(), (Code, String)> {
+        let store = self.stores.get_mut(&f.datastore).expect("known datastore");
+        let schema = store.schema_shared();
         // the data of another owner stays
         let open = schema.is_none();
         let zones = self.owner_regs.zones(&f.peer, &f.datastore, open, false);
@@ -275,13 +421,7 @@ impl Hub {
         let applied = self.apply(out, &f.datastore, &list, writer, false, None, now);
         let store = self.stores.get_mut(&f.datastore).expect("known datastore");
         store.syntax_only(false);
-        let warnings = match store.validate() {
-            Ok(()) => Vec::new(),
-            Err(e) => vec![write::refused(e).message],
-        };
         let applied = applied.map_err(|fault| (fault.code, fault.message))?;
-        self.owner_regs.set_loaded(&f.peer, f.reg);
-        self.restore_later(&f.datastore, now);
         if applied.changed {
             self.candidate_follows(out, &f.datastore, applied.replay, now);
         }
@@ -291,7 +431,7 @@ impl Hub {
                 self.loads.told.insert(id, (conn, end));
             }
         }
-        Ok(warnings)
+        Ok(())
     }
 
     /// Refuse a change of `list` by `peer` at the path of an owner registration that did
@@ -323,9 +463,9 @@ impl Hub {
         for id in late {
             let f = self.loads.flights.remove(&id).expect("listed");
             let c = cancel_of(id, &self.cfg.hub_id);
-            self.send(out, f.conn, &c, now);
-            let e = (Code::Timeout, "no answer to `load` in time".to_owned());
-            self.tell_loaded(out, &f, Err(e), now);
+            self.send(out, f.from.conn, &c, now);
+            let e = (Code::Timeout, "no answer to `get` in time".to_owned());
+            self.tell_loaded(out, &f.from, Err(e), now);
         }
         let late = |(id, t): (&u64, &(u64, Instant))| (t.1 <= now).then_some((*id, t.0));
         let late: Vec<(u64, u64)> = self.loads.told.iter().filter_map(late).collect();
@@ -338,7 +478,7 @@ impl Hub {
 
     /// The connection `conn` closed: its loads end.
     pub(super) fn load_peer_closed(&mut self, conn: u64) {
-        self.loads.flights.retain(|_, f| f.conn != conn);
+        self.loads.flights.retain(|_, f| f.from.conn != conn);
         self.loads.told.retain(|_, t| t.0 != conn);
     }
 }

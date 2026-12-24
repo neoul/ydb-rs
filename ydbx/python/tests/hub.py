@@ -17,8 +17,8 @@ MODULE = """module s { namespace "urn:s"; prefix s;
 """
 
 
-def give_load(peer, yaml=None):
-    """Answer the `load` of the hub for a new owner registration of `peer` with `yaml`
+def give_data(peer, yaml=None):
+    """Answer the `get` of the hub for a new owner registration of `peer` with `yaml`
     (`None`: the owner has no data), and wait for the result. After it, the paths of the
     registration are open for the other peers (docs/owner-load-design.md). The result is
     the list of the other events of that time."""
@@ -26,7 +26,7 @@ def give_load(peer, yaml=None):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         for e in peer.poll(0.02):
-            if e.kind == "load":
+            if e.kind == "get":
                 peer.respond(e, yaml)
             elif e.kind == "loaded":
                 if e.code is not None:
@@ -37,15 +37,15 @@ def give_load(peer, yaml=None):
     raise AssertionError("no result of the load")
 
 
-def keep_load(peer, datastore):
-    """`give_load` for an owner whose data is what the hub has in `datastore` now."""
-    return give_load(peer, peer.get(datastore, "/").yaml)
+def keep_data(peer, datastore):
+    """`give_data` for an owner whose data is what the hub has in `datastore` now."""
+    return give_data(peer, peer.get(datastore, "/").yaml)
 
 
-def answer_load(peer, event):
-    """If `event` is a `load`, answer it with the data that the peer held before it
+def answer_get(peer, event):
+    """If `event` is a `get`, answer it with the data that the peer held before it
     connected again (`None` after the first registration)."""
-    if event.kind == "load":
+    if event.kind == "get":
         peer.respond(event, event.yaml)
 
 

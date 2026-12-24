@@ -168,13 +168,11 @@ static void on_demo(ydbx_peer *peer, const ydbx_event *e, void *arg) {
         merge(peer, "/demo/level", "5", on_demo);
         check(ydbx_respond(peer, e->from, e->id, "done"), "respond");
         break;
-    case YDBX_EVENT_REFRESH:
-        merge(peer, "/demo/stats", "rx: 42", on_demo);
-        check(ydbx_respond(peer, e->from, e->id, NULL), "respond");
-        break;
-    case YDBX_EVENT_LOAD:
-        /* the hub asks each owner for its data: this one has none at its start */
-        check(ydbx_respond(peer, e->from, e->id, NULL), "respond");
+    case YDBX_EVENT_GET:
+        /* The hub asks for the data of now. The first time, this owner has none. */
+        check(ydbx_respond(peer, e->from, e->id, 
+                           e->initial ? NULL : "demo: {level: 5, stats: {rx: 42}}"),
+              "respond");
         break;
     case YDBX_EVENT_APPLY:
         /* a change of another peer at /demo: this program accepts each one */
@@ -248,7 +246,7 @@ int main(int argc, char **argv) {
     ydbx_request request;
     /* the owner of /demo answers calls and gives fresh data, at most once in a second */
     ydbx_registration owner = {.roles = YDBX_ROLE_OWNER,
-                               .handles = YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH,
+                               .handles = YDBX_HANDLE_CALL,
                                .refresh_ms = 1000};
     ydbx_request_init(&request, YDBX_REQ_REGISTER);
     request.datastore = "main";

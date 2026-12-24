@@ -190,7 +190,7 @@ mapping without members without a schema, no tag for a program), `ydb/src/ipc/hu
 (the tag of a container with presence), `ydb/src/ipc/hub/txn_tests.rs` (the list of
 the hub, the list the other way, the tags), `ydb/src/ipc/delta_tests.rs` (without a schema, a
 mapping that comes or goes and a mapping that stays), `ydb/src/ipc/peer_tests.rs` (no tags and no names of modules in the values),
-`ydb/src/ipc/message.rs` (the fields and a bad list), `ydb/tests/ipc_cli.rs` (`ypeer apply`),
+`ydb/src/ipc/message.rs` (the fields and a bad list), `ydb/tests/ipc_cli.rs` (`ypeer own`),
 `ydbx/tests/c/apply.c` and the `apply` tests of the four packages.
 
 ## What the hub does for one change
@@ -353,8 +353,8 @@ the datastore in memory for that time.
   datastore.
 - The content does not tell the default that applies after a leaf is deleted. An owner that
   applies must know the defaults of its schema.
-- `ypeer apply` and `ypeer provide` read the errors of their command in a thread. `ypeer provide`
-  waits for a process that its command left in the background. `ypeer apply` does not wait.
+- `ypeer own` reads the errors of its commands in a thread. For `--get`, it waits for a
+  process that the command left in the background. For `--check` and `--apply`, it does not.
 - The reply to a request that takes a change back is not used. The client gets the first error,
   and the hub tells nobody that this request failed.
 - `Peer` waits 10 s for the reply to a change without `timeout_ms`. With a `txn_timeout_ms` of

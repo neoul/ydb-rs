@@ -1,9 +1,9 @@
-"""A provider with `asyncio`. It owns /demo of the datastore `main`, and a call sets
-/demo/level. It works with consumer.py and with the C examples.
+"""An owner with `asyncio`. It owns /demo of the datastore `main`, and a call sets
+/demo/level. It works with subscriber.py and with the C examples.
 
     cargo build -p ydbx
     YDBX_LIBRARY=.../libydbx.so PYTHONPATH=ydbx/python \\
-        python3 ydbx/python/examples/provider.py [hub address]
+        python3 ydbx/python/examples/owner.py [hub address]
 """
 
 import asyncio
@@ -13,16 +13,16 @@ import ydbx
 
 
 async def serve(addr):
-    with ydbx.Peer(addr, "provider") as peer:
+    with ydbx.Peer(addr, "owner") as peer:
         # the data goes when this program goes
         peer.register("main", "/demo", owner=True, handles=["call"], on_lost="remove")
         level = "1"
-        # The hub asks for the data of /demo with the event "load". The path is closed
+        # The hub asks for the data of /demo with the event "get". The path is closed
         # for the other peers until the hub has the answer (docs/owner-load-design.md).
         loaded = False
         while not loaded:
             for event in peer.poll(1):
-                if event.kind == "load":
+                if event.kind == "get":
                     peer.respond(event, f"demo: {{level: {level}}}")
                 loaded = loaded or event.kind == "loaded"
         print("ready", flush=True)
@@ -33,7 +33,7 @@ async def serve(addr):
             nonlocal level
             try:
                 for event in peer.poll():
-                    if event.kind == "load":
+                    if event.kind == "get":
                         peer.respond(event, f"demo: {{level: {level}}}")
                     if event.kind != "call":
                         continue

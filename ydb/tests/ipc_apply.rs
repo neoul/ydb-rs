@@ -196,9 +196,9 @@ impl Owner {
                         Incoming::Check(c) => ("check", c),
                         Incoming::Apply(c) => ("apply", c),
                         // the system of the owner has the data of the hub
-                        Incoming::Load(call) => {
+                        Incoming::Get(get) => {
                             let now = p.get(&datastore, "/").unwrap();
-                            p.respond(&call, now.yaml.as_deref()).unwrap();
+                            p.respond_get(&get, now.yaml.as_deref()).unwrap();
                             continue;
                         }
                         // the path is open for the other peers now

@@ -1,6 +1,5 @@
-//! Fresh data for a `get` (docs/pull-read-design.md): the hub asks the owners whose owner
-//! registrations
-//! have `refresh_ms`, waits for their answers, then reads its datastore.
+//! Fresh data for a `get` of a peer (docs/pull-read-design.md): the hub asks the owners whose
+//! registrations have `refresh_ms`, puts their answers into the datastore, then reads it.
 
 use std::collections::HashMap;
 
@@ -10,6 +9,7 @@ use super::*;
 struct Flight {
     owner: String,
     owner_conn: u64,
+    reg: u64,
     datastore: String,
     path: Vec<String>,
     deadline: Instant,
@@ -60,6 +60,8 @@ struct Target {
     reg: u64,
     path: Vec<String>,
     interval: Duration,
+    /// The hub has the first data of the registration.
+    loaded: bool,
 }
 
 impl Refreshes {
@@ -144,6 +146,7 @@ impl Hub {
                     reg: c.reg,
                     path,
                     interval: Duration::from_millis(ms.max(min)),
+                    loaded: c.loaded,
                 })
             })
             .collect()
@@ -162,7 +165,11 @@ impl Hub {
         deadline: Instant,
         now: Instant,
     ) -> bool {
-        let mut left = Vec::new();
+        // the answers of the owners change only state
+        if nodes == Nodes::Config {
+            return false;
+        }
+        let (mut left, mut failed) = (Vec::new(), Vec::new());
         // the peer that reads cannot answer while it waits for the reply
         let reader = self.peer_for(conn);
         let targets = self.refresh_targets(datastore, p);
@@ -170,6 +177,11 @@ impl Hub {
             .into_iter()
             .filter(|t| Some(&t.owner) != reader.as_ref())
         {
+            // the first `get` of the registration has no answer, or a bad one
+            if !t.loaded {
+                failed.push(deeper(&t.path, p));
+                continue;
+            }
             let r = &self.refreshes;
             let flight = match r.in_flight(&t.owner, datastore, &t.path) {
                 Some(f) => f,
@@ -180,10 +192,10 @@ impl Hub {
                 left.push(flight);
             }
         }
-        if left.is_empty() {
+        if left.is_empty() && failed.is_empty() {
             return false;
         }
-        self.refreshes.waiting.push(Waiting {
+        let w = Waiting {
             conn,
             id,
             datastore: datastore.to_owned(),
@@ -191,8 +203,12 @@ impl Hub {
             nodes,
             deadline,
             left,
-            failed: Vec::new(),
-        });
+            failed,
+        };
+        match w.left.is_empty() {
+            true => self.answer_waiting(out, w, now),
+            false => self.refreshes.waiting.push(w),
+        }
         true
     }
 
@@ -209,17 +225,19 @@ impl Hub {
         let m = Message::Request {
             id: Some(id),
             from: Some(self.cfg.hub_id.clone()),
-            op: Operation::Refresh {
-                reg: Some(t.reg),
+            op: Operation::OwnerGet {
+                reg: t.reg,
                 datastore: datastore.to_owned(),
-                path: self.shown(datastore, &t.path),
+                paths: vec![self.shown(datastore, &t.path)],
                 timeout_ms: u64::try_from(timeout_ms).unwrap_or(u64::MAX),
+                initial: false,
             },
         };
         self.send(out, t.owner_conn, &m, now);
         let flight = Flight {
             owner: t.owner,
             owner_conn: t.owner_conn,
+            reg: t.reg,
             datastore: datastore.to_owned(),
             path: t.path,
             deadline,
@@ -229,8 +247,7 @@ impl Hub {
         id
     }
 
-    /// The owner answered the refresh `reply.id`. Its edit came before the answer, so the
-    /// datastore has the fresh data.
+    /// The owner answered the refresh `reply.id`: its data goes into the datastore.
     pub(super) fn refresh_answered(
         &mut self,
         out: &mut Vec<Out>,
@@ -238,14 +255,32 @@ impl Hub {
         reply: Reply,
         now: Instant,
     ) {
-        if self.refreshes.flights[&reply.id].owner_conn != conn {
+        let f = &self.refreshes.flights[&reply.id];
+        if f.owner_conn != conn {
             log::debug!("ydb hub: refresh {} answered by another peer", reply.id);
             return;
         }
-        if let Err((code, message)) = &reply.result {
-            log::info!("ydb hub: refresh {} failed: {code:?} {message}", reply.id);
-        }
-        self.refresh_ended(out, reply.id, reply.result.is_ok(), now);
+        let from = load::Giver {
+            conn,
+            peer: f.owner.clone(),
+            reg: f.reg,
+            datastore: f.datastore.clone(),
+        };
+        let path = f.path.clone();
+        let ok = match reply.result {
+            Ok(data) => match self.take_read(out, &from, &path, data, now) {
+                Ok(()) => true,
+                Err(e) => {
+                    self.tell_loaded(out, &from, Err(e), now);
+                    false
+                }
+            },
+            Err((code, message)) => {
+                log::info!("ydb hub: refresh {} failed: {code:?} {message}", reply.id);
+                false
+            }
+        };
+        self.refresh_ended(out, reply.id, ok, now);
     }
 
     /// The refresh `id` ended. Answer each `get` that waited only for it.

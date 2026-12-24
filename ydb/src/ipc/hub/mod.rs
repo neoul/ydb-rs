@@ -696,14 +696,16 @@ impl Hub {
                 let limits = (timeout_ms, content);
                 self.get(out, conn, asked, &datastore, &path, limits, now)
             }
-            op @ (Operation::Refresh { .. }
-            | Operation::Load { .. }
+            op @ (Operation::OwnerGet { .. }
             | Operation::Check { .. }
             | Operation::Apply { .. }) => {
-                let e = (
-                    Code::BadRequest,
-                    format!("only the hub sends `{}`", op.name()),
-                );
+                let m = match op {
+                    Operation::OwnerGet { .. } => {
+                        "only the hub sends `get` with `reg`, `paths` or `initial`".to_owned()
+                    }
+                    op => format!("only the hub sends `{}`", op.name()),
+                };
+                let e = (Code::BadRequest, m);
                 self.reply(out, conn, id, Err(e), now);
             }
             Operation::Cancel { target } => self.cancel(out, peer, target, now),

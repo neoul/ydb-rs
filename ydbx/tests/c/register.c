@@ -21,7 +21,7 @@ static ydbx_event next(ydbx_peer *p, ydbx_event_kind kind, ydbx_events **keep) {
 
 /* What the callback of a registration saw. */
 typedef struct {
-    int replies, changes, synced, calls, other;
+    int replies, changes, synced, calls, other, loaded;
     uint64_t id;  /* of the reply */
     uint64_t reg; /* of the last change or synced */
 } seen;
@@ -46,12 +46,13 @@ static void note(ydbx_peer *peer, const ydbx_event *e, void *arg) {
         s->calls++;
         OK(ydbx_respond(peer, e->from, e->id, "done: 1"));
         break;
-    case YDBX_EVENT_LOAD:
+    case YDBX_EVENT_GET:
         /* each owner gives its data: this one has none */
         OK(ydbx_respond(peer, e->from, e->id, NULL));
         break;
     case YDBX_EVENT_LOADED:
         CHECK(e->code == NULL);
+        s->loaded++;
         break;
     default:
         s->other++;
@@ -126,6 +127,8 @@ int main(int argc, char **argv) {
     OK(ydbx_start(p, &r, &reg));
     serve(p, ui, &s.synced, 1);
     CHECK(s.replies == 1 && s.id == reg && s.reg == reg);
+    /* the answer without data deletes what is at the path, so the edit comes after it */
+    serve(p, ui, &s.loaded, 1);
     ydbx_request edit;
     ydbx_change change = {YDBX_EDIT_MERGE, "/both/z", "1"};
     ydbx_request_init(&edit, YDBX_REQ_EDIT);

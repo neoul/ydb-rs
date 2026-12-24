@@ -128,18 +128,18 @@ fn put_get_find_and_delete_through_a_hub() {
 }
 
 #[test]
-fn ypeer_serve_accepts_the_write_of_another_peer_and_an_owner_writes_its_path() {
+fn ypeer_own_accepts_the_write_of_another_peer() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    // `serve` holds the owner registration
+    // `own` holds the owner registration
     let mut s = Command::new(env!("CARGO_BIN_EXE_ypeer"))
-        .args(["--addr", &d.sock(), "serve", "/svc", "--count", "1"])
+        .args(["--addr", &d.sock(), "own", "/svc", "--count", "1"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    // the owner gets the write as `apply`, and `serve` accepts each one
+    // the owner gets the write as `apply`, and `own` accepts each one
     let o = peer(&d, &["merge", "/svc", "a: 1"]);
     assert!(o.status.success(), "{}", err(&o));
     assert_eq!(out(&peer(&d, &["get", "/svc/a"])).trim(), "1");
@@ -177,9 +177,9 @@ fn a_write_registers_an_owner_only_with_the_option_owner() {
 fn the_option_group_puts_an_owner_in_a_group() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let serve = |group: &str| {
+    let own = |group: &str| {
         let c = Command::new(env!("CARGO_BIN_EXE_ypeer"))
-            .args(["--addr", &d.sock(), "--group", group, "serve", "/svc"])
+            .args(["--addr", &d.sock(), "--group", group, "own", "/svc"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -187,7 +187,7 @@ fn the_option_group_puts_an_owner_in_a_group() {
         std::thread::sleep(Duration::from_millis(500));
         c
     };
-    let mut s = serve("svc");
+    let mut s = own("svc");
     // a peer of another group, or without a group, owns the same path too
     for other in [&["--group", "other"][..], &[]] {
         let args = [other, &["--owner", "merge", "/svc", "a: 1"]].concat();
@@ -195,7 +195,7 @@ fn the_option_group_puts_an_owner_in_a_group() {
         assert!(o.status.success(), "{other:?} {}", err(&o));
     }
     // A peer of the same group registers and waits: it is not the owner now. Its write
-    // goes to the active peer as `apply`, and `serve` accepts it.
+    // goes to the active peer as `apply`, and `own` accepts it.
     let o = peer(&d, &["--group", "svc", "--owner", "merge", "/svc", "a: 2"]);
     assert!(o.status.success(), "{}", err(&o));
     let _ = s.kill();
@@ -203,14 +203,14 @@ fn the_option_group_puts_an_owner_in_a_group() {
 }
 
 #[test]
-fn request_and_serve() {
+fn ypeer_own_answers_each_call_with_the_reply() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
     let s = Command::new(env!("CARGO_BIN_EXE_ypeer"))
         .args([
             "--addr",
             &d.sock(),
-            "serve",
+            "own",
             "/svc",
             "/tool",
             "--reply",
@@ -235,34 +235,36 @@ fn request_and_serve() {
 }
 
 #[test]
-fn serve_without_the_option_reply_gives_the_payload_back() {
+fn ypeer_own_without_the_option_reply_gets_no_call() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let s = Command::new(env!("CARGO_BIN_EXE_ypeer"))
-        .args(["--addr", &d.sock(), "serve", "/svc", "-c", "1"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    let a = applier(&d, &["/svc"]);
     let o = peer(&d, &["call", "/svc/x", "a: 1"]);
-    assert!(out(&o).contains("a: 1"), "{} {}", out(&o), err(&o));
-    let _ = s.wait_with_output().unwrap();
+    assert!(!o.status.success());
+    assert!(err(&o).contains("no_owner"), "{}", err(&o));
+    stop(a);
 }
 
 #[test]
 fn an_argument_that_is_not_a_path_is_refused_where_a_path_goes() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    // the reply of `serve` is an option, so a text after the path is an error
-    let o = peer(&d, &["serve", "/svc", "state: reset"]);
+    // each function of the owner is an option, so a text after the path is an error
+    let o = peer(&d, &["own", "/svc", "state: reset"]);
     assert!(!o.status.success());
-    assert!(err(&o).contains("--reply"), "{}", err(&o));
-    let o = peer(&d, &["serve"]);
+    assert!(
+        err(&o).contains("`state: reset` is not a PATH"),
+        "{}",
+        err(&o)
+    );
+    let o = peer(&d, &["own"]);
     assert!(err(&o).contains("PATH"), "{}", err(&o));
-    // `provide` has one path and one command
-    let o = peer(&d, &["provide", "/a", "/b", "true"]);
-    assert!(!o.status.success());
-    assert!(err(&o).contains("one PATH"), "{}", err(&o));
+    // the commands that `own` replaces
+    for old in ["serve", "provide", "apply"] {
+        let o = peer(&d, &[old, "/a", "true"]);
+        assert!(!o.status.success());
+        assert!(err(&o).contains("unknown command"), "{}", err(&o));
+    }
     // nothing is registered
     let o = peer(&d, &["find"]);
     assert!(
@@ -732,10 +734,11 @@ fn ypeer_takes_a_max_frame_up_to_32_mib() {
     }
 }
 
-/// `ypeer provide` in the background, with `args` after the address.
-fn provide(d: &Dir, args: &[&str]) -> Child {
+/// `ypeer own /stats --refresh 1` in the background. `command` gives its data.
+fn stats(d: &Dir, command: &str, args: &[&str]) -> Child {
     let c = Command::new(env!("CARGO_BIN_EXE_ypeer"))
-        .args(["--addr", &d.sock(), "provide"])
+        .args(["--addr", &d.sock(), "own", "/stats", "--refresh", "1"])
+        .args(["--get", command])
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -746,30 +749,62 @@ fn provide(d: &Dir, args: &[&str]) -> Child {
 }
 
 #[test]
-fn ypeer_provide_writes_the_output_of_its_command_on_each_get() {
+fn ypeer_own_gives_the_output_of_its_command_at_each_get() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
     let count = d.path("count");
     let cmd = format!(
-        "echo x >> {0}; echo \"rx: $(wc -l < {0})\"",
+        "echo x >> {0}; echo \"stats: {{rx: $(wc -l < {0})}}\"",
         count.display()
     );
-    let s = provide(&d, &["/stats", &cmd, "--refresh", "1", "-c", "2"]);
+    let s = stats(&d, &cmd, &["-c", "2"]);
+    // the first request comes after the registration
     let o = peer(&d, &["get", "/stats"]);
-    assert_eq!(out(&o).trim(), "rx: 1", "{}", err(&o));
+    assert_eq!(out(&o).trim(), "rx: 2", "{}", err(&o));
     std::thread::sleep(Duration::from_millis(150));
     let o = peer(&d, &["get", "/stats/rx"]);
-    assert_eq!(out(&o).trim(), "2", "{}", err(&o));
+    assert_eq!(out(&o).trim(), "3", "{}", err(&o));
     let o = s.wait_with_output().unwrap();
     assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(out(&o), "load\nrefresh /stats\nrefresh /stats/rx\n");
+    let want = "get /stats (initial)\nget /stats\nget /stats/rx\n";
+    assert_eq!(out(&o), want);
+}
+
+#[test]
+fn the_command_of_a_get_knows_its_paths_and_the_first_request() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let log = d.path("log");
+    let cmd = format!("echo \"$YDB_INITIAL\" $YDB_PATHS >> {}", log.display());
+    let a = applier(&d, &["/a", "/b", "--get", &cmd, "--refresh", "1"]);
+    peer(&d, &["get", "/b/x"]);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text, "1 /a /b\n0 /b/x\n");
+    // `find` shows how often the hub asks
+    let t = out(&peer(&d, &["find"]));
+    assert!(t.contains("\t/a /b\trefresh_ms=1\n"), "{t}");
+    stop(a);
+}
+
+#[test]
+fn ypeer_own_without_refresh_gives_its_data_one_time() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let log = d.path("log");
+    let cmd = format!("echo x >> {}; echo 'a: {{b: 1}}'", log.display());
+    let a = applier(&d, &["/a", "--get", &cmd]);
+    for _ in 0..2 {
+        assert_eq!(out(&peer(&d, &["get", "/a/b"])).trim(), "1");
+    }
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "x\n");
+    stop(a);
 }
 
 #[test]
 fn ypeer_get_names_the_paths_that_are_not_refreshed() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let mut s = provide(&d, &["/stats", "exit 3", "--refresh", "1"]);
+    let mut s = stats(&d, "[ $YDB_INITIAL = 1 ]", &[]);
     let o = peer(&d, &["get", "/stats"]);
     assert!(
         err(&o).contains("ypeer: unrefreshed: /stats"),
@@ -781,31 +816,33 @@ fn ypeer_get_names_the_paths_that_are_not_refreshed() {
 }
 
 #[test]
-fn ypeer_provide_needs_a_command() {
+fn ypeer_own_refuses_a_refresh_without_a_command_and_a_bad_time() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let o = peer(&d, &["provide", "/stats"]);
+    let o = peer(&d, &["own", "/stats", "--refresh", "100"]);
     assert!(!o.status.success());
-    assert!(err(&o).contains("COMMAND"), "{}", err(&o));
-    let o = peer(&d, &["provide", "/stats", "true", "--refresh", "soon"]);
-    assert!(!o.status.success());
-    assert!(err(&o).contains("refresh"), "{}", err(&o));
+    assert!(err(&o).contains("--refresh needs --get"), "{}", err(&o));
+    for bad in ["soon", "0"] {
+        let o = peer(&d, &["own", "/stats", "--get", "true", "--refresh", bad]);
+        assert!(!o.status.success());
+        assert!(err(&o).contains("refresh"), "{}", err(&o));
+    }
 }
 
 #[test]
-fn yhub_refresh_min_keeps_the_provider_from_being_asked_again() {
+fn yhub_refresh_min_keeps_the_owner_from_being_asked_again() {
     let d = Dir::new();
     let _h = hub(&d, &["--refresh-min", "60000"]);
     let count = d.path("count");
     let cmd = format!(
-        "echo x >> {0}; echo \"rx: $(wc -l < {0})\"",
+        "echo x >> {0}; echo \"stats: {{rx: $(wc -l < {0})}}\"",
         count.display()
     );
-    let mut s = provide(&d, &["/stats", &cmd, "--refresh", "1"]);
+    let mut s = stats(&d, &cmd, &[]);
     peer(&d, &["get", "/stats"]);
     std::thread::sleep(Duration::from_millis(150));
     let o = peer(&d, &["get", "/stats/rx"]);
-    assert_eq!(out(&o).trim(), "1", "{}", err(&o));
+    assert_eq!(out(&o).trim(), "2", "{}", err(&o));
     let _ = s.kill();
     let _ = s.wait();
     let bad = Command::new(env!("CARGO_BIN_EXE_yhub"))
@@ -816,28 +853,33 @@ fn yhub_refresh_min_keeps_the_provider_from_being_asked_again() {
 }
 
 #[test]
-fn ypeer_provide_keeps_its_lease_while_its_command_runs() {
+fn ypeer_own_keeps_its_lease_while_its_command_runs() {
     let d = Dir::new();
     let _h = hub(&d, &["--lease-default", "1000"]);
-    let mut s = provide(&d, &["/stats", "sleep 2.5; echo 'rx: 7'", "--refresh", "1"]);
+    let mut s = stats(
+        &d,
+        "[ $YDB_INITIAL = 1 ] || sleep 2.5; echo 'stats: {rx: 7}'",
+        &[],
+    );
     let o = peer(&d, &["-T", "8000", "get", "/stats/rx"]);
     assert_eq!(out(&o).trim(), "7", "{}", err(&o));
     assert!(!err(&o).contains("unrefreshed"), "{}", err(&o));
-    assert!(s.try_wait().unwrap().is_none(), "the provider ended");
+    assert!(s.try_wait().unwrap().is_none(), "the owner ended");
     let _ = s.kill();
     let _ = s.wait();
 }
 
 #[test]
-fn ypeer_provide_stops_a_command_that_runs_past_the_get() {
+fn ypeer_own_stops_a_command_that_runs_past_the_get() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
     let first = d.path("first");
     let cmd = format!(
-        "if [ ! -e {0} ]; then touch {0}; sleep 30; fi; echo 'rx: 9'",
+        "[ $YDB_INITIAL = 1 ] && exit; if [ ! -e {0} ]; then touch {0}; sleep 30; fi; \
+         echo 'stats: {{rx: 9}}'",
         first.display()
     );
-    let mut s = provide(&d, &["/stats", &cmd, "--refresh", "1"]);
+    let mut s = stats(&d, &cmd, &[]);
     let o = peer(&d, &["-T", "300", "get", "/stats"]);
     assert!(err(&o).contains("unrefreshed"), "{}", err(&o));
     std::thread::sleep(Duration::from_millis(500));
@@ -850,10 +892,10 @@ fn ypeer_provide_stops_a_command_that_runs_past_the_get() {
 }
 
 #[test]
-fn ypeer_provide_ends_at_sigterm_while_its_command_runs() {
+fn ypeer_own_ends_at_sigterm_while_its_command_runs() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
-    let mut s = provide(&d, &["/stats", "sleep 30", "--refresh", "1"]);
+    let mut s = stats(&d, "[ $YDB_INITIAL = 1 ] || sleep 30", &[]);
     let addr = d.sock();
     let reader = std::thread::spawn(move || {
         Command::new(env!("CARGO_BIN_EXE_ypeer"))
@@ -875,17 +917,18 @@ fn ypeer_provide_ends_at_sigterm_while_its_command_runs() {
 }
 
 #[test]
-fn ypeer_provide_replaces_the_data_with_the_output() {
+fn ypeer_own_replaces_the_data_with_the_output() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
     let count = d.path("count");
     // the first output has rx and tx, the second only rx, the third nothing
     let cmd = format!(
-        "echo x >> {0}; n=$(wc -l < {0}); \
-         if [ $n = 1 ]; then printf 'rx: 1\\ntx: 1\\n'; elif [ $n = 2 ]; then echo 'rx: 2'; fi",
+        "[ $YDB_INITIAL = 1 ] && exit; echo x >> {0}; n=$(wc -l < {0}); \
+         if [ $n = 1 ]; then echo 'stats: {{rx: 1, tx: 1}}'; \
+         elif [ $n = 2 ]; then echo 'stats: {{rx: 2}}'; fi",
         count.display()
     );
-    let mut s = provide(&d, &["/stats", &cmd, "--refresh", "1"]);
+    let mut s = stats(&d, &cmd, &[]);
     let o = peer(&d, &["get", "/stats"]);
     assert!(out(&o).contains("tx: 1"), "{}", err(&o));
     std::thread::sleep(Duration::from_millis(150));
@@ -921,10 +964,10 @@ fn apply_hub(d: &Dir) -> Hub {
     hub(d, &["--schema", &schema, "-D", &running, "-D", &candidate])
 }
 
-/// `ypeer apply` with `args`, as a program that runs.
+/// `ypeer own` with `args`, as a program that runs.
 fn applier(d: &Dir, args: &[&str]) -> Child {
     let c = Command::new(env!("CARGO_BIN_EXE_ypeer"))
-        .args(["--addr", &d.sock(), "apply"])
+        .args(["--addr", &d.sock(), "own"])
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -940,12 +983,12 @@ fn stop(mut c: Child) {
 }
 
 #[test]
-fn ypeer_apply_runs_its_command_for_a_change() {
+fn ypeer_own_apply_runs_its_command_for_a_change() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let log = d.path("log");
     let command = format!("cat >> {0}; echo end >> {0}", log.display());
-    let a = applier(&d, &["/sys", &command]);
+    let a = applier(&d, &["/sys", "--apply", &command]);
     // a node that is new has no old value
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
@@ -972,12 +1015,12 @@ fn ypeer_apply_runs_its_command_for_a_change() {
 }
 
 #[test]
-fn ypeer_apply_at_the_root_gives_the_differences_below_it() {
+fn ypeer_own_apply_at_the_root_gives_the_differences_below_it() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let log = d.path("log");
     let command = format!("cat >> {}", log.display());
-    let a = applier(&d, &["/", &command]);
+    let a = applier(&d, &["/", "--apply", &command]);
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
     // the path has the name of the module, as the path of a notice
@@ -988,7 +1031,7 @@ fn ypeer_apply_at_the_root_gives_the_differences_below_it() {
 }
 
 #[test]
-fn ypeer_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
+fn ypeer_own_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let o = peer(
@@ -998,7 +1041,10 @@ fn ypeer_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
     assert!(o.status.success(), "{}", err(&o));
     let log = d.path("log");
     let command = format!("cat >> {}", log.display());
-    let a = applier(&d, &["/sys/port[name=*]/tag", "/sys/level", &command]);
+    let a = applier(
+        &d,
+        &["/sys/port[name=*]/tag", "/sys/level", "--apply", &command],
+    );
     // one command for one change, with the two nodes
     let o = peer(
         &d,
@@ -1018,18 +1064,19 @@ fn ypeer_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
     assert!(t.contains(line), "{t}");
     stop(a);
     // a path that is no path of the schema
-    let o = peer(&d, &["apply", "/sys/level", "/sys/nothing", "true"]);
+    let o = peer(&d, &["own", "/sys/level", "/sys/nothing"]);
     assert!(err(&o).contains("bad_value"), "{}", err(&o));
 }
 
 #[test]
-fn ypeer_apply_answers_the_error_of_a_command_that_fails() {
+fn ypeer_own_apply_answers_the_error_of_a_command_that_fails() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let a = applier(
         &d,
         &[
             "/sys",
+            "--apply",
             "echo 'the fan is broken' >&2; echo more >&2; exit 3",
         ],
     );
@@ -1046,13 +1093,13 @@ fn ypeer_apply_answers_the_error_of_a_command_that_fails() {
 }
 
 #[test]
-fn ypeer_apply_runs_its_check_command_before_the_command() {
+fn ypeer_own_apply_runs_its_check_command_before_the_command() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let log = d.path("log");
     let command = format!("echo applied >> {}", log.display());
     let check = "if grep -q 'new: 9'; then echo 'no nine' >&2; exit 1; fi";
-    let a = applier(&d, &["/sys", &command, "--check", check]);
+    let a = applier(&d, &["/sys", "--apply", &command, "--check", check]);
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["merge", "/sys/level", "9"]);
@@ -1063,13 +1110,16 @@ fn ypeer_apply_runs_its_check_command_before_the_command() {
 }
 
 #[test]
-fn ypeer_apply_runs_its_command_again_with_the_differences_the_other_way() {
+fn ypeer_own_apply_runs_its_command_again_with_the_differences_the_other_way() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let log = d.path("log");
     let command = format!("cat >> {0}; echo end >> {0}", log.display());
-    let first = applier(&d, &["/sys/level", &command, "--priority", "10"]);
-    let last = applier(&d, &["/sys/port[name=p1]", "exit 1", "--priority", "1"]);
+    let first = applier(&d, &["/sys/level", "--apply", &command, "--priority", "10"]);
+    let last = applier(
+        &d,
+        &["/sys/port[name=p1]", "--apply", "exit 1", "--priority", "1"],
+    );
     let o = peer(&d, &["merge", "/sys", "{level: 5, port: [{name: p1}]}"]);
     assert!(!o.status.success());
     // the hub takes the change back: the command runs again, with the new value as old
@@ -1092,7 +1142,7 @@ fn ypeer_apply_runs_its_command_again_with_the_differences_the_other_way() {
 fn ypeer_merge_and_commit_take_a_time_limit_for_the_owners() {
     let d = Dir::new();
     let _h = apply_hub(&d);
-    let a = applier(&d, &["/sys", "sleep 0.7"]);
+    let a = applier(&d, &["/sys", "--apply", "sleep 0.7"]);
     let o = peer(&d, &["-T", "100", "merge", "/sys/level", "5"]);
     assert!(!o.status.success());
     assert!(err(&o).contains("timeout"), "{}", err(&o));
@@ -1117,26 +1167,26 @@ fn ypeer_merge_and_commit_take_a_time_limit_for_the_owners() {
 }
 
 #[test]
-fn ypeer_apply_needs_a_path_and_a_command() {
+fn ypeer_own_without_a_check_command_is_not_asked_to_check() {
     let d = Dir::new();
     let _h = apply_hub(&d);
-    for args in [&["apply"][..], &["apply", "/sys"]] {
-        let o = peer(&d, args);
-        assert!(!o.status.success(), "{args:?}");
-        assert!(err(&o).contains("apply needs"), "{}", err(&o));
-    }
-    // a datastore without a schema has no owners that apply
-    let o = peer(&d, &["-D", "candidate", "apply", "/nothing", "true"]);
-    assert!(err(&o).contains("bad_value"), "{}", err(&o));
+    let a = applier(&d, &["/sys/level"]);
+    let t = out(&peer(&d, &["find"]));
+    assert!(t.contains("\towner\t\t0\t/sys/level\n"), "{t}");
+    stop(a);
+    let a = applier(&d, &["/sys/level", "--check", "true", "--reply", "ok"]);
+    let t = out(&peer(&d, &["find"]));
+    assert!(t.contains("\towner\tcall,check\t0\t/sys/level\n"), "{t}");
+    stop(a);
 }
 
 #[test]
-fn ypeer_apply_gives_a_value_with_members_below_its_name() {
+fn ypeer_own_apply_gives_a_value_with_members_below_its_name() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let log = d.path("log");
     let command = format!("cat >> {}", log.display());
-    let a = applier(&d, &["/sys", &command]);
+    let a = applier(&d, &["/sys", "--apply", &command]);
     // a list entry with one member: `new: name: a` in one line is not YAML
     let o = peer(&d, &["merge", "/sys/port[name=a]", "{name: a}"]);
     assert!(o.status.success(), "{}", err(&o));
@@ -1153,7 +1203,7 @@ fn ypeer_apply_gives_a_value_with_members_below_its_name() {
     assert_eq!(text, entry);
     // an owner of a leaf gets a value of one line after the name
     std::fs::remove_file(&log).unwrap();
-    let leaf = applier(&d, &["/sys/level", &command]);
+    let leaf = applier(&d, &["/sys/level", "--apply", &command]);
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
     let o = peer(&d, &["merge", "/sys/level", "6"]);
@@ -1168,11 +1218,11 @@ fn ypeer_apply_gives_a_value_with_members_below_its_name() {
 }
 
 #[test]
-fn ypeer_apply_answers_when_its_command_leaves_a_process_that_runs() {
+fn ypeer_own_apply_answers_when_its_command_leaves_a_process_that_runs() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     // the process in the background keeps the pipes of the command open
-    let a = applier(&d, &["/sys", "sleep 6 &"]);
+    let a = applier(&d, &["/sys", "--apply", "sleep 6 &"]);
     let begin = std::time::Instant::now();
     let o = peer(&d, &["merge", "/sys/level", "5"]);
     assert!(o.status.success(), "{}", err(&o));
@@ -1230,22 +1280,22 @@ fn ypeer_get_gives_the_configuration_or_the_state() {
 }
 
 #[test]
-fn ypeer_apply_with_load_gives_the_output_of_its_command_to_the_hub() {
+fn ypeer_own_with_get_gives_the_output_of_its_command_to_the_hub() {
     let d = Dir::new();
     let _h = apply_hub(&d);
-    let a = applier(&d, &["--load", "echo 'sys: {level: 7}'", "/sys", "true"]);
+    let a = applier(&d, &["/sys", "--get", "echo 'sys: {level: 7}'"]);
     assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "7");
-    // the owner takes part in a change after its load
+    // the owner takes part in a change after it gave its data
     let o = peer(&d, &["merge", "/sys/level", "8"]);
     assert!(o.status.success(), "{}", err(&o));
     stop(a);
 }
 
 #[test]
-fn ypeer_apply_with_a_load_command_that_fails_keeps_the_path_closed() {
+fn ypeer_own_with_a_get_command_that_fails_keeps_the_path_closed() {
     let d = Dir::new();
     let _h = apply_hub(&d);
-    let a = applier(&d, &["--load", "exit 3", "/sys", "true"]);
+    let a = applier(&d, &["/sys", "--get", "exit 3"]);
     assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "");
     let o = peer(&d, &["merge", "/sys/level", "8"]);
     assert!(!o.status.success());

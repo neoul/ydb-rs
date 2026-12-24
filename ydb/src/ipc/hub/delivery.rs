@@ -145,7 +145,7 @@ impl Hub {
         if to == self.cfg.hub_id && self.loads.has(reply.id) {
             return self.load_answered(out, conn, reply, now);
         }
-        // only the data of a `load` can have the tag of a list
+        // only the data of an owner can have the tag of a list
         let tagged = |v: &Option<Value>| v.as_ref().is_some_and(Value::has_tag);
         if reply.result.as_ref().is_ok_and(tagged) {
             let text = crate::ipc::wire::Rejected::Tag.to_string();

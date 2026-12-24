@@ -1,8 +1,8 @@
 /*
- * A consumer of the data of provider.c: it reads, subscribes, calls and shows the change.
+ * A subscriber of the data of owner.c: it reads, subscribes, calls and shows the change.
  *
- *   cc -Iydbx/include -o consumer ydbx/examples/consumer.c LIBDIR/libydbx.so -Wl,-rpath,LIBDIR
- *   ./consumer [hub address]
+ *   cc -Iydbx/include -o subscriber ydbx/examples/subscriber.c LIBDIR/libydbx.so -Wl,-rpath,LIBDIR
+ *   ./subscriber [hub address]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +24,7 @@ static int length(const char *yaml) { return (int)strcspn(yaml, "\n"); }
 int main(int argc, char **argv) {
     const char *addr = argc > 1 ? argv[1] : "unix-abstract://yhub";
     ydbx_options options;
-    ydbx_options_init(&options, "consumer");
+    ydbx_options_init(&options, "subscriber");
     ydbx_peer *peer = NULL;
     check(ydbx_connect(addr, &options, &peer), "connect");
 

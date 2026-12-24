@@ -5,11 +5,11 @@ use super::*;
 
 pub(super) const LOAD: &[Handle] = &[];
 
-/// A `load` that the hub sent: (from, id, reg, paths).
+/// A load that the hub sent: (from, id, reg, paths).
 type Asked = (String, u64, u64, Vec<String>);
 
 impl Sim {
-    /// A peer `name` that registers `path` in `datastore` as an owner with `load`. The
+    /// A peer `name` that registers `path` in `datastore` as an owner. The
     /// request of the hub comes back.
     pub(super) fn loader(&mut self, name: &str, datastore: &str, path: &str) -> (u64, Asked) {
         let (c, _) = self.join(name);
@@ -21,7 +21,7 @@ impl Sim {
         (c, asked)
     }
 
-    /// The next message, which must be a `load`.
+    /// The next message, which must be a load.
     #[track_caller]
     pub(super) fn load(&mut self, c: u64) -> Asked {
         match self.take(c) {
@@ -29,10 +29,11 @@ impl Sim {
                 id: Some(id),
                 from: Some(from),
                 op:
-                    Operation::Load {
-                        reg: Some(reg),
+                    Operation::OwnerGet {
+                        reg,
                         paths,
                         timeout_ms,
+                        initial: true,
                         ..
                     },
             } => {
@@ -43,7 +44,7 @@ impl Sim {
         }
     }
 
-    /// The next message, which must be the result of a `load`: (error, warnings).
+    /// The next message, which must be the result of a load: (error, warnings).
     #[track_caller]
     pub(super) fn loaded(&mut self, c: u64) -> (Option<Code>, Vec<String>) {
         match self.take(c) {
@@ -75,10 +76,10 @@ fn an_owner_with_load_gets_the_request_and_the_datastore_gets_its_data() {
 }
 
 #[test]
-fn apply_and_load_are_no_entries_of_handles() {
+fn only_call_and_check_are_entries_of_handles() {
     let (mut s, _) = base();
     let (ifd, _) = s.join("ifd");
-    for handle in ["apply", "load"] {
+    for handle in ["apply", "get", "load", "refresh"] {
         let text = format!(
             "{{type: request, id: 1, op: register, reg: 7, datastore: running, path: /ports, \
              roles: [owner], handles: [{handle}]}}"

@@ -188,7 +188,7 @@ pub(crate) trait Backend: Send {
     /// types and the keys of each written value (docs/owner-load-design.md).
     fn empty(&self) -> Box<dyn Backend>;
     /// With `on`, an edit does not check the whole tree, and it deletes no node for a
-    /// `when` or a `choice`. For the data of a `load` (docs/owner-load-design.md).
+    /// `when` or a `choice`. For the data of a load (docs/owner-load-design.md).
     fn syntax_only(&mut self, on: bool);
     /// The tree of the datastore.
     fn tree(&self) -> &Node;

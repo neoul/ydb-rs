@@ -1,11 +1,11 @@
-// A provider. It owns /demo of the datastore `main`, and gives its data when the hub asks
-// with a load (docs/owner-load-design.md). A call sets /demo/level. It works
-// with the consumer of Go and with the examples of C, C++ and Python.
+// An owner. It owns /demo of the datastore `main`, and gives its data when the hub asks
+// (docs/owner-load-design.md). A call sets /demo/level. It works
+// with the subscriber of Go and with the examples of C, C++ and Python.
 //
 //	cargo build -p ydbx
 //	cd ydbx/go
 //	export CGO_LDFLAGS="-L$PWD/../../target/debug -Wl,-rpath,$PWD/../../target/debug"
-//	go run ./examples/provider [hub address]
+//	go run ./examples/owner [hub address]
 package main
 
 import (
@@ -29,7 +29,7 @@ func main() {
 	if len(os.Args) > 1 {
 		addr = os.Args[1]
 	}
-	peer, err := ydbx.Connect(addr, "provider", nil)
+	peer, err := ydbx.Connect(addr, "owner", nil)
 	check(err)
 	defer peer.Close()
 	// the data goes when this program goes
@@ -40,7 +40,7 @@ func main() {
 
 	for event := range peer.Events() {
 		switch event.Kind {
-		case ydbx.Load:
+		case ydbx.Get:
 			// The hub asks for all the data of the owner. The answer replaces the data of
 			// the hub at /demo.
 			check(peer.Respond(event, "demo: {level: "+level+"}"))

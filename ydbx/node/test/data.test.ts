@@ -80,7 +80,7 @@ test("register, merge and get", async (t) => {
   await refused(p.register("main", "/x", { owner: true, onLost: "other" as never }), "invalid");
   const own = await p.register("main", "/x", { owner: true, handles: ["call"] });
   assert.deepEqual((await p.listPeers("node"))[0].registrations, [
-    { reg: own, datastore: "main", paths: ["/x"], subscriber: true, owner: true, handles: ["call"], priority: 0 },
+    { reg: own, datastore: "main", paths: ["/x"], subscriber: true, owner: true, handles: ["call"], priority: 0, refreshMs: 0 },
   ]);
   await p.merge("main", "/x/y", "text with 한글");
   const content = await p.get("main", "/x/y");

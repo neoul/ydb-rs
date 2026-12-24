@@ -21,7 +21,7 @@ static ydbx_event next(ydbx_peer *p, ydbx_event_kind kind, ydbx_events **keep) {
     exit(1);
 }
 
-/* Does the provider get the call and, in the same poll or later, its cancel? */
+/* Does the owner get the call and, in the same poll or later, its cancel? */
 static int cancelled(ydbx_peer *p) {
     for (int i = 0; i < 100; i++) {
         ydbx_events *ev = NULL;
@@ -38,7 +38,7 @@ static int cancelled(ydbx_peer *p) {
     return 0;
 }
 
-/* The provider, on its own thread with its own peer. */
+/* The owner, on its own thread with its own peer. */
 static void *serve(void *arg) {
     ydbx_peer *p = arg;
     for (int n = 0; n < 2; n++) {
@@ -59,7 +59,7 @@ static void *serve(void *arg) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    ydbx_peer *p = join(argv[1], "c-provider");
+    ydbx_peer *p = join(argv[1], "c-owner");
     ydbx_peer *ui = join(argv[1], "c-ui");
     OK(ydbx_register(p, "main", "/x", OWNER(.on_lost = "remove"), &reg_));
     CHECK(ydbx_fd(p) >= 0 && ydbx_fd(NULL) == -1);
@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
     CHECK(pthread_join(t, NULL) == 0);
     FAILS(ydbx_call(ui, "main", "/nobody", NULL, 5000, &reply), YDBX_REMOTE, "no_owner");
 
-    /* a call that the provider does not answer in time */
+    /* a call that the owner does not answer in time */
     FAILS(ydbx_call(ui, "main", "/x", NULL, 200, &reply), YDBX_REMOTE, "timeout");
     CHECK(cancelled(p));
 
@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
         ydbx_close(small);
     }
 
-    /* the data of a provider that is gone */
+    /* the data of an owner that is gone */
     OK(ydbx_register(p, "main", "/x/s", OWNER(), &reg_));
     OK(ydbx_merge(p, "main", "/x/s", "1", 0));
     ydbx_close(p);

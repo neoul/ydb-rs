@@ -280,10 +280,10 @@ fn a_c_program_connects_again_and_keeps_its_data() {
 
 #[test]
 fn the_examples_work_together() {
-    let provider = compile("examples", "provider", false);
-    let consumer = compile("examples", "consumer", false);
+    let owner = compile("examples", "owner", false);
+    let subscriber = compile("examples", "subscriber", false);
     let hub = Hub::start();
-    let mut serving = Command::new(&provider)
+    let mut serving = Command::new(&owner)
         .arg(&hub.addr)
         .stdout(Stdio::piped())
         .spawn()
@@ -293,12 +293,12 @@ fn the_examples_work_together() {
         .read_line(&mut ready)
         .unwrap();
     assert_eq!(ready, "ready\n");
-    let done = Command::new(&consumer).arg(&hub.addr).output().unwrap();
+    let done = Command::new(&subscriber).arg(&hub.addr).output().unwrap();
     let out = String::from_utf8_lossy(&done.stdout).into_owned();
-    // a provider that has no hub ends with a failure
+    // an owner that has no hub ends with a failure
     drop(hub);
     let ended = serving.wait().unwrap();
-    for program in [provider, consumer] {
+    for program in [owner, subscriber] {
         std::fs::remove_file(program).unwrap();
     }
     assert!(done.status.success(), "{:?}: {done:?}", done.status);
@@ -329,11 +329,11 @@ fn the_thread_loop_example_serves_two_peers_with_callbacks() {
 }
 
 #[test]
-fn the_epoll_example_works_with_the_provider() {
-    let provider = compile("examples", "provider", false);
-    let consumer = compile("examples", "event_loop", false);
+fn the_epoll_example_works_with_the_owner() {
+    let owner = compile("examples", "owner", false);
+    let subscriber = compile("examples", "event_loop", false);
     let hub = Hub::start();
-    let mut serving = Command::new(&provider)
+    let mut serving = Command::new(&owner)
         .arg(&hub.addr)
         .stdout(Stdio::piped())
         .spawn()
@@ -342,15 +342,15 @@ fn the_epoll_example_works_with_the_provider() {
     BufReader::new(serving.stdout.as_mut().unwrap())
         .read_line(&mut ready)
         .unwrap();
-    let done = Command::new(&consumer).arg(&hub.addr).output().unwrap();
+    let done = Command::new(&subscriber).arg(&hub.addr).output().unwrap();
     drop(hub);
     serving.wait().unwrap();
     // without a hub it fails, and does not wait
-    let alone = Command::new(&consumer)
+    let alone = Command::new(&subscriber)
         .arg("unix-abstract://ydbx-no-hub")
         .output()
         .unwrap();
-    for program in [provider, consumer] {
+    for program in [owner, subscriber] {
         std::fs::remove_file(program).unwrap();
     }
     assert!(done.status.success(), "{:?}: {done:?}", done.status);
@@ -363,12 +363,12 @@ fn the_epoll_example_works_with_the_provider() {
 
 #[test]
 fn an_example_without_a_hub_fails_with_a_message() {
-    let consumer = compile("examples", "consumer", false);
-    let done = Command::new(&consumer)
+    let subscriber = compile("examples", "subscriber", false);
+    let done = Command::new(&subscriber)
         .arg("unix-abstract://ydbx-no-hub")
         .output()
         .unwrap();
-    std::fs::remove_file(consumer).unwrap();
+    std::fs::remove_file(subscriber).unwrap();
     assert_eq!(done.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&done.stderr).starts_with("connect: "));
 }

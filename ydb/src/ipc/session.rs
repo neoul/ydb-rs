@@ -488,7 +488,7 @@ pub(crate) struct HubConfig {
     /// How long the owners have to examine and apply a change, if the request gives no
     /// time (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
-    /// The time without a `load` after which the saved configuration goes in
+    /// The time without a load after which the saved configuration goes in
     /// (docs/owner-load-design.md).
     pub restore_wait_ms: u64,
     pub max_frame: usize,

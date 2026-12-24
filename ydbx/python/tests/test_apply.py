@@ -6,7 +6,7 @@ import time
 import unittest
 
 import ydbx
-from hub import HubTest, keep_load
+from hub import HubTest, keep_data
 
 
 class Owner:
@@ -20,7 +20,7 @@ class Owner:
                                       priority=priority, more_paths=more_paths,
                                       local=local)
         # the paths are open for the other peers after the answer to the load
-        keep_load(self.peer, "running")
+        keep_data(self.peer, "running")
         self.refuse, self.slow, self.stop = False, 0.0, False
         # the events, and the trees of each one: `None` if the peer has none
         self.got, self.trees = [], []
@@ -222,7 +222,7 @@ class ApplyTest(HubTest):
         self.assertEqual(raised.exception.code, "owner_lost")
         # the owner itself can write
         p.merge("running", "/sys/host", "r0")
-        keep_load(p, "running")
+        keep_data(p, "running")
         self.assertEqual(self.host(ui), "r0")
         # the path is open now, and the owner that does not answer the apply is slow
         with self.assertRaises(ydbx.Remote) as raised:

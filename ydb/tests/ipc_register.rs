@@ -244,11 +244,11 @@ fn the_second_owner_of_a_path_waits_and_then_is_the_first() {
 }
 
 #[test]
-fn an_owner_that_handles_refresh_states_the_interval() {
+fn an_owner_states_the_interval_of_the_requests_at_a_read() {
     let hub = Hub::start();
     let mut stats = hub.peer("stats");
     let without = Registration {
-        handles: vec![Handle::Refresh],
+        refresh: Some(std::time::Duration::ZERO),
         ..Registration::owner(0)
     };
     assert_eq!(
@@ -256,7 +256,6 @@ fn an_owner_that_handles_refresh_states_the_interval() {
         "bad_value"
     );
     let with = Registration {
-        handles: vec![Handle::Refresh],
         refresh: Some(std::time::Duration::from_millis(200)),
         ..Registration::owner(0)
     };

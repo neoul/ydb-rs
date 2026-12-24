@@ -11,7 +11,7 @@ responsible for the data at its path. The reasons of the owner (2026-12-23):
 
 1. The border between `owner` and `any` is not clear. The setting decides six things at one
    time: who sends an `edit`, how many owners a path has, what an owner does, what occurs when
-   an owner is lost, if `refresh` and `event` are permitted, and if a pattern is permitted. A
+   an owner is lost, if `refresh_ms` and `event` are permitted, and if a pattern is permitted. A
    registration says most of them already.
 2. ydb does not take the datastores of NETCONF as its model. `running` and `operational` are
    names of RFC 8342. gNMI has no datastores: a path tells configuration from state. A rule

@@ -6,10 +6,7 @@ decided on 2026-12-17: the hub asks the owner of the path for fresh data when a 
 it, and a guard keeps the hub from asking too often. When the guard stops a request, the hub
 answers from its datastore.
 
-Status: built with the request `refresh`, an `edit` of the owner and an empty reply. On
-2026-12-24 the owner of the project decided the form in this document: the request is the
-`get` of the hub, and the data is in the reply. The parts that are not built are in
-"Remaining work" of [owner-load-design.md](owner-load-design.md).
+Status: built.
 
 The original libydb did a similar thing with read hooks and `sync-before-read`, without a
 guard ([original-libydb.md](original-libydb.md), section 2).
@@ -77,7 +74,8 @@ reader ◄── reply (the store after it) ─┘
 - Only the nodes that differ change, so a subscriber gets one change for one leaf.
 - The hub checks the names, the types and the keys. It does not run the check of the whole
   datastore.
-- No other owner gets an `apply` for it: it is data of the owner, as its `edit` is.
+- Another owner of a node that changed gets an `apply` without `check`, as for a load. With a
+  schema there is none, because only state changes.
 
 A path is in `unrefreshed`, and the datastore keeps its data, in these cases:
 

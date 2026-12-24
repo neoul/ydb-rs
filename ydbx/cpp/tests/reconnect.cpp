@@ -14,7 +14,7 @@ static ydbx::Event wait_for(ydbx::Peer &p, ydbx::Kind kind, ydbx::Kind never = y
         if (kept.empty())
             for (auto &event : p.poll(std::chrono::milliseconds(50))) {
                 // the program gives back the data that the peer held
-                answer_load(p, event);
+                answer_get(p, event);
                 kept.push_back(std::move(event));
             }
         while (!kept.empty()) {
@@ -38,7 +38,7 @@ int main() {
     ydbx::Peer p(hub.addr, "p", options);
     CHECK(p.connected() && plain.connected());
     p.register_("main", "/x", as_owner());
-    give_load(p);
+    give_data(p);
     p.register_("main", "/x/**", as_subscriber());
     p.merge("main", "/x/if[name=e0]/mtu", "1500");
     // two owners of one path: the second one learns that it waits
@@ -46,14 +46,14 @@ int main() {
     auto copy = as_owner(10);
     copy.group = "y";
     p.register_("main", "/y", copy);
-    give_load(p);
+    give_data(p);
     auto backup = std::make_unique<ydbx::Peer>(hub.addr, "backup", options);
     copy.priority = 5;
     backup->register_("main", "/y", copy);
     const auto behind = wait_for(*backup, ydbx::Kind::Owner);
     CHECK(behind.state == ydbx::OwnerState::Waiting && behind.datastore == "main" && behind.path == "/y");
     const std::uint64_t gone = p.register_("shared", "/z", as_owner());
-    give_load(p);
+    give_data(p);
     // a call that the peer does not answer
     ydbx::Request asked{ydbx::RequestKind::Call};
     asked.datastore = "main";

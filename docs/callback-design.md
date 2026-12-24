@@ -64,7 +64,7 @@ callback, because each event of the request has the id. Without a callback a NUL
 - If no function gets an event, `ydbx_serve` drops it. A `CALL`, a `GET`, a `CHECK` or an
   `APPLY` that is dropped gets an error answer with the code `no_handler` ([errors.md](errors.md)), so the caller
   does not wait for the time-out. The owner chose a new code on 2026-12-17, because `denied`
-  tells of a permission. An owner without a callback is not an error. A provider that only
+  tells of a permission. An owner without a callback is not an error. An owner that only
   writes its data gets no call, and a program with `ydbx_poll` gets the call in its list.
 - After a reconnect, the registrations keep their numbers
   ([reconnect-design.md](reconnect-design.md)). So the callbacks stay.

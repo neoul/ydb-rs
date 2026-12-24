@@ -1,11 +1,14 @@
-//! A `get` that asks the provider for fresh data first (docs/pull-read-design.md).
+//! A `get` that asks the owner for fresh data first (docs/pull-read-design.md).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ydb::{Handle, HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration};
+use ydb::{HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration};
+
+mod support;
+use support::own;
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -48,19 +51,20 @@ impl Drop for Hub {
     }
 }
 
-/// A provider that answers `n` refreshes. Each one writes the counter `rx` with the number
-/// of the refresh.
-fn provider(mut p: Peer, n: u64) -> JoinHandle<(Peer, Vec<String>)> {
+/// An owner that answers `n` reads. Each answer has the counter `rx` with the number of the
+/// read.
+fn owner(mut p: Peer, n: u64) -> JoinHandle<(Peer, Vec<String>)> {
     std::thread::spawn(move || {
         let mut paths = Vec::new();
         for _ in 0..200 {
             for i in p.poll(Duration::from_millis(50)).unwrap() {
-                if let Incoming::Refresh(r) = i {
-                    paths.push(r.path.clone());
-                    let yaml = format!("rx: {}", paths.len());
-                    p.merge("main", "/stats", &yaml, false).unwrap();
-                    p.respond(&r, None).unwrap();
-                }
+                let Incoming::Get(g) = i else {
+                    continue;
+                };
+                assert!(!g.initial);
+                paths.extend(g.paths.clone());
+                let yaml = format!("stats: {{rx: {}}}", paths.len());
+                p.respond_get(&g, Some(&yaml)).unwrap();
             }
             if paths.len() as u64 == n {
                 break;
@@ -71,22 +75,20 @@ fn provider(mut p: Peer, n: u64) -> JoinHandle<(Peer, Vec<String>)> {
 }
 
 #[test]
-fn a_get_brings_fresh_data_from_the_provider() {
+fn a_get_brings_fresh_data_from_the_owner() {
     let hub = Hub::start();
     let mut stats = hub.peer("stats");
     let every = Duration::from_secs(60);
-    stats
-        .register(
-            "main",
-            "/stats",
-            Registration {
-                handles: vec![Handle::Refresh],
-                refresh: Some(every),
-                ..Registration::owner(0)
-            },
-        )
-        .unwrap();
-    let t = provider(stats, 1);
+    own(
+        &mut stats,
+        "main",
+        "/stats",
+        Registration {
+            refresh: Some(every),
+            ..Registration::owner(0)
+        },
+    );
+    let t = owner(stats, 1);
     let mut ui = hub.peer("ui");
     let c = ui.get("main", "/stats").unwrap();
     assert_eq!(c.yaml.as_deref().map(str::trim), Some("rx: 1"));
@@ -99,21 +101,19 @@ fn a_get_brings_fresh_data_from_the_provider() {
 }
 
 #[test]
-fn a_provider_that_does_not_answer_leaves_the_path_unrefreshed() {
+fn an_owner_that_does_not_answer_leaves_the_path_unrefreshed() {
     let hub = Hub::start();
     let mut stats = hub.peer("stats");
     let every = Duration::from_secs(60);
-    stats
-        .register(
-            "main",
-            "/stats",
-            Registration {
-                handles: vec![Handle::Refresh],
-                refresh: Some(every),
-                ..Registration::owner(0)
-            },
-        )
-        .unwrap();
+    own(
+        &mut stats,
+        "main",
+        "/stats",
+        Registration {
+            refresh: Some(every),
+            ..Registration::owner(0)
+        },
+    );
     stats.merge("main", "/stats", "rx: 7", false).unwrap();
     let mut ui = hub.peer("ui");
     let c = ui
@@ -128,16 +128,15 @@ fn a_provider_that_does_not_answer_leaves_the_path_unrefreshed() {
 fn a_owner_without_refresh_is_not_asked() {
     let hub = Hub::start();
     let mut stats = hub.peer("stats");
-    stats
-        .register("main", "/stats", Registration::owner(0))
-        .unwrap();
+    own(&mut stats, "main", "/stats", Registration::owner(0));
     stats.merge("main", "/stats", "rx: 3", false).unwrap();
     let mut ui = hub.peer("ui");
     let c = ui.get("main", "/stats").unwrap();
     assert_eq!(c.yaml.as_deref().map(str::trim), Some("rx: 3"));
     let got = stats.poll(Duration::from_millis(100)).unwrap();
     assert!(
-        !got.iter().any(|i| matches!(i, Incoming::Refresh(_))),
+        !got.iter()
+            .any(|i| matches!(i, Incoming::Get(g) if !g.initial)),
         "{got:?}"
     );
 }

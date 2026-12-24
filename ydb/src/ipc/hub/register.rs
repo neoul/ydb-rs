@@ -72,13 +72,6 @@ impl Hub {
             if on_lost.contains(&LostMark::Refuse) {
                 return Err(bad("`refuse` in `on_lost` is not built"));
             }
-            let refreshes = handles.contains(&Handle::Refresh);
-            if refresh_ms.is_some() && !refreshes {
-                return Err(bad("`refresh_ms` needs `refresh` in `handles`"));
-            }
-            if refreshes && refresh_ms.is_none() {
-                return Err(bad("`refresh` in `handles` needs `refresh_ms`"));
-            }
             let paths = self.owner_paths(peer, &datastore, &texts)?;
             if handles.contains(&Handle::Call) {
                 self.one_caller(peer, &datastore, &paths, group.as_deref())?;
@@ -113,7 +106,7 @@ impl Hub {
             Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
         };
         let mut load = false;
-        // a registration with `load` is in the list of the owners of the datastore
+        // each owner registration is in the list of the owners of the datastore
         let mut listed = None;
         if let Some(mut owner_reg) = owner_reg {
             owner_reg.waits = self.joins(group.as_deref(), peer);

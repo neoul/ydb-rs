@@ -49,8 +49,8 @@ interface Waiter {
 }
 
 // The kinds of event that have an answer.
-const ANSWERED: readonly Event["kind"][] = ["call", "refresh", "check", "apply", "load"];
-const NOT_ANSWERED = "the event is not a call, a refresh, a check, an apply or a load";
+const ANSWERED: readonly Event["kind"][] = ["call", "get", "check", "apply"];
+const NOT_ANSWERED = "the event is not a call, a get, a check or an apply";
 
 export class Peer {
   id = "";
@@ -316,7 +316,7 @@ export class Peer {
     }
     return this.#do("trees", [event.from, event.id]);
   }
-  // Answer an event of the kind "call", "refresh", "check", "apply" or "load".
+  // Answer an event of the kind "call", "get", "check" or "apply".
   respond(call: Event, yaml: string | null = null): Promise<void> {
     if (!ANSWERED.includes(call.kind)) {
       return Promise.reject(refuse("invalid", NOT_ANSWERED));

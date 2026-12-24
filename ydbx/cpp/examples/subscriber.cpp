@@ -1,9 +1,9 @@
 /*
- * A consumer of the data of provider.cpp: it reads, subscribes, calls and shows the change.
+ * A subscriber of the data of owner.cpp: it reads, subscribes, calls and shows the change.
  *
- *   c++ -std=c++17 -Iydbx/include -o consumer ydbx/cpp/examples/consumer.cpp \
+ *   c++ -std=c++17 -Iydbx/include -o subscriber ydbx/cpp/examples/subscriber.cpp \
  *       -Ltarget/debug -lydbx -Wl,-rpath,$PWD/target/debug
- *   ./consumer [hub address]
+ *   ./subscriber [hub address]
  */
 #include <iostream>
 
@@ -13,7 +13,7 @@
 static std::string line(const std::string &yaml) { return yaml.substr(0, yaml.find('\n')); }
 
 int main(int argc, char **argv) try {
-    ydbx::Peer peer(argc > 1 ? argv[1] : "unix-abstract://yhub", "consumer");
+    ydbx::Peer peer(argc > 1 ? argv[1] : "unix-abstract://yhub", "subscriber");
     if (auto level = peer.get("main", "/demo/level").yaml)
         std::cout << "level before: " << line(*level) << '\n';
     auto subscriber = ydbx::Registration::as_subscriber();

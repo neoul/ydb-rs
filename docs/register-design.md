@@ -23,7 +23,7 @@ The word `claim` also caused doubt: it can mean "to demand". The role `owner` sa
 | | Approach | For | Against |
 |---|---|---|---|
 | A | `claim` and `subscribe` stay. `subscribe` gets the roles validator and applier. The library joins them. | no change of the code that exists | two operations with fields of the same name and different meanings |
-| B | `claim` gets the roles | one operation for a provider | a claim then means "I write" in one datastore and "I apply" in another. An applier needs a subscription too. |
+| B | `claim` gets the roles | one operation for an owner | a claim then means "I write" in one datastore and "I apply" in another. An applier needs a subscription too. |
 | **C** | `register` with a list of roles | one concept, one `priority`, one id, one way to end it | all peers, bindings and documents change |
 
 The owner chose C. The library keeps no `claim` and no `subscribe` function (owner).
@@ -91,7 +91,7 @@ means to apply it.
 - `check` and `apply` are for each datastore. With a schema, the owner gets the changes of its
   configuration nodes. Without a schema, the owner gets the changes of the other peers at
   its paths ([write-rule-design.md](write-rule-design.md)).
-- With `running` and `operational`, a provider sends two registrations: one in `operational` for
+- With `running` and `operational`, an owner sends two registrations: one in `operational` for
   its state, and one in `running` for the configuration. With one datastore it sends one.
 
 Examples:

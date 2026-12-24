@@ -44,7 +44,7 @@ impl Hub {
         }
     }
 
-    /// A `load` gave data for `datastore`: the time for the saved configuration starts
+    /// A load gave data for `datastore`: the time for the saved configuration starts
     /// again.
     pub(super) fn restore_later(&mut self, datastore: &str, now: Instant) {
         if self.copies.contains_key(datastore) {

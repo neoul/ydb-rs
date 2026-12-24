@@ -98,22 +98,22 @@ export async function quiet(peer: Peer): Promise<void> {
   }
 }
 
-// Answer the "load" of the hub for a new owner registration of `peer` with `yaml` (null:
+// Answer the "get" of the hub for a new owner registration of `peer` with `yaml` (null:
 // the owner has no data), and wait for the result. After it, the paths of the registration
 // are open for the other peers (docs/owner-load-design.md). The other events of that time
 // are dropped.
-export async function giveLoad(peer: Peer, yaml: string | null = null): Promise<void> {
-  await peer.respond(await next(peer, "load"), yaml);
+export async function giveData(peer: Peer, yaml: string | null = null): Promise<void> {
+  await peer.respond(await next(peer, "get"), yaml);
   const told = await next(peer, "loaded");
   if (told.code !== "") throw new Error(`the load failed: ${told.message} (${told.code})`);
 }
 
-// giveLoad() for an owner whose data is what the hub has in `datastore` now.
-export async function keepLoad(peer: Peer, datastore: string): Promise<void> {
-  await giveLoad(peer, (await peer.get(datastore, "/")).yaml);
+// giveData() for an owner whose data is what the hub has in `datastore` now.
+export async function keepData(peer: Peer, datastore: string): Promise<void> {
+  await giveData(peer, (await peer.get(datastore, "/")).yaml);
 }
 
-// Register an owner without data at `path`, and answer its "load". The result is the
+// Register an owner without data at `path`, and answer its "get". The result is the
 // number of the registration.
 export async function own(
   peer: Peer,
@@ -122,19 +122,19 @@ export async function own(
   registration: Registration = {},
 ): Promise<number> {
   const reg = await peer.register(datastore, path, { ...registration, owner: true });
-  await giveLoad(peer);
+  await giveData(peer);
   return reg;
 }
 
 // The result of a restore after "lost": the first event of the kind "connected" or
-// "restore_failed". The peer answers each "load" before it with the data that it held
+// "restore_failed". The peer answers each "get" before it with the data that it held
 // before the loss. `loads` gets these events.
 export async function restored(peer: Peer, loads: Event[] = []): Promise<Event> {
   const signal = AbortSignal.timeout(10_000);
   for (;;) {
     const event = await peer.nextEvent({ signal });
     if (event === null) throw new Error("closed before the result of the restore");
-    if (event.kind === "load") {
+    if (event.kind === "get") {
       loads.push(event);
       await peer.respond(event, event.yaml);
     }

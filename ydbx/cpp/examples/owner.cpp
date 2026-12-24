@@ -1,11 +1,11 @@
 /*
- * A provider with its own event loop. It owns /demo of the datastore `main`, and a call
- * sets /demo/level. It works with consumer.cpp and with the examples of C and Python.
+ * An owner with its own event loop. It owns /demo of the datastore `main`, and a call
+ * sets /demo/level. It works with subscriber.cpp and with the examples of C and Python.
  *
  *   cargo build -p ydbx
- *   c++ -std=c++17 -Iydbx/include -o provider ydbx/cpp/examples/provider.cpp \
+ *   c++ -std=c++17 -Iydbx/include -o owner ydbx/cpp/examples/owner.cpp \
  *       -Ltarget/debug -lydbx -Wl,-rpath,$PWD/target/debug
- *   ./provider [hub address]
+ *   ./owner [hub address]
  */
 #include <iostream>
 #include <poll.h>
@@ -13,17 +13,17 @@
 #include "ydbx.hpp"
 
 int main(int argc, char **argv) try {
-    ydbx::Peer peer(argc > 1 ? argv[1] : "unix-abstract://yhub", "provider");
+    ydbx::Peer peer(argc > 1 ? argv[1] : "unix-abstract://yhub", "owner");
     // the data goes when this program goes
     auto owner = ydbx::Registration::as_owner();
     owner.handle_call = true;
     owner.on_lost = ydbx::OnLost::Remove;
     peer.register_("main", "/demo", owner);
-    // The hub asks each owner for its data with a load. The answer is one tree from the
+    // The hub asks each owner for its data. The answer is one tree from the
     // root. Until the hub has it, /demo is closed for the other peers.
     for (bool loaded = false; !loaded;) {
         for (const ydbx::Event &event : peer.poll(std::chrono::seconds(1))) {
-            if (event.kind == ydbx::Kind::Load)
+            if (event.kind == ydbx::Kind::Get)
                 peer.respond(event, "demo: {level: 1}");
             else if (event.kind == ydbx::Kind::Loaded)
                 loaded = event.code.empty();

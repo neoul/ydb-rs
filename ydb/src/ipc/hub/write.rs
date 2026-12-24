@@ -25,7 +25,7 @@ impl Hub {
         let owners = self.owner_regs.owners(datastore, path);
         let mine = owners.iter().find(|o| o.peer == peer);
         match mine {
-            None if owners.is_empty() => Err(refuse("no provider owns this path")),
+            None if owners.is_empty() => Err(refuse("no owner has this path")),
             None => Err(refuse("owned by another peer")),
             Some(o) if o.waits => Err(refuse("the registration of this peer waits")),
             Some(_) if below && self.owner_regs.foreign_below(peer, datastore, path) => {

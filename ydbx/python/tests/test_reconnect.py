@@ -2,13 +2,13 @@
 import time
 
 import ydbx
-from hub import HubTest, answer_load, give_load
+from hub import HubTest, answer_get, give_data
 
 
 class ReconnectTest(HubTest):
     def wait(self, p, kind, never=None):
         """Poll until an event of `kind` comes. An event of kind `never` before it is an
-        error. Each `load` gets the data that the peer held as its answer."""
+        error. Each `get` gets the data that the peer held as its answer."""
         deadline = time.monotonic() + 15
         # the events that came with an event that the test took
         kept = self.__dict__.setdefault("kept", {}).setdefault(id(p), [])
@@ -17,7 +17,7 @@ class ReconnectTest(HubTest):
             while kept:
                 e = kept.pop(0)
                 try:
-                    answer_load(p, e)
+                    answer_get(p, e)
                 except ydbx.NotConnected:
                     pass  # the test stopped the hub that asked
                 if e.kind == kind:
@@ -40,7 +40,7 @@ class ReconnectTest(HubTest):
         p = self.peer("p", reconnect=True)
         self.assertTrue(p.connected)
         p.register("main", "/x", owner=True, handles=["call"])
-        give_load(p)
+        give_data(p)
         p.register("main", "/x/**", subscriber=True)
         p.merge("main", "/x/if[name=e0]/mtu", "1500")
         self.stop_hub()
@@ -55,7 +55,7 @@ class ReconnectTest(HubTest):
             p.merge("main", "/y", "1")
         self.start_hub()
         # the new hub asks for the data, and the event has what the peer held
-        asked = self.wait(p, "load")
+        asked = self.wait(p, "get")
         self.assertEqual((asked.datastore, asked.path), ("main", "/x"))
         self.assertIn("mtu: 9000", asked.yaml)
         self.wait(p, "connected")
@@ -66,7 +66,7 @@ class ReconnectTest(HubTest):
     def test_an_owner_that_gives_no_data_after_it_connected_again_has_none(self):
         p = self.peer("p", reconnect=True)
         p.register("main", "/x", owner=True)
-        give_load(p)
+        give_data(p)
         # the peer holds the data of a subscription that it keeps
         p.register("main", "/x/**", subscriber=True)
         p.merge("main", "/x/v", "1")
@@ -76,7 +76,7 @@ class ReconnectTest(HubTest):
         asked = None
         deadline = time.monotonic() + 15
         while asked is None and time.monotonic() < deadline:
-            asked = next((e for e in p.poll(0.05) if e.kind == "load"), None)
+            asked = next((e for e in p.poll(0.05) if e.kind == "get"), None)
         self.assertIn("v: 1", asked.yaml)
         p.respond(asked)
         self.assertIsNone(self.wait(p, "loaded").code)
@@ -85,9 +85,9 @@ class ReconnectTest(HubTest):
     def test_a_registration_that_is_not_restored_gives_restore_failed(self):
         p = self.peer("p", reconnect=True)
         gone = p.register("shared", "/z", owner=True)
-        give_load(p)
+        give_data(p)
         p.register("main", "/x", owner=True)
-        give_load(p)
+        give_data(p)
         self.stop_hub()
         self.wait(p, "lost")
         # the new hub has no datastore `shared`
@@ -111,7 +111,7 @@ class ReconnectTest(HubTest):
         primary = self.peer("primary", reconnect=True)
         backup = self.peer("backup", reconnect=True)
         primary.register("main", "/x", owner=True, priority=10, group="x")
-        give_load(primary)
+        give_data(primary)
         backup.register("main", "/x", owner=True, priority=5, group="x")
         # the second owner learns that it waits
         told = self.wait(backup, "owner")

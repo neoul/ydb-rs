@@ -1025,7 +1025,6 @@ fn a_owner_made_again_keeps_its_refresh() {
         "main",
         "/x",
         Registration {
-            handles: vec![Handle::Refresh],
             refresh: Some(every),
             ..owner_only()
         },

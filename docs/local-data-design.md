@@ -10,7 +10,7 @@ content of now and then each change. The peer puts them into its local tree. A r
 with the role `subscriber` is a local subscription by default (owner, 2026-12-23). The
 reason is in [write-rule-design.md](write-rule-design.md).
 
-A provider that wants the data that it wrote registers as owner of the path and as a local
+A peer that wants the data that it wrote registers as owner of the path and as a local
 subscriber at the same path. One registration can have the two roles. The hub sends the
 `change` of an edit before the reply of that edit. So the tree has the edit when the edit
 function returns.
@@ -20,7 +20,7 @@ register (subscriber, local) -> reply -> change ... -> synced -> change ...
                                           |
                                    local data tree <- local read
 
-provider:  register (owner, subscriber, local);  edit -> change (own data) -> reply ok
+owner:  register (owner, subscriber, local);  edit -> change (own data) -> reply ok
 ```
 
 The tree holds the current values. It is not a history, and it does not hold events
@@ -42,7 +42,7 @@ it has.
 | Reduced schema | The hub sends the structure of the registered nodes with the reply | A new format and code to read it. Not for a datastore without a schema. |
 | Files | The program loads the YANG modules of the hub | Each program needs the right files and revisions. |
 
-How the data of a provider gets into the tree:
+How the data of an owner gets into the tree:
 
 | | Approach | Result |
 |---|---|---|
@@ -226,7 +226,7 @@ They stay two functions, because they fail in different ways and only `get` has 
 
 Each rule above gets a success case and a failure case against a real hub. The main test
 compares `read` with `get` of the hub after a series of edits: merge at, above and below
-the pattern, replace, delete, lists, a list in a list, leaf-lists, a provider that is
+the pattern, replace, delete, lists, a list in a list, leaf-lists, an owner that is
 lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 
 The copy of an owner: `an_owner_keeps_the_data_of_its_paths_and_reads_it`,

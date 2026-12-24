@@ -58,7 +58,7 @@ impl Routes {
         self.regs.remove(&reg);
     }
 
-    /// An answer to a call or a refresh was sent.
+    /// An answer to a call was sent.
     pub fn answered(&mut self, from: &str, id: u64) {
         self.calls.remove(&(from.to_owned(), id));
     }
@@ -81,7 +81,7 @@ impl Routes {
                 }
                 found
             }
-            Incoming::Refresh(c) | Incoming::Load(c) => self.regs.get(&c.reg).copied(),
+            Incoming::Get(g) => self.regs.get(&g.reg).copied(),
             Incoming::Check(c) | Incoming::Apply(c) => {
                 let found = self.regs.get(&c.request.reg).copied();
                 if let Some(f) = found {
@@ -147,12 +147,25 @@ mod tests {
         }
     }
 
+    fn get(reg: u64, path: &str) -> ydb::IncomingGet {
+        ydb::IncomingGet {
+            from: "hub".into(),
+            id: 9,
+            reg,
+            datastore: "main".into(),
+            paths: vec![path.into()],
+            timeout_ms: 100,
+            initial: false,
+            held: None,
+        }
+    }
+
     fn function_of(found: Option<Callback>) -> Option<usize> {
         found.map(|c| c.f as usize)
     }
 
     #[test]
-    fn a_call_and_a_refresh_go_to_the_function_of_their_registration() {
+    fn a_call_and_a_get_go_to_the_function_of_their_registration() {
         let mut routes = Routes::default();
         routes.started(1, &owner("/a"), Some(callback(first)));
         // the hub did not restore registration 2, and the peer did not learn which one
@@ -163,7 +176,7 @@ mod tests {
             function_of(routes.route(&at)),
             Some(first as *const () as usize)
         );
-        let at = Incoming::Refresh(call(1, "/a/b"));
+        let at = Incoming::Get(get(1, "/a/b"));
         assert_eq!(
             function_of(routes.route(&at)),
             Some(first as *const () as usize)

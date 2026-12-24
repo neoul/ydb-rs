@@ -1,9 +1,9 @@
 export type OnLost = "remove" | "stale" | "keep";
-// A request that an owner answers if its registration names it: an event of the kind "call",
-// "refresh" or "check". With "check", the owner examines a change of another peer at its
+// A request that an owner answers if its registration names it: an event of the kind "call"
+// or "check". With "check", the owner examines a change of another peer at its
 // path before each owner applies it (docs/transaction-design.md). Each owner answers two
-// more events, and they have no name here: "load" and "apply" (docs/owner-load-design.md).
-export type Handle = "call" | "refresh" | "check";
+// more events, and they have no name here: "get" and "apply" (docs/owner-load-design.md).
+export type Handle = "call" | "check";
 // The state of an owner at its path: it waits behind another owner, or it is the first.
 export type OwnerState = "waiting" | "first";
 
@@ -12,18 +12,18 @@ export type OwnerState = "waiting" | "first";
 export interface Registration {
   // The peer gets what changes at the path, which can be a pattern.
   subscriber?: boolean;
-  // The peer writes the data at the path and below it. It gets the event "load" after the
+  // The peer writes the data at the path and below it. It gets the event "get" after the
   // registration, and its paths are closed for the other peers until the hub has the
   // answer. Then it gets each change of another peer at its paths as the event "apply".
   owner?: boolean;
-  // The requests that an owner answers in addition to "load" and "apply".
+  // The requests that an owner answers in addition to "get" and "apply".
   handles?: Handle[];
   // Of the owners of a path, the higher priority owns the data. Default 0.
   priority?: number;
   // What the hub does with the data of a lost owner. Default "stale".
   onLost?: OnLost;
-  // With the handle "refresh": a get asks the owner for fresh data at most once in this
-  // time (docs/pull-read-design.md). An owner with "refresh" must give it (1 or more).
+  // An owner: a read of another peer asks for the data of now with the event "get", at most
+  // once in this time (docs/pull-read-design.md). Without it, the hub does not ask at a read.
   refreshMs?: number;
   // More paths of the registration. An owner can also have `[key=*]` and `*` in a path. It
   // owns the nodes that its paths match, and for a change it gets only those that change
@@ -41,19 +41,19 @@ export interface Registration {
 /** "none" changes nothing, and the node must exist (RFC 6241 §7.2). */
 export type Op = "merge" | "replace" | "create" | "delete" | "remove" | "none";
 // "lost" and "connected" come only with the option `reconnect`. "owner" tells the state of
-// an owner registration of the peer. "refresh" asks for fresh data: write it, then respond
-// (docs/pull-read-design.md). "check" and "apply" are a change of another peer at the path
+// an owner registration of the peer. "check" and "apply" are a change of another peer at the path
 // of an owner, before the datastore has it: examine it or apply it, then respond
 // (docs/transaction-design.md). Each owner gets "apply". Only an owner with the handle
 // "check" gets "check".
-// "load" asks an owner for all its data at the paths of the registration. Each owner gets
-// it after register(), and when it becomes the active peer of its group. Respond with one
-// tree from the root as YAML, or without it if the owner has no data. The data replaces
-// what the hub has at the paths. "loaded" is the result in the hub
-// (docs/owner-load-design.md).
+// "get" asks an owner for its data of now at `paths`. Respond with one tree from the root as
+// YAML, or without it if the owner has no data. With `initial`, the hub asks for the first
+// data of the registration: after register(), and when the owner becomes the active peer of
+// its group. The data replaces what the hub has at the paths, and "loaded" is the result in
+// the hub (docs/owner-load-design.md). Without `initial`, another peer reads the path. Only
+// an owner with `refreshMs` gets it (docs/pull-read-design.md).
 export type Kind =
   | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
-  | "owner" | "refresh" | "check" | "apply" | "restore_failed" | "load" | "loaded";
+  | "owner" | "get" | "check" | "apply" | "restore_failed" | "loaded";
 export type DeltaOp = "created" | "modified" | "deleted";
 // "in_callback" comes only from the C library: the package does not use callbacks.
 // "queue_full": the send queue of the peer is full. The connection is there: try again later.
@@ -66,14 +66,14 @@ export const ON_LOST: readonly OnLost[] = ["remove", "stale", "keep"];
 // ydbx_owner_state
 // By ydbx_owner_state. 0 is no state.
 export const OWNER_STATES: readonly (OwnerState | null)[] = [null, "waiting", "first"];
-// YDBX_HANDLE_CALL, YDBX_HANDLE_REFRESH and YDBX_HANDLE_CHECK
-export const HANDLES: Readonly<Record<Handle, number>> = { call: 1, refresh: 2, check: 4 };
+// YDBX_HANDLE_CALL and YDBX_HANDLE_CHECK
+export const HANDLES: Readonly<Record<Handle, number>> = { call: 1, check: 2 };
 export const DELTA_OPS: readonly DeltaOp[] = ["created", "modified", "deleted"];
 export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remove", "none"];
 // null: the reply to a request, which is no event
 export const KINDS: readonly (Kind | null)[] = [
   "change", "event", "stale", "synced", "call", "cancelled", "error", null, "lost", "connected",
-  "owner", "refresh", "check", "apply", "restore_failed", "load", "loaded",
+  "owner", "get", "check", "apply", "restore_failed", "loaded",
 ];
 // ydbx_request_kind
 export const REQUESTS: readonly string[] = [
@@ -90,7 +90,7 @@ export interface Options {
   maxFrame?: number; // 0: 16 MiB
   // The peer connects again after the connection is lost, and it registers again. The
   // events "lost" and "connected" tell it. The peer does not write the data of its owners
-  // again. The hub asks for it with the event "load", and `yaml` of that event is the data
+  // again. The hub asks for it with the event "get", and `yaml` of that event is the data
   // that the peer held before the loss (docs/owner-load-design.md).
   reconnect?: boolean;
   // The most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit is
@@ -157,7 +157,7 @@ export interface Event {
   from: string;
   datastore: string;
   path: string;
-  // of the kind "load": after the peer connected again, the data that the peer held at the
+  // of the kind "get": after the peer connected again, the data that the peer held at the
   // paths before the loss, with the tags of its lists. null if there is none. A program
   // without another record of its data gives it back with respond().
   yaml: string | null;
@@ -181,8 +181,12 @@ export interface Event {
   failures: RestoreFailure[];
   // of the kind "loaded": `code` and `message` are empty if the hub has the data. With a
   // code, the paths of the registration stay closed for a change of another peer.
-  // `warnings` is what the check of the whole datastore found after the load.
+  // `warnings` is what the check of the whole datastore found with the data.
   warnings: string[];
+  // of the kind "get": true if the hub asks for the first data of the registration, and the
+  // paths that the hub asks for.
+  initial: boolean;
+  paths: string[];
 }
 
 export interface Datastore {
@@ -203,6 +207,7 @@ export interface RegistrationSummary {
   owner: boolean;
   handles: Handle[]; // the requests that the owner answers
   priority: number; // of the owner. 0 without the role owner
+  refreshMs: number; // the least time between two reads that ask the owner. 0: none asks it
 }
 
 export interface PeerSummary {

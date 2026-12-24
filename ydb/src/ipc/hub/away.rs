@@ -48,9 +48,9 @@ impl Hub {
         of.filter(near).map(|a| a.name.as_str()).next()
     }
 
-    /// The owner registrations `lost` of the peer `name` ended with its connection. A
-    /// registration with `load` keeps its paths closed. A registration of a group that
-    /// has another peer does not: that peer takes over.
+    /// The owner registrations `lost` of the peer `name` ended with its connection. Each
+    /// of them keeps its paths closed. A registration of a group that has another peer does
+    /// not: that peer takes over.
     pub(super) fn went_away(&mut self, name: &str, lost: &[OwnerReg]) {
         for c in lost {
             let group = c.group.as_ref();
@@ -93,7 +93,7 @@ impl Hub {
     }
 
     /// Write the list of the owners of `datastore`, if the datastore has saved data: the
-    /// registrations with `load` of now, and those of the lost owners.
+    /// owner registrations of now, and those of the lost owners.
     pub(super) fn save_owners(&mut self, datastore: &str) {
         let Some(file) = self.owners_dir(datastore) else {
             return;

@@ -1,4 +1,5 @@
-//! What the tests of an owner share: the answer to `load`, and the answer to the change of
+//! What the tests of an owner share: the answer to the first `get`
+//! of the hub, and the answer to the change of
 //! another peer (docs/owner-load-design.md).
 #![allow(dead_code)]
 
@@ -6,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use ydb::{Incoming, Peer, Registration};
 
-/// Register `path` as an owner that has no data, and wait until the hub has its answer to
-/// `load`. Then the path is open for the other peers.
+/// Register `path` as an owner that has no data, and wait until the hub has its answer
+/// to the first `get`. Then the path is open for the other peers.
 pub fn own(p: &mut Peer, datastore: &str, path: &str, r: Registration) -> u64 {
     own_with(p, datastore, path, r, None)
 }
@@ -25,7 +26,7 @@ pub fn own_with(
     reg
 }
 
-/// Answer the next `load` of the hub with `data`, and wait for its result: the error of the
+/// Answer the next `get` of the hub with `data`, and wait for its result: the error of the
 /// hub, if it did not take the data. The other events of that time are lost.
 pub fn give(p: &mut Peer, data: Option<&str>) -> Option<(String, String)> {
     let end = Instant::now() + Duration::from_secs(10);
@@ -33,7 +34,7 @@ pub fn give(p: &mut Peer, data: Option<&str>) -> Option<(String, String)> {
         assert!(Instant::now() < end, "no result of the load");
         for i in p.poll(Duration::from_millis(20)).unwrap() {
             match i {
-                Incoming::Load(call) => p.respond(&call, data).unwrap(),
+                Incoming::Get(get) => p.respond_get(&get, data).unwrap(),
                 Incoming::Loaded { error, .. } => return error,
                 _ => {}
             }

@@ -10,8 +10,8 @@ import (
 )
 
 // restored waits until `p` is connected again and the hub has the result of `loads` loads.
-// It answers each Load with the data that the peer held. It gives the event Connected or
-// RestoreFailed, and the events Load.
+// It answers each Get with the data that the peer held. It gives the event Connected or
+// RestoreFailed, and the events Get.
 func restored(t *testing.T, p *ydbx.Peer, loads int) (ydbx.Event, []ydbx.Event) {
 	t.Helper()
 	var result ydbx.Event
@@ -23,9 +23,9 @@ func restored(t *testing.T, p *ydbx.Peer, loads int) (ydbx.Event, []ydbx.Event) 
 			if !open {
 				t.Fatalf("closed before the restore: %v", p.Err())
 			}
-			answerLoad(t, p, e)
+			answerGet(t, p, e)
 			switch e.Kind {
-			case ydbx.Load:
+			case ydbx.Get:
 				asked = append(asked, e)
 			case ydbx.Loaded:
 				if e.Code != "" {
@@ -75,7 +75,7 @@ func TestAPeerConnectsAgainAndKeepsItsData(t *testing.T) {
 	refused(t, err, ydbx.ErrNotConnected, "")
 	refused(t, p.Merge("main", "/y", "1"), ydbx.ErrNotConnected, "")
 
-	// The peer does not write the data again. The hub asks for it, and the Load has the
+	// The peer does not write the data again. The hub asks for it, and the Get has the
 	// data that the peer held.
 	h.start(t)
 	result, asked := restored(t, p, 1)
@@ -189,7 +189,7 @@ func TestAnOwnerBehindAnotherOneLearnsItsState(t *testing.T) {
 	quiet(t, second)
 	// the active peer did not give its data, so the path is closed for the peer that waits
 	refused(t, second.Merge("main", "/x/v", "1"), ydbx.ErrRemote, "owner_lost")
-	giveLoad(t, first, "")
+	giveData(t, first, "")
 	// then a write of the peer that waits goes to the active peer as an apply
 	_, reply, err := second.Start(ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "main",
 		Changes: []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}})
@@ -202,7 +202,7 @@ func TestAnOwnerBehindAnotherOneLearnsItsState(t *testing.T) {
 	for isFirst, loaded := false, false; !isFirst || !loaded; {
 		select {
 		case e := <-second.Events():
-			answerLoad(t, second, e)
+			answerGet(t, second, e)
 			switch e.Kind {
 			case ydbx.Owner:
 				isFirst = e.State == ydbx.OwnerFirst

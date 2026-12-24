@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { refused } from "./data.test.ts";
 import type { Event } from "../src/index.ts";
-import { Hub, giveLoad, next, restored } from "./hub.ts";
+import { Hub, giveData, next, restored } from "./hub.ts";
 
 test("a peer connects again and keeps its data", async (t) => {
   const hub = await Hub.start(t);
@@ -12,7 +12,7 @@ test("a peer connects again and keeps its data", async (t) => {
   assert.equal(p.connected, true);
   const own = await p.register("main", "/x", { owner: true, handles: ["call"] });
   // the load of a new registration has no data of the peer
-  await giveLoad(p);
+  await giveData(p);
   await p.register("main", "/x/**", { subscriber: true });
   await p.merge("main", "/x/if[name=e0]/mtu", "1500");
 

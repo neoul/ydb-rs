@@ -4,7 +4,7 @@ Status: built, in the hub. The peers and the packages did not change.
 
 ## Purpose
 
-Two providers can own data at different depths of one tree:
+Two owners can own data at different depths of one tree:
 
 ```text
 /a            <- owner registration of P1

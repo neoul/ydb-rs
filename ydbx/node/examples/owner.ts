@@ -1,17 +1,17 @@
-// A provider. It owns /demo of the datastore `main`, and a call sets /demo/level. It works
-// with the consumer of Node and with the examples of the other languages.
+// An owner. It owns /demo of the datastore `main`, and a call sets /demo/level. It works
+// with the subscriber of Node and with the examples of the other languages.
 //
 //   cargo build -p ydbx
 //   cd ydbx/node && npm ci --ignore-scripts
-//   YDBX_LIBRARY=$PWD/../../target/debug/libydbx.so node examples/provider.ts [hub address]
+//   YDBX_LIBRARY=$PWD/../../target/debug/libydbx.so node examples/owner.ts [hub address]
 import { Peer } from "../src/index.ts";
 
-const peer = await Peer.connect(process.argv[2] ?? "unix-abstract://yhub", "provider");
+const peer = await Peer.connect(process.argv[2] ?? "unix-abstract://yhub", "owner");
 // the data goes when this program goes
 await peer.register("main", "/demo", { owner: true, handles: ["call"], onLost: "remove" });
 
 for await (const event of peer.events()) {
-  if (event.kind === "load") {
+  if (event.kind === "get") {
     // The hub asks each owner for its data. /demo is closed for the other peers until the
     // hub has the answer (docs/owner-load-design.md).
     await peer.respond(event, "demo: {level: 1}");

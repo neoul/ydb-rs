@@ -1,11 +1,11 @@
 /*
- * A provider with its own event loop. It owns /demo of the datastore `main`, and a call
+ * An owner with its own event loop. It owns /demo of the datastore `main`, and a call
  * sets /demo/level.
  *
  *   cargo build -p ydbx
- *   cc -Iydbx/include -o provider ydbx/examples/provider.c LIBDIR/libydbx.so -Wl,-rpath,LIBDIR
+ *   cc -Iydbx/include -o owner ydbx/examples/owner.c LIBDIR/libydbx.so -Wl,-rpath,LIBDIR
  *   yhub &
- *   ./provider [hub address]
+ *   ./owner [hub address]
  *
  * LIBDIR is the absolute path of the directory with libydbx.so. The program runs until
  * the connection to the hub is lost.
@@ -28,16 +28,16 @@ static void check(ydbx_status status, const char *what) {
 int main(int argc, char **argv) {
     const char *addr = argc > 1 ? argv[1] : "unix-abstract://yhub";
     ydbx_options options;
-    ydbx_options_init(&options, "provider");
+    ydbx_options_init(&options, "owner");
     ydbx_peer *peer = NULL;
     check(ydbx_connect(addr, &options, &peer), "connect");
 
     /* the data goes when this program goes */
-    ydbx_registration owner = {.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_CALL,
+    ydbx_registration what = {.roles = YDBX_ROLE_OWNER, .handles = YDBX_HANDLE_CALL,
                                .on_lost = "remove"};
     uint64_t reg = 0;
-    check(ydbx_register(peer, "main", "/demo", &owner, &reg), "register");
-    /* The hub asks each owner for its data with a load. The answer is one tree from the
+    check(ydbx_register(peer, "main", "/demo", &what, &reg), "register");
+    /* The hub asks each owner for its data. The answer is one tree from the
      * root. Until the hub has it, the other peers cannot change /demo
      * (docs/owner-load-design.md). */
     char level[64] = "1";
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
         check(ydbx_poll(peer, 0, &events), "poll");
         for (size_t i = 0; i < events->count; i++) {
             const ydbx_event *e = &events->items[i];
-            if (e->kind == YDBX_EVENT_LOAD) {
+            if (e->kind == YDBX_EVENT_GET) {
                 char data[96];
                 snprintf(data, sizeof data, "demo: {level: %s}", level);
                 check(ydbx_respond(peer, e->from, e->id, data), "respond");

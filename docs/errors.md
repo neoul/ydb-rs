@@ -139,7 +139,7 @@ reply of an owner to a `call` goes to the caller. For the checks of `call` and `
 
 ```rust
 match e.code() {
-    "no_owner" => wait_for_provider(),
+    "no_owner" => wait_for_owner(),
     "invalid" => show(e.error_path(), e.message()),
     _ => return Err(e),
 }
@@ -185,7 +185,7 @@ let xml = e.to_xml();
 - An error about a `when` or a `must` that cannot be evaluated is `operation-failed`.
 - The check of a `leafref` reads all instances of the target for each value. The cost on a
   large list is not measured.
-- **Later work (owner, 2026-12-13): a provider cannot give the error fields.**
+- **Later work (owner, 2026-12-13): an owner cannot give the error fields.**
   `Peer::respond_error` takes a `code` and a `message` only. The hub fills `layer` and
   `error_tag` from the `code`. `error_app_tag`, `error_path` and `error_info` stay empty. The
   wire has these keys and the hub passes them on. `Peer` needs a way to set them. Do this

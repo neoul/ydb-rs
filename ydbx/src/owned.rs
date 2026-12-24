@@ -173,8 +173,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     let mut deltas: Vec<Vec<ydbx_delta>> = Vec::new();
     // the failures of each restore, kept in the same way
     let mut failures: Vec<Vec<ydbx_restore_failure>> = Vec::new();
-    // the warnings of each load, kept in the same way
-    let mut warnings: Vec<Vec<*const c_char>> = Vec::new();
+    // the lists of texts of each event, kept in the same way
+    let mut texts: Vec<Vec<*const c_char>> = Vec::new();
     let mut items = Vec::with_capacity(list.len());
     for i in list {
         let null = std::ptr::null();
@@ -199,6 +199,9 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             failure_count: 0,
             warnings: std::ptr::null(),
             warning_count: 0,
+            initial: 0,
+            paths: std::ptr::null(),
+            path_count: 0,
         };
         match i {
             Incoming::Change {
@@ -235,25 +238,21 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.path = a.text(&c.path);
                 e.yaml = a.opt(c.payload.as_deref());
             }
-            Incoming::Refresh(c) => {
-                e.kind = YDBX_EVENT_REFRESH;
-                e.id = c.id;
-                e.reg = c.reg;
-                e.timeout_ms = c.timeout_ms;
-                e.from = a.text(&c.from);
-                e.datastore = a.text(&c.datastore);
-                e.path = a.text(&c.path);
-            }
-            Incoming::Load(c) => {
-                e.kind = YDBX_EVENT_LOAD;
+            Incoming::Get(g) => {
+                e.kind = YDBX_EVENT_GET;
+                e.id = g.id;
+                e.reg = g.reg;
+                e.timeout_ms = g.timeout_ms;
+                e.initial = i32::from(g.initial);
+                e.from = a.text(&g.from);
+                e.datastore = a.text(&g.datastore);
                 // the data that the peer held before it connected again
-                e.yaml = a.opt(c.payload.as_deref());
-                e.id = c.id;
-                e.reg = c.reg;
-                e.timeout_ms = c.timeout_ms;
-                e.from = a.text(&c.from);
-                e.datastore = a.text(&c.datastore);
-                e.path = a.text(&c.path);
+                e.yaml = a.opt(g.held.as_deref());
+                let paths: Vec<*const c_char> = g.paths.iter().map(|p| a.text(p)).collect();
+                e.path = paths.first().copied().unwrap_or(std::ptr::null());
+                e.paths = start(&paths);
+                e.path_count = paths.len();
+                texts.push(paths);
             }
             Incoming::Loaded {
                 reg,
@@ -272,7 +271,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 if !entries.is_empty() {
                     e.warnings = start(&entries);
                     e.warning_count = entries.len();
-                    warnings.push(entries);
+                    texts.push(entries);
                 }
             }
             Incoming::Cancelled { from, id } => {
@@ -361,7 +360,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         items: start(&items),
         count: items.len(),
     };
-    Owned::new(head, a, (items, replies, deltas, failures, warnings)).give()
+    Owned::new(head, a, (items, replies, deltas, failures, texts)).give()
 }
 
 pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {
@@ -431,7 +430,6 @@ pub(crate) fn peers(list: &[PeerSummary]) -> *mut ydbx_peers {
             let one = |(r, paths): (&ydb::RegistrationSummary, &Vec<*const c_char>)| {
                 let handle = |h: &ydb::Handle| match h {
                     ydb::Handle::Call => YDBX_HANDLE_CALL,
-                    ydb::Handle::Refresh => YDBX_HANDLE_REFRESH,
                     ydb::Handle::Check => YDBX_HANDLE_CHECK,
                 };
                 ydbx_registration_summary {
@@ -442,6 +440,7 @@ pub(crate) fn peers(list: &[PeerSummary]) -> *mut ydbx_peers {
                     roles: bit(r.subscriber, YDBX_ROLE_SUBSCRIBER) | bit(r.owner, YDBX_ROLE_OWNER),
                     handles: r.handles.iter().map(handle).fold(0, |all, h| all | h),
                     priority: r.priority,
+                    refresh_ms: r.refresh.map_or(0, |d| d.as_millis() as u64),
                 }
             };
             p.registrations.iter().zip(paths).map(one).collect()

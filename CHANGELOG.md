@@ -13,10 +13,30 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - The hub changes only what differs when an owner gives its data (docs/owner-load-design.md).
   A subscriber gets one change for one leaf. Before, it got a delete of the whole path and
   the new data.
-- `ypeer serve PATH...` takes more than one path, and each path can be a pattern. The
-  answer to a call is the option `--reply YAML`, not the argument after the path. An
-  argument that does not start with `/` is an error. `ypeer provide` refuses more than one
-  path.
+- **One request `get` asks an owner for its data** (docs/owner-load-design.md,
+  docs/pull-read-design.md), ABI 17. It replaces the requests `load` and `refresh` of the
+  hub. The owner puts the data of now in the reply, as one tree from the root. With
+  `initial: true`, the hub asks after `register`. Without it, another peer reads the path of
+  an owner with `refresh_ms`. A read with a schema changes only state. `handles` has only
+  `call` and `check`, and `refresh_ms: 0` is `bad_value`. An owner that wrote its fresh data
+  with an edit and sent an empty reply now deletes that data: it must send the data.
+  - Rust: `Incoming::Get` with `IncomingGet`, `Peer::respond_get` and
+    `Peer::respond_get_error`. `RegistrationSummary` has `refresh`. Removed:
+    `Incoming::Load`, `Incoming::Refresh`, `Handle::Refresh`.
+  - C: `YDBX_EVENT_GET` in place of `YDBX_EVENT_LOAD` and `YDBX_EVENT_REFRESH`. `ydbx_event`
+    has `initial`, `paths` and `path_count`, and `ydbx_registration_summary` has
+    `refresh_ms`. `YDBX_HANDLE_REFRESH` is gone, and `YDBX_HANDLE_CHECK` is 2.
+  - C++, Python, Go and Node: the kind `Get` or `"get"` in place of the two kinds, `initial`
+    and `paths` of an event, and the refresh time in the list of the peers. The handle
+    `refresh` is gone.
+- **`ypeer own PATH...`** replaces `ypeer serve`, `ypeer provide` and `ypeer apply`. It owns
+  each path. `--get`, `--check` and `--apply` give a command for each request, `--refresh MS`
+  lets a read run the command of `--get`, and `--reply YAML` answers the calls. The commands
+  get the paths in `YDB_PATHS`, and `YDB_INITIAL` is `1` for the first `get`. The output of
+  `--get` is one tree from the root.
+- `ypeer find` prints `refresh_ms=N` for an owner that a read asks.
+- The error of a write to a state node without an owner is now `no owner has this path`.
+- The examples have the names `owner` and `subscriber`, not `provider` and `consumer`.
 - **Each owner answers `load` and `apply`** (docs/owner-load-design.md), ABI 16. `handles`
   of `register` names only `call`, `refresh` and `check`. An entry `apply` or `load` is the
   session error `bad_request`. Each owner registration gets `load` after `register`, and

@@ -137,8 +137,8 @@ a C program calls `libc::signal(libc::SIGPIPE, libc::SIG_DFL)`, as the test of t
 `ydbx/include/ydbx.h`. With the static library it also links `-lpthread -ldl -lm`. The tests
 need a C compiler (`cc`, or the one of `CC`).
 
-The examples are in `ydbx/examples/`: `provider.c` owns data and answers a call, with its
-own event loop. `consumer.c` reads, subscribes and calls. `event_loop.c` is the consumer in an
+The examples are in `ydbx/examples/`: `owner.c` owns data and answers a call, with its
+own event loop. `subscriber.c` reads, subscribes and calls. `event_loop.c` is the subscriber in an
 `epoll` loop, and `thread_loop.c` serves two peers with callbacks
 ([callback-design.md](callback-design.md)). The top comment of each file has
 the commands to build and run it. `cargo test` runs them together.
@@ -171,7 +171,7 @@ Rules for each step:
   search of the system.
 - The tests do the same things as the C tests: data, events and calls, refused arguments, and
   a hub that goes away. Each uses a real hub, without a mock.
-- `provider` and `consumer` examples that work with the C examples too.
+- `owner` and `subscriber` examples that work with the C examples too.
 - A wrapper that declares the structs again (Python, Node) has a test that compares their
   sizes with the sizes of C.
 - `make test-bindings` runs these tests, and `make test` includes it. `cargo test` then does
