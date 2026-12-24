@@ -97,16 +97,18 @@ func TestDatastoresAndPeers(t *testing.T) {
 func TestMergeGetAndClaim(t *testing.T) {
 	h := startHub(t)
 	p := h.peer(t, "go")
-	// a path without an owner is open, and the path of another owner is not
+	// A path without an owner is open. The path of an owner that did not give its data is
+	// closed for the other peers.
 	holder := h.peer(t, "holder")
 	_, err := holder.Register("main", "/held", ydbx.Registration{Owner: true})
 	ok(t, err)
-	e := refused(t, p.Merge("main", "/held", "1"), ydbx.ErrRemote, "not_owner")
-	if e.ErrorPath != "/held" || !strings.Contains(e.Error(), "not_owner") {
+	e := refused(t, p.Merge("main", "/held", "1"), ydbx.ErrRemote, "owner_lost")
+	if !strings.Contains(e.Message, "/held") || !strings.Contains(e.Error(), "owner_lost") {
 		t.Fatalf("%+v", e)
 	}
-	ok(t, p.Merge("main", "/held", "1", ydbx.IgnoreNotOwner()))
-	refused(t, p.Remove("main", "/held"), ydbx.ErrRemote, "not_owner")
+	// the flag changes nothing at an open path
+	ok(t, p.Merge("main", "/open", "1", ydbx.IgnoreNotOwner()))
+	refused(t, p.Remove("main", "/held"), ydbx.ErrRemote, "owner_lost")
 	_, err = p.Register("main", "/x", ydbx.Registration{Owner: true, OnLost: ydbx.OnLost(9)})
 	refused(t, err, ydbx.ErrInvalid, "")
 	own := register(t, p, "/x", asOwner())

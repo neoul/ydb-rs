@@ -57,6 +57,39 @@ inline ydbx::Registration as_subscriber(bool initial = true, bool local = true) 
     return r;
 }
 
+// If `e` is a `load`, answer it with the data that the peer held before it connected again.
+// After the first registration, the answer has no data.
+inline void answer_load(ydbx::Peer &p, const ydbx::Event &e) {
+    if (e.kind == ydbx::Kind::Load)
+        p.respond(e, e.yaml);
+}
+
+// Answer the `load` of the hub for a new owner registration of `p` with `yaml`, and wait for
+// the result. Without `yaml`, the owner has no data. After it, the paths of the registration
+// are open for the other peers (docs/owner-load-design.md). The other events of that time
+// are lost.
+inline void give_load(ydbx::Peer &p, const std::optional<std::string> &yaml = std::nullopt) {
+    for (int k = 0; k < 500; k++) {
+        bool done = false;
+        for (const ydbx::Event &e : p.poll(std::chrono::milliseconds(20))) {
+            if (e.kind == ydbx::Kind::Load) {
+                p.respond(e, yaml);
+            } else if (e.kind == ydbx::Kind::Loaded) {
+                CHECK(e.code.empty());
+                done = true;
+            }
+        }
+        if (done)
+            return;
+    }
+    CHECK(!"the result of the load came");
+}
+
+// give_load() for an owner whose data is what the hub has in `datastore` now.
+inline void keep_load(ydbx::Peer &p, const std::string &datastore) {
+    give_load(p, p.get(datastore, "/").yaml);
+}
+
 // A hub with `main`, `shared`, `running` and `candidate`.
 class Hub {
 public:

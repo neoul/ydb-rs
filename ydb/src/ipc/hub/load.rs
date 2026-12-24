@@ -191,11 +191,19 @@ impl Hub {
         }
         for levels in new {
             let value = given.get(&levels);
+            // A node that the hub has with this data stays, so no subscriber gets a
+            // change for it. A node with a mark `stale` is written again: that ends the mark.
+            if store.get(&levels) == value && store.stale_marks(&levels).is_empty() {
+                continue;
+            }
+            // the tags of the lists, as in the edit of a peer: a subscriber that keeps
+            // the data makes its lists from them
+            let value = value.map(|v| given.tagged(&levels, &v));
             list.push((EditKind::Replace, levels, value));
         }
         // the tree before the change, if another owner applies a change at these paths
         let touched: Vec<Vec<String>> = list.iter().map(|e| e.1.clone()).collect();
-        let applier = |c: &&owner_regs::OwnerReg| c.peer != f.peer && c.applies;
+        let applier = |c: &&owner_regs::OwnerReg| c.peer != f.peer;
         let takers = |p: &Vec<String>| self.owner_regs.takers(&f.datastore, p);
         let others = touched.iter().any(|p| takers(p).iter().any(applier));
         let old = others.then(|| store.tree().clone());

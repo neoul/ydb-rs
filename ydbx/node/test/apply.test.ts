@@ -6,9 +6,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { type Event, type Handle, Peer, type Trees } from "../src/index.ts";
 import { refused } from "./data.test.ts";
-import { Hub } from "./hub.ts";
+import { Hub, keepLoad } from "./hub.ts";
 
 // An owner of a path in `running` that answers its checks and applies. It keeps what it got.
+// Its data is what the hub has, so its paths are open for the other peers.
 // One path has the owners of one group only, so each owner of a test has a path of its own.
 class Owner {
   peer!: Peer;
@@ -23,7 +24,7 @@ class Owner {
     t: TestContext,
     hub: Hub,
     name: string,
-    handles: Handle[],
+    handles: Handle[] = [],
     priority = 0,
     path = "/sys",
     morePaths: string[] = [],
@@ -38,6 +39,7 @@ class Owner {
       morePaths,
       local,
     });
+    await keepLoad(owner.peer, "running");
     void owner.#serve();
     return owner;
   }
@@ -74,7 +76,7 @@ async function host(ui: Peer): Promise<string> {
 test("an applier gets the differences and the two trees of its path", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  const a = await Owner.start(t, hub, "a", ["apply"]);
+  const a = await Owner.start(t, hub, "a", []);
   await ui.merge("running", "/sys/host", "r1");
   const e = a.last;
   assert.deepEqual([e.kind, e.reg, e.datastore, e.path], ["apply", a.reg, "running", "/sys"]);
@@ -102,7 +104,7 @@ test("an applier gets the differences and the two trees of its path", async (t) 
 test("an owner without the data of its path gets no trees", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  const a = await Owner.start(t, hub, "a", ["apply"], 0, "/sys", [], false);
+  const a = await Owner.start(t, hub, "a", [], 0, "/sys", [], false);
   await ui.merge("running", "/sys/host", "r1");
   assert.equal(a.last.changes.length, 1);
   assert.deepEqual(a.trees, [null]);
@@ -111,8 +113,8 @@ test("an owner without the data of its path gets no trees", async (t) => {
 test("an error of an applier is the error of the edit, and the others take it back", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  const a = await Owner.start(t, hub, "a", ["apply"], 0, "/sys/host");
-  const b = await Owner.start(t, hub, "b", ["apply"], -1, "/sys/note");
+  const a = await Owner.start(t, hub, "a", [], 0, "/sys/host");
+  const b = await Owner.start(t, hub, "b", [], -1, "/sys/note");
   await ui.merge("running", "/sys", "{host: r2, note: n2}");
   b.refuse = true;
   await assert.rejects(ui.merge("running", "/sys", "{host: r3, note: n3}"), (error: any) => {
@@ -134,7 +136,7 @@ test("an error of an applier is the error of the edit, and the others take it ba
 test("an owner with paths gets only the nodes that change", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  const two = await Owner.start(t, hub, "two", ["apply"], 0, "/sys/host", ["/sys/note"]);
+  const two = await Owner.start(t, hub, "two", [], 0, "/sys/host", ["/sys/note"]);
   await ui.merge("running", "/sys", "{host: r1, note: n1}");
   assert.deepEqual(
     two.last.changes.map((c) => [c.path, c.old, c.new!.trim()]),
@@ -151,7 +153,7 @@ test("an owner with paths gets only the nodes that change", async (t) => {
   );
   // a pattern
   await two.peer.unregister(two.reg);
-  const each = await Owner.start(t, hub, "each", ["apply"], 0, "/sys/*");
+  const each = await Owner.start(t, hub, "each", [], 0, "/sys/*");
   await ui.merge("running", "/sys", "{host: r3, note: n3}");
   assert.deepEqual(
     each.last.changes.map((c) => [c.path, c.old!.trim(), c.new!.trim()]),
@@ -162,7 +164,7 @@ test("an owner with paths gets only the nodes that change", async (t) => {
   );
   // two paths that can match one node
   await refused(
-    ui.register("running", "/sys/host", { owner: true, handles: ["apply"], morePaths: ["/sys"] }),
+    ui.register("running", "/sys/host", { owner: true, morePaths: ["/sys"] }),
     "remote",
     "bad_value",
   );
@@ -171,7 +173,7 @@ test("an owner with paths gets only the nodes that change", async (t) => {
 test("an owner that examines ends the edit before an apply", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  const a = await Owner.start(t, hub, "a", ["apply"], 0, "/sys/host");
+  const a = await Owner.start(t, hub, "a", [], 0, "/sys/host");
   const c = await Owner.start(t, hub, "c", ["check"], 0, "/sys/note");
   c.refuse = true;
   const both = "{host: r1, note: n1}";
@@ -179,7 +181,8 @@ test("an owner that examines ends the edit before an apply", async (t) => {
   assert.deepEqual([c.count("check"), a.count("apply")], [1, 0]);
   c.refuse = false;
   await ui.merge("running", "/sys", both);
-  assert.deepEqual([c.count("check"), c.count("apply"), a.count("apply")], [2, 0, 1]);
+  // each owner applies, also one that names only the check
+  assert.deepEqual([c.count("check"), c.count("apply"), a.count("apply")], [2, 1, 1]);
   // each owner gets the data of its own path
   assert.deepEqual(c.lastTrees, { old: null, new: "sys:\n  note: n1\n" });
   assert.deepEqual(a.lastTrees, { old: null, new: "sys:\n  host: r1\n" });
@@ -188,7 +191,7 @@ test("an owner that examines ends the edit before an apply", async (t) => {
 test("an edit and a commit take the time that the owners have", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  const a = await Owner.start(t, hub, "a", ["apply"]);
+  const a = await Owner.start(t, hub, "a", []);
   a.slowMs = 500;
   await refused(ui.merge("running", "/sys/host", "r1", { timeoutMs: 100 }), "remote", "timeout");
   await sleep(1000);
@@ -212,10 +215,12 @@ test("an edit and a commit take the time that the owners have", async (t) => {
 test("an owner that applies has a path of the schema and known handles", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
-  await refused(ui.register("running", "/nothing", { owner: true, handles: ["apply"] }), "remote", "bad_value");
+  await refused(ui.register("running", "/nothing", { owner: true }), "remote", "bad_value");
   await refused(ui.register("running", "/sys", { owner: true, handles: ["revert" as never] }), "invalid");
-  await ui.register("running", "/sys", { owner: true, handles: ["check", "apply"] });
-  // only a call, a refresh, a check and an apply have an answer
+  // each owner applies: "apply" is not a handle
+  await refused(ui.register("running", "/sys", { owner: true, handles: ["apply" as never] }), "invalid");
+  await ui.register("running", "/sys", { owner: true, handles: ["check"] });
+  // only a call, a refresh, a check, an apply and a load have an answer
   await refused(ui.respond({ kind: "synced" } as Event), "invalid");
   await refused(ui.respondError({ kind: "change" } as Event, "invalid", "no"), "invalid");
 });

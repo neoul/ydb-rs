@@ -10,6 +10,9 @@ use ydb::{
     Request, SchemaSpec,
 };
 
+mod support;
+use support::own_with;
+
 static N: AtomicUsize = AtomicUsize::new(0);
 
 struct Hub {
@@ -724,7 +727,9 @@ fn an_owner_keeps_the_data_of_its_paths_and_reads_it() {
     let (mut ui, mut p) = (hub.peer("ui"), hub.peer("p"));
     // the content of now: another peer wrote it before the registration
     ui.merge("main", "/s/mode", "auto", false).unwrap();
-    let reg = p.register("main", "/s", Registration::owner(0)).unwrap();
+    // the system of the owner has this data, and the owner gives it to the hub
+    let has = Some("s: {mode: auto}");
+    let reg = own_with(&mut p, "main", "/s", Registration::owner(0), has);
     let got = p.read("main", "/s/mode").unwrap();
     assert_eq!(got.yaml.as_deref().map(str::trim), Some("auto"));
     // what the owner writes

@@ -65,9 +65,6 @@ pub(crate) enum Handle {
     Call,
     Refresh,
     Check,
-    Apply,
-    /// The owner gives its data of now when the hub asks (docs/owner-load-design.md).
-    Load,
 }
 
 /// One mark of `on_lost`: what the hub does when the owner is lost.
@@ -80,12 +77,10 @@ pub(crate) enum LostMark {
 }
 
 const ROLES: [(&str, Role); 2] = [("subscriber", Role::Subscriber), ("owner", Role::Owner)];
-const HANDLES: [(&str, Handle); 5] = [
-    ("load", Handle::Load),
+const HANDLES: [(&str, Handle); 3] = [
     ("call", Handle::Call),
     ("refresh", Handle::Refresh),
     ("check", Handle::Check),
-    ("apply", Handle::Apply),
 ];
 const LOST_MARKS: [(&str, LostMark); 4] = [
     ("remove", LostMark::Remove),

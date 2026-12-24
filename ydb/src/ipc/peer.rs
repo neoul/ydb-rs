@@ -234,7 +234,7 @@ pub enum Incoming {
     /// The hub asks the owner if a change is good. The owner changes nothing. A
     /// registration with [`Handle::Check`] gets it.
     Check(IncomingChange),
-    /// The hub asks the owner to apply a change. A registration with [`Handle::Apply`] gets
+    /// The hub asks the owner to apply a change. Each owner registration gets
     /// it. If the change fails at another owner, the hub sends a second one with `back` and
     /// the list the other way, which takes the change back.
     Apply(IncomingChange),
@@ -293,8 +293,15 @@ pub enum Incoming {
     Refresh(IncomingCall),
     /// The hub asks the owner for all its data at the paths of the registration. Answer
     /// with [`Peer::respond`] and one tree from the root as YAML, or without a payload if
-    /// the owner has no data. The data replaces what the hub has at the paths. Only an owner
-    /// with [`Handle::Load`] gets it (docs/owner-load-design.md).
+    /// the owner has no data. The data replaces what the hub has at the paths. Each owner
+    /// registration gets it, and its paths are closed for the other peers until the hub
+    /// has the answer (docs/owner-load-design.md).
+    ///
+    /// After the peer connected again, `payload` has the data that the peer held at the
+    /// paths before the loss, with the writes of the time without a connection: one tree
+    /// from the root, with the tags of its lists. A program that has no other record of
+    /// its data gives it back. A local subscription must hold the paths
+    /// (docs/reconnect-design.md).
     Load(IncomingCall),
     /// The result of an [`Incoming::Load`] in the hub.
     Loaded {
@@ -350,8 +357,6 @@ pub enum Incoming {
 /// (docs/reconnect-design.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreFailure {
-    /// What is not restored.
-    pub part: RestorePart,
     /// The number of the registration.
     pub reg: u64,
     /// The datastore of the registration.
@@ -365,15 +370,6 @@ pub struct RestoreFailure {
     pub message: String,
 }
 
-/// The kind of a [`RestoreFailure`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RestorePart {
-    /// The hub refused the registration. The peer does not have it now.
-    Registration,
-    /// The hub refused the data of an owner registration. The registration stays.
-    Data,
-}
-
 /// A request that an owner answers (docs/register-design.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
@@ -385,13 +381,6 @@ pub enum Handle {
     /// A change at the path or below it, before the datastore has it: the peer gets
     /// [`Incoming::Check`] and says if the change is good (docs/transaction-design.md).
     Check,
-    /// A change at the path or below it, before the datastore has it: the peer gets
-    /// [`Incoming::Apply`] and applies it.
-    Apply,
-    /// The data of the owner at its paths, when it registers and when it becomes the
-    /// active peer of its group: the peer gets [`Incoming::Load`]
-    /// (docs/owner-load-design.md).
-    Load,
 }
 
 /// What a peer does at a path: the argument of [`Peer::register`]
@@ -686,8 +675,6 @@ impl RegRecord {
             Handle::Call => op::Handle::Call,
             Handle::Refresh => op::Handle::Refresh,
             Handle::Check => op::Handle::Check,
-            Handle::Apply => op::Handle::Apply,
-            Handle::Load => op::Handle::Load,
         };
         let on_lost = match r.on_lost {
             // the default of the wire
@@ -736,11 +723,6 @@ enum Note {
 #[derive(Clone)]
 enum Restored {
     Reg(u64),
-    Data {
-        reg: u64,
-        datastore: String,
-        path: String,
-    },
 }
 
 /// The state of the connection.
@@ -887,6 +869,10 @@ pub struct Peer {
     /// The parts of the state that the restore did not restore, until the program gets
     /// them with [`Incoming::RestoreFailed`].
     failures: Vec<RestoreFailure>,
+    /// The data that the peer held at the paths of an owner registration before it
+    /// registered again, for the `load` of that registration: its number and the data
+    /// (docs/owner-load-design.md).
+    held: Vec<(u64, String)>,
     /// The calls that the program did not answer yet: the caller and its request id.
     calls: Vec<(String, u64)>,
 }
@@ -996,6 +982,7 @@ impl Peer {
             wait: FIRST_WAIT,
             regs: Vec::new(),
             failures: Vec::new(),
+            held: Vec::new(),
             calls: Vec::new(),
         };
         peer.hello()?;
@@ -1130,58 +1117,28 @@ impl Peer {
         }
     }
 
-    /// Register as an owner again, write the data again, and register as a subscriber
-    /// again. The hub handles the requests in this order. False: the connection is lost
+    /// Register as an owner again, and register as a subscriber again. The hub asks each
+    /// owner registration for its data (docs/owner-load-design.md). The hub handles the requests in this order. False: the connection is lost
     /// again.
     fn restore(&mut self) -> bool {
         self.link = Link::Restoring;
         // A try that ended before its result keeps its failures. The peer does not try a
-        // refused registration again, and it sends the data again now.
-        self.failures
-            .retain(|f| f.part == RestorePart::Registration);
+        // refused registration again.
         let mut sent = true;
         let regs = self.regs.clone();
-        // the data that the peer holds, before a registration gets the content of the hub
-        let mut data = Vec::new();
-        // an owner with `load` gives its data when the hub asks (docs/owner-load-design.md)
-        let writes = |c: &&RegRecord| c.r.owner && !c.r.handles.contains(&Handle::Load);
-        for c in regs.iter().filter(writes) {
-            // the peer does not hold the data of this owner
-            let Some(held) = self.local.held(&c.datastore, &c.path) else {
-                continue;
-            };
-            let change = Change {
-                kind: if held.is_some() {
-                    EditKind::Replace
-                } else {
-                    EditKind::Remove
-                },
-                path: c.path.clone(),
-                payload: held,
-            };
-            let op = Operation::Edit {
-                timeout_ms: None,
-                datastore: c.datastore.clone(),
-                edits: vec![change],
-                ack: Ack::Back2Back,
-                // the local data can have the data of another provider below the path
-                ignore: true,
-                if_version: None,
-                before: false,
-            };
-            let part = Restored::Data {
-                reg: c.reg,
-                datastore: c.datastore.clone(),
-                path: c.path.clone(),
-            };
-            data.push((op, part));
+        // The data that the peer holds, before a registration gets the content of the hub.
+        // The program gets it with the `load` of the registration.
+        self.held.clear();
+        for c in regs.iter().filter(|c| c.r.owner) {
+            let mut paths = vec![c.path.as_str()];
+            paths.extend(c.r.more_paths.iter().map(String::as_str));
+            if let Some(data) = self.local.held_tree(&c.datastore, &paths) {
+                self.held.push((c.reg, data));
+            }
         }
         let (owners, others): (Vec<_>, Vec<_>) = regs.into_iter().partition(|c| c.r.owner);
         for c in owners {
             sent &= self.register_again(c);
-        }
-        for (op, part) in data {
-            sent &= self.restore_with(None, op, part);
         }
         for c in others {
             sent &= self.register_again(c);
@@ -1222,22 +1179,12 @@ impl Peer {
     /// Note that `part` is not restored. A registration that is not restored goes out of
     /// the record, with the data that the peer holds for it.
     fn restore_failed(&mut self, part: Restored, code: String, message: String) {
-        let (part, reg, datastore, path) = match part {
-            Restored::Reg(reg) => {
-                let at = self.regs.iter().position(|c| c.reg == reg);
-                let gone = at.map(|at| self.regs.remove(at));
-                self.local.remove(reg);
-                let (datastore, path) = gone.map(|c| (c.datastore, c.path)).unwrap_or_default();
-                (RestorePart::Registration, reg, datastore, path)
-            }
-            Restored::Data {
-                reg,
-                datastore,
-                path,
-            } => (RestorePart::Data, reg, datastore, path),
-        };
+        let Restored::Reg(reg) = part;
+        let at = self.regs.iter().position(|c| c.reg == reg);
+        let gone = at.map(|at| self.regs.remove(at));
+        self.local.remove(reg);
+        let (datastore, path) = gone.map(|c| (c.datastore, c.path)).unwrap_or_default();
         self.failures.push(RestoreFailure {
-            part,
             reg,
             datastore,
             path,
@@ -1569,6 +1516,8 @@ impl Peer {
                 self.calls.push((from.clone(), id));
                 let reg = reg.unwrap_or(0);
                 let registered = self.regs.iter().find(|r| r.reg == reg);
+                let held = self.held.iter().position(|h| h.0 == reg);
+                let held = held.map(|at| self.held.remove(at).1);
                 Incoming::Load(IncomingCall {
                     from,
                     id,
@@ -1576,7 +1525,7 @@ impl Peer {
                     datastore,
                     path: registered.map(|r| r.path.clone()).unwrap_or_default(),
                     timeout_ms,
-                    payload: None,
+                    payload: held,
                 })
             }
             Message::Request {
@@ -2311,7 +2260,8 @@ impl Peer {
 
     /// Answer a call.
     pub fn respond(&mut self, call: &IncomingCall, yaml: Option<&str>) -> Result<()> {
-        let payload = yaml.map(value_of).transpose()?;
+        // the data of a `load` can have the tags of its lists
+        let payload = yaml.map(edit_value_of).transpose()?;
         self.answer_call(call, Ok(payload))
     }
 
@@ -2699,8 +2649,6 @@ fn registration_summary(v: &Value) -> RegistrationSummary {
         "call" => Some(Handle::Call),
         "refresh" => Some(Handle::Refresh),
         "check" => Some(Handle::Check),
-        "apply" => Some(Handle::Apply),
-        "load" => Some(Handle::Load),
         _ => None,
     };
     RegistrationSummary {

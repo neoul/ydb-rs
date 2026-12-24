@@ -172,8 +172,6 @@ def _peers(found):
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
           "lost", "connected", "owner", "refresh", "check", "apply", "restore_failed",
           "load", "loaded"]
-# in the order of `ydbx_restore_part`
-_RESTORE_PARTS = ["registration", "data"]
 # in the order of `ydbx_delta_op`
 _DELTA_OPS = ["created", "modified", "deleted"]
 # in the order of `ydbx_request_kind`
@@ -181,9 +179,9 @@ _REQUESTS = ["register", "unregister", "lock", "unlock", "commit", "discard", "v
              "edit", "event", "get", "call", "list_peers"]
 # in the order of `ydbx_owner_state`
 _OWNER_STATES = [None, "waiting", "first"]  # by ydbx_owner_state. 0 is no state.
+# Each owner gets the events "load" and "apply". They have no name here.
 _HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH,
-            "check": _abi.HANDLE_CHECK, "apply": _abi.HANDLE_APPLY,
-            "load": _abi.HANDLE_LOAD}
+            "check": _abi.HANDLE_CHECK}
 
 
 def _registration(subscriber, owner, handles, priority, on_lost, refresh, initial,
@@ -259,13 +257,11 @@ class Delta:
 
 @dataclass
 class RestoreFailure:
-    """A part of the state of a peer that is not restored after the peer connected again
-    (docs/reconnect-design.md). `part` is `"registration"` (the hub refused the
-    registration, and the peer does not have it now) or `"data"` (the hub refused the data
-    of an owner registration, and the registration stays). `reg`, `datastore` and `path`
-    are those of the registration. `code` is the error code of the hub, or `"timeout"`."""
+    """A registration that is not restored after the peer connected again
+    (docs/reconnect-design.md). The hub refused it, and the peer does not have it now.
+    `reg`, `datastore` and `path` are those of the registration. `code` is the error code
+    of the hub, or `"timeout"`."""
 
-    part: str
     reg: int
     datastore: str
     path: str
@@ -279,8 +275,9 @@ class Event:
     `sender` is the `from` of a call. `reg` is the number of the registration. `state` is
     of `"owner"`: `"first"` or `"waiting"`.
 
-    `"check"` and `"apply"` are a change at the path of an owner, before the datastore
-    has it (docs/transaction-design.md): `changes` are the differences of the nodes that
+    `"check"` and `"apply"` are a change of another peer at the path of an owner, before
+    the datastore has it (docs/transaction-design.md). Each owner gets `"apply"`. An owner
+    with the handle `"check"` gets `"check"` first. `changes` are the differences of the nodes that
     the paths of the registration match. Before the answer, `Peer.trees(event)` gives the
     data of the paths before and after the change. Answer with `Peer.respond(event)` or
     `Peer.respond_error`. If a change fails at another owner, a second `"apply"` has
@@ -291,10 +288,14 @@ class Event:
     `"restore_failed"` with `failures`, and no `"connected"`. The connection works then,
     and the program decides what to do.
 
-    `"load"` asks an owner with the handle `"load"` for all its data at the paths of the
-    registration (docs/owner-load-design.md). Answer with `Peer.respond(event, yaml)` and
-    one tree from the root, without `yaml` if the owner has no data, or with
-    `Peer.respond_error`. `"loaded"` is the result in the hub: `code` and `message` are
+    `"load"` asks an owner for all its data at the paths of the registration
+    (docs/owner-load-design.md). Each owner gets it after `register`, and when it becomes
+    the active peer of its group. Answer with `Peer.respond(event, yaml)` and one tree
+    from the root, without `yaml` if the owner has no data, or with `Peer.respond_error`.
+    The answer replaces the data of the hub at the paths. Until the hub has the answer,
+    the paths are closed for the other peers. After the peer connected again, `yaml` of
+    the event is the data that the peer held at the paths before the loss, or `None`. A
+    program without another record of its data gives it back. `"loaded"` is the result in the hub: `code` and `message` are
     `None` if the hub has the data, and `warnings` is what the check of the whole
     datastore found. With a `code`, the paths stay closed for a change of another peer."""
 
@@ -354,7 +355,8 @@ class Peer:
     def __init__(self, addr, name="python", *, lease_ms=0,
                  connect_timeout=5.0, max_frame=0, reconnect=False, send_queue=0):
         """With `reconnect`, the peer connects again after the connection is lost. It
-        registers again, and writes the data of its owners again from its local data. `poll` gives the events "lost" and "connected". `send_queue` is the
+        registers again. The hub asks each owner for its data with the event "load",
+        which has the data that the peer held (docs/owner-load-design.md). `poll` gives the events "lost" and "connected". `send_queue` is the
         most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit
         raises `QueueFull`."""
         self._peer = None
@@ -437,7 +439,8 @@ class Peer:
         comes back tags the events of the registration, and `unregister` takes it.
 
         With `owner`, the peer writes the data at `path` and below it. `handles` lists the
-        requests that the owner answers: `"call"` and `"refresh"`. With `"refresh"`, a get
+        requests that the owner answers: `"call"`, `"refresh"` and `"check"`. Each owner
+        also answers the events `"load"` and `"apply"`, which have no handle. With `"refresh"`, a get
         asks the peer for fresh data first, at most once in `refresh` seconds (an owner
         with `"refresh"` must give the time): an event of
         kind `"refresh"` asks, then write the data and answer with `respond(event)`.
@@ -611,8 +614,8 @@ class Peer:
                   [Delta(_DELTA_OPS[d.op], _text(d.path), _text(d.old_yaml),
                          _text(d.new_yaml)) for d in e.deltas[:e.delta_count]],
                   bool(e.back),
-                  [RestoreFailure(_RESTORE_PARTS[f.part], f.reg, _text(f.datastore),
-                                  _text(f.path), _text(f.code), _text(f.message))
+                  [RestoreFailure(f.reg, _text(f.datastore), _text(f.path),
+                                  _text(f.code), _text(f.message))
                    for f in e.failures[:e.failure_count]],
                   [_text(w) for w in e.warnings[:e.warning_count]])
             for e in found.items[:found.count]

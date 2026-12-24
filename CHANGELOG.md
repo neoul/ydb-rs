@@ -10,6 +10,33 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **Each owner answers `load` and `apply`** (docs/owner-load-design.md), ABI 16. `handles`
+  of `register` names only `call`, `refresh` and `check`. An entry `apply` or `load` is the
+  session error `bad_request`. Each owner registration gets `load` after `register`, and
+  its paths are closed for the other peers (`owner_lost`) until the hub has the answer.
+  Each owner gets `apply` for a change of another peer at its paths, also an owner that
+  names only `check`. An owner that ends without `unregister` keeps its paths closed.
+  Removed: `Handle::Apply`, `Handle::Load`, `YDBX_HANDLE_APPLY`, `YDBX_HANDLE_LOAD`,
+  `handle_apply`, `handle_load`, `HandleApply`, `HandleLoad`, and the entries `"apply"` and
+  `"load"` of `handles` in Python and Node.
+- **A datastore without a schema: the writer decides** (docs/owner-load-design.md). A write
+  of an owner at its path is its data. A write of another peer at the path of an owner
+  goes to the owner as `check` and `apply`. Before, such a write was `not_owner` if no
+  owner of the path had `check` or `apply`. The option `ignore` of an edit drops nothing
+  there now.
+- **A peer that connects again writes no data** (docs/reconnect-design.md). The hub asks
+  each owner registration with `load`. The `load` event after a reconnect has the data
+  that the peer held at the paths (`IncomingCall::payload`, `yaml` of `YDBX_EVENT_LOAD`),
+  and the program answers with it or with its own data. Removed: `RestorePart`, the member
+  `part` of `RestoreFailure` and of `ydbx_restore_failure`, `ydbx_restore_part`. A restore
+  failure is a registration that the hub refused.
+- The reply to a `load` can have the tag of a list (`!ydb!list:key`, `!ydb!leaf-list`).
+  A `load` with the data that the hub has changes nothing, and no subscriber gets a
+  change.
+- `ypeer serve`, `ypeer provide` and `ypeer apply` answer each `load`: with the output of
+  `--load COMMAND`, and without the option with the data of the hub (`provide`: no data).
+  `serve` and `provide` answer each `check` and `apply` with `ok`. `ypeer merge --owner`
+  ends its registration with `unregister`.
 - **A peer that connects again tells if its state is not restored** (docs/reconnect-design.md),
   ABI 14. `Incoming::Connected` comes only if each restore request has the reply `ok`. If
   the hub refuses a registration or the data of an owner registration, the program gets

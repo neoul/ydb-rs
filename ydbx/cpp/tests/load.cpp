@@ -15,8 +15,7 @@ static ydbx::Event wait_for(ydbx::Peer &p, ydbx::Kind kind) {
 static ydbx::Event load(ydbx::Peer &p, const std::string &path,
                         const std::optional<std::string> &yaml) {
     auto owner = ydbx::Registration::as_owner();
-    owner.handle_apply = true;
-    owner.handle_load = true;
+    // each owner gets `load`: the registration names no handle for it
     const std::uint64_t reg = p.register_("running", path, owner);
     const auto asked = wait_for(p, ydbx::Kind::Load);
     CHECK(asked.reg == reg && asked.datastore == "running" && asked.path == path);
@@ -36,12 +35,11 @@ int main() {
     const auto good = load(a, "/sys/host", "sys: {host: r1}");
     CHECK(good.code.empty() && good.message.empty() && good.warnings.empty());
     CHECK(ui.get("running", "/sys/host").yaml->find("r1") != std::string::npos);
-    // the summary of the peer has the handle
-    bool listed = false;
-    for (const auto &peer : ui.list_peers())
-        for (const auto &r : peer.registrations)
-            listed = listed || (peer.name == "a" && r.handle_load && r.handle_apply);
-    CHECK(listed);
+    // the answer replaces the data of the hub at the path: an answer without data deletes it
+    const auto none = load(a, "/sys/note", std::nullopt);
+    CHECK(none.code.empty());
+    CHECK(!ui.get("running", "/sys/note").yaml);
+    a.unregister(none.reg);
 
     // data that the schema refuses: the hub tells the error, and the path stays closed
     ydbx::Peer b(hub.addr, "b");

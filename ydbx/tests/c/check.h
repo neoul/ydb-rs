@@ -38,6 +38,51 @@
 /* The registration of a subscriber, with more fields. */
 #define SUBSCRIBER(...) (&(ydbx_registration){.roles = YDBX_ROLE_SUBSCRIBER, __VA_ARGS__})
 
+/* Answer the `load` of the hub for a new owner registration of `p` with `yaml` (NULL: the
+ * owner has no data), and wait for the result. After it, the paths of the registration
+ * are open for the other peers (docs/owner-load-design.md). The other events of that time
+ * are lost. */
+static void give_load(ydbx_peer *p, const char *yaml) __attribute__((unused));
+static void give_load(ydbx_peer *p, const char *yaml) {
+    for (int k = 0; k < 500; k++) {
+        ydbx_events *list = NULL;
+        OK(ydbx_poll(p, 20, &list));
+        int done = 0;
+        for (size_t i = 0; i < list->count; i++) {
+            const ydbx_event *e = &list->items[i];
+            if (e->kind == YDBX_EVENT_LOAD) {
+                OK(ydbx_respond(p, e->from, e->id, yaml));
+            } else if (e->kind == YDBX_EVENT_LOADED) {
+                CHECK(e->code == NULL);
+                done = 1;
+            }
+        }
+        ydbx_events_free(list);
+        if (done) {
+            return;
+        }
+    }
+    CHECK(!"no result of the load");
+}
+
+/* [give_load] for an owner whose data is what the hub has in `datastore` now. */
+static void keep_load(ydbx_peer *p, const char *datastore) __attribute__((unused));
+static void keep_load(ydbx_peer *p, const char *datastore) {
+    ydbx_content *now = NULL;
+    OK(ydbx_get(p, datastore, "/", &now));
+    give_load(p, now->yaml);
+    ydbx_content_free(now);
+}
+
+/* If `e` is a `load`, answer it with the data that the peer held before it connected
+ * again (NULL after the first registration). */
+static void answer_load(ydbx_peer *p, const ydbx_event *e) __attribute__((unused));
+static void answer_load(ydbx_peer *p, const ydbx_event *e) {
+    if (e->kind == YDBX_EVENT_LOAD) {
+        OK(ydbx_respond(p, e->from, e->id, e->yaml));
+    }
+}
+
 /* The number of a registration that the test does not use. */
 static uint64_t reg_ __attribute__((unused));
 

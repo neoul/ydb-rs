@@ -3,7 +3,7 @@
 use super::txn::{base, owner, sim};
 use super::*;
 
-pub(super) const LOAD: &[Handle] = &[Handle::Apply, Handle::Load];
+pub(super) const LOAD: &[Handle] = &[];
 
 /// A `load` that the hub sent: (from, id, reg, paths).
 type Asked = (String, u64, u64, Vec<String>);
@@ -13,7 +13,9 @@ impl Sim {
     /// request of the hub comes back.
     pub(super) fn loader(&mut self, name: &str, datastore: &str, path: &str) -> (u64, Asked) {
         let (c, _) = self.join(name);
+        self.manual_load = true;
         self.ask(c, Some(1), owner(7, datastore, path, LOAD));
+        self.manual_load = false;
         self.ack_ok(c, 1);
         let asked = self.load(c);
         (c, asked)
@@ -73,16 +75,34 @@ fn an_owner_with_load_gets_the_request_and_the_datastore_gets_its_data() {
 }
 
 #[test]
-fn an_owner_without_load_gets_no_request() {
+fn apply_and_load_are_no_entries_of_handles() {
     let (mut s, _) = base();
     let (ifd, _) = s.join("ifd");
-    s.ask(
-        ifd,
-        Some(1),
-        owner(7, "running", "/ports", &[Handle::Apply]),
-    );
-    s.ack_ok(ifd, 1);
-    s.none(ifd);
+    for handle in ["apply", "load"] {
+        let text = format!(
+            "{{type: request, id: 1, op: register, reg: 7, datastore: running, path: /ports, \
+             roles: [owner], handles: [{handle}]}}"
+        );
+        s.say(ifd, &text);
+        let refused = matches!(s.take(ifd), Message::Session(Session::Error(e)) if e.code == ErrorCode::BadRequest);
+        assert!(refused, "{handle}");
+    }
+}
+
+#[test]
+fn an_owner_without_handles_gets_load_and_the_changes_of_the_other_peers() {
+    let (mut s, ui) = base();
+    s.manual_load = true;
+    let (sysd, _) = s.join("sysd");
+    s.ask(sysd, Some(1), owner(7, "running", "/sys", &[]));
+    s.ack_ok(sysd, 1);
+    let asked = s.load(sysd);
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let apply = s.asked_to(sysd, "apply");
+    s.says(sysd, &apply, Ok(()));
+    s.ack_ok(ui, 2);
 }
 
 #[test]
@@ -200,10 +220,9 @@ fn a_subscriber_gets_the_changes_of_a_load() {
 fn another_owner_of_a_node_gets_apply_for_the_change_of_a_load() {
     use crate::ipc::op::DifferenceOp as Op;
     let (mut s, ui) = base();
-    // an owner of the same node, an owner of another path, and an owner that only examines
+    // an owner of the same node, and an owner of another path
     let ospfd = s.taker("ospfd", "/sys", super::txn::APPLY, 0);
     let other = s.taker("other", "/ports", super::txn::APPLY, 0);
-    let looks = s.taker("looks", "/sys/name", &[Handle::Check], 0);
     let (sysd, asked) = s.loader("sysd", "running", "/sys");
     s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r2, mtu: 1500}");
     // the datastore has the data before the other owner answers: it is a fact
@@ -219,7 +238,6 @@ fn another_owner_of_a_node_gets_apply_for_the_change_of_a_load() {
     );
     assert_eq!(apply.entries(), [changed]);
     s.none(other);
-    s.none(looks);
     // an error of the other owner changes nothing, and the peer of the load is not asked
     s.says(ospfd, &apply, Err((Code::Invalid, "no")));
     s.none(ospfd);
@@ -287,6 +305,7 @@ fn a_load_that_failed_keeps_the_path_closed() {
 #[test]
 fn a_peer_of_a_group_gets_the_load_when_it_becomes_active() {
     let (mut s, _) = base();
+    s.manual_load = true;
     let copy = || {
         let mut op = owner(7, "running", "/sys", LOAD);
         if let Operation::Register { group, .. } = &mut op {
@@ -402,6 +421,7 @@ fn a_hub_that_starts_again_keeps_the_path_of_an_owner_closed() {
 #[test]
 fn a_lost_owner_of_a_group_with_another_peer_leaves_the_path_open() {
     let (mut s, ui) = base();
+    s.manual_load = true;
     let copy = || {
         let mut op = owner(7, "running", "/sys", LOAD);
         if let Operation::Register { group, .. } = &mut op {
@@ -429,4 +449,21 @@ fn a_lost_owner_of_a_group_with_another_peer_leaves_the_path_open() {
     let apply = s.asked_to(second, "apply");
     s.says(second, &apply, Ok(()));
     s.ack_ok(ui, 2);
+}
+
+#[test]
+fn a_load_with_the_data_of_the_hub_tells_no_subscriber() {
+    for datastore in ["running", "plain"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        s.put(ui, 1, datastore, "/sys", "{name: r1, mtu: 1500}");
+        s.ack_ok(ui, 1);
+        s.ask(ui, Some(2), watch(datastore, "/**", true, true, None));
+        s.ack_ok(ui, 2);
+        s.notices_to_synced(ui);
+        let (sysd, asked) = s.loader("sysd", datastore, "/sys");
+        s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
+        assert_eq!(s.loaded(sysd), (None, vec![]));
+        s.none(ui);
+    }
 }

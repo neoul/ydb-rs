@@ -142,13 +142,30 @@ fn members<'n>(
     if !node.is_branch() {
         return None;
     }
-    // a list or a leaf-list: the schema tells what an entry is
-    let at = Path::parse(&to_string(levels)).ok()?;
-    let Some(Found::Node(found)) = schema?.find(&at) else {
-        return None;
+    // a list or a leaf-list: the schema tells what an entry is. Without a schema, the tag
+    // of a list in the tree has its keys.
+    let tagged = match (schema, node.schema()) {
+        (None, Some(Tag::List { keys, .. })) => Some(keys),
+        _ => None,
     };
-    match &found.kind {
-        SKind::List { keys, .. } => {
+    let found = match tagged {
+        Some(_) => None,
+        None => {
+            let at = Path::parse(&to_string(levels)).ok()?;
+            let Some(Found::Node(found)) = schema?.find(&at) else {
+                return None;
+            };
+            Some(found)
+        }
+    };
+    let kind = found.map(|f| &f.kind);
+    let keys = match (tagged, kind) {
+        (Some(keys), _) => Some(keys),
+        (None, Some(SKind::List { keys, .. })) => Some(keys.clone()),
+        _ => None,
+    };
+    match (keys.as_ref(), kind) {
+        (Some(keys), _) => {
             let step = |entry: &Node, i: usize| {
                 let values = crate::yang::key_values(entry, keys).filter(|v| !v.is_empty());
                 match values {
@@ -169,7 +186,7 @@ fn members<'n>(
             let all = node.children().enumerate();
             Some(all.map(|(i, (_, e))| (level(step(e, i)), e)).collect())
         }
-        SKind::LeafList { .. } => {
+        (None, Some(SKind::LeafList { .. })) => {
             let value = |n: &'n Node| {
                 let step = Seg::Keys(vec![(".".into(), n.as_str()?.to_owned())]);
                 Some((level(step), n))
@@ -202,7 +219,12 @@ pub(super) fn near<'n>(
             return found.push((levels.clone(), node));
         };
         let fits = |level: &str| match first {
-            Pat::Lit(l) => l.starts_with('[') == level.starts_with('[') && same(l, level),
+            // Without a schema, a step of the pattern is a member of a mapping: an entry
+            // `[name=e0]` and a member `e0` are the same level.
+            Pat::Lit(l) => {
+                let form = schema.is_none() || l.starts_with('[') == level.starts_with('[');
+                form && same(l, level)
+            }
             Pat::One => true,
             Pat::Any => false,
         };

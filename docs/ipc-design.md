@@ -362,7 +362,7 @@ priority: 10
 | `reg` | a number | all | the number of the registration. Each notification of it has this number, and `unregister` takes it. |
 | `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. A subscriber gets the content and the changes of each path. For an owner, see below. |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
-| `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
+| `handles` | a list of `call`, `refresh`, `check` | `owner` | the requests that the owner answers if it names them. Each owner answers `load` and `apply` ([owner-load-design.md](owner-load-design.md)). |
 | `priority` | a number, default 0 | `owner` | the order of `apply`: the higher value is first, and for an owner that only removes nodes the lower value is first ([write-rule-design.md](write-rule-design.md)). It does not choose the owner. |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
 | `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
@@ -515,8 +515,7 @@ changes:
 - A request with a bad list is `bad_request`: an `op` that is not known, or an `op` that
   does not agree with `old` and `new`.
 
-Who takes part: each owner registration with `check` or `apply` in `handles` that has one node
-at least that has a difference. A registration with paths and a registration with
+Who takes part: each owner registration that has one node at least that has a difference. A registration with paths and a registration with
 one path at the same node each take part. So do an owner above and an owner below: the hub
 cuts no part out of the list of an owner ([write-rule-design.md](write-rule-design.md)). The
 peer that sends the change takes no part. If no owner takes part, the `edit` works as it does
@@ -527,7 +526,7 @@ The order of one change:
 1. The hub does its own checks, and makes the new content. The datastore does not change.
 2. The owners with `check` get `check` at the same time. If one answers with an error, the
    change fails. No owner got an `apply`, so the hub takes nothing back.
-3. The owners with `apply` get `apply` in steps. An owner that writes a node has its
+3. The owners get `apply` in steps. An owner that writes a node has its
    `priority` as its key. An owner that only removes nodes has the opposite of its `priority`
    as its key ([write-rule-design.md](write-rule-design.md)). The owners with the highest key
    get `apply` first, at the same time. When all of them answered `ok`, the next lower key
@@ -961,9 +960,9 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
   - the payload of an `edit` can have the tags of a list and of a leaf-list (owner,
     2026-12-15). In a datastore without a
     schema, a sequence with the tag of a list becomes a list: its entries merge by their
-    keys. Without the tag it is a plain sequence, and a merge adds entries to it. A peer
-    writes its data again with these tags ([reconnect-design.md](reconnect-design.md)). A
-    subscription with `tags: false` gets the payload without them;
+    keys. Without the tag it is a plain sequence, and a merge adds entries to it. The
+    reply to a `load` can have these tags too ([owner-load-design.md](owner-load-design.md)).
+    A subscription with `tags: false` gets the payload without them;
   - `old` and `new` of a `check` and of an `apply` have the three tags ("A change that the
     owners apply"). Only the hub sends the tag `!ydb!presence`, and only a peer reads it;
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
@@ -1190,7 +1189,7 @@ the registrations of a peer say what it does.
         info: {pid: "4211", uid: "1000"}
         registrations:
           - {reg: 1, datastore: operational, paths: [/fans], roles: [owner], handles: [call], priority: 0}
-          - {reg: 2, datastore: running, paths: ["/fans/fan[name=*]/speed"], roles: [owner], handles: [apply], priority: 0}
+          - {reg: 2, datastore: running, paths: ["/fans/fan[name=*]/speed"], roles: [owner], priority: 0}
           - {reg: 3, datastore: running, paths: ["/system/**"], roles: [subscriber]}
     ```
 - **Open:** how a peer addresses another by name or id (a `to` field on a request). The current

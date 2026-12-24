@@ -27,6 +27,6 @@ test("struct layout", (t) => {
   const include = resolve(import.meta.dirname, "../../include");
   const built = spawnSync("cc", [`-I${include}`, "-o", program, source]);
   assert.equal(built.status, 0, String(built.stderr));
-  assert.equal(Object.keys(STRUCTS).length, 17);
+  assert.equal(Object.keys(STRUCTS).length, 18);
   assert.deepEqual(String(spawnSync(program).stdout).trim().split("\n"), found);
 });

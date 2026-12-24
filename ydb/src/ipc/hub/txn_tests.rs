@@ -147,8 +147,8 @@ fn an_owner_registers_in_a_datastore_that_each_peer_writes() {
     let (a, _) = s.join("a");
     let (ui, _) = s.join("ui");
     for (n, handles) in [
-        (1, vec![Handle::Apply]),
-        (2, vec![Handle::Check, Handle::Apply]),
+        (1, vec![]),
+        (2, vec![Handle::Check]),
         (3, vec![Handle::Call]),
         (4, vec![]),
     ] {
@@ -161,7 +161,7 @@ fn an_owner_registers_in_a_datastore_that_each_peer_writes() {
         // it gets no notice of its state
         s.none(a);
     }
-    // an owner does not keep another peer from a write
+    // an owner gets the write of another peer as `apply`
     s.ask(
         ui,
         Some(9),
@@ -171,6 +171,7 @@ fn an_owner_registers_in_a_datastore_that_each_peer_writes() {
             false,
         ),
     );
+    applies(&mut s, a);
     s.ack_ok(ui, 9);
     // a call goes to the owner of the path that handles `call`
     s.ask(a, Some(5), owner(5, "plain", "/svc", &[Handle::Call]));
@@ -202,7 +203,7 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
         change(&mut op);
         op
     };
-    let apply = || owner(1, "running", "/sys", &[Handle::Apply]);
+    let apply = || owner(1, "running", "/sys", &[]);
     let bad = [
         // `refresh` and `refresh_ms` go together
         owner(1, "running", "/sys", &[Handle::Refresh]),
@@ -218,7 +219,7 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
             }
         }),
         // a path that the schema does not have
-        owner(1, "running", "/nothing", &[Handle::Apply]),
+        owner(1, "running", "/nothing", &[]),
     ];
     for op in bad {
         let text = format!("{op:?}");
@@ -249,6 +250,7 @@ fn an_owner_that_leaves_a_datastore_that_each_peer_writes_marks_no_data() {
         Some(2),
         edit("running", vec![merge("/sys/mtu", "1500")], false),
     );
+    applies(&mut s, a);
     s.ack_ok(ui, 2);
     s.ask(ui, Some(3), watch("running", "/sys/**", true, true, None));
     s.ack_ok(ui, 3);
@@ -329,7 +331,7 @@ impl Asked {
     }
 }
 
-pub(super) const APPLY: &[Handle] = &[Handle::Apply];
+pub(super) const APPLY: &[Handle] = &[];
 
 impl Sim {
     /// A peer that owns `path` of `running` with `handles` and `priority`.
@@ -491,14 +493,11 @@ pub(super) fn base_with(ms: u64) -> (Sim, u64) {
 }
 
 #[test]
-fn an_edit_without_an_owner_that_applies_works_as_before() {
+fn an_edit_at_a_path_without_an_owner_works_as_before() {
     let (mut s, ui) = base();
-    // an owner of the path that does not handle `apply`, and an applier of another path
-    let a = s.taker("a", "/sys", &[Handle::Call], 0);
     let b = s.taker("b", "/ports", APPLY, 0);
     s.put(ui, 2, "running", "/sys/mtu", "9000");
     s.ack_ok(ui, 2);
-    s.none(a);
     s.none(b);
     assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("9000")));
 }
@@ -634,7 +633,7 @@ fn an_applier_that_refused_does_not_take_the_change_back() {
 #[test]
 fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_with_no_apply() {
     let (mut s, ui) = base();
-    let both = s.taker("both", "/sys/mtu", &[Handle::Check, Handle::Apply], 0);
+    let both = s.taker("both", "/sys/mtu", &[Handle::Check], 0);
     let judge = s.taker("judge", "/sys/name", &[Handle::Check], 9);
     let two = vec![merge("/sys/mtu", "9000"), merge("/sys/name", "r9")];
     s.ask(ui, Some(2), edit("running", two, false));
@@ -644,6 +643,10 @@ fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_with_no_apply() {
     s.says(both, &c1, Ok(()));
     s.none(both);
     s.says(judge, &c2, Ok(()));
+    // the owner with the higher priority applies first
+    let first = s.asked_to(judge, "apply");
+    s.none(both);
+    s.says(judge, &first, Ok(()));
     let apply = s.asked_to(both, "apply");
     assert_eq!(apply.changes, c1.changes);
     s.none(judge);
@@ -1148,6 +1151,7 @@ fn a_change_that_the_disk_refuses_after_the_applies_gives_the_client_storage_fai
     write_out(&mut s);
     s.ack_ok(ui, 1);
     let a = s.taker("a", "/sys", APPLY, 0);
+    write_out(&mut s);
     // from now on, no record goes into the log
     let file = std::fs::File::open(dir.join("log")).unwrap();
     s.hub.stores.get_mut("running").unwrap().files().log = std::sync::Arc::new(file);
@@ -1479,11 +1483,7 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
         owner_of(1, &["/nothing[name=*]"], APPLY),
         owner_of(1, &["/sys/mtu", "sys"], APPLY),
         // `refresh` needs `refresh_ms`
-        owner_of(
-            1,
-            &["/sys/mtu", "/sys/name"],
-            &[Handle::Apply, Handle::Refresh],
-        ),
+        owner_of(1, &["/sys/mtu", "/sys/name"], &[Handle::Refresh]),
         owner_of(1, &["/ports/port[name=*]"], &[Handle::Refresh]),
         // more than one path without the role `owner`: a path that the schema does not have
         with(owner_of(1, &["/sys/mtu", "/sys/other"], &[]), &|op| {
@@ -1511,11 +1511,7 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
     s.ask(a, Some(1), owner(1, "running", "/ports", APPLY));
     assert_eq!(s.ack_err(a, 1), Code::BadValue);
     // a path without a pattern in a list of one is a registration as before
-    s.ask(
-        a,
-        Some(2),
-        owner_of(2, &["/ports"], &[Handle::Apply, Handle::Call]),
-    );
+    s.ask(a, Some(2), owner_of(2, &["/ports"], &[Handle::Call]));
     s.ack_ok(a, 2);
 }
 
@@ -1528,10 +1524,14 @@ fn a_registration_with_paths_ends_with_unregister_and_with_the_connection() {
     s.ack_ok(a, 5);
     s.ask(a, Some(6), Operation::Unregister { reg: 1 });
     assert_eq!(s.ack_err(a, 6), Code::BadValue);
-    s.closed_conn(b);
     s.put(ui, 2, "running", "/sys/mtu", "9000");
+    applies(&mut s, b);
     s.ack_ok(ui, 2);
     s.none(a);
+    // the path of an owner that is lost is closed (docs/owner-load-design.md)
+    s.closed_conn(b);
+    s.put(ui, 3, "running", "/sys/mtu", "1400");
+    assert_eq!(s.ack_err(ui, 3), Code::OwnerLost);
 }
 
 // -- a call to an owner with a pattern (docs/register-design.md) -----------------------
@@ -1636,7 +1636,7 @@ fn list_peers_gives_the_paths_of_an_owner_with_a_pattern() {
     };
     let text = crate::ipc::wire::emit(&reply.result.unwrap().unwrap());
     let want = "paths:\n          - \"/ports/port[name=*]\"\n          - /sys/mtu\n        \
-                roles:\n          - owner\n        handles:\n          - apply\n        priority: 3\n";
+                roles:\n          - owner\n        priority: 3\n";
     assert!(text.contains(want), "{text}");
 }
 
@@ -1785,16 +1785,6 @@ fn without_a_schema_an_owner_that_examines_refuses_the_change_of_another_peer() 
 }
 
 #[test]
-fn without_a_schema_an_owner_without_check_and_apply_is_the_only_writer() {
-    let mut s = sim();
-    let (ui, _) = s.join("ui");
-    let a = s.plain_taker("a", "/sys", &[Handle::Call]);
-    s.put(ui, 3, "plain", "/sys/mtu", "9000");
-    assert_eq!(s.ack_err(ui, 3), Code::NotOwner);
-    s.none(a);
-}
-
-#[test]
 fn without_a_schema_a_change_above_the_path_of_an_owner_goes_to_it() {
     let mut s = sim();
     let (ui, _) = s.join("ui");
@@ -1854,23 +1844,6 @@ fn a_registration_that_waits_gets_no_request() {
 }
 
 #[test]
-fn an_owner_without_check_and_apply_gets_no_request() {
-    let (mut s, ui) = base();
-    let a = s.taker("a", "/sys", APPLY, 0);
-    // `b` has a more exact path, but it does not examine and does not apply
-    let b = s.taker("b", "/sys/mtu", &[Handle::Call], 0);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
-    let asked = s.asked_to(a, "apply");
-    assert_eq!(
-        nodes(&asked),
-        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
-    );
-    s.says(a, &asked, Ok(()));
-    s.ack_ok(ui, 2);
-    s.none(b);
-}
-
-#[test]
 fn an_owner_of_one_value_of_a_leaf_list_gets_the_change_of_that_value() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/extra/dns[.=d1]", APPLY, 0);
@@ -1886,16 +1859,13 @@ fn an_owner_of_one_value_of_a_leaf_list_gets_the_change_of_that_value() {
 }
 
 #[test]
-fn a_path_that_the_hub_cannot_find_in_a_content_is_refused_for_check_and_apply() {
+fn a_path_that_the_hub_cannot_find_in_a_content_is_refused_for_an_owner() {
     let (mut s, _) = base();
     let (a, _) = s.join("a");
     // an entry of a list inside `anydata`, and an entry by its position
     for (n, path) in [(1, "/extra/blob/l[k=1]"), (2, "/extra/dns[0]")] {
         s.ask(a, Some(n), owner(n, "running", path, APPLY));
         assert_eq!(s.ack_err(a, n), Code::BadValue, "{path}");
-        // without `check` and `apply`, the hub looks for no node of the content
-        s.ask(a, Some(n), owner(n, "running", path, &[Handle::Call]));
-        s.ack_ok(a, n);
     }
     // a member of a mapping inside `anydata` is found
     s.ask(a, Some(3), owner(3, "running", "/extra/blob/x", APPLY));
@@ -2072,25 +2042,6 @@ fn owners_of_different_groups_at_one_path_each_get_the_change() {
     s.says(a, &to_a, Ok(()));
     s.says(b, &to_b, Ok(()));
     s.ack_ok(ui, 2);
-}
-
-#[test]
-fn without_a_schema_a_path_is_open_if_one_of_its_owners_applies() {
-    let mut s = sim();
-    let (ui, _) = s.join("ui");
-    let (a, _) = s.join("a");
-    let (b, _) = s.join("b");
-    s.ask(a, Some(1), owner(1, "plain", "/svc", &[]));
-    s.ack_ok(a, 1);
-    // only `a` writes the path
-    s.put(ui, 1, "plain", "/svc/x", "1");
-    assert_eq!(s.ack_err(ui, 1), Code::NotOwner);
-    s.ask(b, Some(1), owner(1, "plain", "/svc", APPLY));
-    s.ack_ok(b, 1);
-    s.put(ui, 2, "plain", "/svc/x", "1");
-    applies(&mut s, b);
-    s.ack_ok(ui, 2);
-    s.none(a);
 }
 
 /// A measurement, not a check: the time of one change of a large datastore with many

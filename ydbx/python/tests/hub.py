@@ -17,6 +17,38 @@ MODULE = """module s { namespace "urn:s"; prefix s;
 """
 
 
+def give_load(peer, yaml=None):
+    """Answer the `load` of the hub for a new owner registration of `peer` with `yaml`
+    (`None`: the owner has no data), and wait for the result. After it, the paths of the
+    registration are open for the other peers (docs/owner-load-design.md). The result is
+    the list of the other events of that time."""
+    others = []
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        for e in peer.poll(0.02):
+            if e.kind == "load":
+                peer.respond(e, yaml)
+            elif e.kind == "loaded":
+                if e.code is not None:
+                    raise AssertionError(f"the hub refused the load: {e.code} {e.message}")
+                return others
+            else:
+                others.append(e)
+    raise AssertionError("no result of the load")
+
+
+def keep_load(peer, datastore):
+    """`give_load` for an owner whose data is what the hub has in `datastore` now."""
+    return give_load(peer, peer.get(datastore, "/").yaml)
+
+
+def answer_load(peer, event):
+    """If `event` is a `load`, answer it with the data that the peer held before it
+    connected again (`None` after the first registration)."""
+    if event.kind == "load":
+        peer.respond(event, event.yaml)
+
+
 class HubTest(unittest.TestCase):
     """Each test has its own hub with `main`, `shared`, `running` and `candidate`."""
 

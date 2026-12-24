@@ -240,7 +240,6 @@ fn a_registration_that_the_hub_refuses_at_the_restore_gives_restore_failed() {
     until(&mut p, &Incoming::Lost);
     let events = until_restored(&mut p);
     let want = RestoreFailure {
-        part: RestorePart::Registration,
         reg: 1,
         datastore: "main".into(),
         path: "/x".into(),
@@ -256,11 +255,7 @@ fn a_registration_that_the_hub_refuses_at_the_restore_gives_restore_failed() {
 }
 
 #[test]
-fn data_that_the_hub_refuses_at_the_restore_gives_restore_failed_and_keeps_the_registration() {
-    let refuse = |op: &Operation| match op {
-        Operation::Edit { .. } => Some((Code::Invalid, "the schema refuses it")),
-        _ => None,
-    };
+fn a_peer_writes_no_data_of_an_owner_at_the_restore() {
     let (l, addr) = listen("restore-data");
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
@@ -279,12 +274,7 @@ fn data_that_the_hub_refuses_at_the_restore_gives_restore_failed_and_keeps_the_r
         drop(c);
         let mut c = accept(&l);
         c.welcome();
-        let second = c.answer_requests(SHORT, refuse);
-        drop(c);
-        // the registration stays in the record, so the next restore has it
-        let mut c = accept(&l);
-        c.welcome();
-        (second, c.accept_requests(SHORT))
+        c.accept_requests(SHORT)
     });
     let mut p = again(&addr);
     p.register("main", "/x", owner_only()).unwrap();
@@ -296,23 +286,16 @@ fn data_that_the_hub_refuses_at_the_restore_gives_restore_failed_and_keeps_the_r
     until(&mut p, &Incoming::Synced { reg: 2 });
     until(&mut p, &Incoming::Lost);
     let events = until_restored(&mut p);
-    let want = RestoreFailure {
-        part: RestorePart::Data,
-        reg: 1,
-        datastore: "main".into(),
-        path: "/x".into(),
-        code: "invalid".into(),
-        message: "the schema refuses it".into(),
-    };
-    assert_eq!(failures(&events), [want]);
-    until(&mut p, &Incoming::Lost);
-    until_restored(&mut p);
-    let (second, third) = hub.join().unwrap();
-    let registers = |ops: &[Operation]| {
-        let is = |op: &&Operation| matches!(op, Operation::Register { .. });
-        ops.iter().filter(is).count()
-    };
-    assert_eq!((registers(&second), registers(&third)), (2, 2));
+    assert!(events.contains(&Incoming::Connected), "{events:?}");
+    // the hub asks the owner for its data (docs/owner-load-design.md)
+    let second = hub.join().unwrap();
+    assert!(
+        matches!(
+            &second[..],
+            [Operation::Register { .. }, Operation::Register { .. }]
+        ),
+        "{second:?}"
+    );
 }
 
 #[test]
@@ -332,15 +315,9 @@ fn two_failures_of_the_restore_are_one_event() {
     let found = failures(&until_restored(&mut p));
     let short: Vec<_> = found
         .iter()
-        .map(|f| (f.part, f.reg, f.path.as_str(), f.code.as_str()))
+        .map(|f| (f.reg, f.path.as_str(), f.code.as_str()))
         .collect();
-    assert_eq!(
-        short,
-        [
-            (RestorePart::Registration, 1, "/x", "not_owner"),
-            (RestorePart::Registration, 3, "/z/**", "bad_value"),
-        ]
-    );
+    assert_eq!(short, [(1, "/x", "not_owner"), (3, "/z/**", "bad_value"),]);
     hub.join().unwrap();
 }
 
@@ -395,7 +372,7 @@ fn owner_only() -> Registration {
 }
 
 #[test]
-fn a_local_subscription_without_its_first_content_does_not_restore_data() {
+fn a_local_subscription_without_its_first_content_takes_no_write_without_a_connection() {
     let (l, addr) = listen("first-content");
     let hub = std::thread::spawn(move || {
         let mut c = accept(&l);
@@ -417,7 +394,7 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
         }));
         c.send(&content(Notice::Synced));
         drop(c);
-        // the peer has the content, so it restores the data
+        // the peer writes no data at a restore (docs/owner-load-design.md)
         let mut c = accept(&l);
         c.welcome();
         (restored, c.accept_requests(SHORT))
@@ -452,11 +429,11 @@ fn a_local_subscription_without_its_first_content_does_not_restore_data() {
             .count()
     };
     assert_eq!((first.len(), edits(&first)), (2, 0), "{first:?}");
-    assert_eq!((second.len(), edits(&second)), (3, 1), "{second:?}");
+    assert_eq!((second.len(), edits(&second)), (2, 0), "{second:?}");
 }
 
 #[test]
-fn a_local_subscription_with_a_part_of_its_new_content_does_not_restore_data() {
+fn a_local_subscription_with_a_part_of_its_new_content_takes_no_write_without_a_connection() {
     let (l, addr) = listen("part-content");
     let change = |yaml: &str, more: bool| Message::Notify {
         reg: 2,
@@ -522,7 +499,7 @@ fn a_local_subscription_with_a_part_of_its_new_content_does_not_restore_data() {
             .filter(|o| matches!(o, Operation::Edit { .. }))
             .count()
     };
-    assert_eq!(edits(&second), 1, "{second:?}");
+    assert_eq!((second.len(), edits(&second)), (2, 0), "{second:?}");
     assert_eq!((third.len(), edits(&third)), (2, 0), "{third:?}");
 }
 
@@ -648,8 +625,7 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
     );
     let found = failures(&events);
     assert!(
-        matches!(&found[..], [f] if f.part == RestorePart::Registration
-            && f.reg == 1 && f.path == "/x" && f.datastore == "main" && f.code == "timeout"),
+        matches!(&found[..], [f] if f.reg == 1 && f.path == "/x" && f.datastore == "main" && f.code == "timeout"),
         "{events:?}"
     );
     // the peer does not try the owner registration again
@@ -657,69 +633,6 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
     until(&mut p, &Incoming::Lost);
     until(&mut p, &Incoming::Connected);
     assert_eq!(hub.join().unwrap(), []);
-}
-
-#[test]
-fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
-    let (l, addr) = listen("restore-large");
-    let hub = std::thread::spawn(move || {
-        let mut c = accept(&l);
-        c.welcome();
-        assert_eq!(c.accept_requests(SHORT).len(), 2);
-        let content = |notice| Message::Notify { reg: 2, notice };
-        let long = format!("a: {}", "v".repeat(4_000));
-        c.send(&content(Notice::Change {
-            datastore: "main".into(),
-            path: "/x".into(),
-            delete: false,
-            payload: Some(wire::parse(&long, &wire::Limits::default()).unwrap()),
-            more: false,
-        }));
-        c.send(&content(Notice::Synced));
-        // the peer reads the content before the loss
-        assert!(c.next(SHORT).is_none());
-        drop(c);
-        // the next hub takes smaller messages
-        let mut c = accept(&l);
-        c.welcome_with(Terms {
-            max_frame: 2_000,
-            ..USUAL
-        });
-        c.accept_requests(SHORT)
-    });
-    let mut p = again(&addr);
-    p.register("main", "/x", owner_only()).unwrap();
-    assert_eq!(
-        p.register(
-            "main",
-            "/x/**",
-            Registration {
-                local: true,
-                ..Registration::subscriber()
-            }
-        )
-        .unwrap(),
-        2
-    );
-    until(&mut p, &Incoming::Synced { reg: 2 });
-    until(&mut p, &Incoming::Lost);
-    let events = until_restored(&mut p);
-    let found = failures(&events);
-    assert!(
-        matches!(&found[..], [f] if f.part == RestorePart::Data && f.reg == 1 && f.path == "/x"),
-        "{events:?}"
-    );
-    let restored = hub.join().unwrap();
-    assert!(
-        matches!(
-            &restored[..],
-            [Operation::Register { .. }, Operation::Register { .. }]
-        ),
-        "{restored:?}"
-    );
-    // the data stays in the peer
-    let kept = p.read("main", "/x/a").unwrap().yaml;
-    assert_eq!(kept.map(|y| y.len()), Some(4_001));
 }
 
 #[test]
@@ -1194,7 +1107,7 @@ fn an_apply_gives_the_differences_of_the_hub_without_tags() {
     });
     let mut p = again(&addr);
     let registration = Registration {
-        handles: vec![Handle::Apply],
+        handles: vec![],
         ..owner_only()
     };
     p.register("running", "/a", registration).unwrap();
@@ -1343,7 +1256,7 @@ fn the_names_of_modules_are_in_the_paths_and_not_in_the_values_that_the_program_
     });
     let mut p = again(&addr);
     let registration = Registration {
-        handles: vec![Handle::Apply],
+        handles: vec![],
         ..owner_only()
     };
     p.register("running", "/", registration).unwrap();

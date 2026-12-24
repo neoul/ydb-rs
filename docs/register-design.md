@@ -55,7 +55,7 @@ reg: 1                         # chosen by the peer, unique on its connection
 datastore: main
 path: /interfaces
 roles: [owner]
-handles: [check, apply, call, refresh]
+handles: [check, call, refresh]
 priority: 10
 ```
 
@@ -69,7 +69,8 @@ The tasks of an owner follow from the kind of the node
 
 | At its path | The owner |
 |---|---|
-| another peer writes configuration | examines it (`check`) and applies it to the device (`apply`) |
+| the hub asks for its data (`load`) | gives the configuration and the state of now ([owner-load-design.md](owner-load-design.md)) |
+| another peer writes configuration | examines it (`check`, if it names it) and applies it to the device (`apply`) |
 | state | writes it, and sends events |
 | a `call` or a `refresh` comes | answers it |
 
@@ -78,8 +79,9 @@ To examine and to apply are not roles of their own. An owner does them because i
 means to apply it.
 
 - `roles` has one role or both.
-- `handles` lists the requests that the owner answers: `check`, `apply`, `call`, `refresh`. The
-  hub sends an owner only these requests, and waits only for them.
+- `handles` lists the requests that the owner answers if it names them: `check`, `call`,
+  `refresh`. Each owner answers `load` and `apply`, and `handles` does not name them. A
+  program that has nothing to apply answers `apply` with `ok`.
 - `unregister` with `reg` ends the registration. It replaces `unclaim` and `unsubscribe`.
 - A notice has `reg` in place of `sub`.
 - A peer can have more than one registration.
@@ -88,10 +90,10 @@ means to apply it.
   applies"). A path of a subscriber can be a pattern with each wildcard, and a subscriber
   can have more than one path too. Its paths can have the same data: a change comes one time.
 - `check` and `apply` are for each datastore. With a schema, the owner gets the changes of its
-  configuration nodes. Without a schema, an owner with one of them takes the changes of the
-  other peers at its paths ([write-rule-design.md](write-rule-design.md)).
+  configuration nodes. Without a schema, the owner gets the changes of the other peers at
+  its paths ([write-rule-design.md](write-rule-design.md)).
 - With `running` and `operational`, a provider sends two registrations: one in `operational` for
-  its state, and one in `running` with `check` and `apply`. With one datastore it sends one.
+  its state, and one in `running` for the configuration. With one datastore it sends one.
 
 Examples:
 
@@ -100,7 +102,7 @@ Examples:
 {op: register, reg: 1, datastore: running, path: /interfaces/**, roles: [subscriber]}
 # the executor: applies configuration, writes no state
 {op: register, reg: 1, datastore: running, path: /interfaces, roles: [owner],
- handles: [apply], priority: 5}
+ priority: 5}
 ```
 
 ## More than one owner of a path
@@ -112,8 +114,8 @@ of another owner (owner, 2026-12-24). Example: `ifd` owns `/interfaces`, and `os
 
 | Task | For one change at the paths of `ifd` (`priority` 10) and of `ospfd` (`priority` 5) |
 |---|---|
-| `check` | each owner that handles it, at the same time, each with the nodes of its paths |
-| `apply` | each owner that handles it, in the order of `priority`: `ifd`, then `ospfd`. For a change that only removes nodes: `ospfd`, then `ifd` |
+| `check` | each owner that names it in `handles`, at the same time, each with the nodes of its paths |
+| `apply` | each owner, in the order of `priority`: `ifd`, then `ospfd`. For a change that only removes nodes: `ospfd`, then `ifd` |
 | an `apply` that takes a change back | each owner that applied, in the opposite order |
 | state writes | each owner with the most exact path at the node |
 | `refresh` | each of these owners that handles it |
@@ -133,7 +135,8 @@ the roles and `handles` from the functions that the program gives:
 | Function | Result |
 |---|---|
 | `on_change` | the role `subscriber` |
-| `check`, `apply`, `call`, `refresh` | the role `owner`, and the entry in `handles` |
+| `check`, `call`, `refresh` | the role `owner`, and the entry in `handles` |
+| `load`, `apply` | the role `owner` |
 | the option `own` | the role `owner`, for a program that only writes state |
 
 If the datastore has `config_from` and the program gives `check` or `apply`, the library sends
@@ -156,14 +159,13 @@ paths:
   - /if:interfaces/interface[name=*]/mtu
   - /if:interfaces/interface[name=*]/ospf      # a container of this program in each interface
 roles: [owner]
-handles: [apply]
 ```
 
 | Point | Decision |
 |---|---|
 | the reason | A program names only the nodes that it handles. The hub then sends only these nodes, and only those that change. A program that owns `/if:interfaces` gets the whole list two times for a change of one leaf. |
 | what a path names | a leaf, a container, a list, a list entry, a leaf-list, or one value of a leaf-list (`[.=value]`). The path does not have to end at a leaf. The content of a path is the node and all below it. |
-| a path that the hub cannot find in a content | `bad_value` for an owner with `check` or `apply` (owner, 2026-12-24): an entry by its position (`[0]`), and an entry of a list inside `anydata`, where the schema gives no keys. The owner would get no request. A member of a mapping inside `anydata` is accepted. |
+| a path that the hub cannot find in a content | `bad_value` for each owner (owner, 2026-12-24): an entry by its position (`[0]`), and an entry of a list inside `anydata`, where the schema gives no keys. The owner would get no request. A member of a mapping inside `anydata` is accepted. |
 | the pattern | `*` for one level, and `[key=*]` for each entry of a list, as in a subscription. `**` is `bad_value`, because a path names the node and all below it. |
 | one change | The owner gets one `check` and one `apply` for one `edit` or `commit`, with one entry for each node that a path matches and that changes ([transaction-design.md](transaction-design.md)). So the owner knows where the change ends. |
 | two paths of one registration that can match the same node | `bad_value`. Example: `/a` and `/a/b`. |
@@ -181,13 +183,12 @@ only.
 | Field | Values | Meaning | Was |
 |---|---|---|---|
 | `priority` | a number, default 0 | the higher value gets `apply` first | `priority` of `claim` |
-| `initial` | `true`, `false` | send the content of now first. An owner that handles `apply` gets it as its first `apply`. | `initial` of `subscribe` |
+| `initial` | `true`, `false` | send the content of now first to a subscriber | `initial` of `subscribe` |
 | `tags`, `schema` | as now | the form of the content that the peer gets | `subscribe` |
 | `on_lost` | a list, see "A lost peer" | what the hub does when the peer is lost | `on_lost` of `claim` |
 | `refresh_ms` | a number | a `get` asks the owner for fresh data | `claim` |
 
-- An owner that handles `check` or `apply` gets the content and the changes, because it needs the
-  data near a change. It needs no `subscriber` role. `subscriber` adds the `change` events for
+- An owner gets the content and the changes, because it needs the data near a change. It needs no `subscriber` role. `subscriber` adds the `change` events for
   the program.
 - `handles`, `priority`, `on_lost` and `refresh_ms` are for an owner.
   Without `owner` they are `bad_value`.
@@ -199,10 +200,11 @@ The peers with the same `group` are copies of one program for redundancy. One pe
 group is active, and the others wait ([write-rule-design.md](write-rule-design.md), "Groups").
 Peers without `group`, or with different groups, are all active, and they own different paths.
 
-- Only the active peer gets `check`, `apply`, `call` and `refresh`, and writes state.
+- Only the active peer gets `load`, `check`, `apply`, `call` and `refresh`, and writes state.
 - The notice `owner` tells a registration its state: `first` (its peer is active) or
   `waiting`.
-- An owner that becomes active applies all of the configuration.
+- An owner that becomes active gives its data with `load`
+  ([owner-load-design.md](owner-load-design.md)).
 
 ## A lost owner
 
@@ -221,7 +223,7 @@ on_lost: [stale]
 
 ## Requests of the hub to a peer
 
-`call`, `refresh`, `check` and `apply` have one form: a request with an id, a time
+`call`, `refresh`, `load`, `check` and `apply` have one form: a request with an id, a time
 limit, a reply with `ok` or an error, and `cancel` at the time limit. A peer without a function
 for the request answers `no_handler`.
 
@@ -240,15 +242,9 @@ test through a real hub. The tests of `claim` and `subscribe` move to `register`
 - No operation changes `priority`, `on_lost` or `refresh_ms` of an owner registration. A peer
   ends the registration and registers again, and the end follows `on_lost`. An update, or a
   `register` with the same `reg` and path as an update, is not decided.
-- After `Peer` connects again, it does not write the data of an owner registration with a
-  pattern or with more than one path again ([reconnect-design.md](reconnect-design.md)). This
-  is also so when the registration has the role `subscriber` and the peer keeps the data.
-  The program writes it.
 - A subscriber with more than one path gets no subset of the schema
   ([peer-schema-design.md](peer-schema-design.md)). Its peer works as it does without a
   subset.
 - The notice `owner` of a registration with more than one path has the first path only.
-- Without a schema, a pattern step matches a member of a mapping. It does not match an entry
-  of a list in the form `[key=value]`.
-- An owner with `initial` gets all of the configuration as one `apply`. The hub then has no
-  earlier edit to refuse if it fails. The result goes to `operational`. This is not built.
+- Without a schema, a path of an owner matches an entry of a list only if the list came
+  with the tag of a list. A sequence without the tag has no keys.

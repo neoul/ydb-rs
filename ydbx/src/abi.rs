@@ -2,15 +2,13 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 
-pub const YDBX_ABI_VERSION: u32 = 15;
+pub const YDBX_ABI_VERSION: u32 = 16;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_ROLE_SUBSCRIBER: u32 = 1;
 pub const YDBX_ROLE_OWNER: u32 = 2;
 pub const YDBX_HANDLE_CALL: u32 = 1;
 pub const YDBX_HANDLE_REFRESH: u32 = 2;
 pub const YDBX_HANDLE_CHECK: u32 = 4;
-pub const YDBX_HANDLE_APPLY: u32 = 8;
-pub const YDBX_HANDLE_LOAD: u32 = 16;
 pub const YDBX_REG_NO_LOCAL: u32 = 2;
 pub const YDBX_REG_NO_INITIAL: u32 = 4;
 
@@ -175,15 +173,7 @@ pub struct ydbx_content {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ydbx_restore_part {
-    YDBX_RESTORE_REGISTRATION,
-    YDBX_RESTORE_DATA,
-}
-
-#[repr(C)]
 pub struct ydbx_restore_failure {
-    pub part: ydbx_restore_part,
     pub reg: u64,
     pub datastore: *const c_char,
     pub path: *const c_char,

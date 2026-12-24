@@ -39,7 +39,7 @@ With `persist_content=config`, a write of state that changes no configuration do
 configuration stays valid, because a constraint on configuration reads only configuration
 (RFC 7950 §6.4.1).
 
-The hub does not save owner registrations. A restart does not apply `on_lost`.
+The hub saves the list of the owners (`owners.yaml`, below). A restart does not apply `on_lost`.
 
 The hub does not start if
 
@@ -60,7 +60,7 @@ owner.
 | `snapshot.yaml` | the YAML dump of the tree, with its `!ydb!` tags. The first line is a comment with the number of the last change that it holds. |
 | `log` | one YAML document for each `edit` after that: its number and its changes. The line `...` ends it. |
 | `lock` | empty. The hub holds a lock on it while it runs. |
-| `owners.yaml` | the list of the owner registrations with `load` of the datastore: the name of the peer, the group and the paths of each ([owner-load-design.md](owner-load-design.md)). The hub writes a temporary file and renames it at each registration and at each `unregister`. |
+| `owners.yaml` | the list of the owner registrations of the datastore: the name of the peer, the group and the paths of each ([owner-load-design.md](owner-load-design.md)). The hub writes a temporary file and renames it at each registration and at each `unregister`. |
 
 A record holds the changes that the `edit` made, not the request: each delete and each written
 value. The deletes of RFC 7950 §8.2 are in it. So the replay needs no checks and gives the
@@ -164,7 +164,7 @@ A dump of values only is not enough: it loses the `!ydb!` tags of the lists.
 
 ## Remaining work
 
-- to save owner registrations, and to apply `on_lost` after a restart
+- to apply `on_lost` after a restart
 - the disk thread and several changes in one `fdatasync` are an option that is off
   ([hub-threads-design.md](hub-threads-design.md)). The `full` check is on the thread of
   the hub ([schema-datastore-design.md](schema-datastore-design.md)).

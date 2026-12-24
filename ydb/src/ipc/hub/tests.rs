@@ -33,6 +33,11 @@ struct Sim {
     /// The connections after the handshake, with their largest message, if the hub works
     /// as with threads for the sockets.
     active: HashMap<u64, usize>,
+    /// The test answers each `load` itself. If not, an owner answers a `load` with the
+    /// data that the datastore has, so nothing changes (docs/owner-load-design.md).
+    manual_load: bool,
+    /// The connection and the registration of each `load` that got its answer here.
+    answered: Vec<(u64, u64)>,
 }
 
 /// `outs` with the bytes of each [`Out::Make`].
@@ -164,16 +169,47 @@ impl Sim {
             closed: vec![],
             next: 1,
             active: HashMap::new(),
+            manual_load: false,
+            answered: Vec::new(),
         }
     }
 
     fn absorb(&mut self, outs: Vec<Out>) {
+        let mut loads = Vec::new();
         for o in outs {
             match o {
                 Out::Send(c, b) => {
                     let text = std::str::from_utf8(&b).unwrap();
                     let m = Message::from_text(text, &Limits::default().with_owner_tags())
                         .unwrap_or_else(|e| panic!("hub sent {text:?}: {}", e.message));
+                    match &m {
+                        Message::Request {
+                            id: Some(id),
+                            from,
+                            op:
+                                Operation::Load {
+                                    reg: Some(reg),
+                                    datastore,
+                                    ..
+                                },
+                        } if !self.manual_load => {
+                            self.answered.push((c, *reg));
+                            loads.push((c, *id, from.clone(), datastore.clone()));
+                            continue;
+                        }
+                        Message::Notify {
+                            reg,
+                            notice: Notice::Loaded { error, .. },
+                        } => {
+                            let own = |a: &(u64, u64)| *a == (c, *reg);
+                            if let Some(at) = self.answered.iter().position(own) {
+                                assert!(error.is_none(), "{m:?}");
+                                self.answered.remove(at);
+                                continue;
+                            }
+                        }
+                        _ => {}
+                    }
                     self.inbox.entry(c).or_default().push_back(m);
                 }
                 Out::Make(c, make) => {
@@ -184,6 +220,10 @@ impl Sim {
                 }
                 Out::Close(c) => self.closed.push(c),
             }
+        }
+        for (c, id, to, datastore) in loads {
+            let data = self.hub.stores[&datastore].content();
+            self.send(c, &answer(to.as_deref(), id, Some(data)));
         }
     }
 
@@ -243,6 +283,46 @@ impl Sim {
         match self.take(c) {
             Message::Session(Session::Welcome(w)) => (c, w.peer_id),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// Each owner that the hub asks to examine or to apply a change answers `ok`, until
+    /// the hub asks no more (docs/transaction-design.md).
+    fn agree(&mut self) {
+        self.answer_changes(true);
+    }
+
+    /// Each owner that the hub asks to examine or to apply a change answers: `ok`, or the
+    /// error `denied`. True if the hub asked an owner.
+    fn answer_changes(&mut self, ok: bool) -> bool {
+        let mut any = false;
+        loop {
+            let mut asked = Vec::new();
+            for (c, q) in &mut self.inbox {
+                let change = |m: &Message| {
+                    let ops = |op: &Operation| {
+                        matches!(op, Operation::Check { .. } | Operation::Apply { .. })
+                    };
+                    matches!(m, Message::Request { op, .. } if ops(op))
+                };
+                while let Some(at) = q.iter().position(change) {
+                    let Some(Message::Request { id, from, .. }) = q.remove(at) else {
+                        unreachable!()
+                    };
+                    asked.push((*c, id.expect("an id"), from));
+                }
+            }
+            if asked.is_empty() {
+                return any;
+            }
+            any = true;
+            for (c, id, from) in asked {
+                let mut m = answer(from.as_deref(), id, None);
+                if let (false, Message::Reply { reply, .. }) = (ok, &mut m) {
+                    reply.result = Err((Code::Denied, "only the owner writes".into()));
+                }
+                self.send(c, &m);
+            }
         }
     }
 
@@ -382,10 +462,21 @@ impl Sim {
     }
 
     /// True if the hub accepts a write of `c` at `/svc`.
+    /// True if the hub accepts a write of `c` at `/svc/x` and asks no owner.
     fn owns(&mut self, c: u64) -> bool {
-        self.write(c, Some(9), "/svc/x", "1");
+        self.writes_as_owner(c, "/svc/x")
+    }
+
+    /// True if the hub accepts a write of `c` at `path` and asks no owner. An owner that
+    /// the hub asks refuses the write.
+    fn writes_as_owner(&mut self, c: u64, path: &str) -> bool {
+        // a new value each time: the hub asks no owner for a write that changes nothing
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.write(c, Some(9), path, &n.to_string());
+        let asked = self.answer_changes(false);
         match self.take(c) {
-            Message::Reply { reply, .. } => reply.result.is_ok(),
+            Message::Reply { reply, .. } => reply.result.is_ok() && !asked,
             other => panic!("{other:?}"),
         }
     }
@@ -702,17 +793,19 @@ fn the_path_and_the_datastore_of_an_owner_must_be_valid() {
 }
 
 #[test]
-fn only_the_owner_may_write_and_a_refused_write_changes_nothing() {
+fn a_write_that_the_owner_refuses_changes_nothing() {
     let mut s = Sim::new();
     let (p1, _) = s.join("p1");
     let (p2, _) = s.join("p2");
     let (ui, _) = s.join("ui");
     s.add_owner(p1, 2, "/fan", 0, OnLost::Stale);
     s.ack_ok(p1, 2);
-    s.write(p2, Some(1), "/fan", "speed: 99");
-    assert_eq!(s.ack_err(p2, 1), Code::NotOwner);
-    s.write(ui, Some(1), "/fan", "speed: 99");
-    assert_eq!(s.ack_err(ui, 1), Code::NotOwner);
+    // the hub asks the owner (docs/owner-load-design.md)
+    for c in [p2, ui] {
+        s.write(c, Some(1), "/fan", "speed: 99");
+        assert!(s.answer_changes(false));
+        assert_eq!(s.ack_err(c, 1), Code::Denied);
+    }
     s.write(p1, Some(3), "/fan", "speed: 5");
     s.ack_ok(p1, 3);
     s.subscribe(ui, 1, "/fan/**");
@@ -727,34 +820,6 @@ fn only_the_owner_may_write_and_a_refused_write_changes_nothing() {
             notice: Notice::Synced
         }
     ));
-}
-
-#[test]
-fn a_write_by_a_non_owner_can_be_ignored_instead_of_refused() {
-    let mut s = Sim::new();
-    let (p1, _) = s.join("p1");
-    let (p2, _) = s.join("p2");
-    s.add_owner(p1, 1, "/fan", 0, OnLost::Stale);
-    s.ack_ok(p1, 1);
-    s.ask(
-        p2,
-        Some(1),
-        edit("main", vec![merge("/fan", "speed: 9")], true),
-    );
-    s.ack_ok(p2, 1);
-    let (ui, _) = s.join("ui");
-    s.subscribe(ui, 1, "/**");
-    s.ack_ok(ui, 1);
-    assert!(
-        matches!(
-            s.take(ui),
-            Message::Notify {
-                notice: Notice::Synced,
-                ..
-            }
-        ),
-        "nothing was stored"
-    );
 }
 
 #[test]
@@ -1521,7 +1586,7 @@ fn a_none_entry_changes_nothing_and_needs_the_node() {
 }
 
 #[test]
-fn an_edit_needs_entries_with_the_right_fields_and_one_owner_for_all_paths() {
+fn an_edit_needs_entries_with_the_right_fields_and_the_ok_of_each_owner() {
     let (mut s, p, ui) = watched();
     for (id, edits) in [
         (3, vec![]),
@@ -1531,15 +1596,14 @@ fn an_edit_needs_entries_with_the_right_fields_and_one_owner_for_all_paths() {
         s.ask(p, Some(id), edit("main", edits, false));
         assert_eq!(s.ack_err(p, id), Code::BadValue);
     }
-    // one path of another owner refuses, or with `ignore` drops, the whole edit
+    // the owner of another path gets its part, and its error refuses the whole edit
     let (q, _) = s.join("q");
     s.add_owner(q, 1, "/other", 0, OnLost::Stale);
     s.ack_ok(q, 1);
     let edits = vec![merge("/a/x", "7"), merge("/other", "1")];
-    s.ask(p, Some(6), edit("main", edits.clone(), false));
-    assert_eq!(s.ack_err(p, 6), Code::NotOwner);
-    s.ask(p, Some(7), edit("main", edits, true));
-    s.ack_ok(p, 7);
+    s.ask(p, Some(6), edit("main", edits, false));
+    assert!(s.answer_changes(false));
+    assert_eq!(s.ack_err(p, 6), Code::Denied);
     s.none(ui);
     assert_eq!(content_of(&mut s, p, "/a/x"), Some(Value::scalar("1")));
 }
@@ -2280,9 +2344,10 @@ fn a_write_that_changes_the_data_of_another_owner_is_refused_and_changes_nothing
     s.ask(p1, Some(20), edit("main", edits, false));
     assert_eq!(s.ack_err(p1, 20), Code::NotOwner);
     assert_eq!(content_of(&mut s, p1, "/a/x"), Some(v("1")));
-    // a path of another owner is refused, as before
+    // a path of another owner: that owner gets the write, and refuses it
     one(&mut s, p1, 21, EditKind::Merge, "/a/b/z", Some("0"), false);
-    assert_eq!(s.ack_err(p1, 21), Code::NotOwner);
+    assert!(s.answer_changes(false));
+    assert_eq!(s.ack_err(p1, 21), Code::Denied);
     assert_eq!(drain(&mut s, ui).0, []);
 }
 
@@ -2328,9 +2393,10 @@ fn with_ignore_the_hub_drops_only_the_part_of_another_owner() {
         changes.iter().all(|(p, _)| !p.starts_with("/a/b")),
         "{changes:?}"
     );
-    // the path of another owner: the hub drops the edit, as before
+    // the path of another owner: that owner gets the write, also with `ignore`
     one(&mut s, p1, 7, EditKind::Merge, "/a/b/z", Some("0"), true);
-    s.ack_ok(p1, 7);
+    assert!(s.answer_changes(false));
+    assert_eq!(s.ack_err(p1, 7), Code::Denied);
     assert_eq!(content_of(&mut s, p1, "/a/b/z"), Some(v("9")));
     assert_eq!(drain(&mut s, ui).0, []);
 }
@@ -2389,9 +2455,11 @@ fn a_stale_mark_in_the_part_of_another_owner_stays() {
     let (mut s, p1, p2, ui) = nested();
     s.closed_conn(p2);
     assert_eq!(drain(&mut s, ui).1, ["/a/b"]);
-    // a new provider has the path, and did not write yet
+    // a new provider has the path, and did not give its data yet
     let (p3, _) = s.join("p3");
+    s.manual_load = true;
     s.add_owner(p3, 1, "/a/b", 0, OnLost::Stale);
+    s.manual_load = false;
     s.ack_ok(p3, 1);
     one(&mut s, p1, 5, EditKind::Replace, "/a", Some("x: 5"), false);
     s.ack_ok(p1, 5);

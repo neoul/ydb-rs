@@ -67,14 +67,16 @@ test("datastores and peers", async (t) => {
 test("register, merge and get", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "node");
-  // a path without an owner is open, and the path of another owner is not
+  // A path without an owner is open. The path of an owner that did not give its data is
+  // closed for the other peers.
   const holder = await hub.peer(t, "holder");
   await holder.register("main", "/held", { owner: true });
-  const error = await refused(p.merge("main", "/held", "1"), "remote", "not_owner");
-  assert.equal(error.errorPath, "/held");
-  await p.merge("main", "/held", "1", { ignoreNotOwner: true });
+  const error = await refused(p.merge("main", "/held", "1"), "remote", "owner_lost");
+  assert.match(error.message, /\/held/);
+  // the flag changes nothing at an open path
+  await p.merge("main", "/open", "1", { ignoreNotOwner: true });
   assert.equal((await p.get("main", "/held")).yaml, null);
-  await refused(p.remove("main", "/held"), "remote", "not_owner");
+  await refused(p.remove("main", "/held"), "remote", "owner_lost");
   await refused(p.register("main", "/x", { owner: true, onLost: "other" as never }), "invalid");
   const own = await p.register("main", "/x", { owner: true, handles: ["call"] });
   assert.deepEqual((await p.listPeers("node"))[0].registrations, [

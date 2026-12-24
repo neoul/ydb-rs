@@ -30,21 +30,23 @@ struct Owner {
     std::optional<std::string> old_yaml() const { return trees->old_yaml; }
     std::optional<std::string> new_yaml() const { return trees->new_yaml; }
 
-    Owner(const std::string &addr, const char *name, bool check, bool apply,
-          std::int64_t priority = 0, std::string at = "/sys",
+    // Each owner applies. With `check`, it also examines.
+    Owner(const std::string &addr, const char *name, bool check, std::int64_t priority = 0, std::string at = "/sys",
           std::vector<std::string> more = {}, bool local = true)
         : peer(addr, name), path(std::move(at)) {
         auto r = ydbx::Registration::as_owner(priority);
         r.local = local;
         r.handle_check = check;
-        r.handle_apply = apply;
         r.more_paths = std::move(more);
         reg = peer.register_("running", path, r);
+        keep_load(peer, "running");
         thread = std::thread([this] { run(); });
     }
     ~Owner() {
         stop = true;
         thread.join();
+        // an owner that goes without this is lost, and its path stays closed
+        peer.unregister(reg);
     }
     void run() {
         while (!stop) {
@@ -84,13 +86,13 @@ static bool host_is(Peer &ui, const char *want) {
 }
 
 int main() {
-    CHECK(ydbx_abi_version() == 15);
+    CHECK(ydbx_abi_version() == 16 && YDBX_ABI_VERSION == 16);
     Hub hub("apply");
     Peer ui(hub.addr, "cpp-ui");
 
     // An applier gets the differences of a change, and the data of its path before and after
     // it. The edit waits for its answer.
-    Owner a(hub.addr, "cpp-apply", false, true);
+    Owner a(hub.addr, "cpp-apply", false);
     ui.merge("running", "/sys/host", "r1");
     CHECK(a.applies == 1 && a.last.deltas.size() == 1);
     Delta d = a.last.deltas[0];
@@ -115,7 +117,7 @@ int main() {
     // gets a second apply, with the differences the other way. The owner of a deeper path
     // gets its part of the change, and the owner above gets all of it.
     {
-        Owner b(hub.addr, "cpp-refuse", false, true, -1, "/sys/note");
+        Owner b(hub.addr, "cpp-refuse", false, -1, "/sys/note");
         b.refuse = true;
         try {
             ui.merge("running", "/sys", "{host: r3, note: n3}");
@@ -139,13 +141,14 @@ int main() {
 
     // an owner that examines: its error ends the edit before an apply
     {
-        Owner c(hub.addr, "cpp-check", true, false, 0, "/sys/note");
+        Owner c(hub.addr, "cpp-check", true, 0, "/sys/note");
         c.refuse = true;
         THROWS(ui.merge("running", "/sys", "{host: r4, note: n4}"), ydbx::Remote, "invalid");
         CHECK(c.checks == 1 && a.applies == 6);
         c.refuse = false;
         ui.merge("running", "/sys", "{host: r4, note: n4}");
-        CHECK(c.checks == 2 && c.applies == 0 && a.applies == 7);
+        // each owner applies, also one that names only the check
+        CHECK(c.checks == 2 && c.applies == 1 && a.applies == 7);
         // each owner gets the data of its own path, with the part of an owner below
         CHECK(!c.old_yaml() && c.new_yaml()->find("n4") != std::string::npos);
         CHECK(a.new_yaml()->find("host: r4") != std::string::npos);
@@ -155,7 +158,7 @@ int main() {
     // An owner with more than one path, and with a pattern: it gets only the nodes that its
     // paths match and that change, in one event.
     {
-        Owner m(hub.addr, "cpp-paths", false, true, 0, "/sys/host", {"/sys/note"});
+        Owner m(hub.addr, "cpp-paths", false, 0, "/sys/host", {"/sys/note"});
         ui.merge("running", "/sys", "{host: r40, note: n1}");
         CHECK(m.applies == 1 && m.last.deltas.size() == 2);
         CHECK(m.last.deltas[0].path == "/s:sys/host");
@@ -165,12 +168,11 @@ int main() {
         CHECK(m.applies == 2 && m.last.deltas.size() == 1);
         // two paths that can match one node
         auto bad = ydbx::Registration::as_owner();
-        bad.handle_apply = true;
         bad.more_paths = {"/sys"};
         THROWS(ui.register_("running", "/sys/host", bad), ydbx::Remote, "bad_value");
     }
     {
-        Owner all(hub.addr, "cpp-pattern", false, true, 0, "/sys/*");
+        Owner all(hub.addr, "cpp-pattern", false, 0, "/sys/*");
         ui.merge("running", "/sys", "{host: r41, note: n2}");
         CHECK(all.applies == 1 && all.last.deltas.size() == 2);
         ui.merge("running", "/sys/host", "r4");
@@ -178,7 +180,7 @@ int main() {
     }
     // an owner that keeps no data gets the differences and no trees
     {
-        Owner plain(hub.addr, "cpp-no-copy", false, true, 0, "/sys/note", {}, false);
+        Owner plain(hub.addr, "cpp-no-copy", false, 0, "/sys/note", {}, false);
         ui.merge("running", "/sys/note", "n3");
         CHECK(plain.applies == 1 && plain.last.deltas.size() == 1 && !plain.trees);
     }
@@ -220,7 +222,6 @@ int main() {
 
     // a path that the schema does not have
     auto applier = ydbx::Registration::as_owner();
-    applier.handle_apply = true;
     THROWS(ui.register_("running", "/nothing", applier), ydbx::Remote, "bad_value");
 
     // An apply goes to the Callback of its registration. Without a Callback, the answer is
@@ -234,13 +235,18 @@ int main() {
         reg.path = "/sys/note";
         reg.registration = applier;
         reg.registration.priority = 5;
-        std::atomic<bool> answer{true};
-        n.start(reg, [&](Peer &p, const Event &e) {
-            if (e.kind != Kind::Apply)
-                return;
-            got++;
-            if (answer)
+        std::atomic<bool> loaded{false};
+        const std::uint64_t own = n.start(reg, [&](Peer &p, const Event &e) {
+            if (e.kind == Kind::Load) {
+                // this owner has no data: the hub deletes what it has at the path
                 p.respond(e);
+            } else if (e.kind == Kind::Loaded) {
+                CHECK(e.code.empty());
+                loaded = true;
+            } else if (e.kind == Kind::Apply) {
+                got++;
+                p.respond(e);
+            }
         });
         std::thread serving([&] {
             while (!stop) {
@@ -248,16 +254,22 @@ int main() {
                 usleep(10 * 1000);
             }
         });
+        // the path is closed for the other peers until the hub has the answer to the load
+        for (int k = 0; k < 500 && !loaded; k++)
+            usleep(10 * 1000);
+        CHECK(loaded && !ui.get("running", "/sys/note").yaml);
         ui.merge("running", "/sys/note", "n8");
         CHECK(got == 1 && host_is(ui, "r7"));
         stop = true;
         serving.join();
+        n.unregister(own);
     }
     {
         Peer n(hub.addr, "cpp-nobody");
         std::atomic<bool> stop{false};
         applier.priority = 5;
         n.register_("running", "/sys/note", applier);
+        keep_load(n, "running");
         std::thread serving([&] {
             while (!stop) {
                 n.serve();

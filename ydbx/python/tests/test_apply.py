@@ -6,19 +6,21 @@ import time
 import unittest
 
 import ydbx
-from hub import HubTest
+from hub import HubTest, keep_load
 
 
 class Owner:
     """An owner of a path in `running` in its own thread, and what it got. One path has the
     owners of one group only, so each owner of a test has a path of its own."""
 
-    def __init__(self, test, name, handles, priority=0, path="/sys", more_paths=(),
+    def __init__(self, test, name, handles=(), priority=0, path="/sys", more_paths=(),
                  local=True):
         self.peer = test.peer(name)
         self.reg = self.peer.register("running", path, owner=True, handles=handles,
                                       priority=priority, more_paths=more_paths,
                                       local=local)
+        # the paths are open for the other peers after the answer to the load
+        keep_load(self.peer, "running")
         self.refuse, self.slow, self.stop = False, 0.0, False
         # the events, and the trees of each one: `None` if the peer has none
         self.got, self.trees = [], []
@@ -31,7 +33,8 @@ class Owner:
         self.thread.join()
 
     def end(self):
-        """End the registration, so that a different owner can have its paths."""
+        """End the registration, so that a different owner can have its paths. The paths
+        of an owner that goes without this stay closed."""
         self.close()
         self.peer.unregister(self.reg)
 
@@ -67,7 +70,7 @@ class ApplyTest(HubTest):
 
     def test_an_applier_gets_the_differences_and_the_two_trees_of_its_path(self):
         ui = self.peer("ui")
-        a = Owner(self, "a", ["apply"])
+        a = Owner(self, "a")
         ui.merge("running", "/sys/host", "r1")
         e = a.got[-1]
         self.assertEqual((e.kind, e.reg, e.datastore, e.path), ("apply", a.reg, "running", "/sys"))
@@ -95,15 +98,15 @@ class ApplyTest(HubTest):
 
     def test_an_owner_without_the_data_of_its_path_gets_no_trees(self):
         ui = self.peer("ui")
-        a = Owner(self, "a", ["apply"], local=False)
+        a = Owner(self, "a", local=False)
         ui.merge("running", "/sys/host", "r1")
         self.assertEqual(len(a.got[-1].changes), 1)
         self.assertEqual(a.trees, [None])
 
     def test_an_error_of_an_applier_is_the_error_of_the_edit_and_the_others_take_it_back(self):
         ui = self.peer("ui")
-        a = Owner(self, "a", ["apply"], path="/sys/host")
-        b = Owner(self, "b", ["apply"], priority=-1, path="/sys/note")
+        a = Owner(self, "a", path="/sys/host")
+        b = Owner(self, "b", priority=-1, path="/sys/note")
         ui.merge("running", "/sys", "{host: r2, note: n2}")
         b.refuse = True
         with self.assertRaises(ydbx.Remote) as raised:
@@ -123,7 +126,7 @@ class ApplyTest(HubTest):
 
     def test_an_owner_with_paths_gets_only_the_nodes_that_change(self):
         ui = self.peer("ui")
-        two = Owner(self, "two", ["apply"], path="/sys/host", more_paths=["/sys/note"])
+        two = Owner(self, "two", path="/sys/host", more_paths=["/sys/note"])
         ui.merge("running", "/sys", "{host: r1, note: n1}")
         self.assertTrue(two.wait("apply", 1))
         nodes = [(c.path, c.old, c.new.strip()) for c in two.got[-1].changes]
@@ -134,20 +137,19 @@ class ApplyTest(HubTest):
         self.assertEqual(nodes, [("/s:sys/note", "n1", "n2")])
         # a pattern
         two.end()
-        each = Owner(self, "each", ["apply"], path="/sys/*")
+        each = Owner(self, "each", path="/sys/*")
         ui.merge("running", "/sys", "{host: r3, note: n3}")
         self.assertTrue(each.wait("apply", 1))
         nodes = [(c.path, c.old.strip(), c.new.strip()) for c in each.got[-1].changes]
         self.assertEqual(nodes, [("/s:sys/host", "r1", "r3"), ("/s:sys/note", "n2", "n3")])
         # two paths that can match one node
         with self.assertRaises(ydbx.Remote) as raised:
-            ui.register("running", "/sys/host", owner=True, handles=["apply"],
-                        more_paths=["/sys"])
+            ui.register("running", "/sys/host", owner=True, more_paths=["/sys"])
         self.assertEqual(raised.exception.code, "bad_value")
 
     def test_an_owner_that_examines_ends_the_edit_before_an_apply(self):
         ui = self.peer("ui")
-        a = Owner(self, "a", ["apply"], path="/sys/host")
+        a = Owner(self, "a", path="/sys/host")
         c = Owner(self, "c", ["check"], path="/sys/note")
         c.refuse = True
         both = "{host: r1, note: n1}"
@@ -157,14 +159,17 @@ class ApplyTest(HubTest):
         self.assertEqual((c.count("check"), a.count("apply")), (1, 0))
         c.refuse = False
         ui.merge("running", "/sys", both)
-        self.assertEqual((c.count("check"), c.count("apply"), a.count("apply")), (2, 0, 1))
+        # each owner applies, also one that names only the check
+        self.assertTrue(c.wait("apply", 1))
+        self.assertEqual((c.count("check"), c.count("apply"), a.count("apply")), (2, 1, 1))
         # each owner gets the data of its own path
+        self.assertEqual(c.got[-1].kind, "apply")
         self.assertEqual(c.trees[-1], ydbx.Trees(None, "sys:\n  note: n1\n"))
         self.assertEqual(a.trees[-1], ydbx.Trees(None, "sys:\n  host: r1\n"))
 
     def test_an_edit_and_a_commit_take_the_time_that_the_owners_have(self):
         ui = self.peer("ui")
-        a = Owner(self, "a", ["apply"])
+        a = Owner(self, "a")
         change = [ydbx.Change("merge", "/sys/host", "r1")]
         a.slow = 0.5
         with self.assertRaises(ydbx.Remote) as raised:
@@ -208,14 +213,33 @@ class ApplyTest(HubTest):
         self.assertEqual(r.error.code, "bad_value")
         self.assertIsNone(reply(ui.start("commit", "candidate")).error)
 
+    def test_a_change_goes_to_the_owner_only_after_it_gave_its_data(self):
+        ui, p = self.peer("ui"), self.peer("p")
+        p.register("running", "/sys", owner=True)
+        # the owner did not answer its load: the path is closed for the other peers
+        with self.assertRaises(ydbx.Remote) as raised:
+            ui.merge("running", "/sys/host", "r1")
+        self.assertEqual(raised.exception.code, "owner_lost")
+        # the owner itself can write
+        p.merge("running", "/sys/host", "r0")
+        keep_load(p, "running")
+        self.assertEqual(self.host(ui), "r0")
+        # the path is open now, and the owner that does not answer the apply is slow
+        with self.assertRaises(ydbx.Remote) as raised:
+            ui.edit("running", [ydbx.Change("merge", "/sys/host", "r1")], timeout=0.2)
+        self.assertEqual(raised.exception.code, "timeout")
+        self.assertEqual(self.host(ui), "r0")
+
     def test_an_owner_that_applies_has_a_path_of_the_schema_and_known_handles(self):
         ui = self.peer("ui")
         with self.assertRaises(ydbx.Remote) as raised:
-            ui.register("running", "/nothing", owner=True, handles=["apply"])
+            ui.register("running", "/nothing", owner=True)
         self.assertEqual(raised.exception.code, "bad_value")
-        with self.assertRaises(ydbx.Invalid):
-            ui.register("running", "/sys", owner=True, handles=["revert"])
-        ui.register("running", "/sys", owner=True, handles=["check", "apply"])
+        # each owner applies: the event has no handle
+        for name in ("revert", "apply"):
+            with self.assertRaises(ydbx.Invalid):
+                ui.register("running", "/sys", owner=True, handles=[name])
+        ui.register("running", "/sys", owner=True, handles=["check"])
 
 
 if __name__ == "__main__":

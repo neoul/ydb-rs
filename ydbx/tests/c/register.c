@@ -46,6 +46,13 @@ static void note(ydbx_peer *peer, const ydbx_event *e, void *arg) {
         s->calls++;
         OK(ydbx_respond(peer, e->from, e->id, "done: 1"));
         break;
+    case YDBX_EVENT_LOAD:
+        /* each owner gives its data: this one has none */
+        OK(ydbx_respond(peer, e->from, e->id, NULL));
+        break;
+    case YDBX_EVENT_LOADED:
+        CHECK(e->code == NULL);
+        break;
     default:
         s->other++;
     }
@@ -81,7 +88,8 @@ int main(int argc, char **argv) {
     /* only an event of the kind owner has a state */
     CHECK(e.state == YDBX_OWNER_NONE && YDBX_OWNER_NONE == 0);
     ydbx_events_free(keep);
-    FAILS(ydbx_merge(ui, "main", "/x/y", "2", 0), YDBX_REMOTE, "not_owner");
+    /* the owner did not give its data, so its path is closed for the other peers */
+    FAILS(ydbx_merge(ui, "main", "/x/y", "2", 0), YDBX_REMOTE, "owner_lost");
 
     /* a call goes only to an owner that handles calls */
     ydbx_registration silent = {.roles = YDBX_ROLE_OWNER};

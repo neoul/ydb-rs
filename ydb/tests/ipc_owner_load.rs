@@ -6,7 +6,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreSpec, Error, Handle, HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration,
+    DatastoreSpec, Error, HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration,
     SchemaSpec,
 };
 
@@ -119,7 +119,7 @@ impl Owner {
             };
             let mut p = Peer::connect(&addr, options).unwrap();
             let registration = Registration {
-                handles: vec![Handle::Apply, Handle::Load],
+                handles: vec![],
                 ..Registration::owner(0)
             };
             let reg = p.register("running", "/ports", registration).unwrap();
@@ -210,10 +210,7 @@ fn an_owner_gives_its_data_and_the_hub_has_it() {
     assert_eq!(mtu(&mut ui).as_deref(), Some("1500"));
     // the summary of the peer has the handle
     let peers = ui.list_peers(Some("portd")).unwrap();
-    assert_eq!(
-        peers[0].registrations[0].handles,
-        [Handle::Apply, Handle::Load]
-    );
+    assert_eq!(peers[0].registrations[0].handles, []);
     // the owner takes part in a change after its load
     ui.merge("running", "/ports/port[name=p1]/mtu", "9000", false)
         .unwrap();

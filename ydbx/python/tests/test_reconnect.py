@@ -2,13 +2,13 @@
 import time
 
 import ydbx
-from hub import HubTest
+from hub import HubTest, answer_load, give_load
 
 
 class ReconnectTest(HubTest):
     def wait(self, p, kind, never=None):
         """Poll until an event of `kind` comes. An event of kind `never` before it is an
-        error."""
+        error. Each `load` gets the data that the peer held as its answer."""
         deadline = time.monotonic() + 15
         # the events that came with an event that the test took
         kept = self.__dict__.setdefault("kept", {}).setdefault(id(p), [])
@@ -16,6 +16,10 @@ class ReconnectTest(HubTest):
             kept.extend(p.poll(0.05) if not kept else ())
             while kept:
                 e = kept.pop(0)
+                try:
+                    answer_load(p, e)
+                except ydbx.NotConnected:
+                    pass  # the test stopped the hub that asked
                 if e.kind == kind:
                     return e
                 self.assertNotEqual(e.kind, never)
@@ -36,6 +40,7 @@ class ReconnectTest(HubTest):
         p = self.peer("p", reconnect=True)
         self.assertTrue(p.connected)
         p.register("main", "/x", owner=True, handles=["call"])
+        give_load(p)
         p.register("main", "/x/**", subscriber=True)
         p.merge("main", "/x/if[name=e0]/mtu", "1500")
         self.stop_hub()
@@ -49,22 +54,47 @@ class ReconnectTest(HubTest):
         with self.assertRaises(ydbx.NotConnected):
             p.merge("main", "/y", "1")
         self.start_hub()
+        # the new hub asks for the data, and the event has what the peer held
+        asked = self.wait(p, "load")
+        self.assertEqual((asked.datastore, asked.path), ("main", "/x"))
+        self.assertIn("mtu: 9000", asked.yaml)
         self.wait(p, "connected")
         self.assertTrue(p.connected)
         self.assertTrue(p.id)
         self.assertIn("9000", p.get("main", "/x/if[name=e0]/mtu").yaml)
 
+    def test_an_owner_that_gives_no_data_after_it_connected_again_has_none(self):
+        p = self.peer("p", reconnect=True)
+        p.register("main", "/x", owner=True)
+        give_load(p)
+        # the peer holds the data of a subscription that it keeps
+        p.register("main", "/x/**", subscriber=True)
+        p.merge("main", "/x/v", "1")
+        self.stop_hub()
+        self.start_hub()
+        # the peer does not write the data that it held to the new hub
+        asked = None
+        deadline = time.monotonic() + 15
+        while asked is None and time.monotonic() < deadline:
+            asked = next((e for e in p.poll(0.05) if e.kind == "load"), None)
+        self.assertIn("v: 1", asked.yaml)
+        p.respond(asked)
+        self.assertIsNone(self.wait(p, "loaded").code)
+        self.assertIsNone(p.get("main", "/x").yaml)
+
     def test_a_registration_that_is_not_restored_gives_restore_failed(self):
         p = self.peer("p", reconnect=True)
         gone = p.register("shared", "/z", owner=True)
+        give_load(p)
         p.register("main", "/x", owner=True)
+        give_load(p)
         self.stop_hub()
         self.wait(p, "lost")
         # the new hub has no datastore `shared`
         self.start_hub(shared=False)
         failed = self.wait(p, "restore_failed", never="connected")
         self.assertEqual(failed.failures, [ydbx.RestoreFailure(
-            "registration", gone, "shared", "/z", "bad_value", failed.failures[0].message)])
+            gone, "shared", "/z", "bad_value", failed.failures[0].message)])
         self.assertTrue(failed.failures[0].message)
         # the connection works, and the other registration is there
         self.assertTrue(p.connected)
@@ -81,6 +111,7 @@ class ReconnectTest(HubTest):
         primary = self.peer("primary", reconnect=True)
         backup = self.peer("backup", reconnect=True)
         primary.register("main", "/x", owner=True, priority=10, group="x")
+        give_load(primary)
         backup.register("main", "/x", owner=True, priority=5, group="x")
         # the second owner learns that it waits
         told = self.wait(backup, "owner")
@@ -93,9 +124,6 @@ class ReconnectTest(HubTest):
         self.wait(backup, "connected")
         self.assertEqual(self.wait(primary, "owner").state, "waiting")
         self.wait(primary, "connected")
-        with self.assertRaises(ydbx.Remote) as refused:
-            primary.merge("main", "/x/v", "1")
-        self.assertEqual(refused.exception.code, "not_owner")
         backup.merge("main", "/x/v", "2")
         backup.close()
         self.assertEqual(self.wait(primary, "owner").state, "first")

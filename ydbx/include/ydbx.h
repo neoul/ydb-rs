@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 15
+#define YDBX_ABI_VERSION 16
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -29,17 +29,15 @@ extern "C" {
 /* What a peer does at the path of a registration (docs/register-design.md). */
 #define YDBX_ROLE_SUBSCRIBER 1u /* it gets what changes at the path, which can be a pattern */
 #define YDBX_ROLE_OWNER 2u      /* it writes the data at the path and below it */
-/* The requests that an owner answers. */
+/* The requests that an owner answers if it names them. Each owner answers two more, and
+ * they have no name here. YDBX_EVENT_LOAD: give all the data of the paths, when the peer
+ * registers and when it becomes the active peer of its group. YDBX_EVENT_APPLY: apply a
+ * change of another peer at the paths, or take it back (docs/owner-load-design.md). */
 #define YDBX_HANDLE_CALL 1u    /* YDBX_EVENT_CALL: a call at the path or below it */
 #define YDBX_HANDLE_REFRESH 2u /* YDBX_EVENT_REFRESH: fresh data before a get */
-/* The two below: the owner gets a change of another peer at its path before the datastore
- * has it (docs/transaction-design.md). In a datastore without a schema, the other peers
- * write at the path of an owner only if it has one of the two (docs/write-rule-design.md). */
+/* The owner gets a change of another peer at its path before each owner applies it
+ * (docs/transaction-design.md). */
 #define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
-#define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
-/* YDBX_EVENT_LOAD: give all the data of the paths, when the peer registers and when it
- * becomes the active peer of its group (docs/owner-load-design.md). */
-#define YDBX_HANDLE_LOAD 16u
 /* flags of a registration */
 #define YDBX_REG_NO_LOCAL 2u   /* the peer does not keep the data of the registration */
 #define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now, and keeps no data */
@@ -173,7 +171,7 @@ typedef enum {
     /* The members of YDBX_EVENT_CHECK, and back. Apply the change, then answer. An error
      * answer stops the change for all the owners. If the change fails at another owner, the
      * hub takes it back: the owner gets a second event with back 1 and each difference the
-     * other way. Only an owner with YDBX_HANDLE_APPLY gets it. */
+     * other way. Each owner gets it. */
     YDBX_EVENT_APPLY,
     /* failures, failure_count: the connection is there again, and these parts of the state
      * of the peer are not restored. No YDBX_EVENT_CONNECTED comes. The connection works,
@@ -183,8 +181,10 @@ typedef enum {
      * timeout_ms: the hub asks for all the data of the owner at the paths of the
      * registration. Answer with ydbx_respond and one tree from the root as YAML (NULL if
      * the owner has no data), or with ydbx_respond_error. The data replaces what the hub has
-     * at the paths. Only an owner with YDBX_HANDLE_LOAD gets it
-     * (docs/owner-load-design.md). */
+     * at the paths. Each owner gets it, and its paths are closed for the other peers until
+     * the hub has the answer (docs/owner-load-design.md). yaml: after the peer connected
+     * again, the data that the peer held at the paths before the loss, with the tags of
+     * its lists, or NULL. A program without another record of its data gives it back. */
     YDBX_EVENT_LOAD,
     /* reg, datastore, code, message, warnings, warning_count: the result of a
      * YDBX_EVENT_LOAD in the hub. code and message are NULL if the hub has the data. With
@@ -193,17 +193,10 @@ typedef enum {
     YDBX_EVENT_LOADED
 } ydbx_event_kind;
 
-typedef enum {
-    /* The hub refused the registration. The peer does not have it now, and a function of
-     * ydbx_serve for it gets no more events. */
-    YDBX_RESTORE_REGISTRATION = 0,
-    /* The hub refused the data of an owner registration. The registration stays. */
-    YDBX_RESTORE_DATA
-} ydbx_restore_part;
-
-/* A part of the state of a peer that is not restored after the peer connected again. */
+/* A registration that is not restored after the peer connected again: the hub refused
+ * it. The peer does not have it now, and a function of ydbx_serve for it gets no more
+ * events. */
 typedef struct {
-    ydbx_restore_part part;
     uint64_t reg;          /* the number of the registration */
     const char *datastore; /* of the registration */
     const char *path;      /* of the registration */

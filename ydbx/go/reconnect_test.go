@@ -4,9 +4,46 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	ydbx "github.com/neoul/ydb-rs/ydbx/go"
 )
+
+// restored waits until `p` is connected again and the hub has the result of `loads` loads.
+// It answers each Load with the data that the peer held. It gives the event Connected or
+// RestoreFailed, and the events Load.
+func restored(t *testing.T, p *ydbx.Peer, loads int) (ydbx.Event, []ydbx.Event) {
+	t.Helper()
+	var result ydbx.Event
+	var asked []ydbx.Event
+	timeout := time.After(10 * time.Second)
+	for done, loaded := false, 0; !done || loaded < loads; {
+		select {
+		case e, open := <-p.Events():
+			if !open {
+				t.Fatalf("closed before the restore: %v", p.Err())
+			}
+			answerLoad(t, p, e)
+			switch e.Kind {
+			case ydbx.Load:
+				asked = append(asked, e)
+			case ydbx.Loaded:
+				if e.Code != "" {
+					t.Fatalf("%+v", e)
+				}
+				loaded++
+			case ydbx.Connected, ydbx.RestoreFailed:
+				if done {
+					t.Fatalf("a second result of one restore: %+v", e)
+				}
+				result, done = e, true
+			}
+		case <-timeout:
+			t.Fatalf("no restore: %+v, %d of %d loads", result, loaded, loads)
+		}
+	}
+	return result, asked
+}
 
 // A peer that connects again (docs/reconnect-design.md).
 func TestAPeerConnectsAgainAndKeepsItsData(t *testing.T) {
@@ -38,10 +75,15 @@ func TestAPeerConnectsAgainAndKeepsItsData(t *testing.T) {
 	refused(t, err, ydbx.ErrNotConnected, "")
 	refused(t, p.Merge("main", "/y", "1"), ydbx.ErrNotConnected, "")
 
+	// The peer does not write the data again. The hub asks for it, and the Load has the
+	// data that the peer held.
 	h.start(t)
-	next(t, p, ydbx.Connected)
-	if !p.Connected() || p.ID() == "" {
+	result, asked := restored(t, p, 1)
+	if result.Kind != ydbx.Connected || !p.Connected() || p.ID() == "" {
 		t.Fatal("not connected again")
+	}
+	if len(asked) != 1 || !asked[0].HasYAML || !strings.Contains(asked[0].YAML, "9000") {
+		t.Fatalf("%+v", asked)
 	}
 	c, err = p.Get("main", "/x/if[name=e0]/mtu")
 	ok(t, err)
@@ -62,19 +104,15 @@ func TestARegistrationThatIsNotRestoredGivesRestoreFailed(t *testing.T) {
 	next(t, p, ydbx.Lost)
 	// the new hub has no datastore `shared`
 	h.startWith(t, false)
-	var failed ydbx.Event
-	for failed.Kind != ydbx.RestoreFailed {
-		failed = <-p.Events()
-		if failed.Kind == ydbx.Connected {
-			t.Fatal("connected with a registration that is not restored")
-		}
+	failed, _ := restored(t, p, 1)
+	if failed.Kind != ydbx.RestoreFailed {
+		t.Fatal("connected with a registration that is not restored")
 	}
 	if len(failed.Failures) != 1 {
 		t.Fatalf("%+v", failed)
 	}
 	f := failed.Failures[0]
-	if f.Part != ydbx.RestoreRegistration || f.Reg != gone || f.Datastore != "shared" ||
-		f.Path != "/z" || f.Code != "bad_value" || f.Message == "" {
+	if f.Reg != gone || f.Datastore != "shared" || f.Path != "/z" || f.Code != "bad_value" || f.Message == "" {
 		t.Fatalf("%+v", f)
 	}
 	// the connection works, and the other registration is there
@@ -87,7 +125,7 @@ func TestARegistrationThatIsNotRestoredGivesRestoreFailed(t *testing.T) {
 	h.stop()
 	next(t, p, ydbx.Lost)
 	h.start(t)
-	if e := next(t, p, ydbx.Connected); len(e.Failures) != 0 {
+	if e, _ := restored(t, p, 1); e.Kind != ydbx.Connected || len(e.Failures) != 0 {
 		t.Fatalf("%+v", e)
 	}
 }
@@ -147,10 +185,33 @@ func TestAnOwnerBehindAnotherOneLearnsItsState(t *testing.T) {
 	if told.State != ydbx.OwnerWaiting || told.Datastore != "main" || told.Path != "/x" {
 		t.Fatalf("%+v", told)
 	}
-	refused(t, second.Merge("main", "/x/v", "1"), ydbx.ErrRemote, "not_owner")
+	// a peer of a group that waits gets no load
+	quiet(t, second)
+	// the active peer did not give its data, so the path is closed for the peer that waits
+	refused(t, second.Merge("main", "/x/v", "1"), ydbx.ErrRemote, "owner_lost")
+	giveLoad(t, first, "")
+	// then a write of the peer that waits goes to the active peer as an apply
+	_, reply, err := second.Start(ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "main",
+		Changes: []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}})
+	ok(t, err)
+	ok(t, first.RespondError(next(t, first, ydbx.Applied), "denied", "not from you"))
+	refused(t, wait(t, reply).Err, ydbx.ErrRemote, "denied")
+	// the peer that waits becomes the active peer: it learns its state and gets the load
 	first.Close()
-	if next(t, second, ydbx.Owner).State != ydbx.OwnerFirst {
-		t.Fatal("not the owner after the first one is gone")
+	timeout := time.After(10 * time.Second)
+	for isFirst, loaded := false, false; !isFirst || !loaded; {
+		select {
+		case e := <-second.Events():
+			answerLoad(t, second, e)
+			switch e.Kind {
+			case ydbx.Owner:
+				isFirst = e.State == ydbx.OwnerFirst
+			case ydbx.Loaded:
+				loaded = e.Code == ""
+			}
+		case <-timeout:
+			t.Fatalf("the owner %v, the load %v", isFirst, loaded)
+		}
 	}
 	ok(t, second.Merge("main", "/x/v", "1"))
 }

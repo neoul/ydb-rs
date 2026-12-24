@@ -84,10 +84,20 @@ impl Sim {
 
     fn rule_edit(&mut self, c: u64, datastore: &str, entry: Change) -> Option<Code> {
         self.ask(c, Some(50), edit(datastore, vec![entry], false));
+        // the owners accept the change
+        self.agree();
         match self.take(c) {
             Message::Reply { reply, .. } => reply.result.err().map(|e| e.0),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A merge of `c` in `plain` that the owner `o` refuses: the code that `c` gets.
+    fn rule_refused(&mut self, c: u64, o: u64, path: &str, yaml: &str) -> Code {
+        self.ask(c, Some(50), edit("plain", vec![merge(path, yaml)], false));
+        let asked = self.asked_to(o, "apply");
+        self.says(o, &asked, Err((Code::Denied, "only the owner writes")));
+        self.ack_err(c, 50)
     }
 
     fn rule_get(&mut self, c: u64, datastore: &str, path: &str) -> Option<Value> {
@@ -134,11 +144,27 @@ fn only_its_owner_writes_a_state_node() {
 }
 
 #[test]
+fn with_ignore_the_hub_drops_a_write_of_a_state_node_by_another_peer() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let ifd = s.rule_owner("ifd", "main", "/stats", &[]);
+    assert_eq!(s.rule_merge(ifd, "main", "/stats/up", "2"), None);
+    s.ask(
+        ui,
+        Some(50),
+        edit("main", vec![merge("/stats/up", "3")], true),
+    );
+    s.ack_ok(ui, 50);
+    s.none(ifd);
+    assert_eq!(s.rule_get(ui, "main", "/stats/up"), Some(v("2")));
+}
+
+#[test]
 fn each_peer_writes_a_configuration_node_with_an_owner_or_without_one() {
     let mut s = sim();
     let (ui, _) = s.join("ui");
     assert_eq!(s.rule_merge(ui, "main", &format!("{E0}/mtu"), "1500"), None);
-    // an owner without `check` and `apply` does not stop a client
+    // the owner accepts the change of a client
     let ifd = s.rule_owner("ifd", "main", "/ifs", &[]);
     assert_eq!(s.rule_merge(ui, "main", &format!("{E0}/mtu"), "9000"), None);
     assert_eq!(
@@ -224,22 +250,27 @@ fn a_lock_stops_a_client_and_not_an_owner_that_writes_its_state() {
 }
 
 #[test]
-fn without_a_schema_a_path_is_open_until_it_has_an_owner() {
+fn without_a_schema_the_owner_of_a_path_gets_the_write_of_another_peer() {
     let mut s = sim();
     let (ui, _) = s.join("ui");
     assert_eq!(s.rule_merge(ui, "plain", "/a/x", "1"), None);
     let a = s.rule_owner("a", "plain", "/a", &[]);
-    assert_eq!(s.rule_merge(ui, "plain", "/a/x", "2"), Some(Code::NotOwner));
-    assert_eq!(s.rule_merge(a, "plain", "/a/x", "3"), None);
-    // the other paths stay open, also for the owner
+    // the owner accepts the write
+    assert_eq!(s.rule_merge(ui, "plain", "/a/x", "2"), None);
+    assert_eq!(s.rule_get(ui, "plain", "/a/x"), Some(v("2")));
+    // the owner refuses the write
+    assert_eq!(s.rule_refused(ui, a, "/a/x", "5"), Code::Denied);
+    assert_eq!(s.rule_get(ui, "plain", "/a/x"), Some(v("2")));
+    // the owner writes its data, and the hub does not ask it
+    s.ask(a, Some(50), edit("plain", vec![merge("/a/x", "3")], false));
+    s.ack_ok(a, 50);
+    // the other paths are open, also for the owner
     assert_eq!(s.rule_merge(ui, "plain", "/b", "1"), None);
     assert_eq!(s.rule_merge(a, "plain", "/b", "2"), None);
-    // a write above the path of the owner: its part is refused, the other part is not
+    s.none(a);
+    // a write above the path of the owner: the owner gets its part
     assert_eq!(s.rule_merge(ui, "plain", "/", "{c: 1}"), None);
-    assert_eq!(
-        s.rule_merge(ui, "plain", "/", "{a: {x: 9}}"),
-        Some(Code::NotOwner)
-    );
+    assert_eq!(s.rule_refused(ui, a, "/", "{a: {x: 9}}"), Code::Denied);
     assert_eq!(s.rule_get(ui, "plain", "/a/x"), Some(v("3")));
 }
 
@@ -258,12 +289,7 @@ fn without_a_schema_a_lock_stops_the_open_paths_only() {
 fn an_owner_has_the_fields_for_its_state_and_for_the_changes_in_one_datastore() {
     let mut s = sim();
     let (a, _) = s.join("a");
-    let mut op = owner(
-        1,
-        "main",
-        "/ifs",
-        &[Handle::Check, Handle::Apply, Handle::Refresh],
-    );
+    let mut op = owner(1, "main", "/ifs", &[Handle::Check, Handle::Refresh]);
     if let Operation::Register {
         refresh_ms,
         on_lost,
@@ -495,17 +521,23 @@ fn a_get_asks_an_owner_with_a_pattern_for_fresh_data() {
 }
 
 #[test]
-fn without_a_schema_an_owner_with_a_pattern_is_the_only_writer_of_its_nodes() {
+fn without_a_schema_an_owner_with_a_pattern_gets_the_writes_at_its_nodes() {
     let mut s = sim();
     let (ui, _) = s.join("ui");
     let portd = s.rule_owner("portd", "plain", "/ports/*/oper", &[]);
     assert_eq!(s.rule_merge(portd, "plain", "/ports/p1/oper", "up"), None);
     assert_eq!(
-        s.rule_merge(ui, "plain", "/ports/p1/oper", "down"),
-        Some(Code::NotOwner)
+        s.rule_refused(ui, portd, "/ports/p1/oper", "down"),
+        Code::Denied
     );
-    // a path that the pattern does not match is open
-    assert_eq!(s.rule_merge(ui, "plain", "/ports/p1/mtu", "1500"), None);
+    // a path that the pattern does not match is open, and the owner gets no request
+    s.ask(
+        ui,
+        Some(50),
+        edit("plain", vec![merge("/ports/p1/mtu", "1500")], false),
+    );
+    s.ack_ok(ui, 50);
+    s.none(portd);
     assert_eq!(s.rule_get(ui, "plain", "/ports/p1/oper"), Some(v("up")));
     // `**` is not for an owner
     s.ask(ui, Some(1), owner(1, "plain", "/ports/**", &[]));
@@ -719,4 +751,34 @@ fn each_state_node_of_an_entry_needs_its_owner() {
     // the first state node is of `ifd`, and the second is not
     let yaml = "{ifs: {if: [{name: e0, oper: up}]}, stats: {up: 1}}";
     assert_eq!(s.rule_merge(ifd, "main", "/", yaml), Some(Code::NotOwner));
+}
+
+#[test]
+fn without_a_schema_the_owner_of_an_entry_gets_a_write_with_each_spelling_of_its_path() {
+    for spelling in ["/if/eth/e0", "/if/eth[name='e0']", "/if/eth[name=e0]"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        let a = s.rule_owner("a", "plain", "/if/eth[name=e0]", &[]);
+        let at = format!("{spelling}/mtu");
+        assert_eq!(s.rule_refused(ui, a, &at, "9"), Code::Denied, "{spelling}");
+    }
+}
+
+#[test]
+fn without_a_schema_a_pattern_of_an_owner_matches_an_entry_of_a_list() {
+    for pattern in ["/if/eth[name=*]/mtu", "/if/eth/*/mtu"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        let a = s.rule_owner("a", "plain", pattern, &[]);
+        let at = "/if/eth[name=e0]/mtu";
+        assert_eq!(s.rule_refused(ui, a, at, "9"), Code::Denied, "{pattern}");
+        // a leaf that the pattern does not match is open
+        s.ask(
+            ui,
+            Some(50),
+            edit("plain", vec![merge("/if/eth[name=e0]/up", "1")], false),
+        );
+        s.ack_ok(ui, 50);
+        s.none(a);
+    }
 }

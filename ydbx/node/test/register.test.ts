@@ -16,7 +16,8 @@ test("an owner and a subscriber", async (t) => {
   await p.merge("main", "/x/y", "1");
   const change = await next(ui, "change");
   assert.deepEqual([change.reg, change.path], [watch, "/x/y"]);
-  await refused(ui.merge("main", "/x/y", "2"), "remote", "not_owner");
+  // the owner did not give its data, so its path is closed for the other peers
+  await refused(ui.merge("main", "/x/y", "2"), "remote", "owner_lost");
   await p.unregister(own);
   await refused(p.unregister(own), "remote", "bad_value");
   await refused(p.sendEvent("main", "/x", "alarm"), "remote", "not_owner");

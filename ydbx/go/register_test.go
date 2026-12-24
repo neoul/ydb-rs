@@ -41,7 +41,8 @@ func TestAnOwnerAndASubscriber(t *testing.T) {
 	if e := next(t, ui, ydbx.Changed); e.Reg != watch || e.Path != "/x/y" || e.State != ydbx.OwnerNone {
 		t.Fatalf("%+v", e)
 	}
-	refused(t, ui.Merge("main", "/x/y", "2"), ydbx.ErrRemote, "not_owner")
+	// the owner did not give its data, so its path is closed for the other peers
+	refused(t, ui.Merge("main", "/x/y", "2"), ydbx.ErrRemote, "owner_lost")
 	ok(t, p.Unregister(own))
 	refused(t, p.Unregister(own), ydbx.ErrRemote, "bad_value")
 	refused(t, p.SendEvent("main", "/x", "alarm"), ydbx.ErrRemote, "not_owner")

@@ -48,10 +48,10 @@ The owner chose A without the field (2026-12-23). On 2026-12-24 the owner remove
 ```yaml
 # ifd is responsible for each interface.
 {op: register, reg: 1, datastore: main, path: "/interfaces/interface[name=*]",
- roles: [owner], handles: [check, apply], on_lost: [stale], group: ifd}
+ roles: [owner], handles: [check], on_lost: [stale], group: ifd}
 # ospfd is responsible for the ospf part of each interface. Its path is more exact.
 {op: register, reg: 1, datastore: main, path: "/interfaces/interface[name=*]/ospf",
- roles: [owner], handles: [check, apply], group: ospfd}
+ roles: [owner], handles: [check], group: ospfd}
 ```
 
 A change of `/interfaces/interface[name=eth0]/mtu` goes to `ifd`. A change of
@@ -72,16 +72,15 @@ With a schema, the kind of the node decides what its owner does.
 - A path without a registration is open (owner, 2026-12-23). `ypeer merge` writes a
   configuration node without a registration.
 - One registration can have all handles. `check` and `apply` are for the configuration nodes
-  below its paths. `refresh` and `refresh_ms` are for the state nodes below them.
+  below its paths. Each owner gets `apply`, and `handles` names `check`
+  ([owner-load-design.md](owner-load-design.md)). `refresh` and `refresh_ms` are for the state nodes below them.
 - `on_lost` is a field of `register`, not a handle and not a message. It says what the hub
   does with the state nodes of an owner when the owner is lost: `stale` (mark them), `remove`
   or `keep` ([ipc-design.md](ipc-design.md), "Registrations"). The configuration nodes stay
   as they are: a client wrote them.
-- A change goes to each owner with `check` or `apply` whose path has a node that changes
+- A change goes to each owner whose path has a node that changes
   ("More than one owner of a node"). If a change removes an interface, `ifd` gets the entry
   and `ospfd` gets the `ospf` part, each in one `check` and one `apply`.
-- With a schema, only `check` and `apply` make an owner responsible for the configuration at
-  its path (owner, 2026-12-24). An owner without the two gets no request.
 - `priority` gives the order of `apply` between the owners that one change goes to. It does
   not choose between owners of one path.
 - An owner that writes a `config true` node is a client for that write. The change goes to
@@ -91,11 +90,11 @@ With a schema, the kind of the node decides what its owner does.
   fact of the device, not a request.
 - A `call` goes to the owner with `call` that has the most exact path
   ([ipc-design.md](ipc-design.md)). An `event` comes from an owner of its path.
-- A datastore without a schema has no kinds of nodes. There the handles of the owner say the
-  kind (owner, 2026-12-23). An owner with `check` or `apply` accepts the changes of other
-  peers: each peer writes at or below its paths, and the owner gets `check` and `apply`. A
-  path whose owners all have no `check` and no `apply` is written by these owners only. All
-  other paths are open.
+- A datastore without a schema has no kinds of nodes. There the writer says the kind
+  (owner, 2026-12-24). A write of an owner at its path is its data, and the hub asks no
+  owner. A write of another peer at the path of an owner goes to the owner as `check` and
+  `apply`. All other paths are open. The table is in
+  [owner-load-design.md](owner-load-design.md), "A datastore without a schema".
 - A program that has state and configuration in a datastore without a schema registers them
   at different paths.
 
@@ -119,8 +118,7 @@ content of an owner, and each cut makes a case in which no owner gets a part.
 
 Rules:
 
-1. A change goes to each registration with `check` or `apply` whose path has a node that
-   changes. A registration that waits and the peer of the change take no part, as now. If
+1. A change goes to each owner registration whose path has a node that changes. A registration that waits and the peer of the change take no part, as now. If
    `ifd` has `/ifs/if[name=*]` and `ospfd` has `/ifs/if[name=*]/ospf`, a change of the cost of
    OSPF goes to the two: `ifd` gets the entry, and `ospfd` gets the `ospf` part. A program
    that does not want a part registers the nodes that it handles.
@@ -182,8 +180,6 @@ Limits that the owner accepted:
 
 My calls, for the owner to change:
 
-- Without a schema, a path is open for the other peers if one of its owners has `check` or
-  `apply`.
 - The hub uses the `on_lost` of the registration that ends last.
 - The error for a second registration with `call` is `denied`.
 - A `get` waits for the answer of each owner that gets `refresh`.
@@ -342,9 +338,7 @@ Each step keeps all tests green.
    `preempt_grace_ms` and `yhub --preempt-grace` are gone in the hub, `Peer`, libydbx, the four
    packages and the documents.
 3. Built in the hub: a pattern or more than one path for each owner, with all handles, with
-   a schema or without one. The hub has one list of owner registrations. Not built: `Peer`
-   does not write the data of such an owner again after it connects again
-   ([register-design.md](register-design.md), "Remaining work").
+   a schema or without one. The hub has one list of owner registrations.
 4. Built: the subscriber has `paths`, and its peer keeps the copy of the data by default.
 5. Built: `lock` and `validate` as "What goes away" says, and `content` of `get`. `lock` came
    with step 1.
@@ -374,8 +368,9 @@ For each rule, one test that passes and one that fails, in the hub and through a
   takes all when the first is lost. A peer that comes back waits.
 - a path that only a peer that waits has: no peer writes there, and the peer sends no event
   there
-- a datastore without a schema: a write by another peer below the path of an owner with
-  `check` (the owner gets `check`), and below the path of an owner without it (`not_owner`)
+- a datastore without a schema: a write by another peer below the path of an owner (the
+  owner gets `check` and `apply`), a write of the owner (no request), and a write at a path
+  whose owners all wait (`not_owner`)
 - a lock does not stop an owner that writes its state, and stops a client
 - a subscriber reads its copy without the option, and has no copy with `local: false`
 - two subscriptions of one peer that overlap: the copy gets each change one time
@@ -385,15 +380,13 @@ For each rule, one test that passes and one that fails, in the hub and through a
 - `Peer`, libydbx and the four packages have no test with two owners of one path.
 - Two owners of one state node: the hub does not know which owner wrote a node, so the state
   of an owner that is lost has no mark while another owner has the path.
-- In a datastore without a schema, a path of an owner does not match a list entry in the
-  form `[key=value]`. The hub does not know the keys of a sequence. So an owner with `check`
-  or `apply` gets the whole sequence at the member that its path names.
-- In a datastore without a schema, the registration of the active peer says if the other
-  peers write at a path. The case in which the registrations of one group at one path differ
-  in `check` and `apply` has no test.
+- In a datastore without a schema, a path of an owner matches a list entry in the form
+  `[key=value]` only if the list came with the tag of a list. The hub does not know the
+  keys of a sequence without the tag. So the owner gets the whole sequence at the member
+  that its path names.
 - With `on_not_owner: ignore`, an edit with an entry at a state node of another owner
   changes nothing. Only the part of another owner below the path of an entry is dropped
-  alone.
+  alone. In a datastore without a schema, the option drops nothing.
 - The hub makes the new content for `check` and `apply` without the rule. An owner can see
   there that a state node below a replaced configuration node goes away. The store keeps
   that node.

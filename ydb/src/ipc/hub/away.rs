@@ -52,7 +52,7 @@ impl Hub {
     /// registration with `load` keeps its paths closed. A registration of a group that
     /// has another peer does not: that peer takes over.
     pub(super) fn went_away(&mut self, name: &str, lost: &[OwnerReg]) {
-        for c in lost.iter().filter(|c| c.loads) {
+        for c in lost {
             let group = c.group.as_ref();
             if group.is_some_and(|g| self.groups.contains_key(g)) {
                 continue;
@@ -100,7 +100,7 @@ impl Hub {
         };
         let file = file.join(OWNERS);
         let active = self.owner_regs.all().filter(|c| c.datastore == datastore);
-        let active = active.filter(|c| c.loads).filter_map(|c| {
+        let active = active.filter_map(|c| {
             let name = &self.dir.get(&c.peer)?.name;
             Some(entry(name, c.group.as_deref(), &c.texts))
         });
