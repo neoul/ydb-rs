@@ -33,16 +33,55 @@ static uint64_t wait_for(ydbx_peer *p, ydbx_event_kind kind) {
     return wait_before(p, kind, -1);
 }
 
-/* Poll until the hub tells the state of the owner registration on /y. True if the event of kind
- * connected came with it. */
+/* The number of the owner registration in `shared`. The second hub does not have that
+ * datastore. */
+static uint64_t gone_;
+
+/* If `e` is the result of a restore, its kind. If not, -1. A failed restore has the
+ * registration in `shared`, and nothing more. */
+static int result_of(const ydbx_event *e) {
+    if (e->kind == YDBX_EVENT_CONNECTED) {
+        CHECK(e->failures == NULL && e->failure_count == 0);
+        return YDBX_EVENT_CONNECTED;
+    }
+    if (e->kind != YDBX_EVENT_RESTORE_FAILED)
+        return -1;
+    CHECK(e->failure_count == 1 && e->failures);
+    const ydbx_restore_failure *f = &e->failures[0];
+    CHECK(f->part == YDBX_RESTORE_REGISTRATION && f->reg == gone_);
+    CHECK(!strcmp(f->datastore, "shared") && !strcmp(f->path, "/z"));
+    CHECK(!strcmp(f->code, "bad_value") && strlen(f->message) > 0);
+    return YDBX_EVENT_RESTORE_FAILED;
+}
+
+/* Poll until the result of a restore comes: YDBX_EVENT_CONNECTED or
+ * YDBX_EVENT_RESTORE_FAILED. */
+static int restore_result(ydbx_peer *p) {
+    for (int tries = 0; tries < 400; tries++) {
+        ydbx_events *events = NULL;
+        OK(ydbx_poll(p, 50, &events));
+        int result = -1;
+        for (size_t i = 0; i < events->count && result == -1; i++)
+            result = result_of(&events->items[i]);
+        ydbx_events_free(events);
+        if (result != -1)
+            return result;
+    }
+    CHECK(!"the result of the restore came");
+    return -1;
+}
+
+/* Poll until the hub tells the state of the owner registration on /y. The result of a
+ * restore that came with it comes back, or -1. */
 static int owner_is(ydbx_peer *p, int owner) {
     for (int tries = 0; tries < 400; tries++) {
         ydbx_events *events = NULL;
         OK(ydbx_poll(p, 50, &events));
-        int found = 0, connected = 0;
+        int found = 0, connected = -1;
         for (size_t i = 0; i < events->count; i++) {
             const ydbx_event *e = &events->items[i];
-            connected |= e->kind == YDBX_EVENT_CONNECTED;
+            if (result_of(e) != -1)
+                connected = result_of(e);
             if (e->kind != YDBX_EVENT_OWNER)
                 continue;
             int state = owner ? YDBX_OWNER_FIRST : YDBX_OWNER_WAITING;
@@ -87,6 +126,7 @@ int main(int argc, char **argv) {
     OK(ydbx_connect(argv[1], &o, &backup));
     OK(ydbx_register(backup, "main", "/y", OWNER(.priority = 5, .group = "y"), &reg_));
     owner_is(backup, 0);
+    OK(ydbx_register(p, "shared", "/z", OWNER(), &gone_));
     /* a call that the peer does not answer */
     ydbx_request r;
     ydbx_request_init(&r, YDBX_REQ_CALL);
@@ -127,8 +167,13 @@ int main(int argc, char **argv) {
     step("lost"); /* a new hub is there now */
     /* the backup connects first, so it is the active peer of the group, and the first peer waits */
     wait_for(backup, YDBX_EVENT_CONNECTED);
-    if (!owner_is(p, 0))
-        wait_for(p, YDBX_EVENT_CONNECTED);
+    /* The new hub has no datastore `shared`. So the first peer gets the list of what is
+     * not restored, and no event of kind connected. The connection works. */
+    int result = owner_is(p, 0);
+    if (result == -1)
+        result = restore_result(p);
+    CHECK(result == YDBX_EVENT_RESTORE_FAILED && ydbx_connected(p) == 1);
+    FAILS(ydbx_merge(p, "shared", "/z/v", "1", 0), YDBX_REMOTE, "bad_value");
     FAILS(ydbx_merge(p, "main", "/y/v", "1", 0), YDBX_REMOTE, "not_owner");
     OK(ydbx_merge(backup, "main", "/y/v", "2", 0));
     ydbx_close(backup);

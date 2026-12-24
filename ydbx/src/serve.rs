@@ -98,6 +98,14 @@ impl Routes {
                 }
                 callback
             }
+            // the peer does not have a registration that the hub refused at the restore
+            Incoming::RestoreFailed { failures } => {
+                let refused = |f: &&ydb::RestoreFailure| f.part == ydb::RestorePart::Registration;
+                for f in failures.iter().filter(refused) {
+                    self.forget(f.reg);
+                }
+                None
+            }
             Incoming::Lost | Incoming::Connected | Incoming::Error { .. } => None,
         }
     }

@@ -41,11 +41,20 @@ func startHub(t *testing.T) *hub {
 // start starts the hub at its address. It has no data.
 func (h *hub) start(t *testing.T) {
 	t.Helper()
+	h.startWith(t, true)
+}
+
+// startWith starts the hub at its address. Without shared, it has no datastore `shared`.
+func (h *hub) startWith(t *testing.T, shared bool) {
+	t.Helper()
 	file := h.file
 	config := "schema=s,content=config"
-	h.cmd = exec.Command(os.Getenv("YHUB"), "-l", h.addr, "--schema", "s="+file,
-		"-D", "main", "-D", "shared", "-D", "running:"+config,
-		"-D", "candidate:"+config+",commit_to=running")
+	args := []string{"-l", h.addr, "--schema", "s=" + file, "-D", "main"}
+	if shared {
+		args = append(args, "-D", "shared")
+	}
+	args = append(args, "-D", "running:"+config, "-D", "candidate:"+config+",commit_to=running")
+	h.cmd = exec.Command(os.Getenv("YHUB"), args...)
 	// the hub does not stay when the test program ends without cleanup
 	h.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := h.cmd.Start(); err != nil {

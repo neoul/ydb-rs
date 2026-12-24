@@ -43,7 +43,7 @@ export type Op = "merge" | "replace" | "create" | "delete" | "remove" | "none";
 // before the datastore has it: examine it or apply it, then respond (docs/transaction-design.md).
 export type Kind =
   | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
-  | "owner" | "refresh" | "check" | "apply";
+  | "owner" | "refresh" | "check" | "apply" | "restore_failed";
 export type DeltaOp = "created" | "modified" | "deleted";
 // "in_callback" comes only from the C library: the package does not use callbacks.
 // "queue_full": the send queue of the peer is full. The connection is there: try again later.
@@ -63,8 +63,10 @@ export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remo
 // null: the reply to a request, which is no event
 export const KINDS: readonly (Kind | null)[] = [
   "change", "event", "stale", "synced", "call", "cancelled", "error", null, "lost", "connected",
-  "owner", "refresh", "check", "apply",
+  "owner", "refresh", "check", "apply", "restore_failed",
 ];
+// ydbx_restore_part
+export const RESTORE_PARTS: readonly RestorePart[] = ["registration", "data"];
 // ydbx_request_kind
 export const REQUESTS: readonly string[] = [
   "register", "unregister", "lock", "unlock", "commit", "discard", "validate", "edit",
@@ -126,6 +128,21 @@ export interface Content {
   unrefreshed: string[];
 }
 
+// "registration": the hub refused the registration, and the peer does not have it now.
+// "data": the hub refused the data of an owner registration, and the registration stays.
+export type RestorePart = "registration" | "data";
+
+// A part of the state of a peer that is not restored after the peer connected again
+// (docs/reconnect-design.md).
+export interface RestoreFailure {
+  part: RestorePart;
+  reg: number; // the number of the registration
+  datastore: string; // of the registration
+  path: string;
+  code: string; // the error code of the hub, or "timeout"
+  message: string;
+}
+
 // What arrived without a call. `kind` says which members are set (ydbx_event_kind of
 // ydbx.h). A member that is not set is "", 0 or null.
 export interface Event {
@@ -150,6 +167,11 @@ export interface Event {
   // and each difference the other way.
   changes: Delta[];
   back: boolean;
+  // of the kind "restore_failed": the parts that are not restored. After "lost", a peer
+  // with `reconnect` gives "connected" when it has its state of before the loss again. If
+  // a part is not restored, it gives "restore_failed" and no "connected". The connection
+  // works then, and the program decides what to do.
+  failures: RestoreFailure[];
 }
 
 export interface Datastore {

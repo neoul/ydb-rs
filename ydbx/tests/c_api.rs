@@ -28,6 +28,11 @@ impl Hub {
 
     /// A hub at the abstract unix socket `id`.
     fn at(id: &str) -> Hub {
+        Hub::with(id, true)
+    }
+
+    /// A hub at the address of `id`. Without `shared`, it has no datastore `shared`.
+    fn with(id: &str, shared: bool) -> Hub {
         let dir = std::env::temp_dir().join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("s.yang");
@@ -44,12 +49,15 @@ impl Hub {
                 files: vec![file],
                 search: vec![],
             }],
-            datastores: vec![
-                DatastoreSpec::new("main"),
-                DatastoreSpec::new("shared"),
-                config("running", None),
-                config("candidate", Some("running")),
-            ],
+            datastores: [
+                Some(DatastoreSpec::new("main")),
+                shared.then(|| DatastoreSpec::new("shared")),
+                Some(config("running", None)),
+                Some(config("candidate", Some("running"))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             // a test starts the hub again and needs an owner registration that waits at once
             ..HubOptions::default()
         })
@@ -249,7 +257,8 @@ fn a_c_program_connects_again_and_keeps_its_data() {
         step("lost\n")
     });
     if done.is_ok() {
-        hubs.push(Hub::at(&id));
+        // the new hub has no datastore `shared`, so one registration is not restored
+        hubs.push(Hub::with(&id, false));
         go.write_all(b"g").unwrap();
         go.flush().unwrap();
     }

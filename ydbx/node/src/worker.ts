@@ -5,7 +5,7 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 
 import { array, koffi, load } from "./abi.ts";
 import {
-  DELTA_OPS, ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS,
+  DELTA_OPS, ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS, RESTORE_PARTS,
   type Change, type EditOptions, type Event, type Failure, type Options, type Registration,
 } from "./types.ts";
 import { wait, type Pipe } from "./wake.ts";
@@ -286,6 +286,14 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
             new: d.new_yaml,
           })),
           back: e.back !== 0,
+          failures: array(e.failures, "ydbx_restore_failure", e.failure_count).map((f) => ({
+            part: RESTORE_PARTS[f.part]!,
+            reg: Number(f.reg),
+            datastore: f.datastore ?? "",
+            path: f.path ?? "",
+            code: f.code ?? "",
+            message: f.message ?? "",
+          })),
         });
       }
       return list;
@@ -345,7 +353,7 @@ function serve(peer: unknown): void {
     try {
       const list = receive(peer, sent);
       // the peer connected again: the hub gave it a new id
-      if (list.some((e) => e.kind === "connected")) port.postMessage({ type: "ids", ...ids() });
+      if (list.some((e) => e.kind === "connected" || e.kind === "restore_failed")) port.postMessage({ type: "ids", ...ids() });
       if (list.length > 0) port.postMessage({ type: "events", events: list });
       // The local data of a registration is complete, so its result goes after the events.
       // A lost connection ends the wait: the first content comes after the next connection.

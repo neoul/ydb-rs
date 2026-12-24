@@ -138,7 +138,7 @@ static void host_is(ydbx_peer *ui, const char *want) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 13 && YDBX_ABI_VERSION == 13);
+    CHECK(ydbx_abi_version() == 14 && YDBX_ABI_VERSION == 14);
     ydbx_peer *ui = join(argv[1], "c-ui");
 
     /* An applier gets the differences of a change, and the data of its path before and

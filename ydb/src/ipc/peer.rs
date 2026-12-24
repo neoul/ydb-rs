@@ -308,17 +308,52 @@ pub enum Incoming {
     /// The connection is lost. The peer tries to connect again. Only a peer with
     /// [`PeerOptions::reconnect`] sends this.
     Lost,
-    /// The connection is there again, and the hub answered each request that restores
-    /// the owner registrations, the data and the subscriptions.
+    /// The connection is there again, and the hub accepted each request that restores
+    /// the owner registrations, the data and the subscriptions. The peer has its state of
+    /// before the loss.
     Connected,
-    /// The hub refused or did not understand a message, or refused to restore a
-    /// registration or the data of an owner after the peer connected again.
+    /// The connection is there again, and one or more parts of the state of the peer are
+    /// not restored. No [`Incoming::Connected`] comes. The connection works, and the
+    /// program decides what to do (docs/reconnect-design.md).
+    RestoreFailed {
+        /// The parts that are not restored.
+        failures: Vec<RestoreFailure>,
+    },
+    /// The hub refused or did not understand a message.
     Error {
         /// The error code.
         code: String,
         /// The explanation for people.
         message: String,
     },
+}
+
+/// A part of the state of a peer that is not restored after the peer connected again
+/// (docs/reconnect-design.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreFailure {
+    /// What is not restored.
+    pub part: RestorePart,
+    /// The number of the registration.
+    pub reg: u64,
+    /// The datastore of the registration.
+    pub datastore: String,
+    /// The path of the registration.
+    pub path: String,
+    /// The error code of the hub, or `timeout` if no reply came. The code of the peer if
+    /// the peer did not send the request.
+    pub code: String,
+    /// The explanation for people.
+    pub message: String,
+}
+
+/// The kind of a [`RestoreFailure`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestorePart {
+    /// The hub refused the registration. The peer does not have it now.
+    Registration,
+    /// The hub refused the data of an owner registration. The registration stays.
+    Data,
 }
 
 /// A request that an owner answers (docs/register-design.md).
@@ -675,9 +710,14 @@ enum Note {
 }
 
 /// A part of the state that a request restores.
+#[derive(Clone)]
 enum Restored {
     Reg(u64),
-    Data { datastore: String, path: String },
+    Data {
+        reg: u64,
+        datastore: String,
+        path: String,
+    },
 }
 
 /// The state of the connection.
@@ -821,6 +861,9 @@ pub struct Peer {
     wait: Duration,
     /// What the peer makes again after it connects again.
     regs: Vec<RegRecord>,
+    /// The parts of the state that the restore did not restore, until the program gets
+    /// them with [`Incoming::RestoreFailed`].
+    failures: Vec<RestoreFailure>,
     /// The calls that the program did not answer yet: the caller and its request id.
     calls: Vec<(String, u64)>,
 }
@@ -929,6 +972,7 @@ impl Peer {
             link: Link::Up,
             wait: FIRST_WAIT,
             regs: Vec::new(),
+            failures: Vec::new(),
             calls: Vec::new(),
         };
         peer.hello()?;
@@ -1068,6 +1112,10 @@ impl Peer {
     /// again.
     fn restore(&mut self) -> bool {
         self.link = Link::Restoring;
+        // A try that ended before its result keeps its failures. The peer does not try a
+        // refused registration again, and it sends the data again now.
+        self.failures
+            .retain(|f| f.part == RestorePart::Registration);
         let mut sent = true;
         let regs = self.regs.clone();
         // the data that the peer holds, before a registration gets the content of the hub
@@ -1097,6 +1145,7 @@ impl Peer {
                 before: false,
             };
             let part = Restored::Data {
+                reg: c.reg,
                 datastore: c.datastore.clone(),
                 path: c.path.clone(),
             };
@@ -1131,19 +1180,45 @@ impl Peer {
 
     /// Send a request of the restore. False: the connection is lost again.
     fn restore_with(&mut self, id: Option<u64>, op: Operation, part: Restored) -> bool {
+        let not_sent = part.clone();
         let note = Note::Restore(part);
         match self.begin(id, op, Kind::Done, REPLY_TIMEOUT, note) {
             Ok(_) => true,
             // the message is too large: the other parts can go
             Err(e) if matches!(&e, Error::Io(io) if io.kind() == io::ErrorKind::InvalidInput) => {
-                self.inbox.push_back(Incoming::Error {
-                    code: e.code().to_owned(),
-                    message: format!("the peer did not restore a part of its state: {e}"),
-                });
+                let message = format!("the peer did not send the request: {e}");
+                self.restore_failed(not_sent, e.code().to_owned(), message);
                 true
             }
             Err(_) => false,
         }
+    }
+
+    /// Note that `part` is not restored. A registration that is not restored goes out of
+    /// the record, with the data that the peer holds for it.
+    fn restore_failed(&mut self, part: Restored, code: String, message: String) {
+        let (part, reg, datastore, path) = match part {
+            Restored::Reg(reg) => {
+                let at = self.regs.iter().position(|c| c.reg == reg);
+                let gone = at.map(|at| self.regs.remove(at));
+                self.local.remove(reg);
+                let (datastore, path) = gone.map(|c| (c.datastore, c.path)).unwrap_or_default();
+                (RestorePart::Registration, reg, datastore, path)
+            }
+            Restored::Data {
+                reg,
+                datastore,
+                path,
+            } => (RestorePart::Data, reg, datastore, path),
+        };
+        self.failures.push(RestoreFailure {
+            part,
+            reg,
+            datastore,
+            path,
+            code,
+            message,
+        });
     }
 
     /// Tell the program when no request of the restore waits.
@@ -1152,30 +1227,19 @@ impl Peer {
         if self.link == Link::Restoring && !self.pending.values().any(waits) {
             self.link = Link::Up;
             self.wait = FIRST_WAIT;
-            self.inbox.push_back(Incoming::Connected);
+            // the state of before the loss, or the list of what is missing
+            let failures = std::mem::take(&mut self.failures);
+            self.inbox.push_back(match failures.is_empty() {
+                true => Incoming::Connected,
+                false => Incoming::RestoreFailed { failures },
+            });
         }
     }
 
     /// The reply of the hub to a request of the restore.
     fn restore_reply(&mut self, part: Restored, result: std::result::Result<(), (Code, String)>) {
         if let Err((code, message)) = result {
-            let what = match part {
-                Restored::Reg(reg) => {
-                    let at = self.regs.iter().position(|c| c.reg == reg);
-                    let gone = at.map(|at| self.regs.remove(at));
-                    self.local.remove(reg);
-                    gone.map_or_else(String::new, |c| {
-                        format!("the registration of `{}` in `{}`", c.path, c.datastore)
-                    })
-                }
-                Restored::Data { datastore, path } => {
-                    format!("the data of `{path}` in `{datastore}`")
-                }
-            };
-            self.inbox.push_back(Incoming::Error {
-                code: code.as_str().to_owned(),
-                message: format!("the hub did not restore {what}: {message}"),
-            });
+            self.restore_failed(part, code.as_str().to_owned(), message);
         }
         self.restored();
     }

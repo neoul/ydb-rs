@@ -194,8 +194,11 @@ data of the paths of the registration before and after the change, as two YAML t
 (`ydbx_trees`, freed with `ydbx_trees_free`). It gives `YDBX_INVALID` for a registration
 with `YDBX_REG_NO_LOCAL`, and after the answer to the event
 ([transaction-design.md](transaction-design.md), "One tree for an owner").
-`ydbx_registration` has `more_paths` for an owner with more than one path. The ABI version
-is 13.
+`ydbx_registration` has `more_paths` for an owner with more than one path.
+`YDBX_EVENT_RESTORE_FAILED` has the list of what a peer did not restore after it connected
+again: `failures` and `failure_count` of `ydbx_event`
+([reconnect-design.md](reconnect-design.md), "The result of the restore"). The ABI version
+is 14.
 A C program must read YAML itself to get a value. The aim is the form of the original libydb:
 a program writes with a format as `fprintf`, and reads values into its variables as `fscanf`.
 

@@ -67,8 +67,9 @@ public:
         start();
     }
 
-    // Start the hub at `addr`. It has no data.
-    void start() {
+    // Start the hub at `addr`. It has no data. Without `shared`, it has no datastore
+    // `shared`.
+    void start(bool shared = true) {
         const std::string module = "/tmp/ydbx-cpp-" + std::to_string(getpid()) + ".yang";
         std::ofstream(module) << "module s { namespace \"urn:s\"; prefix s;"
                                  " container sys { leaf host { type string; } leaf note { type string; } } }\n";
@@ -84,9 +85,10 @@ public:
             // a check that fails ends the test without destructors: the hub goes too
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             std::freopen("/dev/null", "w", stderr);
+            // without `shared`, the hub gets `main` two times in its place: one datastore
             execl(yhub, yhub, "-l", addr.c_str(), "--schema",
                   schema.c_str(), "-D", "main",
-                  "-D", "shared", "-D", running.c_str(), "-D",
+                  "-D", shared ? "shared" : "spare", "-D", running.c_str(), "-D",
                   candidate.c_str(), static_cast<char *>(nullptr));
             std::_Exit(127);
         }

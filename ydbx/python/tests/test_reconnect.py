@@ -54,6 +54,29 @@ class ReconnectTest(HubTest):
         self.assertTrue(p.id)
         self.assertIn("9000", p.get("main", "/x/if[name=e0]/mtu").yaml)
 
+    def test_a_registration_that_is_not_restored_gives_restore_failed(self):
+        p = self.peer("p", reconnect=True)
+        gone = p.register("shared", "/z", owner=True)
+        p.register("main", "/x", owner=True)
+        self.stop_hub()
+        self.wait(p, "lost")
+        # the new hub has no datastore `shared`
+        self.start_hub(shared=False)
+        failed = self.wait(p, "restore_failed", never="connected")
+        self.assertEqual(failed.failures, [ydbx.RestoreFailure(
+            "registration", gone, "shared", "/z", "bad_value", failed.failures[0].message)])
+        self.assertTrue(failed.failures[0].message)
+        # the connection works, and the other registration is there
+        self.assertTrue(p.connected)
+        p.merge("main", "/x/v", "1")
+        with self.assertRaises(ydbx.Remote):
+            p.merge("shared", "/z/v", "1")
+        # a restore without a failure gives "connected" with no failures
+        self.stop_hub()
+        self.wait(p, "lost")
+        self.start_hub()
+        self.assertEqual(self.wait(p, "connected", never="restore_failed").failures, [])
+
     def test_the_peer_of_a_group_that_connects_first_is_active(self):
         primary = self.peer("primary", reconnect=True)
         backup = self.peer("backup", reconnect=True)

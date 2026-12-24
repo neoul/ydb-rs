@@ -157,7 +157,12 @@ impl Replies {
 }
 
 /// The arrays of a list of events.
-pub(crate) type EventItems = (Vec<ydbx_event>, Replies, Vec<Vec<ydbx_delta>>);
+pub(crate) type EventItems = (
+    Vec<ydbx_event>,
+    Replies,
+    Vec<Vec<ydbx_delta>>,
+    Vec<Vec<ydbx_restore_failure>>,
+);
 
 pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     use ydbx_event_kind::*;
@@ -165,6 +170,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     let mut replies = Replies::default();
     // the entries of each check and apply. A `Vec` keeps its items in place when it moves.
     let mut deltas: Vec<Vec<ydbx_delta>> = Vec::new();
+    // the failures of each restore, kept in the same way
+    let mut failures: Vec<Vec<ydbx_restore_failure>> = Vec::new();
     let mut items = Vec::with_capacity(list.len());
     for i in list {
         let null = std::ptr::null();
@@ -185,6 +192,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             back: 0,
             deltas: std::ptr::null(),
             delta_count: 0,
+            failures: std::ptr::null(),
+            failure_count: 0,
         };
         match i {
             Incoming::Change {
@@ -288,6 +297,28 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             }
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,
+            Incoming::RestoreFailed { failures: list } => {
+                e.kind = YDBX_EVENT_RESTORE_FAILED;
+                let entries: Vec<ydbx_restore_failure> = list
+                    .iter()
+                    .map(|f| ydbx_restore_failure {
+                        part: match f.part {
+                            ydb::RestorePart::Registration => {
+                                ydbx_restore_part::YDBX_RESTORE_REGISTRATION
+                            }
+                            ydb::RestorePart::Data => ydbx_restore_part::YDBX_RESTORE_DATA,
+                        },
+                        reg: f.reg,
+                        datastore: a.text(&f.datastore),
+                        path: a.text(&f.path),
+                        code: a.text(&f.code),
+                        message: a.text(&f.message),
+                    })
+                    .collect();
+                e.failures = start(&entries);
+                e.failure_count = entries.len();
+                failures.push(entries);
+            }
             Incoming::Error { code, message } => {
                 e.kind = YDBX_EVENT_ERROR;
                 e.code = a.text(code);
@@ -300,7 +331,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         items: start(&items),
         count: items.len(),
     };
-    Owned::new(head, a, (items, replies, deltas)).give()
+    Owned::new(head, a, (items, replies, deltas, failures)).give()
 }
 
 pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {

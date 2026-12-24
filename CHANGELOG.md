@@ -10,6 +10,16 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- **A peer that connects again tells if its state is not restored** (docs/reconnect-design.md),
+  ABI 14. `Incoming::Connected` comes only if each restore request has the reply `ok`. If
+  the hub refuses a registration or the data of an owner registration, the program gets
+  `Incoming::RestoreFailed` with the list of the failures (`RestoreFailure`: `part`, `reg`,
+  `datastore`, `path`, `code`, `message`) and no `Connected`. The connection works then.
+  Before, the program got `Connected` and an `Error` event for each refusal. C:
+  `YDBX_EVENT_RESTORE_FAILED`, `ydbx_restore_failure`, and `failures` and `failure_count`
+  of `ydbx_event`. C++: `Kind::RestoreFailed`, `Event::failures`. Python: `"restore_failed"`,
+  `Event.failures`. Go: `RestoreFailed`, `Event.Failures`. Node: `"restore_failed"`,
+  `failures`.
 - **`check` and `apply` have `changes`, the list of differences** (docs/transaction-design.md),
   ABI 13. `changes` replaces `contents`. Each entry has `op`, `path`, `old` and `new` for one
   leaf, one value of a leaf-list, one list entry or one container with presence. The hub
@@ -21,10 +31,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `ydbx_change_trees` gives `ydbx_trees`. C++: `Event::back`, `Peer::trees`. Python:
   `Event.back`, `Peer.trees`. Go: `Event.Back`, `Peer.Trees`. Node: `back`, `trees`. The
   input of the command of `ypeer apply` is a YAML list with `op`, `path`, `old` and `new`.
-- **A change is faster for an owner with a pattern** (docs/transaction-design.md). With an
-  owner of each entry of a list of 1 000 entries, one change takes 5 ms. Before, it took
-  772 ms. The hub compares the tree before and after the change at the paths that the
-  change touched, and it checks the change with the schema one time.
+- **A change is faster for an owner with a pattern** (docs/transaction-design.md). In the
+  test with a list of 1 000 entries, 20 owners and one owner of each entry of the list, a
+  change of one leaf takes 5 ms. Before, it took 772 ms. The hub compares the tree before
+  and after the change at the paths that the change touched. A `commit` checks the change
+  with the schema one time, and so does an `edit` without the data of another owner below
+  its paths.
 - **An edit of a datastore with a candidate is faster** (docs/candidate-design.md). A
   candidate without changes gets what the edit changed. Before, the hub compared all the
   content of the two datastores after each edit. With 10 000 entries of a list, one edit
@@ -667,6 +679,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- `Peer::trees` in a datastore without a schema: a member name with `:` is whole in the
+  tree of a change that makes its mapping (docs/transaction-design.md). Before, the tree
+  had only the text after `:`.
 - The hub: an owner gets `check` and `apply` for a node that a change removes at a path
   that the request does not name (RFC 7950 §8.2, a `when` that is false or another case of
   a `choice`). Before, the hub took the owners only from the paths of the request.

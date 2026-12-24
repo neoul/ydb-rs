@@ -104,6 +104,16 @@ impl Conn {
 
     /// Take the requests that come in `wait`, and accept each one.
     fn accept_requests(&mut self, wait: Duration) -> Vec<Operation> {
+        self.answer_requests(wait, |_| None)
+    }
+
+    /// Take the requests that come in `wait`. `refuse` gives the error for a request that
+    /// the hub refuses. The hub accepts each other one.
+    fn answer_requests(
+        &mut self,
+        wait: Duration,
+        refuse: impl Fn(&Operation) -> Option<(Code, &'static str)>,
+    ) -> Vec<Operation> {
         let mut seen = Vec::new();
         while let Some(m) = self.next(wait) {
             let Message::Request {
@@ -112,13 +122,17 @@ impl Conn {
             else {
                 panic!("no request: {m:?}");
             };
+            let result = match refuse(&op) {
+                Some((code, why)) => Err((code, why.to_owned())),
+                None => Ok(None),
+            };
             seen.push(op);
             self.send(&Message::Reply {
                 to: None,
                 reply: Reply {
                     version: None,
                     id,
-                    result: Ok(None),
+                    result,
                     stale: Vec::new(),
                     detail: None,
                     unrefreshed: Vec::new(),
@@ -163,6 +177,211 @@ fn until(p: &mut Peer, last: &Incoming) -> Vec<Incoming> {
         seen.extend(p.poll(Duration::from_millis(20)).unwrap());
     }
     seen
+}
+
+/// Poll until the restore has its result: `Connected` or `RestoreFailed`. All the events
+/// come back.
+fn until_restored(p: &mut Peer) -> Vec<Incoming> {
+    let end = Instant::now() + Duration::from_secs(10);
+    let result = |i: &Incoming| matches!(i, Incoming::Connected | Incoming::RestoreFailed { .. });
+    let mut seen = Vec::new();
+    while !seen.iter().any(result) {
+        assert!(Instant::now() < end, "no result of the restore in {seen:?}");
+        seen.extend(p.poll(Duration::from_millis(20)).unwrap());
+    }
+    seen
+}
+
+/// The failures of the restore in `events`. No `Connected` and no `Error` is with them.
+fn failures(events: &[Incoming]) -> Vec<RestoreFailure> {
+    assert!(!events.contains(&Incoming::Connected), "{events:?}");
+    assert!(!events.iter().any(is_error), "{events:?}");
+    let mut all = Vec::new();
+    for e in events {
+        if let Incoming::RestoreFailed { failures } = e {
+            assert!(all.is_empty(), "two events: {events:?}");
+            all = failures.clone();
+        }
+    }
+    all
+}
+
+/// The hub of a test of the restore: it accepts the requests of the first connection, and
+/// answers those of the second one with `refuse`. The result is the requests of the second
+/// connection and of a third one, if `more` asks for it.
+fn hub_that_refuses(
+    tag: &str,
+    first: usize,
+    refuse: fn(&Operation) -> Option<(Code, &'static str)>,
+) -> (std::thread::JoinHandle<Vec<Operation>>, String) {
+    let (l, addr) = listen(tag);
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), first);
+        drop(c);
+        let mut c = accept(&l);
+        c.welcome();
+        c.answer_requests(SHORT * 2, refuse)
+    });
+    (hub, addr)
+}
+
+#[test]
+fn a_registration_that_the_hub_refuses_at_the_restore_gives_restore_failed() {
+    let refuse = |op: &Operation| match op {
+        Operation::Register { reg: 1, .. } => Some((Code::NotOwner, "another peer has it")),
+        _ => None,
+    };
+    let (hub, addr) = hub_that_refuses("restore-refused", 2, refuse);
+    let mut p = again(&addr);
+    assert_eq!(p.register("main", "/x", owner_only()).unwrap(), 1);
+    assert_eq!(p.register("main", "/y", owner_only()).unwrap(), 2);
+    until(&mut p, &Incoming::Lost);
+    let events = until_restored(&mut p);
+    let want = RestoreFailure {
+        part: RestorePart::Registration,
+        reg: 1,
+        datastore: "main".into(),
+        path: "/x".into(),
+        code: "not_owner".into(),
+        message: "another peer has it".into(),
+    };
+    assert_eq!(failures(&events), [want]);
+    // the connection works, and a request goes to the hub
+    assert!(p.connected());
+    assert_eq!(p.register("main", "/z", owner_only()).unwrap(), 3);
+    let seen = hub.join().unwrap();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+}
+
+#[test]
+fn data_that_the_hub_refuses_at_the_restore_gives_restore_failed_and_keeps_the_registration() {
+    let refuse = |op: &Operation| match op {
+        Operation::Edit { .. } => Some((Code::Invalid, "the schema refuses it")),
+        _ => None,
+    };
+    let (l, addr) = listen("restore-data");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), 2);
+        let content = |notice| Message::Notify { reg: 2, notice };
+        c.send(&content(Notice::Change {
+            datastore: "main".into(),
+            path: "/x".into(),
+            delete: false,
+            payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
+            more: false,
+        }));
+        c.send(&content(Notice::Synced));
+        assert!(c.next(SHORT).is_none());
+        drop(c);
+        let mut c = accept(&l);
+        c.welcome();
+        let second = c.answer_requests(SHORT, refuse);
+        drop(c);
+        // the registration stays in the record, so the next restore has it
+        let mut c = accept(&l);
+        c.welcome();
+        (second, c.accept_requests(SHORT))
+    });
+    let mut p = again(&addr);
+    p.register("main", "/x", owner_only()).unwrap();
+    let local = Registration {
+        local: true,
+        ..Registration::subscriber()
+    };
+    assert_eq!(p.register("main", "/x/**", local).unwrap(), 2);
+    until(&mut p, &Incoming::Synced { reg: 2 });
+    until(&mut p, &Incoming::Lost);
+    let events = until_restored(&mut p);
+    let want = RestoreFailure {
+        part: RestorePart::Data,
+        reg: 1,
+        datastore: "main".into(),
+        path: "/x".into(),
+        code: "invalid".into(),
+        message: "the schema refuses it".into(),
+    };
+    assert_eq!(failures(&events), [want]);
+    until(&mut p, &Incoming::Lost);
+    until_restored(&mut p);
+    let (second, third) = hub.join().unwrap();
+    let registers = |ops: &[Operation]| {
+        let is = |op: &&Operation| matches!(op, Operation::Register { .. });
+        ops.iter().filter(is).count()
+    };
+    assert_eq!((registers(&second), registers(&third)), (2, 2));
+}
+
+#[test]
+fn two_failures_of_the_restore_are_one_event() {
+    let refuse = |op: &Operation| match op {
+        Operation::Register { reg: 1, .. } => Some((Code::NotOwner, "one")),
+        Operation::Register { reg: 3, .. } => Some((Code::BadValue, "three")),
+        _ => None,
+    };
+    let (hub, addr) = hub_that_refuses("restore-two", 3, refuse);
+    let mut p = again(&addr);
+    p.register("main", "/x", owner_only()).unwrap();
+    p.register("main", "/y", owner_only()).unwrap();
+    p.register("main", "/z/**", Registration::subscriber())
+        .unwrap();
+    until(&mut p, &Incoming::Lost);
+    let found = failures(&until_restored(&mut p));
+    let short: Vec<_> = found
+        .iter()
+        .map(|f| (f.part, f.reg, f.path.as_str(), f.code.as_str()))
+        .collect();
+    assert_eq!(
+        short,
+        [
+            (RestorePart::Registration, 1, "/x", "not_owner"),
+            (RestorePart::Registration, 3, "/z/**", "bad_value"),
+        ]
+    );
+    hub.join().unwrap();
+}
+
+#[test]
+fn a_registration_of_a_group_that_waits_at_the_restore_is_no_failure() {
+    let (l, addr) = listen("restore-waits");
+    let hub = std::thread::spawn(move || {
+        let mut c = accept(&l);
+        c.welcome();
+        assert_eq!(c.accept_requests(SHORT).len(), 1);
+        drop(c);
+        // another peer of the group is active now: the notice, then the reply `ok`
+        let mut c = accept(&l);
+        c.welcome();
+        c.send(&Message::Notify {
+            reg: 1,
+            notice: Notice::Owner {
+                datastore: "main".into(),
+                path: "/x".into(),
+                state: OwnerState::Waiting,
+            },
+        });
+        c.accept_requests(SHORT)
+    });
+    let mut p = again(&addr);
+    p.register("main", "/x", owner_only()).unwrap();
+    until(&mut p, &Incoming::Lost);
+    let events = until_restored(&mut p);
+    assert!(events.contains(&Incoming::Connected), "{events:?}");
+    let waits = |i: &Incoming| {
+        matches!(
+            i,
+            Incoming::Owner {
+                reg: 1,
+                state: OwnerState::Waiting,
+                ..
+            }
+        )
+    };
+    assert!(events.iter().any(waits), "{events:?}");
+    hub.join().unwrap();
 }
 
 const SHORT: Duration = Duration::from_millis(300);
@@ -417,7 +636,8 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
     until(&mut p, &Incoming::Lost);
     let start = Instant::now();
     let mut events = Vec::new();
-    while !events.contains(&Incoming::Connected) {
+    let failed = |i: &Incoming| matches!(i, Incoming::RestoreFailed { .. });
+    while !events.iter().any(failed) {
         assert!(start.elapsed() < REPLY_TIMEOUT * 2, "{events:?}");
         events.extend(p.poll(Duration::from_millis(50)).unwrap());
     }
@@ -426,9 +646,10 @@ fn a_restore_request_without_a_reply_is_a_refusal_after_the_wait() {
         "{:?}",
         start.elapsed()
     );
+    let found = failures(&events);
     assert!(
-        matches!(&events[..], [Incoming::Error { code, message }, Incoming::Connected]
-            if code == "timeout" && message.contains("the registration of `/x` in `main`")),
+        matches!(&found[..], [f] if f.part == RestorePart::Registration
+            && f.reg == 1 && f.path == "/x" && f.datastore == "main" && f.code == "timeout"),
         "{events:?}"
     );
     // the peer does not try the owner registration again
@@ -482,10 +703,10 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
     );
     until(&mut p, &Incoming::Synced { reg: 2 });
     until(&mut p, &Incoming::Lost);
-    let events = until(&mut p, &Incoming::Connected);
+    let events = until_restored(&mut p);
+    let found = failures(&events);
     assert!(
-        matches!(&events[..], [Incoming::Error { message, .. }, Incoming::Connected]
-            if message.contains("did not restore a part of its state")),
+        matches!(&found[..], [f] if f.part == RestorePart::Data && f.reg == 1 && f.path == "/x"),
         "{events:?}"
     );
     let restored = hub.join().unwrap();
@@ -499,7 +720,6 @@ fn data_that_is_too_large_for_the_hub_is_told_and_the_rest_is_restored() {
     // the data stays in the peer
     let kept = p.read("main", "/x/a").unwrap().yaml;
     assert_eq!(kept.map(|y| y.len()), Some(4_001));
-    assert!(!events.iter().skip(1).any(is_error));
 }
 
 #[test]

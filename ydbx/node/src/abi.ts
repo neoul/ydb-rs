@@ -4,7 +4,7 @@ import type * as Koffi from "koffi";
 
 export { koffi };
 
-export const ABI_VERSION = 13;
+export const ABI_VERSION = 14;
 
 const ydbx_options = koffi.struct("ydbx_options", {
   name: "str",
@@ -41,6 +41,14 @@ const ydbx_trees = koffi.struct("ydbx_trees", {
   old_yaml: "str",
   new_yaml: "str",
 });
+koffi.struct("ydbx_restore_failure", {
+  part: "int",
+  reg: "uint64_t",
+  datastore: "str",
+  path: "str",
+  code: "str",
+  message: "str",
+});
 const ydbx_event = koffi.struct("ydbx_event", {
   kind: "int",
   reg: "uint64_t",
@@ -58,6 +66,8 @@ const ydbx_event = koffi.struct("ydbx_event", {
   deltas: "void *",
   delta_count: "size_t",
   back: "int",
+  failures: "void *",
+  failure_count: "size_t",
 });
 const ydbx_registration = koffi.struct("ydbx_registration", {
   roles: "uint32_t",

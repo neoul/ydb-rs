@@ -118,8 +118,14 @@ enum class Kind {
     Refresh, // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
     // A change at the path of an owner, before the datastore has it (docs/transaction-design.md).
     Check, // say if the change is good, and change nothing: respond() or respond_error()
-    Apply  // apply the change, then respond()
+    Apply, // apply the change, then respond()
+    // After Lost: the connection is there again, and a part of the state of the peer is not
+    // restored. No Connected comes. The connection works (docs/reconnect-design.md).
+    RestoreFailed
 };
+// Registration: the hub refused the registration, and the peer does not have it now.
+// Data: the hub refused the data of an owner registration, and the registration stays.
+enum class RestorePart { Registration, Data };
 enum class DeltaOp { Created, Modified, Deleted };
 enum class RequestKind {
     Register, Unregister, Lock, Unlock, Commit, Discard, Validate, Edit, Event, Get, Call,
@@ -289,6 +295,15 @@ struct Reply {
     bool ok() const { return !error; }
 };
 
+// A part of the state of a peer that is not restored after the peer connected again.
+struct RestoreFailure {
+    RestorePart part;
+    std::uint64_t reg;           // the number of the registration
+    std::string datastore, path; // of the registration
+    std::string code;            // the error code of the hub, or "timeout"
+    std::string message;
+};
+
 // What arrived. `kind` says which members are set (ydbx_event_kind of ydbx.h).
 struct Event {
     Kind kind = Kind::Synced;
@@ -310,6 +325,8 @@ struct Event {
     // has `back` and each difference the other way.
     std::vector<Delta> deltas{};
     bool back = false;
+    // of Kind::RestoreFailed: the parts that are not restored.
+    std::vector<RestoreFailure> failures{};
 };
 
 class Peer;
@@ -375,6 +392,11 @@ inline Event event(const ydbx_event &e) {
         const ydbx_delta &d = e.deltas[i];
         out.deltas.push_back({static_cast<DeltaOp>(d.op), text(d.path), optional(d.old_yaml),
                               optional(d.new_yaml)});
+    }
+    for (std::size_t i = 0; i < e.failure_count; i++) {
+        const ydbx_restore_failure &f = e.failures[i];
+        out.failures.push_back({static_cast<RestorePart>(f.part), f.reg, text(f.datastore),
+                                text(f.path), text(f.code), text(f.message)});
     }
     return out;
 }
