@@ -85,8 +85,9 @@ The hub checks the data of a `load` with the small check: the types and the unkn
 `mandatory`, `unique` and `leafref`. During the start of a system, the data of one owner
 can refer to the data of an owner that did not connect yet.
 
-After the `load`, the hub runs the full check and changes nothing. It gives each error as
-a warning to the owner and writes it to the log. A later change of the datastore runs the
+After the `load` of each owner, the hub runs the full check of the datastore and changes
+nothing (owner, 2026-12-24). It gives each error as a warning to the owner of that `load`
+and writes it to the log. So the warnings show which errors are left after each owner. A later change of the datastore runs the
 full check as it does now. If the data is still wrong then, that change fails with the
 error.
 
@@ -141,10 +142,11 @@ did, the first `load` of an owner with its default values replaced it.
 
 The owner decided these two points on 2026-12-24:
 
-- The hub waits a fixed time for all owners of the saved list. Then it puts the saved
-  configuration in as one change, so the full check sees all of it. After that time, it
-  puts in the parts of the owners that are there. The part of a later owner goes in after
-  its first `load`. Configuration at a path without an owner goes in at the start.
+- A timer decides when the saved configuration goes in. Each `load` starts the timer
+  again. When no `load` came for the time of the timer, the hub puts in the saved
+  configuration at the paths that have an owner now, as one change. So the owners that
+  start together get one change, and the full check sees the data of all of them. An owner
+  that comes later starts the timer again, and its part goes in when the timer ends.
 - If an owner refuses the saved configuration, the datastore keeps the data of the `load`,
   and the hub writes a warning. The saved copy keeps its values at the paths of that owner
   until a change at these paths succeeds. An operator can read the two datastores and
@@ -152,6 +154,11 @@ The owner decided these two points on 2026-12-24:
 
 My calls, for the owner to change:
 
+- The timer also starts when the hub starts. So configuration at a path without an owner
+  goes in when the timer ends the first time, also if no owner connects.
+- A path of the saved list whose owner is not there keeps its part in the saved copy. No
+  time limit ends this wait.
+- The time of the timer is a setting of the hub. Its default is not decided.
 - The saved copy does not change at a path before the saved configuration of that path
   went in or was refused.
 - The name of the function is `load`, and the entry of `handles` is not written: an owner
@@ -170,8 +177,9 @@ To write first, in the hub and through a peer:
 - a `load` with a wrong type: an error. A `load` that breaks a `must`: a warning, and the
   next edit fails,
 - another owner of the same node gets `apply` for the change of a `load`,
-- a hub with `persist` that starts again: the path is closed until the owner registers,
-  then the saved configuration comes as `apply`. A refusal keeps the saved copy,
+- a hub with `persist` that starts again: the path is closed until the owner registers.
+  The saved configuration comes as `apply` when the timer ends, not before. A second
+  `load` before that starts the timer again. A refusal keeps the saved copy,
 - a datastore without a schema: a write of another peer goes to `apply`, and an error of
   the owner refuses it.
 
@@ -194,7 +202,7 @@ Nothing is built. The parts, in the order of the work:
   (`handles`, `on_lost: refuse`, `initial` of an owner), `write-rule-design.md` (a datastore
   without a schema), `reconnect-design.md` (restore), `transaction-design.md`,
   `persist-design.md` (start) and `local-data-design.md`.
-- Not decided: the time that the hub waits for the owners of the saved list, the time
+- Not decided: the default time of the timer for the saved configuration, the time
   limit of `load`, and what a `load` larger than the largest message does.
 - Not decided: when the hub calls `load` after the connection (rule 4 names "other times").
 - Not measured: the cost of a `load` of a large owner at each connection.
