@@ -336,7 +336,9 @@ The parts, in the order of the work:
   registration.
 - The callback functions of the libraries (`ydbx_serve`, `Peer::serve`) give a `load` to
   the function of the registration. No library answers a `load` itself.
-- `ypeer` and ydb-netconf: the error `owner_lost` of an edit.
+- ydb-netconf gives each error of the hub as an `rpc-error`, so `owner_lost` is
+  `operation-failed` with the message of the hub. It has no test of this error: its `rev`
+  of ydb-rs does not have `load` yet.
 - The documents that tell the rules of now change with the code: `register-design.md`
   (`handles`, `on_lost: refuse`, `initial` of an owner), `write-rule-design.md` (a datastore
   without a schema), `reconnect-design.md` (restore), `transaction-design.md`,
