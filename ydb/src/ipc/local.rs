@@ -16,7 +16,7 @@ use super::hub::split::join_nodes;
 use super::hub::store::{edit_as_the_hub, node_of, value_of_json, with_tags};
 use super::hub::write::refused;
 use super::message::Code;
-use super::op::{Change, EditKind};
+use super::op::{Change, Difference, EditKind};
 use super::wire::{self, Value};
 use crate::error::{Error, ErrorDetail, Result};
 use crate::node::Node;
@@ -42,6 +42,10 @@ struct Kept {
     told: bool,
     /// The nodes of the parts of a subset that came, while more parts come.
     parts: Vec<Value>,
+    /// The copy of an owner registration that is not a subscriber. The peer does not write
+    /// its data again after it connects again: the copy has the configuration of the other
+    /// peers too (docs/local-data-design.md).
+    copy: bool,
 }
 
 impl Kept {
@@ -121,6 +125,22 @@ fn matches(pattern: &[Part], path: &[String]) -> bool {
 /// True if `path` is a node that the pattern matches, or is below one.
 fn holds(pattern: &[Part], path: &[String]) -> bool {
     (0..=path.len()).any(|n| matches(pattern, &path[..n]))
+}
+
+/// `v` with the names that a `get` gives: a member has its module only if two members of
+/// one mapping have the same name. The tags stay.
+fn bare_names(v: &Value) -> Value {
+    match v {
+        Value::Scalar(_) => v.clone(),
+        Value::List(l) => Value::List(l.iter().map(bare_names).collect()),
+        Value::Tagged(tag, inner) => Value::Tagged(tag.clone(), Box::new(bare_names(inner))),
+        Value::Map(m) => {
+            let bare = |k: &String| k.split_once(':').map_or(k.as_str(), |(_, n)| n).to_owned();
+            let alone = |k: &String| m.iter().filter(|(o, _)| bare(o) == bare(k)).count() == 1;
+            let name = |k: &String| if alone(k) { bare(k) } else { k.clone() };
+            Value::Map(m.iter().map(|(k, v)| (name(k), bare_names(v))).collect())
+        }
+    }
 }
 
 /// True if the value has a sequence without the tag of a list or of a leaf-list.
@@ -250,6 +270,42 @@ impl Tree {
         }
     }
 
+    /// Remove each sequence without members and each mapping without members that is no
+    /// data, at and below `at`. With `schema`, a mapping without members is data if it has
+    /// the tag of a container with presence. Without it, such a mapping is data if a
+    /// local subscription holds its path (docs/transaction-design.md). True if the node
+    /// at `at` has no member then.
+    fn trim(&mut self, at: &Path, schema: bool) -> bool {
+        let Some(node) = self.db.root().at_path(at) else {
+            return true;
+        };
+        if !node.is_branch() {
+            return false;
+        }
+        let below: Vec<Path> = node.entries().map(|(seg, _)| at.join(seg)).collect();
+        let mut empty = true;
+        for path in below {
+            if !self.trim(&path, schema) {
+                empty = false;
+                continue;
+            }
+            let text = path.to_slash();
+            let node = self.db.root().at_path(&path);
+            let data = node.is_some_and(Node::is_mapping)
+                && match schema {
+                    true => node.and_then(Node::schema) == Some(yang::Schema::Presence),
+                    false => parse_path(&text)
+                        .is_ok_and(|parts| self.kept.iter().any(|k| k.holds(&parts))),
+                };
+            if data {
+                empty = false;
+            } else if let Err(e) = self.db.remove(&text) {
+                log::warn!("ypeer: local data: trim {text}: {e}");
+            }
+        }
+        empty
+    }
+
     fn unheld(&self, node: &Node, at: &Path, keys: &[String], gone: &mut Vec<String>) {
         let entry_keys = yang::list_keys(node).map(|(_, k, _)| k).unwrap_or_default();
         for (seg, child) in node.entries() {
@@ -284,7 +340,7 @@ impl Local {
         paths.map(|p| parse_pattern(p).map_err(invalid)).collect()
     }
 
-    pub(crate) fn add(&mut self, datastore: &str, sub: u64, patterns: Vec<Vec<Part>>) {
+    pub(crate) fn add(&mut self, datastore: &str, sub: u64, patterns: Vec<Vec<Part>>, copy: bool) {
         let tree = self
             .trees
             .entry(datastore.to_owned())
@@ -301,6 +357,7 @@ impl Local {
             subset: None,
             told: false,
             parts: Vec::new(),
+            copy,
         });
     }
 
@@ -407,7 +464,7 @@ impl Local {
     pub(crate) fn held(&self, datastore: &str, path: &str) -> Option<Option<Value>> {
         let parts = parse_path(path).ok()?;
         let tree = self.trees.get(datastore)?;
-        let known = |k: &Kept| k.synced && k.holds(&parts);
+        let known = |k: &Kept| k.synced && !k.copy && k.holds(&parts);
         tree.kept.iter().find(|k| known(k))?;
         let node = match parts.as_slice() {
             [] => Some(tree.db.root()).filter(|n| !n.is_empty()),
@@ -425,7 +482,7 @@ impl Local {
             return false;
         };
         let mut kept = tree.kept.iter();
-        kept.any(|k| k.synced && k.holds(&parts))
+        kept.any(|k| k.synced && !k.copy && k.holds(&parts))
     }
 
     /// Apply the changes of an edit to the local data: all of them, or none. The peer has
@@ -492,6 +549,73 @@ impl Local {
                 Err(e) => log::warn!("ypeer: local data: prune {path}: {e}"),
             }
         }
+    }
+
+    /// The data of the local subscription `sub` before and after `changes`, each as YAML:
+    /// one tree from the root with the data of the paths of `sub` only. With `back`, the
+    /// list takes a change back, and the data of now is the tree after it
+    /// (docs/transaction-design.md).
+    pub(crate) fn trees(
+        &self,
+        datastore: &str,
+        sub: u64,
+        changes: &[Difference],
+        back: bool,
+        modules: bool,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let none = || invalid(format!("the registration {sub} keeps no data"));
+        let tree = self.trees.get(datastore).ok_or_else(none)?;
+        let mine = |k: &&Kept| k.sub == sub && k.synced;
+        let kept = tree.kept.iter().find(mine).ok_or_else(none)?;
+        let mut copy = Tree {
+            db: Ydb::new(datastore),
+            kept: vec![Kept {
+                sub,
+                patterns: kept.patterns.clone(),
+                again: false,
+                synced: true,
+                subset: None,
+                told: false,
+                parts: Vec::new(),
+                copy: true,
+            }],
+            stale: BTreeSet::new(),
+        };
+        if !tree.db.root().is_empty() {
+            copy.db.put("/", tree.db.root().clone())?;
+        }
+        // the tree has the data of the other local subscriptions too
+        copy.prune(&Path::root());
+        // a node above the paths is there only for the data below it
+        copy.trim(&Path::root(), modules);
+        let yaml = |t: &Tree| {
+            let root = Some(t.db.root()).filter(|n| !n.is_empty());
+            let value = root.map(|n| value_of_json(&n.to_json()));
+            // with a schema, a name at the root has its module: give the names of a `get`
+            let value = value.map(|v| if modules { bare_names(&v) } else { v });
+            value.map(|v| wire::emit(&v))
+        };
+        let now = yaml(&copy);
+        // the list that makes the other tree from the data of now
+        let list: Vec<Difference> = match back {
+            false => changes.to_vec(),
+            true => changes.iter().rev().map(Difference::back).collect(),
+        };
+        for d in &list {
+            let parts = parse_path(&d.path).map_err(invalid)?;
+            match &d.new {
+                None => copy.delete(&parts),
+                Some(v) => {
+                    copy.db.put(&to_string(&parts), node_of(&bare_names(v)))?;
+                }
+            }
+        }
+        copy.trim(&Path::root(), modules);
+        let other = yaml(&copy);
+        Ok(match back {
+            false => (now, other),
+            true => (other, now),
+        })
     }
 
     /// A `stale` message of the local subscription `sub`.

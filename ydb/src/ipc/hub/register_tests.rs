@@ -597,20 +597,72 @@ fn in_group(n: u64, path: &str, group: Option<&str>) -> Operation {
 }
 
 #[test]
-fn an_owner_of_another_group_at_the_same_path_is_refused() {
+fn owners_of_different_groups_have_the_same_path_and_each_writes() {
     let mut s = Sim::new();
     let (a, _) = s.join("a");
     let (b, _) = s.join("b");
     let (c, _) = s.join("c");
+    let (ui, _) = s.join("ui");
+    // a group, another group, and no group
     s.ask(a, Some(1), in_group(1, "/svc", Some("x")));
     s.ack_ok(a, 1);
-    // another group, and no group
     s.ask(b, Some(1), in_group(1, "/svc", Some("y")));
-    assert_eq!(s.ack_err(b, 1), Code::Denied);
+    s.ack_ok(b, 1);
     s.ask(c, Some(1), in_group(1, "/svc", None));
-    assert_eq!(s.ack_err(c, 1), Code::Denied);
-    // the refused peer owns nothing
+    s.ack_ok(c, 1);
+    assert!(s.owns(a) && s.owns(b) && s.owns(c));
+    // a peer without a registration there does not write
+    assert!(!s.owns(ui));
+}
+
+#[test]
+fn a_second_owner_with_call_at_a_path_is_refused() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    let calls = |n: u64, path: &str, group: Option<&str>| {
+        with(reg(n, path, OWNER), |f| {
+            f.handles = vec![Handle::Call];
+            f.group = group.map(str::to_owned);
+        })
+    };
+    s.ask(a, Some(1), calls(1, "/svc", Some("x")));
+    s.ack_ok(a, 1);
+    // another group, and no group
+    s.ask(b, Some(1), calls(1, "/svc", Some("y")));
+    assert_eq!(s.ack_err(b, 1), Code::Denied);
+    s.ask(b, Some(2), calls(2, "/svc", None));
+    assert_eq!(s.ack_err(b, 2), Code::Denied);
     assert!(!s.owns(b));
+    // without `call`, at another path, and in the same group
+    s.ask(b, Some(3), in_group(3, "/svc", Some("y")));
+    s.ack_ok(b, 3);
+    s.ask(b, Some(4), calls(4, "/svc/part", None));
+    s.ack_ok(b, 4);
+    let (c, _) = s.join("c");
+    s.ask(c, Some(5), calls(5, "/svc", Some("x")));
+    assert_eq!(told(&mut s, c).1, OwnerState::Waiting);
+    s.ack_ok(c, 5);
+}
+
+#[test]
+fn on_lost_is_for_the_last_owner_of_a_path() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    let (ui, _) = s.join("ui");
+    for c in [a, b] {
+        s.ask(c, Some(1), reg(1, "/svc", OWNER));
+        s.ack_ok(c, 1);
+    }
+    assert!(s.owns(a));
+    s.closed_conn(a);
+    // `b` has the path, so the data has no mark
+    get(&mut s, ui, 5, "main", "/svc");
+    assert_eq!(content(&mut s, ui).1, Vec::<String>::new());
+    s.closed_conn(b);
+    get(&mut s, ui, 6, "main", "/svc");
+    assert_eq!(content(&mut s, ui).1, ["/svc"]);
 }
 
 #[test]
@@ -637,7 +689,7 @@ fn an_owner_of_the_same_group_at_the_same_path_waits() {
 }
 
 #[test]
-fn an_owner_of_another_group_takes_a_deeper_path_and_the_path_of_no_group() {
+fn an_owner_of_another_group_takes_a_deeper_path_and_the_same_path() {
     let mut s = Sim::new();
     let (a, _) = s.join("a");
     let (b, _) = s.join("b");
@@ -647,9 +699,9 @@ fn an_owner_of_another_group_takes_a_deeper_path_and_the_path_of_no_group() {
     s.ack_ok(b, 1);
     s.ask(b, Some(2), in_group(2, "/other", None));
     s.ack_ok(b, 2);
-    // a peer without a group is a group of its own
+    // a peer without a group is a group of its own, and it takes the same path
     s.ask(a, Some(3), in_group(3, "/other", None));
-    assert_eq!(s.ack_err(a, 3), Code::Denied);
+    s.ack_ok(a, 3);
 }
 
 /// True if the hub accepts a write of `c` at `path`.

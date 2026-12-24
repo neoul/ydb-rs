@@ -15,10 +15,17 @@ int main(int argc, char **argv) {
     ydbx_content *c = NULL;
     uint64_t sub = 0, other = 0;
 
-    OK(ydbx_register(p, "main", "/x", OWNER(), &reg_));
+    /* an owner keeps the data of its path */
+    OK(ydbx_register(p, "main", "/own", OWNER(), &other));
+    OK(ydbx_merge(p, "main", "/own/rpm", "1200", 0));
+    CHECK(has(p, "/own/rpm", "1200"));
+    OK(ydbx_unregister(p, other));
+    FAILS(ydbx_read(p, "main", "/own", &c), YDBX_INVALID, NULL);
+
+    /* with YDBX_REG_NO_LOCAL, an owner keeps nothing */
+    OK(ydbx_register(p, "main", "/x", OWNER(.flags = YDBX_REG_NO_LOCAL), &reg_));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
 
-    /* nothing is kept yet */
     FAILS(ydbx_read(p, "main", "/x", &c), YDBX_INVALID, NULL);
     CHECK(c == NULL);
 

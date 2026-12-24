@@ -80,7 +80,9 @@ impl Hub {
                 return Err(bad("`refresh` in `handles` needs `refresh_ms`"));
             }
             let paths = self.owner_paths(peer, &datastore, &texts)?;
-            self.one_group(peer, &datastore, &paths, group.as_deref())?;
+            if handles.contains(&Handle::Call) {
+                self.one_caller(peer, &datastore, &paths, group.as_deref())?;
+            }
             if handles.contains(&Handle::Check) || handles.contains(&Handle::Apply) {
                 self.found_in_content(&datastore, &paths, &texts)?;
             }
@@ -227,9 +229,9 @@ impl Hub {
         Ok(())
     }
 
-    /// One path has the owner registrations of one group only (docs/write-rule-design.md).
-    /// A peer without a group is a group of its own.
-    fn one_group(
+    /// One path has the owner registrations with `call` of one group only: a `call` has
+    /// one answer (docs/write-rule-design.md). A peer without a group is a group of its own.
+    fn one_caller(
         &self,
         peer: &str,
         datastore: &str,
@@ -237,10 +239,10 @@ impl Hub {
         group: Option<&str>,
     ) -> Result<(), Refusal> {
         let of = self.owner_regs.all().filter(|c| c.datastore == datastore);
-        let of = of.filter(|c| paths.iter().any(|p| c.has(p)));
+        let of = of.filter(|c| c.calls && paths.iter().any(|p| c.has(p)));
         for (other, theirs) in of.map(|c| (&c.peer, &c.group)) {
             if other != peer && (group.is_none() || theirs.as_deref() != group) {
-                let m = "a peer of another group owns the path";
+                let m = "a peer of another group answers a `call` at the path";
                 return Err((Code::Denied, m.into()));
             }
         }

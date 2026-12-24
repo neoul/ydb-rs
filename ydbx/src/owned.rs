@@ -3,7 +3,9 @@
 
 use std::ffi::{c_char, CString};
 
-use ydb::{Answer, Content, DatastoreInfo, DeltaOp, Incoming, PeerSummary, ReplyError};
+use ydb::{
+    Answer, ChangeTrees, Content, DatastoreInfo, DeltaOp, Incoming, PeerSummary, ReplyError,
+};
 
 use super::abi::*;
 use super::{c_string, Fail};
@@ -75,6 +77,15 @@ pub(crate) fn content(c: &Content) -> *mut ydbx_content {
         unrefreshed_count: unrefreshed.len(),
     };
     Owned::new(head, a, (stale, unrefreshed)).give()
+}
+
+pub(crate) fn trees(t: &ChangeTrees) -> *mut ydbx_trees {
+    let mut a = Arena::default();
+    let head = ydbx_trees {
+        old_yaml: a.opt(t.old.as_deref()),
+        new_yaml: a.opt(t.new.as_deref()),
+    };
+    Owned::new(head, a, ()).give()
 }
 
 /// What the replies of one list of events point into.
@@ -154,7 +165,6 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     let mut replies = Replies::default();
     // the entries of each check and apply. A `Vec` keeps its items in place when it moves.
     let mut deltas: Vec<Vec<ydbx_delta>> = Vec::new();
-    let mut contents: Vec<Vec<ydbx_change_content>> = Vec::new();
     let mut items = Vec::with_capacity(list.len());
     for i in list {
         let null = std::ptr::null();
@@ -172,8 +182,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
             reply: std::ptr::null(),
             state: 0,
             more: 0,
-            contents: std::ptr::null(),
-            content_count: 0,
+            back: 0,
             deltas: std::ptr::null(),
             delta_count: 0,
         };
@@ -258,18 +267,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.from = a.text(&c.request.from);
                 e.datastore = a.text(&c.request.datastore);
                 e.path = a.text(&c.request.path);
-                let nodes: Vec<ydbx_change_content> = c
-                    .contents
-                    .iter()
-                    .map(|n| ydbx_change_content {
-                        path: a.text(&n.path),
-                        old_yaml: a.opt(n.old.as_deref()),
-                        new_yaml: a.opt(n.new.as_deref()),
-                    })
-                    .collect();
-                e.contents = start(&nodes);
-                e.content_count = nodes.len();
-                contents.push(nodes);
+                e.back = i32::from(c.back);
                 let entries: Vec<ydbx_delta> = c
                     .changes
                     .iter()
@@ -302,7 +300,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
         items: start(&items),
         count: items.len(),
     };
-    Owned::new(head, a, (items, replies, deltas, contents)).give()
+    Owned::new(head, a, (items, replies, deltas)).give()
 }
 
 pub(crate) fn datastores(list: &[DatastoreInfo]) -> *mut ydbx_datastores {

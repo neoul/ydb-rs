@@ -2,11 +2,10 @@
 //! (docs/transaction-design.md).
 
 use super::*;
-use crate::ipc::delta::{deltas, Delta, DeltaOp};
-use crate::ipc::op::Content;
+use crate::ipc::op::{Difference, DifferenceOp as DeltaOp};
 use crate::ipc::op::{Handle, LostMark, OwnerState, Role as RegRole};
 
-const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
+const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
   container sys {
     leaf name { type string; }
     leaf mtu { type uint16; }
@@ -23,7 +22,12 @@ const MODULE: &str = "module d { yang-version 1.1; namespace urn:d; prefix d;
     leaf-list dns { type string; }
     anydata blob;
   }
-}";
+  container cond {
+    leaf mode { type string; }
+    leaf speed { when '../mode = "fast"'; type uint32; }
+    choice link { leaf wire { type string; } leaf radio { type string; } }
+  }
+}"#;
 
 fn datastore(name: &str, schema: Option<&str>) -> Datastore {
     Datastore {
@@ -287,34 +291,20 @@ struct Asked {
     from: String,
     reg: u64,
     datastore: String,
-    /// The path of the registration, in the one form of the hub.
-    path: String,
     timeout_ms: u64,
-    /// The content at the path before and after the change, with its tags.
-    old: Option<Value>,
-    new: Option<Value>,
-    /// All the nodes of the request. `path`, `old` and `new` are of the first one.
-    contents: Vec<Content>,
+    /// The differences of the request, with the tags of their values.
+    changes: Vec<Difference>,
+    /// The request takes a change back.
+    back: bool,
 }
 
 impl Asked {
-    /// The differences that a peer computes from the two contents, each as text: the
-    /// operation, the path, the old and the new value without tags.
+    /// The differences, each as text: the operation, the path, the old and the new value
+    /// without tags.
     fn entries(&self) -> Vec<(DeltaOp, String, Option<Value>, Option<Value>)> {
         let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
-        let text = |d: &Delta| (d.op, path::to_string(&d.path), plain(&d.old), plain(&d.new));
-        let mut all = Vec::new();
-        for c in &self.contents {
-            let at = crate::path::Path::parse(&c.path).unwrap();
-            all.extend(deltas(&at, c.old.as_ref(), c.new.as_ref()));
-        }
-        all.iter().map(text).collect()
-    }
-
-    /// The two contents without tags.
-    fn contents(&self) -> (Option<Value>, Option<Value>) {
-        let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
-        (plain(&self.old), plain(&self.new))
+        let text = |d: &Difference| (d.op, d.path.clone(), plain(&d.old), plain(&d.new));
+        self.changes.iter().map(text).collect()
     }
 }
 
@@ -354,44 +344,50 @@ impl Sim {
             Operation::Apply { .. } => "apply",
             other => panic!("not for a change: {other:?}"),
         };
-        let (Operation::Check {
-            reg,
-            datastore,
-            timeout_ms,
-            contents,
-        }
-        | Operation::Apply {
-            reg,
-            datastore,
-            timeout_ms,
-            contents,
-        }) = op
-        else {
-            unreachable!()
+        let (reg, datastore, timeout_ms, changes, back) = match op {
+            Operation::Check {
+                reg,
+                datastore,
+                timeout_ms,
+                changes,
+            } => (reg, datastore, timeout_ms, changes, false),
+            Operation::Apply {
+                reg,
+                datastore,
+                timeout_ms,
+                changes,
+                back,
+            } => (reg, datastore, timeout_ms, changes, back),
+            _ => unreachable!(),
         };
-        let first = contents[0].clone();
         Asked {
             op: name,
             id,
             from,
             reg,
             datastore,
-            path: first.path,
             timeout_ms,
-            old: first.old,
-            new: first.new,
-            contents,
+            changes,
+            back,
         }
     }
 
     /// The next message for `c`, which takes the change of `first` back: an `apply` with
-    /// the two contents of `first` the other way.
+    /// `back` and each difference of `first` the other way.
     #[track_caller]
     fn taken_back(&mut self, c: u64, first: &Asked) -> Asked {
         let back = self.asked_to(c, "apply");
         assert_ne!(back.id, first.id);
-        assert_eq!((back.reg, &back.path), (first.reg, &first.path));
-        assert_eq!((&back.old, &back.new), (&first.new, &first.old), "{back:?}");
+        assert!(
+            back.reg == first.reg && back.back && !first.back,
+            "{back:?}"
+        );
+        let by_path = |mut all: Vec<Difference>| {
+            all.sort_by(|a, b| a.path.cmp(&b.path));
+            all
+        };
+        let other_way = first.changes.iter().map(Difference::back).collect();
+        assert_eq!(by_path(back.changes.clone()), by_path(other_way));
         back
     }
 
@@ -488,11 +484,7 @@ fn an_owner_gets_apply_with_old_and_new_and_the_edit_waits_for_its_ok() {
     let asked = s.asked_to(a, "apply");
     assert_eq!((asked.reg, asked.datastore.as_str()), (1, "running"));
     assert_eq!(asked.from, s.hub.cfg.hub_id);
-    assert_eq!(asked.path, "/d:sys");
-    // all of the content at the path, also the leaf that stays
-    let (old, new) = asked.contents();
-    assert_eq!(old, Some(v("{mtu: 1500, name: r1}")));
-    assert_eq!(new, Some(v("{mtu: 9000, name: r1}")));
+    // the leaf that changes only, not the leaf that stays
     assert!((1..=4000).contains(&asked.timeout_ms), "{asked:?}");
     let want = (
         DeltaOp::Modified,
@@ -580,9 +572,11 @@ fn an_error_of_an_applier_takes_the_change_back_from_the_others_and_reaches_the_
     // the owner that did not answer gives up its apply, then takes it back
     s.cancelled(same, &to_same);
     let back_same = s.taken_back(same, &to_same);
-    let back_high = s.taken_back(high, &first);
+    // the owner of the step before waits for it
+    s.none(high);
     s.none(ui);
     s.says(same, &back_same, Ok(()));
+    let back_high = s.taken_back(high, &first);
     s.none(ui);
     s.says(high, &back_high, Ok(()));
     match s.take(ui) {
@@ -624,7 +618,7 @@ fn a_check_comes_before_each_apply_and_its_error_ends_the_edit_with_no_apply() {
     s.none(both);
     s.says(judge, &c2, Ok(()));
     let apply = s.asked_to(both, "apply");
-    assert_eq!((&apply.old, &apply.new), (&c1.old, &c1.new));
+    assert_eq!(apply.changes, c1.changes);
     s.none(judge);
     s.says(both, &apply, Ok(()));
     s.ack_ok(ui, 2);
@@ -673,6 +667,131 @@ fn an_owner_gets_only_the_entries_at_its_path() {
     s.says(sys, &to_sys, Ok(()));
     s.says(id, &to_id, Ok(()));
     s.ack_ok(ui, 2);
+}
+
+#[test]
+fn an_owner_gets_the_node_that_the_change_removes_at_another_path() {
+    // RFC 7950 §8.2: a node whose `when` is false after the change goes. No entry of the
+    // request names it.
+    let (mut s, ui) = base();
+    s.ask(
+        ui,
+        Some(2),
+        edit(
+            "running",
+            vec![merge("/cond", "{mode: fast, speed: 9}")],
+            false,
+        ),
+    );
+    s.ack_ok(ui, 2);
+    let speed = s.taker("speed", "/cond/speed", APPLY, 0);
+    let other = s.taker("other", "/sys", APPLY, 0);
+    s.ask(
+        ui,
+        Some(3),
+        edit("running", vec![merge("/cond/mode", "slow")], false),
+    );
+    let asked = s.asked_to(speed, "apply");
+    let gone = (
+        DeltaOp::Deleted,
+        "/d:cond/speed".to_owned(),
+        Some(v("9")),
+        None,
+    );
+    assert_eq!(asked.entries(), vec![gone]);
+    // an owner of a path that the change does not touch gets no request
+    s.none(other);
+    s.says(speed, &asked, Ok(()));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn an_owner_gets_the_node_that_another_case_of_a_choice_removes() {
+    // RFC 7950 §7.9: a node of one case removes the nodes of the other cases.
+    let (mut s, ui) = base();
+    s.ask(
+        ui,
+        Some(2),
+        edit("running", vec![merge("/cond/wire", "w0")], false),
+    );
+    s.ack_ok(ui, 2);
+    let wire = s.taker("wire", "/cond/wire", APPLY, 0);
+    s.ask(
+        ui,
+        Some(3),
+        edit("running", vec![merge("/cond/radio", "r0")], false),
+    );
+    let asked = s.asked_to(wire, "apply");
+    let gone = (
+        DeltaOp::Deleted,
+        "/d:cond/wire".to_owned(),
+        Some(v("w0")),
+        None,
+    );
+    assert_eq!(asked.entries(), vec![gone]);
+    s.says(wire, &asked, Ok(()));
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn a_candidate_without_changes_gets_what_an_edit_of_its_target_changed() {
+    let (mut s, ui) = base();
+    let put = |s: &mut Sim, id: u64, path: &str, yaml: &str| {
+        s.ask(
+            ui,
+            Some(id),
+            edit("running", vec![merge(path, yaml)], false),
+        );
+        s.ack_ok(ui, id);
+    };
+    put(&mut s, 2, "/cond", "{mode: fast, speed: 9, wire: w0}");
+    put(&mut s, 3, "/ports/port[name=p1]", "{id: 1}");
+    assert_eq!(s.now_at(ui, "candidate", "/cond/speed"), Some(v("9")));
+    // RFC 7950 §8.2: the edit removes `speed` and `wire`, which it does not name
+    put(&mut s, 4, "/cond", "{mode: slow, radio: r0}");
+    assert_eq!(s.now_at(ui, "candidate", "/cond/speed"), None);
+    assert_eq!(s.now_at(ui, "candidate", "/cond/wire"), None);
+    assert_eq!(s.now_at(ui, "candidate", "/cond/radio"), Some(v("r0")));
+    // a removal, and a `replace`
+    s.ask(
+        ui,
+        Some(5),
+        edit(
+            "running",
+            vec![change(EditKind::Delete, "/ports/port[name=p1]", None)],
+            false,
+        ),
+    );
+    s.ack_ok(ui, 5);
+    assert_eq!(s.now_at(ui, "candidate", "/ports/port[name=p1]"), None);
+    let replace = change(EditKind::Replace, "/sys", Some("{name: r7}"));
+    s.ask(ui, Some(6), edit("running", vec![replace], false));
+    s.ack_ok(ui, 6);
+    assert_eq!(
+        s.now_at(ui, "candidate", "/sys"),
+        s.now_at(ui, "running", "/sys")
+    );
+    assert_eq!(s.now_at(ui, "candidate", "/sys/mtu"), None);
+}
+
+#[test]
+fn a_candidate_with_changes_does_not_get_what_an_edit_of_its_target_changed() {
+    let (mut s, ui) = base();
+    s.ask(
+        ui,
+        Some(2),
+        edit("candidate", vec![merge("/sys/name", "mine")], false),
+    );
+    s.ack_ok(ui, 2);
+    s.ask(
+        ui,
+        Some(3),
+        edit("running", vec![merge("/sys/mtu", "9000")], false),
+    );
+    s.ack_ok(ui, 3);
+    assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("9000")));
+    assert_eq!(s.now_at(ui, "candidate", "/sys/mtu"), Some(v("1500")));
+    assert_eq!(s.now_at(ui, "candidate", "/sys/name"), Some(v("mine")));
 }
 
 #[test]
@@ -1027,17 +1146,16 @@ fn an_owner_path_without_content_before_gets_no_old() {
     ];
     s.ask(ui, Some(2), edit("running", two, false));
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.old, None);
-    let (_, new) = asked.contents();
-    assert_eq!(new, Some(v("{port: [{id: 1, name: p1}]}")));
-    let ops: Vec<DeltaOp> = asked.entries().iter().map(|e| e.0).collect();
-    assert_eq!(ops, [DeltaOp::Created]);
+    let path = "/d:ports/port[name=p1]".to_owned();
+    let entry = Some(v("{id: 1, name: p1}"));
+    let made = (DeltaOp::Created, path.clone(), None, entry.clone());
+    assert_eq!(asked.entries(), [made]);
     // the owner that takes it back gets no new content
     s.says(a, &asked, Ok(()));
     let to_b = s.asked_to(b, "apply");
     s.says(b, &to_b, Err((Code::Invalid, "no")));
     let back = s.taken_back(a, &asked);
-    assert_eq!(back.new, None);
+    assert_eq!(back.entries(), [(DeltaOp::Deleted, path, entry, None)]);
     s.says(a, &back, Ok(()));
     assert_eq!(s.ack_err(ui, 2), Code::Invalid);
 }
@@ -1051,11 +1169,9 @@ fn an_owner_path_without_content_after_gets_no_new() {
     let delete = change(EditKind::Delete, "/ports/port[name=p1]", None);
     s.ask(ui, Some(3), edit("running", vec![delete], false));
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.new, None);
-    let (old, _) = asked.contents();
-    assert_eq!(old, Some(v("{id: 1, name: p1}")));
-    let ops: Vec<DeltaOp> = asked.entries().iter().map(|e| e.0).collect();
-    assert_eq!(ops, [DeltaOp::Deleted]);
+    let path = "/d:ports/port[name=p1]".to_owned();
+    let gone = (DeltaOp::Deleted, path, Some(v("{id: 1, name: p1}")), None);
+    assert_eq!(asked.entries(), [gone]);
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 3);
 }
@@ -1075,24 +1191,40 @@ fn an_owner_whose_content_stays_gets_no_request() {
 }
 
 #[test]
-fn the_content_for_an_owner_has_the_tags_of_its_lists_and_presence_containers() {
-    let (mut s, ui) = base();
-    let a = s.taker("a", "/", APPLY, 0);
-    s.put(ui, 2, "running", "/ports/port[name=p1]", "{id: 1}");
+fn a_value_of_a_difference_has_the_tags_of_the_lists_in_it() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let a = s.plain_taker("a", "/", APPLY);
+    // the mapping above the list is there before the entry comes
+    s.put(ui, 1, "plain", "/ports/n", "1");
     let asked = s.asked_to(a, "apply");
-    let tag = |v: Option<&Value>| match v {
-        Some(Value::Tagged(tag, _)) => tag.clone(),
-        other => panic!("no tag: {other:?}"),
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 1);
+    let sub = Value::Tagged("!ydb!list:name".into(), Box::new(v("[{name: s1}]")));
+    let entry = Change {
+        kind: EditKind::Merge,
+        path: "/ports/port[name=p1]".into(),
+        payload: Some(Value::Map(vec![("sub".into(), sub)])),
     };
-    let new = asked.new.as_ref().unwrap();
-    assert_eq!(
-        tag(new.get("d:ports").and_then(|p| p.get("port"))),
-        "!ydb!list:name"
+    s.ask(ui, Some(2), edit("plain", vec![entry], false));
+    let asked = s.asked_to(a, "apply");
+    let [made] = asked.changes.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(made.path, "/ports/port[name=p1]", "{made:?}");
+    // the entry is one difference, and the list in it has its tag
+    let new = made.new.as_ref().unwrap();
+    assert!(!matches!(new, Value::Tagged(..)), "{new:?}");
+    assert!(
+        matches!(new.get("sub"), Some(Value::Tagged(tag, _)) if tag == "!ydb!list:name"),
+        "{new:?}"
     );
-    // the content without tags is the content of the datastore
-    assert!(!asked.old.as_ref().unwrap().has_tag());
+    // a leaf has no tag
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
+    s.put(ui, 3, "plain", "/sys/mtu", "9000");
+    let asked = s.asked_to(a, "apply");
+    assert!(!asked.changes[0].new.as_ref().unwrap().has_tag());
 }
 
 #[test]
@@ -1103,14 +1235,20 @@ fn a_container_without_presence_that_is_empty_is_no_content() {
     let rest = change(EditKind::Delete, "/sys/mtu", None);
     s.ask(ui, Some(2), edit("running", vec![all, rest], false));
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.new, None, "{asked:?}");
+    let ops: Vec<DeltaOp> = asked.entries().iter().map(|e| e.0).collect();
+    assert_eq!(ops, [DeltaOp::Deleted, DeltaOp::Deleted], "{asked:?}");
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
-    // and the first leaf of it has no old content
+    // and the first leaf of it is new
     s.put(ui, 3, "running", "/sys/mtu", "1400");
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.old, None, "{asked:?}");
-    assert_eq!(asked.contents().1, Some(v("{mtu: 1400}")));
+    let made = (
+        DeltaOp::Created,
+        "/d:sys/mtu".to_owned(),
+        None,
+        Some(v("1400")),
+    );
+    assert_eq!(asked.entries(), [made]);
 }
 
 #[test]
@@ -1129,8 +1267,9 @@ fn a_list_without_entries_is_no_content() {
         ),
     );
     let asked = s.asked_to(a, "apply");
-    assert_eq!(asked.new, None, "{asked:?}");
-    assert_eq!(asked.entries().len(), 1);
+    let path = "/d:ports/port[name=p1]".to_owned();
+    let gone = (DeltaOp::Deleted, path, Some(v("{name: p1}")), None);
+    assert_eq!(asked.entries(), [gone]);
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 3);
 }
@@ -1156,11 +1295,11 @@ impl Sim {
     }
 }
 
-/// The nodes of a request: the path, the old and the new content of each.
+/// The differences of a request: the path, the old and the new value of each.
 fn nodes(asked: &Asked) -> Vec<(&str, Option<Value>, Option<Value>)> {
     let plain = |v: &Option<Value>| v.as_ref().map(Value::untagged);
     let mut all = Vec::new();
-    for c in &asked.contents {
+    for c in &asked.changes {
         all.push((c.path.as_str(), plain(&c.old), plain(&c.new)));
     }
     all
@@ -1213,7 +1352,7 @@ fn an_owner_with_paths_gets_no_request_for_a_change_of_other_nodes() {
 }
 
 #[test]
-fn an_owner_of_each_entry_of_a_list_gets_the_whole_entry() {
+fn an_owner_of_each_entry_of_a_list_gets_the_differences_of_the_entries() {
     let (mut s, ui) = base();
     s.put(
         ui,
@@ -1233,15 +1372,11 @@ fn an_owner_of_each_entry_of_a_list_gets_the_whole_entry() {
     assert_eq!(
         nodes(&asked),
         [
-            (
-                "/d:ports/port[name=p1]",
-                Some(v("{id: 1, name: p1}")),
-                Some(v("{id: 10, name: p1}"))
-            ),
             ("/d:ports/port[name=p2]", Some(v("{id: 2, name: p2}")), None),
+            ("/d:ports/port[name=p1]/id", Some(v("1")), Some(v("10"))),
         ]
     );
-    // the differences of all the nodes
+    // an entry that goes is one difference, and a leaf of an entry that stays is one
     let found: Vec<_> = asked.entries().into_iter().map(|e| (e.0, e.1)).collect();
     assert!(found.contains(&(DeltaOp::Modified, "/d:ports/port[name=p1]/id".to_owned())));
     assert!(found.contains(&(DeltaOp::Deleted, "/d:ports/port[name=p2]".to_owned())));
@@ -1261,21 +1396,11 @@ fn a_change_that_the_hub_takes_back_has_each_node_the_other_way() {
     ];
     s.ask(ui, Some(2), edit("running", edits, false));
     let first = s.asked_to(a, "apply");
-    assert_eq!(first.contents.len(), 2);
+    assert_eq!(first.changes.len(), 2);
     s.says(a, &first, Ok(()));
     let asked = s.asked_to(last, "apply");
     s.says(last, &asked, Err((Code::Invalid, "no")));
-    let back = s.asked_to(a, "apply");
-    let swapped: Vec<Content> = first
-        .contents
-        .iter()
-        .map(|c| Content {
-            path: c.path.clone(),
-            old: c.new.clone(),
-            new: c.old.clone(),
-        })
-        .collect();
-    assert_eq!(back.contents, swapped);
+    let back = s.taken_back(a, &first);
     s.says(a, &back, Ok(()));
     assert_eq!(s.ack_err(ui, 2), Code::Invalid);
 }
@@ -1498,21 +1623,23 @@ fn grouped(reg: u64, path: &str, name: Option<&str>) -> Operation {
 }
 
 #[test]
-fn a_pattern_of_another_group_is_refused_and_one_of_the_same_group_is_not() {
+fn a_pattern_is_for_each_group_and_the_second_peer_of_a_group_waits() {
     let (mut s, ui) = base();
     let (a, _) = s.join("a");
     let (b, _) = s.join("b");
     s.ask(a, Some(1), grouped(1, "/ports/port[name=*]", Some("x")));
     s.ack_ok(a, 1);
+    // another group, and no group
     s.ask(b, Some(1), grouped(1, "/ports/port[name=*]", Some("y")));
-    assert_eq!(s.ack_err(b, 1), Code::Denied);
+    s.ack_ok(b, 1);
     s.ask(ui, Some(1), grouped(1, "/ports/port[name=*]", None));
-    assert_eq!(s.ack_err(ui, 1), Code::Denied);
+    s.ack_ok(ui, 1);
     // the same group, and a more exact path of another group
-    s.ask(b, Some(2), grouped(2, "/ports/port[name=*]", Some("x")));
+    let (c, _) = s.join("c");
+    s.ask(c, Some(2), grouped(2, "/ports/port[name=*]", Some("x")));
     // the second peer of the group waits, and the hub tells it
     assert!(matches!(
-        s.take(b),
+        s.take(c),
         Message::Notify {
             reg: 2,
             notice: Notice::Owner {
@@ -1521,41 +1648,10 @@ fn a_pattern_of_another_group_is_refused_and_one_of_the_same_group_is_not() {
             }
         }
     ));
-    s.ack_ok(b, 2);
-    s.ask(ui, Some(2), grouped(2, "/ports/port[name=p1]", None));
-    s.ack_ok(ui, 2);
-    s.ask(ui, Some(3), grouped(3, "/ports/port[name=*]/id", Some("y")));
-    s.ack_ok(ui, 3);
-}
-
-#[test]
-fn a_change_goes_to_the_owner_of_the_node_and_not_to_an_owner_above() {
-    let (mut s, ui) = base();
-    let sys = s.taker("sys", "/sys", APPLY, 0);
-    let mtu = s.taker("mtu", "/sys/mtu", APPLY, 0);
-    // the leaf has a more exact owner: the owner of the container is not asked
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
-    let asked = s.asked_to(mtu, "apply");
-    assert_eq!(
-        nodes(&asked),
-        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
-    );
-    s.none(sys);
-    s.says(mtu, &asked, Ok(()));
-    s.ack_ok(ui, 2);
-    // a change of the two parts: each owner gets its part
-    s.put(ui, 3, "running", "/sys", "{name: r9, mtu: 1400}");
-    let to_sys = s.asked_to(sys, "apply");
-    let to_mtu = s.asked_to(mtu, "apply");
-    let (old, new) = to_sys.contents();
-    assert!(old.is_none_or(|o| o.get("mtu").is_none()), "{to_sys:?}");
-    assert_eq!(new, Some(v("{name: r9}")), "{to_sys:?}");
-    assert_eq!(
-        nodes(&to_mtu),
-        [("/d:sys/mtu", Some(v("9000")), Some(v("1400")))]
-    );
-    s.says(sys, &to_sys, Ok(()));
-    s.says(mtu, &to_mtu, Ok(()));
+    s.ack_ok(c, 2);
+    s.ask(ui, Some(4), grouped(4, "/ports/port[name=p1]", None));
+    s.ack_ok(ui, 4);
+    s.ask(ui, Some(3), grouped(3, "/ports/port[name=*]/id", Some("z")));
     s.ack_ok(ui, 3);
 }
 
@@ -1635,10 +1731,10 @@ fn without_a_schema_an_owner_that_applies_gets_the_change_of_another_peer() {
     s.put(ui, 3, "plain", "/sys/mtu", "9000");
     let asked = s.asked_to(a, "apply");
     assert_eq!((asked.reg, asked.datastore.as_str()), (1, "plain"));
-    assert_eq!(asked.path, "/sys");
-    let (old, new) = asked.contents();
-    assert_eq!(old, Some(v("{mtu: 1500, name: r1}")));
-    assert_eq!(new, Some(v("{mtu: 9000, name: r1}")));
+    assert_eq!(
+        nodes(&asked),
+        [("/sys/mtu", Some(v("1500")), Some(v("9000")))]
+    );
     // the datastore changes after the answer
     s.none(ui);
     assert_eq!(s.now_at(a, "plain", "/sys/mtu"), Some(v("1500")));
@@ -1686,10 +1782,12 @@ fn without_a_schema_a_change_above_the_path_of_an_owner_goes_to_it() {
     );
     // each owner gets its nodes: the pattern gives the node that it matches
     let (first, second) = (s.asked_to(a, "apply"), s.asked_to(ports, "apply"));
-    assert_eq!(first.path, "/sys");
-    assert_eq!(first.contents(), (None, Some(v("mtu: 9000"))));
-    assert_eq!(second.path, "/ports/p1");
-    assert_eq!(second.contents(), (None, Some(v("speed: 10"))));
+    // without a schema a mapping is a node, and one that comes is one entry
+    assert_eq!(nodes(&first), [("/sys", None, Some(v("{mtu: 9000}")))]);
+    assert_eq!(
+        nodes(&second),
+        [("/ports/p1", None, Some(v("{speed: 10}")))]
+    );
     s.says(a, &first, Ok(()));
     s.says(ports, &second, Ok(()));
     s.ack_ok(ui, 3);
@@ -1698,7 +1796,7 @@ fn without_a_schema_a_change_above_the_path_of_an_owner_goes_to_it() {
 }
 
 #[test]
-fn a_registration_that_waits_takes_no_part_out_of_the_content_of_another_owner() {
+fn a_registration_that_waits_gets_no_request() {
     let (mut s, ui) = base();
     let a = s.taker("a", "/sys", APPLY, 0);
     // `g1` is the active peer of the group, and `g2` waits at a path that `g1` does not have
@@ -1717,59 +1815,32 @@ fn a_registration_that_waits_takes_no_part_out_of_the_content_of_another_owner()
     assert!(matches!(s.take(g2), Message::Notify { .. }));
     s.ack_ok(g2, 1);
     s.put(ui, 2, "running", "/sys/mtu", "9000");
-    // no owner examines the node for the peer that waits, so `a` has it
+    // the peer that waits gets no request, and `a` has the node
     let asked = s.asked_to(a, "apply");
-    assert_eq!(
-        nodes(&asked),
-        [(
-            "/d:sys",
-            Some(v("{mtu: 1500, name: r1}")),
-            Some(v("{mtu: 9000, name: r1}"))
-        )]
-    );
-    s.says(a, &asked, Ok(()));
-    s.ack_ok(ui, 2);
-}
-
-#[test]
-fn an_owner_without_check_and_apply_takes_no_part_out_of_the_content_of_another_owner() {
-    let (mut s, ui) = base();
-    let a = s.taker("a", "/sys", APPLY, 0);
-    // `b` has a more exact path, but it does not examine and does not apply
-    let _b = s.taker("b", "/sys/mtu", &[Handle::Call], 0);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
-    let asked = s.asked_to(a, "apply");
-    assert_eq!(
-        nodes(&asked),
-        [(
-            "/d:sys",
-            Some(v("{mtu: 1500, name: r1}")),
-            Some(v("{mtu: 9000, name: r1}"))
-        )]
-    );
-    s.says(a, &asked, Ok(()));
-    s.ack_ok(ui, 2);
-}
-
-#[test]
-fn an_owner_that_examines_takes_its_part_out_of_the_content_of_another_owner() {
-    let (mut s, ui) = base();
-    let a = s.taker("a", "/sys", APPLY, 0);
-    let b = s.taker("b", "/sys/mtu", &[Handle::Check], 0);
-    s.put(ui, 2, "running", "/sys", "{name: r2, mtu: 9000}");
-    let asked = s.asked_to(b, "check");
     assert_eq!(
         nodes(&asked),
         [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
     );
-    s.says(b, &asked, Ok(()));
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+    s.none(g2);
+}
+
+#[test]
+fn an_owner_without_check_and_apply_gets_no_request() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/sys", APPLY, 0);
+    // `b` has a more exact path, but it does not examine and does not apply
+    let b = s.taker("b", "/sys/mtu", &[Handle::Call], 0);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
     let asked = s.asked_to(a, "apply");
     assert_eq!(
         nodes(&asked),
-        [("/d:sys", Some(v("{name: r1}")), Some(v("{name: r2}")))]
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
     );
     s.says(a, &asked, Ok(()));
     s.ack_ok(ui, 2);
+    s.none(b);
 }
 
 #[test]
@@ -1802,4 +1873,251 @@ fn a_path_that_the_hub_cannot_find_in_a_content_is_refused_for_check_and_apply()
     // a member of a mapping inside `anydata` is found
     s.ask(a, Some(3), owner(3, "running", "/extra/blob/x", APPLY));
     s.ack_ok(a, 3);
+}
+
+/// `a` applies at `/sys`, and `b` at `/sys/mtu`, which is below it.
+fn upper_and_lower(upper: i64, lower: i64) -> (Sim, u64, u64, u64) {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/sys", APPLY, upper);
+    let b = s.taker("b", "/sys/mtu", APPLY, lower);
+    (s, ui, a, b)
+}
+
+/// The owner `c` gets `apply` and answers `ok`.
+#[track_caller]
+fn applies(s: &mut Sim, c: u64) -> Asked {
+    let asked = s.asked_to(c, "apply");
+    s.says(c, &asked, Ok(()));
+    asked
+}
+
+#[test]
+fn each_owner_whose_path_has_the_node_gets_the_change() {
+    let (mut s, ui, a, b) = upper_and_lower(0, 0);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    // the upper owner gets the difference of the lower owner too
+    let to_a = applies(&mut s, a);
+    assert_eq!(
+        nodes(&to_a),
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
+    );
+    let to_b = applies(&mut s, b);
+    assert_eq!(
+        nodes(&to_b),
+        [("/d:sys/mtu", Some(v("1500")), Some(v("9000")))]
+    );
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn an_owner_whose_path_has_no_node_that_changes_gets_no_request() {
+    let (mut s, ui, a, b) = upper_and_lower(0, 0);
+    s.put(ui, 2, "running", "/sys/name", "r2");
+    applies(&mut s, a);
+    s.ack_ok(ui, 2);
+    s.none(b);
+}
+
+#[test]
+fn the_owners_that_only_remove_get_apply_from_the_lowest_priority() {
+    let (mut s, ui, a, b) = upper_and_lower(10, 5);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    // a write: the highest priority first
+    applies(&mut s, a);
+    applies(&mut s, b);
+    s.ack_ok(ui, 2);
+    let gone = vec![change(EditKind::Delete, "/sys/mtu", None)];
+    s.ask(ui, Some(3), edit("running", gone, false));
+    // a removal: the lowest priority first
+    s.none(a);
+    let to_b = applies(&mut s, b);
+    assert_eq!(nodes(&to_b), [("/d:sys/mtu", Some(v("9000")), None)]);
+    let to_a = applies(&mut s, a);
+    assert_eq!(nodes(&to_a), [("/d:sys/mtu", Some(v("9000")), None)]);
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn an_owner_that_writes_and_removes_in_one_change_has_the_order_of_a_write() {
+    let (mut s, ui, a, b) = upper_and_lower(5, 8);
+    // `a` gets a new name and loses the MTU. `b` only loses the MTU.
+    let both = vec![
+        merge("/sys/name", "r2"),
+        change(EditKind::Delete, "/sys/mtu", None),
+    ];
+    s.ask(ui, Some(2), edit("running", both, false));
+    // the keys are 5 for `a` and -8 for `b`
+    s.none(b);
+    applies(&mut s, a);
+    applies(&mut s, b);
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn with_a_priority_below_zero_the_owners_that_remove_are_before_the_owners_that_write() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/sys/name", APPLY, -3);
+    let b = s.taker("b", "/sys/mtu", APPLY, -5);
+    let both = vec![
+        merge("/sys/name", "r2"),
+        change(EditKind::Delete, "/sys/mtu", None),
+    ];
+    s.ask(ui, Some(2), edit("running", both, false));
+    // the keys are -3 for `a`, which writes, and 5 for `b`, which removes
+    s.none(a);
+    applies(&mut s, b);
+    applies(&mut s, a);
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn owners_that_remove_with_the_same_priority_get_apply_at_the_same_time() {
+    let (mut s, ui, a, b) = upper_and_lower(4, 4);
+    let gone = vec![change(EditKind::Delete, "/sys/mtu", None)];
+    s.ask(ui, Some(2), edit("running", gone, false));
+    let to_a = s.asked_to(a, "apply");
+    let to_b = s.asked_to(b, "apply");
+    s.says(a, &to_a, Ok(()));
+    s.says(b, &to_b, Ok(()));
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn the_hub_takes_a_removal_back_in_the_opposite_order_of_the_requests() {
+    let (mut s, ui) = base();
+    let low = s.taker("low", "/sys/mtu", APPLY, 1);
+    let mid = s.taker("mid", "/sys/name", APPLY, 2);
+    let high = s.taker("high", "/sys", APPLY, 3);
+    let gone = vec![
+        change(EditKind::Delete, "/sys/mtu", None),
+        change(EditKind::Delete, "/sys/name", None),
+    ];
+    s.ask(ui, Some(2), edit("running", gone, false));
+    applies(&mut s, low);
+    applies(&mut s, mid);
+    let refused = s.asked_to(high, "apply");
+    s.says(high, &refused, Err((Code::Denied, "no")));
+    // `mid` got the request after `low`, so it takes the change back first
+    s.none(low);
+    let back = applies(&mut s, mid);
+    assert_eq!(nodes(&back), [("/d:sys/name", None, Some(v("r1")))]);
+    applies(&mut s, low);
+    assert_eq!(s.ack_err(ui, 2), Code::Denied);
+}
+
+#[test]
+fn without_a_schema_an_empty_mapping_that_goes_away_is_a_removal() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    s.put(ui, 1, "plain", "/a", "{b: {}, c: 1}");
+    s.ack_ok(ui, 1);
+    let (low, _) = s.join("low");
+    let (high, _) = s.join("high");
+    for (c, path, priority) in [(low, "/a/b", 1), (high, "/a", 2)] {
+        let mut op = owner(1, "plain", path, APPLY);
+        if let Operation::Register { priority: p, .. } = &mut op {
+            *p = priority;
+        }
+        s.ask(c, Some(1), op);
+        s.ack_ok(c, 1);
+    }
+    let gone = vec![change(EditKind::Delete, "/a/b", None)];
+    s.ask(ui, Some(2), edit("plain", gone, false));
+    s.none(high);
+    applies(&mut s, low);
+    applies(&mut s, high);
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn owners_of_different_groups_at_one_path_each_get_the_change() {
+    let (mut s, ui) = base();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.ask(a, Some(1), grouped(1, "/sys", Some("x")));
+    s.ack_ok(a, 1);
+    s.ask(b, Some(1), grouped(1, "/sys", Some("y")));
+    s.ack_ok(b, 1);
+    s.put(ui, 2, "running", "/sys/mtu", "9000");
+    let to_a = s.asked_to(a, "apply");
+    let to_b = s.asked_to(b, "apply");
+    assert_eq!(nodes(&to_a), nodes(&to_b));
+    s.says(a, &to_a, Ok(()));
+    s.says(b, &to_b, Ok(()));
+    s.ack_ok(ui, 2);
+}
+
+#[test]
+fn without_a_schema_a_path_is_open_if_one_of_its_owners_applies() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.ask(a, Some(1), owner(1, "plain", "/svc", &[]));
+    s.ack_ok(a, 1);
+    // only `a` writes the path
+    s.put(ui, 1, "plain", "/svc/x", "1");
+    assert_eq!(s.ack_err(ui, 1), Code::NotOwner);
+    s.ask(b, Some(1), owner(1, "plain", "/svc", APPLY));
+    s.ack_ok(b, 1);
+    s.put(ui, 2, "plain", "/svc/x", "1");
+    applies(&mut s, b);
+    s.ack_ok(ui, 2);
+    s.none(a);
+}
+
+/// A measurement, not a check: the time of one change of a large datastore with many
+/// owners. Run it with `cargo test --release -p ydb --lib -- --ignored --nocapture
+/// the_time_of_a_change`.
+#[test]
+#[ignore = "a measurement"]
+fn the_time_of_a_change_of_a_large_datastore() {
+    const PORTS: usize = 1_000;
+    const OWNERS: usize = 20;
+    const CHANGES: u64 = 20;
+    // the time is that of the hub, without the comparison of the tests
+    super::super::txn::former::OFF.with(|off| off.set(true));
+    // one datastore: a datastore that follows `running` adds its own cost to each change
+    let mut s = sim_with(|cfg| {
+        cfg.txn_timeout_ms = 60_000;
+        cfg.datastores.retain(|d| d.name == "running");
+    });
+    let (ui, _) = s.join("ui");
+    let mut ports = String::from("{port: [");
+    for n in 0..PORTS {
+        ports.push_str(&format!("{{name: p{n}, id: {n}}},"));
+    }
+    ports.push_str("]}");
+    s.put(ui, 2, "running", "/ports", &ports);
+    s.ack_ok(ui, 2);
+    let mut owners = vec![s.taker("all", "/ports/port[name=*]", APPLY, 0)];
+    for n in 1..OWNERS {
+        let path = format!("/ports/port[name=p{n}]");
+        owners.push(s.taker(&format!("o{n}"), &path, APPLY, 0));
+    }
+    let start = std::time::Instant::now();
+    for n in 0..CHANGES {
+        // the entry p1 has two owners, and each other entry has one
+        let path = format!("/ports/port[name=p{}]/id", n % 2 + 1);
+        s.put(ui, 10 + n, "running", &path, &format!("{}", 90_000 + n));
+        for &c in &owners {
+            while let Some(m) = s.inbox.get_mut(&c).and_then(|q| q.pop_front()) {
+                let Message::Request { id, from, .. } = m else {
+                    continue;
+                };
+                let reply = Reply {
+                    id: id.unwrap(),
+                    result: Ok(None),
+                    detail: None,
+                    stale: Vec::new(),
+                    version: None,
+                    unrefreshed: Vec::new(),
+                };
+                s.send(c, &Message::Reply { to: from, reply });
+            }
+        }
+        s.ack_ok(ui, 10 + n);
+    }
+    let each = start.elapsed() / u32::try_from(CHANGES).unwrap();
+    println!("{PORTS} ports, {OWNERS} owners: {each:?} for one change");
 }

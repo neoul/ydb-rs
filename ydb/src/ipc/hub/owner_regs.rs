@@ -71,15 +71,12 @@ pub(crate) struct OwnerReg {
     pub(crate) seq: u64,
 }
 
-/// The rank of an owner registration between those with the same path: it does not wait,
-/// and it came first.
-type Rank = (bool, std::cmp::Reverse<u64>);
+/// The rank of an owner registration for the peer of a write. A path can have owners of
+/// more than one group, and each of them writes it (docs/write-rule-design.md). So of the
+/// registrations that do not wait, one of the peer is before the others.
+type Mine = (bool, bool, std::cmp::Reverse<u64>);
 
 impl OwnerReg {
-    fn rank(&self) -> Rank {
-        (!self.waits, std::cmp::Reverse(self.seq))
-    }
-
     /// The path of a registration with one path and without a pattern.
     pub(crate) fn fixed(&self) -> Option<Vec<String>> {
         let [one] = &self.paths[..] else {
@@ -125,7 +122,7 @@ pub(crate) struct Zones {
     /// The paths without a pattern, as a tree.
     nodes: Vec<ZNode>,
     /// The paths with a pattern: the rank of the registration, and if it is of the peer.
-    patterns: Vec<(Vec<Pat>, Rank, bool)>,
+    patterns: Vec<(Vec<Pat>, Mine, bool)>,
     /// A path without an owner is of each peer. Without it, such a path is of no peer.
     open: bool,
 }
@@ -138,7 +135,7 @@ struct ZNode {
     /// The nodes one level below, by [`bucket`].
     kids: HashMap<String, Vec<usize>>,
     /// The owner registration that owns this path: its rank, and if it is of the peer.
-    best: Option<(Rank, bool)>,
+    best: Option<(Mine, bool)>,
     /// A path below this one has an owner that is the peer, or is not.
     own_below: bool,
     other_below: bool,
@@ -155,8 +152,8 @@ impl Zones {
     /// Who owns the data at `path` and below it (docs/write-ownership-design.md).
     pub(crate) fn zone(&self, path: &[String]) -> Zone {
         // the most exact owner at the path or above it
-        let mut best: Option<(Exact, Rank, bool)> = None;
-        let mut take = |found: (Exact, Rank, bool)| {
+        let mut best: Option<(Exact, Mine, bool)> = None;
+        let mut take = |found: (Exact, Mine, bool)| {
             if best
                 .as_ref()
                 .is_none_or(|b| (&found.0, found.1) > (&b.0, b.1))
@@ -259,14 +256,17 @@ impl OwnerRegs {
         gone
     }
 
-    /// The owner registration that owns `path`: the one with the most exact path at it or
-    /// above it. Of the registrations of one group with that path, it is the one that
-    /// does not wait.
-    pub(crate) fn owner(&self, datastore: &str, path: &[String]) -> Option<&OwnerReg> {
+    /// The owner registrations that own `path`: those with the most exact path at it or
+    /// above it. Owners of different groups can have one path (docs/write-rule-design.md).
+    /// Some of them can wait.
+    pub(crate) fn owners(&self, datastore: &str, path: &[String]) -> Vec<&OwnerReg> {
         let of = self.list.iter().filter(|c| c.datastore == datastore);
-        let all = of.filter_map(|c| Some((c.exact(path)?, c)));
-        all.max_by(|a, b| (&a.0, a.1.rank()).cmp(&(&b.0, b.1.rank())))
-            .map(|found| found.1)
+        let all: Vec<(Exact, &OwnerReg)> = of.filter_map(|c| Some((c.exact(path)?, c))).collect();
+        let Some(most) = all.iter().map(|found| &found.0).max().cloned() else {
+            return Vec::new();
+        };
+        let owners = all.into_iter().filter(|found| found.0 == most);
+        owners.map(|found| found.1).collect()
     }
 
     /// The owner registration that gets a `call` at `path`: of those that have `call`, the
@@ -316,6 +316,7 @@ impl OwnerRegs {
             // peer: its nodes are not closed for `peer`.
             let takes = open && (c.checks || c.applies);
             let mine = (c.peer == peer && !c.waits) || takes;
+            let rank: Mine = (!c.waits, mine, std::cmp::Reverse(c.seq));
             for pattern in &c.paths {
                 let levels: Option<Vec<&String>> = pattern
                     .iter()
@@ -325,7 +326,7 @@ impl OwnerRegs {
                     })
                     .collect();
                 let Some(levels) = levels else {
-                    zones.patterns.push((pattern.clone(), c.rank(), mine));
+                    zones.patterns.push((pattern.clone(), rank, mine));
                     continue;
                 };
                 let mut at = 0;
@@ -346,9 +347,9 @@ impl OwnerRegs {
                     };
                 }
                 // of the registrations of one group, the one that does not wait
-                let better = zones.nodes[at].best.is_none_or(|(rank, _)| c.rank() > rank);
+                let better = zones.nodes[at].best.is_none_or(|(best, _)| rank > best);
                 if better {
-                    zones.nodes[at].best = Some((c.rank(), mine));
+                    zones.nodes[at].best = Some((rank, mine));
                 }
             }
         }
@@ -436,8 +437,19 @@ mod tests {
         assert!(names(&c, "running", "/a/b").is_empty());
     }
 
+    /// The peers that own `path` and do not wait.
+    fn owners<'a>(c: &'a OwnerRegs, path: &str) -> Vec<&'a str> {
+        let all = c.owners("main", &p(path));
+        let active = all.into_iter().filter(|c| !c.waits);
+        active.map(|c| c.peer.as_str()).collect()
+    }
+
     fn owner<'a>(c: &'a OwnerRegs, path: &str) -> Option<&'a str> {
-        c.owner("main", &p(path)).map(|c| c.peer.as_str())
+        match owners(c, path)[..] {
+            [] => None,
+            [one] => Some(one),
+            _ => panic!("more than one owner"),
+        }
     }
 
     #[test]
@@ -450,7 +462,7 @@ mod tests {
         assert_eq!(owner(&c, "/x"), None);
         assert_eq!(owner(&c, "/c/1"), None);
         assert_eq!(owner(&c, "/c/1/e"), None);
-        assert!(c.owner("other", &p("/a/b")).is_none());
+        assert!(c.owners("other", &p("/a/b")).is_empty());
     }
 
     #[test]
@@ -478,8 +490,20 @@ mod tests {
         c.list[1].waits = true;
         assert_eq!(owner(&c, "/a"), Some("p1"), "the priority does not choose");
         assert!(c.remove("p1", 1).is_some());
-        assert_eq!(owner(&c, "/a"), Some("p2"));
-        assert!(c.owner("main", &p("/a")).unwrap().waits);
+        // a path that only a peer that waits has is of no peer
+        assert_eq!(owner(&c, "/a"), None);
+        assert!(c.owners("main", &p("/a"))[0].waits);
+    }
+
+    #[test]
+    fn each_registration_with_the_most_exact_path_owns_a_node() {
+        let mut c = OwnerRegs::default();
+        add(&mut c, "p1", "/a", 0);
+        add(&mut c, "p2", "/a", 0);
+        add(&mut c, "p3", "/a/b", 0);
+        assert_eq!(owners(&c, "/a/x"), ["p1", "p2"]);
+        assert_eq!(owners(&c, "/a/b/c"), ["p3"]);
+        assert!(owners(&c, "/x").is_empty());
     }
 
     #[test]

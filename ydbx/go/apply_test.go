@@ -20,6 +20,8 @@ type applier struct {
 	slow   atomic.Int64 // the time before each answer, in ms
 	mu     sync.Mutex
 	got    []ydbx.Event
+	// the trees of each event: nil if the peer has none
+	trees []*ydbx.Trees
 }
 
 func own(t *testing.T, h *hub, name string, priority int64, handles ...ydbx.Handle) *applier {
@@ -31,9 +33,16 @@ func own(t *testing.T, h *hub, name string, priority int64, handles ...ydbx.Hand
 func ownAt(t *testing.T, h *hub, name string, paths []string, priority int64,
 	handles ...ydbx.Handle) *applier {
 	t.Helper()
+	return ownWith(t, h, name, ydbx.Registration{
+		Owner: true, Handles: handles, Priority: priority, MorePaths: paths[1:]}, paths[0])
+}
+
+// ownWith is an owner of path with registration.
+func ownWith(t *testing.T, h *hub, name string, registration ydbx.Registration,
+	path string) *applier {
+	t.Helper()
 	a := &applier{peer: h.peer(t, name)}
-	reg, err := a.peer.Register("running", paths[0], ydbx.Registration{
-		Owner: true, Handles: handles, Priority: priority, MorePaths: paths[1:]})
+	reg, err := a.peer.Register("running", path, registration)
 	ok(t, err)
 	a.reg = reg
 	go func() {
@@ -42,6 +51,10 @@ func ownAt(t *testing.T, h *hub, name string, paths []string, priority int64,
 				continue
 			}
 			time.Sleep(time.Duration(a.slow.Load()) * time.Millisecond)
+			var trees *ydbx.Trees
+			if found, err := a.peer.Trees(e); err == nil {
+				trees = &found
+			}
 			if a.refuse.Load() {
 				_ = a.peer.RespondError(e, "invalid", "no such host")
 			} else {
@@ -49,6 +62,7 @@ func ownAt(t *testing.T, h *hub, name string, paths []string, priority int64,
 			}
 			a.mu.Lock()
 			a.got = append(a.got, e)
+			a.trees = append(a.trees, trees)
 			a.mu.Unlock()
 		}
 	}()
@@ -78,6 +92,25 @@ func (a *applier) last(t *testing.T) ydbx.Event {
 	return a.got[len(a.got)-1]
 }
 
+// lastTrees gives the trees of the last event: the tree before and the tree after, and
+// "(none)" for a tree that is not there.
+func (a *applier) lastTrees(t *testing.T) (string, string) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.trees) == 0 || a.trees[len(a.trees)-1] == nil {
+		t.Fatal("the owner got no trees")
+	}
+	text := func(yaml string, has bool) string {
+		if !has {
+			return "(none)"
+		}
+		return yaml
+	}
+	trees := a.trees[len(a.trees)-1]
+	return text(trees.Old, trees.HasOld), text(trees.New, trees.HasNew)
+}
+
 func host(t *testing.T, ui *ydbx.Peer) string {
 	t.Helper()
 	c, err := ui.Get("running", "/sys/host")
@@ -85,7 +118,7 @@ func host(t *testing.T, ui *ydbx.Peer) string {
 	return strings.TrimSpace(c.YAML)
 }
 
-func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
+func TestAnApplierGetsTheDifferencesAndTheTwoTreesOfItsPath(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
 	a := own(t, h, "a", 0, ydbx.HandleApply)
@@ -95,10 +128,15 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		e.Path != "/sys" || e.Timeout <= 0 || e.From == "" || len(e.Changes) != 1 {
 		t.Fatalf("%+v", e)
 	}
-	// the path had no content before
-	if e.Contents[0].HasOld || e.Contents[0].Old != "" || !e.Contents[0].HasNew || strings.TrimSpace(e.Contents[0].New) != "host: r1" {
-		t.Fatalf("%+v", e)
+	// the path had no data before, and the tree starts at the root
+	if old, now := a.lastTrees(t); e.Back || old != "(none)" || now != "sys:\n  host: r1\n" {
+		t.Fatalf("%q %q", old, now)
 	}
+	// an event that has its answer has no trees
+	_, err := a.peer.Trees(e)
+	refused(t, err, ydbx.ErrInvalid, "")
+	_, err = a.peer.Trees(ydbx.Event{Kind: ydbx.Called})
+	refused(t, err, ydbx.ErrInvalid, "")
 	d := e.Changes[0]
 	if d.Op != ydbx.DeltaCreated || d.Path != "/s:sys/host" || d.HasOld || !d.HasNew ||
 		strings.TrimSpace(d.New) != "r1" {
@@ -110,9 +148,8 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		strings.TrimSpace(d.New) != "r2" {
 		t.Fatalf("%+v", d)
 	}
-	e = a.last(t)
-	if strings.TrimSpace(e.Contents[0].Old) != "host: r1" || strings.TrimSpace(e.Contents[0].New) != "host: r2" {
-		t.Fatalf("%+v", e)
+	if old, now := a.lastTrees(t); old != "sys:\n  host: r1\n" || now != "sys:\n  host: r2\n" {
+		t.Fatalf("%q %q", old, now)
 	}
 	ok(t, ui.Remove("running", "/sys/host"))
 	d = a.last(t).Changes[0]
@@ -120,8 +157,19 @@ func TestAnApplierGetsTheOldAndTheNewContentAndTheirDifferences(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	// and it has none after
-	if e = a.last(t); !e.Contents[0].HasOld || e.Contents[0].HasNew || e.Contents[0].New != "" {
-		t.Fatalf("%+v", e)
+	if old, now := a.lastTrees(t); old != "sys:\n  host: r2\n" || now != "(none)" {
+		t.Fatalf("%q %q", old, now)
+	}
+}
+
+func TestAnOwnerWithoutTheDataOfItsPathGetsNoTrees(t *testing.T) {
+	h := startHub(t)
+	ui := h.peer(t, "ui")
+	a := ownWith(t, h, "a", ydbx.Registration{
+		Owner: true, Handles: []ydbx.Handle{ydbx.HandleApply}, NoLocal: true}, "/sys")
+	ok(t, ui.Merge("running", "/sys/host", "r1"))
+	if e := a.last(t); len(e.Changes) != 1 || a.trees[0] != nil {
+		t.Fatalf("%+v %+v", e, a.trees[0])
 	}
 }
 
@@ -136,7 +184,7 @@ func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.
 	if !strings.Contains(e.Message, "no such host") {
 		t.Fatalf("%+v", e)
 	}
-	// a second apply, with the two contents the other way
+	// a second apply, with the differences and the two trees the other way
 	for end := time.Now().Add(5 * time.Second); a.count(ydbx.Applied) < 3; {
 		if time.Now().After(end) {
 			t.Fatal("no second apply")
@@ -144,8 +192,9 @@ func TestAnErrorOfAnApplierIsTheErrorOfTheEditAndTheOthersTakeItBack(t *testing.
 		time.Sleep(10 * time.Millisecond)
 	}
 	back := a.last(t)
-	if strings.TrimSpace(back.Contents[0].Old) != "r3" || strings.TrimSpace(back.Contents[0].New) != "r2" {
-		t.Fatalf("%+v", back)
+	if old, now := a.lastTrees(t); !back.Back || old != "sys:\n  host: r3\n" ||
+		now != "sys:\n  host: r2\n" {
+		t.Fatalf("%+v %q %q", back, old, now)
 	}
 	d := back.Changes[0]
 	if d.Op != ydbx.DeltaModified || strings.TrimSpace(d.Old) != "r3" ||
@@ -162,14 +211,14 @@ func TestAnOwnerWithPathsGetsOnlyTheNodesThatChange(t *testing.T) {
 	ui := h.peer(t, "ui")
 	two := ownAt(t, h, "two", []string{"/sys/host", "/sys/note"}, 0, ydbx.HandleApply)
 	ok(t, ui.Merge("running", "/sys", "{host: r1, note: n1}"))
-	c := two.last(t).Contents
+	c := two.last(t).Changes
 	if len(c) != 2 || c[0].Path != "/s:sys/host" || c[0].HasOld ||
 		strings.TrimSpace(c[0].New) != "r1" || c[1].Path != "/s:sys/note" ||
 		strings.TrimSpace(c[1].New) != "n1" {
 		t.Fatalf("%+v", c)
 	}
 	ok(t, ui.Merge("running", "/sys/note", "n2"))
-	c = two.last(t).Contents
+	c = two.last(t).Changes
 	if two.count(ydbx.Applied) != 2 || len(c) != 1 || c[0].Path != "/s:sys/note" ||
 		strings.TrimSpace(c[0].Old) != "n1" || strings.TrimSpace(c[0].New) != "n2" {
 		t.Fatalf("%+v", c)
@@ -182,7 +231,7 @@ func TestAnOwnerWithPathsGetsOnlyTheNodesThatChange(t *testing.T) {
 	ok(t, two.peer.Unregister(two.reg))
 	each := ownAt(t, h, "each", []string{"/sys/*"}, 0, ydbx.HandleApply)
 	ok(t, ui.Merge("running", "/sys", "{host: r3, note: n3}"))
-	c = each.last(t).Contents
+	c = each.last(t).Changes
 	if len(c) != 2 || c[0].Path != "/s:sys/host" || strings.TrimSpace(c[0].Old) != "r1" ||
 		strings.TrimSpace(c[0].New) != "r3" || c[1].Path != "/s:sys/note" ||
 		strings.TrimSpace(c[1].New) != "n3" {
@@ -203,11 +252,13 @@ func TestAnOwnerThatExaminesEndsTheEditBeforeAnApply(t *testing.T) {
 	}
 	c.refuse.Store(false)
 	ok(t, ui.Merge("running", "/sys", both))
-	// each owner gets the content of its own path
+	// each owner gets the data of its own path
+	_, note := c.lastTrees(t)
+	_, name := a.lastTrees(t)
 	if c.count(ydbx.Checked) != 2 || c.count(ydbx.Applied) != 0 ||
-		a.count(ydbx.Applied) != 1 || strings.TrimSpace(c.last(t).Contents[0].New) != "n1" ||
-		strings.TrimSpace(a.last(t).Contents[0].New) != "r1" {
-		t.Fatalf("%+v %+v", c.last(t), a.last(t))
+		a.count(ydbx.Applied) != 1 || note != "sys:\n  note: n1\n" ||
+		name != "sys:\n  host: r1\n" {
+		t.Fatalf("%+v %+v %q %q", c.last(t), a.last(t), note, name)
 	}
 }
 

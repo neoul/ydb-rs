@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::delta::{deltas, remove_at, value_at, Delta, DeltaOp};
+use super::delta::{deltas, plain_deltas, value_at, Delta, DeltaOp};
 use crate::ipc::hub::path::{parse_path, to_string};
 use crate::ipc::hub::store::{Backend, Entry, TreeStore};
 use crate::ipc::hub::tags::with_schema_tags;
@@ -427,37 +427,46 @@ fn an_entry_of_a_list_that_is_the_whole_content_is_one_entry() {
 }
 
 #[test]
-fn a_value_is_removed_from_the_content_at_its_path() {
-    let schema = schema();
-    let all = content(
-        &schema,
-        &[
-            merge("/sys", "{name: r1, tag: [a, b]}"),
-            merge("/ports/port[name=p1]", "{id: 1}"),
-            merge("/ports/port[name=p2]", "{id: 2}"),
-        ],
-    );
-    let without = |path: &str| {
-        let mut left = all.clone();
-        remove_at(&mut left, &Path::parse(path).unwrap());
-        left
+fn without_a_schema_a_mapping_that_comes_or_goes_is_one_entry() {
+    let at = Path::parse("/a").unwrap();
+    let list = |old: &str, new: &str| {
+        let all = plain_deltas(&at, Some(&v(old)), Some(&v(new)));
+        let entry = |d: &Delta| (d.op, to_string(&d.path), d.old.clone(), d.new.clone());
+        all.iter().map(entry).collect::<Vec<_>>()
     };
-    let at = |v: &Value, path: &str| value_at(v, &Path::parse(path).unwrap()).map(Value::untagged);
-    // a leaf, an entry of a list and a value of a leaf-list
-    let left = without("/d:sys/name");
-    assert_eq!(at(&left, "/d:sys"), Some(v("{tag: [a, b]}")));
-    let left = without("/d:ports/port[name=p1]");
-    assert_eq!(at(&left, "/d:ports/port[name=p1]"), None);
-    assert_eq!(at(&left, "/d:ports/port[name=p2]/id"), Some(v("2")));
-    let left = without("/d:sys/tag[.=a]");
-    assert_eq!(at(&left, "/d:sys/tag"), Some(v("[b]")));
-    // a node that the content does not have, and the root: nothing changes
-    for path in [
-        "/d:sys/mtu",
-        "/d:ports/port[name=p9]/id",
-        "/d:sys/name/deeper",
-        "/",
-    ] {
-        assert_eq!(without(path), all, "{path}");
-    }
+    let (deleted, created) = (DeltaOp::Deleted, DeltaOp::Created);
+    // the mapping goes: one entry at the mapping, with its value
+    let gone = list("{b: {c: 1, d: {e: 2}}, x: 1}", "{x: 1}");
+    let b = v("{c: 1, d: {e: 2}}");
+    assert_eq!(gone, [(deleted, "/a/b".into(), Some(b.clone()), None)]);
+    // the mapping comes
+    let made = list("{x: 1}", "{b: {c: 1, d: {e: 2}}, x: 1}");
+    assert_eq!(made, [(created, "/a/b".into(), None, Some(b))]);
+    // a mapping without members comes and goes in the same way
+    let empty = list("{b: {}, x: 1}", "{x: 1}");
+    assert_eq!(empty, [(deleted, "/a/b".into(), Some(v("{}")), None)]);
+    // the node of the path itself
+    let at_b = Path::parse("/a/b").unwrap();
+    let whole = plain_deltas(&at_b, Some(&v("{x: 1}")), None);
+    assert_eq!(whole.len(), 1);
+    assert_eq!(to_string(&whole[0].path), "/a/b");
+}
+
+#[test]
+fn without_a_schema_a_mapping_that_stays_gives_the_entries_of_its_members() {
+    let at = Path::parse("/a").unwrap();
+    let list = |old: &str, new: &str| {
+        let all = plain_deltas(&at, Some(&v(old)), Some(&v(new)));
+        let entry = |d: &Delta| (d.op, to_string(&d.path));
+        all.iter().map(entry).collect::<Vec<_>>()
+    };
+    let (deleted, created) = (DeltaOp::Deleted, DeltaOp::Created);
+    // the last member goes and the mapping stays: this is not the list of a mapping that goes
+    assert_eq!(list("{b: {c: 1}}", "{b: {}}"), [(deleted, "/a/b/c".into())]);
+    assert_eq!(list("{b: {}}", "{b: {c: 1}}"), [(created, "/a/b/c".into())]);
+    let changed = list("{b: {c: 1}}", "{b: {c: 2}}");
+    assert_eq!(changed, [(DeltaOp::Modified, "/a/b/c".into())]);
+    // with a schema, a container without presence that goes gives the entries of its leaves
+    let leaves = deltas(&at, Some(&v("{b: {c: 1}, x: 1}")), Some(&v("{x: 1}")));
+    assert_eq!(to_string(&leaves[0].path), "/a/b/c");
 }

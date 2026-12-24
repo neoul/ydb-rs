@@ -21,12 +21,13 @@ typedef struct {
     volatile int checks, applies;
     size_t count;
     int op;
-    /* the first entry of the differences, then the two contents of the event */
+    /* the entry of the differences for the host or the first one, then the two trees of
+     * the event: "(null)" is no data, and "(none)" is no trees */
     char path[64], old_yaml[64], new_yaml[64];
     char old_all[64], new_all[64];
-    /* the number of nodes, and the path of the last node */
-    size_t nodes;
+    /* the path of the last entry, and if the event takes a change back */
     char last_path[64];
+    int back;
     const char *want_path; /* the path of the event */
 } owner;
 
@@ -47,24 +48,42 @@ static void *serve_owner(void *arg) {
             CHECK(e.reg == o->reg && strcmp(e.datastore, "running") == 0);
             CHECK(e.timeout_ms > 0 && strlen(e.from) > 0);
             CHECK(e.delta_count > 0 && e.deltas != NULL);
-            CHECK(e.content_count > 0 && e.contents != NULL);
-            CHECK(e.contents[0].old_yaml != NULL || e.contents[0].new_yaml != NULL);
             CHECK(strcmp(e.path, o->want_path ? o->want_path : "/sys") == 0);
-            copy(o->old_all, e.contents[0].old_yaml);
-            copy(o->new_all, e.contents[0].new_yaml);
-            o->nodes = e.content_count;
-            copy(o->last_path, e.contents[e.content_count - 1].path);
+            /* the data of the paths before and after the change, from the root */
+            ydbx_trees *trees = NULL;
+            if (ydbx_change_trees(o->p, e.from, e.id, &trees) == YDBX_OK) {
+                CHECK(trees->old_yaml != NULL || trees->new_yaml != NULL);
+                copy(o->old_all, trees->old_yaml);
+                copy(o->new_all, trees->new_yaml);
+                ydbx_trees_free(trees);
+            } else {
+                CHECK(ydbx_last_error()->status == YDBX_INVALID && trees == NULL);
+                copy(o->old_all, "(none)");
+                copy(o->new_all, "(none)");
+            }
+            copy(o->last_path, e.deltas[e.delta_count - 1].path);
+            o->back = e.back;
             o->count = e.delta_count;
-            o->op = e.deltas[0].op;
-            copy(o->path, e.deltas[0].path);
-            copy(o->old_yaml, e.deltas[0].old_yaml);
-            copy(o->new_yaml, e.deltas[0].new_yaml);
+            /* the entry of the host, or the first one */
+            size_t d = 0;
+            for (size_t i = 0; i < e.delta_count; i++) {
+                if (strcmp(e.deltas[i].path, "/s:sys/host") == 0) {
+                    d = i;
+                }
+            }
+            o->op = e.deltas[d].op;
+            copy(o->path, e.deltas[d].path);
+            copy(o->old_yaml, e.deltas[d].old_yaml);
+            copy(o->new_yaml, e.deltas[d].new_yaml);
             usleep(o->slow_ms * 1000);
             if (o->refuse) {
                 OK(ydbx_respond_error(o->p, e.from, e.id, "invalid", "no such host"));
             } else {
                 OK(ydbx_respond(o->p, e.from, e.id, NULL));
             }
+            /* an event that has its answer has no trees */
+            FAILS(ydbx_change_trees(o->p, e.from, e.id, &trees), YDBX_INVALID, NULL);
+            FAILS(ydbx_change_trees(o->p, e.from, e.id, NULL), YDBX_INVALID, NULL);
             if (e.kind == YDBX_EVENT_CHECK) {
                 o->checks++;
             } else {
@@ -119,11 +138,11 @@ static void host_is(ydbx_peer *ui, const char *want) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 12 && YDBX_ABI_VERSION == 12);
+    CHECK(ydbx_abi_version() == 13 && YDBX_ABI_VERSION == 13);
     ydbx_peer *ui = join(argv[1], "c-ui");
 
-    /* An applier gets the content of its path before and after a change, and their
-     * differences. The edit waits for its answer. */
+    /* An applier gets the differences of a change, and the data of its path before and
+     * after it. The edit waits for its answer. */
     owner a, b, c, n;
     pthread_t ta, tb, tc, tn;
     own(&a, argv[1], "c-apply", "/sys", APPLIER(), &ta);
@@ -131,17 +150,17 @@ int main(int argc, char **argv) {
     CHECK(a.applies == 1 && a.count == 1 && a.op == YDBX_DELTA_CREATED);
     CHECK(strcmp(a.path, "/s:sys/host") == 0);
     CHECK(strcmp(a.old_yaml, "(null)") == 0 && strstr(a.new_yaml, "r1"));
-    /* the path had no content before */
-    CHECK(strcmp(a.old_all, "(null)") == 0 && strstr(a.new_all, "host: r1"));
-    CHECK(a.nodes == 1 && strcmp(a.last_path, "/s:sys") == 0);
+    /* the path had no data before, and the tree starts at the root */
+    CHECK(strcmp(a.old_all, "(null)") == 0 && strcmp(a.new_all, "sys:\n  host: r1\n") == 0);
+    CHECK(strcmp(a.last_path, "/s:sys/host") == 0 && a.back == 0);
     OK(ydbx_merge(ui, "running", "/sys/host", "r2", 0));
     CHECK(a.applies == 2 && a.op == YDBX_DELTA_MODIFIED);
     CHECK(strstr(a.old_yaml, "r1") && strstr(a.new_yaml, "r2"));
     CHECK(strstr(a.old_all, "host: r1") && strstr(a.new_all, "host: r2"));
 
     /* An error of an applier is the error of the edit. The applier that applied before
-     * it gets a second apply, with the two contents the other way. The owner of a deeper
-     * path gets its part of the change, and the owner above gets the rest. */
+     * it gets a second apply, with the differences the other way. The owner of a deeper
+     * path gets its part of the change, and the owner above gets all of it. */
     own(&b, argv[1], "c-refuse", "/sys/note", APPLIER(.priority = -1), &tb);
     b.refuse = 1;
     FAILS(ydbx_merge(ui, "running", "/sys", "{host: r3, note: n3}", 0), YDBX_REMOTE, "invalid");
@@ -150,7 +169,7 @@ int main(int argc, char **argv) {
     CHECK(a.op == YDBX_DELTA_MODIFIED);
     CHECK(strstr(a.old_yaml, "r3") && strstr(a.new_yaml, "r2"));
     CHECK(strstr(a.old_all, "host: r3") && strstr(a.new_all, "host: r2"));
-    CHECK(b.applies == 1);
+    CHECK(a.back == 1 && b.applies == 1 && b.back == 0);
     host_is(ui, "r2");
     end(&b, tb);
 
@@ -163,9 +182,9 @@ int main(int argc, char **argv) {
     c.refuse = 0;
     OK(ydbx_merge(ui, "running", "/sys", "{host: r4, note: n4}", 0));
     CHECK(c.checks == 2 && c.applies == 0 && a.applies == 5);
-    /* each owner gets the content of its own path */
+    /* each owner gets the data of its own path, with the part of an owner below */
     CHECK(strcmp(c.old_all, "(null)") == 0 && strstr(c.new_all, "n4"));
-    CHECK(strstr(a.new_all, "host: r4") && !strstr(a.new_all, "note"));
+    CHECK(strstr(a.new_all, "host: r4") && strstr(a.new_all, "note: n4"));
     end(&c, tc);
 
     /* the time that the owners have */
@@ -225,7 +244,7 @@ int main(int argc, char **argv) {
     OK(ydbx_register(n.p, "running", "/sys/*", APPLIER(), &n.reg));
     CHECK(pthread_create(&tn, NULL, serve_owner, &n) == 0);
     OK(ydbx_merge(ui, "running", "/sys", "{host: r10, note: n1}", 0));
-    CHECK(n.applies == 1 && n.nodes == 2 && strcmp(n.last_path, "/s:sys/note") == 0);
+    CHECK(n.applies == 1 && n.count == 2 && strcmp(n.last_path, "/s:sys/note") == 0);
     CHECK(strstr(n.old_all, "r8") && strstr(n.new_all, "r10"));
     n.stop = 1;
     CHECK(pthread_join(tn, NULL) == 0);
@@ -233,11 +252,15 @@ int main(int argc, char **argv) {
     memset(&n, 0, sizeof n);
     n.p = join(argv[1], "c-two");
     n.want_path = "/sys/host";
+    /* this owner keeps no data, so it gets the differences and no trees */
     OK(ydbx_register(n.p, "running", "/sys/host",
-                     APPLIER(.more_paths = more, .more_path_count = 1), &n.reg));
+                     APPLIER(.more_paths = more, .more_path_count = 1,
+                             .flags = YDBX_REG_NO_LOCAL),
+                     &n.reg));
     CHECK(pthread_create(&tn, NULL, serve_owner, &n) == 0);
     OK(ydbx_merge(ui, "running", "/sys/note", "n2", 0));
-    CHECK(n.applies == 1 && n.nodes == 1 && strcmp(n.last_path, "/s:sys/note") == 0);
+    CHECK(n.applies == 1 && n.count == 1 && strcmp(n.last_path, "/s:sys/note") == 0);
+    CHECK(strcmp(n.old_all, "(none)") == 0 && strcmp(n.new_all, "(none)") == 0);
     /* two paths that can match one node, and a count without the paths */
     const char *same[] = {"/sys"};
     FAILS(ydbx_register(ui, "running", "/sys/host",

@@ -416,8 +416,7 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
         on_lost,
         refresh: (r.refresh_ms > 0).then(|| Duration::from_millis(r.refresh_ms)),
         initial: r.flags & YDBX_REG_NO_INITIAL == 0,
-        // only a subscriber keeps data
-        local: subscriber && r.flags & YDBX_REG_NO_LOCAL == 0,
+        local: r.flags & YDBX_REG_NO_LOCAL == 0,
         group: optional(r.group, "group")?.map(str::to_owned),
     })
 }
@@ -866,6 +865,26 @@ pub unsafe extern "C" fn ydbx_respond(
         h.routes.answered(&call.from, id);
         Ok(())
     })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_change_trees(
+    peer: *mut ydbx_peer,
+    from: *const c_char,
+    id: u64,
+    trees: *mut *mut ydbx_trees,
+) -> ydbx_status {
+    with_handle(peer, |h| {
+        let slot = out(trees, std::ptr::null_mut())?;
+        let made = h.peer.request_trees(text(from, "from")?, id)?;
+        *slot = owned::trees(&made);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ydbx_trees_free(trees: *mut ydbx_trees) {
+    owned::free::<_, ()>(trees)
 }
 
 #[no_mangle]

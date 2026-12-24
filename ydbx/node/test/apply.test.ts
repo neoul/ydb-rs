@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { type Event, type Handle, Peer } from "../src/index.ts";
+import { type Event, type Handle, Peer, type Trees } from "../src/index.ts";
 import { refused } from "./data.test.ts";
 import { Hub } from "./hub.ts";
 
@@ -16,6 +16,8 @@ class Owner {
   refuse = false;
   slowMs = 0;
   got: Event[] = [];
+  // the trees of each event: null if the peer has none
+  trees: (Trees | null)[] = [];
 
   static async start(
     t: TestContext,
@@ -25,6 +27,7 @@ class Owner {
     priority = 0,
     path = "/sys",
     morePaths: string[] = [],
+    local = true,
   ): Promise<Owner> {
     const owner = new Owner();
     owner.peer = await hub.peer(t, name);
@@ -33,6 +36,7 @@ class Owner {
       handles,
       priority,
       morePaths,
+      local,
     });
     void owner.#serve();
     return owner;
@@ -42,6 +46,7 @@ class Owner {
     for await (const e of this.peer.events()) {
       if (e.kind !== "check" && e.kind !== "apply") continue;
       if (this.slowMs > 0) await sleep(this.slowMs);
+      this.trees.push(await this.peer.trees(e).catch(() => null));
       if (this.refuse) await this.peer.respondError(e, "invalid", "no such host");
       else await this.peer.respond(e);
       this.got.push(e);
@@ -55,13 +60,17 @@ class Owner {
   get last(): Event {
     return this.got.at(-1)!;
   }
+
+  get lastTrees(): Trees {
+    return this.trees.at(-1)!;
+  }
 }
 
 async function host(ui: Peer): Promise<string> {
   return ((await ui.get("running", "/sys/host")).yaml ?? "").trim();
 }
 
-test("an applier gets the old and the new content and their differences", async (t) => {
+test("an applier gets the differences and the two trees of its path", async (t) => {
   const hub = await Hub.start(t);
   const ui = await hub.peer(t, "ui");
   const a = await Owner.start(t, hub, "a", ["apply"]);
@@ -69,20 +78,33 @@ test("an applier gets the old and the new content and their differences", async 
   const e = a.last;
   assert.deepEqual([e.kind, e.reg, e.datastore, e.path], ["apply", a.reg, "running", "/sys"]);
   assert.ok(e.timeoutMs > 0 && e.from !== "");
-  // the path had no content before
-  assert.deepEqual([e.contents[0].old, e.contents[0].new!.trim()], [null, "host: r1"]);
+  // the path had no data before, and the tree starts at the root
+  assert.deepEqual(a.lastTrees, { old: null, new: "sys:\n  host: r1\n" });
+  assert.equal(e.back, false);
+  // an event that has its answer has no trees, and only a check and an apply have them
+  await refused(a.peer.trees(e), "invalid");
+  await refused(a.peer.trees({ kind: "call" } as Event), "invalid");
   assert.equal(e.changes.length, 1);
   let d = e.changes[0]!;
   assert.deepEqual([d.op, d.path, d.old, d.new!.trim()], ["created", "/s:sys/host", null, "r1"]);
   await ui.merge("running", "/sys/host", "r2");
   d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new!.trim()], ["modified", "r1", "r2"]);
-  assert.deepEqual([a.last.contents[0].old!.trim(), a.last.contents[0].new!.trim()], ["host: r1", "host: r2"]);
+  assert.deepEqual(a.lastTrees, { old: "sys:\n  host: r1\n", new: "sys:\n  host: r2\n" });
   await ui.remove("running", "/sys/host");
   d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new], ["deleted", "r2", null]);
   // and it has none after
-  assert.deepEqual([a.last.contents[0].old!.trim(), a.last.contents[0].new], ["host: r2", null]);
+  assert.deepEqual(a.lastTrees, { old: "sys:\n  host: r2\n", new: null });
+});
+
+test("an owner without the data of its path gets no trees", async (t) => {
+  const hub = await Hub.start(t);
+  const ui = await hub.peer(t, "ui");
+  const a = await Owner.start(t, hub, "a", ["apply"], 0, "/sys", [], false);
+  await ui.merge("running", "/sys/host", "r1");
+  assert.equal(a.last.changes.length, 1);
+  assert.deepEqual(a.trees, [null]);
 });
 
 test("an error of an applier is the error of the edit, and the others take it back", async (t) => {
@@ -97,10 +119,11 @@ test("an error of an applier is the error of the edit, and the others take it ba
     assert.match(error.message, /no such host/);
     return true;
   });
-  // a second apply, with the two contents the other way
+  // a second apply, with the differences and the two trees the other way
   for (let k = 0; k < 500 && a.count("apply") < 3; k++) await sleep(10);
   assert.equal(a.count("apply"), 3);
-  assert.deepEqual([a.last.contents[0].old!.trim(), a.last.contents[0].new!.trim()], ["r3", "r2"]);
+  assert.equal(a.last.back, true);
+  assert.deepEqual(a.lastTrees, { old: "sys:\n  host: r3\n", new: "sys:\n  host: r2\n" });
   const d = a.last.changes[0]!;
   assert.deepEqual([d.op, d.old!.trim(), d.new!.trim()], ["modified", "r3", "r2"]);
   assert.equal(b.count("apply"), 2);
@@ -113,7 +136,7 @@ test("an owner with paths gets only the nodes that change", async (t) => {
   const two = await Owner.start(t, hub, "two", ["apply"], 0, "/sys/host", ["/sys/note"]);
   await ui.merge("running", "/sys", "{host: r1, note: n1}");
   assert.deepEqual(
-    two.last.contents.map((c) => [c.path, c.old, c.new!.trim()]),
+    two.last.changes.map((c) => [c.path, c.old, c.new!.trim()]),
     [
       ["/s:sys/host", null, "r1"],
       ["/s:sys/note", null, "n1"],
@@ -122,7 +145,7 @@ test("an owner with paths gets only the nodes that change", async (t) => {
   await ui.merge("running", "/sys/note", "n2");
   assert.equal(two.count("apply"), 2);
   assert.deepEqual(
-    two.last.contents.map((c) => [c.path, c.old!.trim(), c.new!.trim()]),
+    two.last.changes.map((c) => [c.path, c.old!.trim(), c.new!.trim()]),
     [["/s:sys/note", "n1", "n2"]],
   );
   // a pattern
@@ -130,7 +153,7 @@ test("an owner with paths gets only the nodes that change", async (t) => {
   const each = await Owner.start(t, hub, "each", ["apply"], 0, "/sys/*");
   await ui.merge("running", "/sys", "{host: r3, note: n3}");
   assert.deepEqual(
-    each.last.contents.map((c) => [c.path, c.old!.trim(), c.new!.trim()]),
+    each.last.changes.map((c) => [c.path, c.old!.trim(), c.new!.trim()]),
     [
       ["/s:sys/host", "r1", "r3"],
       ["/s:sys/note", "n2", "n3"],
@@ -156,9 +179,9 @@ test("an owner that examines ends the edit before an apply", async (t) => {
   c.refuse = false;
   await ui.merge("running", "/sys", both);
   assert.deepEqual([c.count("check"), c.count("apply"), a.count("apply")], [2, 0, 1]);
-  // each owner gets the content of its own path
-  assert.deepEqual([c.last.contents[0].old, c.last.contents[0].new!.trim()], [null, "n1"]);
-  assert.deepEqual([a.last.contents[0].old, a.last.contents[0].new!.trim()], [null, "r1"]);
+  // each owner gets the data of its own path
+  assert.deepEqual(c.lastTrees, { old: null, new: "sys:\n  note: n1\n" });
+  assert.deepEqual(a.lastTrees, { old: null, new: "sys:\n  host: r1\n" });
 });
 
 test("an edit and a commit take the time that the owners have", async (t) => {

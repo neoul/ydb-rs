@@ -1,8 +1,9 @@
 //! The list of differences: the entries that make one content from another, each with the
 //! old and the new value (docs/transaction-design.md).
 //!
-//! The two contents have the `!ydb!` tags of their lists, leaf-lists and presence
-//! containers. The tags tell what an entry is, so no schema is needed here.
+//! The hub makes the list for the owners of a change. The two contents have the `!ydb!`
+//! tags of their lists, leaf-lists and presence containers. The tags tell what an entry
+//! is, so no schema is needed here.
 
 use crate::ipc::hub::path;
 use crate::ipc::wire::Value;
@@ -73,7 +74,9 @@ fn plain(value: &Value) -> &Value {
     }
 }
 
-/// The value at `at` in `root`, with its tag. `root` is the content of a datastore.
+/// The value at `at` in `root`, with its tag. `root` is the content of a datastore. The
+/// tests use it: the hub reads the tree of the datastore (docs/transaction-design.md).
+#[cfg(test)]
 pub(crate) fn value_at<'v>(root: &'v Value, at: &Path) -> Option<&'v Value> {
     // a name of a path can have its module, and a name of the content can have it too
     let bare = |name: &str| name.rsplit_once(':').map_or(name, |(_, n)| n).to_owned();
@@ -97,64 +100,6 @@ pub(crate) fn value_at<'v>(root: &'v Value, at: &Path) -> Option<&'v Value> {
         };
     }
     Some(value)
-}
-
-/// Remove the value at `at` from `root`. `root` is the content of a datastore.
-pub(crate) fn remove_at(root: &mut Value, at: &Path) {
-    fn inner(value: &mut Value) -> &mut Value {
-        match value {
-            Value::Tagged(_, v) => inner(v),
-            other => other,
-        }
-    }
-    let bare = |name: &str| name.rsplit_once(':').map_or(name, |(_, n)| n).to_owned();
-    let Some((last, above)) = at.segments().split_last() else {
-        return;
-    };
-    let mut value = root;
-    for seg in above.iter().chain([last]) {
-        let here = std::ptr::eq(seg, last);
-        let found = match (seg, inner(value)) {
-            (Seg::Key(k), Value::Map(m)) => {
-                let exact = m.iter().position(|(name, _)| name == k);
-                let i = exact.or_else(|| m.iter().position(|(name, _)| bare(name) == bare(k)));
-                match (i, here) {
-                    (Some(i), true) => {
-                        m.remove(i);
-                        return;
-                    }
-                    (Some(i), false) => &mut m[i].1,
-                    (None, _) => return,
-                }
-            }
-            (Seg::Keys(keys), Value::List(entries)) => {
-                let i = entries.iter().position(|e| {
-                    let e = plain(e);
-                    keys.iter().all(|(k, want)| match k.as_str() {
-                        "." => e.as_str() == Some(want),
-                        _ => e.get(k).and_then(Value::as_str) == Some(want),
-                    })
-                });
-                match (i, here) {
-                    (Some(i), true) => {
-                        entries.remove(i);
-                        return;
-                    }
-                    (Some(i), false) => &mut entries[i],
-                    (None, _) => return,
-                }
-            }
-            (Seg::Index(i), Value::List(entries)) if *i < entries.len() => match here {
-                true => {
-                    entries.remove(*i);
-                    return;
-                }
-                false => &mut entries[*i],
-            },
-            _ => return,
-        };
-        value = found;
-    }
 }
 
 /// The parts of `value`, if the list has an entry for each part and not for the value: the
@@ -187,6 +132,8 @@ fn inside(value: &Value) -> Option<Members<'_>> {
 struct Walk {
     deleted: Vec<(usize, Delta)>,
     written: Vec<Delta>,
+    /// The contents are of a datastore without a schema: a mapping is a node.
+    plain: bool,
 }
 
 impl Walk {
@@ -196,7 +143,11 @@ impl Walk {
 
     /// A node that is only before (`old`) or only after (`new`).
     fn alone(&mut self, at: &Path, value: &Value, created: bool) {
-        if let Some(below) = parts(value) {
+        // Without a schema, a mapping is a node: one that comes or goes is one entry, with
+        // or without members. With a schema, a container without presence is no node, so
+        // the entries are those of its members.
+        let node = self.plain && matches!(value, Value::Map(_));
+        if let Some(below) = parts(value).filter(|_| !node) {
             // an entry of a list and a value of a leaf-list are one entry each
             let whole = matches!(value, Value::Tagged(..));
             for (seg, v) in below {
@@ -272,7 +223,20 @@ impl Walk {
 /// node. Then the other entries follow in the order of the content, an upper node before a
 /// lower node.
 pub(crate) fn deltas(at: &Path, old: Option<&Value>, new: Option<&Value>) -> Vec<Delta> {
-    let mut walk = Walk::default();
+    walked(Walk::default(), at, old, new)
+}
+
+/// [`deltas`] for the content of a datastore without a schema. A mapping is a node there:
+/// one that comes or goes is one entry with its whole value, as an entry of a list is.
+pub(crate) fn plain_deltas(at: &Path, old: Option<&Value>, new: Option<&Value>) -> Vec<Delta> {
+    let walk = Walk {
+        plain: true,
+        ..Walk::default()
+    };
+    walked(walk, at, old, new)
+}
+
+fn walked(mut walk: Walk, at: &Path, old: Option<&Value>, new: Option<&Value>) -> Vec<Delta> {
     // the path of an entry of a list: that entry is one entry of the differences
     let entry = matches!(at.segments().last(), Some(Seg::Keys(_)));
     match (old, new) {

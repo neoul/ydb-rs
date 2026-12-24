@@ -9,7 +9,8 @@ class LocalTest(HubTest):
     def setUp(self):
         super().setUp()
         self.p = self.peer("p")
-        self.p.register("main", "/x", owner=True, handles=["call"])
+        # an owner without the copy of its data: the tests are about a subscription
+        self.p.register("main", "/x", owner=True, handles=["call"], local=False)
         self.p.merge("main", "/x/if[name=e0]/mtu", "1500")
 
     def test_a_kept_subscription_holds_the_data_of_the_hub(self):

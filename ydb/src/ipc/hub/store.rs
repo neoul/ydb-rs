@@ -34,6 +34,21 @@ pub(crate) struct Done {
     pub payload: Option<Value>,
 }
 
+/// What [`Backend::trial`] gives: the datastore as it is after the entries.
+pub(crate) struct Trial {
+    /// The tree after the entries.
+    pub tree: Node,
+    /// The paths that the entries touched: the path of each entry that changed the tree,
+    /// and the path of each node that a delete of RFC 7950 §8.2 removed.
+    pub touched: Vec<Vec<String>>,
+    /// What the entries changed, as an edit gives it.
+    done: Vec<Done>,
+    /// The marks of the store after the entries.
+    stale: BTreeSet<Vec<String>>,
+    /// The number of writes of the store that this tree is good for.
+    writes: u64,
+}
+
 /// Why an edit was not applied.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EditError {
@@ -161,7 +176,14 @@ pub(crate) trait Backend: Send {
     ) -> Result<Vec<Done>, EditError>;
     /// The content after `entries`. The datastore does not change: the entries are taken
     /// back (docs/transaction-design.md).
-    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Value, EditError>;
+    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Trial, EditError>;
+    /// Make the tree of `trial` the tree of the datastore. `entries` are those of the trial.
+    /// The result is that of an edit with these entries, without a second check of the
+    /// tree. `None`: the datastore changed after the trial, and nothing is done
+    /// (docs/transaction-design.md).
+    fn adopt(&mut self, trial: Trial, entries: &[Entry]) -> Option<Result<Vec<Done>, EditError>>;
+    /// The tree of the datastore.
+    fn tree(&self) -> &Node;
     /// Mark `path` and everything below it as stale.
     fn mark_stale(&mut self, path: &[String]);
     /// All the content, each text as it is.
@@ -238,6 +260,9 @@ pub(crate) struct TreeStore {
     /// (`message_defaults=add`).
     add_defaults: bool,
     version: u64,
+    /// Counts the writes of the tree and of the marks. A tree of [`Backend::trial`] is
+    /// good only for the number that it has (docs/transaction-design.md).
+    writes: u64,
 }
 
 /// What a datastore checks beyond the form of the tree.
@@ -351,6 +376,7 @@ impl TreeStore {
             state_free: false,
             add_defaults: false,
             version: 0,
+            writes: 0,
         }
     }
 
@@ -464,6 +490,7 @@ impl TreeStore {
 
     /// Go back to the tree of before an edit.
     fn go_back(&mut self, back: Back) {
+        self.writes += 1;
         match back.tree {
             Ok(root) => *self.db.root_mut() = root,
             // the latest first: an earlier note saw the tree before the later entries
@@ -836,6 +863,7 @@ impl TreeStore {
             state_free: false,
             add_defaults: false,
             version: 0,
+            writes: 0,
         }
     }
 
@@ -929,6 +957,54 @@ impl TreeStore {
         }
     }
 
+    /// The end of an edit with the result `r`: the files, the way back and the version.
+    /// `places` and `before` are those of [`TreeStore::state_places`]. `back` is the way
+    /// back to the tree of before, if the edit can need one.
+    fn settled(
+        &mut self,
+        mut r: Result<Vec<Done>, EditError>,
+        places: Option<&[Path]>,
+        before: &[Option<Value>],
+        back: Option<Back>,
+    ) -> Result<Vec<Done>, EditError> {
+        // on the disk before anybody hears of it
+        let mut changed = false;
+        let mut ticket = None;
+        r = r.and_then(|done| {
+            let config = places.map(|places| self.state_records(places, before, &done));
+            changed = match &config {
+                Some(records) => !records.is_empty(),
+                None => done.iter().any(|d| self.is_config(d)),
+            };
+            if self.saved.is_some() {
+                let records = match config.filter(|_| self.config_only) {
+                    Some(records) => records,
+                    None => self.records(&done),
+                };
+                ticket = self.save(records)?;
+            }
+            Ok(done)
+        });
+        match (&r, back, ticket) {
+            (Err(_), Some(back), _) => self.go_back(back),
+            // the hub tells nobody of the edit before it is on the disk, and takes it back
+            // if the write fails
+            (Ok(_), Some(back), Some(ticket)) => self.unsaved.push((ticket, back)),
+            _ => {}
+        }
+        if r.is_ok() {
+            self.version += u64::from(changed);
+            self.compact();
+        }
+        // what a schema refuses is `invalid`, not a bad request
+        match r {
+            Err(EditError::Bad(m, d)) if self.checks != Checks::None => {
+                Err(EditError::Invalid(m, d))
+            }
+            r => r,
+        }
+    }
+
     /// After the entries: the deletes of §8.2, then every constraint.
     fn check_all(&mut self, before: Option<&Node>, done: &mut Vec<Done>) -> Result<(), EditError> {
         if let Some(before) = before {
@@ -964,6 +1040,7 @@ impl Backend for TreeStore {
         // More than that can fail half way, so note what each entry can change.
         // With `full`, the check after the entries can fail too. The deletes of §8.2 can
         // change places that no entry names, so then the whole tree is kept.
+        self.writes += 1;
         let full = matches!(self.checks, Checks::Full { .. });
         let copy =
             matches!(self.checks, Checks::Full { settles: true }).then(|| self.db.root().clone());
@@ -997,52 +1074,15 @@ impl Backend for TreeStore {
                 Ok(done)
             });
         }
-        // on the disk before anybody hears of it
-        let mut changed = false;
-        let mut ticket = None;
-        r = r.and_then(|done| {
-            let config = places
-                .as_deref()
-                .map(|places| self.state_records(places, &before, &done));
-            changed = match &config {
-                Some(records) => !records.is_empty(),
-                None => done.iter().any(|d| self.is_config(d)),
-            };
-            if self.saved.is_some() {
-                let records = match config.filter(|_| self.config_only) {
-                    Some(records) => records,
-                    None => self.records(&done),
-                };
-                ticket = self.save(records)?;
-            }
-            Ok(done)
-        });
         let back = stale.map(|stale| Back {
             tree: copy.ok_or(undo),
             stale,
             version: self.version,
         });
-        match (&r, back, ticket) {
-            (Err(_), Some(back), _) => self.go_back(back),
-            // the hub tells nobody of the edit before it is on the disk, and takes it back
-            // if the write fails
-            (Ok(_), Some(back), Some(ticket)) => self.unsaved.push((ticket, back)),
-            _ => {}
-        }
-        if r.is_ok() {
-            self.version += u64::from(changed);
-            self.compact();
-        }
-        // what a schema refuses is `invalid`, not a bad request
-        match r {
-            Err(EditError::Bad(m, d)) if self.checks != Checks::None => {
-                Err(EditError::Invalid(m, d))
-            }
-            r => r,
-        }
+        self.settled(r, places.as_deref(), &before, back)
     }
 
-    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Value, EditError> {
+    fn trial(&mut self, entries: &[Entry], before: bool) -> Result<Trial, EditError> {
         for (kind, path, value) in entries {
             if let (true, Some(v)) = (kind.has_payload(), value) {
                 self.refuse_state(path, v)?;
@@ -1051,6 +1091,8 @@ impl Backend for TreeStore {
         let root = self.db.root().clone();
         let stale = self.stale.clone();
         let version = self.version;
+        // a trial is no write: the store is the same after it
+        let writes = self.writes;
         let settles = matches!(self.checks, Checks::Full { settles: true });
         let mut r = self.apply(entries, None, None, before);
         if matches!(self.checks, Checks::Full { .. }) {
@@ -1059,22 +1101,55 @@ impl Backend for TreeStore {
                 Ok(done)
             });
         }
-        let content = r.map(|_| self.content());
-        self.go_back(Back {
-            tree: Ok(root),
-            stale,
-            version,
-        });
-        match content {
+        // the store gets its first tree again, and the tree with the entries goes out
+        let tree = std::mem::replace(self.db.root_mut(), root);
+        let marks = std::mem::replace(&mut self.stale, stale);
+        self.version = version;
+        self.writes = writes;
+        match r {
             Err(EditError::Bad(m, d)) if self.checks != Checks::None => {
                 Err(EditError::Invalid(m, d))
             }
-            content => content,
+            Err(e) => Err(e),
+            Ok(done) => Ok(Trial {
+                tree,
+                touched: done.iter().map(|d| d.path.clone()).collect(),
+                done,
+                stale: marks,
+                writes,
+            }),
         }
+    }
+
+    fn adopt(&mut self, trial: Trial, entries: &[Entry]) -> Option<Result<Vec<Done>, EditError>> {
+        if trial.writes != self.writes {
+            return None;
+        }
+        if self.saved.as_ref().is_some_and(|s| s.broken) {
+            return Some(Err(EditError::Storage(
+                "an earlier write of the log failed; start the hub again".into(),
+            )));
+        }
+        self.writes += 1;
+        let places = self.state_places(entries);
+        let before = places
+            .as_deref()
+            .map_or_else(Vec::new, |p| self.config_at_places(p));
+        let back = Back {
+            tree: Ok(std::mem::replace(self.db.root_mut(), trial.tree)),
+            stale: std::mem::replace(&mut self.stale, trial.stale),
+            version: self.version,
+        };
+        Some(self.settled(Ok(trial.done), places.as_deref(), &before, Some(back)))
+    }
+
+    fn tree(&self) -> &Node {
+        self.db.root()
     }
 
     /// Merge `value` at `path`; a write above stale paths makes them current.
     fn put(&mut self, path: &[String], value: &Value) -> Result<(), EditError> {
+        self.writes += 1;
         let node = node_of(value);
         if path.is_empty() {
             self.db.put("/", node).map_err(refusal)?;
@@ -1087,6 +1162,7 @@ impl Backend for TreeStore {
 
     /// Delete the node at `path` (the whole tree for the root).
     fn delete(&mut self, path: &[String]) -> Result<(), EditError> {
+        self.writes += 1;
         if path.is_empty() {
             self.db.clear();
         } else {
@@ -1119,6 +1195,7 @@ impl Backend for TreeStore {
     }
 
     fn mark_stale(&mut self, path: &[String]) {
+        self.writes += 1;
         self.stale.insert(path.to_vec());
     }
 
@@ -1176,6 +1253,7 @@ impl Backend for TreeStore {
         kept: &[(Vec<String>, Value)],
         before: Option<Value>,
     ) {
+        self.writes += 1;
         if self.config(path) != before {
             self.version += 1;
         }
@@ -1245,7 +1323,13 @@ impl Backend for TreeStore {
                 .ok()
                 .and_then(|p| self.db.root().at_path(&p)),
         };
-        node.map_or_else(|| value.clone(), |n| with_tags(n, value))
+        let value = node.map_or_else(|| value.clone(), |n| with_tags(n, value));
+        // the lists have their tags from the tree, and the schema knows the presence
+        let at = Path::parse(&to_string(path)).ok();
+        match (self.db.schema(), at) {
+            (Some(schema), Some(at)) => super::tags::with_presence_tags(schema, &at, &value),
+            _ => value,
+        }
     }
 
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>> {

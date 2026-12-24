@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 12
+#define YDBX_ABI_VERSION 13
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -38,7 +38,7 @@ extern "C" {
 #define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
 #define YDBX_HANDLE_APPLY 8u /* YDBX_EVENT_APPLY: apply a change, or take it back */
 /* flags of a registration */
-#define YDBX_REG_NO_LOCAL 2u   /* a subscriber does not keep the data in the peer */
+#define YDBX_REG_NO_LOCAL 2u   /* the peer does not keep the data of the registration */
 #define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now, and keeps no data */
 
 typedef struct ydbx_peer ydbx_peer;
@@ -160,28 +160,27 @@ typedef enum {
      * (docs/pull-read-design.md). Only an owner with YDBX_HANDLE_REFRESH gets it. */
     YDBX_EVENT_REFRESH,
     /* reg (of the owner), from, id, datastore, path (the first path of the registration),
-     * timeout_ms, contents, content_count, deltas, delta_count: a change at the paths of
-     * the owner, before the datastore has it. Say if the change is good, and change
-     * nothing: answer with ydbx_respond (yaml NULL) or ydbx_respond_error. Only an owner
-     * with YDBX_HANDLE_CHECK gets it (docs/transaction-design.md). */
+     * timeout_ms, deltas, delta_count: a change at the paths of the owner, before the
+     * datastore has it. Say if the change is good, and change nothing: answer with
+     * ydbx_respond (yaml NULL) or ydbx_respond_error. Before the answer, ydbx_change_trees
+     * gives the data of the paths before and after the change. Only an owner with
+     * YDBX_HANDLE_CHECK gets it (docs/transaction-design.md). */
     YDBX_EVENT_CHECK,
-    /* The members of YDBX_EVENT_CHECK. Apply the change, then answer. An error answer stops
-     * the change for all the owners. If the change fails at another owner, the hub takes it
-     * back: the owner gets a second event with old_yaml and new_yaml of each node the other
-     * way. Only an
-     * owner with YDBX_HANDLE_APPLY gets it. */
+    /* The members of YDBX_EVENT_CHECK, and back. Apply the change, then answer. An error
+     * answer stops the change for all the owners. If the change fails at another owner, the
+     * hub takes it back: the owner gets a second event with back 1 and each difference the
+     * other way. Only an owner with YDBX_HANDLE_APPLY gets it. */
     YDBX_EVENT_APPLY
 } ydbx_event_kind;
 
 struct ydbx_reply;
 
-/* One node of a change: its path, and its content before and after the change. NULL is no
- * content. */
+/* The data of the paths of a registration before and after a change, each as one tree
+ * from the root. NULL is no data. */
 typedef struct {
-    const char *path;
     const char *old_yaml;
     const char *new_yaml;
-} ydbx_change_content;
+} ydbx_trees;
 
 typedef struct {
     ydbx_event_kind kind;
@@ -200,13 +199,12 @@ typedef struct {
      * and the next part comes after it. The change is complete with the first event that
      * has 0 here. */
     int more;
-    /* YDBX_EVENT_CHECK and YDBX_EVENT_APPLY: the nodes that the paths of the registration
-     * match and that change. A registration with one path without a pattern gives one
-     * node. Then the differences of all the nodes, which the library computes. */
-    const ydbx_change_content *contents;
-    size_t content_count;
+    /* YDBX_EVENT_CHECK and YDBX_EVENT_APPLY: the differences of the nodes that the paths of
+     * the registration match, which the hub computes. The entries that delete come first. */
     const ydbx_delta *deltas;
     size_t delta_count;
+    /* YDBX_EVENT_APPLY: 1 if the event takes back a change that the owner applied. */
+    int back;
 } ydbx_event;
 
 typedef struct {
@@ -300,9 +298,10 @@ ydbx_status ydbx_list_peers(ydbx_peer *peer, const char *name /* or NULL */, ydb
 /* Register at `path`. `*reg` gets the number of the registration: it tags the events of
  * the registration, and ydbx_unregister takes it. With YDBX_ROLE_OWNER, the peer writes the
  * data at `path` and below it. With YDBX_ROLE_SUBSCRIBER and the flags 0, the content of
- * now comes first, then the event of kind synced. The peer also keeps the data, for
- * ydbx_read: it keeps only what the pattern matches. With YDBX_REG_NO_LOCAL or
- * YDBX_REG_NO_INITIAL, it keeps nothing. */
+ * now comes first, then the event of kind synced. The peer also keeps the data of each
+ * registration, for ydbx_read: it keeps only what the paths match. With YDBX_REG_NO_LOCAL
+ * or YDBX_REG_NO_INITIAL, it keeps nothing. An owner without YDBX_ROLE_SUBSCRIBER gets no
+ * event for the data that the peer keeps (docs/local-data-design.md). */
 ydbx_status ydbx_register(ydbx_peer *peer, const char *datastore, const char *path,
                           const ydbx_registration *registration, uint64_t *reg);
 /* End a registration. What happens to the data of an owner is its on_lost. */
@@ -362,6 +361,14 @@ ydbx_status ydbx_respond(ydbx_peer *peer, const char *from, uint64_t id,
                          const char *yaml /* or NULL */);
 ydbx_status ydbx_respond_error(ydbx_peer *peer, const char *from, uint64_t id,
                                const char *code, const char *message);
+/* The data of the paths of the registration before and after the change of an event of
+ * kind check or apply, with `from` and `id` of the event. Each is one tree from the root
+ * with all the nodes of the paths, also those that stay. The peer makes them from the data
+ * that the registration keeps. It is YDBX_INVALID if the registration keeps no data
+ * (YDBX_REG_NO_LOCAL), or if the event has its answer. Free `*out` with ydbx_trees_free. */
+ydbx_status ydbx_change_trees(ydbx_peer *peer, const char *from, uint64_t id,
+                              ydbx_trees **out);
+void ydbx_trees_free(ydbx_trees *trees);
 
 /* A function that ydbx_serve calls for an event. `event` is valid until the function
  * returns. `arg` is the arg of the request or of ydbx_set_callback

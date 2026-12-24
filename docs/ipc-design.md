@@ -160,7 +160,7 @@ a lock or the registration of an owner ends.
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
 | `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | both |
 | `lock`, `unlock` | `datastore` | needed | hub | both |
-| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `contents` | needed | owner of the path, to the hub | both |
+| `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `changes`, `back` | needed | owner of the path, to the hub | both |
 | `commit` | `datastore`, `timeout_ms` | needed | hub | a candidate |
 | `discard` | `datastore` | needed | hub | a candidate |
 | `validate` | `datastore` | needed | hub | both, with a schema |
@@ -363,7 +363,7 @@ priority: 10
 | `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. A subscriber gets the content and the changes of each path. For an owner, see below. |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
 | `handles` | a list of `call`, `refresh`, `check`, `apply` | `owner` | the requests that the owner answers |
-| `priority` | a number, default 0 | `owner` | the higher value gets `apply` first. It does not choose the owner. |
+| `priority` | a number, default 0 | `owner` | the order of `apply`: the higher value is first, and for an owner that only removes nodes the lower value is first ([write-rule-design.md](write-rule-design.md)). It does not choose the owner. |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
 | `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
 | `group` | a name that is not empty | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
@@ -391,7 +391,7 @@ priority: 10
   Then the longer path comes first: `/ports/port[name=*]` comes before `/ports`. Then the
   higher `priority`.
 - An owner registration that waits takes no part in a `call`.
-- The owner of a state node writes it. Each peer writes a configuration node, and its owner
+- Each owner of a state node writes it. Each peer writes a configuration node, and its owner
   answers `check` and `apply` ([write-rule-design.md](write-rule-design.md), "The rule").
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
@@ -414,9 +414,10 @@ answers `bad_value` to a `register` in these cases:
   `refresh_ms: 0`.
 - `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
 
-One path has the owner registrations of one group only. The hub answers `denied` to an owner
-registration at a path that a peer of another group owns. A peer without `group` is a group
-of its own. A longer or more exact path is a different path
+One path can have the owner registrations of more than one group. With `call` in `handles`,
+it has those of one group only: the hub answers `denied` to an owner registration with `call`
+at a path that a peer of another group has with `call`. A peer without `group` is a group of
+its own. A longer or more exact path is a different path
 ([write-rule-design.md](write-rule-design.md)).
 
 ## A change that the owners apply
@@ -437,68 +438,87 @@ from: yhub
 datastore: running
 reg: 1                  # the registration of the owner
 timeout_ms: 4000
-contents:               # the nodes of the registration that change
-  - path: /if:interfaces
-    old:                # the content of the node before the change
-      interface: !ydb!list:name
-        - {name: eth0, mtu: 1500}
-        - {name: eth1, mtu: 1500}
-    new:                # the content of the node after the change
-      interface: !ydb!list:name
-        - {name: eth0, mtu: 9000, enabled: true}
+changes:                # the differences at the paths of the registration
+  - op: modified
+    path: "/if:interfaces/interface[name=eth0]/mtu"
+    old: 1500
+    new: 9000
+  - op: created
+    path: "/if:interfaces/interface[name=eth0]/enabled"
+    new: true
+  - op: deleted
+    path: "/if:interfaces/interface[name=eth1]"
+    old: {name: eth1, mtu: 1500}
 ```
 
 An owner with the paths `/if:interfaces/interface[name=*]/mtu` and
 `/if:interfaces/interface[name=*]/ospf` gets this for a change of two interfaces:
 
 ```yaml
-contents:
-  - path: "/if:interfaces/interface[name=eth0]/mtu"
+changes:
+  - op: modified
+    path: "/if:interfaces/interface[name=eth0]/mtu"
     old: 1500
     new: 9000
-  - path: "/if:interfaces/interface[name=eth1]/ospf"
+  - op: created
+    path: "/if:interfaces/interface[name=eth1]/ospf"
     new: !ydb!presence {area: 0}
 ```
 
-| Field of an entry of `contents` | Meaning |
+| Field | Meaning |
 |---|---|
-| `path` | the path of one node, without a pattern, in the form of a notice |
-| `old` | the content of the node before the change. Missing if the node had no content. |
-| `new` | the content of the node after the change. Missing if the node has no content after it. |
+| `changes` | the list of differences. A request has one entry at least. |
+| `back` | `true` in an `apply` that takes a change back. Not in other requests. |
 
-- `contents` has one entry for each node that a path of the registration matches and whose
-  content changes. A registration with one path without a pattern gets one entry. A request has
-  one entry at least.
-- The content of a node is the node and all below it. An owner of a list entry gets the whole
-  entry, also the members that did not change. An owner of a leaf gets only the leaf.
-- The order of the entries is the order of the paths of the registration. For one path, the
-  nodes of the new content come first, then the nodes that only the old content has.
+| Field of an entry of `changes` | Meaning |
+|---|---|
+| `op` | `created`, `modified` or `deleted` |
+| `path` | the full path of the entry, without a pattern, in the form of a notice |
+| `old` | the value before the change. Not in a `created` entry. |
+| `new` | the value after the change. Not in a `deleted` entry. |
+
+- The hub makes the list from the content of the datastore before and after the change. It
+  has the entries at each node that a path of the registration matches, and below it.
+- An entry is a leaf, an entry of a leaf-list, an entry of a list, or a container with presence.
+  A list entry or a container with presence that is created or deleted is one entry with its
+  whole value. A leaf that changes in a list entry that stays is one `modified` entry.
+- A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
+  whole value.
+- Without a schema, a mapping is a node (owner, 2026-12-24). A mapping that comes or goes
+  is one entry at its path with its whole value, with or without members. A mapping that
+  stays gives the entries of its members. So `deleted /a/b` removes the mapping `b`, and
+  `deleted /a/b/c` leaves `b` there, also without members.
+- Order: the `deleted` entries first. For one node of the registration, a lower entry that is
+  deleted comes before an upper one, and each other entry comes with an upper entry before a
+  lower one. The entries of one level come in the order of their names, not in the order of
+  the schema.
+- A path has one entry. Two paths of one registration that match the same node give its
+  entries once.
 - `*` matches each member of a container and each entry of a list. It does not match the values
   of a leaf-list: the leaf-list is the node.
 
 - `check` asks the owner to examine the change. `apply` asks it to apply the change. An owner
   with `check` and `apply` gets the same entries in each of the two requests.
-- To take a change back, the hub sends `apply` with a new `id` and with `old` and `new` of each
-  entry the other way. There is no other request and no mark for it. An owner needs no memory of a change.
-- The two contents have the values that the datastore has. A leaf with the value of its default
-  is there only if the datastore holds it.
-- A container without presence that has no members is no content, and so is a list or a
-  leaf-list without entries. The two contents do not have them, at each level.
-- A member has the name of its module (`module:name`) if the node above it is of another module,
-  and at the first level below `/`. `Peer` makes the paths of the list of differences from
-  these names, so the paths are in the form of a notice. The name of the module is a mark as a
-  tag is: `Peer` removes it from the content that the program gets. So `old` and `new` of a
-  program have the names that a `get` gives.
-- The hub puts the tags of the schema into the two contents ("YAML tags"): the tags of a list
-  and of a leaf-list, and `!ydb!presence` on a container with presence. Only `check` and `apply`
-  have the tag `!ydb!presence`. In an `edit` it is `bad_request`.
+- To take a change back, the hub sends `apply` with a new `id`, with `back: true` and with the
+  list the other way: `created` for `deleted`, and `old` for `new`. There is no other request.
+  An owner needs no memory of a change.
+- The values are those that the datastore has. A leaf with the value of its default is there
+  only if the datastore holds it.
+- A container without presence that has no members is no entry, and so is a list or a
+  leaf-list without entries.
+- A member of a value has the name of its module (`module:name`) if the node above it is of
+  another module. The name of the module is a mark as a tag is: `Peer` removes it from the
+  values that the program gets. So the values of a program have the names that a `get` gives.
+- The hub puts the tags into the values ("YAML tags"): the tags of a list and of a leaf-list,
+  and `!ydb!presence` on a container with presence. Without a schema, the hub puts the tags
+  of the lists that it knows. In an `edit` the tag `!ydb!presence` is `bad_request`.
+- A request with a bad list is `bad_request`: an `op` that is not known, or an `op` that
+  does not agree with `old` and `new`.
 
 Who takes part: each owner registration with `check` or `apply` in `handles` that has one node
-at least whose two contents are not equal. A registration with paths and a registration with
-one path at the same node each take part, in the order of `priority`. The content of a node
-for an owner does not have the parts below it that a peer of another group owns with `check`
-or `apply`: a change
-goes to the owner of the node that changes ([write-rule-design.md](write-rule-design.md)). The
+at least that has a difference. A registration with paths and a registration with
+one path at the same node each take part. So do an owner above and an owner below: the hub
+cuts no part out of the list of an owner ([write-rule-design.md](write-rule-design.md)). The
 peer that sends the change takes no part. If no owner takes part, the `edit` works as it does
 without owners, with the same messages.
 
@@ -507,13 +527,17 @@ The order of one change:
 1. The hub does its own checks, and makes the new content. The datastore does not change.
 2. The owners with `check` get `check` at the same time. If one answers with an error, the
    change fails. No owner got an `apply`, so the hub takes nothing back.
-3. The owners with `apply` get `apply`: first those with the highest `priority`, at the same
-   time. When all of them answered `ok`, the next lower `priority` follows.
+3. The owners with `apply` get `apply` in steps. An owner that writes a node has its
+   `priority` as its key. An owner that only removes nodes has the opposite of its `priority`
+   as its key ([write-rule-design.md](write-rule-design.md)). The owners with the highest key
+   get `apply` first, at the same time. When all of them answered `ok`, the next lower key
+   follows.
 4. When each owner answered `ok`, the datastore gets the change, the subscribers get the
    notices, and the client gets `ok`.
 5. After an error, the hub sends `cancel` for each request without a reply. Each owner that got
-   an `apply` and did not refuse it gets the `apply` the other way, all at the same time. The
-   client gets the error after the replies to these. The datastore stays as it was.
+   an `apply` and did not refuse it gets the `apply` the other way: the owners of the last
+   step first, then those of the step before when these answered. The client gets the error
+   after the replies to these. The datastore stays as it was.
 
 | Case | Result for the client |
 |---|---|
@@ -534,32 +558,16 @@ The order of one change:
 - A reply that comes after the end of the change is dropped.
 
 `Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`:
-`contents`, a list of `ChangeContent` with `path`, and `old` and `new` as YAML without tags,
-and `changes`, the list of differences of all the nodes. `Peer` makes the list from the tags,
-without a schema. `Registration::more_paths` gives the paths after the first one. The program answers with `Peer::respond` or
-`Peer::respond_error`.
-
-The list of differences (`changes`, a list of `Delta`):
-
-| Field | Meaning |
-|---|---|
-| `op` | `created`, `modified` or `deleted` |
-| `path` | the full path of the entry, in the form of a notice |
-| `old` | the value before the change. Not in a `created` entry. |
-| `new` | the value after the change. Not in a `deleted` entry. |
-
-- An entry is a leaf, an entry of a leaf-list, an entry of a list, or a container with presence.
-  A list entry or a container with presence that is created or deleted is one entry with its
-  whole value. A leaf that changes in a list entry that stays is one `modified` entry.
-- A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
-  whole value.
-- Order: the `deleted` entries first, a lower node before an upper node. Then the other entries,
-  an upper node before a lower node. The nodes of one level come in the order of their names,
-  not in the order of the schema.
+`changes`, the list of differences as a list of `Delta` with values as YAML without tags, and
+`back`. `Peer::trees` gives the data of the paths of the registration before and after the
+change, as two trees from the root. `Peer` makes them from the data that the registration
+keeps ([transaction-design.md](transaction-design.md), "One tree for an owner").
+`Registration::more_paths` gives the paths after the first one. The program answers with
+`Peer::respond` or `Peer::respond_error`.
 
 `ypeer apply PATH... COMMAND [--check COMMAND]` runs a command for each request. The last
 argument is the command, and each argument before it is a path. The input of the command is a
-YAML list with `path`, `old` and `new` for each node, without tags.
+YAML list with `op`, `path`, `old` and `new` for each difference, without tags.
 
 ## Ownership
 
@@ -571,7 +579,7 @@ YAML list with `path`, `old` and `new` for each node, without tags.
   that came first is active and owns the path. The others wait, and the next one by arrival
   takes over when the active peer is lost. The priority does not choose the owner, and a peer
   that comes back waits ([write-rule-design.md](write-rule-design.md), "Groups"). A peer of
-  another group at the same path is `denied`.
+  another group at the same path is an owner too.
 - A write by a peer that does not own the node: the writer chooses with an option
   `reject` (the write fails with an error) or `ignore` (it is dropped, as DDS does).
   Default `reject`, because a silent drop hides mistakes. (Decided that it is optional; the
@@ -943,18 +951,19 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
   `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
 - no tags, with three exceptions. The tags are those of a list and of a leaf-list
-  (`!ydb!list:name`, `!ydb!leaf-list`), and such a message starts with one `%TAG` directive:
-  - the payload of a `change` that the hub sends has the tag of each list and leaf-list, if
-    the subscription did not send `tags: false`. Only a peer reads these tags
-    ([local-data-design.md](local-data-design.md));
-  - the payload of an `edit` can have them (owner, 2026-12-15). In a datastore without a
+  (`!ydb!list:name`, `!ydb!leaf-list`) and that of a container with presence
+  (`!ydb!presence`). Such a message starts with one `%TAG` directive:
+  - the payload of a `change` that the hub sends has the tag of each list, of each leaf-list
+    and of each container with presence, if the subscription did not send `tags: false`.
+    Only a peer reads these tags ([local-data-design.md](local-data-design.md));
+  - the payload of an `edit` can have the tags of a list and of a leaf-list (owner,
+    2026-12-15). In a datastore without a
     schema, a sequence with the tag of a list becomes a list: its entries merge by their
     keys. Without the tag it is a plain sequence, and a merge adds entries to it. A peer
     writes its data again with these tags ([reconnect-design.md](reconnect-design.md)). A
     subscription with `tags: false` gets the payload without them;
-  - `old` and `new` of a `check` and of an `apply` have them, and the tag `!ydb!presence` on the
-    mapping of a container with presence ("A change that the owners apply"). Only the hub
-    sends this tag, and only a peer reads it;
+  - `old` and `new` of a `check` and of an `apply` have the three tags ("A change that the
+    owners apply"). Only the hub sends the tag `!ydb!presence`, and only a peer reads it;
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
   an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
   and `1e3` mean what the field says; this is how `Node` already holds scalars;
@@ -1210,6 +1219,7 @@ specifications (which are not in `docs/standards/`):
 | Hub holds merged state; providers own paths; consumers watch paths | owner |
 | The owner with the longest prefix wins | owner |
 | Owners of the same path allowed for the peers of one group. The first peer is active. | owner (2026-12-23) |
+| Owners of more than one group at the same path. Each owner whose path has a node gets its change. | owner (2026-12-24) |
 | Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
 | `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
 | Consumers do not write; they send requests to the owner; one peer may be both roles | owner |

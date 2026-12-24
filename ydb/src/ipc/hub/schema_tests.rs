@@ -159,6 +159,66 @@ fn full_deletes_what_a_change_makes_void() {
     refused(&mut full, vec![merge("/sys/speed", "1")]);
 }
 
+/// The paths of what an edit changed, with `-` for a removal.
+fn paths(done: &[super::store::Done]) -> Vec<String> {
+    let text = |d: &super::store::Done| {
+        let mark = if d.delete { "-" } else { "" };
+        format!("{mark}{}", super::path::to_string(&d.path))
+    };
+    done.iter().map(text).collect()
+}
+
+#[test]
+fn the_store_takes_the_tree_of_a_trial_and_gives_what_an_edit_gives() {
+    let first = vec![merge("/sys", "{mode: fixed, speed: 9, copper: c0}")];
+    // the change removes `speed` (a `when` that is false) and `copper` (another case)
+    let change = vec![merge("/sys/mode", "auto"), merge("/sys/fiber", "f0")];
+    let mut edited = store(true);
+    edited.edit(&first).unwrap();
+    let want = edited.edit(&change).unwrap();
+
+    let mut s = store(true);
+    s.edit(&first).unwrap();
+    let before = all(&mut s);
+    let version = s.version();
+    let trial = s.trial(&change, false).unwrap();
+    // the trial does not change the datastore
+    assert_eq!(all(&mut s), before);
+    let done = s
+        .adopt(trial, &change)
+        .expect("the tree of the trial")
+        .unwrap();
+    assert_eq!(paths(&done), paths(&want));
+    assert_eq!(all(&mut s), all(&mut edited));
+    assert_eq!(s.version(), version + 1);
+    assert_eq!(s.version(), edited.version());
+    // the next edit starts from the tree that the store took
+    s.edit(&[merge("/sys/name", "r1")]).unwrap();
+    assert!(all(&mut s).contains("fiber: f0") && all(&mut s).contains("name: r1"));
+}
+
+#[test]
+fn the_store_does_not_take_the_tree_of_a_trial_after_another_write() {
+    let change = vec![merge("/sys/name", "r2")];
+    // an edit between the trial and the write
+    let mut s = store(true);
+    s.edit(&[merge("/sys", "{name: r1}")]).unwrap();
+    let trial = s.trial(&change, false).unwrap();
+    s.edit(&[merge("/sys/level", "3")]).unwrap();
+    assert!(s.adopt(trial, &change).is_none());
+    assert!(all(&mut s).contains("level: 3") && all(&mut s).contains("name: r1"));
+    // a removal between them
+    let trial = s.trial(&change, false).unwrap();
+    s.delete(&p("/sys/level")).unwrap();
+    assert!(s.adopt(trial, &change).is_none());
+    // a second trial between them changes nothing, so the first tree is good
+    let trial = s.trial(&change, false).unwrap();
+    s.trial(&[merge("/sys/level", "4")], false).unwrap();
+    let taken = s.adopt(trial, &change);
+    assert!(taken.is_some_and(|r| r.is_ok()));
+    assert!(all(&mut s).contains("name: r2") && !all(&mut s).contains("level"));
+}
+
 #[test]
 fn a_failed_edit_keeps_the_order_of_a_list() {
     for full in [false, true] {

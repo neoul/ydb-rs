@@ -1,11 +1,13 @@
 //! The owners of a path examine and apply a change before the datastore has it
 //! (docs/transaction-design.md).
 //!
-//! For a change of a datastore that each peer writes, the hub gives each owner the content
-//! of its path before and after the change. It sends `check` to the owners that examine,
-//! then `apply` to the owners that apply, the highest priority first. When each owner
-//! answered `ok`, the datastore gets the change. After an error, the owners that applied
-//! get `apply` again, with the two contents the other way.
+//! For a change of a datastore that each peer writes, the hub gives each owner the list of
+//! differences at its paths. It sends `check` to the owners that examine,
+//! then `apply` to the owners that apply. An owner that writes has its priority as the key
+//! of the order, and an owner that only removes has the opposite of it. The highest key is
+//! first (docs/write-rule-design.md). When each owner answered `ok`, the datastore gets the
+//! change. After an error, the owners that applied get `apply` again, with the list the
+//! other way, in the opposite order.
 
 use std::collections::HashMap;
 
@@ -14,10 +16,12 @@ use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
 use super::tags::content;
 use super::*;
-use crate::ipc::delta::{remove_at, value_at};
+use crate::ipc::delta::{deltas, plain_deltas, Delta, DeltaOp};
 use crate::ipc::message::Fault;
-use crate::ipc::op::Content;
+use crate::ipc::op::{Difference, DifferenceOp};
+use crate::node::Node;
 use crate::path::Path;
+use crate::schema::SchemaSet;
 
 /// The request that a transaction answers.
 #[derive(Clone, Copy)]
@@ -52,15 +56,18 @@ enum Stage {
 struct Taker {
     conn: u64,
     reg: u64,
-    priority: i64,
+    /// The place of the owner in the order of `apply`: the highest key is first.
+    key: i64,
     checks: bool,
     applies: bool,
     /// The nodes that the paths of the registration match and that change: the path of
     /// each in the one form of the hub, and its content before and after the change, with
     /// its tags.
-    contents: Vec<Content>,
+    changes: Vec<Difference>,
     /// The owner got `apply`.
     asked: bool,
+    /// The number of the step in which the owner got `apply`.
+    step: usize,
     /// The owner got `apply` and did not refuse it. After a failure it takes the change
     /// back.
     applied: bool,
@@ -79,16 +86,27 @@ struct Txn {
     deadline: Instant,
     takers: Vec<Taker>,
     stage: Stage,
+    /// The number of steps of `apply` that started.
+    steps: usize,
     /// The requests without a reply: the id of each, and its owner in `takers`.
     waiting: HashMap<u64, usize>,
     /// Why the transaction fails.
     error: Option<Fault>,
+    /// The tree after the change, for the write (docs/transaction-design.md).
+    trial: Option<store::Trial>,
+}
+
+/// What [`Hub::txn_start`] did.
+pub(super) enum Started {
+    /// The owners are asked. The answer for the client comes later.
+    Yes,
+    /// No owner takes part. With a tree, the store can take it for the write.
+    No(Option<store::Trial>),
 }
 
 /// An owner registration that can take part in a change: its paths as patterns.
 struct Candidate {
     peer: String,
-    group: Option<String>,
     reg: u64,
     priority: i64,
     checks: bool,
@@ -124,8 +142,46 @@ impl Txns {
     }
 }
 
+/// The entry of a message for one entry of the list of differences.
+fn difference(d: Delta) -> Difference {
+    Difference {
+        op: match d.op {
+            DeltaOp::Created => DifferenceOp::Created,
+            DeltaOp::Modified => DifferenceOp::Modified,
+            DeltaOp::Deleted => DifferenceOp::Deleted,
+        },
+        path: path::to_string(&d.path),
+        old: d.old,
+        new: d.new,
+    }
+}
+
+/// The differences that take `changes` back, in the order of a list of differences: the
+/// entries that delete first, a lower node before an upper node, then the other entries, an
+/// upper node before a lower node.
+fn taken_back(changes: &[Difference]) -> Vec<Difference> {
+    let of = |op: DifferenceOp| changes.iter().filter(move |c| c.op == op);
+    // The nodes that the change made go, the last one first. The nodes that the change
+    // removed come again, the last one first: the change removed a lower node first.
+    let mut back: Vec<Difference> = of(DifferenceOp::Created)
+        .rev()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .chain(of(DifferenceOp::Deleted).rev())
+        .chain(of(DifferenceOp::Modified))
+        .map(Difference::back)
+        .collect();
+    let depth = |c: &Difference| path::parse_path(&c.path).map_or(0, |p| p.len());
+    let last = back
+        .iter()
+        .take_while(|c| c.op == DifferenceOp::Deleted)
+        .count();
+    back[..last].sort_by_key(|c| std::cmp::Reverse(depth(c)));
+    back
+}
+
 /// The request of `stage` to the owner `k`. To take a change back is an `apply` with the
-/// two contents the other way.
+/// differences the other way.
 fn request(
     id: u64,
     hub: &str,
@@ -135,27 +191,23 @@ fn request(
     timeout_ms: u64,
 ) -> Message {
     let (reg, datastore) = (k.reg, datastore.to_owned());
-    let back = |c: &Content| Content {
-        path: c.path.clone(),
-        old: c.new.clone(),
-        new: c.old.clone(),
-    };
-    let contents = match stage {
-        Stage::Check | Stage::Apply => k.contents.clone(),
-        Stage::Revert => k.contents.iter().map(back).collect(),
+    let changes = match stage {
+        Stage::Check | Stage::Apply => k.changes.clone(),
+        Stage::Revert => taken_back(&k.changes),
     };
     let op = match stage {
         Stage::Check => Operation::Check {
             reg,
             datastore,
             timeout_ms,
-            contents,
+            changes,
         },
         Stage::Apply | Stage::Revert => Operation::Apply {
             reg,
             datastore,
             timeout_ms,
-            contents,
+            changes,
+            back: stage == Stage::Revert,
         },
     };
     Message::Request {
@@ -163,6 +215,94 @@ fn request(
         from: Some(hub.to_owned()),
         op,
     }
+}
+
+/// A node of an owner in the tree before a change and in the tree after it.
+struct Pair<'n> {
+    path: Vec<String>,
+    old: Option<&'n Node>,
+    new: Option<&'n Node>,
+}
+
+/// The differences from the tree `old` to the tree `new` at the nodes that `patterns`
+/// match. Only a node at a path of `touched`, above one or below one can change
+/// (docs/transaction-design.md). The entries of one pattern come in the order of the
+/// paths of its nodes.
+fn differences(
+    schema: Option<&SchemaSet>,
+    old: &Node,
+    new: &Node,
+    patterns: &[Vec<Pat>],
+    touched: &[Path],
+) -> Vec<Delta> {
+    let mut found: Vec<Delta> = Vec::new();
+    for pattern in patterns {
+        // The nodes by the key of their levels. A pattern can match each entry of a large
+        // list, so a node is compared only with the nodes of its key.
+        let mut nodes: Vec<Pair> = Vec::new();
+        let mut known: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
+        for at in touched {
+            let was = nodes::near(schema, old, pattern, at.segments());
+            let now = nodes::near(schema, new, pattern, at.segments());
+            let both = was
+                .into_iter()
+                .map(|n| (n, false))
+                .chain(now.into_iter().map(|n| (n, true)));
+            for ((levels, node), after) in both {
+                let key = levels.iter().map(|level| path::bucket(level)).collect();
+                let same = known.entry(key).or_default();
+                let place = same
+                    .iter()
+                    .copied()
+                    .find(|&n| path::same_path(&nodes[n].path, &levels));
+                let n = place.unwrap_or_else(|| {
+                    same.push(nodes.len());
+                    nodes.push(Pair {
+                        path: levels,
+                        old: None,
+                        new: None,
+                    });
+                    nodes.len() - 1
+                });
+                match after {
+                    false => nodes[n].old = Some(node),
+                    true => nodes[n].new = Some(node),
+                }
+            }
+        }
+        nodes.sort_by(|a, b| a.path.cmp(&b.path));
+        for pair in nodes {
+            let shown = schema.and_then(|s| canon::one_form(s, &pair.path));
+            let shown = shown.unwrap_or(pair.path);
+            let Ok(at) = Path::parse(&path::to_string(&shown)) else {
+                continue;
+            };
+            // the value of a node with its tags: those of the schema, or those of the tree
+            let value = |node: Option<&Node>| {
+                let node = node?;
+                let plain = super::config::value_of(node);
+                match schema {
+                    Some(s) => content(s, &at, &plain),
+                    None => Some(store::with_tags(node, &plain)),
+                }
+            };
+            let (was, now) = (value(pair.old), value(pair.new));
+            if was == now {
+                continue;
+            }
+            let list = match schema {
+                Some(_) => deltas(&at, was.as_ref(), now.as_ref()),
+                None => plain_deltas(&at, was.as_ref(), now.as_ref()),
+            };
+            // two paths of one registration can have the same node
+            for d in list {
+                if !found.iter().any(|f| f.path == d.path) {
+                    found.push(d);
+                }
+            }
+        }
+    }
+    found
 }
 
 impl Hub {
@@ -190,9 +330,9 @@ impl Hub {
         }
     }
 
-    /// Start the transaction of `list`, which `peer` asks for. `Ok(true)`: the owners are
-    /// asked, and the reply to `asks` comes later. `Ok(false)`: no owner takes part, and
-    /// the caller changes the datastore.
+    /// Start the transaction of `list`, which `peer` asks for. [`Started::Yes`]: the owners
+    /// are asked, and the reply to `asks` comes later. [`Started::No`]: no owner takes part,
+    /// and the caller changes the datastore.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn txn_start(
         &mut self,
@@ -203,16 +343,31 @@ impl Hub {
         list: &[Entry],
         then: After,
         now: Instant,
-    ) -> Result<bool, Fault> {
-        // the owners at the paths of the entries, without the peer of the change
+    ) -> Result<Started, Fault> {
+        // no owner of the datastore examines or applies: the store makes the change once
+        let others = |c: &&owner_regs::OwnerReg| c.peer != peer;
+        if !self.owner_regs.takers(datastore, &[]).iter().any(others) {
+            return Ok(Started::No(None));
+        }
+        let named = |p: &[String]| self.owner_regs.takers(datastore, p).iter().any(others);
+        let named = list.iter().any(|(_, p, _)| named(p));
+        let before = matches!(then, After::Edit { before: true, .. });
+        let store = self.stores.get_mut(datastore).expect("known datastore");
+        let trial = match store.trial(list, before) {
+            Ok(trial) => trial,
+            // no owner is at a path of the request: the edit gives its error as always
+            Err(_) if !named => return Ok(Started::No(None)),
+            Err(e) => return Err(write::refused(e)),
+        };
+        // The owners at the paths that the change touched, without the peer of the change.
+        // A delete of RFC 7950 §8.2 touches a path that no entry of the request names.
         let mut regs: Vec<Candidate> = Vec::new();
-        for (_, p, _) in list {
+        for p in &trial.touched {
             for c in self.owner_regs.takers(datastore, p) {
                 let known = regs.iter().any(|r| r.peer == c.peer && r.reg == c.reg);
                 if c.peer != peer && !known {
                     regs.push(Candidate {
                         peer: c.peer.clone(),
-                        group: c.group.clone(),
                         reg: c.reg,
                         priority: c.priority,
                         checks: c.checks,
@@ -223,115 +378,57 @@ impl Hub {
             }
         }
         if regs.is_empty() {
-            return Ok(false);
+            return Ok(Started::No(Some(trial)));
         }
-        let before = matches!(then, After::Edit { before: true, .. });
-        let store = self.stores.get_mut(datastore).expect("known datastore");
-        let old = store.content();
-        let new = store.trial(list, before).map_err(write::refused)?;
+        let store = self.stores.get(datastore).expect("known datastore");
+        // The store has the tree before the change, and `trial` has the tree after it.
         // Without a schema, a step of a path is a member of a mapping, and a path has one
         // form (docs/write-rule-design.md).
         let schema = store.schema();
-        let matched = |content: &Value, pattern: &[Pat]| match schema {
-            Some(s) => nodes::matched(s, content, pattern),
-            None => nodes::plain_matched(content, pattern),
-        };
-        let one_form = |path: &[String]| schema.and_then(|s| canon::one_form(s, path));
-        // each owner registration of the datastore: a node below a node of another owner
-        // is not a part of that owner (docs/write-rule-design.md). A registration that waits
-        // owns no node. With a schema, only `check` and `apply` make an owner responsible
-        // for the configuration at its path. Without a schema, an owner without the two is
-        // the only writer of its path.
-        type Owned<'a> = (&'a str, Option<&'a str>, Vec<Vec<Pat>>);
-        let plain = schema.is_none();
-        let of = self.owner_regs.all();
-        let of = of.filter(|r| r.datastore == datastore && !r.waits);
-        let of = of.filter(|r| plain || r.checks || r.applies);
-        let of = of.map(|r| (r.peer.as_str(), r.group.as_deref(), r.paths.clone()));
-        let owned: Vec<Owned> = of.collect();
+        let (old, new) = (store.tree(), &trial.tree);
+        let touched: Vec<Path> = trial
+            .touched
+            .iter()
+            .filter_map(|p| Path::parse(&path::to_string(p)).ok())
+            .collect();
+        #[cfg(test)]
+        let former = former::Contents::of(schema, old, new);
         let mut takers = Vec::new();
         for c in regs {
             let Some(&conn) = self.by_peer.get(&c.peer) else {
                 continue;
             };
-            // each node that a path matches before or after the change
-            let mut nodes: Vec<Vec<String>> = Vec::new();
-            for pattern in &c.paths {
-                let found = matched(&new, pattern);
-                let was = matched(&old, pattern);
-                for node in found.into_iter().chain(was) {
-                    if !nodes.iter().any(|n| path::same_path(n, &node)) {
-                        nodes.push(node);
-                    }
-                }
-            }
-            // the content without the parts of the more exact owners
-            let mine =
-                |o: &&Owned| o.0 == c.peer || (c.group.is_some() && o.1 == c.group.as_deref());
-            let mut parts: Vec<Vec<String>> = Vec::new();
-            for (_, _, patterns) in owned.iter().filter(|o| !mine(o)) {
-                for pattern in patterns {
-                    let found = matched(&new, pattern);
-                    let was = matched(&old, pattern);
-                    for part in found.into_iter().chain(was) {
-                        if nodes.iter().any(|n| path::deeper(&part, n)) {
-                            parts.push(part);
-                        }
-                    }
-                }
-            }
-            let without = |content: &Value| {
-                let mut content = content.clone();
-                for part in &parts {
-                    let shown = one_form(part).unwrap_or_else(|| part.clone());
-                    if let Ok(at) = Path::parse(&path::to_string(&shown)) {
-                        remove_at(&mut content, &at);
-                    }
-                }
-                content
-            };
-            let cut = (!parts.is_empty()).then(|| (without(&old), without(&new)));
-            let (old, new) = match &cut {
-                Some((old, new)) => (old, new),
-                None => (&old, &new),
-            };
-            let mut contents = Vec::new();
-            for node in nodes {
-                let shown = one_form(&node).unwrap_or(node);
-                let Ok(at) = Path::parse(&path::to_string(&shown)) else {
-                    continue;
-                };
-                let tagged = |v: Option<&Value>| match schema {
-                    Some(s) => v.and_then(|v| content(s, &at, v)),
-                    None => v.cloned(),
-                };
-                let (was, now) = (tagged(value_at(old, &at)), tagged(value_at(new, &at)));
-                if was != now {
-                    contents.push(Content {
-                        path: path::to_string(&shown),
-                        old: was,
-                        new: now,
-                    });
-                }
-            }
+            let found = differences(schema, old, new, &c.paths, &touched);
+            #[cfg(test)]
+            former.same(&c.paths, &found);
             // an owner whose content stays takes no part
-            if contents.is_empty() {
+            if found.is_empty() {
                 continue;
             }
+            // the owner writes if a node of its paths is new or has another value
+            let writes = found.iter().any(|d| d.op != DeltaOp::Deleted);
+            // the entries that delete come first
+            let mut found = found;
+            found.sort_by_key(|d| d.op != DeltaOp::Deleted);
+            let changes = found.into_iter().map(difference).collect();
             takers.push(Taker {
                 conn,
                 reg: c.reg,
-                priority: c.priority,
+                key: match writes {
+                    true => c.priority,
+                    false => c.priority.checked_neg().unwrap_or(i64::MAX),
+                },
                 checks: c.checks,
                 applies: c.applies,
-                contents,
+                changes,
                 asked: false,
+                step: 0,
                 applied: false,
                 gone: false,
             });
         }
         if takers.is_empty() {
-            return Ok(false);
+            return Ok(Started::No(Some(trial)));
         }
         let limit = self.txn_time(asks.timeout_ms)?;
         // An owner cannot read a message that is larger than the largest message of its
@@ -357,8 +454,10 @@ impl Hub {
             deadline: now + limit,
             takers,
             stage: Stage::Check,
+            steps: 0,
             waiting: HashMap::new(),
             error: None,
+            trial: Some(trial),
         };
         for i in 0..t.takers.len() {
             if t.takers[i].checks {
@@ -366,7 +465,7 @@ impl Hub {
             }
         }
         self.txn_go(out, datastore, t, now);
-        Ok(true)
+        Ok(Started::Yes)
     }
 
     /// Send the request of `stage` to the owner `i` of `t`.
@@ -399,35 +498,53 @@ impl Hub {
                 Stage::Check => t.stage = Stage::Apply,
                 Stage::Apply => {
                     let open = |k: &Taker| k.applies && !k.asked && !k.gone;
-                    let next = t.takers.iter().filter(|k| open(k)).map(|k| k.priority);
-                    let Some(priority) = next.max() else {
+                    let next = t.takers.iter().filter(|k| open(k)).map(|k| k.key);
+                    let Some(key) = next.max() else {
                         return self.txn_finish(out, datastore, t, now);
                     };
+                    t.steps += 1;
                     for i in 0..t.takers.len() {
                         let k = &mut t.takers[i];
-                        if open(k) && k.priority == priority {
-                            (k.asked, k.applied) = (true, true);
+                        if open(k) && k.key == key {
+                            (k.asked, k.applied, k.step) = (true, true, t.steps);
                             self.txn_ask(out, &mut t, datastore, i, Stage::Apply, now);
                         }
                     }
                 }
-                Stage::Revert => return self.txn_end(out, t, now),
+                // the owners of the last step that is left take the change back
+                Stage::Revert => {
+                    let open = |k: &Taker| k.applied && !k.gone;
+                    let next = t.takers.iter().filter(|k| open(k)).map(|k| k.step);
+                    let Some(step) = next.max() else {
+                        return self.txn_end(out, t, now);
+                    };
+                    for i in 0..t.takers.len() {
+                        let k = &mut t.takers[i];
+                        if open(k) && k.step == step {
+                            k.applied = false;
+                            self.txn_ask(out, &mut t, datastore, i, Stage::Revert, now);
+                        }
+                    }
+                }
             }
         }
     }
 
     /// Each owner answered `ok`: the datastore gets the change.
-    fn txn_finish(&mut self, out: &mut Vec<Out>, datastore: &str, t: Txn, now: Instant) {
+    fn txn_finish(&mut self, out: &mut Vec<Out>, datastore: &str, mut t: Txn, now: Instant) {
         let before = matches!(t.after, After::Edit { before: true, .. });
         // the state below a path of the change stays with its owner
         let writer = match t.after {
             After::Edit { ignore, .. } => Some((t.peer.as_str(), ignore)),
             After::Commit { .. } => None,
         };
-        match self.apply(out, datastore, &t.list, writer, before, now) {
-            Ok(changed) => {
+        let trial = t.trial.take();
+        match self.apply(out, datastore, &t.list, writer, before, trial, now) {
+            Ok(applied) => {
                 match &t.after {
-                    After::Edit { .. } if changed => self.changed(out, datastore, now),
+                    After::Edit { .. } if applied.changed => {
+                        self.changed(out, datastore, applied.replay, now);
+                    }
                     After::Edit { .. } => {}
                     After::Commit { candidate } => self.committed(out, candidate, now),
                 }
@@ -445,7 +562,7 @@ impl Hub {
     }
 
     /// The transaction fails with `fault`. The owners that did not answer give up their
-    /// requests. The owners that applied take the change back, the lowest priority first.
+    /// requests. The owners that applied take the change back, the last step first.
     fn txn_fail(
         &mut self,
         out: &mut Vec<Out>,
@@ -458,13 +575,6 @@ impl Hub {
         self.txn_cancel(out, &mut t, now);
         t.stage = Stage::Revert;
         t.deadline = now + t.limit;
-        let mut back: Vec<usize> = (0..t.takers.len())
-            .filter(|i| t.takers[*i].applied && !t.takers[*i].gone)
-            .collect();
-        back.sort_by_key(|i| t.takers[*i].priority);
-        for i in back {
-            self.txn_ask(out, &mut t, datastore, i, Stage::Revert, now);
-        }
         self.txn_go(out, datastore, t, now);
     }
 
@@ -577,6 +687,109 @@ impl Hub {
             } else {
                 self.txn_go(out, &datastore, t, now);
             }
+        }
+    }
+}
+
+/// The former way to make the differences: from all the content of the datastore as values
+/// of a message. The tests of the hub compare its result with that of [`differences`], so
+/// each test of a change checks that the two trees give the same entries.
+#[cfg(test)]
+pub(super) mod former {
+    use super::*;
+    use crate::ipc::delta::value_at;
+
+    thread_local! {
+        /// A test that measures the time of a change stops the comparison in its thread.
+        pub(in crate::ipc::hub) static OFF: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) struct Contents<'s> {
+        schema: Option<&'s SchemaSet>,
+        old: Value,
+        new: Value,
+    }
+
+    impl<'s> Contents<'s> {
+        pub(super) fn of(schema: Option<&'s SchemaSet>, old: &Node, new: &Node) -> Self {
+            let all = |tree: &Node| {
+                if OFF.with(std::cell::Cell::get) {
+                    return Value::Map(Vec::new());
+                }
+                let plain = crate::ipc::hub::config::value_of(tree);
+                match schema {
+                    Some(_) => plain,
+                    None => store::with_tags(tree, &plain),
+                }
+            };
+            Contents {
+                schema,
+                old: all(old),
+                new: all(new),
+            }
+        }
+
+        fn differences(&self, patterns: &[Vec<Pat>]) -> Vec<Delta> {
+            let schema = self.schema;
+            let matched = |content: &Value, pattern: &[Pat]| match schema {
+                Some(s) => nodes::matched(s, content, pattern),
+                None => nodes::plain_matched(content, pattern),
+            };
+            let mut found: Vec<Delta> = Vec::new();
+            for pattern in patterns {
+                let mut nodes: Vec<Vec<String>> = Vec::new();
+                let all = matched(&self.new, pattern);
+                for node in all.into_iter().chain(matched(&self.old, pattern)) {
+                    if !nodes.iter().any(|n| path::same_path(n, &node)) {
+                        nodes.push(node);
+                    }
+                }
+                for node in nodes {
+                    let shown = schema.and_then(|s| canon::one_form(s, &node));
+                    let shown = shown.unwrap_or(node);
+                    let Ok(at) = Path::parse(&path::to_string(&shown)) else {
+                        continue;
+                    };
+                    let tagged = |v: Option<&Value>| match schema {
+                        Some(s) => v.and_then(|v| content(s, &at, v)),
+                        None => v.cloned(),
+                    };
+                    let was = tagged(value_at(&self.old, &at));
+                    let now = tagged(value_at(&self.new, &at));
+                    if was == now {
+                        continue;
+                    }
+                    let list = match schema {
+                        Some(_) => deltas(&at, was.as_ref(), now.as_ref()),
+                        None => plain_deltas(&at, was.as_ref(), now.as_ref()),
+                    };
+                    for d in list {
+                        if !found.iter().any(|f| f.path == d.path) {
+                            found.push(d);
+                        }
+                    }
+                }
+            }
+            found
+        }
+
+        /// The entries of the two ways are the same. Their order can differ.
+        pub(super) fn same(&self, patterns: &[Vec<Pat>], found: &[Delta]) {
+            let sorted = |list: &[Delta]| {
+                let mut all: Vec<String> = list.iter().map(|d| format!("{d:?}")).collect();
+                all.sort();
+                all
+            };
+            if OFF.with(std::cell::Cell::get) {
+                return;
+            }
+            let want = self.differences(patterns);
+            assert_eq!(
+                sorted(found),
+                sorted(&want),
+                "the two trees give other entries"
+            );
         }
     }
 }

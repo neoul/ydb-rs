@@ -20,6 +20,7 @@ Rules for entries:
 1. Delivery confirmation of IPC messages (2026-12-11)
 2. Read hooks and sync before a read (2026-12-17)
 3. The fd, `ydb_serve` and the write hooks (2026-12-17)
+4. Which write hook runs for a change, and in which order (2026-12-24)
 
 ## 1. Delivery confirmation of IPC messages (2026-12-11)
 
@@ -164,6 +165,54 @@ without `WRITEV_SEND`), the start of `yconn_reopen_or_close`, the cases of `ycon
 | Functions that wait | run the hooks during the wait | keep the events for the next `poll` |
 
 The design for callbacks in ydbx is in [callback-design.md](callback-design.md).
+
+## 4. Which write hook runs for a change, and in which order (2026-12-24)
+
+Read (same commit): in `ynode.c` `struct _yhook`, `yhook_register`, `yhook_func_exec`,
+`yhook_push_for_pending`, `yhook_pre_run`, `yhook_pre_run_for_delete`, `yhook_post_run`,
+`ynode_op_get` and `ynode_control`. In `ydb.c` `ydb_write_hook_add`. In `ydb.h` the types
+`ydb_write_hook0` to `ydb_write_hook4`. Not read: `yhook_copy`, `yhook_delete`, the callers of
+`ynode_control`, the `onchange` hook, and the read hooks. Nothing was run.
+
+### What the original does
+
+- **One hook for each node.** A node has one pointer `hook`. `yhook_register` on a node that
+  has a hook replaces it.
+- **The walk.** `ynode_control(cur, src, parent, ...)` handles one node of the tree that is
+  written, then calls itself for each child of `src`. `ynode_op_get` gives the operation of
+  the node: create (no node before), replace (a value that differs, or another type), delete
+  (no source, or the tag `!ydb!delete`), or none.
+- **Only the nearest hook runs.** For a create or a replace, `yhook_pre_run` uses the hook
+  of the node itself. If the node has none, it goes up the parents and uses the first hook
+  that it finds. Then it stops. A hook above that hook does not run.
+- **One call for each node that changes.** The hook gets the operation, its base node, the
+  old node and the new node. A hook of a container runs one time for each node below it that
+  changes and has no nearer hook. A node with the operation none runs no hook.
+- **The order for create and replace: the parent first.** The node is attached, its hook
+  runs, and then the children follow.
+- **The order for delete: the children first.** `yhook_pre_run_for_delete` goes through the
+  children, and then runs the nearest hook for the node itself.
+- **A suppressed hook runs later, one time.** It is not called for each node. The walk keeps
+  it in a pool with its base node as the key (`yhook_push_for_pending`). `yhook_post_run`
+  calls it when the walk leaves that base node, so after all nodes below it. At the end of
+  the edit, the rest of the pool runs. So a suppressed hook of a lower node runs before a
+  suppressed hook of an upper node. It gets the operation and the base node only.
+- **A hook cannot refuse.** The functions return `void`. For a create and a replace the new
+  node is in the tree before the hook runs.
+- **Each process has its own hooks.** A hook is on a node of the data block of one process.
+  A change from a remote goes into the local data block and runs the hooks there (section 3).
+  So two processes with a hook at the same path each get the change (owner, 2026-12-24). The
+  rule "only the nearest hook" is for the hooks of one process.
+
+### Compared with ydb-rs
+
+| | original | ydb-rs today |
+|---|---|---|
+| Who gets a change | in each process, the nearest hook: the node, or else the first node above with a hook | each owner with `check` or `apply` whose path has the node ([write-rule-design.md](write-rule-design.md)) |
+| How many functions for one node | one in each process | one or more |
+| Calls for one edit | one for each node that changes, or one at the end with `suppressed` | one request for each registration, with the old and the new content |
+| Order between an upper and a lower hook | create and replace: upper first. Delete: lower first. Suppressed: lower first | the order of `priority` ([transaction-design.md](transaction-design.md)) |
+| Refusal | not possible | `check`, and an error of `apply` takes the change back |
 
 ## Remaining work
 

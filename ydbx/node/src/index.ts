@@ -11,7 +11,7 @@ import { Worker } from "node:worker_threads";
 
 import type {
   Change, Content, Datastore, EditOptions, ErrorKind, Event, Failure, Options, PeerSummary,
-  Registration,
+  Registration, Trees,
 } from "./types.ts";
 import { closePipe, openPipe, wake, type Pipe } from "./wake.ts";
 
@@ -303,6 +303,17 @@ export class Peer {
     options: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<string | null> {
     return this.#do("call", [datastore, path, yaml, options.timeoutMs ?? 5000], options.signal);
+  }
+  // The data of the paths of the registration before and after the change of `event`,
+  // which is of the kind "check" or "apply": each is one tree from the root with all the
+  // nodes of the paths, also those that stay. The peer makes them from the data that the
+  // registration keeps. It is refused as `invalid` if the registration keeps no data
+  // (`local: false`), or if the event has its answer.
+  trees(event: Event): Promise<Trees> {
+    if (event.kind !== "check" && event.kind !== "apply") {
+      return Promise.reject(refuse("invalid", "the event is not a check or an apply"));
+    }
+    return this.#do("trees", [event.from, event.id]);
   }
   // Answer an event of the kind "call", "refresh", "check" or "apply".
   respond(call: Event, yaml: string | null = null): Promise<void> {

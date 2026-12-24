@@ -77,8 +77,13 @@ payload:
       tag: !ydb!leaf-list [a]
 ```
 
-- Only the tags of a list and of a leaf-list go into a message. They are the tags that
+- The tags of a list and of a leaf-list go into a message. They are the tags that
   change how data merges.
+- The tag `!ydb!presence` of a container with presence goes into a message too (owner,
+  2026-12-24). It tells a container without members that is data from the rest of a
+  removal. The two trees of an owner need it
+  ([transaction-design.md](transaction-design.md), "One tree for an owner"). The peer
+  does not send it: `held` data that the peer writes again has the tags of the lists only.
 - A tag is allowed only below `payload`. All other parts of a message refuse it, as today.
 - A change with a path and no list in its payload has no tag. The peer makes a missing
   list from the predicate of the path, for example `[name=e0]`, as the hub does.
@@ -95,7 +100,7 @@ In Rust:
 | Item | Meaning |
 |---|---|
 | `Peer::register(datastore, pattern, Registration::subscriber())` | A subscription with the content of now, kept in the local tree |
-| `local: bool` in the `Registration` of `Request::Register` | The same for `Peer::start`. `Registration::subscriber()` sets it. |
+| `local: bool` in the `Registration` of `Request::Register` | The same for `Peer::start`. `Registration::subscriber()` and `Registration::owner()` set it ("The copy of an owner"). |
 | `local: false` or `initial: false` | The peer keeps nothing. A copy needs the content of now. |
 | `Peer::read(datastore, path)` | Read the local tree. No message goes to the hub. |
 
@@ -138,17 +143,76 @@ changes on.
   option `reconnect` connects again and gets the content of now again
   ([reconnect-design.md](reconnect-design.md)).
 
+## The copy of an owner
+
+The owner decided (2026-12-24): "a path that a peer subscribes to or owns is in its local
+data." An owner registration keeps the data of its paths in the local tree by default.
+
+Why: an owner without a copy does not know the values at its paths. With a copy, a `check`
+or an `apply` has the differences only, and the library makes the two trees from the copy
+([transaction-design.md](transaction-design.md), "One tree for an owner").
+
+- A registration with the role `owner` has `local` on by default, as one with the role
+  `subscriber` has.
+- `local: false` turns it off. It is for a peer that only passes the changes on, such as
+  `netconfd`, and for a program that keeps the configuration in a form of its own.
+- The copy has the nodes of the paths of the registration and all below them: the
+  configuration that clients write and the state that the owner writes.
+- The hub sends the content of now after the reply to `register`, then `synced`, then each
+  change, as for a subscription.
+- The hub sends the reply, the content of now and `synced` in one step. It sends no `check`
+  and no `apply` to the registration between them. So the copy is complete when the first
+  request comes.
+- The program gets the reply to `register` when the copy is complete, not when the hub
+  accepts the registration. So a program that does not block knows when it can read. If the
+  connection is lost before that, the program gets the reply then.
+- A `check` or an `apply` comes before the `change` of the same change. The copy is the
+  content before the change then.
+- A peer of a group that waits keeps its copy too. So the copy is current when the peer
+  becomes active.
+- `Peer::read` reads the copy.
+- Without a copy, the functions that need it are not for that registration (owner,
+  2026-12-24). They give an error, as `Peer::read` does now for a path that the peer does
+  not keep. The functions are `read` and `trees`, which gives the two trees of a `check` or
+  of an `apply`. So a program sees that it asked for data that it turned off.
+
+What this gives also:
+
+- An owner that registers, or that becomes active, has the configuration of its paths. Now
+  it gets no content before the first change.
+- After the peer connects again, it gets the content of now again. The program can compare
+  it with what it applied.
+
+My calls, for the owner to change:
+
+- The program gets no `Change`, `Synced` and `Stale` event for the copy of an owner
+  registration. It gets them if the registration has the role `subscriber` too.
+- The hub does not know the option. For the copy, the library adds the role `subscriber` to
+  the `register` that it sends. So the hub sends the content and the changes as for a
+  subscription, and the list of peers shows the registration with the two roles.
+- The peer does not write the copy again after it connects again, and the copy does not
+  permit a write while the connection is lost ([reconnect-design.md](reconnect-design.md),
+  "Restore"). The copy has the configuration that other peers wrote. If the peer wrote an
+  old copy again, it would put old configuration over that of the hub. A program that
+  wants the restore registers with the role `subscriber` too, as before.
+- The copy of an owner has no subset of the schema. The subset is for a write while the
+  connection is lost ([peer-schema-design.md](peer-schema-design.md)).
+- An owner with a path that the peer cannot read as a pattern keeps no copy, and the hub
+  gives the error of the path.
+- `ypeer` keeps no copy. It passes each request on to a command.
+
 ## C library and packages
 
 | | Local subscription | Local read |
 |---|---|---|
-| C | each subscriber. Not with the flag `YDBX_REG_NO_LOCAL` of a `ydbx_registration` | `ydbx_read` |
+| C | each subscriber and each owner. Not with the flag `YDBX_REG_NO_LOCAL` of a `ydbx_registration` | `ydbx_read` |
 | C++ | member `local` of `Registration`, default `true` | `read` |
 | Python | argument `local` of `register` and of `start`, default `True` | `read` |
-| Go | each subscriber. Not with the field `NoLocal` of `Registration` | `Read` |
+| Go | each subscriber and each owner. Not with the field `NoLocal` of `Registration` | `Read` |
 | Node | option `local` of `register`, default `true` | `read` |
 
-In each language, a subscriber without the content of now keeps nothing.
+In each language, a registration without the content of now keeps nothing. The default is
+the same for a subscriber and for an owner ("The copy of an owner").
 
 A `ydbx_registration` has `flags` and no member `initial`: 0 gives the content of now, and
 `YDBX_REG_NO_INITIAL` does not. `ydbx_register` and a `ydbx_request` take the same
@@ -165,6 +229,14 @@ compares `read` with `get` of the hub after a series of edits: merge at, above a
 the pattern, replace, delete, lists, a list in a list, leaf-lists, a provider that is
 lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 
+The copy of an owner: `an_owner_keeps_the_data_of_its_paths_and_reads_it`,
+`an_owner_without_the_copy_reads_nothing` and
+`an_owner_that_is_a_subscriber_too_gets_the_events` in `ydb/tests/ipc_local.rs`,
+`the_copy_of_an_owner_is_not_written_again_after_the_peer_connects_again` in
+`ydb/tests/ipc_reconnect.rs`, and
+`the_reply_of_an_owner_registration_comes_when_its_copy_is_complete` in
+`ydb/src/ipc/peer_tests.rs`.
+
 ## Order of work
 
 1. Done: a tree without a schema merges tagged data as the hub tree does
@@ -176,6 +248,16 @@ lost, and a datastore with and without a schema (`ydb/tests/ipc_local.rs`).
 
 ## Remaining work
 
+- The memory of the copies of many owners was not measured.
+- The copy of an owner and the data of a subscription for the restore
+  ([reconnect-design.md](reconnect-design.md)) are two kinds of local subscription. An
+  owner cannot restore only its state from its copy: the peer does not know which nodes of
+  the copy are state.
+- The tests of the packages (Python, C++, Go, Node) do not read the copy of an owner. The
+  tests of Rust and of C do.
+- A `check` or an `apply` that comes after a loss and before the new `synced` finds a copy
+  that is not complete. The hub of now sends the three in one step, so this needs a hub
+  that sends the content later.
 - A sequence without keys above the matched data of a pattern. The peer cannot know the
   keys of its entries, so it cuts them off, and the content of now of two subscriptions
   adds its entries two times. A list that a schema or a path with a predicate made has keys.

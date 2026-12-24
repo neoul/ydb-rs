@@ -13,12 +13,15 @@ class Owner:
     """An owner of a path in `running` in its own thread, and what it got. One path has the
     owners of one group only, so each owner of a test has a path of its own."""
 
-    def __init__(self, test, name, handles, priority=0, path="/sys", more_paths=()):
+    def __init__(self, test, name, handles, priority=0, path="/sys", more_paths=(),
+                 local=True):
         self.peer = test.peer(name)
         self.reg = self.peer.register("running", path, owner=True, handles=handles,
-                                      priority=priority, more_paths=more_paths)
+                                      priority=priority, more_paths=more_paths,
+                                      local=local)
         self.refuse, self.slow, self.stop = False, 0.0, False
-        self.got = []
+        # the events, and the trees of each one: `None` if the peer has none
+        self.got, self.trees = [], []
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
         test.addCleanup(self.close)
@@ -38,6 +41,10 @@ class Owner:
                 if e.kind not in ("check", "apply"):
                     continue
                 time.sleep(self.slow)
+                try:
+                    self.trees.append(self.peer.trees(e))
+                except ydbx.Invalid:
+                    self.trees.append(None)
                 if self.refuse:
                     self.peer.respond_error(e, "invalid", "no such host")
                 else:
@@ -58,15 +65,19 @@ class ApplyTest(HubTest):
     def host(self, ui):
         return ui.get("running", "/sys/host").yaml.strip()
 
-    def test_an_applier_gets_the_old_and_the_new_content_and_their_differences(self):
+    def test_an_applier_gets_the_differences_and_the_two_trees_of_its_path(self):
         ui = self.peer("ui")
         a = Owner(self, "a", ["apply"])
         ui.merge("running", "/sys/host", "r1")
         e = a.got[-1]
         self.assertEqual((e.kind, e.reg, e.datastore, e.path), ("apply", a.reg, "running", "/sys"))
         self.assertTrue(e.timeout_ms > 0 and e.sender)
-        # the path had no content before
-        self.assertEqual((e.contents[0].old, e.contents[0].new.strip()), (None, "host: r1"))
+        # the path had no data before, and the tree starts at the root
+        self.assertEqual(a.trees[-1], ydbx.Trees(None, "sys:\n  host: r1\n"))
+        self.assertFalse(e.back)
+        # an event that has its answer has no trees
+        with self.assertRaises(ydbx.Invalid):
+            a.peer.trees(e)
         self.assertEqual(len(e.changes), 1)
         d = e.changes[0]
         self.assertIsInstance(d, ydbx.Delta)
@@ -75,14 +86,19 @@ class ApplyTest(HubTest):
         ui.merge("running", "/sys/host", "r2")
         d = a.got[-1].changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new.strip()), ("modified", "r1", "r2"))
-        e = a.got[-1]
-        self.assertEqual((e.contents[0].old.strip(), e.contents[0].new.strip()), ("host: r1", "host: r2"))
+        self.assertEqual(a.trees[-1], ydbx.Trees("sys:\n  host: r1\n", "sys:\n  host: r2\n"))
         ui.remove("running", "/sys/host")
         d = a.got[-1].changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new), ("deleted", "r2", None))
         # and it has none after
-        e = a.got[-1]
-        self.assertEqual((e.contents[0].old.strip(), e.contents[0].new), ("host: r2", None))
+        self.assertEqual(a.trees[-1], ydbx.Trees("sys:\n  host: r2\n", None))
+
+    def test_an_owner_without_the_data_of_its_path_gets_no_trees(self):
+        ui = self.peer("ui")
+        a = Owner(self, "a", ["apply"], local=False)
+        ui.merge("running", "/sys/host", "r1")
+        self.assertEqual(len(a.got[-1].changes), 1)
+        self.assertEqual(a.trees, [None])
 
     def test_an_error_of_an_applier_is_the_error_of_the_edit_and_the_others_take_it_back(self):
         ui = self.peer("ui")
@@ -94,11 +110,12 @@ class ApplyTest(HubTest):
             ui.merge("running", "/sys", "{host: r3, note: n3}")
         self.assertEqual(raised.exception.code, "invalid")
         self.assertIn("no such host", raised.exception.message)
-        # a second apply, with the two contents the other way
+        # a second apply, with the differences and the two trees the other way
         self.assertTrue(a.wait("apply", 3))
         first, e = a.got[-2], a.got[-1]
-        self.assertEqual((e.contents[0].old, e.contents[0].new), (first.contents[0].new, first.contents[0].old))
-        self.assertEqual((e.contents[0].old.strip(), e.contents[0].new.strip()), ("r3", "r2"))
+        self.assertEqual((first.back, e.back), (False, True))
+        self.assertEqual((a.trees[-1].old, a.trees[-1].new), (a.trees[-2].new, a.trees[-2].old))
+        self.assertEqual(a.trees[-1], ydbx.Trees("sys:\n  host: r3\n", "sys:\n  host: r2\n"))
         d = e.changes[0]
         self.assertEqual((d.op, d.old.strip(), d.new.strip()), ("modified", "r3", "r2"))
         self.assertEqual(b.count("apply"), 2)
@@ -109,18 +126,18 @@ class ApplyTest(HubTest):
         two = Owner(self, "two", ["apply"], path="/sys/host", more_paths=["/sys/note"])
         ui.merge("running", "/sys", "{host: r1, note: n1}")
         self.assertTrue(two.wait("apply", 1))
-        nodes = [(c.path, c.old, c.new.strip()) for c in two.got[-1].contents]
+        nodes = [(c.path, c.old, c.new.strip()) for c in two.got[-1].changes]
         self.assertEqual(nodes, [("/s:sys/host", None, "r1"), ("/s:sys/note", None, "n1")])
         ui.merge("running", "/sys/note", "n2")
         self.assertTrue(two.wait("apply", 2))
-        nodes = [(c.path, c.old.strip(), c.new.strip()) for c in two.got[-1].contents]
+        nodes = [(c.path, c.old.strip(), c.new.strip()) for c in two.got[-1].changes]
         self.assertEqual(nodes, [("/s:sys/note", "n1", "n2")])
         # a pattern
         two.end()
         each = Owner(self, "each", ["apply"], path="/sys/*")
         ui.merge("running", "/sys", "{host: r3, note: n3}")
         self.assertTrue(each.wait("apply", 1))
-        nodes = [(c.path, c.old.strip(), c.new.strip()) for c in each.got[-1].contents]
+        nodes = [(c.path, c.old.strip(), c.new.strip()) for c in each.got[-1].changes]
         self.assertEqual(nodes, [("/s:sys/host", "r1", "r3"), ("/s:sys/note", "n2", "n3")])
         # two paths that can match one node
         with self.assertRaises(ydbx.Remote) as raised:
@@ -141,11 +158,9 @@ class ApplyTest(HubTest):
         c.refuse = False
         ui.merge("running", "/sys", both)
         self.assertEqual((c.count("check"), c.count("apply"), a.count("apply")), (2, 0, 1))
-        # each owner gets the content of its own path
-        e = c.got[-1].contents[0]
-        self.assertEqual((e.old, e.new.strip()), (None, "n1"))
-        e = a.got[-1].contents[0]
-        self.assertEqual((e.old, e.new.strip()), (None, "r1"))
+        # each owner gets the data of its own path
+        self.assertEqual(c.trees[-1], ydbx.Trees(None, "sys:\n  note: n1\n"))
+        self.assertEqual(a.trees[-1], ydbx.Trees(None, "sys:\n  host: r1\n"))
 
     def test_an_edit_and_a_commit_take_the_time_that_the_owners_have(self):
         ui = self.peer("ui")

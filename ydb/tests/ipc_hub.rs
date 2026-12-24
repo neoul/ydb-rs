@@ -340,7 +340,8 @@ fn the_list_of_peers_has_the_registrations_of_each_peer() {
         (r.datastore.as_str(), &r.paths),
         ("main", &vec!["/fan".to_string()])
     );
-    assert!(r.owner && !r.subscriber);
+    // an owner keeps the data of its path, so it is a subscriber for the hub too
+    assert!(r.owner && r.subscriber);
     assert_eq!((&r.handles, r.priority), (&vec![Handle::Call], 5));
     let r = regs.iter().find(|r| r.reg == sub).unwrap();
     assert_eq!(r.paths, ["/led/**"]);
@@ -1570,16 +1571,16 @@ fn a_key_value_can_hold_a_slash() {
 fn every_spelling_of_a_node_meets_the_same_owner() {
     let hub = Hub::start(HubOptions::default());
     let (mut a, mut b) = (hub.peer("a"), hub.peer("b"));
-    let reg = a
-        .register("main", "/if/eth[name=e0]", Registration::owner(5))
-        .unwrap();
+    let calls = |priority: i64| Registration {
+        handles: vec![Handle::Call],
+        ..Registration::owner(priority)
+    };
+    let reg = a.register("main", "/if/eth[name=e0]", calls(5)).unwrap();
     a.merge("main", "/if/eth[name=e0]/m:mtu", "1500", false)
         .unwrap();
     for spelling in ["/if/eth/e0", "/if/eth[name='e0']", "/if/eth[name=\"e0\"]"] {
-        // each spelling is the same path, and one path has the owners of one group
-        let e = b
-            .register("main", spelling, Registration::owner(0))
-            .unwrap_err();
+        // each spelling is the same path, and one path has `call` of one group
+        let e = b.register("main", spelling, calls(0)).unwrap_err();
         assert_eq!(code(e), "denied", "{spelling}");
         let e = b
             .merge("main", &format!("{spelling}/mtu"), "9", false)

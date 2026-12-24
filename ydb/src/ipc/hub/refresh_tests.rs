@@ -258,6 +258,40 @@ fn a_get_asks_each_owner_below_it_and_waits_for_all() {
 }
 
 #[test]
+fn a_get_asks_each_owner_of_the_path_and_waits_for_all() {
+    let mut s = Sim::new();
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    for c in [a, b] {
+        let op = Operation::Register {
+            reg: 1,
+            datastore: "main".into(),
+            path: "/if".into(),
+            more_paths: Vec::new(),
+            roles: vec![RegRole::Owner],
+            handles: vec![Handle::Refresh],
+            priority: 0,
+            on_lost: vec![],
+            refresh_ms: Some(1000),
+            group: None,
+            initial: true,
+            tags: true,
+            schema: None,
+        };
+        s.ask(c, Some(1), op);
+        s.ack_ok(c, 1);
+    }
+    let (c, _) = s.join("reader");
+    s.get(c, 7, "/if", None);
+    let qa = s.refresh(a);
+    let qb = s.refresh(b);
+    s.refreshed(a, &qa);
+    s.none(c);
+    s.refreshed(b, &qb);
+    assert!(s.content_for(c, 7).1.is_empty());
+}
+
+#[test]
 fn a_owner_that_is_not_the_owner_is_not_asked() {
     let mut s = Sim::new();
     let (hi, _) = s.join("hi");

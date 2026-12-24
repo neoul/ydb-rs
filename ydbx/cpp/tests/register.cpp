@@ -151,5 +151,9 @@ int main() {
     THROWS(p.register_("main", "/a", bad), ydbx::Remote, "bad_value");
     // nothing stays of them
     p.register_("main", "/a", ydbx::Registration::as_owner());
+
+    // the library that the program loads has the ABI version of the header
+    ydbx::detail::check_abi(YDBX_ABI_VERSION, YDBX_ABI_VERSION);
+    THROWS(ydbx::detail::check_abi(YDBX_ABI_VERSION + 1, YDBX_ABI_VERSION), ydbx::Failed, "");
     return 0;
 }

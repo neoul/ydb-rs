@@ -8,6 +8,62 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ## Unreleased
 
+### Changed
+
+- **`check` and `apply` have `changes`, the list of differences** (docs/transaction-design.md),
+  ABI 13. `changes` replaces `contents`. Each entry has `op`, `path`, `old` and `new` for one
+  leaf, one value of a leaf-list, one list entry or one container with presence. The hub
+  makes the list. An `apply` that takes a change back has `back: true` and the list the other
+  way. `IncomingChange` has `changes` and `back`, and no `contents`. `Peer::trees` gives the
+  data of the paths of the registration before and after the change, as two trees from the
+  root (`ChangeTrees`), from the data that the owner keeps. It is `invalid` without that
+  data, and after the answer. In `libydbx`, `ydbx_event` has `back` and no `contents`, and
+  `ydbx_change_trees` gives `ydbx_trees`. C++: `Event::back`, `Peer::trees`. Python:
+  `Event.back`, `Peer.trees`. Go: `Event.Back`, `Peer.Trees`. Node: `back`, `trees`. The
+  input of the command of `ypeer apply` is a YAML list with `op`, `path`, `old` and `new`.
+- **A change is faster for an owner with a pattern** (docs/transaction-design.md). With an
+  owner of each entry of a list of 1 000 entries, one change takes 5 ms. Before, it took
+  772 ms. The hub compares the tree before and after the change at the paths that the
+  change touched, and it checks the change with the schema one time.
+- **An edit of a datastore with a candidate is faster** (docs/candidate-design.md). A
+  candidate without changes gets what the edit changed. Before, the hub compared all the
+  content of the two datastores after each edit. With 10 000 entries of a list, one edit
+  takes 66 ms. Before, it took more than 850 ms.
+- **In a datastore without a schema, a mapping that comes or goes is one difference**
+  (docs/transaction-design.md). The entry has the path of the mapping and its whole value,
+  with or without members. Before, the entries were those of its leaves, and an owner got
+  no request for a mapping without members.
+- **A `change` has the tag `!ydb!presence`** (docs/local-data-design.md). The hub puts it on
+  each container with presence in the content of now and in each `change` of a subscription
+  with tags. `Peer` keeps it and gives a program no tag. So `Peer::trees` has a container
+  with presence without members, and it does not have the rest of a removal.
+
+- **An owner keeps the data of its paths** (docs/local-data-design.md). A registration with
+  the role `owner` has `local` on by default: `Peer::read` and `ydbx_read` give the data of
+  its paths, with what other peers wrote there. Before, only a subscriber kept data, and
+  `local` with an owner was `invalid`. The reply to `register` comes when the data is in the
+  peer. The list of peers shows such an owner as `subscriber,owner`. `local: false`,
+  `YDBX_REG_NO_LOCAL` and `NoLocal` turn it off. `ypeer` keeps no data.
+
+- **Each owner whose path has a node gets its change** (docs/write-rule-design.md). A change
+  goes to each owner registration with `check` or `apply` whose path has a node that
+  changes. Before, an owner above did not get the part of a more exact owner. Example: with
+  an owner of `/sys` and an owner of `/sys/mtu`, a change of the MTU goes to the two, and
+  the content for `/sys` has the MTU.
+- **The order of `apply` is the opposite for a removal** (docs/write-rule-design.md). An
+  owner that only removes nodes gets `apply` after the owners with a lower `priority`.
+  Before, the higher `priority` was always first. A `priority` below 0 puts the owners that
+  remove before the owners that write.
+- **The hub takes a change back in the opposite order** (docs/transaction-design.md). The
+  owners of the last step of `apply` get the request first, and the owners of the step
+  before get it when these answered. Before, each owner got it at the same time.
+- **Owners of more than one group have the same path** (docs/write-rule-design.md). Before,
+  the second registration was `denied`. Each of them writes the state there, each one with
+  `refresh` gets the request of a `get`, and `on_lost` is for the last one. With `call` in
+  `handles`, the second registration of another group is `denied`: a `call` has one answer.
+  In a datastore without a schema, the path is open for the other peers if one of its
+  owners has `check` or `apply`.
+
 ### Added
 
 - **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An
@@ -86,8 +142,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   time that the owners have.
 
 - **The owners of a path examine and apply a change before the datastore has it**
-  (docs/transaction-design.md). In a datastore with `write_permission=any` and a schema, an owner
-  registers with `check` or `apply` in `handles`. An `edit` with all its entries, or a `commit`
+  (docs/transaction-design.md). An owner registers with `check` or `apply` in
+  `handles`. An `edit` with all its entries, or a `commit`
   into the datastore, is then one change. The hub sends `check` to each owner that examines,
   then `apply` to the owners that apply, the highest `priority` first. Each request has the
   content at the path of the owner before and after the change (`old`, `new`), with the tags of
@@ -114,14 +170,14 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **`ydbx_register` and `ydbx_unregister` in the C API** (docs/register-design.md).
   `ydbx_registration` has `roles` (`YDBX_ROLE_SUBSCRIBER`, `YDBX_ROLE_OWNER`), `handles`
   (`YDBX_HANDLE_CALL`, `YDBX_HANDLE_REFRESH`), `priority`, `on_lost` (a name), `flags`
-  (`YDBX_REG_LOCAL`, `YDBX_REG_NO_INITIAL`, `YDBX_REG_NO_PREEMPT`) and `refresh_ms`. The request
+  (`YDBX_REG_NO_LOCAL`, `YDBX_REG_NO_INITIAL`) and `refresh_ms`. The request
   kinds are `YDBX_REQ_REGISTER` and `YDBX_REQ_UNREGISTER`, and `ydbx_request` has `registration`
   and `reg`. The C++ header has `ydbx::Registration`, `Peer::register_`, `Peer::unregister`,
   `RequestKind::Register` and `RequestKind::Unregister`. The ABI version is 9.
 
 - **`register` and `unregister` in the Python, Go and Node packages** (docs/register-design.md).
   Python: `Peer.register(datastore, path, subscriber=, owner=, handles=, priority=, on_lost=,
-  preempt=, refresh=, initial=, local=)` and `Peer.unregister(reg)`. Go: `Registration`,
+  refresh=, initial=, local=)` and `Peer.unregister(reg)`. Go: `Registration`,
   `Handle`, `OwnerState`, `Peer.Register`, `Peer.Unregister`, `ReqRegister` and `ReqUnregister`.
   Node: `Registration`, `Handle`, `OwnerState`, `peer.register` and `peer.unregister`. An event
   has `reg` and, for the kind `owner`, `state` (`first` or `waiting`).
@@ -260,17 +316,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `invalid`, and with the tag and the path that the hub gives. Before, the hub refused it
   when the peer connected again, with all the writes of that claim. At a restore the peer
   sends the digest of its subset, and the hub does not send the same subset again.
-- **A claim that does not take the ownership back.** `claim` has the field `preempt`. With
-  `false`, the claim that a peer makes again after a loss waits behind a provider that is
-  alive, also with a higher priority (the name is from RFC 9568 §6.1, `Preempt_Mode`). The
-  hub tells a provider the state of its claim with the new `notify` kind `owner`: when a
-  new claim is not the owner, and at each change after that. `Peer` has `claim_with` and
-  the event `Incoming::Owner`. The packages have the option and the event (C:
-  `YDBX_NO_PREEMPT`, `YDBX_EVENT_OWNER`). See `docs/preempt-design.md`.
-- **`yhub --preempt-grace MS`** (`HubOptions::preempt_grace_ms`, default 10000). For this
-  time after its start, the hub follows the priority of each claim: a claim with
-  `preempt: false` does not wait. So after a hub starts again, the order in which the peers
-  connect does not decide the owner.
+- **The state of an owner registration.** The hub tells an owner the state of its
+  registration with the `notify` kind `owner`: `waiting` when another peer of its group is
+  active, and `first` when it starts (docs/write-rule-design.md). `Peer` has the event
+  `Incoming::Owner`, and the packages have the event (C: `YDBX_EVENT_OWNER`).
 - **A peer that connects again.** With `reconnect: true` in `PeerOptions`, a `Peer` does
   not end with its connection. It tells `Incoming::Lost`, tries to connect again (after
   100 ms, then with a wait that doubles to 5 s), claims and subscribes again, and writes
@@ -331,7 +380,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **Schema checks of `call` and `event` in the hub:** in a datastore with a schema, the hub checks the input and the output of a `call` and the content of an `event` (RFC 7950 §8.1). A refused message gets `invalid`. XPath reads only that datastore.
 - **Saved datastores in the hub:** `-D NAME:persist=DIR[,persist_content=all|config][,restore=current|stale]` (`DatastoreSpec::persist`, `persist_content`, `restore`). An `edit` is on the disk before its reply. The files are YAML. `config` saves only `config true` nodes (RFC 7950 §6.4.1) and needs a schema. `stale` marks the loaded data as stale. New error code `storage_failed`. A struct literal of `DatastoreSpec` needs the new fields.
 - **Schemas in the hub:** `yhub --schema NAME=FILE[,FILE] --yang-path DIR -D DS:schema=NAME[,validate=syntax|full]` (`SchemaSpec`, `HubOptions::schemas`, `DatastoreSpec::validate`). `syntax`, the default for `owner`, refuses unknown nodes, wrong types and list entries without keys (RFC 8342 §5.3). `full`, the default for `any`, also checks every constraint after an `edit`, and deletes what a change makes void (RFC 7950 §8.1, §8.2, §8.3.3). A refused `edit` gets `invalid` and changes nothing. A struct literal of `DatastoreSpec` or `HubOptions` needs the new field.
-- **`any` datastores in the hub:** `yhub -D NAME:write_permission=any` (`DatastoreSpec::any`). Each peer can change it with `edit`, without a claim. `lock` and `unlock` (`Peer::lock`, `Peer::unlock`, `ypeer lock`) keep the other peers from changing it (RFC 6241 §7.5, §7.6). New error codes `lock_denied` and `in_use`. `ypeer merge`, `delete` and `remove` do not claim the path in such a datastore. The data is not saved.
+- **`lock` and `unlock`** (`Peer::lock`, `Peer::unlock`, `ypeer lock`): a lock of a datastore keeps the other peers from a change of it (RFC 6241 §7.5, §7.6). New error codes `lock_denied` and `in_use`.
 - **`get`** (IPC message, `Peer::get`, `ypeer get`): read the content at a path once, without a subscription. The answer names the stale paths (`Content::stale`), and `ypeer get` prints them on standard error. It replaces `Peer::snapshot`.
 - **`Yangdb::apply`** (`Edit`, `EditOp`): the edit operations of NETCONF `<edit-config>` (RFC 6241 §7.2: `merge`, `replace`, `create`, `delete`, `remove`, `none`) and of gNMI `Set` (§3.4) as one transaction. New errors `Error::DataExists` and `Error::DataMissing` (`error_tag()` gives `data-exists` and `data-missing`). `Insert` (`Edit::with_insert`) places an entry of an `ordered-by user` list or leaf-list (RFC 7950 §7.8.6, §7.7.9); new errors `Error::BadAttribute` and `Error::UnknownAttribute` (`bad-attribute`, `unknown-attribute`, RFC 7950 §15.7, §8.3.1). `Delete` and `Remove` accept a wildcard in the path, and a list entry with a subset of the keys (gNMI §3.4.6). `Ydb::remove` does the same. `Yangdb::union_replace` replaces a store by the union of updates and gives the new `Error::Conflict` when two updates set one leaf to two values (gNMI `union_replace` §5.3.3, §5.3.4). Design: docs/yangdb-apply-design.md.
 - **IPC hub and peers (new structure, not yet used by `Ydb::connect`):** `yhub` (a command; `--daemon`, `--pid-file`, `--log-file`, several `--listen` addresses, `-D/--datastore NAME[:write_mode=...,schema=...]` (only `provider` without a schema works so far), lease and frame options), `HubServer`/`HubOptions` and `Peer`/`PeerOptions` in the crate, and the command `ypeer` (`info|find|get|put|delete|remove|event|watch|serve|request`). `ypeer` is a separate binary. The hub keeps a schemaless tree per datastore (`write_mode: provider`), provider claims with priority (longest prefix wins; equal priority: first claim keeps it), state with `ack`, events, subscriptions with `*` and `**` and initial content, requests with `(from, id)`, deadlines and `owner_lost`, a lease per peer, and peers found by name. Follows docs/ipc-design.md (no RFC governs it); the design's DDS comparison is from vendor documentation. New error `Error::Remote { code, message }` for the hub's error codes.
@@ -439,11 +488,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   value: none is 5 s for `Get` and `Call`, and the time of the hub for `Edit` and `Commit`.
   The ABI version of `libydbx` is 10: `ydbx_event` has more members at its end.
 
-- **An owner registers in a datastore with `write_permission=any`** (docs/transaction-design.md). The
-  error "has no owners" is gone. There the owner answers a `call` at its path, and it does not
-  keep another peer from a write. It gets no `owner` notice. `refresh` in `handles`,
-  `refresh_ms`, `on_lost` and `preempt: false` are `bad_value` there. A `call` at a
-  path without an owner is `no_owner`, not `bad_value`.
+- A `call` at a path without an owner is `no_owner`, not `bad_value`.
 
 - **A notice has the key `reg`** in place of `sub`. `Incoming::Change`, `Event`, `Stale` and
   `Synced` have the field `reg`. The notice `owner` has `state` (`first` or `waiting`) in place of
@@ -622,6 +667,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- The hub: an owner gets `check` and `apply` for a node that a change removes at a path
+  that the request does not name (RFC 7950 §8.2, a `when` that is false or another case of
+  a `choice`). Before, the hub took the owners only from the paths of the request.
+- Go and C++: `Connect` and the constructor of `Peer` refuse a libydbx whose ABI version is
+  not that of the header (`ErrFailed`, `ydbx::Failed`). Before, only Python and Node made
+  this check.
 - The hub: an entry of an edit with configuration and with state of the peer obeys the rules
   of the configuration. Before, the state hid the configuration, so the lock of another peer
   and the owners with `check` or `apply` did not see the change (docs/write-rule-design.md).

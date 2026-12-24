@@ -90,6 +90,10 @@ replies. The hub handles the requests of one connection in order.
    schema gets its lists again ([ipc-design.md](ipc-design.md)).
 3. Each registration of the record without the role `owner`, with the same `reg` and options.
 
+The copy that an owner registration keeps by default is not such a subscription
+([local-data-design.md](local-data-design.md), "The copy of an owner"). Only a registration
+that the program made with the role `subscriber` holds data for the restore.
+
 The peer holds the data of an owner registration if one local subscription has the path of
 the owner registration, or a path above it, with all that is below, and that subscription got
 the content of now one time or more (`synced`). Before that, the local tree is empty or not

@@ -21,9 +21,12 @@ impl Hub {
         below: bool,
     ) -> Result<(), Fault> {
         let refuse = |message: &str| not_owner(&path::to_string(path), message);
-        match self.owner_regs.owner(datastore, path) {
-            None => Err(refuse("no provider owns this path")),
-            Some(o) if o.peer != peer => Err(refuse("owned by another peer")),
+        // each owner of the path writes it (docs/write-rule-design.md)
+        let owners = self.owner_regs.owners(datastore, path);
+        let mine = owners.iter().find(|o| o.peer == peer);
+        match mine {
+            None if owners.is_empty() => Err(refuse("no provider owns this path")),
+            None => Err(refuse("owned by another peer")),
             Some(o) if o.waits => Err(refuse("the registration of this peer waits")),
             Some(_) if below && self.owner_regs.foreign_below(peer, datastore, path) => {
                 Err(refuse("another peer owns data below this path"))
@@ -32,32 +35,33 @@ impl Hub {
         }
     }
 
-    /// The node that only its owner writes, of an entry at `path` with `payload`: its path
-    /// and the peer that owns it. `None`: each peer writes at the path
-    /// (docs/write-rule-design.md).
+    /// The node that only its owners write, of an entry at `path` with `payload`: its path
+    /// and the peers that own it. Without a peer, the node has no owner registration. `None`
+    /// for all: each peer writes at the path (docs/write-rule-design.md).
     ///
     /// With a schema, that node is a `config false` node: the path itself, or the first
-    /// one in the payload. Without a schema, it is the path, if it has an owner that does
-    /// not examine and does not apply.
+    /// one in the payload. Without a schema, it is the path, if it has owners and none of
+    /// them examines or applies.
     fn state_owner(
         &self,
         datastore: &str,
         path: &[String],
         payload: Option<&Value>,
-    ) -> Option<(String, Option<String>)> {
-        // An owner registration that waits is of no peer: no peer has an empty id.
-        let writer = |o: &owner_regs::OwnerReg| match o.waits {
-            true => String::new(),
-            false => o.peer.clone(),
+    ) -> Option<(String, Option<Vec<String>>)> {
+        // An owner registration that waits is of no peer.
+        let owners = |p: &[String]| {
+            let all = self.owner_regs.owners(datastore, p);
+            let active = all.iter().filter(|o| !o.waits);
+            (!all.is_empty()).then(|| active.map(|o| o.peer.clone()).collect())
         };
-        let owner = |p: &[String]| self.owner_regs.owner(datastore, p).map(writer);
         let Some(schema) = self.schema_for(datastore) else {
             // an owner that examines or applies takes the changes of the other peers
-            let found = self.owner_regs.owner(datastore, path)?;
-            if found.checks || found.applies {
+            let all = self.owner_regs.owners(datastore, path);
+            let mut active = all.iter().filter(|o| !o.waits);
+            if active.any(|o| o.checks || o.applies) {
                 return None;
             }
-            return Some((path::to_string(path), Some(writer(found))));
+            return Some((path::to_string(path), Some(owners(path)?)));
         };
         // a datastore for configuration only has no state: its store refuses such a node
         let only_config = |d: &Datastore| d.name == datastore && d.content == "config";
@@ -66,7 +70,7 @@ impl Hub {
         }
         let at = config::state_in(schema, path, payload)?.to_slash();
         let levels = path::parse_path(&at).ok()?;
-        Some((at, owner(&levels)))
+        Some((at, owners(&levels)))
     }
 
     /// The version of the known datastore `datastore`, as peers see it.
@@ -118,7 +122,7 @@ impl Hub {
                     open = true;
                     continue;
                 }
-                Some((_, Some(o))) if o == peer => {
+                Some((_, Some(o))) if o.iter().any(|o| o == peer) => {
                     // the state of the peer, and perhaps configuration with it
                     let config = |v| config::has_config(schema?, p, v).then_some(());
                     open |= payload.as_ref().and_then(config).is_some();
@@ -143,20 +147,27 @@ impl Hub {
             return Err((Code::VersionMismatch, m).into());
         }
         let writer = Some((peer, ignore));
+        let mut trial = None;
         if open {
             self.txn_free(datastore)?;
             let then = txn::After::Edit { before, ignore };
-            if self.txn_start(out, asks, peer, datastore, &list, then, now)? {
-                return Ok(true);
+            match self.txn_start(out, asks, peer, datastore, &list, then, now)? {
+                txn::Started::Yes => return Ok(true),
+                txn::Started::No(tree) => trial = tree,
             }
         }
-        if self.apply(out, datastore, &list, writer, before, now)? {
-            self.changed(out, datastore, now);
+        let applied = self.apply(out, datastore, &list, writer, before, trial, now)?;
+        if applied.changed {
+            self.changed(out, datastore, applied.replay, now);
         }
         Ok(false)
     }
 
-    /// Change the store, and tell the subscribers. True if something changed.
+    /// Change the store, and tell the subscribers. True if something changed. `trial` is
+    /// the result of [`Backend::trial`] with `list`, if the caller has it. The store takes its
+    /// tree if no data of another owner is below a path of `list`
+    /// (docs/transaction-design.md).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply(
         &mut self,
         out: &mut Vec<Out>,
@@ -164,8 +175,11 @@ impl Hub {
         list: &[Entry],
         owner: Option<(&str, bool)>,
         before_edit: bool,
+        trial: Option<store::Trial>,
         now: Instant,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Applied, Fault> {
+        // a candidate that follows this datastore gets what the edit changes
+        let follows = self.follower(datastore).is_some();
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let owner_regs = &self.owner_regs;
         let schema = s.schema_shared();
@@ -179,12 +193,17 @@ impl Hub {
             state || owner_regs.others_below(peer, datastore, list.iter().map(|e| &e.1))
         });
         let Some((peer, ignore)) = owner else {
-            let done = s.edit_owned(list, None, before_edit).map_err(refused)?;
-            let changed = !done.is_empty();
+            // the tree of a trial of these entries is the result of this edit
+            let done = match trial.and_then(|t| s.adopt(t, list)) {
+                Some(done) => done,
+                None => s.edit_owned(list, None, before_edit),
+            };
+            let done = done.map_err(refused)?;
+            let applied = Applied::with(&done, follows);
             for d in done {
                 self.notify(out, datastore, &d.path, d.delete, d.payload, now);
             }
-            return Ok(changed);
+            return Ok(applied);
         };
         // Without a schema, a path without an owner is of each peer. With a schema, the
         // configuration is of each peer, and the state is of its owner.
@@ -222,14 +241,42 @@ impl Hub {
             .into_iter()
             .filter(|m| before.contains(m))
             .collect();
-        let changed = !done.is_empty();
+        let applied = Applied::with(&done, follows);
         for d in done {
             self.notify(out, datastore, &d.path, d.delete, d.payload, now);
         }
         for m in stay {
             self.notify_stale(out, datastore, &m, now);
         }
-        Ok(changed)
+        Ok(applied)
+    }
+}
+
+/// What [`Hub::apply`] did.
+pub(super) struct Applied {
+    /// Something changed.
+    pub changed: bool,
+    /// What changed, as entries of an edit: a removal for each node that went, and a merge
+    /// for each value that was written. Only if a candidate follows the datastore
+    /// (docs/candidate-design.md).
+    pub replay: Option<Vec<Entry>>,
+}
+
+impl Applied {
+    fn with(done: &[store::Done], follows: bool) -> Applied {
+        let entry = |d: &store::Done| match (d.delete, &d.payload) {
+            (true, _) => Some((crate::ipc::op::EditKind::Remove, d.path.clone(), None)),
+            (false, Some(v)) => Some((
+                crate::ipc::op::EditKind::Merge,
+                d.path.clone(),
+                Some(v.clone()),
+            )),
+            (false, None) => None,
+        };
+        Applied {
+            changed: !done.is_empty(),
+            replay: follows.then(|| done.iter().filter_map(entry).collect()),
+        }
     }
 }
 

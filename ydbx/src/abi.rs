@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 
-pub const YDBX_ABI_VERSION: u32 = 12;
+pub const YDBX_ABI_VERSION: u32 = 13;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_ROLE_SUBSCRIBER: u32 = 1;
 pub const YDBX_ROLE_OWNER: u32 = 2;
@@ -185,15 +185,13 @@ pub struct ydbx_event {
     pub reply: *const ydbx_reply,
     pub state: c_int,
     pub more: c_int,
-    pub contents: *const ydbx_change_content,
-    pub content_count: usize,
     pub deltas: *const ydbx_delta,
     pub delta_count: usize,
+    pub back: c_int,
 }
 
 #[repr(C)]
-pub struct ydbx_change_content {
-    pub path: *const c_char,
+pub struct ydbx_trees {
     pub old_yaml: *const c_char,
     pub new_yaml: *const c_char,
 }

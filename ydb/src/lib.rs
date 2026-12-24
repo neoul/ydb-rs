@@ -57,7 +57,7 @@ pub use ipc::addr::Address;
 pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, PersistThread, SchemaSpec};
 pub use ipc::op::{Nodes, OnLost, OwnerState};
 pub use ipc::peer::{
-    Answer, ChangeContent, Content, DatastoreInfo, Delta, DeltaOp, EditOptions, Handle, Incoming,
+    Answer, ChangeTrees, Content, DatastoreInfo, Delta, DeltaOp, EditOptions, Handle, Incoming,
     IncomingCall, IncomingChange, Library, LibraryDatastore, LibraryModule, LibrarySchema,
     ModuleText, Peer, PeerOptions, PeerSummary, Registration, RegistrationSummary, ReplyError,
     Request,

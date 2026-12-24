@@ -290,10 +290,7 @@ fn the_owners_and_the_subscriptions_are_there_again() {
     // the owner registration: with its priority, and not the one that was given up
     p.merge("main", "/a/x", "1", false).unwrap();
     let mut w = peer(&addr, "w");
-    assert_eq!(
-        code(w.register("main", "/a", Registration::owner(2))),
-        "denied"
-    );
+    // the path has its owner, so another peer does not write there
     assert_eq!(code(w.merge("main", "/a/x", "2", false)), "not_owner");
     w.register("main", "/gone", Registration::owner(0)).unwrap();
     w.merge("main", "/gone/x", "2", false).unwrap();
@@ -1512,4 +1509,26 @@ fn two_local_subscriptions_with_the_same_data_have_the_data_of_the_new_hub() {
         assert_eq!(local.yaml, hub.yaml, "{path}");
     }
     assert_eq!(ui.read("main", "/a/b/c").unwrap().yaml, None);
+}
+
+#[test]
+fn the_copy_of_an_owner_is_not_written_again_after_the_peer_connects_again() {
+    let addr = address();
+    let hub = run(&addr, owner());
+    let mut p = again(&addr, "p");
+    p.register("main", "/a", Registration::owner(0)).unwrap();
+    p.merge("main", "/a/x", "1", false).unwrap();
+    assert!(p.read("main", "/a/x").unwrap().yaml.is_some());
+    drop(hub);
+    until(&mut p, lost);
+    // a write without a connection needs a subscription of the program
+    not_connected(p.merge("main", "/a/x", "2", false));
+
+    let _hub = run(&addr, owner());
+    until(&mut p, connected);
+    // the new hub has no data, and the peer did not write its copy there
+    assert_eq!(p.get("main", "/a").unwrap().yaml, None);
+    assert_eq!(same(&mut p, "/a"), None);
+    // the peer is the owner again
+    p.merge("main", "/a/x", "3", false).unwrap();
 }

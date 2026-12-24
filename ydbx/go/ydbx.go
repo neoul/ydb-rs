@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -75,6 +76,18 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Kind }
 
 func invalid(message string) error { return &Error{Kind: ErrInvalid, Message: message} }
+
+// abiMatches refuses a library whose ABI version `got` is not `want`, the version of the
+// header that this package was built with. With another version, the structures do not
+// have the same members.
+func abiMatches(got, want uint32) error {
+	if got == want {
+		return nil
+	}
+	m := "libydbx has the ABI version " + strconv.FormatUint(uint64(got), 10) +
+		", and this package is for " + strconv.FormatUint(uint64(want), 10)
+	return &Error{Kind: ErrFailed, Message: m}
+}
 
 // Options of Connect. The zero value gives the defaults.
 type Options struct {
@@ -161,7 +174,7 @@ type Registration struct {
 	// below 1 ms is 1 ms.
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
-	NoLocal   bool // a subscriber: do not keep what the pattern matches in the peer
+	NoLocal   bool // do not keep what the paths match in the peer
 	// MorePaths are more paths of the registration. An owner can also have `[key=*]` and `*`
 	// in a path. It owns the nodes that its paths match, and for a change it gets only those
 	// that change (docs/register-design.md). A subscriber gets the changes of each path.
@@ -284,12 +297,13 @@ const (
 	// answer with Respond or RespondError. Only an owner with HandleRefresh gets it.
 	Refresh Kind = C.YDBX_EVENT_REFRESH
 	// Checked asks if a change at the path of the owner is good, before the datastore has
-	// it: Contents and Changes. Change nothing, and answer with Respond or RespondError. Only
-	// an owner with HandleCheck gets it (docs/transaction-design.md).
+	// it: Changes. Change nothing, and answer with Respond or RespondError. Before the
+	// answer, Trees gives the data of the paths before and after the change. Only an owner
+	// with HandleCheck gets it (docs/transaction-design.md).
 	Checked Kind = C.YDBX_EVENT_CHECK
-	// Applied asks the owner to apply a change: Contents and Changes. Answer with Respond
-	// or RespondError. An error stops the change for all the owners. If the change fails
-	// at another owner, a second event has Old and New of each node the other way. Only an
+	// Applied asks the owner to apply a change: Changes and Back. Answer with Respond or
+	// RespondError. An error stops the change for all the owners. If the change fails at
+	// another owner, a second event has Back and each difference the other way. Only an
 	// owner with HandleApply gets it.
 	Applied Kind = C.YDBX_EVENT_APPLY
 )
@@ -328,18 +342,18 @@ type Event struct {
 	// message, and the next part comes after it. The change is complete with the first
 	// event that has false here.
 	More bool
-	// Contents and Changes are of the kinds Checked and Applied. Contents has the nodes
-	// that the path of the registration matches and that change. A path without a pattern
-	// gives one node. Changes are the differences of all the nodes.
-	Contents []ChangeContent
-	Changes  []Delta
+	// Changes is of the kinds Checked and Applied: the differences of the nodes that the
+	// paths of the registration match.
+	Changes []Delta
+	// Back is of the kind Applied: the event takes back a change that the owner applied.
+	Back bool
 }
 
-// ChangeContent is one node of a change that an owner examines or applies.
-type ChangeContent struct {
-	Path string // the full path of the node
-	// Old is the content before the change, and New the content after it, as YAML.
-	// HasOld and HasNew are false if there is no content.
+// Trees is the data of the paths of a registration before and after a change that its
+// owner examines or applies: the result of Peer.Trees.
+type Trees struct {
+	// Old is the tree before the change, and New the tree after it, as YAML. Each starts
+	// at the root. HasOld and HasNew are false if there is no data.
 	Old, New       string
 	HasOld, HasNew bool
 }
@@ -444,6 +458,9 @@ func Connect(addr, name string, opts *Options) (*Peer, error) {
 	if opts == nil {
 		opts = &Options{}
 	}
+	if err := abiMatches(uint32(C.ydbx_abi_version()), C.YDBX_ABI_VERSION); err != nil {
+		return nil, err
+	}
 	p := &Peer{
 		pending: map[uint64]chan Reply{},
 		arrived: make(chan struct{}, 1),
@@ -531,22 +548,6 @@ func (p *Peer) own(addr, name string, opts Options, connected chan<- error) {
 	}
 }
 
-// contentsOf gives the nodes of a check or of an apply.
-func contentsOf(e C.ydbx_event) []ChangeContent {
-	if e.content_count == 0 {
-		return nil
-	}
-	list := make([]ChangeContent, 0, int(e.content_count))
-	for _, c := range unsafe.Slice(e.contents, e.content_count) {
-		list = append(list, ChangeContent{
-			Path: C.GoString(c.path),
-			Old:  C.GoString(c.old_yaml), New: C.GoString(c.new_yaml),
-			HasOld: c.old_yaml != nil, HasNew: c.new_yaml != nil,
-		})
-	}
-	return list
-}
-
 // deltasOf gives the entries of a check or of an apply.
 func deltasOf(e C.ydbx_event) []Delta {
 	if e.delta_count == 0 {
@@ -580,9 +581,9 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				From:    C.GoString(e.from), Datastore: C.GoString(e.datastore),
 				Path: C.GoString(e.path), YAML: C.GoString(e.yaml), HasYAML: e.yaml != nil,
 				Code: C.GoString(e.code), Message: C.GoString(e.message),
-				State:    OwnerState(e.state),
-				More:     e.more != 0,
-				Contents: contentsOf(e), Changes: deltasOf(e),
+				State:   OwnerState(e.state),
+				More:    e.more != 0,
+				Changes: deltasOf(e), Back: e.back != 0,
 			})
 		}
 		C.ydbx_events_free(out)
@@ -1197,6 +1198,37 @@ func answerable(e Event) error {
 		return nil
 	}
 	return invalid("the event is not a call, a refresh, a check or an apply")
+}
+
+// Trees gives the data of the paths of the registration before and after the change of a
+// Checked or Applied event. Each is one tree from the root with all the nodes of the paths,
+// also those that stay. The peer makes them from the data that the registration keeps. The
+// error is ErrInvalid if the registration keeps no data (NoLocal), or if the event has its
+// answer.
+func (p *Peer) Trees(event Event) (Trees, error) {
+	var trees Trees
+	if event.Kind != Checked && event.Kind != Applied {
+		return trees, invalid("the event is not a check or an apply")
+	}
+	var s cstrings
+	defer s.free()
+	from := s.add(event.From)
+	if s.bad {
+		return trees, s.err()
+	}
+	err := p.do(func(peer *C.ydbx_peer) error {
+		var out *C.ydbx_trees
+		if err := failure(C.ydbx_change_trees(peer, from, C.uint64_t(event.ID), &out)); err != nil {
+			return err
+		}
+		trees = Trees{
+			Old: C.GoString(out.old_yaml), New: C.GoString(out.new_yaml),
+			HasOld: out.old_yaml != nil, HasNew: out.new_yaml != nil,
+		}
+		C.ydbx_trees_free(out)
+		return nil
+	})
+	return trees, err
 }
 
 // Respond answers a Called, Refresh, Checked or Applied event. An empty yaml is a reply

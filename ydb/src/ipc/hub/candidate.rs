@@ -73,10 +73,11 @@ impl Hub {
             let then = txn::After::Commit {
                 candidate: candidate.to_owned(),
             };
-            if self.txn_start(out, asks, peer, &target, &list, then, now)? {
-                return Ok(true);
-            }
-            self.apply(out, &target, &list, None, false, now)?;
+            let trial = match self.txn_start(out, asks, peer, &target, &list, then, now)? {
+                txn::Started::Yes => return Ok(true),
+                txn::Started::No(trial) => trial,
+            };
+            self.apply(out, &target, &list, None, false, trial, now)?;
         }
         self.committed(out, candidate, now);
         Ok(false)
@@ -125,7 +126,7 @@ impl Hub {
         if list.is_empty() {
             return;
         }
-        if let Err(f) = self.apply(out, datastore, &list, None, false, now) {
+        if let Err(f) = self.apply(out, datastore, &list, None, false, None, now) {
             log::error!(
                 "ydb hub: `{datastore}` cannot follow `{target}`: {}",
                 f.message
@@ -133,16 +134,43 @@ impl Hub {
         }
     }
 
-    /// After an edit: a candidate with changes keeps them. A candidate without changes
-    /// follows its `commit_to`.
-    pub(super) fn changed(&mut self, out: &mut Vec<Out>, datastore: &str, now: Instant) {
+    /// The candidate of `datastore` that follows it now: it has no changes.
+    pub(super) fn follower(&self, datastore: &str) -> Option<String> {
+        let candidate = self.candidate_for(datastore)?;
+        (!self.dirty.contains(&candidate)).then_some(candidate)
+    }
+
+    /// After an edit of `datastore`: a candidate with changes keeps them. A candidate
+    /// without changes follows its `commit_to`. `replay` is what the edit changed, as
+    /// [`Hub::apply`] gives it (docs/candidate-design.md).
+    pub(super) fn changed(
+        &mut self,
+        out: &mut Vec<Out>,
+        datastore: &str,
+        replay: Option<Vec<Entry>>,
+        now: Instant,
+    ) {
         if self.target(datastore).is_some() {
             self.dirty.insert(datastore.to_owned());
-        } else if let Some(candidate) = self.candidate_for(datastore) {
-            if !self.dirty.contains(&candidate) {
-                self.drop_changes(out, &candidate, now);
-            }
+            return;
         }
+        let Some(candidate) = self.follower(datastore) else {
+            return;
+        };
+        // The candidate had the content of `datastore` before the edit. If it refuses what
+        // the edit changed, compare all the content.
+        let taken = replay.is_some_and(|list| {
+            let applied = self.apply(out, &candidate, &list, None, false, None, now);
+            applied.is_ok()
+        });
+        if !taken {
+            self.drop_changes(out, &candidate, now);
+        }
+        #[cfg(test)]
+        assert!(
+            self.difference(datastore, &candidate).is_empty(),
+            "`{candidate}` does not have the content of `{datastore}`"
+        );
     }
 
     /// At the start each candidate gets the content of its `commit_to`.

@@ -303,22 +303,24 @@ pub(crate) enum Operation {
         /// As `timeout_ms` of an `edit`.
         timeout_ms: Option<u64>,
     },
-    /// The hub asks an owner to examine a change: the content of each node that a path of
-    /// the registration `reg` matches, before and after it. The owner changes nothing
+    /// The hub asks an owner to examine a change: the differences of the nodes that the
+    /// paths of the registration `reg` match. The owner changes nothing
     /// (docs/transaction-design.md). Only the hub sends it.
     Check {
         reg: u64,
         datastore: String,
         timeout_ms: u64,
-        contents: Vec<Content>,
+        changes: Vec<Difference>,
     },
     /// The hub asks an owner to apply a change. To take a change back, the hub sends the
-    /// two contents of each entry the other way.
+    /// differences the other way, with `back`.
     Apply {
         reg: u64,
         datastore: String,
         timeout_ms: u64,
-        contents: Vec<Content>,
+        changes: Vec<Difference>,
+        /// The request takes back a change that the owner applied.
+        back: bool,
     },
     /// Give the candidate the content of its `commit_to` again (§8.3.4.2).
     Discard { datastore: String },
@@ -392,32 +394,72 @@ fn change_from(v: &Value) -> Result<Change, String> {
     })
 }
 
-/// One node of a `check` or of an `apply`: its path, and its content before and after the
-/// change. A content that is missing is no content.
+/// What happens to the node of a [`Difference`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DifferenceOp {
+    Created,
+    Modified,
+    Deleted,
+}
+
+impl DifferenceOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DifferenceOp::Created => "created",
+            DifferenceOp::Modified => "modified",
+            DifferenceOp::Deleted => "deleted",
+        }
+    }
+}
+
+/// One difference of a `check` or of an `apply`: a leaf, a value of a leaf-list, an entry
+/// of a list or a container with presence, with its value before and after the change.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Content {
+pub struct Difference {
+    pub op: DifferenceOp,
     pub path: String,
+    /// The value before. `None` for [`DifferenceOp::Created`].
     pub old: Option<Value>,
+    /// The value after. `None` for [`DifferenceOp::Deleted`].
     pub new: Option<Value>,
 }
 
-/// The entries of a `check` or an `apply`: one at the least, each with a path and one
-/// content at the least.
-fn contents_from(v: &Value) -> Result<Vec<Content>, String> {
-    let Some(Value::List(list)) = v.get("contents") else {
-        return Err("`contents` must be a list".into());
+impl Difference {
+    /// The difference that takes this one back.
+    pub fn back(&self) -> Difference {
+        Difference {
+            op: match self.op {
+                DifferenceOp::Created => DifferenceOp::Deleted,
+                DifferenceOp::Modified => DifferenceOp::Modified,
+                DifferenceOp::Deleted => DifferenceOp::Created,
+            },
+            path: self.path.clone(),
+            old: self.new.clone(),
+            new: self.old.clone(),
+        }
+    }
+}
+
+/// The differences of a `check` or an `apply`: one at the least. An entry has `old` if its
+/// node was there, and `new` if its node is there.
+fn changes_from(v: &Value) -> Result<Vec<Difference>, String> {
+    let Some(Value::List(list)) = v.get("changes") else {
+        return Err("`changes` must be a list".into());
     };
     if list.is_empty() {
-        return Err("`contents` needs one entry or more".into());
+        return Err("`changes` needs one entry or more".into());
     }
     let one = |e: &Value| {
         let path = text(e, "path")?;
         parse_path(&path)?;
         let (old, new) = (e.get("old").cloned(), e.get("new").cloned());
-        if old.is_none() && new.is_none() {
-            return Err("`old` or `new` must be there".to_owned());
-        }
-        Ok(Content { path, old, new })
+        let op = match (text(e, "op")?.as_str(), &old, &new) {
+            ("created", None, Some(_)) => DifferenceOp::Created,
+            ("modified", Some(_), Some(_)) => DifferenceOp::Modified,
+            ("deleted", Some(_), None) => DifferenceOp::Deleted,
+            (op, ..) => return Err(format!("`{op}` does not agree with `old` and `new`")),
+        };
+        Ok(Difference { op, path, old, new })
     };
     list.iter().map(one).collect()
 }
@@ -613,13 +655,14 @@ impl Operation {
                 reg: num(v, "reg")?,
                 datastore: datastore()?,
                 timeout_ms: num(v, "timeout_ms")?,
-                contents: contents_from(v)?,
+                changes: changes_from(v)?,
             },
             "apply" => Operation::Apply {
                 reg: num(v, "reg")?,
                 datastore: datastore()?,
                 timeout_ms: num(v, "timeout_ms")?,
-                contents: contents_from(v)?,
+                changes: changes_from(v)?,
+                back: flag(v, "back")?.unwrap_or(false),
             },
             "discard" => Operation::Discard {
                 datastore: datastore()?,
@@ -811,26 +854,30 @@ impl Operation {
                 reg,
                 datastore,
                 timeout_ms,
-                contents,
+                changes,
             }
             | Operation::Apply {
                 reg,
                 datastore,
                 timeout_ms,
-                contents,
+                changes,
+                ..
             } => {
                 m.push(s("reg", reg));
                 m.push(s("datastore", datastore));
                 m.push(s("timeout_ms", timeout_ms));
-                let one = |c: &Content| {
-                    let mut e = vec![s("path", &c.path)];
+                if matches!(self, Operation::Apply { back: true, .. }) {
+                    m.push(s("back", "true"));
+                }
+                let one = |c: &Difference| {
+                    let mut e = vec![s("op", c.op.as_str()), s("path", &c.path)];
                     e.extend(c.old.clone().map(|v| ("old".to_owned(), v)));
                     e.extend(c.new.clone().map(|v| ("new".to_owned(), v)));
                     Value::Map(e)
                 };
                 m.push((
-                    "contents".into(),
-                    Value::List(contents.iter().map(one).collect()),
+                    "changes".into(),
+                    Value::List(changes.iter().map(one).collect()),
                 ));
             }
             Operation::Lock { datastore }

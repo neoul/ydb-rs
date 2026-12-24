@@ -717,3 +717,62 @@ fn a_subscriber_with_more_than_one_path_keeps_the_data_of_each_path() {
     invalid(ui.read("main", "/a/x"));
     invalid(ui.read("main", "/b"));
 }
+
+#[test]
+fn an_owner_keeps_the_data_of_its_paths_and_reads_it() {
+    let hub = Hub::start(HubOptions::default());
+    let (mut ui, mut p) = (hub.peer("ui"), hub.peer("p"));
+    // the content of now: another peer wrote it before the registration
+    ui.merge("main", "/s/mode", "auto", false).unwrap();
+    let reg = p.register("main", "/s", Registration::owner(0)).unwrap();
+    let got = p.read("main", "/s/mode").unwrap();
+    assert_eq!(got.yaml.as_deref().map(str::trim), Some("auto"));
+    // what the owner writes
+    p.merge("main", "/s/rpm", "1200", false).unwrap();
+    let got = p.read("main", "/s/rpm").unwrap();
+    assert_eq!(got.yaml.as_deref().map(str::trim), Some("1200"));
+    // the program did not ask for the changes, so it gets no event of the copy
+    let events = p.poll(Duration::from_millis(200)).unwrap();
+    assert!(events.is_empty(), "{events:?}");
+    // the end of the registration removes the copy
+    p.unregister(reg).unwrap();
+    invalid(p.read("main", "/s/rpm"));
+}
+
+#[test]
+fn an_owner_without_the_copy_reads_nothing() {
+    let hub = Hub::start(HubOptions::default());
+    let mut p = hub.peer("p");
+    let no_copy = Registration {
+        local: false,
+        ..Registration::owner(0)
+    };
+    p.register("main", "/s", no_copy).unwrap();
+    p.merge("main", "/s/rpm", "1200", false).unwrap();
+    invalid(p.read("main", "/s/rpm"));
+    // the hub has no subscription for it
+    let peers = p.list_peers(None).unwrap();
+    let mine = peers.iter().find(|i| i.name == "p").unwrap();
+    assert!(!mine.registrations[0].subscriber);
+}
+
+#[test]
+fn an_owner_that_is_a_subscriber_too_gets_the_events() {
+    let hub = Hub::start(HubOptions::default());
+    let mut p = hub.peer("p");
+    let both = Registration {
+        subscriber: true,
+        ..Registration::owner(0)
+    };
+    let id = p
+        .start(Request::Register {
+            datastore: "main".into(),
+            path: "/s".into(),
+            registration: both,
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    while !events.contains(&Incoming::Synced { reg: id }) {
+        events.extend(p.poll(Duration::from_secs(5)).unwrap());
+    }
+}

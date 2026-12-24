@@ -107,14 +107,14 @@ impl Refreshes {
 }
 
 impl Hub {
-    /// The owner registrations to ask for a `get` at `p`: the owner of `p`, and each owner
+    /// The owner registrations to ask for a `get` at `p`: each owner of `p`, and each owner
     /// with a path below it. Only an owner registration with `refresh_ms` that does not
     /// wait counts. An owner at or above `p` gets the path `p`. An owner below it gets the
     /// part of its path before the first pattern step.
     fn refresh_targets(&self, datastore: &str, p: &[String]) -> Vec<Target> {
         let min = self.cfg.refresh_min_ms;
         let mut owner_regs: Vec<(&owner_regs::OwnerReg, Vec<String>)> = Vec::new();
-        if let Some(c) = self.owner_regs.owner(datastore, p) {
+        for c in self.owner_regs.owners(datastore, p) {
             owner_regs.push((c, p.to_vec()));
         }
         for c in self.owner_regs.below(datastore, p) {
