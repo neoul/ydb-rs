@@ -96,6 +96,9 @@ impl Hub {
     ) -> Result<bool, Fault> {
         self.known(datastore)?;
         let bad = |m: String| (Code::BadValue, m);
+        if self.is_copy(datastore) {
+            return Err(bad(format!("only the hub writes `{datastore}`")).into());
+        }
         if edits.is_empty() {
             return Err(bad("`edits` is empty".into()).into());
         }
@@ -180,7 +183,7 @@ impl Hub {
         now: Instant,
     ) -> Result<Applied, Fault> {
         // a candidate that follows this datastore gets what the edit changes
-        let follows = self.follower(datastore).is_some();
+        let follows = self.follower(datastore).is_some() || self.copies.contains_key(datastore);
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let owner_regs = &self.owner_regs;
         let schema = s.schema_shared();

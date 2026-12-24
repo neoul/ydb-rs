@@ -43,6 +43,11 @@ pub(super) enum After {
     Commit {
         candidate: String,
     },
+    /// The hub puts the saved configuration of this datastore in
+    /// (docs/owner-load-design.md).
+    Saved {
+        datastore: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -602,7 +607,7 @@ impl Hub {
         // the state below a path of the change stays with its owner
         let writer = match t.after {
             After::Edit { ignore, .. } => Some((t.peer.as_str(), ignore)),
-            After::Commit { .. } => None,
+            After::Commit { .. } | After::Saved { .. } => None,
         };
         let trial = t.trial.take();
         match self.apply(out, datastore, &t.list, writer, before, trial, now) {
@@ -612,7 +617,14 @@ impl Hub {
                         self.changed(out, datastore, applied.replay, now);
                     }
                     After::Edit { .. } => {}
-                    After::Commit { candidate } => self.committed(out, candidate, now),
+                    After::Commit { candidate } => {
+                        self.copy_follows(out, datastore, applied.replay.as_ref(), now);
+                        self.committed(out, candidate, now);
+                    }
+                    After::Saved { .. } if applied.changed => {
+                        self.candidate_follows(out, datastore, applied.replay, now);
+                    }
+                    After::Saved { .. } => {}
                 }
                 // If another thread saves and its write fails, the request of this step
                 // gets `storage_failed`. The step is a reply of an owner or a tick, so
@@ -657,7 +669,10 @@ impl Hub {
     /// The end of a transaction that failed: the client gets the first error.
     fn txn_end(&mut self, out: &mut Vec<Out>, mut t: Txn, now: Instant) {
         let lost = || (Code::Timeout, "an owner did not answer in time".to_owned()).into();
-        let error = t.error.take().unwrap_or_else(lost);
+        let error: Fault = t.error.take().unwrap_or_else(lost);
+        if let After::Saved { datastore } = &t.after {
+            self.saved_refused(datastore, &error.message);
+        }
         self.txn_answer(out, &t, Err(error), now);
     }
 

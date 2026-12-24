@@ -30,7 +30,7 @@ yhub -D operational:persist=/var/ydb/operational,restore=stale
 |---|---|---|
 | `persist` | a directory | save the datastore there. The hub makes the directory. |
 | `persist_content` | `all` (default), `config` | what is saved. `config` saves only `config true` nodes and needs a schema. |
-| `restore` | `current` (default), `stale` | with `stale`, all data that the hub loads is marked stale |
+| `restore` | `current` (default), `stale`, `after_load` | with `stale`, all data that the hub loads is marked stale. With `after_load`, the files hold the saved copy of the datastore, and the datastore starts empty ([owner-load-design.md](owner-load-design.md)) |
 
 `DatastoreSpec` gets the fields `persist`, `persist_content` and `restore`. A path with `,`
 cannot be given to `yhub`.

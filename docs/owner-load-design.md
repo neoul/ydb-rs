@@ -170,6 +170,35 @@ My calls, for the owner to change:
 - The name of the function is `load`, and the entry of `handles` is not written: an owner
   always has `load` and `apply`.
 
+### The parts of the saved copy
+
+My calls, for the owner to change:
+
+- The setting is `restore=after_load` of a datastore with `persist` and a schema. A
+  datastore without a schema cannot tell configuration from state, so it cannot have it.
+- The saved copy of the datastore `running` is the datastore `running-saved`. The hub
+  makes it. A peer reads it with `get`. An `edit` of it by a peer fails with `bad_value`.
+- The files of `persist` hold the saved copy, not the datastore
+  ([persist-design.md](persist-design.md)).
+- The saved copy follows each `edit` and each `commit` that changed the datastore: it takes
+  the configuration at each path that changed. It does not follow a `load`. So after a
+  `load` the difference of the two datastores is the configuration that the hub puts in.
+- When the timer ends, the hub compares the configuration of the datastore with the saved
+  copy. The entries that are different make one change. An entry at the path of a lost
+  owner, above it or below it, or of an owner without its first `load`, stays out.
+- The owners get `check` and `apply` for this change. No peer asked for it, so no peer
+  gets a reply. If the change fails, the hub writes a warning.
+- The saved configuration replaces the configuration of a `load`: a node that the saved
+  copy does not have goes away. The exception is a new owner. An owner is new if the list
+  of the owners did not have it before its registration. If the saved copy has no node at
+  a path of a new owner, the saved copy takes the configuration of the `load` there.
+  Example: a new program `ntpd` registers `/ntp` and loads `server: a`. The saved copy has
+  no `/ntp`, so it takes `server: a`, and `ntpd` gets no `apply`.
+- If a change of the datastore is in work, or a peer has the lock, or a `load` has no
+  answer when the timer ends, the timer starts again.
+- The time of the timer is `restore_wait_ms` of the hub, 3000 by default
+  (`yhub --restore-wait MS`).
+
 ## What the hub has now
 
 An owner registration with `load` in `handles` gets the request. `Peer`, libydbx and the
@@ -267,7 +296,17 @@ The parts, in the order of the work:
   `load` is necessary for each owner.
 - The hub writes the list of the owners in its own thread, without `fdatasync`, also with
   the option `persist_thread`. If the write fails, the hub writes a log line and goes on.
-- The hub: the saved copy and the change that puts it in.
+- The saved copy is not in the list of the datastores that the hub tells a peer, and not
+  in the YANG library.
+- The saved copy takes all the configuration at a path that an `edit` changed. If the
+  `edit` merged a value into a node, the saved copy can take configuration of a `load`
+  below that node with it.
+- The time for the saved configuration starts at the first step of time of the hub, not
+  at its start.
+- A peer can register as an owner in the saved copy, and can lock it.
+- A different entry of the saved configuration can be at a node above the path of a lost
+  owner, for example when the datastore has nothing there. Then the whole entry stays out
+  until that owner gave its data.
 - A request that removes the list entry of a program that is gone. Its form is not decided.
 - `Peer`: `load`, no write of the local tree at the restore, and no `RestorePart::Data`
   ([reconnect-design.md](reconnect-design.md)).
@@ -278,7 +317,6 @@ The parts, in the order of the work:
   (`handles`, `on_lost: refuse`, `initial` of an owner), `write-rule-design.md` (a datastore
   without a schema), `reconnect-design.md` (restore), `transaction-design.md`,
   `persist-design.md` (start) and `local-data-design.md`.
-- Not decided: the default time of the timer for the saved configuration, the time
-  limit of `load`, and what a `load` larger than the largest message does.
+- Not decided: what a `load` larger than the largest message does.
 - Not decided: when the hub calls `load` after the connection (rule 4 names "other times").
 - Not measured: the cost of a `load` of a large owner at each connection.

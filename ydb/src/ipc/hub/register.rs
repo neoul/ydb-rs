@@ -106,6 +106,7 @@ impl Hub {
                 applies: handles.contains(&Handle::Apply),
                 loads: handles.contains(&Handle::Load),
                 loaded: !handles.contains(&Handle::Load),
+                fresh: false,
                 waits: false,
                 seq: 0,
             };
@@ -152,7 +153,8 @@ impl Hub {
                 .get(peer)
                 .map(|r| r.name.clone())
                 .unwrap_or_default();
-            self.came_back(&name, &datastore, group.as_deref(), &texts);
+            let known = self.came_back(&name, &datastore, group.as_deref(), &texts);
+            self.owner_regs.set_fresh(peer, reg, !known);
             self.save_owners(&datastore);
         }
         // the request comes after the reply to the registration

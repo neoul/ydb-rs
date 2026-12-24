@@ -10,6 +10,10 @@ const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
     leaf name { type string; }
     leaf mtu { type uint16; }
   }
+  container clock {
+    leaf zone { type string; }
+    leaf ticks { config false; type uint32; }
+  }
   container ports {
     list port {
       key name;
@@ -51,6 +55,18 @@ pub(super) fn sim_saved(
     change: impl FnOnce(&mut HubConfig),
     save: Option<std::path::PathBuf>,
 ) -> Sim {
+    let spec = |dir| schemas::SaveSpec {
+        dir: Some(dir),
+        ..schemas::SaveSpec::default()
+    };
+    hub_saved(change, save.map(spec)).map(Sim::of).unwrap()
+}
+
+/// The hub of [`sim_with`], with the settings `save` of the saved data of `running`.
+pub(super) fn hub_saved(
+    change: impl FnOnce(&mut HubConfig),
+    save: Option<schemas::SaveSpec>,
+) -> Result<Hub, String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("ydb-hub-txn-{}-{n}", std::process::id()));
@@ -61,11 +77,7 @@ pub(super) fn sim_saved(
     std::fs::remove_dir_all(dir).unwrap();
     let mut schemas = schemas::Schemas::default();
     schemas.sets.insert("d".into(), std::sync::Arc::new(set));
-    if let Some(dir) = save {
-        let spec = schemas::SaveSpec {
-            dir: Some(dir),
-            ..schemas::SaveSpec::default()
-        };
+    if let Some(spec) = save {
         schemas.save.insert("running".into(), spec);
     }
     let mut cfg = HubConfig {
@@ -85,9 +97,15 @@ pub(super) fn sim_saved(
         ..HubConfig::default()
     };
     change(&mut cfg);
-    let mut s = Sim::with(HubConfig::default());
-    s.hub = Hub::with_schemas(cfg, &schemas).unwrap();
-    s
+    Hub::with_schemas(cfg, &schemas)
+}
+
+impl Sim {
+    pub(super) fn of(hub: Hub) -> Sim {
+        let mut s = Sim::with(HubConfig::default());
+        s.hub = hub;
+        s
+    }
 }
 
 pub(super) fn sim() -> Sim {

@@ -69,6 +69,9 @@ pub(crate) struct OwnerReg {
     /// The hub has the data of the first load of the registration, or the registration
     /// has no `load`.
     pub loaded: bool,
+    /// The list of the owners did not have the registration before it came
+    /// (docs/owner-load-design.md).
+    pub fresh: bool,
     /// The peer is not the active peer of its group. The registration does nothing until
     /// the peer is active (docs/write-rule-design.md).
     pub(crate) waits: bool,
@@ -388,6 +391,13 @@ impl OwnerRegs {
         }
     }
 
+    pub(crate) fn set_fresh(&mut self, peer: &str, reg: u64, fresh: bool) {
+        let of = |c: &&mut OwnerReg| c.peer == peer && c.reg == reg;
+        if let Some(c) = self.list.iter_mut().find(of) {
+            c.fresh = fresh;
+        }
+    }
+
     /// The owner registrations with a path that can match a node below `path`.
     pub(crate) fn below(&self, datastore: &str, path: &[String]) -> Vec<&OwnerReg> {
         let of = self.list.iter().filter(|c| c.datastore == datastore);
@@ -435,6 +445,7 @@ mod tests {
             applies: prio == 7,
             loads: false,
             loaded: true,
+            fresh: false,
             waits: false,
             seq: 0,
         });

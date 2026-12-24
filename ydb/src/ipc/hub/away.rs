@@ -68,24 +68,34 @@ impl Hub {
     }
 
     /// The peer `name` registered `texts` in `datastore` as an owner. The entries of the
-    /// same program, by its name or its group, with one of these paths go away.
+    /// same program, by its name or its group, with one of these paths go away. `true`:
+    /// the list had the program.
     pub(super) fn came_back(
         &mut self,
         name: &str,
         datastore: &str,
         group: Option<&str>,
         texts: &[String],
-    ) {
+    ) -> bool {
         let same = |a: &Away| a.name == name || (group.is_some() && a.group.as_deref() == group);
         let has = |a: &Away| a.texts.iter().any(|t| texts.contains(t));
+        let before = self.away.len();
         self.away
             .retain(|a| !(a.datastore == datastore && same(a) && has(a)));
+        self.away.len() < before
+    }
+
+    /// The directory of the saved data of `datastore`, or of its saved copy.
+    fn owners_dir(&self, datastore: &str) -> Option<std::path::PathBuf> {
+        let own = self.stores.get(datastore).and_then(|s| s.saved_dir());
+        let copy = || self.stores.get(self.copies.get(datastore)?)?.saved_dir();
+        own.or_else(copy)
     }
 
     /// Write the list of the owners of `datastore`, if the datastore has saved data: the
     /// registrations with `load` of now, and those of the lost owners.
     pub(super) fn save_owners(&mut self, datastore: &str) {
-        let Some(file) = self.stores.get(datastore).and_then(|s| s.saved_dir()) else {
+        let Some(file) = self.owners_dir(datastore) else {
             return;
         };
         let file = file.join(OWNERS);
@@ -108,9 +118,9 @@ impl Hub {
     /// Read the list of the owners of each saved datastore, at the start of the hub. No
     /// owner is there, so each entry is a lost owner.
     pub(super) fn read_owners(&mut self) -> Result<(), String> {
-        let dirs = self.stores.iter();
-        let dirs = dirs.filter_map(|(name, s)| Some((name.clone(), s.saved_dir()?)));
-        let dirs: Vec<(String, std::path::PathBuf)> = dirs.collect();
+        let names = self.cfg.datastores.iter().map(|d| d.name.clone());
+        let dirs = names.filter_map(|name| Some((self.owners_dir(&name)?, name)));
+        let dirs: Vec<(String, std::path::PathBuf)> = dirs.map(|(dir, name)| (name, dir)).collect();
         for (datastore, dir) in dirs {
             let file = dir.join(OWNERS);
             let text = match std::fs::read_to_string(&file) {

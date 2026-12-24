@@ -32,6 +32,28 @@ impl Hub {
         })
     }
 
+    /// The entries that make the configuration of `to` the content of `from`, which has
+    /// configuration only.
+    pub(super) fn config_difference(&mut self, from: &str, to: &str) -> Vec<Entry> {
+        let new = self.stores[from].content();
+        let store = self.stores.get_mut(to).expect("known datastore");
+        let old = store.config(&[]).unwrap_or(Value::Map(Vec::new()));
+        let mut removed = Vec::new();
+        let mut written = Vec::new();
+        if let Some(schema) = store.schema() {
+            diff(
+                schema,
+                &Path::root(),
+                &old,
+                &new,
+                &mut removed,
+                &mut written,
+            );
+        }
+        removed.append(&mut written);
+        removed
+    }
+
     /// The entries that make the content of `to` that of `from`.
     fn difference(&mut self, from: &str, to: &str) -> Vec<Entry> {
         let new = self.stores[from].content();
@@ -78,7 +100,8 @@ impl Hub {
                 txn::Started::Yes => return Ok(true),
                 txn::Started::No(trial) => trial,
             };
-            self.apply(out, &target, &list, None, false, trial, now)?;
+            let applied = self.apply(out, &target, &list, None, false, trial, now)?;
+            self.copy_follows(out, &target, applied.replay.as_ref(), now);
         }
         self.committed(out, candidate, now);
         Ok(false)
@@ -145,6 +168,19 @@ impl Hub {
     /// without changes follows its `commit_to`. `replay` is what the edit changed, as
     /// [`Hub::apply`] gives it (docs/candidate-design.md).
     pub(super) fn changed(
+        &mut self,
+        out: &mut Vec<Out>,
+        datastore: &str,
+        replay: Option<Vec<Entry>>,
+        now: Instant,
+    ) {
+        self.copy_follows(out, datastore, replay.as_ref(), now);
+        self.candidate_follows(out, datastore, replay, now);
+    }
+
+    /// The part of [`Hub::changed`] for the candidates. A `load` uses only this part: the
+    /// saved copy does not follow a `load` (docs/owner-load-design.md).
+    pub(super) fn candidate_follows(
         &mut self,
         out: &mut Vec<Out>,
         datastore: &str,

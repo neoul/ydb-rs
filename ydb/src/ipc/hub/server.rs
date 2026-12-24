@@ -495,6 +495,9 @@ pub struct HubOptions {
     /// How long the owners have to examine and apply a change, if the request gives no
     /// time: 4000 by default, 1 to 60000 (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
+    /// The time without a `load` after which the saved configuration of a datastore with
+    /// `restore=after_load` goes in: 3000 by default (docs/owner-load-design.md).
+    pub restore_wait_ms: u64,
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
     /// uses the smaller of this value and the value of the peer.
     pub max_frame: usize,
@@ -532,6 +535,7 @@ impl Default for HubOptions {
             heartbeat_ms: d.heartbeat_ms,
             refresh_min_ms: d.refresh_min_ms,
             txn_timeout_ms: d.txn_timeout_ms,
+            restore_wait_ms: d.restore_wait_ms,
             max_frame: d.max_frame,
             persist_thread: PersistThread::Off,
             io_threads: 0,
@@ -625,6 +629,7 @@ impl HubServer {
             heartbeat_ms: opts.heartbeat_ms,
             refresh_min_ms: opts.refresh_min_ms,
             txn_timeout_ms: opts.txn_timeout_ms,
+            restore_wait_ms: opts.restore_wait_ms,
             max_frame: opts.max_frame,
             datastores: opts
                 .datastores

@@ -3,7 +3,7 @@
 use super::txn::{base, owner, sim};
 use super::*;
 
-const LOAD: &[Handle] = &[Handle::Apply, Handle::Load];
+pub(super) const LOAD: &[Handle] = &[Handle::Apply, Handle::Load];
 
 /// A `load` that the hub sent: (from, id, reg, paths).
 type Asked = (String, u64, u64, Vec<String>);
@@ -11,7 +11,7 @@ type Asked = (String, u64, u64, Vec<String>);
 impl Sim {
     /// A peer `name` that registers `path` in `datastore` as an owner with `load`. The
     /// request of the hub comes back.
-    fn loader(&mut self, name: &str, datastore: &str, path: &str) -> (u64, Asked) {
+    pub(super) fn loader(&mut self, name: &str, datastore: &str, path: &str) -> (u64, Asked) {
         let (c, _) = self.join(name);
         self.ask(c, Some(1), owner(7, datastore, path, LOAD));
         self.ack_ok(c, 1);
@@ -21,7 +21,7 @@ impl Sim {
 
     /// The next message, which must be a `load`.
     #[track_caller]
-    fn load(&mut self, c: u64) -> Asked {
+    pub(super) fn load(&mut self, c: u64) -> Asked {
         match self.take(c) {
             Message::Request {
                 id: Some(id),
@@ -43,7 +43,7 @@ impl Sim {
 
     /// The next message, which must be the result of a `load`: (error, warnings).
     #[track_caller]
-    fn loaded(&mut self, c: u64) -> (Option<Code>, Vec<String>) {
+    pub(super) fn loaded(&mut self, c: u64) -> (Option<Code>, Vec<String>) {
         match self.take(c) {
             Message::Notify {
                 reg: 7,

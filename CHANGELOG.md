@@ -90,6 +90,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `unregister`. A datastore with saved data keeps the list of these owners in `owners.yaml`,
   so the paths stay closed after a start of the hub. A peer of a group gets its `load` when
   it becomes active (`docs/owner-load-design.md`).
+- The setting `restore=after_load` of a datastore with `persist` and a schema. The
+  datastore starts empty, and each owner fills it with its `load`. The saved configuration
+  is in the datastore `NAME-saved`. When no `load` came for `yhub --restore-wait MS` (3000
+  by default), the hub puts the saved configuration in as one change, and the owners get
+  `check` and `apply` for it (`docs/owner-load-design.md`).
 - **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An
   owner with `check` or `apply` in `handles` takes the changes of the other peers at its
   paths: each peer writes there, and the owner examines and applies the change. Before, the

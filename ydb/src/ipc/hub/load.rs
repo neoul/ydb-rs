@@ -31,6 +31,11 @@ impl Loads {
         self.flights.contains_key(&id) || self.told.contains_key(&id)
     }
 
+    /// If a load of `datastore` has no answer.
+    pub(crate) fn waits_for(&self, datastore: &str) -> bool {
+        self.flights.values().any(|f| f.datastore == datastore)
+    }
+
     /// If the registration `reg` of the connection `conn` has a load without an answer.
     pub(crate) fn asked(&self, conn: u64, reg: u64) -> bool {
         self.flights
@@ -205,8 +210,9 @@ impl Hub {
         };
         let applied = applied.map_err(|fault| (fault.code, fault.message))?;
         self.owner_regs.set_loaded(&f.peer, f.reg);
+        self.restore_later(&f.datastore, now);
         if applied.changed {
-            self.changed(out, &f.datastore, applied.replay, now);
+            self.candidate_follows(out, &f.datastore, applied.replay, now);
         }
         if let Some(old) = old.filter(|_| applied.changed) {
             let end = now + Duration::from_millis(self.cfg.txn_timeout_ms);

@@ -115,7 +115,7 @@ The registrations of a datastore tell who can change a node, not a setting of th
 | `validate` | `syntax`, `full` | `syntax` for a candidate. For the others `full`, but the state can break a constraint ([write-rule-design.md](write-rule-design.md)). | needs `schema`. A setting is for each write. |
 | `persist` | a directory | none | not for a candidate ([persist-design.md](persist-design.md)) |
 | `persist_content` | `all`, `config` | `all` | needs `persist`. `config` needs `schema`. |
-| `restore` | `current`, `stale` | `current` | needs `persist` |
+| `restore` | `current`, `stale`, `after_load` | `current` | needs `persist`. `after_load` needs a schema ([owner-load-design.md](owner-load-design.md)) |
 | `content` | `all`, `config` | `all` | `config` needs `schema` ([datastore-pair-design.md](datastore-pair-design.md)) |
 | `config_from` | a datastore name | none | that datastore has `content=config` and the same schema |
 | `message_defaults` | `keep`, `add` | `keep` | `add` needs `schema` ([call-event-design.md](call-event-design.md)) |
@@ -127,7 +127,7 @@ options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore`
 ([hub-threads-design.md](hub-threads-design.md)), `--daemon`, `--pid-file`,
 `--log-file`, `--verbose`, `--refresh-min`
 ([pull-read-design.md](pull-read-design.md)), `--txn-timeout` ("A change that the owners
-apply") and the lease and heartbeat options. `yhub --help` shows all of them.
+apply"), `--restore-wait` ([owner-load-design.md](owner-load-design.md)) and the lease and heartbeat options. `yhub --help` shows all of them.
 
 ### Operations
 
