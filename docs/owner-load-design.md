@@ -397,13 +397,11 @@ The cases:
 
 The one request `get` is not built. The order of the work:
 
-1. The hub changes only what differs at a load. Now it replaces a node that differs as a
-   whole, so a subscriber gets a delete and the new data.
-2. The request `get` in the messages and in the hub. Now `load` and `refresh` are two
+1. The request `get` in the messages and in the hub. Now `load` and `refresh` are two
    operations, and `refresh` is an entry of `handles`.
-3. `Peer`.
-4. libydbx, with a new ABI version, and the four packages.
-5. `ypeer own`. Now the commands are `serve`, `provide` and `apply`, with `--load`.
+2. `Peer`.
+3. libydbx, with a new ABI version, and the four packages.
+4. `ypeer own`. Now the commands are `serve`, `provide` and `apply`, with `--load`.
 
 What else is open:
 

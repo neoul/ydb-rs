@@ -211,8 +211,10 @@ fn a_subscriber_gets_the_changes_of_a_load() {
     s.ack_ok(ui, 3);
     let (sysd, asked) = s.loader("sysd", "running", "/sys");
     s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r2}");
-    let (_, path, _, _) = s.change(ui);
-    assert_eq!(path, "/d:sys");
+    let (_, path, delete, _) = s.change(ui);
+    assert_eq!((path.as_str(), delete), ("/d:sys/mtu", true));
+    let (_, path, delete, _) = s.change(ui);
+    assert_eq!((path.as_str(), delete), ("/d:sys/name", false));
     assert_eq!(s.loaded(sysd), (None, vec![]));
 }
 
@@ -466,4 +468,124 @@ fn a_load_with_the_data_of_the_hub_tells_no_subscriber() {
         assert_eq!(s.loaded(sysd), (None, vec![]));
         s.none(ui);
     }
+}
+
+/// `ui` writes `before` at the root of `datastore` and watches all of it. The owner of
+/// `path` gives `after`. The result: what `ui` hears, as (path, delete), and the content
+/// of the datastore.
+fn heard(datastore: &str, path: &str, before: &str, after: &str) -> (Vec<(String, bool)>, Value) {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    s.put(ui, 1, datastore, "/", before);
+    s.ack_ok(ui, 1);
+    s.ask(ui, Some(2), watch(datastore, "/**", false, true, None));
+    s.ack_ok(ui, 2);
+    let (p, asked) = s.loader("p", datastore, path);
+    s.answer_with(p, &asked.0, asked.1, after);
+    assert_eq!(s.loaded(p).0, None);
+    let (changes, _) = drain(&mut s, ui);
+    let content = s.now_at(ui, datastore, "/");
+    (changes, content.unwrap_or(Value::Map(Vec::new())))
+}
+
+#[test]
+fn a_load_changes_only_the_leaf_that_differs() {
+    for (datastore, at) in [("running", "/d:sys/mtu"), ("plain", "/sys/mtu")] {
+        let new = "sys: {name: r1, mtu: 9000}";
+        let (changes, content) = heard(datastore, "/sys", "sys: {name: r1, mtu: 1500}", new);
+        assert_eq!(changes, [(at.to_owned(), false)], "{datastore}");
+        let mtu = content
+            .get("sys")
+            .or_else(|| content.get("d:sys"))
+            .and_then(|v| v.get("mtu"));
+        assert_eq!(mtu, Some(&v("9000")), "{datastore}");
+    }
+}
+
+#[test]
+fn a_load_without_a_leaf_deletes_only_that_leaf() {
+    for (datastore, at) in [("running", "/d:sys/mtu"), ("plain", "/sys/mtu")] {
+        let (changes, _) = heard(
+            datastore,
+            "/sys",
+            "sys: {name: r1, mtu: 1500}",
+            "sys: {name: r1}",
+        );
+        assert_eq!(changes, [(at.to_owned(), true)], "{datastore}");
+    }
+}
+
+#[test]
+fn a_load_changes_only_the_entries_of_a_list_that_differ() {
+    let before = "ports: {port: [{name: e0, id: 1}, {name: e1, id: 2}, {name: e2, id: 3}]}";
+    let after = "ports: {port: [{name: e0, id: 1}, {name: e2, id: 4}, {name: e3, id: 5}]}";
+    let (mut changes, _) = heard("running", "/ports", before, after);
+    changes.sort();
+    let want = [
+        ("/d:ports/port[name=e1]", true),
+        ("/d:ports/port[name=e2]/id", false),
+        ("/d:ports/port[name=e3]", false),
+    ];
+    let want: Vec<(String, bool)> = want.iter().map(|(p, d)| ((*p).to_owned(), *d)).collect();
+    assert_eq!(changes, want);
+}
+
+#[test]
+fn a_load_replaces_a_node_of_another_kind_and_a_leaf_list_as_a_whole() {
+    // a mapping becomes a scalar
+    let (changes, content) = heard("plain", "/a", "a: {b: {x: 1}, c: 2}", "a: {b: 7, c: 2}");
+    assert_eq!(changes.last(), Some(&("/a/b".to_owned(), false)));
+    assert!(changes.iter().all(|c| c.0 == "/a/b"), "{changes:?}");
+    assert_eq!(content, v("a: {b: 7, c: 2}"));
+    // a sequence without a tag, and a leaf-list
+    let (_, content) = heard("plain", "/a", "a: {l: [1, 2, 3]}", "a: {l: [3, 1]}");
+    assert_eq!(content, v("a: {l: [3, 1]}"));
+    let (_, content) = heard(
+        "running",
+        "/extra",
+        "extra: {dns: [a, b]}",
+        "extra: {dns: [b, c]}",
+    );
+    let dns = content.get("d:extra").or_else(|| content.get("extra"));
+    assert_eq!(dns.and_then(|e| e.get("dns")), Some(&v("[b, c]")));
+}
+
+#[test]
+fn a_load_leaves_the_data_of_an_owner_below_that_differs() {
+    // `/a/b` is of `q`. The answer of `p` has another value there, and then none.
+    for given in ["a: {x: 2, b: {z: 5}}", "a: {x: 2}"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        let (q, asked) = s.loader("q", "plain", "/a/b");
+        s.answer_with(q, &asked.0, asked.1, "a: {b: {z: 9}}");
+        assert_eq!(s.loaded(q).0, None);
+        let (p, asked) = s.loader("p", "plain", "/a");
+        s.answer_with(p, &asked.0, asked.1, given);
+        assert_eq!(s.loaded(p).0, None);
+        assert_eq!(
+            s.now_at(ui, "plain", "/a"),
+            Some(v("{b: {z: 9}, x: 2}")),
+            "{given}"
+        );
+    }
+}
+
+#[test]
+fn a_load_writes_a_stale_node_again_and_ends_its_mark() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let (p, asked) = s.loader("p", "plain", "/a");
+    s.answer_with(p, &asked.0, asked.1, "a: {x: 1, y: 2}");
+    assert_eq!(s.loaded(p).0, None);
+    s.closed_conn(p);
+    s.ask(ui, Some(2), watch("plain", "/a/**", false, true, None));
+    s.ack_ok(ui, 2);
+    let (p, asked) = s.loader("p", "plain", "/a");
+    s.answer_with(p, &asked.0, asked.1, "a: {x: 1, y: 2}");
+    assert_eq!(s.loaded(p).0, None);
+    let (changes, _) = drain(&mut s, ui);
+    assert!(changes.contains(&("/a".to_owned(), false)), "{changes:?}");
+    assert!(s.hub.stores["plain"]
+        .stale_marks(&["a".to_owned()])
+        .is_empty());
 }

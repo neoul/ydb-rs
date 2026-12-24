@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use super::store::Entry;
 use super::*;
+use crate::ipc::delta::inside;
 use crate::ipc::op::EditKind;
+use crate::path::Path;
 
 /// A `load` that an owner did not answer yet.
 struct Flight {
@@ -51,6 +53,56 @@ impl Loads {
             .chain(told)
             .collect()
     }
+}
+
+/// The entries that make `old` into `new`, the contents at `at` with their tags: what goes,
+/// and what is written. An entry is the lowest node that differs. A leaf-list and a list
+/// whose order is data are one node each.
+fn differing(
+    at: &Path,
+    old: &Value,
+    new: &Value,
+    removed: &mut Vec<Entry>,
+    written: &mut Vec<Entry>,
+) {
+    if old == new {
+        return;
+    }
+    let place = |at: &Path| path::parse_path(&at.to_slash()).unwrap_or_default();
+    let leaf = |v: &Value| matches!(v, Value::Scalar(_));
+    let parts = |v| inside(v).filter(|_| !leaf_list(v));
+    let Some((was, now)) = parts(old).zip(parts(new)) else {
+        // the new value of a leaf is one change. Another node goes first.
+        let kind = match leaf(old) && leaf(new) {
+            true => EditKind::Merge,
+            false => EditKind::Replace,
+        };
+        written.push((kind, place(at), Some(new.clone())));
+        return;
+    };
+    // a list can have many entries, so the two are compared by a table of their places
+    let mut before: HashMap<String, &Value> = HashMap::new();
+    for (seg, value) in &was {
+        before.insert(at.join(seg.clone()).to_slash(), value);
+    }
+    for (seg, value) in now {
+        let at = at.join(seg);
+        match before.remove(&at.to_slash()) {
+            Some(had) => differing(&at, had, value, removed, written),
+            None => written.push((EditKind::Merge, place(&at), Some(value.clone()))),
+        }
+    }
+    for (seg, _) in was {
+        let at = at.join(seg);
+        if before.contains_key(&at.to_slash()) {
+            removed.push((EditKind::Remove, place(&at), None));
+        }
+    }
+}
+
+/// If `value` has the tag of a leaf-list.
+fn leaf_list(value: &Value) -> bool {
+    matches!(value, Value::Tagged(tag, _) if tag.ends_with("leaf-list"))
 }
 
 impl Hub {
@@ -189,18 +241,29 @@ impl Hub {
         for levels in old.into_iter().filter(|o| !new.contains(o)) {
             list.push((EditKind::Remove, levels, None));
         }
+        let mut written: Vec<Entry> = Vec::new();
         for levels in new {
-            let value = given.get(&levels);
-            // A node that the hub has with this data stays, so no subscriber gets a
-            // change for it. A node with a mark `stale` is written again: that ends the mark.
-            if store.get(&levels) == value && store.stale_marks(&levels).is_empty() {
-                continue;
+            // The two contents have the tags of the lists: they tell the entries, and a
+            // subscriber that keeps the data makes its lists from them.
+            let value = given.get(&levels).map(|v| given.tagged(&levels, &v));
+            let had = store.get(&levels).map(|v| store.tagged(&levels, &v));
+            match (had, value, Path::parse(&path::to_string(&levels))) {
+                // a node with a mark `stale` is written again: that ends the mark
+                (Some(had), Some(value), Ok(at)) if store.stale_marks(&levels).is_empty() => {
+                    differing(&at, &had, &value, &mut list, &mut written);
+                }
+                (_, value, _) => written.push((EditKind::Replace, levels, value)),
             }
-            // the tags of the lists, as in the edit of a peer: a subscriber that keeps
-            // the data makes its lists from them
-            let value = value.map(|v| given.tagged(&levels, &v));
-            list.push((EditKind::Replace, levels, value));
         }
+        list.append(&mut written);
+        // the data of another owner stays
+        let open = schema.is_none();
+        let zones = self.owner_regs.zones(&f.peer, &f.datastore, open, false);
+        let config = |p: &[String]| {
+            let part = schema.as_deref().map(|s| config::part(s, p));
+            part == Some(config::Part::Config)
+        };
+        list.retain(|e| config(&e.1) || zones.zone(&e.1) != owner_regs::Zone::Foreign);
         // the tree before the change, if another owner applies a change at these paths
         let touched: Vec<Vec<String>> = list.iter().map(|e| e.1.clone()).collect();
         let applier = |c: &&owner_regs::OwnerReg| c.peer != f.peer;
