@@ -109,6 +109,23 @@ impl OwnerReg {
     }
 }
 
+/// Who writes.
+#[derive(Clone, Copy)]
+pub(crate) struct Writer<'a> {
+    pub peer: &'a str,
+    /// The registration that gives its data. Then the data of another registration below
+    /// is not of the writer, also if it is of the same peer.
+    pub reg: Option<u64>,
+    /// Drop a change of the data of another owner. Without it, such a change is an error.
+    pub ignore: bool,
+}
+
+impl Writer<'_> {
+    fn is(&self, c: &OwnerReg) -> bool {
+        c.peer == self.peer && self.reg.is_none_or(|r| r == c.reg)
+    }
+}
+
 /// The owner of a place of the tree and of all below it, for the peer of a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Zone {
@@ -293,65 +310,78 @@ impl OwnerRegs {
         self.list.iter().filter(other).any(|c| c.below(path))
     }
 
-    /// True if an owner registration of another peer is below one of the paths. If not, a write of
-    /// `peer` at these paths has no data of another owner below it.
+    /// True if another owner registration is below one of the paths. If not, a write of
+    /// `writer` at these paths has no data of another owner below it.
     pub(crate) fn others_below<'a>(
         &self,
-        peer: &str,
+        writer: &Writer,
         datastore: &str,
         mut paths: impl Iterator<Item = &'a Vec<String>> + Clone,
     ) -> bool {
-        let other = |c: &&OwnerReg| c.datastore == datastore && c.peer != peer;
+        let other = |c: &&OwnerReg| c.datastore == datastore && !writer.is(c);
         let mut others = self.list.iter().filter(other);
         others.any(|c| paths.clone().any(|p| c.below(p))) && paths.next().is_some()
     }
 
-    /// The owners of the owned paths of `datastore`, as `peer` sees them. With `open`, the
+    /// The owners of the owned paths of `datastore`, as `writer` sees them. `lost` has the
+    /// paths of the lost owners. With `open`, the
     /// datastore has no schema: a path without an owner is of each peer. With `agreed`,
-    /// the other owners applied the change, so their nodes are not closed for `peer`.
-    pub(crate) fn zones(&self, peer: &str, datastore: &str, open: bool, agreed: bool) -> Zones {
+    /// the other owners applied the change, so their nodes are not closed for the writer.
+    pub(crate) fn zones(
+        &self,
+        writer: &Writer,
+        datastore: &str,
+        open: bool,
+        agreed: bool,
+        lost: &[Vec<Pat>],
+    ) -> Zones {
         let mut zones = Zones {
             nodes: vec![ZNode::default()],
             patterns: Vec::new(),
             open,
         };
-        for c in self.list.iter().filter(|c| c.datastore == datastore) {
-            let mine = (c.peer == peer && !c.waits) || agreed;
+        let here = self.list.iter().filter(|c| c.datastore == datastore);
+        let there = here.flat_map(|c| {
+            let mine = (writer.is(c) && !c.waits) || agreed;
             let rank: Mine = (!c.waits, mine, std::cmp::Reverse(c.seq));
-            for pattern in &c.paths {
-                let levels: Option<Vec<&String>> = pattern
-                    .iter()
-                    .map(|p| match p {
-                        Pat::Lit(l) => Some(l),
-                        _ => None,
-                    })
-                    .collect();
-                let Some(levels) = levels else {
-                    zones.patterns.push((pattern.clone(), rank, mine));
-                    continue;
+            c.paths.iter().map(move |p| (p, rank, mine))
+        });
+        // a registration that is there comes before a lost one
+        let last: Mine = (false, false, std::cmp::Reverse(u64::MAX));
+        let gone = lost.iter().map(|p| (p, last, false));
+        for (pattern, rank, mine) in there.chain(gone) {
+            let levels: Option<Vec<&String>> = pattern
+                .iter()
+                .map(|p| match p {
+                    Pat::Lit(l) => Some(l),
+                    _ => None,
+                })
+                .collect();
+            let Some(levels) = levels else {
+                zones.patterns.push((pattern.clone(), rank, mine));
+                continue;
+            };
+            let mut at = 0;
+            for level in levels {
+                at = match zones.child(at, level) {
+                    Some(k) => k,
+                    None => {
+                        let k = zones.nodes.len();
+                        zones.nodes.push(ZNode {
+                            level: level.clone(),
+                            parent: at,
+                            ..ZNode::default()
+                        });
+                        let kids = zones.nodes[at].kids.entry(bucket(level)).or_default();
+                        kids.push(k);
+                        k
+                    }
                 };
-                let mut at = 0;
-                for level in levels {
-                    at = match zones.child(at, level) {
-                        Some(k) => k,
-                        None => {
-                            let k = zones.nodes.len();
-                            zones.nodes.push(ZNode {
-                                level: level.clone(),
-                                parent: at,
-                                ..ZNode::default()
-                            });
-                            let kids = zones.nodes[at].kids.entry(bucket(level)).or_default();
-                            kids.push(k);
-                            k
-                        }
-                    };
-                }
-                // of the registrations of one group, the one that does not wait
-                let better = zones.nodes[at].best.is_none_or(|(best, _)| rank > best);
-                if better {
-                    zones.nodes[at].best = Some((rank, mine));
-                }
+            }
+            // of the registrations of one group, the one that does not wait
+            let better = zones.nodes[at].best.is_none_or(|(best, _)| rank > best);
+            if better {
+                zones.nodes[at].best = Some((rank, mine));
             }
         }
         // a node comes after its parent, so the last nodes are the deepest
@@ -565,7 +595,12 @@ mod tests {
         add(&mut c, "me", "/a/*/oper", 0);
         add(&mut c, "other", "/a/b/oper", 0);
         add(&mut c, "other", "/s", 0);
-        let closed = c.zones("me", "main", false, false);
+        let me = Writer {
+            peer: "me",
+            reg: None,
+            ignore: false,
+        };
+        let closed = c.zones(&me, "main", false, false, &[]);
         assert_eq!(closed.zone(&p("/a/x/oper")), Zone::Own);
         assert_eq!(closed.zone(&p("/a/x/oper/deep")), Zone::Own);
         assert_eq!(closed.zone(&p("/a/b/oper")), Zone::Foreign);
@@ -574,13 +609,13 @@ mod tests {
         // a path above the two owners, and above one of them
         assert_eq!(closed.zone(&p("/a")), Zone::Mixed);
         assert_eq!(closed.zone(&p("/a/x")), Zone::Mixed);
-        let open = c.zones("me", "main", true, false);
+        let open = c.zones(&me, "main", true, false, &[]);
         assert_eq!(open.zone(&p("/a/x/mtu")), Zone::Own);
         assert_eq!(open.zone(&p("/a/x")), Zone::Own);
         assert_eq!(open.zone(&p("/a/b")), Zone::Mixed);
         assert_eq!(open.zone(&p("/s")), Zone::Foreign);
         // the other owners applied the change
-        let agreed = c.zones("me", "main", true, true);
+        let agreed = c.zones(&me, "main", true, true, &[]);
         assert_eq!(agreed.zone(&p("/a/b")), Zone::Own);
         assert_eq!(agreed.zone(&p("/s")), Zone::Own);
     }

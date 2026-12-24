@@ -513,41 +513,135 @@ impl Sim {
 const ALL: crate::ipc::op::Nodes = crate::ipc::op::Nodes::All;
 
 #[test]
-fn a_read_changes_the_state_and_keeps_the_configuration() {
+fn a_read_takes_the_configuration_and_the_state() {
     let first = "if: {eth: [{name: b, mtu: 1500, stats: {rx: 1, tx: 2}}, \
                  {name: a, mtu: 9000, stats: {rx: 3}}]}";
     let (mut s, p, c) = with_schema(1000, first);
     s.read(c, 7, "/if", ALL);
     let asked = s.refresh(p);
-    // another order, another `mtu`, no `tx`, and no entry `a`
-    s.read_gives(p, &asked, "if: {eth: [{name: b, mtu: 1, stats: {rx: 5}}]}");
+    // another `mtu`, no `tx`, no entry `a`, and a new entry
+    let given = "if: {eth: [{name: b, mtu: 1, stats: {rx: 5}}, {name: z, mtu: 2}]}";
+    s.read_gives(p, &asked, given);
     let (payload, unrefreshed) = s.content_for(c, 7);
-    let want = "{eth: [{mtu: 1500, name: b, stats: {rx: 5}}, {mtu: 9000, name: a}]}";
+    let want = "{eth: [{mtu: 1, name: b, stats: {rx: 5}}, {mtu: 2, name: z}]}";
     assert_eq!(payload, Some(v(want)));
     assert!(unrefreshed.is_empty());
     s.none(p);
 }
 
 #[test]
-fn a_read_without_data_removes_the_state_and_keeps_the_configuration() {
-    let first = "if: {port: [{name: b, mtu: 1500, rx: 1}]}";
+fn a_read_without_data_removes_the_configuration_and_the_state() {
+    let first = "if: {eth: [{name: b, mtu: 1500, stats: {rx: 1}}], port: [{name: b, rx: 1}]}";
     let (mut s, p, c) = with_schema(1000, first);
     s.read(c, 7, "/if", ALL);
     let asked = s.refresh(p);
     s.send(p, &answer(Some(&asked.0), asked.1, None));
-    let (payload, _) = s.content_for(c, 7);
-    assert_eq!(payload, Some(v("{port: [{mtu: 1500, name: b}]}")));
+    let (payload, unrefreshed) = s.content_for(c, 7);
+    assert_eq!((payload, unrefreshed), (None, vec![]));
 }
 
 #[test]
-fn a_read_adds_the_state_of_a_new_entry_of_a_list() {
-    let (mut s, p, c) = with_schema(1000, "if: {eth: [{name: a, stats: {rx: 1}}]}");
+fn configuration_of_a_read_that_breaks_a_rule_stays_and_is_a_warning() {
+    let (mut s, p, c) = with_schema(1000, "if: {port: [{name: a, rx: 1}]}");
     s.read(c, 7, "/if", ALL);
     let asked = s.refresh(p);
-    let given = "if: {eth: [{name: b, mtu: 9, stats: {rx: 2}}, {name: a, stats: {rx: 1}}]}";
-    s.read_gives(p, &asked, given);
-    let want = "{eth: [{name: a, stats: {rx: 1}}, {name: b, stats: {rx: 2}}]}";
-    assert_eq!(s.content_for(c, 7).0, Some(v(want)));
+    // the reference has no target
+    s.read_gives(p, &asked, "if: {port: [{name: a, rx: 1, peer: none}]}");
+    let (error, warnings) = s.loaded(p);
+    assert_eq!((error, warnings.len()), (None, 1));
+    let (payload, unrefreshed) = s.content_for(c, 7);
+    assert_eq!(payload, Some(v("{port: [{name: a, peer: none, rx: 1}]}")));
+    assert!(unrefreshed.is_empty());
+    // the next read changes only state, so the hub does not tell it again
+    s.advance(1100);
+    s.read(c, 8, "/if", ALL);
+    let asked = s.refresh(p);
+    s.read_gives(p, &asked, "if: {port: [{name: a, rx: 2, peer: none}]}");
+    s.content_for(c, 8);
+    s.none(p);
+}
+
+#[test]
+fn a_read_while_a_change_is_in_work_does_not_take_data_of_the_owner() {
+    let (mut s, p, c) = with_schema(1000, "if: {port: [{name: a, mtu: 1, rx: 1}]}");
+    let (r, _) = s.join("other");
+    // the owner applied the change, and the change did not end
+    s.read(r, 6, "/if", ALL);
+    let early = s.refresh(p);
+    s.put(c, 7, "running", "/if/port[name=a]/mtu", "2");
+    let apply = s.asked_to(p, "apply");
+    s.read_gives(p, &early, "if: {port: [{name: a, mtu: 2, rx: 5}]}");
+    let old = v("{port: [{mtu: 1, name: a, rx: 1}]}");
+    let marked = vec!["/d:if".to_owned()];
+    assert_eq!(s.content_for(r, 6), (Some(old.clone()), marked.clone()));
+    // a read that starts now asks nobody
+    s.advance(1100);
+    s.read(r, 8, "/if", ALL);
+    assert_eq!(s.content_for(r, 8), (Some(old.clone()), marked));
+    s.none(p);
+    // the change fails, and nothing of it is in the datastore
+    s.says(p, &apply, Err((Code::Denied, "no")));
+    let end = s.take(c);
+    let failed = matches!(&end, Message::Reply { reply, .. } if reply.result.is_err());
+    assert!(failed, "{end:?}");
+    let store = s.hub.stores.get_mut("running").unwrap();
+    assert_eq!(store.get(&["d:if".to_owned()]), Some(old));
+}
+
+#[test]
+fn a_read_asks_each_registration_of_one_owner() {
+    let mut s = Sim::new();
+    let (p, _) = s.join("stats");
+    for (reg, path) in [(1, "/if"), (2, "/if/stat")] {
+        let op = own(Own {
+            datastore: "main".into(),
+            path: path.into(),
+            priority: 0,
+            on_lost: OnLost::Stale,
+            refresh_ms: Some(1000),
+            group: None,
+        });
+        s.ask(p, Some(reg), op);
+        s.ack_owner(p, reg);
+    }
+    s.write(p, None, "/if", "{a: 1, stat: {rx: 1}}");
+    let (c, _) = s.join("reader");
+    s.get(c, 7, "/if", None);
+    let (first, second) = (s.refresh(p), s.refresh(p));
+    assert_eq!((first.2.as_str(), second.2.as_str()), ("/if", "/if/stat"));
+    // the data of the other registration stays: each one gives the data of its paths
+    s.read_gives(p, &second, "if: {stat: {rx: 2}}");
+    s.read_gives(p, &first, "if: {a: 2}");
+    let (payload, unrefreshed) = s.content_for(c, 7);
+    assert_eq!(payload, Some(v("{a: 2, stat: {rx: 2}}")));
+    assert!(unrefreshed.is_empty());
+}
+
+#[test]
+fn a_read_leaves_the_stale_data_of_a_lost_owner_below() {
+    let (mut s, p, c) = setup();
+    let (q, _) = s.join("below");
+    s.add_owner(q, 1, "/if/eth0/ospf", 0, OnLost::Stale);
+    s.ack_owner(q, 1);
+    s.write(q, None, "/if/eth0/ospf", "cost: 1");
+    s.closed_conn(q);
+    s.get(c, 7, "/if/eth0", None);
+    let asked = s.refresh(p);
+    s.read_gives(p, &asked, "if: {eth0: {rx: 2}}");
+    assert_eq!(s.content_for(c, 7).0, Some(v("{ospf: {cost: 1}, rx: 2}")));
+}
+
+#[test]
+fn a_late_answer_with_the_tag_of_a_list_is_dropped() {
+    let (mut s, p, c) = setup();
+    s.get(c, 7, "/if", Some(100));
+    let asked = s.refresh(p);
+    s.advance(100);
+    s.content_for(c, 7);
+    s.take(p); // the cancel
+    let data = super::load::eth(Some("!ydb!list:name"), "[{name: a}]");
+    s.send(p, &answer(Some(&asked.0), asked.1, Some(data)));
+    s.none(p);
 }
 
 #[test]
@@ -565,13 +659,18 @@ fn a_read_tells_a_subscriber_one_change_for_one_leaf() {
 }
 
 #[test]
-fn a_read_of_the_configuration_asks_nobody() {
-    let (mut s, p, c) = with_schema(1000, "if: {eth: [{name: a, mtu: 1}]}");
-    s.read(c, 7, "/if", crate::ipc::op::Nodes::Config);
-    assert_eq!(s.content_for(c, 7).0, Some(v("{eth: [{mtu: 1, name: a}]}")));
-    s.none(p);
-    s.read(c, 8, "/if", crate::ipc::op::Nodes::State);
-    s.refresh(p);
+fn a_read_of_one_kind_of_nodes_asks_too() {
+    use crate::ipc::op::Nodes;
+    for (content, want) in [
+        (Nodes::Config, "{port: [{mtu: 2, name: a}]}"),
+        (Nodes::State, "{port: [{name: a, rx: 2}]}"),
+    ] {
+        let (mut s, p, c) = with_schema(1000, "if: {port: [{name: a, mtu: 1, rx: 1}]}");
+        s.read(c, 7, "/if", content);
+        let asked = s.refresh(p);
+        s.read_gives(p, &asked, "if: {port: [{name: a, mtu: 2, rx: 2}]}");
+        assert_eq!(s.content_for(c, 7).0, Some(v(want)));
+    }
 }
 
 #[test]

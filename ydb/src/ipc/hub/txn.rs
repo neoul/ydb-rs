@@ -601,7 +601,11 @@ impl Hub {
         let before = matches!(t.after, After::Edit { before: true, .. });
         // the state below a path of the change stays with its owner
         let writer = match t.after {
-            After::Edit { ignore, .. } => Some((t.peer.as_str(), ignore)),
+            After::Edit { ignore, .. } => Some(owner_regs::Writer {
+                peer: &t.peer,
+                reg: None,
+                ignore,
+            }),
             After::Commit { .. } | After::Saved { .. } => None,
         };
         let trial = t.trial.take();

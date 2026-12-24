@@ -36,6 +36,7 @@ const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
       leaf name { type string; }
       leaf mtu { type uint16; }
       leaf rx { config false; type uint32; }
+      leaf peer { type leafref { path '../../port/name'; } }
     }
   }
   container cond {

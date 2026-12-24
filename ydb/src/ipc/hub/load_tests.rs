@@ -590,3 +590,76 @@ fn a_load_writes_a_stale_node_again_and_ends_its_mark() {
         .stale_marks(&["a".to_owned()])
         .is_empty());
 }
+
+#[test]
+fn a_load_without_a_schema_can_have_the_names_of_patterns() {
+    // `*` and `**` are names of members, and no path can name them
+    for (before, after) in [
+        ("{o: 1, acl: {'*': deny, bob: allow}}", "acl: {bob: allow}"),
+        (
+            "{o: 1, acl: {'**': deny, bob: allow}}",
+            "acl: {'**': {o: 9}}",
+        ),
+        (
+            "{o: 1, acl: {bob: allow}}",
+            "acl: {'*': {o: 9}, bob: allow}",
+        ),
+        (
+            "{o: 1, acl: {in: {'*': 1}, x: 1}}",
+            "acl: {in: {'*': 2}, x: 1}",
+        ),
+        ("{o: 1, acl: {'': 1, x: 1}}", "acl: {'': 2, x: 1}"),
+        ("{o: 1, acl: {'[a=b]': 1, x: 1}}", "acl: {x: 1}"),
+    ] {
+        let (_, content) = heard("plain", "/acl", before, after);
+        let after = v(after);
+        assert_eq!(
+            content.get("acl"),
+            after.get("acl"),
+            "{before} -> {after:?}"
+        );
+        assert_eq!(content.get("o"), Some(&v("1")), "{before} -> {after:?}");
+    }
+}
+
+#[test]
+fn a_load_without_a_schema_can_change_the_kind_of_a_list() {
+    let list = || eth(Some("!ydb!list:name"), "[{name: e0, rx: 1}]");
+    for (before, after) in [
+        (list(), eth(None, "{count: 2}")),
+        (list(), eth(Some("!ydb!list:id"), "[{id: e0, rx: 1}]")),
+        (list(), eth(None, "{}")),
+        (eth(None, "{count: 2}"), list()),
+        (eth(None, "{}"), eth(None, "[]")),
+    ] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        for (n, data) in [("p", &before), ("q", &after)] {
+            let (p, asked) = s.loader(n, "plain", "/if");
+            s.send(p, &answer(Some(&asked.0), asked.1, Some(data.clone())));
+            assert_eq!(s.loaded(p).0, None, "{before:?} -> {after:?}");
+        }
+        let want = after.get("if").cloned().map(untagged);
+        let got = s.now_at(ui, "plain", "/if").map(untagged);
+        assert_eq!(got, want, "{before:?} -> {after:?}");
+    }
+}
+
+/// The tree with `yaml` at `/if/eth`, which has the tag `tag`.
+pub(super) fn eth(tag: Option<&str>, yaml: &str) -> Value {
+    let value = match tag {
+        Some(tag) => Value::Tagged(tag.into(), Box::new(v(yaml))),
+        None => v(yaml),
+    };
+    Value::Map(vec![("if".into(), Value::Map(vec![("eth".into(), value)]))])
+}
+
+/// `value` without its tags.
+fn untagged(value: Value) -> Value {
+    match value {
+        Value::Tagged(_, inner) => untagged(*inner),
+        Value::Map(m) => Value::Map(m.into_iter().map(|(k, v)| (k, untagged(v))).collect()),
+        Value::List(l) => Value::List(l.into_iter().map(untagged).collect()),
+        leaf => leaf,
+    }
+}

@@ -17,7 +17,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   docs/pull-read-design.md), ABI 17. It replaces the requests `load` and `refresh` of the
   hub. The owner puts the data of now in the reply, as one tree from the root. With
   `initial: true`, the hub asks after `register`. Without it, another peer reads the path of
-  an owner with `refresh_ms`. A read with a schema changes only state. `handles` has only
+  an owner with `refresh_ms`. Both take the configuration and the state. `handles` has only
   `call` and `check`, and `refresh_ms: 0` is `bad_value`. An owner that wrote its fresh data
   with an edit and sent an empty reply now deletes that data: it must send the data.
   - Rust: `Incoming::Get` with `IncomingGet`, `Peer::respond_get` and

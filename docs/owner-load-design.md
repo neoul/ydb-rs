@@ -224,10 +224,10 @@ the hub, in the other direction. The hub sends it at two times:
 | `initial` | `true` | not there |
 | which registration gets it | each owner registration that is active | one with `refresh_ms` ([pull-read-design.md](pull-read-design.md)) |
 | `paths` | the paths of the registration | one path |
-| what the hub takes | configuration and state | state. Without a schema, all data. |
+| what the hub takes | configuration and state | the same, at that path |
 | time limit | `txn_timeout_ms` of the hub | the time that is left of the `get` |
 | until the answer | the paths are closed for the other peers | the reader waits |
-| the notice `loaded` | always | only if the hub refuses the data |
+| the notice `loaded` | always | only if the hub refuses the data or has a warning |
 
 ```yaml
 # hub to owner, after the reply to `register`
@@ -278,10 +278,13 @@ message: ...
 - The hub takes from the tree only the nodes that the paths of the registration match. It
   compares each of them with the datastore and changes only what differs. A subscriber gets
   one change for one leaf. A leaf-list, and a list whose order is data, changes as a whole.
+- Without a schema, a node also changes as a whole if a list becomes a mapping or gets other
+  keys, or if no path can name a member that it has (for example the name `*`).
 - A node with a mark `stale` is written again as a whole, and the mark ends.
 - What the datastore has at the paths and the tree does not have goes away. A reply without
   a payload removes all of it.
-- The data of another owner below a path stays
+- The data of another registration below a path stays, also if the registration is of the
+  same peer. The data of a lost owner stays too
   ([write-ownership-design.md](write-ownership-design.md)).
 - The hub checks the names, the types and the keys. If this check fails, the datastore
   does not change, and `loaded` has the error.
@@ -390,6 +393,9 @@ The cases:
 
 ## Remaining work
 
+- Without a schema, a member can have a name that no path can name, for example `*`. If it
+  changes, the change that the hub tells a subscriber or an owner has the path of the root
+  (`hub_path` in `ydb/src/ipc/delta.rs`).
 - After a load that failed, the hub does not ask again. The owner must end the
   registration and register again.
 - The hub gives only the first error of the check of the whole datastore as a warning.

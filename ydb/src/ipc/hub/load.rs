@@ -7,10 +7,9 @@ use std::collections::HashMap;
 
 use super::store::Entry;
 use super::*;
-use crate::ipc::delta::inside;
+use crate::ipc::delta::{inside, PRESENCE_TAG};
 use crate::ipc::op::EditKind;
 use crate::path::Path;
-use crate::schema::SchemaSet;
 
 /// The owner registration that gives data.
 pub(super) struct Giver {
@@ -18,6 +17,16 @@ pub(super) struct Giver {
     pub peer: String,
     pub reg: u64,
     pub datastore: String,
+}
+
+impl Giver {
+    fn writer(&self) -> owner_regs::Writer<'_> {
+        owner_regs::Writer {
+            peer: &self.peer,
+            reg: Some(self.reg),
+            ignore: true,
+        }
+    }
 }
 
 /// A load that an owner did not answer yet.
@@ -62,47 +71,74 @@ impl Loads {
     }
 }
 
+/// The levels of `at` in the datastore. `None`: no path of the hub can name the node, as a
+/// member with the name `*`.
+fn levels_of(at: &Path) -> Option<Vec<String>> {
+    let text = at.to_slash();
+    let levels = path::parse_path(&text).ok()?;
+    let same = Path::parse(&path::to_string(&levels)).is_ok_and(|p| p.to_slash() == text);
+    (same && !text.ends_with('/')).then_some(levels)
+}
+
+/// What the parts of `value` are: the tag of a list, or nothing for the members of a mapping.
+fn kind_of(value: &Value) -> Option<&str> {
+    match value {
+        Value::Tagged(tag, _) if tag != PRESENCE_TAG => Some(tag),
+        _ => None,
+    }
+}
+
 /// The entries that make `old` into `new`, the contents at `at` with their tags: what goes,
-/// and what is written. An entry is the lowest node that differs. A leaf-list and a list
-/// whose order is data are one node each.
+/// and what is written. An entry is the lowest node that differs and that a path can name.
+/// A leaf-list and a list whose order is data are one node each.
 fn differing(
     at: &Path,
-    old: &Value,
-    new: &Value,
+    levels: &[String],
+    (old, new): (&Value, &Value),
     removed: &mut Vec<Entry>,
     written: &mut Vec<Entry>,
 ) {
     if old == new {
         return;
     }
-    let place = |at: &Path| path::parse_path(&at.to_slash()).unwrap_or_default();
     let leaf = |v: &Value| matches!(v, Value::Scalar(_));
-    let parts = |v| inside(v).filter(|_| !leaf_list(v));
-    let Some((was, now)) = parts(old).zip(parts(new)) else {
+    // the parts, each with its place. A list can have many entries, so the two are compared
+    // by a table of their places.
+    let parts = |v| -> Option<Vec<(Path, Vec<String>, &Value)>> {
+        let parts = inside(v).filter(|_| !leaf_list(v))?;
+        let place = |(seg, value)| {
+            let at = at.join(seg);
+            let levels = levels_of(&at)?;
+            Some((at, levels, value))
+        };
+        parts.into_iter().map(place).collect()
+    };
+    let both = match kind_of(old) == kind_of(new) {
+        true => parts(old).zip(parts(new)),
+        false => None,
+    };
+    let Some((was, now)) = both else {
         // the new value of a leaf is one change. Another node goes first.
         let kind = match leaf(old) && leaf(new) {
             true => EditKind::Merge,
             false => EditKind::Replace,
         };
-        written.push((kind, place(at), Some(new.clone())));
+        written.push((kind, levels.to_vec(), Some(new.clone())));
         return;
     };
-    // a list can have many entries, so the two are compared by a table of their places
     let mut before: HashMap<String, &Value> = HashMap::new();
-    for (seg, value) in &was {
-        before.insert(at.join(seg.clone()).to_slash(), value);
+    for (at, _, value) in &was {
+        before.insert(at.to_slash(), value);
     }
-    for (seg, value) in now {
-        let at = at.join(seg);
+    for (at, levels, value) in now {
         match before.remove(&at.to_slash()) {
-            Some(had) => differing(&at, had, value, removed, written),
-            None => written.push((EditKind::Merge, place(&at), Some(value.clone()))),
+            Some(had) => differing(&at, &levels, (had, value), removed, written),
+            None => written.push((EditKind::Merge, levels, Some(value.clone()))),
         }
     }
-    for (seg, _) in was {
-        let at = at.join(seg);
+    for (at, levels, _) in was {
         if before.contains_key(&at.to_slash()) {
-            removed.push((EditKind::Remove, place(&at), None));
+            removed.push((EditKind::Remove, levels, None));
         }
     }
 }
@@ -116,73 +152,6 @@ fn read_patterns(paths: &[Vec<path::Seg>], at: &[String]) -> Vec<Vec<path::Seg>>
     }
     let below = |p: &&Vec<path::Seg>| path::relevant(p, at);
     paths.iter().filter(below).cloned().collect()
-}
-
-/// The entries that give `store` the state of `given` at the `places`. The configuration
-/// of the two is not used. The key of a list entry with state names the entry.
-fn state_entries(
-    schema: &SchemaSet,
-    store: &mut dyn super::store::Backend,
-    given: &mut dyn super::store::Backend,
-    places: &[Vec<String>],
-    list: &mut Vec<Entry>,
-) {
-    let view = |s: &mut dyn super::store::Backend, at: &[String]| {
-        let value = s.get_nodes(at, Nodes::State)?;
-        Some(unordered(s.tagged(at, &value)))
-    };
-    let mut written = Vec::new();
-    for levels in places {
-        let Ok(at) = Path::parse(&path::to_string(levels)) else {
-            continue;
-        };
-        let mut gone = Vec::new();
-        match (view(store, levels), view(given, levels)) {
-            (Some(had), Some(value)) => {
-                differing(&at, &had, &value, &mut gone, &mut written);
-            }
-            (None, Some(value)) => written.push((EditKind::Merge, levels.clone(), Some(value))),
-            (Some(_), None) => gone.push((EditKind::Remove, levels.clone(), None)),
-            (None, None) => {}
-        }
-        for (_, levels, _) in gone {
-            let value = store
-                .get_nodes(&levels, Nodes::State)
-                .map(|v| store.tagged(&levels, &v));
-            if let (Ok(at), Some(value)) = (Path::parse(&path::to_string(&levels)), value) {
-                state_gone(schema, &at, &value, list);
-            }
-        }
-    }
-    list.append(&mut written);
-}
-
-/// The entries that remove the state in `value`, which is at `at`. The configuration stays.
-fn state_gone(schema: &SchemaSet, at: &Path, value: &Value, list: &mut Vec<Entry>) {
-    let levels = path::parse_path(&at.to_slash()).unwrap_or_default();
-    match config::part(schema, &levels) {
-        config::Part::State => list.push((EditKind::Remove, levels, None)),
-        config::Part::Config => {}
-        config::Part::Both => {
-            for (seg, value) in inside(value).into_iter().flatten() {
-                state_gone(schema, &at.join(seg), value, list);
-            }
-        }
-    }
-}
-
-/// `value` without the order of its lists. `ordered-by` is ignored for state data
-/// (RFC 7950 section 7.7.7), so a read compares the entries by their keys.
-fn unordered(value: Value) -> Value {
-    match value {
-        Value::Map(m) => Value::Map(m.into_iter().map(|(k, v)| (k, unordered(v))).collect()),
-        Value::List(l) => Value::List(l.into_iter().map(unordered).collect()),
-        Value::Tagged(tag, v) => {
-            let tag = tag.replace("!ydb!user-list:", "!ydb!list:");
-            Value::Tagged(tag, Box::new(unordered(*v)))
-        }
-        leaf => leaf,
-    }
 }
 
 /// If `value` has the tag of a leaf-list.
@@ -301,19 +270,15 @@ impl Hub {
         now: Instant,
     ) -> Result<Vec<String>, (Code, String)> {
         self.take(out, f, None, data, now)?;
-        let store = self.stores.get(&f.datastore).expect("known datastore");
-        let warnings = match store.validate() {
-            Ok(()) => Vec::new(),
-            Err(e) => vec![write::refused(e).message],
-        };
+        let warnings = self.whole_check(&f.datastore);
         self.owner_regs.set_loaded(&f.peer, f.reg);
         self.restore_later(&f.datastore, now);
         Ok(warnings)
     }
 
     /// As [`Hub::take_load`], for the answer to a `get` that the hub sent because a peer
-    /// reads: only the data at `path`, and with a schema only the state
-    /// (docs/pull-read-design.md).
+    /// reads: only the data at `path` (docs/pull-read-design.md). The check of the whole
+    /// datastore runs only if configuration changed. The result has its errors.
     pub(super) fn take_read(
         &mut self,
         out: &mut Vec<Out>,
@@ -321,10 +286,23 @@ impl Hub {
         path: &[String],
         data: Option<Value>,
         now: Instant,
-    ) -> Result<(), (Code, String)> {
-        self.take(out, f, Some(path), data, now)
+    ) -> Result<Vec<String>, (Code, String)> {
+        match self.take(out, f, Some(path), data, now)? {
+            true => Ok(self.whole_check(&f.datastore)),
+            false => Ok(Vec::new()),
+        }
     }
 
+    /// The errors of the check of the whole `datastore`.
+    fn whole_check(&self, datastore: &str) -> Vec<String> {
+        let store = self.stores.get(datastore).expect("known datastore");
+        match store.validate() {
+            Ok(()) => Vec::new(),
+            Err(e) => vec![write::refused(e).message],
+        }
+    }
+
+    /// Put `data` into the datastore. True: the configuration changed.
     fn take(
         &mut self,
         out: &mut Vec<Out>,
@@ -332,7 +310,7 @@ impl Hub {
         read: Option<&[String]>,
         data: Option<Value>,
         now: Instant,
-    ) -> Result<(), (Code, String)> {
+    ) -> Result<bool, (Code, String)> {
         let gone = || (Code::BadValue, format!("no registration {}", f.reg));
         let owner_reg = self
             .owner_regs
@@ -342,6 +320,13 @@ impl Hub {
             None => owner_reg.paths.clone(),
             Some(at) => read_patterns(&owner_reg.paths, at),
         };
+        let open = self.stores.get(&f.datastore).ok_or_else(gone)?;
+        let open = open.schema_shared().is_none();
+        // the data of another registration stays, also of a lost owner
+        let lost = self.away_paths(&f.datastore);
+        let zones = self
+            .owner_regs
+            .zones(&f.writer(), &f.datastore, open, false, &lost);
         let store = self.stores.get_mut(&f.datastore).ok_or_else(gone)?;
         // A second store makes the tree of the data, and it checks the data as an edit.
         let mut given = store.empty();
@@ -363,17 +348,12 @@ impl Hub {
         let new = found(given.tree());
         let old = found(store.tree());
         let mut list: Vec<Entry> = Vec::new();
-        // with a schema, a read changes only the state
-        if let (Some(schema), Some(_)) = (schema.as_deref(), read) {
-            let mut places = new.clone();
-            places.extend(old.iter().filter(|o| !new.contains(o)).cloned());
-            state_entries(schema, store.as_mut(), given.as_mut(), &places, &mut list);
-            return self.put_data(out, f, list, now);
-        }
         for levels in old.into_iter().filter(|o| !new.contains(o)) {
             list.push((EditKind::Remove, levels, None));
         }
         let mut written: Vec<Entry> = Vec::new();
+        let foreign = |m: &Vec<String>| zones.zone(m) == owner_regs::Zone::Foreign;
+        let fresh = |marks: Vec<Vec<String>>| marks.iter().all(foreign);
         for levels in new {
             // The two contents have the tags of the lists: they tell the entries, and a
             // subscriber that keeps the data makes its lists from them.
@@ -381,34 +361,30 @@ impl Hub {
             let had = store.get(&levels).map(|v| store.tagged(&levels, &v));
             match (had, value, Path::parse(&path::to_string(&levels))) {
                 // a node with a mark `stale` is written again: that ends the mark
-                (Some(had), Some(value), Ok(at)) if store.stale_marks(&levels).is_empty() => {
-                    differing(&at, &had, &value, &mut list, &mut written);
+                (Some(had), Some(value), Ok(at)) if fresh(store.stale_marks(&levels)) => {
+                    differing(&at, &levels, (&had, &value), &mut list, &mut written);
                 }
                 (_, value, _) => written.push((EditKind::Replace, levels, value)),
             }
         }
         list.append(&mut written);
-        self.put_data(out, f, list, now)
+        self.put_data(out, f, list, &zones, now)
     }
 
     /// Change the datastore by `list`, the data of the owner `f`, and tell the subscribers
-    /// and the other owners.
+    /// and the other owners. True: the configuration changed.
     fn put_data(
         &mut self,
         out: &mut Vec<Out>,
         f: &Giver,
         mut list: Vec<Entry>,
+        zones: &owner_regs::Zones,
         now: Instant,
-    ) -> Result<(), (Code, String)> {
+    ) -> Result<bool, (Code, String)> {
         let store = self.stores.get_mut(&f.datastore).expect("known datastore");
         let schema = store.schema_shared();
-        // the data of another owner stays
-        let open = schema.is_none();
-        let zones = self.owner_regs.zones(&f.peer, &f.datastore, open, false);
-        let config = |p: &[String]| {
-            let part = schema.as_deref().map(|s| config::part(s, p));
-            part == Some(config::Part::Config)
-        };
+        let part = |p: &[String]| schema.as_deref().map(|s| config::part(s, p));
+        let config = |p: &[String]| part(p) == Some(config::Part::Config);
         list.retain(|e| config(&e.1) || zones.zone(&e.1) != owner_regs::Zone::Foreign);
         // the tree before the change, if another owner applies a change at these paths
         let touched: Vec<Vec<String>> = list.iter().map(|e| e.1.clone()).collect();
@@ -417,8 +393,10 @@ impl Hub {
         let others = touched.iter().any(|p| takers(p).iter().any(applier));
         let old = others.then(|| store.tree().clone());
         store.syntax_only(true);
-        let writer = Some((f.peer.as_str(), true));
-        let applied = self.apply(out, &f.datastore, &list, writer, false, None, now);
+        let has_config = list
+            .iter()
+            .any(|e| part(&e.1).is_some_and(|p| p != config::Part::State));
+        let applied = self.apply(out, &f.datastore, &list, Some(f.writer()), false, None, now);
         let store = self.stores.get_mut(&f.datastore).expect("known datastore");
         store.syntax_only(false);
         let applied = applied.map_err(|fault| (fault.code, fault.message))?;
@@ -431,7 +409,7 @@ impl Hub {
                 self.loads.told.insert(id, (conn, end));
             }
         }
-        Ok(())
+        Ok(applied.changed && has_config)
     }
 
     /// Refuse a change of `list` by `peer` at the path of an owner registration that did

@@ -61,21 +61,23 @@ reader ◄── reply (the store after it) ─┘
 
 ## What the hub takes
 
-- With a schema, the hub takes the state nodes (`config false`) of the reply. The
-  configuration stays as it is, also if the reply has other values or does not have it. The
-  owner has the configuration from `apply`, and a program that gives only its counters does
-  not remove it. (My call.)
-- Without a schema, the hub takes all the data at the path.
-- State at the path that the reply does not have goes away. A reply without a payload
-  removes all of it.
-- The data of another owner below the path stays.
+- The hub takes the configuration and the state of the reply, with a schema and without one
+  (owner, 2026-12-24). It is the same as for the answer after `register`.
+- Data at the path that the reply does not have goes away, also configuration. A reply
+  without a payload removes all of it. So an owner that gives only its counters registers
+  the path of the counters, for example `/if/*/statistics`.
+- The data of another registration below the path stays, also if the registration is of the
+  same peer. The data of a lost owner stays too.
 - Data outside the path of the request, or outside the paths of the registration, is not
   used.
 - Only the nodes that differ change, so a subscriber gets one change for one leaf.
-- The hub checks the names, the types and the keys. It does not run the check of the whole
-  datastore.
-- Another owner of a node that changed gets an `apply` without `check`, as for a load. With a
-  schema there is none, because only state changes.
+- The hub checks the names, the types and the keys. If configuration changed, it also runs
+  the check of the whole datastore. An error of that check is a warning in the notice
+  `loaded`, and the data stays.
+- Another owner of a node that changed gets an `apply` without `check`, as for a load.
+- While the owners examine or apply a change of the datastore, the hub does not ask, and it
+  does not use a reply that comes. An owner can have a part of that change, and the change
+  can fail.
 
 A path is in `unrefreshed`, and the datastore keeps its data, in these cases:
 
@@ -86,6 +88,7 @@ A path is in `unrefreshed`, and the datastore keeps its data, in these cases:
 | the hub refuses the data of the reply | the notice `loaded` with the error |
 | the connection of the owner ends | |
 | the registration did not give its data after `register` yet | no request |
+| the owners examine or apply a change of the datastore | no request, or nothing after its reply |
 
 ## The commands and the libraries
 
@@ -124,11 +127,11 @@ The code is in `ydb/src/ipc/hub/refresh.rs`.
   that a `get` caused, as each other change.
 - **The local data of a peer** (`Peer::read`) does not cause a request. Its reads do not go
   to the hub.
-- A `get` with `content: config` causes no request in a datastore with a schema: the answer
-  would change only state.
 
 ## Remaining work
 
+- Owners of two groups can have the same path. Then the hub asks both, and the last answer
+  wins.
 - The content of now at the start of a subscription does not cause a request. It could, as a
   `get` does.
 - The hub forgets the times of the guard when it starts again.

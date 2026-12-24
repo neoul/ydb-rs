@@ -4,7 +4,7 @@ use super::*;
 use crate::error::ErrorDetail;
 use crate::ipc::message::Fault;
 use crate::ipc::op::Change;
-use owner_regs::Zone;
+use owner_regs::{Writer, Zone};
 use path::starts_with;
 use store::{Entry, Guard};
 
@@ -150,7 +150,11 @@ impl Hub {
             let m = format!("`{datastore}` changed since the version of the edit");
             return Err((Code::VersionMismatch, m).into());
         }
-        let writer = Some((peer, ignore));
+        let writer = Some(Writer {
+            peer,
+            reg: None,
+            ignore,
+        });
         let mut trial = None;
         if open {
             self.loaded_for(peer, datastore, &list)?;
@@ -178,26 +182,34 @@ impl Hub {
         out: &mut Vec<Out>,
         datastore: &str,
         list: &[Entry],
-        owner: Option<(&str, bool)>,
+        owner: Option<Writer>,
         before_edit: bool,
         trial: Option<store::Trial>,
         now: Instant,
     ) -> Result<Applied, Fault> {
         // a candidate that follows this datastore gets what the edit changes
         let follows = self.follower(datastore).is_some() || self.copies.contains_key(datastore);
+        // the data of a lost owner is not of the owner that gives its data
+        let gives = owner.is_some_and(|w| w.reg.is_some());
+        let lost = match gives {
+            true => self.away_paths(datastore),
+            false => Vec::new(),
+        };
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let owner_regs = &self.owner_regs;
         let schema = s.schema_shared();
         // Most edits have no data of another owner below their paths: no owner registration
         // of another peer, and with a schema no state.
-        let owner = owner.filter(|(peer, _)| {
+        let owner = owner.filter(|w| {
             let state = schema.as_deref().is_some_and(|s| {
                 let config = |e: &Entry| config::part(s, &e.1) == config::Part::Config;
                 !list.iter().all(config)
             });
-            state || owner_regs.others_below(peer, datastore, list.iter().map(|e| &e.1))
+            state
+                || w.reg.is_some()
+                || owner_regs.others_below(w, datastore, list.iter().map(|e| &e.1))
         });
-        let Some((peer, ignore)) = owner else {
+        let Some(writer) = owner else {
             // the tree of a trial of these entries is the result of this edit
             let done = match trial.and_then(|t| s.adopt(t, list)) {
                 Some(done) => done,
@@ -215,10 +227,10 @@ impl Hub {
         // a write at the path of another owner comes here after that owner applied it.
         let own = |e: &Entry| {
             let all = owner_regs.owners(datastore, &e.1);
-            all.iter().any(|o| !o.waits && o.peer == peer)
+            all.iter().any(|o| !o.waits && o.peer == writer.peer)
         };
         let agreed = schema.is_none() && !list.iter().all(own);
-        let zones = owner_regs.zones(peer, datastore, schema.is_none(), agreed);
+        let zones = owner_regs.zones(&writer, datastore, schema.is_none(), agreed, &lost);
         let zone = |path: &[String]| match schema.as_deref().map(|s| config::part(s, path)) {
             None | Some(config::Part::State) => zones.zone(path),
             Some(config::Part::Config) => Zone::Own,
@@ -242,7 +254,7 @@ impl Hub {
         let before = marked(s);
         let guard = Guard {
             zone: &zone,
-            ignore,
+            ignore: writer.ignore,
         };
         let done = s
             .edit_owned(list, Some(&guard), before_edit)

@@ -48,6 +48,12 @@ impl Hub {
         of.filter(near).map(|a| a.name.as_str()).next()
     }
 
+    /// The paths of the lost owners of `datastore`.
+    pub(super) fn away_paths(&self, datastore: &str) -> Vec<Vec<path::Seg>> {
+        let of = self.away.iter().filter(|a| a.datastore == datastore);
+        of.flat_map(|a| a.paths.iter().cloned()).collect()
+    }
+
     /// The owner registrations `lost` of the peer `name` ended with its connection. Each
     /// of them keeps its paths closed. A registration of a group that has another peer does
     /// not: that peer takes over.
