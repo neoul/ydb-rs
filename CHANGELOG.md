@@ -24,10 +24,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **A change is faster for an owner with a pattern** (docs/transaction-design.md). With an
   owner of each entry of a list of 1 000 entries, one change takes 37 ms. Before, it took
   772 ms.
-- **In a datastore without a schema, a mapping without members is one difference**
-  (docs/transaction-design.md). Before, an owner got no request for a change that only made
-  or removed such a mapping. A mapping that loses all its members and stays is a `created`
-  entry, and a mapping without members that gets a member is a `deleted` entry.
+- **In a datastore without a schema, a mapping that comes or goes is one difference**
+  (docs/transaction-design.md). The entry has the path of the mapping and its whole value,
+  with or without members. Before, the entries were those of its leaves, and an owner got
+  no request for a mapping without members.
 - **A `change` has the tag `!ydb!presence`** (docs/local-data-design.md). The hub puts it on
   each container with presence in the content of now and in each `change` of a subscription
   with tags. `Peer` keeps it and gives a program no tag. So `Peer::trees` has a container

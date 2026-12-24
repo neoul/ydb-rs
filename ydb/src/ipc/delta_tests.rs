@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::delta::{deltas, value_at, Delta, DeltaOp};
+use super::delta::{deltas, plain_deltas, value_at, Delta, DeltaOp};
 use crate::ipc::hub::path::{parse_path, to_string};
 use crate::ipc::hub::store::{Backend, Entry, TreeStore};
 use crate::ipc::hub::tags::with_schema_tags;
@@ -427,55 +427,46 @@ fn an_entry_of_a_list_that_is_the_whole_content_is_one_entry() {
 }
 
 #[test]
-fn a_mapping_without_members_is_one_entry_without_a_schema() {
+fn without_a_schema_a_mapping_that_comes_or_goes_is_one_entry() {
     let at = Path::parse("/a").unwrap();
-    let (was, now) = (v("{b: {}, c: 1}"), v("{c: 1}"));
-    let gone = deltas(&at, Some(&was), Some(&now));
-    assert_eq!(gone.len(), 1, "{gone:?}");
-    assert_eq!(
-        (gone[0].op, to_string(&gone[0].path)),
-        (DeltaOp::Deleted, "/a/b".into())
-    );
-    let made = deltas(&at, Some(&now), Some(&was));
-    assert_eq!(
-        (made[0].op, to_string(&made[0].path)),
-        (DeltaOp::Created, "/a/b".into())
-    );
-    // the node itself, and a mapping with a member is no entry
-    let at = Path::parse("/a/b").unwrap();
-    assert_eq!(deltas(&at, Some(&v("{}")), None).len(), 1);
-    let leaf = deltas(&at, Some(&v("{x: 1}")), None);
-    assert_eq!(to_string(&leaf[0].path), "/a/b/x");
+    let list = |old: &str, new: &str| {
+        let all = plain_deltas(&at, Some(&v(old)), Some(&v(new)));
+        let entry = |d: &Delta| (d.op, to_string(&d.path), d.old.clone(), d.new.clone());
+        all.iter().map(entry).collect::<Vec<_>>()
+    };
+    let (deleted, created) = (DeltaOp::Deleted, DeltaOp::Created);
+    // the mapping goes: one entry at the mapping, with its value
+    let gone = list("{b: {c: 1, d: {e: 2}}, x: 1}", "{x: 1}");
+    let b = v("{c: 1, d: {e: 2}}");
+    assert_eq!(gone, [(deleted, "/a/b".into(), Some(b.clone()), None)]);
+    // the mapping comes
+    let made = list("{x: 1}", "{b: {c: 1, d: {e: 2}}, x: 1}");
+    assert_eq!(made, [(created, "/a/b".into(), None, Some(b))]);
+    // a mapping without members comes and goes in the same way
+    let empty = list("{b: {}, x: 1}", "{x: 1}");
+    assert_eq!(empty, [(deleted, "/a/b".into(), Some(v("{}")), None)]);
+    // the node of the path itself
+    let at_b = Path::parse("/a/b").unwrap();
+    let whole = plain_deltas(&at_b, Some(&v("{x: 1}")), None);
+    assert_eq!(whole.len(), 1);
+    assert_eq!(to_string(&whole[0].path), "/a/b");
 }
 
 #[test]
-fn a_mapping_that_gets_or_loses_all_its_members_is_an_entry_without_a_schema() {
+fn without_a_schema_a_mapping_that_stays_gives_the_entries_of_its_members() {
     let at = Path::parse("/a").unwrap();
     let list = |old: &str, new: &str| {
-        let all = deltas(&at, Some(&v(old)), Some(&v(new)));
+        let all = plain_deltas(&at, Some(&v(old)), Some(&v(new)));
         let entry = |d: &Delta| (d.op, to_string(&d.path));
         all.iter().map(entry).collect::<Vec<_>>()
     };
-    // the mapping stays without members: the list has it, so it differs from a removal
-    let stays = list("{b: {c: 1}}", "{b: {}}");
     let (deleted, created) = (DeltaOp::Deleted, DeltaOp::Created);
-    assert_eq!(
-        stays,
-        [(deleted, "/a/b/c".into()), (created, "/a/b".into())]
-    );
-    assert_eq!(
-        list("{b: {c: 1}, x: 1}", "{x: 1}"),
-        [(deleted, "/a/b/c".into())]
-    );
-    // the mapping without members gets a member
-    let filled = list("{b: {}}", "{b: {c: 1}}");
-    assert_eq!(
-        filled,
-        [(deleted, "/a/b".into()), (created, "/a/b/c".into())]
-    );
-    // a mapping with members before and after is no entry
-    assert_eq!(
-        list("{b: {c: 1}}", "{b: {c: 2}}"),
-        [(DeltaOp::Modified, "/a/b/c".into())]
-    );
+    // the last member goes and the mapping stays: this is not the list of a mapping that goes
+    assert_eq!(list("{b: {c: 1}}", "{b: {}}"), [(deleted, "/a/b/c".into())]);
+    assert_eq!(list("{b: {}}", "{b: {c: 1}}"), [(created, "/a/b/c".into())]);
+    let changed = list("{b: {c: 1}}", "{b: {c: 2}}");
+    assert_eq!(changed, [(DeltaOp::Modified, "/a/b/c".into())]);
+    // with a schema, a container without presence that goes gives the entries of its leaves
+    let leaves = deltas(&at, Some(&v("{b: {c: 1}, x: 1}")), Some(&v("{x: 1}")));
+    assert_eq!(to_string(&leaves[0].path), "/a/b/c");
 }

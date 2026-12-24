@@ -604,21 +604,7 @@ impl Local {
         for d in &list {
             let parts = parse_path(&d.path).map_err(invalid)?;
             match &d.new {
-                None => {
-                    copy.delete(&parts);
-                    // Without a schema, the list has an entry for a mapping that stays
-                    // without members. So a mapping above that is empty now is gone.
-                    for n in (1..parts.len()).rev().filter(|_| !modules) {
-                        let above = to_string(&parts[..n]);
-                        let node = Path::parse(&above)
-                            .ok()
-                            .and_then(|p| copy.db.root().at_path(&p));
-                        if !node.is_some_and(|n| n.is_branch() && n.is_empty()) {
-                            break;
-                        }
-                        copy.db.remove(&above)?;
-                    }
-                }
+                None => copy.delete(&parts),
                 Some(v) => {
                     copy.db.put(&to_string(&parts), node_of(&bare_names(v)))?;
                 }

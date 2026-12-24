@@ -484,10 +484,10 @@ changes:
   whole value. A leaf that changes in a list entry that stays is one `modified` entry.
 - A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
   whole value.
-- Without a schema, a mapping without members is one entry (owner, 2026-12-24). A mapping
-  that loses all its members and stays has a `created` entry after the entries of its
-  members. A mapping without members that gets a member has a `deleted` entry before them.
-  So this list differs from that of a mapping that goes or comes. The root is no entry.
+- Without a schema, a mapping is a node (owner, 2026-12-24). A mapping that comes or goes
+  is one entry at its path with its whole value, with or without members. A mapping that
+  stays gives the entries of its members. So `deleted /a/b` removes the mapping `b`, and
+  `deleted /a/b/c` leaves `b` there, also without members.
 - Order: the `deleted` entries first. For one node of the registration, a lower entry that is
   deleted comes before an upper one, and each other entry comes with an upper entry before a
   lower one. The entries of one level come in the order of their names, not in the order of

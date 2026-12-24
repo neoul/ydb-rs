@@ -154,8 +154,10 @@ Rules for the library:
   differences. The copy keeps the tag. A mapping without members and without the tag is the
   rest of a removal: it is not in a tree, as it is not in a `get`. A list and a leaf-list
   without entries are not in a tree.
-- Without a schema, a mapping without members is data, and the hub keeps it after the
-  removal of its last member. So it is in a tree if it is at a path of the registration or
+- Without a schema, a mapping is a node (owner, 2026-12-24: "delete to the node of the
+  path only"). One that comes or goes is one entry of the list
+  ([ipc-design.md](ipc-design.md)). A mapping without members is data, and the hub keeps
+  it after the removal of its last member. So it is in a tree if it is at a path of the registration or
   below one. A mapping above the paths that has no member in the tree is not in it.
 - The copy does not change with a `check` or an `apply`. It changes with the `change` notice
   that the hub sends when the datastore has the change. So after a change that fails, the
@@ -174,10 +176,6 @@ My calls, for the owner to change:
   the hub, the function gives the error `invalid`: the peer drops the list then.
 - Without a schema, the hub puts the tags of its lists into the values. A peer needs them to
   apply an entry of a list to its copy.
-- Without a schema, a mapping that loses all its members and stays is an entry of the list,
-  and so is a mapping without members that gets a member
-  ([ipc-design.md](ipc-design.md)). Before, the removal of a mapping and the removal of
-  its last member gave the same list, and the peer made the same tree for them.
 - With a schema, the copy knows a container with presence only by its tag. So a subscriber
   that is not `Peer` and that asks for tags gets the tag `!ydb!presence` in each `change`.
 - libydbx has the ABI version 13: the event has no `contents`, and it has `back`.
@@ -190,8 +188,8 @@ Tests: `ydb/tests/ipc_apply.rs` (the list and the two trees, only the data of th
 trees without a copy, the tree after a change, a container with presence without members, a
 mapping without members without a schema, no tag for a program), `ydb/src/ipc/hub/tags.rs`
 (the tag of a container with presence), `ydb/src/ipc/hub/txn_tests.rs` (the list of
-the hub, the list the other way, the tags), `ydb/src/ipc/delta_tests.rs` (a mapping without
-members, and one that gets or loses all its members), `ydb/src/ipc/peer_tests.rs` (no tags and no names of modules in the values),
+the hub, the list the other way, the tags), `ydb/src/ipc/delta_tests.rs` (without a schema, a
+mapping that comes or goes and a mapping that stays), `ydb/src/ipc/peer_tests.rs` (no tags and no names of modules in the values),
 `ydb/src/ipc/message.rs` (the fields and a bad list), `ydb/tests/ipc_cli.rs` (`ypeer apply`),
 `ydbx/tests/c/apply.c` and the `apply` tests of the four packages.
 

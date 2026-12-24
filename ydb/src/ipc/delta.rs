@@ -130,6 +130,8 @@ fn inside(value: &Value) -> Option<Members<'_>> {
 struct Walk {
     deleted: Vec<(usize, Delta)>,
     written: Vec<Delta>,
+    /// The contents are of a datastore without a schema: a mapping is a node.
+    plain: bool,
 }
 
 impl Walk {
@@ -139,10 +141,11 @@ impl Walk {
 
     /// A node that is only before (`old`) or only after (`new`).
     fn alone(&mut self, at: &Path, value: &Value, created: bool) {
-        // A mapping without members has no part that can be an entry, so it is one. Only a
-        // datastore without a schema has it: with a schema it is no content.
-        let empty = matches!(value, Value::Map(m) if m.is_empty());
-        if let Some(below) = parts(value).filter(|_| !empty) {
+        // Without a schema, a mapping is a node: one that comes or goes is one entry, with
+        // or without members. With a schema, a container without presence is no node, so
+        // the entries are those of its members.
+        let node = self.plain && matches!(value, Value::Map(_));
+        if let Some(below) = parts(value).filter(|_| !node) {
             // an entry of a list and a value of a leaf-list are one entry each
             let whole = matches!(value, Value::Tagged(..));
             for (seg, v) in below {
@@ -183,16 +186,6 @@ impl Walk {
         if old == new {
             return;
         }
-        // Without a schema, a mapping without members is data. So a mapping that loses all
-        // its members, or that gets its first member, is an entry: the list then differs
-        // from that of a mapping that goes or comes. The root is no entry.
-        if let (Value::Map(was), Value::Map(now), false) = (old, new, at.segments().is_empty()) {
-            if was.is_empty() {
-                self.one(at, old, false);
-            } else if now.is_empty() {
-                self.one(at, new, true);
-            }
-        }
         let Some((was, now)) = inside(old).zip(inside(new)) else {
             self.written.push(Delta {
                 op: DeltaOp::Modified,
@@ -228,7 +221,20 @@ impl Walk {
 /// node. Then the other entries follow in the order of the content, an upper node before a
 /// lower node.
 pub(crate) fn deltas(at: &Path, old: Option<&Value>, new: Option<&Value>) -> Vec<Delta> {
-    let mut walk = Walk::default();
+    walked(Walk::default(), at, old, new)
+}
+
+/// [`deltas`] for the content of a datastore without a schema. A mapping is a node there:
+/// one that comes or goes is one entry with its whole value, as an entry of a list is.
+pub(crate) fn plain_deltas(at: &Path, old: Option<&Value>, new: Option<&Value>) -> Vec<Delta> {
+    let walk = Walk {
+        plain: true,
+        ..Walk::default()
+    };
+    walked(walk, at, old, new)
+}
+
+fn walked(mut walk: Walk, at: &Path, old: Option<&Value>, new: Option<&Value>) -> Vec<Delta> {
     // the path of an entry of a list: that entry is one entry of the differences
     let entry = matches!(at.segments().last(), Some(Seg::Keys(_)));
     match (old, new) {

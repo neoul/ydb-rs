@@ -1065,6 +1065,11 @@ fn a_value_of_a_difference_has_the_tags_of_the_lists_in_it() {
     let mut s = sim();
     let (ui, _) = s.join("ui");
     let a = s.plain_taker("a", "/", APPLY);
+    // the mapping above the list is there before the entry comes
+    s.put(ui, 1, "plain", "/ports/n", "1");
+    let asked = s.asked_to(a, "apply");
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 1);
     let sub = Value::Tagged("!ydb!list:name".into(), Box::new(v("[{name: s1}]")));
     let entry = Change {
         kind: EditKind::Merge,
@@ -1647,8 +1652,12 @@ fn without_a_schema_a_change_above_the_path_of_an_owner_goes_to_it() {
     );
     // each owner gets its nodes: the pattern gives the node that it matches
     let (first, second) = (s.asked_to(a, "apply"), s.asked_to(ports, "apply"));
-    assert_eq!(nodes(&first), [("/sys/mtu", None, Some(v("9000")))]);
-    assert_eq!(nodes(&second), [("/ports/p1/speed", None, Some(v("10")))]);
+    // without a schema a mapping is a node, and one that comes is one entry
+    assert_eq!(nodes(&first), [("/sys", None, Some(v("{mtu: 9000}")))]);
+    assert_eq!(
+        nodes(&second),
+        [("/ports/p1", None, Some(v("{speed: 10}")))]
+    );
     s.says(a, &first, Ok(()));
     s.says(ports, &second, Ok(()));
     s.ack_ok(ui, 3);

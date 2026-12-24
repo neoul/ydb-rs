@@ -16,7 +16,7 @@ use super::requests::MAX_TIMEOUT_MS;
 use super::store::Entry;
 use super::tags::content;
 use super::*;
-use crate::ipc::delta::{deltas, value_at, Delta, DeltaOp};
+use crate::ipc::delta::{deltas, plain_deltas, value_at, Delta, DeltaOp};
 use crate::ipc::message::Fault;
 use crate::ipc::op::{Difference, DifferenceOp};
 use crate::path::Path;
@@ -311,7 +311,11 @@ impl Hub {
                 let (was, now) = (tagged(value_at(&old, &at)), tagged(value_at(&new, &at)));
                 if was != now {
                     // two paths of one registration can have the same node
-                    for d in deltas(&at, was.as_ref(), now.as_ref()) {
+                    let list = match schema {
+                        Some(_) => deltas(&at, was.as_ref(), now.as_ref()),
+                        None => plain_deltas(&at, was.as_ref(), now.as_ref()),
+                    };
+                    for d in list {
                         if !found.iter().any(|f| f.path == d.path) {
                             found.push(d);
                         }
