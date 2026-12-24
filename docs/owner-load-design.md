@@ -1,8 +1,8 @@
 # The owner gives its data when it connects (`load`)
 
-Status: the owner decided the rules on 2026-12-24. Nothing of this document is built. The
-other documents tell how the system works now. "Remaining work" has the list of what
-changes.
+Status: the owner decided the rules on 2026-12-24. The hub has the first part: "What the
+hub has now". The rest is not built. The other documents tell how the system works now.
+"Remaining work" has the list of what changes.
 
 ## Intent
 
@@ -164,9 +164,64 @@ My calls, for the owner to change:
 - The name of the function is `load`, and the entry of `handles` is not written: an owner
   always has `load` and `apply`.
 
+## What the hub has now
+
+An owner registration with `load` in `handles` gets the request. `Peer`, libydbx and the
+packages do not have `load` yet, so only a program that writes the messages itself uses it.
+
+```yaml
+# hub to owner, after the reply to `register`
+type: request
+id: 12
+from: <id of the hub>
+op: load
+reg: 7
+datastore: running
+paths: [/ports/port[name=*]]
+timeout_ms: 4000
+
+# owner to hub: the payload is one tree from the root
+type: reply
+to: <id of the hub>
+id: 12
+status: ok
+payload: {ports: {port: [{name: e0, id: 1}]}}
+
+# hub to owner: what the hub did
+type: notify
+reg: 7
+kind: loaded
+datastore: running
+warnings: [...]        # the errors of the check of the whole datastore
+code: invalid          # only if the hub did not take the data
+message: ...
+```
+
+- The hub takes from the tree only the nodes that the paths of the registration match. It
+  replaces each of them. A node of the datastore that a path matches and that the tree
+  does not have goes away. A reply without a payload removes all of them.
+- The data of another owner below a path stays
+  ([write-ownership-design.md](write-ownership-design.md)).
+- The hub checks the names, the types and the keys. If this check fails, the datastore
+  does not change, and `loaded` has the error.
+- After the change, the hub checks the whole datastore and gives the first error as a
+  warning.
+- The subscribers get the changes, and a candidate that follows the datastore gets them
+  ([candidate-design.md](candidate-design.md)).
+- An error in the reply, or no reply in the time, changes nothing. `loaded` has the error
+  of the owner, or `timeout` after a `cancel`.
+
+My calls:
+
+- The time limit of a `load` is `txn_timeout_ms` of the hub.
+- A lock of the datastore by another peer does not stop a `load`. The data is a fact.
+- While `load` is not necessary, `handles` names it. When each owner has it, the entry goes
+  away.
+
 ## Tests
 
-To write first, in the hub and through a peer:
+`ydb/src/ipc/hub/load_tests.rs` has the tests of "What the hub has now". The others, to
+write first, in the hub and through a peer:
 
 - a first registration: the hub asks for `load`, and the datastore has the data,
 - an owner without `apply` or without `load`: an error,
@@ -185,10 +240,16 @@ To write first, in the hub and through a peer:
 
 ## Remaining work
 
-Nothing is built. The parts, in the order of the work:
+The parts, in the order of the work:
 
-- The hub: `load` as a request, the replace with the small check, the warnings of the full
-  check, and `apply` to the other owners.
+- The hub: `apply` to the other owners of the nodes that a `load` changes.
+- The hub: a registration without its first `load` takes no part in a change, and a change
+  at its path fails with `owner_lost`.
+- The hub: a peer of a group that becomes active gets no `load`. A waiting registration
+  gets none.
+- The hub gives only the first error of the check of the whole datastore as a warning.
+- The hub: `load` and `apply` are necessary for each owner registration. Now `load` is an
+  entry of `handles`, and an owner without `apply` registers.
 - The hub: `owner_lost` for a change at the path of a lost owner, and the list of the
   owner registrations in the saved data.
 - The hub: the saved copy and the change that puts it in.

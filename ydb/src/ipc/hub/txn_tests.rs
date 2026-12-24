@@ -42,7 +42,7 @@ fn datastore(name: &str, schema: Option<&str>) -> Datastore {
 
 /// A hub with `running` (each peer writes it, with a schema), `plain` (each peer writes it,
 /// without a schema) and `main` (only the owner writes it).
-fn sim_with(change: impl FnOnce(&mut HubConfig)) -> Sim {
+pub(super) fn sim_with(change: impl FnOnce(&mut HubConfig)) -> Sim {
     sim_saved(change, None)
 }
 
@@ -87,12 +87,12 @@ fn sim_saved(change: impl FnOnce(&mut HubConfig), save: Option<std::path::PathBu
     s
 }
 
-fn sim() -> Sim {
+pub(super) fn sim() -> Sim {
     sim_with(|_| {})
 }
 
 /// An owner registration of `path` in `datastore` with `handles`.
-fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation {
+pub(super) fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation {
     Operation::Register {
         reg,
         datastore: datastore.into(),
@@ -425,7 +425,7 @@ impl Sim {
     }
 
     /// The content of `datastore` at `path`.
-    fn now_at(&mut self, c: u64, datastore: &str, path: &str) -> Option<Value> {
+    pub(super) fn now_at(&mut self, c: u64, datastore: &str, path: &str) -> Option<Value> {
         let op = Operation::Get {
             datastore: datastore.into(),
             path: path.into(),
@@ -443,19 +443,19 @@ impl Sim {
     }
 
     /// An `edit` of `datastore` that merges `yaml` at `path`.
-    fn put(&mut self, c: u64, id: u64, datastore: &str, path: &str, yaml: &str) {
+    pub(super) fn put(&mut self, c: u64, id: u64, datastore: &str, path: &str, yaml: &str) {
         self.ask(c, Some(id), edit(datastore, vec![merge(path, yaml)], false));
     }
 }
 
 /// A hub with the client `ui` and `mtu: 1500` in `running`.
-fn base() -> (Sim, u64) {
+pub(super) fn base() -> (Sim, u64) {
     base_with(4000)
 }
 
 /// [`base`] with the time `ms` for the owners. A peer of [`Sim`] has a lease of 2 s, so a
 /// test that lets the time pass uses a short time.
-fn base_with(ms: u64) -> (Sim, u64) {
+pub(super) fn base_with(ms: u64) -> (Sim, u64) {
     let mut s = sim_with(|cfg| cfg.txn_timeout_ms = ms);
     let (ui, _) = s.join("ui");
     s.put(ui, 1, "running", "/sys", "{name: r1, mtu: 1500}");

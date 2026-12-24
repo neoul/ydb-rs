@@ -104,6 +104,7 @@ impl Hub {
                 calls: handles.contains(&Handle::Call),
                 checks: handles.contains(&Handle::Check),
                 applies: handles.contains(&Handle::Apply),
+                loads: handles.contains(&Handle::Load),
                 waits: false,
                 seq: 0,
             };
@@ -113,8 +114,10 @@ impl Hub {
             Ok(parts) => parts,
             Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
         };
+        let mut load = false;
         if let Some(mut owner_reg) = owner_reg {
             owner_reg.waits = self.joins(group.as_deref(), peer);
+            load = owner_reg.loads && !owner_reg.waits;
             let told = match self.add_owner(owner_reg) {
                 Ok(told) => told,
                 Err(e) => {
@@ -128,15 +131,21 @@ impl Hub {
             // again knows the state when all the replies are there.
             self.tell_owners(out, told, now);
         }
-        let Some(sub) = sub else {
-            return self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now);
-        };
-        let options = read::SubOptions {
-            initial,
-            tags,
-            schema,
-        };
-        self.subscribe(out, id, sub, options, now);
+        match sub {
+            None => self.reply(out, conn, Some(id), Ok::<_, Fault>(None), now),
+            Some(sub) => {
+                let options = read::SubOptions {
+                    initial,
+                    tags,
+                    schema,
+                };
+                self.subscribe(out, id, sub, options, now);
+            }
+        }
+        // the request comes after the reply to the registration
+        if load {
+            self.ask_load(out, conn, peer, reg, now);
+        }
     }
 
     /// The paths `texts` of an owner registration of `peer`, if they follow the rules

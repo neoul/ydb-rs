@@ -78,6 +78,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- **The hub asks an owner for its data with `load`** (docs/owner-load-design.md). An owner
+  registration with `load` in `handles` gets the request `load` after the reply to
+  `register`. The payload of its reply is one tree. It replaces the data of the datastore
+  at the paths of the registration. The hub checks the names, the types and the keys, and
+  it gives an error of the check of the whole datastore as a warning in the notice
+  `loaded`. `Peer`, libydbx and the packages do not have `load` yet.
 - **`check` and `apply` in a datastore without a schema** (docs/write-rule-design.md). An
   owner with `check` or `apply` in `handles` takes the changes of the other peers at its
   paths: each peer writes there, and the owner examines and applies the change. Before, the

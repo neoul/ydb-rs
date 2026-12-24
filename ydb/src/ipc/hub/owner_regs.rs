@@ -64,6 +64,8 @@ pub(crate) struct OwnerReg {
     pub checks: bool,
     /// The owner applies a change.
     pub applies: bool,
+    /// The owner gives its data when the hub asks (docs/owner-load-design.md).
+    pub loads: bool,
     /// The peer is not the active peer of its group. The registration does nothing until
     /// the peer is active (docs/write-rule-design.md).
     pub(crate) waits: bool,
@@ -412,6 +414,7 @@ mod tests {
             calls: true,
             checks: false,
             applies: prio == 7,
+            loads: false,
             waits: false,
             seq: 0,
         });

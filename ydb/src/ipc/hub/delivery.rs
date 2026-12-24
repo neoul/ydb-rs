@@ -142,6 +142,9 @@ impl Hub {
         if to == self.cfg.hub_id && self.refreshes.has(reply.id) {
             return self.refresh_answered(out, conn, reply, now);
         }
+        if to == self.cfg.hub_id && self.loads.has(reply.id) {
+            return self.load_answered(out, conn, reply, now);
+        }
         if to == self.cfg.hub_id && self.txns.has(reply.id) {
             let detail = reply.detail;
             let result = reply.result.map(|_| ()).map_err(|(code, message)| Fault {

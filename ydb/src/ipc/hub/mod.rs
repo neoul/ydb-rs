@@ -12,6 +12,7 @@ mod delivery;
 mod hold;
 mod io;
 mod library;
+mod load;
 mod lock;
 mod nodes;
 mod operation;
@@ -179,6 +180,8 @@ pub(crate) struct Hub {
     lazy: bool,
     /// The refreshes in flight and the `get`s that wait for them (docs/pull-read-design.md).
     refreshes: refresh::Refreshes,
+    /// The loads that an owner did not answer yet (docs/owner-load-design.md).
+    loads: load::Loads,
     /// The changes that the owners examine and apply now (docs/transaction-design.md).
     txns: txn::Txns,
 }
@@ -312,6 +315,7 @@ impl Hub {
             asked: None,
             lazy: false,
             refreshes: refresh::Refreshes::default(),
+            loads: load::Loads::default(),
             txns: txn::Txns::default(),
         };
         hub.fill_candidates()?;
@@ -665,8 +669,10 @@ impl Hub {
                 let limits = (timeout_ms, content);
                 self.get(out, conn, asked, &datastore, &path, limits, now)
             }
-            op
-            @ (Operation::Refresh { .. } | Operation::Check { .. } | Operation::Apply { .. }) => {
+            op @ (Operation::Refresh { .. }
+            | Operation::Load { .. }
+            | Operation::Check { .. }
+            | Operation::Apply { .. }) => {
                 let e = (
                     Code::BadRequest,
                     format!("only the hub sends `{}`", op.name()),
@@ -805,6 +811,7 @@ impl Hub {
             self.send(&mut out, p.requester_conn, &m, now);
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
+        self.load_peer_closed(conn);
         self.txn_peer_closed(&mut out, conn, now);
         let owner_regs = self.owner_regs.remove_peer(&peer);
         let groups: Vec<String> = owner_regs.iter().filter_map(|c| c.group.clone()).collect();
@@ -834,6 +841,7 @@ impl Hub {
             self.send(&mut out, p.owner_conn, &c, now);
         }
         self.refresh_tick(&mut out, now);
+        self.load_tick(&mut out, now);
         self.txn_tick(&mut out, now);
         let heartbeat = Duration::from_millis(self.cfg.heartbeat_ms);
         let mut slow = Vec::new();
@@ -891,6 +899,7 @@ impl Hub {
             .reqs_deadlines()
             .into_iter()
             .chain(self.refreshes.deadlines())
+            .chain(self.loads.deadlines())
             .chain(self.txns.deadlines())
         {
             wait = wait.min(p.saturating_duration_since(now));

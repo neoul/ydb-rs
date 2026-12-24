@@ -1473,6 +1473,8 @@ impl Peer {
                     path,
                     state,
                 },
+                // `Peer` does not ask for it: docs/owner-load-design.md, "Remaining work"
+                Notice::Loaded { .. } => return,
             },
             Message::Request {
                 id: Some(id),
