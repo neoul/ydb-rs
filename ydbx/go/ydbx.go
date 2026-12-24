@@ -287,9 +287,14 @@ const (
 	Called    Kind = C.YDBX_EVENT_CALL
 	Cancelled Kind = C.YDBX_EVENT_CANCELLED
 	Failure   Kind = C.YDBX_EVENT_ERROR
-	// Lost and Connected come only with Options.Reconnect.
-	Lost      Kind = C.YDBX_EVENT_LOST
-	Connected Kind = C.YDBX_EVENT_CONNECTED
+	// Lost, Connected and RestoreFailed come only with Options.Reconnect. After Lost,
+	// Connected tells that the peer has its state of before the loss again. If a part of
+	// the state is not restored, RestoreFailed comes with Failures, and no Connected. The
+	// connection works then, and the program decides what to do
+	// (docs/reconnect-design.md).
+	Lost          Kind = C.YDBX_EVENT_LOST
+	Connected     Kind = C.YDBX_EVENT_CONNECTED
+	RestoreFailed Kind = C.YDBX_EVENT_RESTORE_FAILED
 	// Owner tells the state of an owner registration of the peer: Event.State, Datastore
 	// and Path.
 	Owner Kind = C.YDBX_EVENT_OWNER
@@ -307,6 +312,26 @@ const (
 	// owner with HandleApply gets it.
 	Applied Kind = C.YDBX_EVENT_APPLY
 )
+
+// RestorePart is the part of the state of a peer that is not restored.
+type RestorePart int
+
+const (
+	// RestoreRegistration: the hub refused the registration. The peer does not have it now.
+	RestoreRegistration RestorePart = C.YDBX_RESTORE_REGISTRATION
+	// RestoreData: the hub refused the data of an owner registration. The registration stays.
+	RestoreData RestorePart = C.YDBX_RESTORE_DATA
+)
+
+// RestoreFailure is a part of the state of a peer that is not restored after the peer
+// connected again.
+type RestoreFailure struct {
+	Part            RestorePart
+	Reg             uint64 // the number of the registration
+	Datastore, Path string // of the registration
+	Code            string // the error code of the hub, or "timeout"
+	Message         string
+}
 
 // DeltaOp is what a change does to one entry.
 type DeltaOp int
@@ -347,6 +372,8 @@ type Event struct {
 	Changes []Delta
 	// Back is of the kind Applied: the event takes back a change that the owner applied.
 	Back bool
+	// Failures is of the kind RestoreFailed: the parts that are not restored.
+	Failures []RestoreFailure
 }
 
 // Trees is the data of the paths of a registration before and after a change that its
@@ -564,6 +591,22 @@ func deltasOf(e C.ydbx_event) []Delta {
 	return list
 }
 
+// failuresOf gives the parts that a restore did not restore.
+func failuresOf(e C.ydbx_event) []RestoreFailure {
+	if e.failure_count == 0 {
+		return nil
+	}
+	list := make([]RestoreFailure, 0, int(e.failure_count))
+	for _, f := range unsafe.Slice(e.failures, e.failure_count) {
+		list = append(list, RestoreFailure{
+			Part: RestorePart(f.part), Reg: uint64(f.reg),
+			Datastore: C.GoString(f.datastore), Path: C.GoString(f.path),
+			Code: C.GoString(f.code), Message: C.GoString(f.message),
+		})
+	}
+	return list
+}
+
 // receive moves what arrived to the inbox. False: the connection is lost.
 func (p *Peer) receive(peer *C.ydbx_peer) bool {
 	var out *C.ydbx_events
@@ -584,6 +627,7 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				State:   OwnerState(e.state),
 				More:    e.more != 0,
 				Changes: deltasOf(e), Back: e.back != 0,
+				Failures: failuresOf(e),
 			})
 		}
 		C.ydbx_events_free(out)
@@ -597,7 +641,8 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 		switch e.Kind {
 		case Lost:
 			p.offline = true
-		case Connected:
+		// the connection works after a restore with a failure too
+		case Connected, RestoreFailed:
 			p.offline = false
 			p.id = C.GoString(C.ydbx_id(peer))
 			p.hubID = C.GoString(C.ydbx_hub_id(peer))

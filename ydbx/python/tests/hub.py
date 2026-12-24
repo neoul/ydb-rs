@@ -30,13 +30,14 @@ class HubTest(unittest.TestCase):
         self.addCleanup(self.stop_hub)
         self.start_hub()
 
-    def start_hub(self):
-        """Start the hub at the address of the test. It has no data."""
+    def start_hub(self, shared=True):
+        """Start the hub at the address of the test. It has no data. Without `shared`, it
+        has no datastore `shared`."""
         module = self.module
         schema = "schema=s,content=config"
         self.hub = subprocess.Popen(
             [os.environ["YHUB"], "-l", self.addr, "--schema", f"s={module}",
-             "-D", "main", "-D", "shared",
+             "-D", "main", *(["-D", "shared"] if shared else []),
              "-D", f"running:{schema}",
              "-D", f"candidate:{schema},commit_to=running"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

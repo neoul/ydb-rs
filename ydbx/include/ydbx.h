@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 13
+#define YDBX_ABI_VERSION 14
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -153,7 +153,8 @@ typedef enum {
     YDBX_EVENT_ERROR,      /* code, message */
     YDBX_EVENT_REPLY,      /* id, reply: the reply to a request of ydbx_start */
     YDBX_EVENT_LOST,       /* the connection is lost, and the peer connects again */
-    YDBX_EVENT_CONNECTED,  /* the connection is there again, with the state of the peer */
+    /* The connection is there again, and the peer has its state of before the loss. */
+    YDBX_EVENT_CONNECTED,
     YDBX_EVENT_OWNER,      /* reg, datastore, path, state: the state of an owner of the peer */
     /* reg (of the owner), from, id, datastore, path, timeout_ms: a get wants fresh data at
      * path. Write it, then answer with ydbx_respond (yaml NULL) or ydbx_respond_error
@@ -170,8 +171,32 @@ typedef enum {
      * answer stops the change for all the owners. If the change fails at another owner, the
      * hub takes it back: the owner gets a second event with back 1 and each difference the
      * other way. Only an owner with YDBX_HANDLE_APPLY gets it. */
-    YDBX_EVENT_APPLY
+    YDBX_EVENT_APPLY,
+    /* failures, failure_count: the connection is there again, and these parts of the state
+     * of the peer are not restored. No YDBX_EVENT_CONNECTED comes. The connection works,
+     * and the program decides what to do (docs/reconnect-design.md). */
+    YDBX_EVENT_RESTORE_FAILED
 } ydbx_event_kind;
+
+typedef enum {
+    /* The hub refused the registration. The peer does not have it now, and a function of
+     * ydbx_serve for it gets no more events. */
+    YDBX_RESTORE_REGISTRATION = 0,
+    /* The hub refused the data of an owner registration. The registration stays. */
+    YDBX_RESTORE_DATA
+} ydbx_restore_part;
+
+/* A part of the state of a peer that is not restored after the peer connected again. */
+typedef struct {
+    ydbx_restore_part part;
+    uint64_t reg;          /* the number of the registration */
+    const char *datastore; /* of the registration */
+    const char *path;      /* of the registration */
+    /* The error code of the hub, or "timeout" if no reply came. The code of the peer if
+     * the peer did not send the request. */
+    const char *code;
+    const char *message;
+} ydbx_restore_failure;
 
 struct ydbx_reply;
 
@@ -205,6 +230,9 @@ typedef struct {
     size_t delta_count;
     /* YDBX_EVENT_APPLY: 1 if the event takes back a change that the owner applied. */
     int back;
+    /* YDBX_EVENT_RESTORE_FAILED: the parts that are not restored. */
+    const ydbx_restore_failure *failures;
+    size_t failure_count;
 } ydbx_event;
 
 typedef struct {

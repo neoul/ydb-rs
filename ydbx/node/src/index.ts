@@ -113,7 +113,8 @@ export class Peer {
     if (message.type === "events") {
       for (const event of message.events as Event[]) {
         if (event.kind === "lost") this.#connected = false;
-        else if (event.kind === "connected") this.#connected = true;
+        // the connection works after a restore with a failure too
+        else if (event.kind === "connected" || event.kind === "restore_failed") this.#connected = true;
         const waiter = this.#waiters.shift();
         if (waiter) waiter.resolve(event);
         else this.#inbox.push(event);

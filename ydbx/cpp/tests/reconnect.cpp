@@ -47,6 +47,7 @@ int main() {
     backup->register_("main", "/y", copy);
     const auto behind = wait_for(*backup, ydbx::Kind::Owner);
     CHECK(behind.state == ydbx::OwnerState::Waiting && behind.datastore == "main" && behind.path == "/y");
+    const std::uint64_t gone = p.register_("shared", "/z", as_owner());
     // a call that the peer does not answer
     ydbx::Request asked{ydbx::RequestKind::Call};
     asked.datastore = "main";
@@ -74,11 +75,20 @@ int main() {
         ydbx::NotConnected, "");
     CHECK(!plain.connected());
 
-    hub.start();
+    // the new hub has no datastore `shared`
+    hub.start(false);
     // the backup connects first, so it is the active peer of the group, and the first peer waits
-    wait_for(*backup, ydbx::Kind::Connected);
+    CHECK(wait_for(*backup, ydbx::Kind::Connected, ydbx::Kind::RestoreFailed).failures.empty());
     CHECK(wait_for(p, ydbx::Kind::Owner).state == ydbx::OwnerState::Waiting);
-    wait_for(p, ydbx::Kind::Connected);
+    // One registration of the first peer is not restored. It gets the list, and no event of
+    // the kind Connected. The connection works.
+    const auto failed = wait_for(p, ydbx::Kind::RestoreFailed, ydbx::Kind::Connected);
+    CHECK(failed.failures.size() == 1);
+    const ydbx::RestoreFailure &f = failed.failures[0];
+    CHECK(f.part == ydbx::RestorePart::Registration && f.reg == gone);
+    CHECK(f.datastore == "shared" && f.path == "/z" && f.code == "bad_value" && !f.message.empty());
+    CHECK(p.connected());
+    THROWS(p.merge("shared", "/z/v", "1"), ydbx::Remote, "bad_value");
     THROWS(p.merge("main", "/y/v", "1"), ydbx::Remote, "not_owner");
     backup->merge("main", "/y/v", "2");
     backup.reset();

@@ -50,6 +50,48 @@ func TestAPeerConnectsAgainAndKeepsItsData(t *testing.T) {
 	}
 }
 
+func TestARegistrationThatIsNotRestoredGivesRestoreFailed(t *testing.T) {
+	h := startHub(t)
+	p, err := ydbx.Connect(h.addr, "p", &ydbx.Options{Reconnect: true})
+	ok(t, err)
+	t.Cleanup(p.Close)
+	gone, err := p.Register("shared", "/z", asOwner())
+	ok(t, err)
+	register(t, p, "/x", asOwner())
+	h.stop()
+	next(t, p, ydbx.Lost)
+	// the new hub has no datastore `shared`
+	h.startWith(t, false)
+	var failed ydbx.Event
+	for failed.Kind != ydbx.RestoreFailed {
+		failed = <-p.Events()
+		if failed.Kind == ydbx.Connected {
+			t.Fatal("connected with a registration that is not restored")
+		}
+	}
+	if len(failed.Failures) != 1 {
+		t.Fatalf("%+v", failed)
+	}
+	f := failed.Failures[0]
+	if f.Part != ydbx.RestoreRegistration || f.Reg != gone || f.Datastore != "shared" ||
+		f.Path != "/z" || f.Code != "bad_value" || f.Message == "" {
+		t.Fatalf("%+v", f)
+	}
+	// the connection works, and the other registration is there
+	if !p.Connected() || p.ID() == "" {
+		t.Fatal("not connected after the restore")
+	}
+	ok(t, p.Merge("main", "/x/v", "1"))
+	refused(t, p.Merge("shared", "/z/v", "1"), ydbx.ErrRemote, "bad_value")
+	// a restore without a failure gives Connected
+	h.stop()
+	next(t, p, ydbx.Lost)
+	h.start(t)
+	if e := next(t, p, ydbx.Connected); len(e.Failures) != 0 {
+		t.Fatalf("%+v", e)
+	}
+}
+
 func TestAPeerWithoutTheOptionEndsWithItsConnection(t *testing.T) {
 	h := startHub(t)
 	p := h.peer(t, "p")

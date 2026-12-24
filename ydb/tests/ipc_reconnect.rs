@@ -103,6 +103,24 @@ fn connected(i: &Incoming) -> bool {
     matches!(i, Incoming::Connected)
 }
 
+/// The failures of the restore in `events`. No `Connected` and no `Error` is with them.
+fn failures(events: &[Incoming]) -> Vec<ydb::RestoreFailure> {
+    let bad = |i: &Incoming| matches!(i, Incoming::Connected | Incoming::Error { .. });
+    assert!(!events.iter().any(bad), "{events:?}");
+    let mut all = Vec::new();
+    for e in events {
+        if let Incoming::RestoreFailed { failures } = e {
+            assert!(all.is_empty(), "two events: {events:?}");
+            all = failures.clone();
+        }
+    }
+    all
+}
+
+fn restore_failed(i: &Incoming) -> bool {
+    matches!(i, Incoming::RestoreFailed { .. })
+}
+
 fn not_connected<T: std::fmt::Debug>(r: Result<T, Error>) {
     assert!(matches!(r, Err(Error::NotConnected(_))), "{r:?}");
 }
@@ -343,21 +361,24 @@ fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again(
     drop(hub);
     until(&mut p, lost);
     let hub = run(&addr, owner());
-    let events = until(&mut p, connected);
-    let texts: Vec<&str> = events
+    // one event with the two failures, and no `Connected`
+    let events = until(&mut p, restore_failed);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let found = failures(&events);
+    let short: Vec<_> = found
         .iter()
-        .filter_map(|i| match i {
-            Incoming::Error { code, message } if code == "bad_value" => Some(&message[..]),
-            _ => None,
-        })
+        .map(|f| (f.part, f.reg, &f.datastore[..], &f.path[..], &f.code[..]))
         .collect();
-    assert_eq!((events.len(), texts.len()), (3, 2), "{events:?}");
-    assert!(
-        texts[0].contains("registration")
-            && texts[0].contains("`/a`")
-            && texts[0].contains("`more`")
+    let part = ydb::RestorePart::Registration;
+    assert_eq!(
+        short,
+        [
+            (part, 1, "more", "/a", "bad_value"),
+            (part, 3, "more", "/s/**", "bad_value")
+        ]
     );
-    assert!(texts[1].contains("registration") && texts[1].contains("`/s/**`"));
+    // the connection works
+    assert!(p.connected());
     p.merge("main", "/a/x", "1", false).unwrap();
     drop(hub);
     until(&mut p, lost);
@@ -795,12 +816,10 @@ fn the_hub_checks_the_writes_of_the_time_without_a_connection() {
         &mut p,
         |i| matches!(i, Incoming::Synced { reg } if *reg == local),
     );
-    let refused: Vec<&Incoming> = events
-        .iter()
-        .filter(|i| matches!(i, Incoming::Error { .. }))
-        .collect();
+    let found = failures(&events);
     assert!(
-        matches!(&refused[..], [Incoming::Error { code, message }] if code == "invalid" && message.contains("the data of `/ifs`")),
+        matches!(&found[..], [f] if f.part == ydb::RestorePart::Data
+            && f.code == "invalid" && f.path == "/ifs" && f.datastore == "main"),
         "{events:?}"
     );
     // all the writes of that owner registration are lost, and the local data is that of the hub

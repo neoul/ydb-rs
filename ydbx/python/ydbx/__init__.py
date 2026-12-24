@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 from . import _abi
 from ._abi import lib
 
-__all__ = ["Peer", "Change", "Content", "Delta", "Trees", "Event", "Reply", "Datastore", "PeerSummary", "RegistrationSummary", "YdbxError",
+__all__ = ["Peer", "Change", "Content", "Delta", "Trees", "Event", "RestoreFailure", "Reply", "Datastore", "PeerSummary", "RegistrationSummary", "YdbxError",
            "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic", "InCallback",
            "QueueFull"]
 
@@ -170,7 +170,9 @@ def _peers(found):
 
 # in the order of `ydbx_event_kind`
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
-          "lost", "connected", "owner", "refresh", "check", "apply"]
+          "lost", "connected", "owner", "refresh", "check", "apply", "restore_failed"]
+# in the order of `ydbx_restore_part`
+_RESTORE_PARTS = ["registration", "data"]
 # in the order of `ydbx_delta_op`
 _DELTA_OPS = ["created", "modified", "deleted"]
 # in the order of `ydbx_request_kind`
@@ -254,6 +256,22 @@ class Delta:
 
 
 @dataclass
+class RestoreFailure:
+    """A part of the state of a peer that is not restored after the peer connected again
+    (docs/reconnect-design.md). `part` is `"registration"` (the hub refused the
+    registration, and the peer does not have it now) or `"data"` (the hub refused the data
+    of an owner registration, and the registration stays). `reg`, `datastore` and `path`
+    are those of the registration. `code` is the error code of the hub, or `"timeout"`."""
+
+    part: str
+    reg: int
+    datastore: str
+    path: str
+    code: str
+    message: str
+
+
+@dataclass
 class Event:
     """What arrived. `kind` says which fields are set (`ydbx_event_kind` of `ydbx.h`).
     `sender` is the `from` of a call. `reg` is the number of the registration. `state` is
@@ -264,7 +282,12 @@ class Event:
     the paths of the registration match. Before the answer, `Peer.trees(event)` gives the
     data of the paths before and after the change. Answer with `Peer.respond(event)` or
     `Peer.respond_error`. If a change fails at another owner, a second `"apply"` has
-    `back` and each difference the other way."""
+    `back` and each difference the other way.
+
+    After `"lost"`, a peer with `reconnect` gives `"connected"` when it has its state of
+    before the loss again. If a part of the state is not restored, it gives
+    `"restore_failed"` with `failures`, and no `"connected"`. The connection works then,
+    and the program decides what to do."""
 
     kind: str
     reg: int = 0
@@ -281,6 +304,7 @@ class Event:
     more: bool = False
     changes: List[Delta] = field(default_factory=list)
     back: bool = False
+    failures: List[RestoreFailure] = field(default_factory=list)
 
 
 @dataclass
@@ -576,7 +600,10 @@ class Peer:
                   bool(e.more),
                   [Delta(_DELTA_OPS[d.op], _text(d.path), _text(d.old_yaml),
                          _text(d.new_yaml)) for d in e.deltas[:e.delta_count]],
-                  bool(e.back))
+                  bool(e.back),
+                  [RestoreFailure(_RESTORE_PARTS[f.part], f.reg, _text(f.datastore),
+                                  _text(f.path), _text(f.code), _text(f.message))
+                   for f in e.failures[:e.failure_count]])
             for e in found.items[:found.count]
         ]
 

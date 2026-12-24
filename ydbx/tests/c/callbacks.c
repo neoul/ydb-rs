@@ -170,7 +170,7 @@ static void close_in_callback(ydbx_peer *peer, const ydbx_event *e, void *arg) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 13);
+    CHECK(ydbx_abi_version() == 14);
     p = join(argv[1], "c-cb-p");
     ui = join(argv[1], "c-cb-ui");
 

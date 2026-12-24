@@ -23,13 +23,13 @@ export class Hub {
     this.#spawn();
   }
 
-  #spawn(): void {
+  #spawn(shared = true): void {
     const module = join(this.#dir, "s.yang");
     writeFileSync(module, MODULE);
     const config = "schema=s,content=config";
     this.#child = spawn(
       process.env.YHUB!,
-      ["-l", this.addr, "--schema", `s=${module}`, "-D", "main", "-D", "shared",
+      ["-l", this.addr, "--schema", `s=${module}`, "-D", "main", ...(shared ? ["-D", "shared"] : []),
         "-D", `running:${config}`, "-D", `candidate:${config},commit_to=running`],
       { stdio: "ignore" },
     );
@@ -61,8 +61,9 @@ export class Hub {
   }
 
   // Start the hub again at its address. It has no data.
-  async again(): Promise<void> {
-    this.#spawn();
+  // Without `shared`, the new hub has no datastore `shared`.
+  async again(shared = true): Promise<void> {
+    this.#spawn(shared);
     await this.#ready();
   }
 

@@ -178,7 +178,7 @@ My calls, for the owner to change:
   apply an entry of a list to its copy.
 - With a schema, the copy knows a container with presence only by its tag. So a subscriber
   that is not `Peer` and that asks for tags gets the tag `!ydb!presence` in each `change`.
-- libydbx has the ABI version 13: the event has no `contents`, and it has `back`.
+- In libydbx, the event has no `contents`, and it has `back`.
   `ydbx_change_trees` gives the two trees as YAML text. The four packages have a function
   `trees` (`Trees` in Go).
 - `Peer::request_trees(from, id)` gives the trees for a program that keeps only the two
@@ -245,9 +245,9 @@ The parts of the time for 10 000 entries:
 | the list of differences of one owner | less than 0.5 ms |
 
 - The list of differences does not grow with the datastore. It grows with the change.
-- The check of the whole tree with the schema is the largest part. It runs one time for one
-  change ("The write of a change that the owners accepted"). With a second check in the
-  write, the time for 10 000 entries was 115 ms.
+- The check of the whole tree with the schema is the largest part. In this test it runs one
+  time for one change. "The write of a change that the owners accepted" tells when it runs
+  two times. With a second check in the write, the time for 10 000 entries was 115 ms.
 - With a candidate that follows the datastore, the time for 10 000 entries is 66 ms
   ([candidate-design.md](candidate-design.md)).
 
@@ -290,9 +290,11 @@ My calls:
 
 ## The write of a change that the owners accepted
 
-The store checks a change with the schema one time. `Backend::trial` makes the tree after
-the change and checks it. When each owner answered `ok`, the store takes that tree
-(`Backend::adopt`). It does not apply the entries again and does not check the tree again.
+`Backend::trial` makes the tree after the change and checks it with the schema. When each
+owner answered `ok`, the store takes that tree (`Backend::adopt`). Then it does not apply
+the entries again and does not check the tree again. A `commit` always uses this way. An
+`edit` uses it only if the store does not need the rule of the owners for the write (see
+the last item of the list).
 
 - `Backend::trial` gives the tree, the list of what changed, and the marks of the store
   after the change. It also gives the number of writes of the store at that time.
@@ -302,18 +304,21 @@ the change and checks it. When each owner answered `ok`, the store takes that tr
   `on_lost: remove` is such a write.
 - The files, the version, the notices and the take back after a failed write of the files
   are those of an edit.
-- If the data of another owner is below a path of the change, the store applies the
-  entries as an edit. An edit keeps that data ([write-rule-design.md](write-rule-design.md)),
-  and `Backend::trial` does not.
+- An `edit` can have the data of another owner below a path of an entry. Then the store
+  applies the entries as an edit, and the check with the schema runs a second time. An edit
+  keeps that data ([write-rule-design.md](write-rule-design.md)), and `Backend::trial` does
+  not. The hub takes this way in two cases. In the first case, another peer has an owner
+  registration below a path of an entry. In the second case, the datastore has a schema and
+  an entry is at a node that is not only configuration.
 
 My call: the transaction keeps the tree while the owners answer. This is one more copy of
 the datastore in memory for that time.
 
 ## Remaining work
 
-- If the data of another owner is below a path of a change, the check of the whole tree
-  with the schema runs two times: in `Backend::trial` and in the write ("The write of a
-  change that the owners accepted").
+- For an `edit` with an entry above an owner registration of another peer, or at a node with
+  state, the check of the whole tree with the schema runs two times: in `Backend::trial` and
+  in the write ("The write of a change that the owners accepted").
 - The check with the schema covers the whole tree for each change, not only the part that
   changed ("The cost of one change").
 - An owner of a container above a change gets the value of the whole container copied for
@@ -341,3 +346,26 @@ the datastore in memory for that time.
   hub refuses when it connects again ([reconnect-design.md](reconnect-design.md)).
 - An owner that ends its registration after it got a request stays in that transaction. The
   hub waits for its answer.
+- An owner with `initial` does not get all of the configuration as its first `apply`. With two
+  trees this is an `apply` without `old`. Not built.
+- An owner that loses its connection after its `apply` gets no request that takes the change
+  back. After it connects again, the library does not compare what the program applied with the
+  datastore.
+- The content does not tell the default that applies after a leaf is deleted. An owner that
+  applies must know the defaults of its schema.
+- `ypeer apply` and `ypeer provide` read the errors of their command in a thread. `ypeer provide`
+  waits for a process that its command left in the background. `ypeer apply` does not wait.
+- The reply to a request that takes a change back is not used. The client gets the first error,
+  and the hub tells nobody that this request failed.
+- `Peer` waits 10 s for the reply to a change without `timeout_ms`. With a `txn_timeout_ms` of
+  the hub above 4000, a client gives `timeout_ms`, or its wait can end before the reply.
+- No `change` notice marks the end of one change.
+- `Peer` has no callbacks: a program gets `Incoming::Check` and `Incoming::Apply` from `poll`.
+  The stub tool and the executor are not built
+  ([change-delivery-design.md](https://github.com/neoul/ydb-stack/blob/main/docs/change-delivery-design.md)
+  of ydb-stack).
+- A change of more than one datastore in one request.
+- Not read: the arguments that a write hook of the original libydb gets (the node of now and
+  the new node). [original-libydb.md](original-libydb.md) has the hooks, not their arguments.
+- Not read: the private candidate draft of the NETCONF working group, and the documents of Junos
+  about `configure private`. They are about approach B.

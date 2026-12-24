@@ -105,15 +105,15 @@ does not have it. For an owner registration whose data the peer does not hold, s
 nothing, and the program writes its data again after `Connected`.
 
 If the peer cannot send a restore request because the connection ended again, the try
-failed: no `Connected` comes, and the peer tries again later. When each restore request has
-a reply, the program gets the event `Connected`. The content
-of now of a subscription can come before `Connected` or after it.
+failed: no event comes, and the peer tries again later. When each restore request has a
+reply, the program gets the event `Connected` or the event `RestoreFailed` ("The result of
+the restore"). The content of now of a subscription can come before that event or after it.
 
 - A request of the program after `welcome` goes to the hub, after the restore requests.
-- If the hub refuses a registration, the peer removes its record, and the
-  program gets the event `Error` with the datastore and the path in the message. A restore
-  request with no reply in 10 s is handled as a refusal.
-- If the hub refuses the edit of step 2, the program gets the event `Error` with the
+- If the hub refuses a registration, the peer removes its record, and the list of
+  `RestoreFailed` has an entry for it. A restore request with no reply in 10 s is handled
+  as a refusal.
+- If the hub refuses the edit of step 2, the list of `RestoreFailed` has an entry with the
   error of the hub. All changes of that owner registration from the time without a
   connection are lost. The peer keeps the registration and does not try the edit again. The
   causes:
@@ -132,6 +132,70 @@ of now of a subscription can come before `Connected` or after it.
 - A subscription with the content of now gives that content to the program again, then
   `Synced`. A subscription without it gives nothing. It missed the changes of the time
   without a connection.
+
+## The result of the restore
+
+Decided by the owner on 2026-12-24.
+
+The event `Connected` tells the program that the peer has its state of before the loss
+again. If one part of the restore fails, the program cannot do its work: it is not the
+owner, or the hub does not have its data, or it gets no changes. So `Connected` comes only
+if each restore request has the reply `ok`.
+
+| Result of the restore | Event |
+|---|---|
+| each restore request has the reply `ok` | `Connected` |
+| one or more requests failed | `RestoreFailed`, with the list of the failures. No `Connected` comes. |
+| the connection ended again during the restore | none. The peer tries again later. |
+
+After `RestoreFailed` the connection works: `Peer::connected()` is `true`, and each request
+goes to the hub. The program decides what to do. It can write its data again, register
+again, or stop. A program that only waits for `Connected` does not continue, so it cannot
+do its work with a part of its state.
+
+One entry of the list is one failure:
+
+| Member | Meaning |
+|---|---|
+| `part` | `registration`: the hub refused a registration. `data`: the hub refused the data of an owner registration. |
+| `reg` | the number of the registration |
+| `datastore`, `path` | those of the registration |
+| `code`, `message` | the error of the hub. `timeout` if no reply came in 10 s. The error of the peer if the request is larger than `max_frame`, and the peer did not send it. |
+
+What the peer keeps after a failure:
+
+- After a refused registration, the peer removes the record of the registration and the
+  data that it holds for it. A later loss does not restore it.
+- After refused data, the peer keeps the registration. The changes of that registration
+  from the time without a connection are lost.
+
+Not a failure:
+
+- A registration of a group that waits because another peer of the group is active
+  ([write-rule-design.md](write-rule-design.md), "Groups"). Its reply is `ok`. The hub
+  drops the data that the peer writes again, by the rule of the group. The program gets
+  `Owner` with the state `waiting` before `Connected`.
+- The data of another provider below the path of an owner registration. The hub drops those
+  parts and applies the rest ("Restore", step 2).
+
+The hub has no part in this result: the hub drops all the data of an owner registration only if
+the registration was refused or waits. The peer knows the two cases from the reply to the
+registration and from the notice `owner`.
+
+My calls:
+
+- The name of the event is `RestoreFailed`.
+- No event `Error` comes for a failure of the restore. The list of `RestoreFailed` has the
+  facts, and one failure has one place.
+- If a try ends during the restore, the next try keeps the refused registrations of the
+  first try in its list. The peer removed their records, so the next try does not ask for
+  them again.
+- The wait between two tries goes back to 100 ms after `RestoreFailed` too. The connection
+  works.
+- The content of now of a subscription can come before `RestoreFailed` or after it, as with
+  `Connected`.
+- In C, the event is `YDBX_EVENT_RESTORE_FAILED` with the number of the failures and an
+  array of them ("C library and packages").
 
 ## Writes while the connection is lost
 
@@ -171,8 +235,9 @@ In Rust:
 |---|---|
 | `reconnect: bool` in `PeerOptions` | Default `false`: the peer works as today |
 | `Incoming::Lost` | The connection is lost. The peer tries to connect again. |
-| `Incoming::Connected` | The connection is there again, and each restore request has a reply |
-| `Peer::connected()` | `true` between `Connected` (or the first connect) and `Lost` |
+| `Incoming::Connected` | The connection is there again, and each restore request has the reply `ok` |
+| `Incoming::RestoreFailed` | The connection is there again, and a part of the state is not restored. `failures` is the list: each `RestoreFailure` has `part` (`RestorePart`), `reg`, `datastore`, `path`, `code` and `message`. |
+| `Peer::connected()` | `true` between `Connected` or `RestoreFailed` (or the first connect) and `Lost` |
 
 `Peer::id`, `Peer::hub_id` and `Peer::datastores` give the values of the new connection.
 
@@ -183,14 +248,21 @@ Without `reconnect`, nothing changes: no `Lost` event, and each function gives
 
 | | Option | Events | State |
 |---|---|---|---|
-| C | member `reconnect` of `ydbx_options` | `YDBX_EVENT_LOST`, `YDBX_EVENT_CONNECTED` | `ydbx_connected` |
-| C++, Python | `reconnect` | `Lost`, `Connected` / `"lost"`, `"connected"` | `connected()` |
-| Go | field `Reconnect` of `Options` | `Lost`, `Connected` | `Connected()` |
-| Node | option `reconnect` | `"lost"`, `"connected"` | `connected` |
+| C | member `reconnect` of `ydbx_options` | `YDBX_EVENT_LOST`, `YDBX_EVENT_CONNECTED`, `YDBX_EVENT_RESTORE_FAILED` | `ydbx_connected` |
+| C++ | `reconnect` | `Kind::Lost`, `Kind::Connected`, `Kind::RestoreFailed` | `connected()` |
+| Python | `reconnect` | `"lost"`, `"connected"`, `"restore_failed"` | `connected` |
+| Go | field `Reconnect` of `Options` | `Lost`, `Connected`, `RestoreFailed` | `Connected()` |
+| Node | option `reconnect` | `"lost"`, `"connected"`, `"restore_failed"` | `connected` |
+
+The event of a failed restore has the list of the failures. In C, `ydbx_event` has
+`failures` (an array of `ydbx_restore_failure`) and `failure_count`. `part` is
+`YDBX_RESTORE_REGISTRATION` or `YDBX_RESTORE_DATA`. In the packages, the event has
+`failures` (`Failures` in Go) with `part`, `reg`, `datastore`, `path`, `code` and `message`.
+A callback of `ydbx_serve` for a registration that the list names as refused is forgotten.
 
 `ydbx_options` has the member, so `YDBX_ABI_VERSION` changed (the header has its value). Without `reconnect`, Go closes
 `Events` and Node ends `nextEvent` when the connection ends. With `reconnect` they stay
-open. After `Connected`, the id of the peer is the new one in each language. In C, a
+open. After `Connected` or `RestoreFailed`, the id of the peer is the new one in each language. In C, a
 pointer from `ydbx_id` before the loss stays valid until `ydbx_close`.
 
 ## Tests
@@ -201,7 +273,8 @@ during the loss, and the restore. They run with a hub that kept its data and wit
 that lost it. Failure cases: a write outside a held owner registration, a write with
 `if_version` or `before`, a new list as a sequence, a value that the schema refuses at the restore, another owner at the
 restore, a datastore that is gone, and a peer without the option. `libydbx` and each
-package have one test of a peer that connects again and one of a peer without the option
+package have one test of a peer that connects again, one of a registration that is not
+restored (the new hub does not have its datastore) and one of a peer without the option
 (`ydbx/tests/c/reconnect.c`, `ydbx/cpp/tests/reconnect.cpp`,
 `ydbx/python/tests/test_reconnect.py`, `ydbx/go/reconnect_test.go`,
 `ydbx/node/test/reconnect.test.ts`).
@@ -210,7 +283,8 @@ package have one test of a peer that connects again and one of a peer without th
 a loss before the first content of a local subscription, a hub that closes at once after
 `welcome`, a hub that closes after it got the restore requests, a restore request without
 a reply, data that is larger than `max_frame` of the new hub, and a hub on TCP that
-becomes silent. One test of `ydb/tests/ipc_reconnect.rs` uses a real hub on TCP. Each
+becomes silent. For the result of the restore: a refused registration, refused data, two
+failures in one event, and a registration of a group that waits. One test of `ydb/tests/ipc_reconnect.rs` uses a real hub on TCP. Each
 package has a test of the call that is cancelled at the loss.
 
 ## Remaining work

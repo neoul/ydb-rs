@@ -29,6 +29,38 @@ test("a peer connects again and keeps its data", async (t) => {
   assert.match((await p.get("main", "/x/if[name=e0]/mtu")).yaml!, /9000/);
 });
 
+test("a registration that is not restored gives restore_failed", async (t) => {
+  const hub = await Hub.start(t);
+  const p = await hub.peer(t, "p", { reconnect: true });
+  const gone = await p.register("shared", "/z", { owner: true });
+  await p.register("main", "/x", { owner: true });
+  hub.kill();
+  await next(p, "lost");
+  // the new hub has no datastore `shared`
+  await hub.again(false);
+  let failed = await p.nextEvent({ signal: AbortSignal.timeout(10_000) });
+  while (failed !== null && failed.kind !== "restore_failed") {
+    assert.notEqual(failed.kind, "connected");
+    failed = await p.nextEvent({ signal: AbortSignal.timeout(10_000) });
+  }
+  assert.equal(failed!.failures.length, 1);
+  const f = failed!.failures[0]!;
+  assert.deepEqual(
+    { ...f, message: "" },
+    { part: "registration", reg: gone, datastore: "shared", path: "/z", code: "bad_value", message: "" },
+  );
+  assert.notEqual(f.message, "");
+  // the connection works, and the other registration is there
+  assert.equal(p.connected, true);
+  await p.merge("main", "/x/v", "1");
+  await refused(p.merge("shared", "/z/v", "1"), "remote", "bad_value");
+  // a restore without a failure gives "connected" with no failures
+  hub.kill();
+  await next(p, "lost");
+  await hub.again();
+  assert.deepEqual((await next(p, "connected")).failures, []);
+});
+
 test("a peer without the option ends with its connection", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");

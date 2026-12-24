@@ -3514,3 +3514,19 @@ fn with_before_a_merge_below_a_replace_keeps_the_data_of_another_owner() {
     assert_eq!(content_of(&mut s, p, "/a/c/m"), Some(v("2")));
     assert_eq!(content_of(&mut s, p, "/a/x"), None);
 }
+
+#[test]
+fn on_lost_remove_of_two_owners_keeps_what_the_other_one_owns_below() {
+    let mut s = Sim::new();
+    let (p1, _) = s.join("p1");
+    let (p2, _) = s.join("p2");
+    s.add_owner(p1, 1, "/svc", 0, OnLost::Remove);
+    s.ack_ok(p1, 1);
+    s.add_owner(p2, 1, "/svc/part", 0, OnLost::Remove);
+    s.ack_ok(p2, 1);
+    s.write(p1, None, "/svc/mine", "1");
+    s.write(p2, None, "/svc/part/v", "2");
+    s.closed_conn(p1);
+    assert!(content_of(&mut s, p2, "/svc/part/v").is_some());
+    assert!(content_of(&mut s, p2, "/svc/mine").is_none());
+}
