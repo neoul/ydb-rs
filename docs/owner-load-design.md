@@ -1,0 +1,197 @@
+# The owner gives its data when it connects (`load`)
+
+Status: the owner decided the rules on 2026-12-24. Nothing of this document is built. The
+other documents tell how the system works now. "Remaining work" has the list of what
+changes.
+
+## Intent
+
+An owner is the program that reads and writes the system behind a path. Example: `ifd` is
+the owner of `/interfaces` and sets the MTU of a port. The datastore of the hub must show
+what that program has now.
+
+Three cases do not work today:
+
+- An owner starts when the datastore has configuration. The owner gets no `apply` with
+  that configuration.
+- An owner answers `ok` to an `apply` and loses its connection. Another owner refuses the
+  change. The first owner gets no request that takes the change back. The datastore and
+  the system of that owner differ, and nothing finds the difference.
+- An owner is lost. Another peer changes the configuration at its path. No program applies
+  the change.
+
+One rule answers the three cases: at each connection, the owner gives its data of now, and
+the hub takes it. While an owner is away, no peer changes the configuration at its path.
+
+## Approaches
+
+| | Approach | Result |
+|---|---|---|
+| A | The hub is the source. At a connection, the hub compares the data of the owner with the datastore and sends the difference as `apply`. | The hub must know which side is correct after it lost its data. A change during the time without the owner needs a rule. |
+| B | The hub remembers each request that takes a change back and that a lost owner did not get. It sends them at the next connection. | It does not help if the program started again and lost what it applied. |
+| **C (owner)** | The owner is the source at a connection. It gives all its data with `load`. While it is away, the hub refuses each change of configuration at its path. | One way for the first connection and for each later one. A change that failed can show in the datastore later (see "A change that failed"). |
+
+The owner chose C: a connection ends because the program or the system stopped, so the
+data of the owner after the connection is the fact.
+
+## The rules
+
+1. If an owner loses its connection during a change, the change fails. The other owners
+   take it back. The lost owner gives its data of now when it connects again.
+2. Each owner registration handles `apply`. A registration with the role `owner` has no
+   form without `apply`. A program that has nothing to apply gives a function that answers
+   `ok`.
+3. While an owner is lost, a `get` at its path works, and a change of configuration at its
+   path fails with `owner_lost`. This ends when a peer with the same name or the same group
+   registers the path again, or when the registration ends with `unregister`.
+4. The peer does not write the data of its local tree again when it connects again. The
+   owner has a function `load`. The hub calls it at the first registration and at each
+   later connection, and it can call it at other times. `load` gives the configuration and
+   the state at the paths of the registration.
+5. When a peer connects again, the data of the owner replaces the data of the hub at the
+   paths of the registration.
+6. Rule 5 applies with a schema and without one. After `load`, the owner tells each later
+   change of its data with a write, and it gets the changes of other peers with `apply`.
+7. The functions `load` and `apply` are necessary for an owner. A registration without
+   them is an error of the library.
+
+## One connection of an owner
+
+```text
+owner                           hub
+  register (owner, paths)  -->
+                           <--  ok
+                           <--  load (reg, paths)
+  the data of now          -->  replace at the paths, with the small check
+                           <--  ok, and the warnings of the full check
+                                other owners of these nodes get `apply`
+                           <--  apply (the saved configuration, see below)
+```
+
+- `load` is a request of the hub to a peer, as `refresh`, `check` and `apply` are
+  ([register-design.md](register-design.md), "Requests of the hub to a peer"). It has an
+  id and a time limit.
+- Until the hub has the data of the first `load`, the registration does not take part in
+  a change. A change of configuration at its path fails with `owner_lost`.
+- The copy of the data that `Peer` keeps for `Peer::trees` gets the data of `load`.
+- The change that a `load` makes goes to the other owners of the same nodes as `apply`,
+  without `check`. It is a fact. An error in the answer of such an owner changes nothing,
+  and the hub writes a warning.
+
+### The check of the data of `load`
+
+The hub checks the data of a `load` with the small check: the types and the unknown nodes
+([peer-schema-design.md](peer-schema-design.md)). It does not check `must`, `when`,
+`mandatory`, `unique` and `leafref`. During the start of a system, the data of one owner
+can refer to the data of an owner that did not connect yet.
+
+After the `load`, the hub runs the full check and changes nothing. It gives each error as
+a warning to the owner and writes it to the log. A later change of the datastore runs the
+full check as it does now. If the data is still wrong then, that change fails with the
+error.
+
+## A lost owner
+
+- The hub keeps the list of the owner registrations: datastore, paths, name of the peer and
+  group. A datastore with `persist` saves the list with its data
+  ([persist-design.md](persist-design.md)). A hub that starts again reads the list. A path
+  of the list has no owner then, so a change of configuration at it fails with
+  `owner_lost` until its owner registers again. The saved state is stale until the `load`.
+- An entry leaves the list only with `unregister`. A program that is gone for good needs a
+  request of an administrator that removes its entry. Without it, the path stays closed.
+- A datastore without `persist` has no saved list. After a start of the hub, its paths are
+  open until an owner registers.
+- If another peer of the group takes over, the path has an owner, and nothing fails
+  ([write-rule-design.md](write-rule-design.md), "Groups").
+- The marks `stale`, `remove` and `keep` of `on_lost` stay for the state. The mark `refuse`
+  goes away: it is the rule now.
+
+## A datastore without a schema
+
+Each owner handles `apply`, so the hub has one rule: a write of another peer at the path
+of an owner goes to the owner as `check` and `apply`. An owner that accepts no change of
+other peers answers `apply` with an error. The rule "a path is open for the other peers if
+one of its owners has `check` or `apply`" goes away, because each owner has `apply`.
+
+## A change that failed
+
+`ifd` applies `mtu: 9000`, answers `ok` and loses its connection. `ospfd` refuses the
+change. The client gets the error, and the datastore keeps `mtu: 1500`. If the program
+`ifd` still runs and connects again, its `load` gives `mtu: 9000`, and the datastore gets
+that value. So a part of a change that failed can show in the datastore later. The
+datastore shows the system, and the owner accepted this.
+
+## The saved configuration
+
+The data of a datastore with `persist` does not go into the datastore at the start. If it
+did, the first `load` of an owner with its default values replaced it.
+
+- The saved configuration goes into a second datastore, the saved copy. The datastore
+  itself starts empty, and each `load` fills it.
+- Then the hub puts the configuration of the saved copy into the datastore as a change.
+  The owners get `check` and `apply` with the difference from the data of their `load`.
+  Example: `ifd` loads `mtu: 1500`, the saved copy has `mtu: 9000`, and `ifd` gets an
+  `apply` from 1500 to 9000.
+- This is the way of a `commit` from one datastore to another
+  ([candidate-design.md](candidate-design.md)): the hub has it.
+- A setting of the datastore turns this on. Without it, the hub saves nothing, and each
+  program saves its own configuration and gives it with `load`.
+- After the change, the saved copy follows the configuration of the datastore. It does not
+  save state.
+
+My calls, for the owner to change:
+
+- The hub waits a fixed time for all owners of the saved list. Then it puts the saved
+  configuration in as one change, so the full check sees all of it. After that time, it
+  puts in the parts of the owners that are there. The part of a later owner goes in after
+  its first `load`. Configuration at a path without an owner goes in at the start.
+- If an owner refuses the saved configuration, the datastore keeps the data of the `load`,
+  and the hub writes a warning. The saved copy keeps its values at the paths of that owner
+  until a change at these paths succeeds. An operator can read the two datastores and
+  compare them.
+- The saved copy does not change at a path before the saved configuration of that path
+  went in or was refused.
+- The name of the function is `load`, and the entry of `handles` is not written: an owner
+  always has `load` and `apply`.
+
+## Tests
+
+To write first, in the hub and through a peer:
+
+- a first registration: the hub asks for `load`, and the datastore has the data,
+- an owner without `apply` or without `load`: an error,
+- a lost owner: `get` works, an edit of configuration at the path is `owner_lost`, and an
+  edit at another path works,
+- the owner connects again: its data replaces the data of the hub, and the edit works,
+- `unregister`: the path is open again,
+- a `load` with a wrong type: an error. A `load` that breaks a `must`: a warning, and the
+  next edit fails,
+- another owner of the same node gets `apply` for the change of a `load`,
+- a hub with `persist` that starts again: the path is closed until the owner registers,
+  then the saved configuration comes as `apply`. A refusal keeps the saved copy,
+- a datastore without a schema: a write of another peer goes to `apply`, and an error of
+  the owner refuses it.
+
+## Remaining work
+
+Nothing is built. The parts, in the order of the work:
+
+- The hub: `load` as a request, the replace with the small check, the warnings of the full
+  check, and `apply` to the other owners.
+- The hub: `owner_lost` for a change at the path of a lost owner, and the list of the
+  owner registrations in the saved data.
+- The hub: the saved copy and the change that puts it in.
+- A request that removes the list entry of a program that is gone. Its form is not decided.
+- `Peer`: `load`, no write of the local tree at the restore, and no `RestorePart::Data`
+  ([reconnect-design.md](reconnect-design.md)).
+- libydbx and the four packages: `load`, and `apply` as a necessary part of an owner
+  registration. A new ABI version.
+- `ypeer` and ydb-netconf: the error `owner_lost` of an edit.
+- The documents that tell the rules of now change with the code: `register-design.md`
+  (`handles`, `on_lost: refuse`, `initial` of an owner), `write-rule-design.md` (a datastore
+  without a schema), `reconnect-design.md` (restore), `transaction-design.md`,
+  `persist-design.md` (start) and `local-data-design.md`.
+- Not decided: the time that the hub waits for the owners of the saved list, the time
+  limit of `load`, and what a `load` larger than the largest message does.
+- Not decided: when the hub calls `load` after the connection (rule 4 names "other times").
+- Not measured: the cost of a `load` of a large owner at each connection.
