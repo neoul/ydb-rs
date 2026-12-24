@@ -199,6 +199,36 @@ My calls, for the owner to change:
 - The time of the timer is `restore_wait_ms` of the hub, 3000 by default
   (`yhub --restore-wait MS`).
 
+## The form when `load` and `apply` are necessary
+
+Not built. This section tells the form of rules 2 and 7.
+
+- `handles` of `register` names `call`, `refresh` and `check` only. `apply` or `load` in
+  `handles` is the error `bad_value`. Each registration with the role `owner` gets `load`
+  and `apply`.
+- A write of another peer at the path of an owner goes to the owner as `apply`, with a
+  schema and without one. An owner with `check` gets `check` first.
+- The rule of a path that the hub cannot find in a content applies to each owner: an entry
+  by its position, and an entry of a list inside `anydata`
+  ([register-design.md](register-design.md)).
+- The libraries give events, and the program answers them. So a library cannot know at
+  `register` if the program answers. A program that does not answer a `load` gets the
+  result `timeout`, and its paths stay closed. A program that does not answer an `apply`
+  makes that change fail with `timeout`.
+- `ydbx_serve` gives a `load` and an `apply` to the function of the registration. Without
+  a function, it answers with an error, as it does for the other requests
+  ([callback-design.md](callback-design.md)). Rule 7 says "an error of the library": this
+  is that error, because a library knows the function only after `register`.
+- No library answers a `load` or an `apply` itself.
+- When a peer connects again, it registers again, and the hub asks each owner registration
+  for its data. The peer writes no data at the restore, and `RestorePart::Data` goes away.
+  While the connection is lost, a write still goes into the data that the peer holds. The
+  program reads that data (`Peer::read`) if it wants to answer the `load` with it.
+- `ypeer serve`, `ypeer provide` and `ypeer apply` answer a `load` with the output of
+  `--load COMMAND`, or without data. `serve` and `provide` answer each `apply` with `ok`.
+- libydbx has no `YDBX_HANDLE_APPLY` and no `YDBX_HANDLE_LOAD`, and the packages have no
+  such entries. The ABI version changes.
+
 ## What the hub has now
 
 An owner registration with `load` in `handles` gets the request.
