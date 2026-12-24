@@ -484,7 +484,10 @@ changes:
   whole value. A leaf that changes in a list entry that stays is one `modified` entry.
 - A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
   whole value.
-- Without a schema, a mapping without members is one entry (owner, 2026-12-24).
+- Without a schema, a mapping without members is one entry (owner, 2026-12-24). A mapping
+  that loses all its members and stays has a `created` entry after the entries of its
+  members. A mapping without members that gets a member has a `deleted` entry before them.
+  So this list differs from that of a mapping that goes or comes. The root is no entry.
 - Order: the `deleted` entries first. For one node of the registration, a lower entry that is
   deleted comes before an upper one, and each other entry comes with an upper entry before a
   lower one. The entries of one level come in the order of their names, not in the order of
@@ -508,8 +511,7 @@ changes:
   values that the program gets. So the values of a program have the names that a `get` gives.
 - The hub puts the tags into the values ("YAML tags"): the tags of a list and of a leaf-list,
   and `!ydb!presence` on a container with presence. Without a schema, the hub puts the tags
-  of the lists that it knows. Only `check` and `apply` have the tag `!ydb!presence`. In an
-  `edit` it is `bad_request`.
+  of the lists that it knows. In an `edit` the tag `!ydb!presence` is `bad_request`.
 - A request with a bad list is `bad_request`: an `op` that is not known, or an `op` that
   does not agree with `old` and `new`.
 
@@ -949,18 +951,19 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
   `Node` keys are strings);
 - no anchors, aliases or merge keys (they allow a small input to expand without limit);
 - no tags, with three exceptions. The tags are those of a list and of a leaf-list
-  (`!ydb!list:name`, `!ydb!leaf-list`), and such a message starts with one `%TAG` directive:
-  - the payload of a `change` that the hub sends has the tag of each list and leaf-list, if
-    the subscription did not send `tags: false`. Only a peer reads these tags
-    ([local-data-design.md](local-data-design.md));
-  - the payload of an `edit` can have them (owner, 2026-12-15). In a datastore without a
+  (`!ydb!list:name`, `!ydb!leaf-list`) and that of a container with presence
+  (`!ydb!presence`). Such a message starts with one `%TAG` directive:
+  - the payload of a `change` that the hub sends has the tag of each list, of each leaf-list
+    and of each container with presence, if the subscription did not send `tags: false`.
+    Only a peer reads these tags ([local-data-design.md](local-data-design.md));
+  - the payload of an `edit` can have the tags of a list and of a leaf-list (owner,
+    2026-12-15). In a datastore without a
     schema, a sequence with the tag of a list becomes a list: its entries merge by their
     keys. Without the tag it is a plain sequence, and a merge adds entries to it. A peer
     writes its data again with these tags ([reconnect-design.md](reconnect-design.md)). A
     subscription with `tags: false` gets the payload without them;
-  - `old` and `new` of a `check` and of an `apply` have them, and the tag `!ydb!presence` on the
-    mapping of a container with presence ("A change that the owners apply"). Only the hub
-    sends this tag, and only a peer reads it;
+  - `old` and `new` of a `check` and of an `apply` have the three tags ("A change that the
+    owners apply"). Only the hub sends the tag `!ydb!presence`, and only a peer reads it;
 - all scalars are read as **strings** and converted by the field they are in (`proto.min` is
   an unsigned integer, `path` a path), never by YAML's implicit typing, so `no`, `0x64`
   and `1e3` mean what the field says; this is how `Node` already holds scalars;

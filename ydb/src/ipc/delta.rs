@@ -183,6 +183,16 @@ impl Walk {
         if old == new {
             return;
         }
+        // Without a schema, a mapping without members is data. So a mapping that loses all
+        // its members, or that gets its first member, is an entry: the list then differs
+        // from that of a mapping that goes or comes. The root is no entry.
+        if let (Value::Map(was), Value::Map(now), false) = (old, new, at.segments().is_empty()) {
+            if was.is_empty() {
+                self.one(at, old, false);
+            } else if now.is_empty() {
+                self.one(at, new, true);
+            }
+        }
         let Some((was, now)) = inside(old).zip(inside(new)) else {
             self.written.push(Delta {
                 op: DeltaOp::Modified,

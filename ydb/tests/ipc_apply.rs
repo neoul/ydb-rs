@@ -22,6 +22,8 @@ module pair {
       key name;
       leaf name { type string; }
       leaf mtu { type uint16; }
+      container ssh { presence "the port has ssh"; leaf port { type uint16; } }
+      container opt { leaf x { type uint8; } }
     }
   }
 }
@@ -662,4 +664,149 @@ fn the_tree_after_a_change_is_what_the_hub_has_then() {
     assert_eq!(json(first.new.as_deref().unwrap()), json(&after));
     assert_eq!(json(second.old.as_deref().unwrap()), json(&after));
     assert_eq!(json(second.new.as_deref().unwrap()), json(&last));
+}
+
+#[test]
+fn a_container_with_presence_without_members_is_in_the_trees() {
+    let hub = Hub::start();
+    let mut ui = hub.peer("ui");
+    let owner = Owner::applier(&hub.addr, "fwd");
+    let get = |ui: &mut Peer| ui.get("running", "/").unwrap().yaml;
+    let mut steps = vec![get(&mut ui)];
+    // the change makes the container
+    ui.merge("running", "/ports/port[name=p1]", "{ssh: {}}", false)
+        .unwrap();
+    steps.push(get(&mut ui));
+    assert_eq!(
+        json(steps[1].as_deref().unwrap()),
+        json("ports: {port: [{name: p1, ssh: {}}]}")
+    );
+    // the container stays, and it is in the data that the owner keeps
+    ui.merge("running", "/ports/port[name=p1]/mtu", "1500", false)
+        .unwrap();
+    steps.push(get(&mut ui));
+    // the last member of the container goes: the container stays
+    ui.merge("running", "/ports/port[name=p1]/ssh/port", "22", false)
+        .unwrap();
+    steps.push(get(&mut ui));
+    ui.delete("running", "/ports/port[name=p1]/ssh/port")
+        .unwrap();
+    steps.push(get(&mut ui));
+    // a container without presence goes with its last member
+    ui.merge("running", "/ports/port[name=p1]/opt/x", "1", false)
+        .unwrap();
+    steps.push(get(&mut ui));
+    ui.delete("running", "/ports/port[name=p1]/opt/x").unwrap();
+    // a `get` of the hub shows `opt: {}` here, so the test gives the data
+    steps.push(Some(
+        "ports: {port: [{name: p1, mtu: 1500, ssh: {}}]}".to_owned(),
+    ));
+    // the container goes
+    ui.delete("running", "/ports/port[name=p1]/ssh").unwrap();
+    steps.push(Some("ports: {port: [{name: p1, mtu: 1500}]}".to_owned()));
+    let seen = owner.wait_for(7);
+    let same = |tree: &Option<String>, hub: &Option<String>, at: usize| {
+        let data = |y: &Option<String>| y.as_deref().map(json);
+        assert_eq!(data(tree), data(hub), "change {at}: {tree:?} {hub:?}");
+        assert!(!tree.as_deref().unwrap_or("").contains('!'), "{tree:?}");
+    };
+    for (n, got) in seen.iter().enumerate() {
+        let trees = got.2.as_ref().unwrap();
+        same(&trees.old, &steps[n], n);
+        same(&trees.new, &steps[n + 1], n);
+    }
+    // an owner that comes later has the container in its data
+    let late = Owner::start_at(
+        &hub.addr,
+        "late",
+        &["/ports/port[name=*]/ssh"],
+        &[Handle::Apply],
+        0,
+        Duration::ZERO,
+        |_| Ok(()),
+    );
+    ui.merge("running", "/ports/port[name=p1]", "{ssh: {}}", false)
+        .unwrap();
+    ui.merge("running", "/ports/port[name=p1]/ssh/port", "22", false)
+        .unwrap();
+    let seen = late.wait_for(2);
+    let trees = seen[1].2.as_ref().unwrap();
+    assert_eq!(
+        json(trees.old.as_deref().unwrap()),
+        json("ports: {port: [{name: p1, ssh: {}}]}")
+    );
+}
+
+#[test]
+fn a_program_gets_no_tag_of_a_container_with_presence() {
+    let hub = Hub::start();
+    let mut ui = hub.peer("ui");
+    let mut watch = hub.peer("watch");
+    watch
+        .register("running", "/ports", Registration::subscriber())
+        .unwrap();
+    ui.merge(
+        "running",
+        "/ports/port[name=p1]",
+        "{ssh: {port: 22}}",
+        false,
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let yaml = loop {
+        assert!(Instant::now() < end);
+        let got = watch.poll(Duration::from_millis(20)).unwrap();
+        let change = got.into_iter().find_map(|i| match i {
+            Incoming::Change { yaml, .. } => yaml,
+            _ => None,
+        });
+        if let Some(yaml) = change {
+            break yaml;
+        }
+    };
+    assert!(yaml.contains("22") && !yaml.contains('!'), "{yaml}");
+    let kept = watch.read("running", "/ports").unwrap().yaml.unwrap();
+    assert!(kept.contains("22") && !kept.contains('!'), "{kept}");
+    // a program cannot write the tag
+    let r = ui.merge(
+        "running",
+        "/ports/port[name=p2]",
+        "ssh: !ydb!presence {}",
+        false,
+    );
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[test]
+fn without_a_schema_a_mapping_without_members_is_in_the_trees() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let addr = format!("unix-abstract://ydb-apply-empty-{}-{n}", std::process::id());
+    let hub = Hub::at(&addr, HubOptions::default());
+    let mut ui = hub.peer("ui");
+    ui.merge("main", "/", "{a: {other: 1}, q: {z: 1}}", false)
+        .unwrap();
+    let (apply, zero) = ([Handle::Apply], Duration::ZERO);
+    let ok = |_: &IncomingChange| Ok(());
+    let owner = Owner::start_in(&addr, "o", "main", &["/a/b", "/q/r"], &apply, 0, zero, ok);
+    // the change makes the mapping
+    ui.merge("main", "/a/b", "{e: {}}", false).unwrap();
+    ui.merge("main", "/a/b/c", "1", false).unwrap();
+    // the last member of a mapping goes: the hub keeps the mapping
+    ui.merge("main", "/a/b/e/f", "2", false).unwrap();
+    ui.delete("main", "/a/b/e/f").unwrap();
+    let seen = owner.wait_for(4);
+    let tree = |n: usize, new: bool| {
+        let trees = seen[n].2.as_ref().unwrap();
+        let yaml = if new { &trees.new } else { &trees.old };
+        yaml.as_deref().map(json)
+    };
+    // a mapping above the paths has no member of its own in the tree
+    assert_eq!(tree(0, false), None);
+    assert_eq!(tree(0, true), Some(json("a: {b: {e: {}}}")));
+    assert_eq!(tree(1, false), Some(json("a: {b: {e: {}}}")));
+    assert_eq!(tree(1, true), Some(json("a: {b: {e: {}, c: 1}}")));
+    assert_eq!(tree(3, false), Some(json("a: {b: {e: {f: 2}, c: 1}}")));
+    assert_eq!(tree(3, true), Some(json("a: {b: {e: {}, c: 1}}")));
+    let now = ui.get("main", "/a/b").unwrap().yaml.unwrap();
+    assert_eq!(json(&now), json("{e: {}, c: 1}"));
 }

@@ -148,6 +148,15 @@ Rules for the library:
   `new` is the copy.
 - A tree without data is none. The names in a tree are those that a `get` gives, without the
   names of the modules.
+- A container with presence without members is in a tree (owner, 2026-12-24: "the tag
+  chooses what goes away"). The hub puts the tag `!ydb!presence` into the content of now
+  and into each `change` of a subscription with tags, and into the values of the list of
+  differences. The copy keeps the tag. A mapping without members and without the tag is the
+  rest of a removal: it is not in a tree, as it is not in a `get`. A list and a leaf-list
+  without entries are not in a tree.
+- Without a schema, a mapping without members is data, and the hub keeps it after the
+  removal of its last member. So it is in a tree if it is at a path of the registration or
+  below one. A mapping above the paths that has no member in the tree is not in it.
 - The copy does not change with a `check` or an `apply`. It changes with the `change` notice
   that the hub sends when the datastore has the change. So after a change that fails, the
   copy is correct without more work.
@@ -163,10 +172,14 @@ My calls, for the owner to change:
   event does not carry them. So a program that uses only the list pays nothing for the trees.
 - The program must ask before it answers the event. After the answer, and after a `cancel` of
   the hub, the function gives the error `invalid`: the peer drops the list then.
-- A mapping without members is not in a tree, also a container with presence without members.
-  The list of differences has it.
 - Without a schema, the hub puts the tags of its lists into the values. A peer needs them to
   apply an entry of a list to its copy.
+- Without a schema, a mapping that loses all its members and stays is an entry of the list,
+  and so is a mapping without members that gets a member
+  ([ipc-design.md](ipc-design.md)). Before, the removal of a mapping and the removal of
+  its last member gave the same list, and the peer made the same tree for them.
+- With a schema, the copy knows a container with presence only by its tag. So a subscriber
+  that is not `Peer` and that asks for tags gets the tag `!ydb!presence` in each `change`.
 - libydbx has the ABI version 13: the event has no `contents`, and it has `back`.
   `ydbx_change_trees` gives the two trees as YAML text. The four packages have a function
   `trees` (`Trees` in Go).
@@ -174,9 +187,11 @@ My calls, for the owner to change:
   values of an event. libydbx uses it.
 
 Tests: `ydb/tests/ipc_apply.rs` (the list and the two trees, only the data of the paths, no
-trees without a copy, the tree after a change), `ydb/src/ipc/hub/txn_tests.rs` (the list of
+trees without a copy, the tree after a change, a container with presence without members, a
+mapping without members without a schema, no tag for a program), `ydb/src/ipc/hub/tags.rs`
+(the tag of a container with presence), `ydb/src/ipc/hub/txn_tests.rs` (the list of
 the hub, the list the other way, the tags), `ydb/src/ipc/delta_tests.rs` (a mapping without
-members), `ydb/src/ipc/peer_tests.rs` (no tags and no names of modules in the values),
+members, and one that gets or loses all its members), `ydb/src/ipc/peer_tests.rs` (no tags and no names of modules in the values),
 `ydb/src/ipc/message.rs` (the fields and a bad list), `ydb/tests/ipc_cli.rs` (`ypeer apply`),
 `ydbx/tests/c/apply.c` and the `apply` tests of the four packages.
 
@@ -246,7 +261,9 @@ The parts of the time for 1 000 entries:
   take the values while it matches the pattern.
 - `Peer::trees` makes a copy of the data of the datastore that the peer keeps, for each call.
   The cost is not measured.
-- A mapping without members is not in a tree of `Peer::trees`. The list of differences has it.
+- With a schema, a `get` gives a container without presence that lost its last member as
+  a mapping without members (`opt: {}`). The trees and the list of differences do not have
+  it. Found on 2026-12-24 with `ydb/tests/ipc_apply.rs`, not corrected.
 - A request that the hub cancelled has no trees. An owner that gets the `cancel` before it
   asks for the trees gets the error `invalid`.
 - With a schema, the local tree keeps the name of the module at the first level. `Peer::trees`

@@ -77,8 +77,13 @@ payload:
       tag: !ydb!leaf-list [a]
 ```
 
-- Only the tags of a list and of a leaf-list go into a message. They are the tags that
+- The tags of a list and of a leaf-list go into a message. They are the tags that
   change how data merges.
+- The tag `!ydb!presence` of a container with presence goes into a message too (owner,
+  2026-12-24). It tells a container without members that is data from the rest of a
+  removal. The two trees of an owner need it
+  ([transaction-design.md](transaction-design.md), "One tree for an owner"). The peer
+  does not send it: `held` data that the peer writes again has the tags of the lists only.
 - A tag is allowed only below `payload`. All other parts of a message refuse it, as today.
 - A change with a path and no list in its payload has no tag. The peer makes a missing
   list from the predicate of the path, for example `[name=e0]`, as the hub does.

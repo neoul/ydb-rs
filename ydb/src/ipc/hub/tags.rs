@@ -83,6 +83,52 @@ pub(crate) fn with_schema_tags(schema: &SchemaSet, at: &Path, value: &Value) -> 
     }
 }
 
+/// `value`, which is at `at`, with the tag of each container with presence. The other tags
+/// and the names stay. A peer needs the tag to tell a container without members from the
+/// rest of a removal (docs/local-data-design.md).
+pub(crate) fn with_presence_tags(schema: &SchemaSet, at: &Path, value: &Value) -> Value {
+    let entries = |l: &[Value]| match schema.find(at) {
+        Some(Found::Node(n)) => match &n.kind {
+            SKind::List { keys, .. } => {
+                let each = |(i, e): (usize, &Value)| {
+                    with_presence_tags(schema, &at.join(entry_step(keys, e, i)), e)
+                };
+                Value::List(l.iter().enumerate().map(each).collect())
+            }
+            _ => Value::List(l.to_vec()),
+        },
+        _ => Value::List(l.to_vec()),
+    };
+    match value {
+        Value::Scalar(_) => value.clone(),
+        Value::List(l) => entries(l),
+        Value::Tagged(tag, inner) => {
+            let inner = match &**inner {
+                Value::List(l) => entries(l),
+                other => with_presence_tags(schema, at, other),
+            };
+            match inner {
+                // the value had the tag already
+                Value::Tagged(..) => inner,
+                inner => Value::Tagged(tag.clone(), Box::new(inner)),
+            }
+        }
+        Value::Map(m) => {
+            let below = |(k, v): &(String, Value)| {
+                let at = at.join(Seg::Key(k.clone()));
+                (k.clone(), with_presence_tags(schema, &at, v))
+            };
+            let members = Value::Map(m.iter().map(below).collect());
+            match schema.find(at) {
+                Some(Found::Node(n)) if matches!(n.kind, SKind::Container { presence: true }) => {
+                    Value::Tagged(PRESENCE_TAG.to_owned(), Box::new(members))
+                }
+                _ => members,
+            }
+        }
+    }
+}
+
 /// The content at `at` for an owner: `value` with the tags of `schema`, without each list,
 /// each leaf-list and each container without presence that is empty. `None` is no content.
 pub(crate) fn content(schema: &SchemaSet, at: &Path, value: &Value) -> Option<Value> {
@@ -169,6 +215,32 @@ mod tests {
             &crate::ipc::wire::Limits::default().with_owner_tags(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_container_with_presence_gets_a_tag_for_a_subscriber() {
+        // the lists have their tags already, and the names stay as they are
+        let plain = tagged(
+            "sys:\n  name: r1\n  tag: !ydb!leaf-list [a]\n  log: {}\n  \
+             port: !ydb!list:name;unit\n    - {name: p, unit: '0', opt: {level: 1}}\n",
+        );
+        let got = with_presence_tags(&schema(), &Path::root(), &plain);
+        let want = tagged(
+            "sys:\n  name: r1\n  tag: !ydb!leaf-list [a]\n  log: !ydb!presence {}\n  \
+             port: !ydb!list:name;unit\n    - {name: p, unit: '0', opt: !ydb!presence {level: 1}}\n",
+        );
+        assert_eq!(got, want);
+        // a value below the root, and a value that has the tag
+        let at = Path::parse("/sys/log").unwrap();
+        let log = with_presence_tags(&schema(), &at, &v("{level: 3}"));
+        assert_eq!(log, tagged("!ydb!presence {level: 3}"));
+        assert_eq!(with_presence_tags(&schema(), &at, &log), log);
+        // a container without presence, and a node that the schema does not have
+        let name = Path::parse("/sys").unwrap();
+        let sys = v("{name: r1}");
+        assert_eq!(with_presence_tags(&schema(), &name, &sys), sys);
+        let other = Path::parse("/nothing").unwrap();
+        assert_eq!(with_presence_tags(&schema(), &other, &v("{}")), v("{}"));
     }
 
     #[test]

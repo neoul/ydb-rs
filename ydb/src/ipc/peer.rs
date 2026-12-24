@@ -235,8 +235,8 @@ pub enum Incoming {
     /// registration with [`Handle::Check`] gets it.
     Check(IncomingChange),
     /// The hub asks the owner to apply a change. A registration with [`Handle::Apply`] gets
-    /// it. If the change fails at another owner, the hub sends a second one with `old` and
-    /// `new` the other way, which takes the change back.
+    /// it. If the change fails at another owner, the hub sends a second one with `back` and
+    /// the list the other way, which takes the change back.
     Apply(IncomingChange),
     /// A change under a registration with the role `subscriber`.
     Change {

@@ -447,3 +447,35 @@ fn a_mapping_without_members_is_one_entry_without_a_schema() {
     let leaf = deltas(&at, Some(&v("{x: 1}")), None);
     assert_eq!(to_string(&leaf[0].path), "/a/b/x");
 }
+
+#[test]
+fn a_mapping_that_gets_or_loses_all_its_members_is_an_entry_without_a_schema() {
+    let at = Path::parse("/a").unwrap();
+    let list = |old: &str, new: &str| {
+        let all = deltas(&at, Some(&v(old)), Some(&v(new)));
+        let entry = |d: &Delta| (d.op, to_string(&d.path));
+        all.iter().map(entry).collect::<Vec<_>>()
+    };
+    // the mapping stays without members: the list has it, so it differs from a removal
+    let stays = list("{b: {c: 1}}", "{b: {}}");
+    let (deleted, created) = (DeltaOp::Deleted, DeltaOp::Created);
+    assert_eq!(
+        stays,
+        [(deleted, "/a/b/c".into()), (created, "/a/b".into())]
+    );
+    assert_eq!(
+        list("{b: {c: 1}, x: 1}", "{x: 1}"),
+        [(deleted, "/a/b/c".into())]
+    );
+    // the mapping without members gets a member
+    let filled = list("{b: {}}", "{b: {c: 1}}");
+    assert_eq!(
+        filled,
+        [(deleted, "/a/b".into()), (created, "/a/b/c".into())]
+    );
+    // a mapping with members before and after is no entry
+    assert_eq!(
+        list("{b: {c: 1}}", "{b: {c: 2}}"),
+        [(DeltaOp::Modified, "/a/b/c".into())]
+    );
+}

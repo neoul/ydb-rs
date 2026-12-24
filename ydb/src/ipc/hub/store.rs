@@ -1257,7 +1257,13 @@ impl Backend for TreeStore {
                 .ok()
                 .and_then(|p| self.db.root().at_path(&p)),
         };
-        node.map_or_else(|| value.clone(), |n| with_tags(n, value))
+        let value = node.map_or_else(|| value.clone(), |n| with_tags(n, value));
+        // the lists have their tags from the tree, and the schema knows the presence
+        let at = Path::parse(&to_string(path)).ok();
+        match (self.db.schema(), at) {
+            (Some(schema), Some(at)) => super::tags::with_presence_tags(schema, &at, &value),
+            _ => value,
+        }
     }
 
     fn stale_marks(&self, path: &[String]) -> Vec<Vec<String>> {

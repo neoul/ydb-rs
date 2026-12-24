@@ -26,7 +26,12 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   772 ms.
 - **In a datastore without a schema, a mapping without members is one difference**
   (docs/transaction-design.md). Before, an owner got no request for a change that only made
-  or removed such a mapping.
+  or removed such a mapping. A mapping that loses all its members and stays is a `created`
+  entry, and a mapping without members that gets a member is a `deleted` entry.
+- **A `change` has the tag `!ydb!presence`** (docs/local-data-design.md). The hub puts it on
+  each container with presence in the content of now and in each `change` of a subscription
+  with tags. `Peer` keeps it and gives a program no tag. So `Peer::trees` has a container
+  with presence without members, and it does not have the rest of a removal.
 
 - **An owner keeps the data of its paths** (docs/local-data-design.md). A registration with
   the role `owner` has `local` on by default: `Peer::read` and `ydbx_read` give the data of

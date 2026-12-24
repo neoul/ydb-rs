@@ -270,9 +270,12 @@ impl Tree {
         }
     }
 
-    /// Remove each mapping and each sequence without members, at and below `at`. True if
-    /// the node at `at` has no member then.
-    fn trim(&mut self, at: &Path) -> bool {
+    /// Remove each sequence without members and each mapping without members that is no
+    /// data, at and below `at`. With `schema`, a mapping without members is data if it has
+    /// the tag of a container with presence. Without it, such a mapping is data if a
+    /// local subscription holds its path (docs/transaction-design.md). True if the node
+    /// at `at` has no member then.
+    fn trim(&mut self, at: &Path, schema: bool) -> bool {
         let Some(node) = self.db.root().at_path(at) else {
             return true;
         };
@@ -282,10 +285,22 @@ impl Tree {
         let below: Vec<Path> = node.entries().map(|(seg, _)| at.join(seg)).collect();
         let mut empty = true;
         for path in below {
-            if !self.trim(&path) {
+            if !self.trim(&path, schema) {
                 empty = false;
-            } else if let Err(e) = self.db.remove(&path.to_slash()) {
-                log::warn!("ypeer: local data: trim {}: {e}", path.to_slash());
+                continue;
+            }
+            let text = path.to_slash();
+            let node = self.db.root().at_path(&path);
+            let data = node.is_some_and(Node::is_mapping)
+                && match schema {
+                    true => node.and_then(Node::schema) == Some(yang::Schema::Presence),
+                    false => parse_path(&text)
+                        .is_ok_and(|parts| self.kept.iter().any(|k| k.holds(&parts))),
+                };
+            if data {
+                empty = false;
+            } else if let Err(e) = self.db.remove(&text) {
+                log::warn!("ypeer: local data: trim {text}: {e}");
             }
         }
         empty
@@ -572,7 +587,7 @@ impl Local {
         // the tree has the data of the other local subscriptions too
         copy.prune(&Path::root());
         // a node above the paths is there only for the data below it
-        copy.trim(&Path::root());
+        copy.trim(&Path::root(), modules);
         let yaml = |t: &Tree| {
             let root = Some(t.db.root()).filter(|n| !n.is_empty());
             let value = root.map(|n| value_of_json(&n.to_json()));
@@ -589,13 +604,27 @@ impl Local {
         for d in &list {
             let parts = parse_path(&d.path).map_err(invalid)?;
             match &d.new {
-                None => copy.delete(&parts),
+                None => {
+                    copy.delete(&parts);
+                    // Without a schema, the list has an entry for a mapping that stays
+                    // without members. So a mapping above that is empty now is gone.
+                    for n in (1..parts.len()).rev().filter(|_| !modules) {
+                        let above = to_string(&parts[..n]);
+                        let node = Path::parse(&above)
+                            .ok()
+                            .and_then(|p| copy.db.root().at_path(&p));
+                        if !node.is_some_and(|n| n.is_branch() && n.is_empty()) {
+                            break;
+                        }
+                        copy.db.remove(&above)?;
+                    }
+                }
                 Some(v) => {
                     copy.db.put(&to_string(&parts), node_of(&bare_names(v)))?;
                 }
             }
         }
-        copy.trim(&Path::root());
+        copy.trim(&Path::root(), modules);
         let other = yaml(&copy);
         Ok(match back {
             false => (now, other),
