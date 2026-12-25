@@ -15,7 +15,7 @@ func asOwner() ydbx.Registration {
 // An owner that answers calls and gives fresh data, at most once in every.
 func asRefresher(every time.Duration) ydbx.Registration {
 	return ydbx.Registration{Owner: true,
-		Handles: []ydbx.Handle{ydbx.HandleCall, ydbx.HandleRefresh}, Refresh: every}
+		Handles: []ydbx.Handle{ydbx.HandleCall}, Refresh: every}
 }
 
 // register registers and fails the test on an error.
@@ -117,7 +117,7 @@ func TestARegistrationThatCannotBe(t *testing.T) {
 		ydbx.Registration{Subscriber: true, Handles: []ydbx.Handle{ydbx.HandleCall}})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	_, err = p.Register("main", "/a",
-		ydbx.Registration{Owner: true, Refresh: 5 * time.Millisecond})
+		ydbx.Registration{Subscriber: true, Refresh: 5 * time.Millisecond})
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	// nothing stays of them
 	register(t, p, "/a", asOwner())

@@ -178,8 +178,8 @@ impl Hub {
         self.candidate_follows(out, datastore, replay, now);
     }
 
-    /// The part of [`Hub::changed`] for the candidates. A `load` uses only this part: the
-    /// saved copy does not follow a `load` (docs/owner-load-design.md).
+    /// The part of [`Hub::changed`] for the candidates. A load uses only this part: the
+    /// saved copy does not follow a load (docs/owner-load-design.md).
     pub(super) fn candidate_follows(
         &mut self,
         out: &mut Vec<Out>,

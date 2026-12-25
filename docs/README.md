@@ -25,15 +25,15 @@ This is the index. Each topic has one document. The rules for documents are in
 | [register-design.md](register-design.md) | `register`: why one operation with roles says what a peer does at a path, and the parts that are not built |
 | [executor-design.md](executor-design.md) | the configuration executor: rules from data changes to CLI commands (proposal) |
 | [yang-library-design.md](yang-library-design.md) | the operations `get_library` and `get_module`: the YANG modules of the hub for a protocol daemon |
-| [ipc-design.md](ipc-design.md) | the hub, providers and consumers, the wire messages, the settings of `yhub` |
+| [ipc-design.md](ipc-design.md) | the hub, owners and subscribers, the wire messages, the settings of `yhub` |
 | [ipc-layers-design.md](ipc-layers-design.md) | the split into messages and operations |
 | [nonblocking-design.md](nonblocking-design.md) | requests of a peer that do not block, and use by many threads |
 | [local-data-design.md](local-data-design.md) | the current values that a peer keeps and reads itself |
 | [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with another owner below its path |
 | [write-rule-design.md](write-rule-design.md) | the registrations decide who writes a node: one group of owners for one path, in place of a setting of the datastore (step 1 built) |
-| [owner-load-design.md](owner-load-design.md) | an owner gives its data at each connection (`load`), a lost owner closes its path, and the saved configuration comes as a change (decided, not built) |
+| [owner-load-design.md](owner-load-design.md) | the hub asks an owner for its data (`get`) at each connection, a lost owner closes its path, and the saved configuration comes as a change |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its registrations and data |
-| [pull-read-design.md](pull-read-design.md) | a `get` that asks the provider for fresh data first, with a guard against repeated requests |
+| [pull-read-design.md](pull-read-design.md) | a `get` that asks the owner of the path for fresh data first, with a guard against repeated requests |
 | [callback-design.md](callback-design.md) | a function of the program that a peer calls for each event of a request, for loops such as the thread library of Zebra |
 | [hub-threads-design.md](hub-threads-design.md) | options that move the sockets, the YAML and the saving of the hub to other threads (in work), and the measurements of the hub |
 | [peer-schema-design.md](peer-schema-design.md) | the part of a schema that the hub sends to a peer for its local data |

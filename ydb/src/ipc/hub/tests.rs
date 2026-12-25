@@ -33,10 +33,10 @@ struct Sim {
     /// The connections after the handshake, with their largest message, if the hub works
     /// as with threads for the sockets.
     active: HashMap<u64, usize>,
-    /// The test answers each `load` itself. If not, an owner answers a `load` with the
+    /// The test answers each load itself. If not, an owner answers a load with the
     /// data that the datastore has, so nothing changes (docs/owner-load-design.md).
     manual_load: bool,
-    /// The connection and the registration of each `load` that got its answer here.
+    /// The connection and the registration of each load that got its answer here.
     answered: Vec<(u64, u64)>,
 }
 
@@ -80,15 +80,13 @@ struct Own {
 }
 
 fn own(o: Own) -> Operation {
-    let mut handles = vec![Handle::Call];
-    handles.extend(o.refresh_ms.map(|_| Handle::Refresh));
     Operation::Register {
         reg: reg_of(&o.datastore, &o.path),
         datastore: o.datastore,
         path: o.path,
         more_paths: Vec::new(),
         roles: vec![RegRole::Owner],
-        handles,
+        handles: vec![Handle::Call],
         priority: o.priority,
         on_lost: match o.on_lost {
             OnLost::Stale => vec![],
@@ -187,9 +185,10 @@ impl Sim {
                             id: Some(id),
                             from,
                             op:
-                                Operation::Load {
-                                    reg: Some(reg),
+                                Operation::OwnerGet {
+                                    reg,
                                     datastore,
+                                    initial: true,
                                     ..
                                 },
                         } if !self.manual_load => {
@@ -1123,7 +1122,7 @@ fn events_reach_subscribers_but_are_not_stored() {
 }
 
 #[test]
-fn a_write_over_the_data_of_another_provider_is_refused() {
+fn a_write_over_the_data_of_another_owner_is_refused() {
     let mut s = Sim::new();
     let (p1, _) = s.join("p1");
     let (p2, _) = s.join("p2");
@@ -1138,7 +1137,7 @@ fn a_write_over_the_data_of_another_provider_is_refused() {
 }
 
 #[test]
-fn a_lost_provider_leaves_its_data_stale_and_subscribers_are_told() {
+fn a_lost_owner_leaves_its_data_stale_and_subscribers_are_told() {
     let mut s = Sim::new();
     let (p, _) = s.join("p");
     let (ui, _) = s.join("ui");
@@ -1163,7 +1162,7 @@ fn a_lost_provider_leaves_its_data_stale_and_subscribers_are_told() {
 }
 
 #[test]
-fn on_lost_remove_deletes_the_data_but_not_what_another_provider_owns_below() {
+fn on_lost_remove_deletes_the_data_but_not_what_another_owner_owns_below() {
     let mut s = Sim::new();
     let (p1, _) = s.join("p1");
     let (p2, _) = s.join("p2");
@@ -2455,7 +2454,7 @@ fn a_stale_mark_in_the_part_of_another_owner_stays() {
     let (mut s, p1, p2, ui) = nested();
     s.closed_conn(p2);
     assert_eq!(drain(&mut s, ui).1, ["/a/b"]);
-    // a new provider has the path, and did not give its data yet
+    // a new owner has the path, and did not give its data yet
     let (p3, _) = s.join("p3");
     s.manual_load = true;
     s.add_owner(p3, 1, "/a/b", 0, OnLost::Stale);
@@ -2903,7 +2902,7 @@ fn a_subset_with_a_node_that_is_too_large_for_one_message_is_not_sent() {
     assert!(s.closed.is_empty());
 }
 
-/// A hub whose datastore `main` has the schema of `module`, with a consumer.
+/// A hub whose datastore `main` has the schema of `module`, with a subscriber.
 fn hub_of(module: &str) -> (Sim, u64) {
     let mut s = Sim::with(HubConfig::default());
     s.hub = try_hub_of(module).unwrap();
@@ -3169,7 +3168,7 @@ const LIB_DEV: &str = "module dev {
 /// loads. The other files are found by an `import` or an `include`.
 type LibSchema<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
 
-/// A hub with the schemas, and the datastores `(name, schema)`, and a consumer.
+/// A hub with the schemas, and the datastores `(name, schema)`, and a subscriber.
 fn library_sim(schemas: &[LibSchema<'_>], datastores: &[(&str, Option<&str>)]) -> (Sim, u64) {
     let mut sets = schemas::Schemas::default();
     for (n, (name, files, load)) in schemas.iter().enumerate() {

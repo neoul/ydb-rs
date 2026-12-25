@@ -1,4 +1,4 @@
-//! An owner gives its data with `load`, through a real hub (docs/owner-load-design.md).
+//! An owner gives its data when the hub asks, through a real hub (docs/owner-load-design.md).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -92,7 +92,7 @@ impl Drop for Hub {
 /// What the hub told about a load: the code of the error, and the warnings.
 type Told = (Option<String>, Vec<String>);
 
-/// A program that owns `/ports` of `running` in its own thread. It answers each `load`
+/// A program that owns `/ports` of `running` in its own thread. It answers each load
 /// with what `data` gives.
 struct Owner {
     loads: Arc<AtomicUsize>,
@@ -101,7 +101,7 @@ struct Owner {
     thread: Option<JoinHandle<()>>,
 }
 
-/// The answer to a `load`: the tree, or the code and the message of an error.
+/// The answer to a load: the tree, or the code and the message of an error.
 type Data = Result<Option<&'static str>, (&'static str, &'static str)>;
 
 impl Owner {
@@ -127,12 +127,13 @@ impl Owner {
             while !stop2.load(Ordering::SeqCst) {
                 for i in p.poll(Duration::from_millis(10)).unwrap_or_default() {
                     match i {
-                        Incoming::Load(call) => {
-                            assert_eq!((call.reg, call.path.as_str()), (reg, "/ports"));
+                        Incoming::Get(get) => {
+                            assert_eq!((get.reg, get.initial), (reg, true));
+                            assert_eq!(get.paths, ["/ports"]);
                             loads2.fetch_add(1, Ordering::SeqCst);
                             let _ = match data() {
-                                Ok(tree) => p.respond(&call, tree),
-                                Err((code, message)) => p.respond_error(&call, code, message),
+                                Ok(tree) => p.respond_get(&get, tree),
+                                Err((code, message)) => p.respond_get_error(&get, code, message),
                             };
                         }
                         Incoming::Loaded {

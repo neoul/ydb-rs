@@ -200,7 +200,7 @@ pub(crate) enum Notice {
         path: String,
         state: OwnerState,
     },
-    /// The hub handled the answer of an owner to a `load` (docs/owner-load-design.md).
+    /// The hub handled the answer of an owner to a load (docs/owner-load-design.md).
     /// With `error`, the datastore did not change. Each warning is an error of the check
     /// of the whole datastore after the load.
     Loaded {
@@ -557,7 +557,7 @@ impl Message {
     /// Read a message. A `type` that is none of the known ones gives
     /// `unknown_type`; the session messages are read too.
     /// True if a payload has a tag, and the message is not an edit and no reply. A reply
-    /// to a `load` can have the tag of a list, and the hub knows which reply that is.
+    /// to a load can have the tag of a list, and the hub knows which reply that is.
     pub(crate) fn has_tag_outside_edit(&self) -> bool {
         let tagged = |v: &Option<Value>| v.as_ref().is_some_and(Value::has_tag);
         match self {
@@ -706,11 +706,12 @@ mod tests {
             Message::Request {
                 id: Some(8),
                 from: Some(p("hub")),
-                op: Operation::Load {
-                    reg: Some(3),
+                op: Operation::OwnerGet {
+                    reg: 3,
                     datastore: ds(),
                     paths: vec![p("/system"), p("/ports/port[name=*]")],
                     timeout_ms: 4000,
+                    initial: true,
                 },
             },
             Message::Request {
@@ -737,11 +738,12 @@ mod tests {
             Message::Request {
                 id: Some(12),
                 from: Some(p("hub.1")),
-                op: Operation::Refresh {
-                    reg: Some(4),
+                op: Operation::OwnerGet {
+                    reg: 4,
                     datastore: ds(),
-                    path: p("/if/eth0"),
+                    paths: vec![p("/if/eth0")],
                     timeout_ms: 200,
+                    initial: false,
                 },
             },
             Message::Reply {
@@ -899,8 +901,6 @@ mod tests {
             "type: request\nid: 1\nop: register\nreg: 1\nroles: [owner]\ndatastore: main\npath: /a\nrefresh_ms: soon\n",
             "type: request\nid: 1\nop: get\ndatastore: main\npath: /a\ntimeout_ms: -1\n",
             "type: request\nid: 1\nop: get\ndatastore: main\npath: /a\ncontent: some\n",
-            "type: request\nop: refresh\ndatastore: main\npath: /a\ntimeout_ms: 5\n",
-            "type: request\nid: 1\nop: refresh\ndatastore: main\npath: /a\n",
             "type: reply\nid: 1\nstatus: ok\nunrefreshed: /a\n",
             "type: reply\nid: 1\nstatus: ok\nunrefreshed: [[/a]]\n",
             "type: notify\nreg: 0\nkind: owner\ndatastore: main\npath: /a\n",
@@ -991,7 +991,7 @@ mod tests {
             path: "/system/fan".into(),
             more_paths: Vec::new(),
             roles: vec![Role::Subscriber, Role::Owner],
-            handles: vec![Handle::Call, Handle::Refresh, Handle::Check],
+            handles: vec![Handle::Call, Handle::Check],
             priority: -3,
             on_lost: vec![LostMark::Remove, LostMark::Refuse],
             refresh_ms: Some(500),
@@ -1264,11 +1264,31 @@ mod tests {
             Message::Request { id: Some(3), op: Operation::Unknown { name }, .. } if name == "dance"
         ));
         assert!(read("type: request\nid: 3\n").is_err());
-        // a `load` names its paths as a list
-        let load = "type: request\nid: 3\nop: load\ndatastore: d\ntimeout_ms: 5\n";
-        assert!(read(load).is_err());
-        assert!(read(&format!("{load}paths: /a\n")).is_err());
-        assert!(read(&format!("{load}paths: [/a]\n")).is_ok());
+    }
+
+    #[test]
+    fn the_get_of_the_hub_has_a_registration_and_a_list_of_paths() {
+        let get = "type: request\nid: 3\nop: get\ndatastore: d\ntimeout_ms: 5\nreg: 1\n";
+        assert!(read(get).is_err());
+        assert!(read(&format!("{get}paths: /a\n")).is_err());
+        let m = read(&format!("{get}paths: [/a, /b]\n")).unwrap();
+        assert!(matches!(
+            m,
+            Message::Request { op: Operation::OwnerGet { reg: 1, paths, initial: false, .. }, .. }
+                if paths == ["/a", "/b"]
+        ));
+        // the operations that `get` replaces
+        for old in ["load", "refresh"] {
+            let m = read(&format!("type: request\nid: 3\nop: {old}\n")).unwrap();
+            let unknown = matches!(
+                m,
+                Message::Request {
+                    op: Operation::Unknown { .. },
+                    ..
+                }
+            );
+            assert!(unknown, "{old}");
+        }
     }
 
     #[test]

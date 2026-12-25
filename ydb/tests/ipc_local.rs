@@ -257,7 +257,7 @@ fn the_local_data_follows_the_hub_with_a_schema() {
 }
 
 #[test]
-fn a_provider_has_the_data_that_it_wrote_when_the_edit_returns() {
+fn an_owner_has_the_data_that_it_wrote_when_the_edit_returns() {
     let hub = Hub::start(HubOptions::default());
     let mut p = hub.peer("p");
     p.register("main", "/s", Registration::owner(0)).unwrap();

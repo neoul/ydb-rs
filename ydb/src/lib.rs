@@ -58,9 +58,9 @@ pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, PersistThread, 
 pub use ipc::op::{Nodes, OnLost, OwnerState};
 pub use ipc::peer::{
     Answer, ChangeTrees, Content, DatastoreInfo, Delta, DeltaOp, EditOptions, Handle, Incoming,
-    IncomingCall, IncomingChange, Library, LibraryDatastore, LibraryModule, LibrarySchema,
-    ModuleText, Peer, PeerOptions, PeerSummary, Registration, RegistrationSummary, ReplyError,
-    Request, RestoreFailure,
+    IncomingCall, IncomingChange, IncomingGet, Library, LibraryDatastore, LibraryModule,
+    LibrarySchema, ModuleText, Peer, PeerOptions, PeerSummary, Registration, RegistrationSummary,
+    ReplyError, Request, RestoreFailure,
 };
 pub use names::Names;
 pub use node::{Children, Key, Kind, Metadata, Node, Value, WalkOptions, DELETE_TAG};

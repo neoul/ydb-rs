@@ -91,7 +91,7 @@ int main() {
             s.calls++;
             peer.respond(event, "done: 1");
             break;
-        case ydbx::Kind::Load:
+        case ydbx::Kind::Get:
             // each owner gives its data: this one has none
             peer.respond(event);
             break;

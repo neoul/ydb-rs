@@ -1,8 +1,8 @@
-"""A consumer of the data of provider.py: it reads, subscribes, calls and shows the
+"""A subscriber of the data of owner.py: it reads, subscribes, calls and shows the
 change.
 
     YDBX_LIBRARY=.../libydbx.so PYTHONPATH=ydbx/python \\
-        python3 ydbx/python/examples/consumer.py [hub address]
+        python3 ydbx/python/examples/subscriber.py [hub address]
 """
 
 import sys
@@ -11,7 +11,7 @@ import ydbx
 
 
 def main(addr):
-    with ydbx.Peer(addr, "consumer") as peer:
+    with ydbx.Peer(addr, "subscriber") as peer:
         level = peer.get("main", "/demo/level").yaml
         if level:
             print(f"level before: {level.strip()}")

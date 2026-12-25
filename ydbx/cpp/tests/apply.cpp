@@ -39,7 +39,7 @@ struct Owner {
         r.handle_check = check;
         r.more_paths = std::move(more);
         reg = peer.register_("running", path, r);
-        keep_load(peer, "running");
+        keep_data(peer, "running");
         thread = std::thread([this] { run(); });
     }
     ~Owner() {
@@ -86,7 +86,7 @@ static bool host_is(Peer &ui, const char *want) {
 }
 
 int main() {
-    CHECK(ydbx_abi_version() == 16 && YDBX_ABI_VERSION == 16);
+    CHECK(ydbx_abi_version() == 17 && YDBX_ABI_VERSION == 17);
     Hub hub("apply");
     Peer ui(hub.addr, "cpp-ui");
 
@@ -237,7 +237,7 @@ int main() {
         reg.registration.priority = 5;
         std::atomic<bool> loaded{false};
         const std::uint64_t own = n.start(reg, [&](Peer &p, const Event &e) {
-            if (e.kind == Kind::Load) {
+            if (e.kind == Kind::Get) {
                 // this owner has no data: the hub deletes what it has at the path
                 p.respond(e);
             } else if (e.kind == Kind::Loaded) {
@@ -269,7 +269,7 @@ int main() {
         std::atomic<bool> stop{false};
         applier.priority = 5;
         n.register_("running", "/sys/note", applier);
-        keep_load(n, "running");
+        keep_data(n, "running");
         std::thread serving([&] {
             while (!stop) {
                 n.serve();

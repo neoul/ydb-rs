@@ -277,7 +277,7 @@ fn a_request_that_is_not_answered_times_out_and_a_lost_owner_is_reported() {
 }
 
 #[test]
-fn a_lost_provider_leaves_stale_data_and_subscribers_are_told() {
+fn a_lost_owner_leaves_stale_data_and_subscribers_are_told() {
     let hub = Hub::start(HubOptions::default());
     let mut fan = hub.peer("fan");
     let mut ui = hub.peer("ui");
@@ -2039,7 +2039,7 @@ fn a_write_to_a_gone_hub_does_not_end_a_c_program() {
 
 // A write changes only the data of its owner (docs/write-ownership-design.md).
 #[test]
-fn a_provider_writes_above_the_data_of_another_provider() {
+fn an_owner_writes_above_the_data_of_another_owner() {
     // The data is state: with a schema, only state is of its owner.
     const MODULE: &str = "module own { yang-version 1.1; namespace urn:own; prefix o;
       container ifs { config false; list if { key name; leaf name { type string; }
@@ -2621,7 +2621,7 @@ fn a_peer_compiles_the_schema_of_the_hub_from_the_texts() {
     );
 }
 
-// The data of a `load` can have the tag of a list (docs/owner-load-design.md).
+// The data of a load can have the tag of a list (docs/owner-load-design.md).
 #[test]
 fn a_load_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
     let hub = Hub::start(HubOptions::default());

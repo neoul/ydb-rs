@@ -213,6 +213,7 @@ function peers(pointer: unknown) {
       owner: (r.roles & 2) !== 0,
       handles: Object.entries(HANDLES).filter(([, bit]) => (r.handles & bit) !== 0).map(([name]) => name),
       priority: Number(r.priority),
+      refreshMs: Number(r.refresh_ms),
     })),
   }));
 }
@@ -294,6 +295,8 @@ function receive(peer: unknown, sent: Map<number, Sent>): Event[] {
             message: f.message ?? "",
           })),
           warnings: array(e.warnings, "str", e.warning_count),
+          initial: e.initial !== 0,
+          paths: array(e.paths, "str", e.path_count),
         });
       }
       return list;

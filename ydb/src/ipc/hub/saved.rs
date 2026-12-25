@@ -16,7 +16,7 @@ impl Hub {
         self.copies.values().any(|c| c == name)
     }
 
-    /// An `edit` or a `commit` changed `datastore`: its saved copy takes the configuration
+    /// An `edit`, a `commit` or a read changed `datastore`: its saved copy takes the configuration
     /// at each path of `replay`, which is what changed as [`Hub::apply`] gives it.
     pub(super) fn copy_follows(
         &mut self,
@@ -44,7 +44,7 @@ impl Hub {
         }
     }
 
-    /// A `load` gave data for `datastore`: the time for the saved configuration starts
+    /// A load gave data for `datastore`: the time for the saved configuration starts
     /// again.
     pub(super) fn restore_later(&mut self, datastore: &str, now: Instant) {
         if self.copies.contains_key(datastore) {
@@ -126,6 +126,7 @@ impl Hub {
             return false;
         }
         self.adopt_new_owners(out, datastore, &copy, now);
+        self.owner_regs.settle(datastore);
         let list = self.config_difference(&copy, datastore);
         // the part of an owner that is not there, or that did not give its data, stays out
         let closed = |e: &Entry| {

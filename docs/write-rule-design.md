@@ -11,7 +11,7 @@ responsible for the data at its path. The reasons of the owner (2026-12-23):
 
 1. The border between `owner` and `any` is not clear. The setting decides six things at one
    time: who sends an `edit`, how many owners a path has, what an owner does, what occurs when
-   an owner is lost, if `refresh` and `event` are permitted, and if a pattern is permitted. A
+   an owner is lost, if `refresh_ms` and `event` are permitted, and if a pattern is permitted. A
    registration says most of them already.
 2. ydb does not take the datastores of NETCONF as its model. `running` and `operational` are
    names of RFC 8342. gNMI has no datastores: a path tells configuration from state. A rule
@@ -64,7 +64,7 @@ With a schema, the kind of the node decides what its owner does.
 
 | The node | Who writes it | What its owner does |
 |---|---|---|
-| `config false`, with an owner | its owners only. The others get `not_owner`. | writes the node, and gets `refresh` if it has that handle |
+| `config false`, with an owner | its owners only. The others get `not_owner`. | writes the node, and with `refresh_ms` the hub asks for it when a peer reads |
 | `config false`, without an owner | nobody (`not_owner`) | |
 | `config true`, with an owner | each peer. With a lock, only the holder. | each owner whose path has the node gets `check` and `apply` for each change |
 | `config true`, without an owner | each peer. With a lock, only the holder. | |
@@ -73,7 +73,8 @@ With a schema, the kind of the node decides what its owner does.
   configuration node without a registration.
 - One registration can have all handles. `check` and `apply` are for the configuration nodes
   below its paths. Each owner gets `apply`, and `handles` names `check`
-  ([owner-load-design.md](owner-load-design.md)). `refresh` and `refresh_ms` are for the state nodes below them.
+  ([owner-load-design.md](owner-load-design.md)). With `refresh_ms`, the hub
+  asks for the state and the configuration below them ([pull-read-design.md](pull-read-design.md)).
 - `on_lost` is a field of `register`, not a handle and not a message. It says what the hub
   does with the state nodes of an owner when the owner is lost: `stale` (mark them), `remove`
   or `keep` ([ipc-design.md](ipc-design.md), "Registrations"). The configuration nodes stay
@@ -112,7 +113,7 @@ content of an owner, and each cut makes a case in which no owner gets a part.
 |---|---|
 | `check`, `apply` | each registration gets the change. The hub cuts no part out of a content. |
 | a write of state | each owner with the most exact path at the node or above it writes |
-| `refresh` | each of these owners with `refresh` gets the request, and a `get` waits for all (my call) |
+| the hub asks at a read (`refresh_ms`) | each of these owners with `refresh_ms` gets the request, and the reader waits for all (my call) |
 | `on_lost` | when the last registration with that path ends (my call) |
 | `call` | one registration only. See below. |
 
@@ -182,7 +183,7 @@ My calls, for the owner to change:
 
 - The hub uses the `on_lost` of the registration that ends last.
 - The error for a second registration with `call` is `denied`.
-- A `get` waits for the answer of each owner that gets `refresh`.
+- A `get` waits for the answer of each owner that the hub asks.
 
 ## Watch the data of a different owner
 
@@ -244,7 +245,7 @@ A group is for an active program and its standby copies (owner, 2026-12-23).
 
 - The hub has one active peer for each group. It is the peer that made the first registration
   with that group.
-- Only the registrations of the active peer work: its writes of state, `call`, `refresh`,
+- Only the registrations of the active peer work: its writes of state, `call`, `get`,
   `check`, `apply` and `event`. The registrations of the other peers of the group wait. A
   write of state by a peer that waits is `not_owner`.
 - The notice `owner` tells each registration its state: `first` or `waiting`, as now.
@@ -283,7 +284,7 @@ configuration to the other.
 | the setting `write_permission`: `-D name:write_permission=`, `DatastoreSpec`, `welcome`, `DatastoreInfo`, `ydbx_datastore`, the four packages, `ypeer info` | "The rule" |
 | "the owner with the higher `priority` owns the path, the other waits" | `group` |
 | `preempt`, `restore`, `preempt_grace_ms`, `yhub --preempt-grace` | a peer that comes back waits |
-| `event`, `refresh`, `on_lost`: only for an `owner` datastore | for each owner. `refresh` and `on_lost` are for its state nodes. |
+| `event`, `refresh_ms`, `on_lost`: only for an `owner` datastore | for each owner. `refresh_ms` and `on_lost` are for its state nodes. |
 | a pattern owner: only for an `any` datastore with a schema | for each owner |
 | `lock`: only for an `any` datastore | for each datastore. It does not stop an owner that writes its state. |
 | `ypeer merge` registers as owner first in an `owner` datastore | it writes without a registration. A state node needs `--owner`. |
@@ -358,7 +359,7 @@ For each rule, one test that passes and one that fails, in the hub and through a
   ([transaction-design.md](transaction-design.md))
 - a second owner registration at the same path: in the same group it waits, in another group
   it is active too. With `call`, the one of another group is `denied`.
-- two owners of one path: each writes the state, each gets `refresh`, each gets the change,
+- two owners of one path: each writes the state, the hub asks each at a read, each gets the change,
   and `on_lost` is for the last one
 - an owner above and an owner below: the two get a change of the lower part. An owner whose
   path has no node that changes gets no request.

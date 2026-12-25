@@ -59,10 +59,10 @@ test("a registration that cannot be", async (t) => {
   await refused(p.register("main", "/a", { owner: true, handles: ["revert" as never] }), "invalid");
   await refused(p.register("main", "/a", { owner: true, onLost: "forget" as never }), "invalid");
   await refused(p.register("main", "/a", { owner: true, priority: 1.5 }), "invalid");
-  await refused(p.register("main", "/a", { owner: true, handles: ["refresh"], refreshMs: -1 }), "invalid");
+  await refused(p.register("main", "/a", { owner: true, refreshMs: -1 }), "invalid");
   // the hub refuses what a role cannot have
   await refused(p.register("main", "/a", { subscriber: true, handles: ["call"] }), "remote", "bad_value");
-  await refused(p.register("main", "/a", { owner: true, refreshMs: 5 }), "remote", "bad_value");
+  await refused(p.register("main", "/a", { subscriber: true, refreshMs: 5 }), "remote", "bad_value");
   // nothing stays of them
   await p.register("main", "/a", { owner: true });
 });

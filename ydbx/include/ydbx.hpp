@@ -115,22 +115,23 @@ enum class OwnerState { None, Waiting, First };
 enum class Op { Merge, Replace, Create, Delete, Remove, None };
 enum class Kind {
     Change, Event, Stale, Synced, Call, Cancelled, Error, Reply, Lost, Connected, Owner,
-    Refresh, // a get wants fresh data: write it, then respond() (docs/pull-read-design.md)
+    // The hub asks an owner for its data of now at `paths`: respond() with one tree from the
+    // root as YAML, without it if the owner has no data, or respond_error().
+    // `initial` is true when the owner registers and when it becomes the active peer of its
+    // group. The data replaces what the hub has at the paths. The paths are closed for the
+    // other peers until the hub has the answer, and Loaded tells the result. After the peer
+    // connected again, `yaml` is the data that the peer held at the paths before the loss
+    // (docs/owner-load-design.md).
+    // `initial` is false when another peer reads the path. Only an owner with `refresh` gets
+    // it (docs/pull-read-design.md).
+    Get,
     // A change at the path of an owner, before the datastore has it (docs/transaction-design.md).
     Check, // say if the change is good, and change nothing: respond() or respond_error()
     Apply, // apply the change, then respond()
     // After Lost: the connection is there again, and the hub refused a registration of the
     // peer. No Connected comes. The connection works (docs/reconnect-design.md).
     RestoreFailed,
-    // The hub asks an owner for all its data at the paths of the registration: respond()
-    // with one tree from the root as YAML, without it if the owner has no data, or
-    // respond_error(). The data replaces what the hub has at the paths. Each owner gets it
-    // when it registers and when it becomes the active peer of its group. Its paths are
-    // closed for the other peers until the hub has the answer. After the peer connected
-    // again, `yaml` is the data that the peer held at the paths before the loss
-    // (docs/owner-load-design.md).
-    Load,
-    // The result of a Load in the hub. `code` and `message` are empty if the hub has the
+    // The result of a Get with `initial` in the hub. `code` and `message` are empty if the hub has the
     // data. With a code, the paths stay closed for a change of another peer.
     Loaded
 };
@@ -194,9 +195,10 @@ struct RegistrationSummary {
     bool owner = false;
     // The requests that the owner answers because it names them.
     bool handle_call = false;
-    bool handle_refresh = false;
     bool handle_check = false;
     std::int64_t priority = 0; // of the owner. 0 without the role owner
+    // The least time between two Kind::Get for a read. 0: the hub does not ask the owner.
+    std::chrono::milliseconds refresh{0};
 };
 
 struct PeerSummary {
@@ -212,19 +214,18 @@ struct Registration {
     bool subscriber = false; // the peer gets what changes at the path, which can be a pattern
     bool owner = false;      // the peer writes the data at the path and below it
     // The requests that an owner answers if it names them. Each owner answers two more,
-    // and they have no name here. Kind::Load: give all the data of the paths. Kind::Apply:
+    // and they have no name here. Kind::Get: give the data of the paths. Kind::Apply:
     // apply a change of another peer at the paths, or take it back
     // (docs/owner-load-design.md).
-    bool handle_call = false;    // Kind::Call: a call at the path or below it
-    bool handle_refresh = false; // Kind::Refresh: fresh data before a get
+    bool handle_call = false; // Kind::Call: a call at the path or below it
     // The owner gets a change of another peer at its path before each owner applies it
     // (docs/transaction-design.md).
     bool handle_check = false; // Kind::Check: say if a change at the path is good
     // The order of apply between the owners of one change: the higher priority comes first.
     std::int64_t priority = 0;
     OnLost on_lost = OnLost::Stale; // what the hub does with the data of a lost owner
-    // With handle_refresh: a get asks the owner for fresh data at most once in this time.
-    // An owner with handle_refresh must give it: with 0 the hub answers bad_value.
+    // An owner: a read of another peer asks for the data of now with Kind::Get, at most once
+    // in this time (docs/pull-read-design.md). 0: the hub does not ask at a read.
     std::chrono::milliseconds refresh{0};
     bool initial = true; // a subscriber: the content of now comes first, then Synced
     // A subscriber with `initial`: the peer keeps what the pattern matches, for read().
@@ -256,7 +257,6 @@ struct Registration {
         ydbx_registration r{};
         r.roles = (subscriber ? YDBX_ROLE_SUBSCRIBER : 0u) | (owner ? YDBX_ROLE_OWNER : 0u);
         r.handles = (handle_call ? YDBX_HANDLE_CALL : 0u) |
-                    (handle_refresh ? YDBX_HANDLE_REFRESH : 0u) |
                     (handle_check ? YDBX_HANDLE_CHECK : 0u);
         r.priority = priority;
         r.on_lost = names[static_cast<int>(on_lost)];
@@ -335,9 +335,13 @@ struct Event {
     bool back = false;
     // of Kind::RestoreFailed: the registrations that are not restored.
     std::vector<RestoreFailure> failures{};
-    // of Kind::Loaded: what the check of the whole datastore found after the load. The hub
-    // has the data.
+    // of Kind::Loaded: what the check of the whole datastore found with the data of the
+    // owner. The hub has the data.
     std::vector<std::string> warnings{};
+    // of Kind::Get: true if the hub asks for the first data of the registration, and the
+    // paths that the hub asks for.
+    bool initial = false;
+    std::vector<std::string> paths{};
 };
 
 class Peer;
@@ -369,9 +373,9 @@ inline std::vector<PeerSummary> peers(const ydbx_peers &found) {
             one.subscriber = (r.roles & YDBX_ROLE_SUBSCRIBER) != 0;
             one.owner = (r.roles & YDBX_ROLE_OWNER) != 0;
             one.handle_call = (r.handles & YDBX_HANDLE_CALL) != 0;
-            one.handle_refresh = (r.handles & YDBX_HANDLE_REFRESH) != 0;
             one.handle_check = (r.handles & YDBX_HANDLE_CHECK) != 0;
             one.priority = r.priority;
+            one.refresh = std::chrono::milliseconds(r.refresh_ms);
             s.registrations.push_back(std::move(one));
         }
         list.push_back(std::move(s));
@@ -410,6 +414,8 @@ inline Event event(const ydbx_event &e) {
     }
     for (std::size_t i = 0; i < e.warning_count; i++)
         out.warnings.push_back(text(e.warnings[i]));
+    out.initial = e.initial != 0;
+    out.paths.assign(e.paths, e.paths + e.path_count);
     return out;
 }
 
@@ -462,7 +468,7 @@ struct Callbacks {
             regs.erase(it);
         }
     }
-    // An answer to a call, a refresh, a check or an apply was sent, or it was cancelled.
+    // An answer to a call, a get, a check or an apply was sent, or it was cancelled.
     void answered(const std::string &from, std::uint64_t id) {
         auto it = calls.find({from, id});
         if (it != calls.end()) {
@@ -732,7 +738,7 @@ public:
     // from poll(). The id of a Register request is the number of the registration.
     std::uint64_t start(const Request &request) { return start(request, Callback()); }
     // start(), and serve() calls `callback` for the events of the request: the reply, the
-    // events of a registration, and the calls and refreshes of an owner at its path or
+    // events of a registration, and the calls and gets of an owner at its path or
     // below (the owner with the longest path gets them). An empty `callback` is
     // none: the Callback of the peer gets the events. The Peer keeps `callback` while the
     // request can get events.
@@ -786,7 +792,7 @@ public:
     }
 
     // The Callback of the events that no request gets. An empty one is none: serve() drops
-    // those events, and answers a call, a refresh, a check or an apply with the error
+    // those events, and answers a call, a get, a check or an apply with the error
     // no_handler.
     void set_callback(Callback callback) {
         ydbx_peer *peer = open();
@@ -826,10 +832,10 @@ public:
 
 private:
     static const char *caller(const Event &call) {
-        if (call.kind != Kind::Call && call.kind != Kind::Refresh &&
-            call.kind != Kind::Check && call.kind != Kind::Apply && call.kind != Kind::Load)
+        if (call.kind != Kind::Call && call.kind != Kind::Get &&
+            call.kind != Kind::Check && call.kind != Kind::Apply)
             throw Invalid(YDBX_INVALID,
-                          "the event is not a call, a refresh, a check, an apply or a load");
+                          "the event is not a call, a get, a check or an apply");
         return detail::c(call.from);
     }
     // The time that the owners have for a change. 0 is the time of the hub.

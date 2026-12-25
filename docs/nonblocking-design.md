@@ -135,6 +135,6 @@ of each package, against a real hub.
 
 - A `Peer` that many threads share is not built.
 - `connect` blocks.
-- The Python package has no `await` of its own. `asyncio_consumer.py` shows how to make one.
+- The Python package has no `await` of its own. `asyncio_subscriber.py` shows how to make one.
 - A runtime of Rust (mio, tokio) and the loops of other libraries (libuv, libevent, GLib,
   Qt) are not tested with the fd of a peer.

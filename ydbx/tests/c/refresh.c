@@ -1,25 +1,25 @@
-/* A get that asks the provider for fresh data first (docs/pull-read-design.md). */
+/* A get that asks the owner for fresh data first (docs/pull-read-design.md). */
 #include <pthread.h>
 #include <unistd.h>
 
 #include "check.h"
 
-/* The provider: answer one refresh with fresh data, then refuse one. */
-static void *provide(void *arg) {
+/* The owner: give fresh data at the first read, then refuse one. */
+static void *serve_reads(void *arg) {
     ydbx_peer *p = arg;
     for (int n = 0; n < 2;) {
         ydbx_events *ev = NULL;
         OK(ydbx_poll(p, 100, &ev));
         for (size_t k = 0; k < ev->count; k++) {
             ydbx_event e = ev->items[k];
-            if (e.kind != YDBX_EVENT_REFRESH) {
+            if (e.kind != YDBX_EVENT_GET) {
                 continue;
             }
             CHECK(strcmp(e.datastore, "main") == 0 && strcmp(e.path, "/stats") == 0);
+            CHECK(e.initial == 0 && e.path_count == 1 && strcmp(e.paths[0], "/stats") == 0);
             CHECK(e.timeout_ms > 0 && strlen(e.from) > 0 && e.yaml == NULL);
             if (n == 0) {
-                OK(ydbx_merge(p, "main", "/stats", "rx: 5", 0));
-                OK(ydbx_respond(p, e.from, e.id, NULL));
+                OK(ydbx_respond(p, e.from, e.id, "stats: {rx: 5}"));
             } else {
                 OK(ydbx_respond_error(p, e.from, e.id, "denied", "no counters"));
             }
@@ -34,14 +34,18 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     ydbx_peer *p = join(argv[1], "c-stats");
     ydbx_peer *ui = join(argv[1], "c-ui");
-    /* an owner that gives fresh data states the time */
-    FAILS(ydbx_register(p, "main", "/stats", REFRESHER(0), &reg_), YDBX_REMOTE, "bad_value");
-    /* a time is only for an owner that gives fresh data */
-    FAILS(ydbx_register(p, "main", "/stats", OWNER(.refresh_ms = 5), &reg_), YDBX_REMOTE,
+    /* a time is only for an owner */
+    FAILS(ydbx_register(p, "main", "/stats", SUBSCRIBER(.refresh_ms = 5), &reg_), YDBX_REMOTE,
           "bad_value");
     OK(ydbx_register(p, "main", "/stats", REFRESHER(1), &reg_));
+    give_data(p, NULL);
+    /* the hub lists the time */
+    ydbx_peers *list = NULL;
+    OK(ydbx_list_peers(ui, "c-stats", &list));
+    CHECK(list->count == 1 && list->items[0].registrations[0].refresh_ms == 1);
+    ydbx_peers_free(list);
     pthread_t t;
-    CHECK(pthread_create(&t, NULL, provide, p) == 0);
+    CHECK(pthread_create(&t, NULL, serve_reads, p) == 0);
 
     ydbx_content *c = NULL;
     OK(ydbx_get(ui, "main", "/stats", &c));

@@ -1,6 +1,5 @@
-//! Fresh data for a `get` (docs/pull-read-design.md): the hub asks the owners whose owner
-//! registrations
-//! have `refresh_ms`, waits for their answers, then reads its datastore.
+//! Fresh data for a `get` of a peer (docs/pull-read-design.md): the hub asks the owners whose
+//! registrations have `refresh_ms`, puts their answers into the datastore, then reads it.
 
 use std::collections::HashMap;
 
@@ -10,11 +9,15 @@ use super::*;
 struct Flight {
     owner: String,
     owner_conn: u64,
+    reg: u64,
     datastore: String,
     path: Vec<String>,
     deadline: Instant,
     /// The interval of the owner registration.
     interval: Duration,
+    /// The owners got a change of the datastore after this request. The answer can be from
+    /// before the change, or it can have a change that fails.
+    overtaken: bool,
 }
 
 /// A `get` that waits for refreshes.
@@ -32,15 +35,17 @@ struct Waiting {
     failed: Vec<Vec<String>>,
 }
 
+/// What a refresh asked for: the owner, its registration, the datastore and the path.
+type Place = (String, u64, String, Vec<String>);
+
 /// The refreshes in flight, the `get`s that wait for them, and when each refresh ended.
 #[derive(Default)]
 pub(crate) struct Refreshes {
     next: u64,
     flights: HashMap<u64, Flight>,
     waiting: Vec<Waiting>,
-    /// (owner, datastore, path): when the last refresh of the path ended, and the interval
-    /// of its owner registration.
-    ended: HashMap<(String, String, Vec<String>), (Instant, Duration)>,
+    /// When the last refresh of a place ended, and the interval of the registration.
+    ended: HashMap<Place, (Instant, Duration)>,
 }
 
 /// The path that a failed refresh at `refreshed` leaves without fresh data, in a `get`
@@ -60,9 +65,20 @@ struct Target {
     reg: u64,
     path: Vec<String>,
     interval: Duration,
+    /// The hub has the first data of the registration.
+    loaded: bool,
 }
 
 impl Refreshes {
+    /// The owners of `datastore` get a change: the answers to the refreshes in flight are of
+    /// no use.
+    pub(super) fn overtaken(&mut self, datastore: &str) {
+        let of = |f: &&mut Flight| f.datastore == datastore;
+        for f in self.flights.values_mut().filter(of) {
+            f.overtaken = true;
+        }
+    }
+
     /// The id of the next request that the hub sends to a peer.
     pub(super) fn next_id(&mut self) -> u64 {
         self.next += 1;
@@ -78,27 +94,32 @@ impl Refreshes {
         f.chain(self.waiting.iter().map(|w| w.deadline)).collect()
     }
 
-    /// The refresh in flight of `owner` at `path` or above it.
-    fn in_flight(&self, owner: &str, datastore: &str, path: &[String]) -> Option<u64> {
+    /// The refresh in flight of the registration `reg` of `owner` at `path` or above it.
+    fn in_flight(&self, owner: &str, reg: u64, datastore: &str, path: &[String]) -> Option<u64> {
         self.flights
             .iter()
             .find(|(_, f)| {
-                f.owner == owner && f.datastore == datastore && path::starts_with(path, &f.path)
+                f.owner == owner
+                    && f.reg == reg
+                    && f.datastore == datastore
+                    && path::starts_with(path, &f.path)
             })
             .map(|(id, _)| *id)
     }
 
-    /// A refresh of `owner` at `path` or above it ended less than `interval` ago.
+    /// A refresh of the registration `(owner, reg)` at `path` or above it ended less than
+    /// `interval` ago.
     fn fresh(
         &self,
-        owner: &str,
+        (owner, reg): (&str, u64),
         datastore: &str,
         path: &[String],
         interval: Duration,
         now: Instant,
     ) -> bool {
-        self.ended.iter().any(|((o, d, p), (at, _))| {
+        self.ended.iter().any(|((o, r, d, p), (at, _))| {
             o == owner
+                && *r == reg
                 && d == datastore
                 && path::starts_with(path, p)
                 && now.saturating_duration_since(*at) < interval
@@ -144,6 +165,7 @@ impl Hub {
                     reg: c.reg,
                     path,
                     interval: Duration::from_millis(ms.max(min)),
+                    loaded: c.loaded,
                 })
             })
             .collect()
@@ -162,28 +184,35 @@ impl Hub {
         deadline: Instant,
         now: Instant,
     ) -> bool {
-        let mut left = Vec::new();
+        let (mut left, mut failed) = (Vec::new(), Vec::new());
         // the peer that reads cannot answer while it waits for the reply
         let reader = self.peer_for(conn);
         let targets = self.refresh_targets(datastore, p);
+        let busy = self.txn_free(datastore).is_err();
         for t in targets
             .into_iter()
             .filter(|t| Some(&t.owner) != reader.as_ref())
         {
+            // The first `get` of the registration has no answer, or a bad one. Or the
+            // owners apply a change, and it can fail: an owner can have a part of it now.
+            if !t.loaded || busy {
+                failed.push(deeper(&t.path, p));
+                continue;
+            }
             let r = &self.refreshes;
-            let flight = match r.in_flight(&t.owner, datastore, &t.path) {
+            let flight = match r.in_flight(&t.owner, t.reg, datastore, &t.path) {
                 Some(f) => f,
-                None if r.fresh(&t.owner, datastore, &t.path, t.interval, now) => continue,
+                None if r.fresh((&t.owner, t.reg), datastore, &t.path, t.interval, now) => continue,
                 None => self.start_refresh(out, t, datastore, deadline, now),
             };
             if !left.contains(&flight) {
                 left.push(flight);
             }
         }
-        if left.is_empty() {
+        if left.is_empty() && failed.is_empty() {
             return false;
         }
-        self.refreshes.waiting.push(Waiting {
+        let w = Waiting {
             conn,
             id,
             datastore: datastore.to_owned(),
@@ -191,8 +220,12 @@ impl Hub {
             nodes,
             deadline,
             left,
-            failed: Vec::new(),
-        });
+            failed,
+        };
+        match w.left.is_empty() {
+            true => self.answer_waiting(out, w, now),
+            false => self.refreshes.waiting.push(w),
+        }
         true
     }
 
@@ -209,28 +242,30 @@ impl Hub {
         let m = Message::Request {
             id: Some(id),
             from: Some(self.cfg.hub_id.clone()),
-            op: Operation::Refresh {
-                reg: Some(t.reg),
+            op: Operation::OwnerGet {
+                reg: t.reg,
                 datastore: datastore.to_owned(),
-                path: self.shown(datastore, &t.path),
+                paths: vec![self.shown(datastore, &t.path)],
                 timeout_ms: u64::try_from(timeout_ms).unwrap_or(u64::MAX),
+                initial: false,
             },
         };
         self.send(out, t.owner_conn, &m, now);
         let flight = Flight {
             owner: t.owner,
             owner_conn: t.owner_conn,
+            reg: t.reg,
             datastore: datastore.to_owned(),
             path: t.path,
             deadline,
             interval: t.interval,
+            overtaken: false,
         };
         self.refreshes.flights.insert(id, flight);
         id
     }
 
-    /// The owner answered the refresh `reply.id`. Its edit came before the answer, so the
-    /// datastore has the fresh data.
+    /// The owner answered the refresh `reply.id`: its data goes into the datastore.
     pub(super) fn refresh_answered(
         &mut self,
         out: &mut Vec<Out>,
@@ -238,18 +273,51 @@ impl Hub {
         reply: Reply,
         now: Instant,
     ) {
-        if self.refreshes.flights[&reply.id].owner_conn != conn {
+        let f = &self.refreshes.flights[&reply.id];
+        if f.owner_conn != conn {
             log::debug!("ydb hub: refresh {} answered by another peer", reply.id);
             return;
         }
-        if let Err((code, message)) = &reply.result {
-            log::info!("ydb hub: refresh {} failed: {code:?} {message}", reply.id);
-        }
-        self.refresh_ended(out, reply.id, reply.result.is_ok(), now);
+        let from = load::Giver {
+            conn,
+            peer: f.owner.clone(),
+            reg: f.reg,
+            datastore: f.datastore.clone(),
+        };
+        let path = f.path.clone();
+        let overtaken = f.overtaken;
+        let ok = match reply.result {
+            // the next `get` asks again, without the interval
+            Ok(_) if overtaken => return self.refresh_ended(out, reply.id, (false, None), now),
+            Ok(data) => match self.take_read(out, &from, &path, data, now) {
+                Ok(warnings) => {
+                    if !warnings.is_empty() {
+                        self.tell_loaded(out, &from, Ok(warnings), now);
+                    }
+                    true
+                }
+                Err(e) => {
+                    self.tell_loaded(out, &from, Err(e), now);
+                    false
+                }
+            },
+            Err((code, message)) => {
+                log::info!("ydb hub: refresh {} failed: {code:?} {message}", reply.id);
+                false
+            }
+        };
+        self.refresh_ended(out, reply.id, (ok, Some(now)), now);
     }
 
-    /// The refresh `id` ended. Answer each `get` that waited only for it.
-    fn refresh_ended(&mut self, out: &mut Vec<Out>, id: u64, ok: bool, now: Instant) {
+    /// The refresh `id` ended. `ok`: the hub has the data. The interval starts at `from`.
+    /// Answer each `get` that waited only for it.
+    fn refresh_ended(
+        &mut self,
+        out: &mut Vec<Out>,
+        id: u64,
+        (ok, from): (bool, Option<Instant>),
+        now: Instant,
+    ) {
         let Some(f) = self.refreshes.flights.remove(&id) else {
             return;
         };
@@ -257,8 +325,10 @@ impl Hub {
         self.refreshes
             .ended
             .retain(|_, (at, every)| now.saturating_duration_since(*at) < *every);
-        let key = (f.owner.clone(), f.datastore.clone(), f.path.clone());
-        self.refreshes.ended.insert(key, (now, f.interval));
+        if let Some(from) = from {
+            let key = (f.owner.clone(), f.reg, f.datastore.clone(), f.path.clone());
+            self.refreshes.ended.insert(key, (from, f.interval));
+        }
         for w in &mut self.refreshes.waiting {
             if let Some(i) = w.left.iter().position(|l| *l == id) {
                 w.left.remove(i);
@@ -301,7 +371,7 @@ impl Hub {
             let c = cancel_of(id, &self.cfg.hub_id);
             let owner_conn = f.owner_conn;
             self.send(out, owner_conn, &c, now);
-            self.refresh_ended(out, id, false, now);
+            self.refresh_ended(out, id, (false, Some(now)), now);
         }
         let (late, wait): (Vec<Waiting>, _) = std::mem::take(&mut self.refreshes.waiting)
             .into_iter()
@@ -327,7 +397,7 @@ impl Hub {
         now: Instant,
     ) {
         self.refreshes.waiting.retain(|w| w.conn != conn);
-        self.refreshes.ended.retain(|(o, _, _), _| o != peer);
+        self.refreshes.ended.retain(|(o, ..), _| o != peer);
         let gone: Vec<u64> = self
             .refreshes
             .flights
@@ -336,7 +406,7 @@ impl Hub {
             .map(|(id, _)| *id)
             .collect();
         for id in gone {
-            self.refresh_ended(out, id, false, now);
+            self.refresh_ended(out, id, (false, Some(now)), now);
         }
     }
 }

@@ -48,9 +48,38 @@ impl Hub {
         of.filter(near).map(|a| a.name.as_str()).next()
     }
 
-    /// The owner registrations `lost` of the peer `name` ended with its connection. A
-    /// registration with `load` keeps its paths closed. A registration of a group that
-    /// has another peer does not: that peer takes over.
+    /// The paths of the lost owners of `datastore`.
+    pub(super) fn away_paths(&self, datastore: &str) -> Vec<Vec<path::Seg>> {
+        let of = self.away.iter().filter(|a| a.datastore == datastore);
+        of.flat_map(|a| a.paths.iter().cloned()).collect()
+    }
+
+    /// `f` gives the data `given`. If the same program has a lost path with data in it, the
+    /// path is of `f` now. Without data there, another registration of the program can
+    /// still come.
+    pub(super) fn gives_away(&mut self, f: &load::Giver, given: &crate::Node) {
+        let name = self.dir.get(&f.peer).map(|r| r.name.as_str());
+        let reg = self.owner_regs.registered(&f.peer, f.reg);
+        let group = reg.and_then(|r| r.group.as_deref());
+        let schema = self
+            .stores
+            .get(&f.datastore)
+            .and_then(|s| s.schema_shared());
+        let has = |p: &Vec<path::Seg>| !nodes::near(schema.as_deref(), given, p, &[]).is_empty();
+        let before = self.away.len();
+        self.away.retain(|a| {
+            let same =
+                Some(a.name.as_str()) == name || (group.is_some() && a.group.as_deref() == group);
+            !(a.datastore == f.datastore && same && a.paths.iter().any(has))
+        });
+        if self.away.len() < before {
+            self.save_owners(&f.datastore);
+        }
+    }
+
+    /// The owner registrations `lost` of the peer `name` ended with its connection. Each
+    /// of them keeps its paths closed. A registration of a group that has another peer does
+    /// not: that peer takes over.
     pub(super) fn went_away(&mut self, name: &str, lost: &[OwnerReg]) {
         for c in lost {
             let group = c.group.as_ref();
@@ -93,7 +122,7 @@ impl Hub {
     }
 
     /// Write the list of the owners of `datastore`, if the datastore has saved data: the
-    /// registrations with `load` of now, and those of the lost owners.
+    /// owner registrations of now, and those of the lost owners.
     pub(super) fn save_owners(&mut self, datastore: &str) {
         let Some(file) = self.owners_dir(datastore) else {
             return;

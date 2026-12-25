@@ -1,4 +1,4 @@
-# IPC design: a hub with providers and consumers
+# IPC design: a hub with owners and subscribers
 
 Status: the first hub is built. The "Structure" section is the core of the IPC and describes
 the code. Parts of later sections are design only, and "Remaining work" says which. The design
@@ -9,16 +9,16 @@ Items marked **my call** were proposed by the writer, not decided by the owner.
 
 One channel between processes that carries state (data that stays), events (data that does
 not) and commands (requests with answers). A central **hub** holds the merged state. Peers
-connect to it as **providers** (they own data), **consumers** (they read it) or both.
+connect to it as **owners** (they own data), **subscribers** (they read it) or both.
 
 ## Requirements
 
 | # | Requirement |
 |---|---|
-| R1 | The hub holds the merged state of everything its providers publish. |
-| R2 | A provider registers as the owner of a path and owns the data there. The registration has a datastore, a path, a priority and an `on_lost` option. |
+| R1 | The hub holds the merged state of everything its owners publish. |
+| R2 | A peer registers as the owner of a path and owns the data there. The registration has a datastore, a path, a priority and an `on_lost` option. |
 | R3 | The paths of owners may overlap and nest. |
-| R4 | A consumer registers as a subscriber of a path. The hub selects the data below the path. |
+| R4 | A peer registers as a subscriber of a path. The hub selects the data below the path. |
 | R5 | Request/response with an acknowledgement, as a synchronous and an asynchronous API. |
 | R6 | Stateless messaging (nothing is stored) is possible. |
 | R7 | The same channel carries commands, status and other information. |
@@ -32,14 +32,14 @@ connect to it as **providers** (they own data), **consumers** (they read it) or 
 |---|---|
 | **Hub** | The central process. Holds the merged state, routes messages, enforces ownership. (Other names considered: switch, bridge, broker, bus, router. Hub is neutral: it stores and routes.) |
 | **Peer** | One connection to the hub. |
-| **Provider** | A name for a peer that registers as the owner of paths. It is not a field of the protocol. |
-| **Consumer** | A name for a peer that registers as a subscriber, reads, or calls owners. It is not a field of the protocol. A peer can be the two. |
+| **Owner** | A peer that registers with the role `owner` at a path. |
+| **Subscriber** | A peer that registers with the role `subscriber` at a path. A peer can be the two. A peer without a role can read, write and call. |
 | **Datastore** | A named store of data that the hub owns. It has an optional schema. Requests address a datastore and a path. See [datastores.md](datastores.md). |
 | **Registration** | What a peer does at a path: `(datastore, path, roles)` and options. The operation `register` makes it, and it has a number, `reg` ("Registrations"). |
 | **Owner** | A registration with the role `owner`, and the peer that has it. The peer writes the data at the path and below it. |
-| **Provider ID** | The id of the peer that owns a path. |
+| **Owner ID** | The id of the peer that owns a path. |
 | **Priority** | Number that gives the order of `apply` between the owners that one change goes to. The higher value comes first. |
-| **Merged state** | What the hub holds per datastore: the union of all providers' data. |
+| **Merged state** | What the hub holds per datastore: the union of all owners' data. |
 | **Subscription** | A registration with the role `subscriber`: a path (with wildcards) and options. Its peer is a **subscriber**. |
 | **Liveliness** | How the hub knows a peer is alive; see below. |
 
@@ -136,12 +136,11 @@ a lock or the registration of an owner ends.
 
 | Group | `op` | What it does |
 |---|---|---|
-| read | `get`, `list_peers` | read content |
+| read | `get`, `list_peers` | read content. The hub also sends `get` to an owner, to ask for its data ([owner-load-design.md](owner-load-design.md), "The request"). |
 | write | `edit` | change the stored content |
 | candidate | `commit`, `discard`, `validate` | apply or drop the candidate, or check a datastore |
 | lock | `lock`, `unlock` | keep the other peers from changing a datastore (RFC 6241 §7.5, §7.6) |
 | registration | `register`, `unregister` | tell what the peer does at a path: it owns the path, it watches the content, or both ("Registrations"). No content changes, but `unregister` of an owner follows `on_lost`. |
-| refresh | `refresh` | the hub asks an owner for fresh data before it answers a `get` ([pull-read-design.md](pull-read-design.md)). Only the hub sends it. |
 | change | `check`, `apply` | the hub asks the owners of a path to examine a change or to apply it, before the datastore has it ("A change that the owners apply"). Only the hub sends them. |
 | library | `get_library`, `get_module` | give the YANG modules of the schemas of the hub, and their texts ([yang-library-design.md](yang-library-design.md)) |
 | delivery | `event`, `call`, `cancel` | `event` tells the subscribers that something happened, and the hub does not store it. `call` asks the owner to do something and returns its result, as a YANG `rpc` or `action` does (RFC 7950 §7.14, §7.15). With a schema, the hub checks both ([call-event-design.md](call-event-design.md)). |
@@ -149,6 +148,7 @@ a lock or the registration of an owner ends.
 | `op` | Parameters | `id` | Answer from | Datastore |
 |---|---|---|---|---|
 | `get` | `datastore`, `path`, `timeout_ms`, `content` | needed | hub | both |
+| `get` of the hub | `datastore`, `reg`, `paths`, `timeout_ms`, `initial` | needed | the owner, to the hub | both |
 | `list_peers` | `name` | needed | hub | no datastore |
 | `get_library` | none | needed | hub | no datastore |
 | `get_module` | `name`, `revision` | needed | hub | no datastore |
@@ -158,7 +158,6 @@ a lock or the registration of an owner ends.
 | `event` | `datastore`, `path`, `payload` | optional | hub | both |
 | `call` | `datastore`, `path`, `payload`, `timeout_ms`, `reg` | needed | owner of the path | both |
 | `cancel` | `target` (the `id` of the call) | not used | none | both |
-| `refresh` | `datastore`, `path`, `timeout_ms`, `reg` | needed | owner of the path, to the hub | both |
 | `lock`, `unlock` | `datastore` | needed | hub | both |
 | `check`, `apply` | `datastore`, `reg`, `timeout_ms`, `changes`, `back` | needed | owner of the path, to the hub | both |
 | `commit` | `datastore`, `timeout_ms` | needed | hub | a candidate |
@@ -353,7 +352,7 @@ reg: 7                 # chosen by the peer, unique on its connection
 datastore: main
 path: /interfaces
 roles: [owner, subscriber]
-handles: [call, refresh]
+handles: [call]
 priority: 10
 ```
 
@@ -362,10 +361,10 @@ priority: 10
 | `reg` | a number | all | the number of the registration. Each notification of it has this number, and `unregister` takes it. |
 | `path`, `paths` | a path, or a list of paths | all | `path` is the short form of `paths` with one path. A request has one of the two. A subscriber gets the content and the changes of each path. For an owner, see below. |
 | `roles` | `subscriber`, `owner`, or the two | all | what the peer does at the path |
-| `handles` | a list of `call`, `refresh`, `check` | `owner` | the requests that the owner answers if it names them. Each owner answers `load` and `apply` ([owner-load-design.md](owner-load-design.md)). |
+| `handles` | a list of `call`, `check` | `owner` | the requests that the owner answers if it names them. Each owner answers `get` and `apply` ([owner-load-design.md](owner-load-design.md)). |
 | `priority` | a number, default 0 | `owner` | the order of `apply`: the higher value is first, and for an owner that only removes nodes the lower value is first ([write-rule-design.md](write-rule-design.md)). It does not choose the owner. |
 | `on_lost` | a list with `stale` (default), `remove` or `keep` | `owner` | what the hub does with the data when the owner is lost |
-| `refresh_ms` | 1 or more | `owner` with `refresh`, which must give it | "Reading without a subscription" |
+| `refresh_ms` | 1 or more | `owner` | the hub asks the owner for fresh data at a `get` of a peer, at most once in this time ("Reading once: `get`") |
 | `group` | a name that is not empty | `owner` | the peers with the same `group` are copies of one program ([write-rule-design.md](write-rule-design.md)) |
 | `initial` | `true` (default), `false` | `subscriber` | send the content of now first |
 | `tags` | `true`, `false` | `subscriber` | [local-data-design.md](local-data-design.md) |
@@ -395,8 +394,8 @@ priority: 10
   answers `check` and `apply` ([write-rule-design.md](write-rule-design.md), "The rule").
 - Without `owner`, the path can be a pattern.
 - A registration with the two roles owns the path and gets the changes at it.
-- A `get` asks only an owner with `refresh` in `handles` for fresh data.
-- In a `call` or a `refresh` to an owner, the hub writes `reg`: the registration of that owner.
+- A `get` asks only an owner with `refresh_ms` for fresh data.
+- In a `call` to an owner, the hub writes `reg`: the registration of that owner.
   The hub does not use a `reg` that a requester writes.
 - `unregister` with `reg` ends the registration. For an owner, the hub follows `on_lost`.
 - A peer can have more than one registration. It can own a path only once.
@@ -410,8 +409,7 @@ answers `bad_value` to a `register` in these cases:
   the schema does not have.
 - A path of a subscriber that is not a pattern, or that the schema does not have.
 - `handles`, `priority`, `on_lost` or `refresh_ms` without `owner`.
-- `refresh_ms` without `refresh` in `handles`, `refresh` in `handles` without `refresh_ms`, or
-  `refresh_ms: 0`.
+- `refresh_ms: 0`.
 - `refuse` in `on_lost`. It is not built ([register-design.md](register-design.md)).
 
 One path can have the owner registrations of more than one group. With `call` in `handles`,
@@ -564,11 +562,10 @@ keeps ([transaction-design.md](transaction-design.md), "One tree for an owner").
 `Registration::more_paths` gives the paths after the first one. The program answers with
 `Peer::respond` or `Peer::respond_error`.
 
-`ypeer apply PATH... COMMAND [--check COMMAND]` runs a command for each request. The last
-argument is the command, and each argument before it is a path. The input of the command is a
-YAML list with `op`, `path`, `old` and `new` for each difference, without tags. With
-`--load COMMAND`, the owner answers a `load` of the hub with the output of that command
-([owner-load-design.md](owner-load-design.md)).
+`ypeer own PATH... [--check COMMAND] [--apply COMMAND]` runs a command for each request. The
+input of the command is a YAML list with `op`, `path`, `old` and `new` for each difference,
+without tags. With `--get COMMAND`, the owner answers a `get` of the hub with the output of
+that command ([owner-load-design.md](owner-load-design.md)).
 
 ## Ownership
 
@@ -590,7 +587,7 @@ YAML list with `op`, `path`, `old` and `new` for each difference, without tags. 
 
 ### Liveliness
 
-Liveliness answers "is this provider still there?". The hub learns it in two ways:
+Liveliness answers "is this owner still there?". The hub learns it in two ways:
 
 1. **The connection:** a closed or broken socket means the peer is gone at once.
 2. **A lease:** each peer sends a heartbeat (or any message) within a *lease duration* it
@@ -610,31 +607,31 @@ Lease rules (my call, 2026-12-11):
 
 **One clock.** Only the hub judges liveliness: a peer is alive while its connection is open
 and the hub has received some message from it within the lease (any message counts as a
-heartbeat; a peer with nothing to send sends a `ping`). All consumers therefore see
+heartbeat; a peer with nothing to send sends a `ping`). All subscribers therefore see
 the same owner at the same time. (My call, after the comparison with DDS below: in DDS each
 reader decides with the writer's `lease_duration`, the specification was ambiguous about it
 (OMG issue DDS15-332), and readers can disagree for a moment.)
 
 When a peer is lost, each of its owner registrations is **released**: the next peer of its
 group takes over, and if there is none the path has no owner. What happens to the data the
-lost provider wrote is the option `on_lost` of the registration: `remove` (delete it, subscribers see
+lost owner wrote is the option `on_lost` of the registration: `remove` (delete it, subscribers see
 deletes), `stale` (keep it and mark it as stale) or `keep` (keep it, as today). Default
-`stale`. (The default is my call.) A consumer learns of a mark in three ways: the message `stale` when
+`stale`. (The default is my call.) A subscriber learns of a mark in three ways: the message `stale` when
 the owner is lost, the message `stale` after the initial content of a new subscription (before
 `synced`), and the field `stale` in the reply to `get`.
 Zenoh does the equivalent with liveliness tokens that turn into a Delete when dropped.
 
 ## Subscriptions
 
-- A consumer registers with the role `subscriber` at `(datastore, path pattern)`. The hub
+- A peer registers with the role `subscriber` at `(datastore, path pattern)`. The hub
   filters: only changes under
   the pattern are sent. (Decided.)
-- With the registration a consumer may ask for the current content first, followed by a marker that
+- With the registration a subscriber may ask for the current content first, followed by a marker that
   says the content is complete, then changes; or changes only. (Modeled on gNMI's
   `sync_response` and `updates_only`; gNMI was read from vendor documentation only.)
 - Pattern syntax (my call, 2026-12-11): an absolute path whose segments may be `*` (exactly one
   segment) or `**` (zero or more segments), as in Zenoh key expressions; `/**` is everything.
-  A predicate names one entry ("Paths"). No filter on a value and no XPath function: a consumer
+  A predicate names one entry ("Paths"). No filter on a value and no XPath function: a subscriber
   who needs a filter registers with `**` and filters itself. A pattern that is not an absolute
   path is answered with `bad_value`. The hub matches by comparing segments only.
   A run of `**` segments is one `**`. A pattern has 64 levels at the most, because a message
@@ -666,7 +663,7 @@ A path of the hub is `/` and the levels of the data tree. A list entry is `eth[n
 
 (Owner's direction, 2026-12-12.) The operation `get` reads the content at one path without a
 subscription. The hub answers from its datastore, and any peer may read. If an owner at, above
-or below the path handles `refresh`, the hub first asks its owner for fresh data
+or below the path has `refresh_ms`, the hub first asks it for fresh data
 ([pull-read-design.md](pull-read-design.md)).
 
 - The path has no wildcard (`bad_value`). An unknown datastore is `bad_value`.
@@ -674,17 +671,17 @@ or below the path handles `refresh`, the hub first asks its owner for fresh data
   waits for the owners.
 - `unrefreshed` in the `reply` lists the paths whose owner did not give fresh data: it refused,
   it did not answer in time, or it was lost. The content at these paths is from before.
-- `refresh_ms` of a `register` (1 or more, else `bad_value`) is the shortest time between two
-  refreshes of the owner. It needs `refresh` in `handles`, and an owner with `refresh` must give
-  it. The hub uses at least its own setting `refresh_min_ms` (100,
-  `yhub --refresh-min`).
-- The hub sends `refresh` to the owner with the path and the time that is left. The owner
-  writes the data with `edit`, then answers with a `reply` to the hub. A peer that sends
-  `refresh` to the hub gets `bad_request`. The hub sends `cancel` when the time is over.
+- `refresh_ms` of a `register` (1 or more, else `bad_value`) makes the hub ask the owner at a
+  `get`. It is the shortest time between two requests. The hub uses at least its own setting
+  `refresh_min_ms` (100, `yhub --refresh-min`).
+- The hub sends a `get` to the owner with `reg`, `paths` and the time that is left. The owner
+  answers with its data ([owner-load-design.md](owner-load-design.md), "The request"). A peer
+  that sends a `get` with `reg`, `paths` or `initial` to the hub gets `bad_request`. The hub
+  sends `cancel` when the time is over.
 - The hub runs on one thread, so the answer is the content of one moment.
 - The `reply` has no `payload` if there is nothing at the path (`status` is still `ok`).
 - `stale` in the `reply` lists the stale marks at, below or above the path. A mark means the
-  data at and below it belongs to a provider that is gone, or was loaded with
+  data at and below it belongs to an owner that is gone, or was loaded with
   `restore=stale`.
 - An answer that is larger than `max_frame` is `bad_value`. Read a smaller part.
 
@@ -744,7 +741,7 @@ a `call`, before the `reply`. It would never replace the `reply`. (Open: whether
   `from` are different requests.
 
 ```yaml
-# consumer A -> hub          # hub -> owner P              # owner P -> hub        # hub -> consumer A
+# subscriber A -> hub          # hub -> owner P              # owner P -> hub        # hub -> subscriber A
 type: request                type: request                 type: reply             type: reply
 id: 7                        id: 7                         to: A.4321              id: 7
 op: call                     from: A.4321   # by the hub   id: 7                   status: ok
@@ -961,7 +958,7 @@ and payload use one syntax. Rules (my call; checked against `yaml-rust2`, see be
     2026-12-15). In a datastore without a
     schema, a sequence with the tag of a list becomes a list: its entries merge by their
     keys. Without the tag it is a plain sequence, and a merge adds entries to it. The
-    reply to a `load` can have these tags too ([owner-load-design.md](owner-load-design.md)).
+    reply of an owner to a `get` of the hub can have these tags too ([owner-load-design.md](owner-load-design.md)).
     A subscription with `tags: false` gets the payload without them;
   - `old` and `new` of a `check` and of an `apply` have the three tags ("A change that the
     owners apply"). Only the hub sends the tag `!ydb!presence`, and only a peer reads it;
@@ -1207,7 +1204,7 @@ specifications (which are not in `docs/standards/`):
 | NATS slow-consumer handling (`max_pending`, `write_deadline`) | a limit on a peer's send queue, the peer is disconnected when it is exceeded (see Backpressure) |
 | the original libydb (`docs/original-libydb.md`, section 1) | confirmation of requests only, wait events with parent and child counting for `sync` to many remotes, a latency allowance on relayed time outs |
 | DDS-RPC, vendor Requester/Replier | request identity and correlation; time outs on the requester (see "Comparison with DDS") |
-| Zenoh key expressions, queryables, liveliness tokens | `*`/`**` patterns; request/reply; "provider gone" as a Delete |
+| Zenoh key expressions, queryables, liveliness tokens | `*`/`**` patterns; request/reply; "owner gone" as a Delete |
 | gNMI Subscribe (`sync_response`, `updates_only`, ON_CHANGE) | initial content, completeness marker, changes only |
 | MQTT retained messages | the State/Event split: the last value stays, the rest does not |
 | OVSDB `monitor` (RFC 7047) | initial content plus update notifications with conditions |
@@ -1217,13 +1214,13 @@ specifications (which are not in `docs/standards/`):
 
 | Decision | Who |
 |---|---|
-| Hub holds merged state; providers own paths; consumers watch paths | owner |
+| Hub holds merged state; owners write paths; subscribers watch paths | owner |
 | The owner with the longest prefix wins | owner |
 | Owners of the same path allowed for the peers of one group. The first peer is active. | owner (2026-12-23) |
 | Owners of more than one group at the same path. Each owner whose path has a node gets its change. | owner (2026-12-24) |
 | Write by a non-owner is optional: `reject` or `ignore` | owner (default `reject`: my call) |
 | `back2back` and `end2end` as an option on the acknowledgement | owner (`none` and the exact meaning for State writes: my call) |
-| Consumers do not write; they send requests to the owner; one peer may be both roles | owner |
+| Subscribers do not write; they send requests to the owner; one peer may be both roles | owner |
 | Hub owns several datastores (write mode, optional schema) | owner |
 | Hub redundancy is a goal | owner (design open) |
 | Request/response matches 1:1: one terminal reply per `id`, guaranteed by the hub | owner (2026-12-11); the rules under "Requests, answers and acknowledgements" are my calls |
@@ -1249,7 +1246,7 @@ specifications (which are not in `docs/standards/`):
 | Layers: transport, session, message (`request`, `reply`, `notify`), operation (`op`), content. No message kinds State, Event, Request/Response | owner, 2026-12-12 |
 | Write permission `owner` or `any` | owner, 2026-12-12 |
 | One operation `edit` changes content in all datastores | owner's question, 2026-12-12; the form is my call |
-| Term names (hub, peer, provider, consumer, priority, liveliness) | owner, DDS style |
+| Term names (hub, peer, owner, subscriber, priority, liveliness) | owner, DDS style |
 | `register` with the roles `subscriber` and `owner` replaces `claim` and `subscribe` ([register-design.md](register-design.md)) | owner, 2026-12-22 |
 
 ## Remaining work
@@ -1292,7 +1289,7 @@ specifications (which are not in `docs/standards/`):
   way keep a mark ([persist-design.md](persist-design.md)). A new subscription with `initial` gets a `stale` message for
   each mark that concerns it, after the content and before `synced`. No message says that a
   mark is gone: the new `change` says it. `on_lost: remove` deletes the subtree and
-  puts back what other providers own below it (subscribers see a delete, then those writes).
+  puts back what other owners own below it (subscribers see a delete, then those writes).
 - **`ack: end2end`** behaves as `back2back`: the hub applies and queues in one step.
 - **Calls:** as designed (`from` set by the hub, the checks, `busy` at 1024, default 5000
   ms, limit 60000 ms, `timeout`, `owner_lost`, `cancel` to the owner when the requester is
@@ -1317,7 +1314,7 @@ specifications (which are not in `docs/standards/`):
   the others while it is applied. [hub-threads-design.md](hub-threads-design.md) has the
   measurements and the options in work.
 - **Not done:** hub-to-hub, redundancy, authorization (`unauthorized` is never sent; every
-  provider may own any path), a write deadline for slow readers, the call that does not block (R5).
+  owner may own any path), a write deadline for slow readers, the call that does not block (R5).
 - **Paths that are one node and compare as two:** a leaf-list value `[.=v]` and its position,
   an entry of a list with several keys and its internal key, and two texts of one typed value
   (`07` and `7`).

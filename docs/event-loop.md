@@ -97,10 +97,10 @@ event of the request ([callback-design.md](callback-design.md)):
 | 3. When the fd is readable | `ydbx_serve(peer, max, NULL)` | `peer.serve(max)` |
 
 - The function of a registration also gets its change, event, stale, synced and owner
-  events. The function of an owner also gets the call, refresh and cancelled events at its
+  events. The function of an owner also gets the call, get, check, apply and cancelled events at its
   path.
 - `max` is the most events in one call (0: all). The fd stays readable for the rest.
-- A call or a refresh that no function gets is answered with `no_handler`
+- A call or another request of the hub that no function gets is answered with `no_handler`
   ([errors.md](errors.md)).
 - A program uses `ydbx_serve` or `ydbx_poll`, not both.
 
@@ -156,7 +156,7 @@ Other loops take the same fd. These calls are not built or tested in this reposi
 | Language | What the application does |
 |---|---|
 | C++ | the same as C: `peer.fd()`, `peer.start(request)`, `peer.poll()`. A reply is an event of `Kind::Reply`. Or callbacks: `peer.start(request, lambda)` and `peer.serve()` (see "Callbacks") |
-| Python | `loop.add_reader(peer.fileno(), ...)`, `peer.start(...)`, `peer.poll()`. An example that makes `await` from it is [`asyncio_consumer.py`](../ydbx/python/examples/asyncio_consumer.py) |
+| Python | `loop.add_reader(peer.fileno(), ...)`, `peer.start(...)`, `peer.poll()`. An example that makes `await` from it is [`asyncio_subscriber.py`](../ydbx/python/examples/asyncio_subscriber.py) |
 | Rust | `Peer::fd`, `Peer::start`, `Peer::poll` of the `ydb` crate. ydb-netconf tests the peer in a tokio loop with `AsyncFd` ([peer_tokio.rs](https://github.com/neoul/ydb-netconf/blob/main/server/tests/peer_tokio.rs)). `Peer` has no `AsFd`, so that test needs `unsafe` code. mio is not tested |
 | Go | no fd. A goroutine of the package has the loop. `Start` gives a channel for the reply, and `Events` gives the rest. Use them in `select` |
 | Node | no fd. A thread of the package has the loop. Each method gives a `Promise`, `events()` gives the rest, and an `AbortSignal` cancels a call |

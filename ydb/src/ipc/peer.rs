@@ -156,6 +156,36 @@ pub struct RegistrationSummary {
     pub handles: Vec<Handle>,
     /// The priority of the owner. 0 without the role owner.
     pub priority: i64,
+    /// The shortest time between two requests for fresh data ([`Registration::refresh`]).
+    pub refresh: Option<Duration>,
+}
+
+/// The hub asks an owner for its data of now ([`Incoming::Get`]). Answer it with
+/// [`Peer::respond_get`] or [`Peer::respond_get_error`] (docs/owner-load-design.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingGet {
+    /// Who asks: the id of the hub.
+    pub from: String,
+    /// The id of the request.
+    pub id: u64,
+    /// The registration of the peer.
+    pub reg: u64,
+    /// The datastore of the registration.
+    pub datastore: String,
+    /// Where the hub wants the data. For the first request, the paths of the registration.
+    pub paths: Vec<String>,
+    /// Time left, as the hub counts it.
+    pub timeout_ms: u64,
+    /// The first request of the registration. Without it, another peer reads the path. For
+    /// both, the hub takes the configuration and the state, and the data at the paths that
+    /// the answer does not have goes away.
+    pub initial: bool,
+    /// The data that the peer held at the paths of the registration when it connected
+    /// again, with the writes of the time without a connection: one tree from the root as
+    /// YAML, with the tags of its lists. Only the first request after that has it, and only
+    /// if a local subscription holds the paths (docs/reconnect-design.md). A program that
+    /// has no other record of its data gives it back.
+    pub held: Option<String>,
 }
 
 /// A request to answer with [`Peer::respond`] or [`Peer::respond_error`].
@@ -260,7 +290,7 @@ pub enum Incoming {
         /// The payload as YAML.
         yaml: Option<String>,
     },
-    /// The data at and below `path` belongs to a provider that is gone.
+    /// The data at and below `path` belongs to an owner that is gone.
     Stale {
         /// The registration.
         reg: u64,
@@ -287,32 +317,24 @@ pub enum Incoming {
     },
     /// A call to answer with [`Peer::respond`] or [`Peer::respond_error`].
     Call(IncomingCall),
-    /// The hub asks for fresh data at `path`, because a peer reads it. Write the data, then
-    /// answer with [`Peer::respond`] (no payload) or [`Peer::respond_error`]. Only an owner
-    /// with [`Handle::Refresh`] gets it (docs/pull-read-design.md).
-    Refresh(IncomingCall),
-    /// The hub asks the owner for all its data at the paths of the registration. Answer
-    /// with [`Peer::respond`] and one tree from the root as YAML, or without a payload if
-    /// the owner has no data. The data replaces what the hub has at the paths. Each owner
-    /// registration gets it, and its paths are closed for the other peers until the hub
-    /// has the answer (docs/owner-load-design.md).
-    ///
-    /// After the peer connected again, `payload` has the data that the peer held at the
-    /// paths before the loss, with the writes of the time without a connection: one tree
-    /// from the root, with the tags of its lists. A program that has no other record of
-    /// its data gives it back. A local subscription must hold the paths
-    /// (docs/reconnect-design.md).
-    Load(IncomingCall),
-    /// The result of an [`Incoming::Load`] in the hub.
+    /// The hub asks the owner for its data of now: after the registration, and with
+    /// [`Registration::refresh`] when a peer reads. Answer with [`Peer::respond_get`] or
+    /// [`Peer::respond_get_error`]. Each owner registration gets the first one, and its
+    /// paths are closed for the other peers until the hub has the answer
+    /// (docs/owner-load-design.md).
+    Get(IncomingGet),
+    /// What the hub did with the answer to the first [`Incoming::Get`] of a registration.
+    /// For a later one, the owner gets it only if the hub refuses the data.
     Loaded {
         /// The registration.
         reg: u64,
         /// The datastore of the registration.
         datastore: String,
-        /// The code and the message of the error, if the hub did not take the data. Then
-        /// the paths of the registration stay closed for a change of another peer.
+        /// The code and the message of the error, if the hub did not take the data. After
+        /// the first request, the paths of the registration then stay closed for a change
+        /// of another peer.
         error: Option<(String, String)>,
-        /// What the check of the whole datastore found after the load. The hub has the
+        /// What the check of the whole datastore found after the change. The hub has the
         /// data.
         warnings: Vec<String>,
     },
@@ -375,9 +397,6 @@ pub struct RestoreFailure {
 pub enum Handle {
     /// A `call` at the path or below it: the peer gets [`Incoming::Call`].
     Call,
-    /// A request for fresh data before a `get`: the peer gets [`Incoming::Refresh`]
-    /// (docs/pull-read-design.md).
-    Refresh,
     /// A change at the path or below it, before the datastore has it: the peer gets
     /// [`Incoming::Check`] and says if the change is good (docs/transaction-design.md).
     Check,
@@ -403,9 +422,10 @@ pub struct Registration {
     pub priority: i64,
     /// What the hub does with the data when the owner is lost.
     pub on_lost: OnLost,
-    /// With [`Handle::Refresh`]: a `get` asks the owner for fresh data at most once in
-    /// this time. An owner with [`Handle::Refresh`] must give it. The hub uses at least its
-    /// own shortest time (100 ms).
+    /// When a peer reads the path, the hub asks the owner for fresh data with
+    /// [`Incoming::Get`], at most once in this time. The hub uses at least its own shortest
+    /// time (100 ms). `None`: the hub asks only after the registration
+    /// (docs/pull-read-design.md).
     pub refresh: Option<Duration>,
     /// The subscriber gets the current content first, then [`Incoming::Synced`].
     pub initial: bool,
@@ -673,7 +693,6 @@ impl RegRecord {
         roles.extend(r.owner.then_some(op::Role::Owner));
         let handle = |h: &Handle| match h {
             Handle::Call => op::Handle::Call,
-            Handle::Refresh => op::Handle::Refresh,
             Handle::Check => op::Handle::Check,
         };
         let on_lost = match r.on_lost {
@@ -769,7 +788,7 @@ pub struct EditOptions {
 pub struct Content {
     /// The content as YAML; `None` if there is nothing at the path.
     pub yaml: Option<String>,
-    /// The paths whose data belongs to a provider that is gone, at, above or below the
+    /// The paths whose data belongs to an owner that is gone, at, above or below the
     /// path that was read.
     pub stale: Vec<String>,
     /// The version of the datastore. It changes when the configuration changes. Give it
@@ -870,7 +889,7 @@ pub struct Peer {
     /// them with [`Incoming::RestoreFailed`].
     failures: Vec<RestoreFailure>,
     /// The data that the peer held at the paths of an owner registration before it
-    /// registered again, for the `load` of that registration: its number and the data
+    /// registered again, for the first `get` of that registration: its number and the data
     /// (docs/owner-load-design.md).
     held: Vec<(u64, String)>,
     /// The calls that the program did not answer yet: the caller and its request id.
@@ -1127,7 +1146,7 @@ impl Peer {
         let mut sent = true;
         let regs = self.regs.clone();
         // The data that the peer holds, before a registration gets the content of the hub.
-        // The program gets it with the `load` of the registration.
+        // The program gets it with the first `get` of the registration.
         self.held.clear();
         for c in regs.iter().filter(|c| c.r.owner) {
             let mut paths = vec![c.path.as_str()];
@@ -1483,49 +1502,26 @@ impl Peer {
                 id: Some(id),
                 from,
                 op:
-                    Operation::Refresh {
+                    Operation::OwnerGet {
                         reg,
                         datastore,
-                        path,
+                        paths,
                         timeout_ms,
-                    },
-            } => Incoming::Refresh(IncomingCall {
-                from: {
-                    self.calls.push((from.clone().unwrap_or_default(), id));
-                    from.unwrap_or_default()
-                },
-                id,
-                reg: reg.unwrap_or(0),
-                datastore,
-                path,
-                timeout_ms,
-                payload: None,
-            }),
-            Message::Request {
-                id: Some(id),
-                from,
-                op:
-                    Operation::Load {
-                        reg,
-                        datastore,
-                        timeout_ms,
-                        ..
+                        initial,
                     },
             } => {
                 let from = from.unwrap_or_default();
                 self.calls.push((from.clone(), id));
-                let reg = reg.unwrap_or(0);
-                let registered = self.regs.iter().find(|r| r.reg == reg);
-                let held = self.held.iter().position(|h| h.0 == reg);
-                let held = held.map(|at| self.held.remove(at).1);
-                Incoming::Load(IncomingCall {
+                let held = self.held.iter().position(|h| initial && h.0 == reg);
+                Incoming::Get(IncomingGet {
                     from,
                     id,
                     reg,
                     datastore,
-                    path: registered.map(|r| r.path.clone()).unwrap_or_default(),
+                    paths,
                     timeout_ms,
-                    payload: held,
+                    initial,
+                    held: held.map(|at| self.held.remove(at).1),
                 })
             }
             Message::Request {
@@ -2075,7 +2071,7 @@ impl Peer {
 
     /// The content at `path` now, read once with the operation `get`. The answer also
     /// names the stale paths that touch it. If an owner wants it, the hub first asks it for
-    /// fresh data and waits up to 5 s ([`Handle::Refresh`]).
+    /// fresh data and waits up to 5 s ([`Registration::refresh`]).
     pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
         self.get_request(datastore, path, None, Nodes::All)
     }
@@ -2208,20 +2204,20 @@ impl Peer {
 
     fn answer_call(
         &mut self,
-        call: &IncomingCall,
+        from: &str,
+        id: u64,
         result: std::result::Result<Option<Value>, (Code, String)>,
     ) -> Result<()> {
         if self.offline() {
             return Err(Error::NotConnected("the connection is lost".into()));
         }
-        self.calls.retain(|c| !(c.0 == call.from && c.1 == call.id));
-        self.asked
-            .retain(|a| !(a.from == call.from && a.id == call.id));
+        self.calls.retain(|c| !(c.0 == from && c.1 == id));
+        self.asked.retain(|a| !(a.from == from && a.id == id));
         self.send(&Message::Reply {
-            to: Some(call.from.clone()),
+            to: Some(from.to_owned()),
             reply: Reply {
                 version: None,
-                id: call.id,
+                id,
                 result,
                 stale: Vec::new(),
                 detail: None,
@@ -2260,16 +2256,40 @@ impl Peer {
 
     /// Answer a call.
     pub fn respond(&mut self, call: &IncomingCall, yaml: Option<&str>) -> Result<()> {
-        // the data of a `load` can have the tags of its lists
         let payload = yaml.map(edit_value_of).transpose()?;
-        self.answer_call(call, Ok(payload))
+        self.answer_call(&call.from, call.id, Ok(payload))
+    }
+
+    /// Answer the `get` of the hub with the data of now at its paths: one tree from the
+    /// root as YAML. `None` is no data. The tree can have the tags of its lists. What the
+    /// tree does not have at the paths goes away in the datastore. An error keeps the data
+    /// of the datastore ([`Peer::respond_get_error`]).
+    pub fn respond_get(&mut self, get: &IncomingGet, data: Option<&str>) -> Result<()> {
+        let payload = data.map(edit_value_of).transpose()?;
+        self.answer_call(&get.from, get.id, Ok(payload))
+    }
+
+    /// Answer the `get` of the hub with an error (`denied`, `invalid`, ...).
+    pub fn respond_get_error(
+        &mut self,
+        get: &IncomingGet,
+        code: &str,
+        message: &str,
+    ) -> Result<()> {
+        self.answer_call(
+            &get.from,
+            get.id,
+            Err((error_code(code)?, message.to_owned())),
+        )
     }
 
     /// Answer a call with an error (`denied`, `invalid`, ...).
     pub fn respond_error(&mut self, call: &IncomingCall, code: &str, message: &str) -> Result<()> {
-        let code = Code::parse(code)
-            .ok_or_else(|| Error::InvalidValue(format!("unknown error code `{code}`")))?;
-        self.answer_call(call, Err((code, message.to_owned())))
+        self.answer_call(
+            &call.from,
+            call.id,
+            Err((error_code(code)?, message.to_owned())),
+        )
     }
 
     /// The YANG library of the hub: its schemas, their modules and its datastores
@@ -2637,6 +2657,11 @@ fn summaries(payload: Option<Value>) -> std::result::Result<Vec<PeerSummary>, Re
         .collect())
 }
 
+/// The error code that a program gives as a text.
+fn error_code(code: &str) -> Result<Code> {
+    Code::parse(code).ok_or_else(|| Error::InvalidValue(format!("unknown error code `{code}`")))
+}
+
 fn registration_summary(v: &Value) -> RegistrationSummary {
     let texts = |k: &str| -> Vec<String> {
         let list = v.get(k).and_then(Value::as_list).unwrap_or(&[]);
@@ -2647,7 +2672,6 @@ fn registration_summary(v: &Value) -> RegistrationSummary {
     let roles = texts("roles");
     let handle = |h: &String| match h.as_str() {
         "call" => Some(Handle::Call),
-        "refresh" => Some(Handle::Refresh),
         "check" => Some(Handle::Check),
         _ => None,
     };
@@ -2659,6 +2683,7 @@ fn registration_summary(v: &Value) -> RegistrationSummary {
         owner: roles.iter().any(|r| r == "owner"),
         handles: texts("handles").iter().filter_map(handle).collect(),
         priority: number("priority").parse().unwrap_or(0),
+        refresh: number("refresh_ms").parse().ok().map(Duration::from_millis),
     }
 }
 

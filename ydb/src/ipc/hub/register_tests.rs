@@ -213,14 +213,8 @@ fn a_registration_that_breaks_a_rule_is_refused_and_changes_nothing() {
         with(reg(2, "/a", SUBSCRIBER), |f| f.refresh_ms = Some(5)),
         // not built yet (docs/register-design.md)
         with(reg(2, "/a", OWNER), |f| f.on_lost = vec![LostMark::Refuse]),
-        // `refresh_ms` is for an owner that handles `refresh`
-        with(reg(2, "/a", OWNER), |f| f.refresh_ms = Some(5)),
-        with(reg(2, "/a", OWNER), |f| {
-            f.handles = vec![Handle::Refresh];
-            f.refresh_ms = Some(0);
-        }),
-        // an owner that handles `refresh` states the interval
-        with(reg(2, "/a", OWNER), |f| f.handles = vec![Handle::Refresh]),
+        // the time between two requests is 1 or more
+        with(reg(2, "/a", OWNER), |f| f.refresh_ms = Some(0)),
     ];
     for op in bad {
         let text = format!("{op:?}");
@@ -279,7 +273,7 @@ fn a_call_goes_only_to_an_owner_that_handles_calls() {
 }
 
 #[test]
-fn a_get_asks_only_an_owner_that_handles_refresh() {
+fn a_get_asks_only_an_owner_with_refresh_ms() {
     let mut s = Sim::new();
     let (a, _) = s.join("a");
     let (c, _) = s.join("ui");
@@ -290,14 +284,12 @@ fn a_get_asks_only_an_owner_that_handles_refresh() {
         content: crate::ipc::op::Nodes::All,
     };
     let fresh = with(reg(1, "/with", OWNER), |f| {
-        f.handles = vec![Handle::Refresh];
         f.refresh_ms = Some(1000);
     });
     s.ask(a, Some(1), fresh);
     s.ack_ok(a, 1);
     // an interval below the shortest time of the hub is accepted
     let short = with(reg(2, "/short", OWNER), |f| {
-        f.handles = vec![Handle::Refresh];
         f.refresh_ms = Some(1);
     });
     s.ask(a, Some(2), short);
@@ -308,7 +300,7 @@ fn a_get_asks_only_an_owner_that_handles_refresh() {
         s.ask(c, Some(5), get(path));
         assert!(matches!(
             s.take(a),
-            Message::Request { op: Operation::Refresh { path: p, .. }, .. } if p == path
+            Message::Request { op: Operation::OwnerGet { paths, initial: false, .. }, .. } if paths == [path]
         ));
         s.none(c);
     }
@@ -380,12 +372,12 @@ fn the_old_operations_are_unknown() {
 }
 
 #[test]
-fn a_call_and_a_refresh_carry_the_registration_of_the_owner() {
+fn a_call_and_a_get_carry_the_registration_of_the_owner() {
     let mut s = Sim::new();
     let (a, _) = s.join("a");
     let (c, _) = s.join("ui");
     let both = with(reg(7, "/svc", OWNER), |f| {
-        f.handles = vec![Handle::Call, Handle::Refresh];
+        f.handles = vec![Handle::Call];
         f.refresh_ms = Some(1000);
     });
     s.ask(a, Some(1), both);
@@ -416,7 +408,7 @@ fn a_call_and_a_refresh_carry_the_registration_of_the_owner() {
     assert!(matches!(
         s.take(a),
         Message::Request {
-            op: Operation::Refresh { reg: Some(7), .. },
+            op: Operation::OwnerGet { reg: 7, .. },
             ..
         }
     ));
@@ -919,7 +911,7 @@ fn a_registration_that_is_refused_does_not_put_its_peer_in_the_group() {
     let (b, _) = s.join("b");
     let bad = with(reg(1, "/x", OWNER), |f| {
         f.group = Some("g".into());
-        (f.handles, f.refresh_ms) = (vec![Handle::Refresh], Some(0));
+        f.refresh_ms = Some(0);
     });
     s.ask(a, Some(1), bad);
     assert_eq!(s.ack_err(a, 1), Code::BadValue);

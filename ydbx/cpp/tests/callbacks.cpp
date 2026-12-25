@@ -13,7 +13,7 @@ using ydbx::RequestKind;
 
 // What a callback saw.
 struct Seen {
-    int replies = 0, changes = 0, synced = 0, calls = 0, refreshes = 0, cancelled = 0;
+    int replies = 0, changes = 0, synced = 0, calls = 0, gets = 0, loaded = 0, cancelled = 0;
     bool ok = false;
     std::string code, yaml, path;
     std::uint64_t id = 0;
@@ -42,12 +42,13 @@ static ydbx::Callback note(Seen &s) {
             break;
         case Kind::Synced: s.synced++; break;
         case Kind::Call:
-        case Kind::Refresh:
-            (e.kind == Kind::Call ? s.calls : s.refreshes)++;
+        case Kind::Get:
+            (e.kind == Kind::Call ? s.calls : s.gets)++;
             s.path = e.path;
             if (s.respond)
                 peer.respond(e, std::string("done: 1"));
             break;
+        case Kind::Loaded: s.loaded++; break;
         case Kind::Cancelled: s.cancelled++; break;
         default: break;
         }
@@ -152,15 +153,15 @@ int main() {
     serve_until(both(), [&] { return svc.cancelled == 1 && call.replies == 3; });
     CHECK(svc.calls == 2 && call.code == "timeout");
 
-    // an owner that handles refresh gets the refresh of a get
+    // an owner with `refresh` gets an event for its first data, and one for a read
     Seen stats, read;
     stats.respond = true;
     Request fresh = reg(as_refresher(std::chrono::milliseconds(1)), "/stats");
     p.start(fresh, note(stats));
-    serve_until(both(), [&] { return stats.replies == 1; });
+    serve_until(both(), [&] { return stats.loaded == 1; });
     ui.start(on(RequestKind::Get, "/stats"), note(read));
     serve_until(both(), [&] { return read.replies == 1; });
-    CHECK(stats.refreshes == 1 && read.ok && read.unrefreshed == 0);
+    CHECK(stats.gets == 2 && read.ok && read.unrefreshed == 0);
 
     // a call that no callback gets: the answer is no_handler at once
     Seen orphan;

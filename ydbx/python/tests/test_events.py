@@ -6,7 +6,7 @@ import time
 import unittest
 
 import ydbx
-from hub import ROOT, HubTest
+from hub import ROOT, HubTest, give_data
 
 
 class EventTest(HubTest):
@@ -75,30 +75,30 @@ class EventTest(HubTest):
         with self.assertRaises(ValueError):
             p.poll(-1)
 
-    def test_a_get_asks_the_provider_for_fresh_data(self):
+    def test_a_get_asks_the_owner_for_fresh_data(self):
         p, ui = self.peer("p"), self.peer("ui")
-        # an owner that gives fresh data states the time
+        # a time is only for an owner
         with self.assertRaises(ydbx.Remote):
-            p.register("main", "/stats", owner=True, handles=["refresh"])
-        # a time is only for an owner that gives fresh data
-        with self.assertRaises(ydbx.Remote):
-            p.register("main", "/stats", owner=True, refresh=0.005)
-        p.register("main", "/stats", owner=True, handles=["refresh"], refresh=0.001)
+            p.register("main", "/stats", subscriber=True, refresh=0.005)
+        p.register("main", "/stats", owner=True, refresh=0.001)
+        give_data(p)
+        # the hub lists the time
+        self.assertEqual(ui.list_peers("p")[0].registrations[0].refresh, 0.001)
         # a negative time is refused, not a very long one
         with self.assertRaises(ydbx.Invalid):
-            p.start("register", "main", "/neg", owner=True, handles=["refresh"], refresh=-1)
+            p.start("register", "main", "/neg", owner=True, refresh=-1)
 
-        def provide():
+        def serve_reads():
             for answer in ("fresh", "refuse"):
-                e = self.next(p, "refresh")
+                e = self.next(p, "get")
+                self.assertEqual((e.initial, e.paths), (False, ["/stats"]))
                 self.assertEqual((e.datastore, e.path, e.yaml), ("main", "/stats", None))
                 if answer == "fresh":
-                    p.merge("main", "/stats", "rx: 5")
-                    p.respond(e)
+                    p.respond(e, "stats: {rx: 5}")
                 else:
                     p.respond_error(e, "denied", "no counters")
 
-        t = threading.Thread(target=provide)
+        t = threading.Thread(target=serve_reads)
         t.start()
         c = ui.get("main", "/stats")
         self.assertEqual((c.yaml.strip(), c.unrefreshed), ("rx: 5", []))
@@ -108,8 +108,7 @@ class EventTest(HubTest):
         t.join()
         with self.assertRaises(ydbx.Remote):
             ui.get("main", "/stats", timeout=0)
-        id = p.start("register", "main", "/other", owner=True, handles=["refresh"],
-                     refresh=1.0)
+        id = p.start("register", "main", "/other", owner=True, refresh=1.0)
         reply = self.next(p, "reply")
         self.assertEqual((reply.id, reply.reply.error), (id, None))
 
@@ -141,7 +140,7 @@ class EventTest(HubTest):
         with self.assertRaises(ydbx.Remote) as caught:
             ui.call("main", "/nobody")
         self.assertEqual(caught.exception.code, "no_owner")
-        # a call that nobody answers in time: the provider learns that it is cancelled
+        # a call that nobody answers in time: the owner learns that it is cancelled
         with self.assertRaises(ydbx.Remote) as caught:
             ui.call("main", "/x", timeout=0.2)
         self.assertEqual(caught.exception.code, "timeout")
@@ -161,12 +160,12 @@ class EventTest(HubTest):
 class ExampleTest(HubTest):
     """The examples of Python and of C work with each other."""
 
-    def run_pair(self, provider, consumer):
-        serving = subprocess.Popen(provider + [self.addr], stdout=subprocess.PIPE, text=True)
+    def run_pair(self, owner, subscriber):
+        serving = subprocess.Popen(owner + [self.addr], stdout=subprocess.PIPE, text=True)
         self.addCleanup(serving.stdout.close)
         try:
             self.assertEqual(serving.stdout.readline(), "ready\n")
-            done = subprocess.run(consumer + [self.addr], capture_output=True, text=True,
+            done = subprocess.run(subscriber + [self.addr], capture_output=True, text=True,
                                   timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(done.stdout.splitlines(),
@@ -181,22 +180,22 @@ class ExampleTest(HubTest):
         return [sys.executable, str(ROOT / "python" / "examples" / name)]
 
     def test_python_with_python(self):
-        self.run_pair(self.python("provider.py"), self.python("consumer.py"))
+        self.run_pair(self.python("owner.py"), self.python("subscriber.py"))
 
-    def test_c_provider_and_python_consumer(self):
-        self.run_pair([self.compile(ROOT / "examples" / "provider.c")],
-                      self.python("consumer.py"))
+    def test_c_owner_and_python_subscriber(self):
+        self.run_pair([self.compile(ROOT / "examples" / "owner.c")],
+                      self.python("subscriber.py"))
 
-    def test_python_provider_and_c_consumer(self):
-        self.run_pair(self.python("provider.py"),
-                      [self.compile(ROOT / "examples" / "consumer.c")])
+    def test_python_owner_and_c_subscriber(self):
+        self.run_pair(self.python("owner.py"),
+                      [self.compile(ROOT / "examples" / "subscriber.c")])
 
-    def test_asyncio_consumer(self):
-        self.run_pair(self.python("provider.py"), self.python("asyncio_consumer.py"))
+    def test_asyncio_subscriber(self):
+        self.run_pair(self.python("owner.py"), self.python("asyncio_subscriber.py"))
 
-    def test_asyncio_consumer_without_a_hub_fails(self):
+    def test_asyncio_subscriber_without_a_hub_fails(self):
         self.stop_hub()
-        done = subprocess.run(self.python("asyncio_consumer.py") + [self.addr],
+        done = subprocess.run(self.python("asyncio_subscriber.py") + [self.addr],
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 1)
         self.assertIn("Connection refused", done.stderr)

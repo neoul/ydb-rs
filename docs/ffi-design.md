@@ -137,8 +137,8 @@ a C program calls `libc::signal(libc::SIGPIPE, libc::SIG_DFL)`, as the test of t
 `ydbx/include/ydbx.h`. With the static library it also links `-lpthread -ldl -lm`. The tests
 need a C compiler (`cc`, or the one of `CC`).
 
-The examples are in `ydbx/examples/`: `provider.c` owns data and answers a call, with its
-own event loop. `consumer.c` reads, subscribes and calls. `event_loop.c` is the consumer in an
+The examples are in `ydbx/examples/`: `owner.c` owns data and answers a call, with its
+own event loop. `subscriber.c` reads, subscribes and calls. `event_loop.c` is the subscriber in an
 `epoll` loop, and `thread_loop.c` serves two peers with callbacks
 ([callback-design.md](callback-design.md)). The top comment of each file has
 the commands to build and run it. `cargo test` runs them together.
@@ -171,7 +171,7 @@ Rules for each step:
   search of the system.
 - The tests do the same things as the C tests: data, events and calls, refused arguments, and
   a hub that goes away. Each uses a real hub, without a mock.
-- `provider` and `consumer` examples that work with the C examples too.
+- `owner` and `subscriber` examples that work with the C examples too.
 - A wrapper that declares the structs again (Python, Node) has a test that compares their
   sizes with the sizes of C.
 - `make test-bindings` runs these tests, and `make test` includes it. `cargo test` then does
@@ -198,10 +198,11 @@ with `YDBX_REG_NO_LOCAL`, and after the answer to the event
 `YDBX_EVENT_RESTORE_FAILED` has the list of what a peer did not restore after it connected
 again: `failures` and `failure_count` of `ydbx_event`
 ([reconnect-design.md](reconnect-design.md), "The result of the restore").
-Each owner gets `YDBX_EVENT_LOAD` and answers with `ydbx_respond` and its data. After the
-peer connected again, the event has the data that the peer held as `yaml`.
+Each owner gets `YDBX_EVENT_GET` and answers with `ydbx_respond` and its data. `initial` of
+the event is 1 for the first one after the registration. After the peer connected again,
+that event has the data that the peer held as `yaml`.
 `YDBX_EVENT_LOADED` has the result: `code` and `message` of an error, and `warnings` with
-`warning_count` ([owner-load-design.md](owner-load-design.md)). The ABI version is 16.
+`warning_count` ([owner-load-design.md](owner-load-design.md)). The ABI version is 17.
 A C program must read YAML itself to get a value. The aim is the form of the original libydb:
 a program writes with a format as `fprintf`, and reads values into its variables as `fscanf`.
 

@@ -584,8 +584,8 @@ mod tests {
     #[test]
     fn a_block_and_a_flow_message_are_read_as_the_same_strings() {
         let block =
-            ok("type: hello\nproto:\n  min: 1\n  max: 2\nroles:\n  - provider\n  - consumer\n");
-        let flow = ok("{type: hello, proto: {min: 1, max: 2}, roles: [provider, consumer]}");
+            ok("type: hello\nproto:\n  min: 1\n  max: 2\nroles:\n  - owner\n  - subscriber\n");
+        let flow = ok("{type: hello, proto: {min: 1, max: 2}, roles: [owner, subscriber]}");
         assert_eq!(block, flow);
         assert_eq!(block.get("type").unwrap().as_str(), Some("hello"));
         assert_eq!(

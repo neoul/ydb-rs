@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define YDBX_ABI_VERSION 16
+#define YDBX_ABI_VERSION 17
 
 /* flags of ydbx_merge and ydbx_edit */
 /* Drop an edit at a path of another owner, and a change of the data of another owner
@@ -30,14 +30,13 @@ extern "C" {
 #define YDBX_ROLE_SUBSCRIBER 1u /* it gets what changes at the path, which can be a pattern */
 #define YDBX_ROLE_OWNER 2u      /* it writes the data at the path and below it */
 /* The requests that an owner answers if it names them. Each owner answers two more, and
- * they have no name here. YDBX_EVENT_LOAD: give all the data of the paths, when the peer
- * registers and when it becomes the active peer of its group. YDBX_EVENT_APPLY: apply a
+ * they have no name here. YDBX_EVENT_GET: give the data of now, when the peer registers, when
+ * it becomes the active peer of its group, and with refresh_ms when a peer reads. YDBX_EVENT_APPLY: apply a
  * change of another peer at the paths, or take it back (docs/owner-load-design.md). */
-#define YDBX_HANDLE_CALL 1u    /* YDBX_EVENT_CALL: a call at the path or below it */
-#define YDBX_HANDLE_REFRESH 2u /* YDBX_EVENT_REFRESH: fresh data before a get */
+#define YDBX_HANDLE_CALL 1u  /* YDBX_EVENT_CALL: a call at the path or below it */
 /* The owner gets a change of another peer at its path before each owner applies it
  * (docs/transaction-design.md). */
-#define YDBX_HANDLE_CHECK 4u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
+#define YDBX_HANDLE_CHECK 2u /* YDBX_EVENT_CHECK: say if a change is good, and change nothing */
 /* flags of a registration */
 #define YDBX_REG_NO_LOCAL 2u   /* the peer does not keep the data of the registration */
 #define YDBX_REG_NO_INITIAL 4u /* a subscriber gets no content of now, and keeps no data */
@@ -62,15 +61,15 @@ typedef enum { YDBX_OWNER_NONE = 0, YDBX_OWNER_WAITING, YDBX_OWNER_FIRST } ydbx_
 /* What a peer does at a path. All fields 0 except `roles` is a usable registration. */
 typedef struct ydbx_registration {
     uint32_t roles;      /* YDBX_ROLE_SUBSCRIBER | YDBX_ROLE_OWNER, one or the two */
-    uint32_t handles;    /* an owner: YDBX_HANDLE_CALL, _REFRESH, _CHECK, _APPLY together */
+    uint32_t handles;    /* an owner: YDBX_HANDLE_CALL, YDBX_HANDLE_CHECK or the two */
     int64_t priority;    /* an owner: the higher priority owns the data */
     /* An owner: what the hub does with the data when the owner is lost. "stale", "remove",
      * "keep", or NULL for "stale". */
     const char *on_lost;
     uint32_t flags;      /* YDBX_REG_NO_INITIAL, YDBX_REG_NO_LOCAL */
-    /* With YDBX_HANDLE_REFRESH: a get asks the owner for fresh data at most once in this
-     * time (docs/pull-read-design.md). An owner with YDBX_HANDLE_REFRESH must give it: with
-     * 0 the hub answers bad_value. */
+    /* An owner: when a peer reads the path, the hub asks the owner for fresh data at most
+     * once in this time (docs/pull-read-design.md). 0: the hub asks only after the
+     * registration. */
     uint64_t refresh_ms;
     /* More paths of the registration. An owner can also have `[key=*]` and `*` in a path.
      * It owns the nodes that its paths match, and for a change it gets only those that
@@ -157,10 +156,18 @@ typedef enum {
     /* The connection is there again, and the peer has its state of before the loss. */
     YDBX_EVENT_CONNECTED,
     YDBX_EVENT_OWNER,      /* reg, datastore, path, state: the state of an owner of the peer */
-    /* reg (of the owner), from, id, datastore, path, timeout_ms: a get wants fresh data at
-     * path. Write it, then answer with ydbx_respond (yaml NULL) or ydbx_respond_error
-     * (docs/pull-read-design.md). Only an owner with YDBX_HANDLE_REFRESH gets it. */
-    YDBX_EVENT_REFRESH,
+    /* reg (of the owner), from, id, datastore, path, paths, path_count, timeout_ms, initial:
+     * the hub asks for the data of now at paths. path is the first of them. Answer with
+     * ydbx_respond and one tree from the root as YAML (NULL if the owner has no data), or
+     * with ydbx_respond_error. What the tree does not have at the paths goes away.
+     * initial 1: the first event of the registration. Each owner gets it, and its paths are
+     * closed for the other peers until the hub has the answer (docs/owner-load-design.md).
+     * yaml: after the peer connected again, the data that the peer held at the paths before
+     * the loss, with the tags of its lists, or NULL. A program without another record of its
+     * data gives it back.
+     * initial 0: another peer reads the path. Only an owner with refresh_ms gets it
+     * (docs/pull-read-design.md). */
+    YDBX_EVENT_GET,
     /* reg (of the owner), from, id, datastore, path (the first path of the registration),
      * timeout_ms, deltas, delta_count: a change at the paths of the owner, before the
      * datastore has it. Say if the change is good, and change nothing: answer with
@@ -177,19 +184,11 @@ typedef enum {
      * of the peer are not restored. No YDBX_EVENT_CONNECTED comes. The connection works,
      * and the program decides what to do (docs/reconnect-design.md). */
     YDBX_EVENT_RESTORE_FAILED,
-    /* reg (of the owner), from, id, datastore, path (the first path of the registration),
-     * timeout_ms: the hub asks for all the data of the owner at the paths of the
-     * registration. Answer with ydbx_respond and one tree from the root as YAML (NULL if
-     * the owner has no data), or with ydbx_respond_error. The data replaces what the hub has
-     * at the paths. Each owner gets it, and its paths are closed for the other peers until
-     * the hub has the answer (docs/owner-load-design.md). yaml: after the peer connected
-     * again, the data that the peer held at the paths before the loss, with the tags of
-     * its lists, or NULL. A program without another record of its data gives it back. */
-    YDBX_EVENT_LOAD,
     /* reg, datastore, code, message, warnings, warning_count: the result of a
-     * YDBX_EVENT_LOAD in the hub. code and message are NULL if the hub has the data. With
+     * YDBX_EVENT_GET with initial 1. code and message are NULL if the hub has the data. With
      * a code, the hub did not take the data, and the paths of the registration stay closed
-     * for a change of another peer. */
+     * for a change of another peer. After an event with initial 0, it comes only with a
+     * code, and the paths stay open. */
     YDBX_EVENT_LOADED
 } ydbx_event_kind;
 
@@ -241,10 +240,15 @@ typedef struct {
     /* YDBX_EVENT_RESTORE_FAILED: the parts that are not restored. */
     const ydbx_restore_failure *failures;
     size_t failure_count;
-    /* YDBX_EVENT_LOADED: what the check of the whole datastore found after the load. The
+    /* YDBX_EVENT_LOADED: what the check of the whole datastore found after the change. The
      * hub has the data. NULL if there is none. */
     const char *const *warnings;
     size_t warning_count;
+    /* YDBX_EVENT_GET: 1 for the first event of the registration, and where the hub wants the
+     * data. */
+    int initial;
+    const char *const *paths;
+    size_t path_count;
 } ydbx_event;
 
 typedef struct {
@@ -280,6 +284,7 @@ typedef struct {
     uint32_t roles;   /* YDBX_ROLE_SUBSCRIBER | YDBX_ROLE_OWNER */
     uint32_t handles; /* YDBX_HANDLE_*: the requests that the owner answers */
     int64_t priority; /* of the owner. 0 without the role owner */
+    uint64_t refresh_ms; /* of the owner. 0: the hub does not ask it at a read */
 } ydbx_registration_summary;
 
 typedef struct {
@@ -446,7 +451,7 @@ typedef struct {
     uint64_t timeout_ms;
     /* ydbx_serve calls `callback` with `arg` for each event of the request: its reply, and
      * for a registration its change, event, stale, synced and owner events, and the call,
-     * refresh, check, apply and cancelled events at the path of an owner. NULL: the events go to the
+     * get, check, apply and cancelled events at the path of an owner. NULL: the events go to the
      * callback of ydbx_set_callback. */
     ydbx_callback callback;
     void *arg;
@@ -487,7 +492,7 @@ ydbx_status ydbx_cancel(ydbx_peer *peer, uint64_t id);
 ydbx_status ydbx_set_callback(ydbx_peer *peer, ydbx_callback callback, void *arg);
 /* Call the callbacks for at most `max` events that arrived (0: all). It does not wait.
  * `*served` (if not NULL) is the number of events. An event that no function gets is
- * dropped. A dropped call, refresh, check or apply gets the error answer `no_handler`. In a callback,
+ * dropped. A dropped call, get, check or apply gets the error answer `no_handler`. In a callback,
  * the blocking functions, ydbx_serve and ydbx_poll are YDBX_IN_CALLBACK. ydbx_close in a
  * callback closes the peer when ydbx_serve returns. */
 ydbx_status ydbx_serve(ydbx_peer *peer, size_t max, size_t *served);

@@ -4,7 +4,7 @@ import time
 import unittest
 
 import ydbx
-from hub import HubTest, give_load
+from hub import HubTest, give_data
 
 
 class RegisterTest(HubTest):
@@ -34,7 +34,7 @@ class RegisterTest(HubTest):
         self.refused(ydbx.Remote, "owner_lost", ui.merge, "main", "/x/y", "2")
         # After the load, a change of another peer goes to the owner. The load replaces
         # the data of the path.
-        give_load(p, "x: {y: 1}")
+        give_data(p, "x: {y: 1}")
         asked = ui.start("edit", "main", changes=[ydbx.Change("merge", "/x/y", "2")])
         apply = self.next(p, "apply")
         self.assertEqual((apply.reg, apply.path), (own, "/x"))
@@ -88,18 +88,18 @@ class RegisterTest(HubTest):
         p = self.peer("p")
         self.refused(ydbx.Invalid, None, p.register, "main", "/a")  # no role
         self.refused(ydbx.Invalid, None, p.start, "register", "main", "/a")
-        # the events "apply" and "load" have no handle
-        for name in ("revert", "apply", "load"):
+        # the events "apply" and "get" have no handle
+        for name in ("revert", "apply", "get", "refresh"):
             self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,
                          handles=[name])
         self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,
                      on_lost="forget")
         self.refused(ydbx.Invalid, None, p.register, "main", "/a", owner=True,
-                     handles=["refresh"], refresh=-1)
+                     refresh=-1)
         # the hub refuses what a role cannot have
         self.refused(ydbx.Remote, "bad_value", p.register, "main", "/a", subscriber=True,
                      handles=["call"])
-        self.refused(ydbx.Remote, "bad_value", p.register, "main", "/a", owner=True,
+        self.refused(ydbx.Remote, "bad_value", p.register, "main", "/a", subscriber=True,
                      refresh=0.005)
         # nothing stays of them
         p.register("main", "/a", owner=True)

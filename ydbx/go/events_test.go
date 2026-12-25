@@ -167,22 +167,25 @@ func TestCall(t *testing.T) {
 	refused(t, p.Respond(ydbx.Event{}, ""), ydbx.ErrInvalid, "")
 }
 
-func TestAGetAsksTheProviderForFreshData(t *testing.T) {
+func TestAGetAsksTheOwnerForFreshData(t *testing.T) {
 	h := startHub(t)
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
-	// an owner that gives fresh data states the time
-	_, err := p.Register("main", "/stats", asRefresher(0))
-	refused(t, err, ydbx.ErrRemote, "bad_value")
 	register(t, p, "/stats", asRefresher(time.Millisecond))
+	giveData(t, p, "")
+	// the hub lists the time
+	peers, err := ui.ListPeers("p")
+	ok(t, err)
+	if got := peers[0].Registrations[0].Refresh; got != time.Millisecond {
+		t.Fatalf("%v", got)
+	}
 	go func() {
 		for n := range 2 {
-			r := next(t, p, ydbx.Refresh)
-			if r.Path != "/stats" || r.Datastore != "main" || r.HasYAML {
+			r := next(t, p, ydbx.Get)
+			if r.Path != "/stats" || r.Datastore != "main" || r.HasYAML || r.Initial || len(r.Paths) != 1 {
 				t.Errorf("%+v", r)
 			}
 			if n == 0 {
-				ok(t, p.Merge("main", "/stats", "rx: 5"))
-				ok(t, p.Respond(r, ""))
+				ok(t, p.Respond(r, "stats: {rx: 5}"))
 			} else {
 				ok(t, p.RespondError(r, "denied", "no counters"))
 			}
@@ -217,14 +220,14 @@ func TestAGetAsksTheProviderForFreshData(t *testing.T) {
 	ok(t, wait(t, reply).Err)
 }
 
-// owner makes a provider of /x and a caller. The provider gave its load, and it has no
+// owner makes an owner of /x and a caller. The owner gave its data, and it has no
 // event that waits.
 func owner(t *testing.T) (p, ui *ydbx.Peer) {
 	t.Helper()
 	h := startHub(t)
 	p, ui = h.peer(t, "p"), h.peer(t, "ui")
 	register(t, p, "/x", asOwner())
-	giveLoad(t, p, "")
+	giveData(t, p, "")
 	return p, ui
 }
 
@@ -467,17 +470,17 @@ func TestExamples(t *testing.T) {
 		return build("c-"+name, exec.Command("cc", append(args, "-lydbx")...))
 	}
 	pairs := [][2]string{
-		{goProgram("provider"), goProgram("consumer")},
-		{goProgram("provider"), cProgram("consumer")},
-		{cProgram("provider"), goProgram("consumer")},
+		{goProgram("owner"), goProgram("subscriber")},
+		{goProgram("owner"), cProgram("subscriber")},
+		{cProgram("owner"), goProgram("subscriber")},
 	}
 	for _, pair := range pairs {
 		h := startHub(t)
-		provider := exec.Command(pair[0], h.addr)
-		stdout, err := provider.StdoutPipe()
+		owner := exec.Command(pair[0], h.addr)
+		stdout, err := owner.StdoutPipe()
 		ok(t, err)
-		ok(t, provider.Start())
-		t.Cleanup(func() { _ = provider.Process.Kill() })
+		ok(t, owner.Start())
+		t.Cleanup(func() { _ = owner.Process.Kill() })
 		line, err := bufio.NewReader(stdout).ReadString('\n')
 		ok(t, err)
 		if line != "ready\n" {
@@ -490,8 +493,8 @@ func TestExamples(t *testing.T) {
 			t.Fatalf("%v: %q", pair, out)
 		}
 		h.stop()
-		// a provider whose hub is gone ends with a failure
-		if err := provider.Wait(); provider.ProcessState.ExitCode() != 1 {
+		// an owner whose hub is gone ends with a failure
+		if err := owner.Wait(); owner.ProcessState.ExitCode() != 1 {
 			t.Fatal(pair[0], err)
 		}
 	}

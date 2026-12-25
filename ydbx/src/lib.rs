@@ -379,7 +379,7 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
             r.roles
         )));
     }
-    let known = YDBX_HANDLE_CALL | YDBX_HANDLE_REFRESH | YDBX_HANDLE_CHECK;
+    let known = YDBX_HANDLE_CALL | YDBX_HANDLE_CHECK;
     if r.handles & !known != 0 {
         return Err(invalid(format!("unknown `handles` {}", r.handles)));
     }
@@ -388,7 +388,6 @@ unsafe fn registration_of(r: *const ydbx_registration) -> Result<Registration, F
     }
     let mut handles = Vec::new();
     handles.extend((r.handles & YDBX_HANDLE_CALL != 0).then_some(Handle::Call));
-    handles.extend((r.handles & YDBX_HANDLE_REFRESH != 0).then_some(Handle::Refresh));
     handles.extend((r.handles & YDBX_HANDLE_CHECK != 0).then_some(Handle::Check));
     let on_lost = match optional(r.on_lost, "on_lost")? {
         Some(name) => name.parse::<OnLost>()?,
@@ -973,20 +972,16 @@ pub unsafe extern "C" fn ydbx_serve(
         match routes[k].or((*peer).routes.peer) {
             Some(c) => (c.f)(peer, items.add(k), c.arg),
             None => {
-                let unanswered = match event {
-                    Incoming::Call(call) | Incoming::Refresh(call) | Incoming::Load(call) => {
-                        Some(call)
+                // nobody answers it, so the caller does not wait for the time-out
+                let (code, m) = ("no_handler", "the peer has no callback for it");
+                let _ = with(peer, |p| match event {
+                    Incoming::Call(c) => Ok(p.respond_error(c, code, m)?),
+                    Incoming::Get(g) => Ok(p.respond_get_error(g, code, m)?),
+                    Incoming::Check(c) | Incoming::Apply(c) => {
+                        Ok(p.respond_error(&c.request, code, m)?)
                     }
-                    Incoming::Check(c) | Incoming::Apply(c) => Some(&c.request),
-                    _ => None,
-                };
-                if let Some(call) = unanswered {
-                    // nobody answers it, so the caller does not wait for the time-out
-                    let _ = with(peer, |p| {
-                        p.respond_error(call, "no_handler", "the peer has no callback for it")?;
-                        Ok(())
-                    });
-                }
+                    _ => Ok(()),
+                });
             }
         }
     }

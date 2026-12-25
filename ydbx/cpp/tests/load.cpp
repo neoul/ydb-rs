@@ -1,4 +1,4 @@
-// An owner gives its data when the hub asks with `load` (docs/owner-load-design.md).
+// An owner gives its data when the hub asks with `get` (docs/owner-load-design.md).
 #include "check.hpp"
 
 // Poll until an event of `kind` comes.
@@ -11,15 +11,16 @@ static ydbx::Event wait_for(ydbx::Peer &p, ydbx::Kind kind) {
     std::exit(1);
 }
 
-// An owner of `path` that answers its `load` with `yaml`. The result is the event Loaded.
+// An owner of `path` that answers its `get` with `yaml`. The result is the event Loaded.
 static ydbx::Event load(ydbx::Peer &p, const std::string &path,
                         const std::optional<std::string> &yaml) {
     auto owner = ydbx::Registration::as_owner();
-    // each owner gets `load`: the registration names no handle for it
+    // each owner gets `get`: the registration names no handle for it
     const std::uint64_t reg = p.register_("running", path, owner);
-    const auto asked = wait_for(p, ydbx::Kind::Load);
+    const auto asked = wait_for(p, ydbx::Kind::Get);
     CHECK(asked.reg == reg && asked.datastore == "running" && asked.path == path);
     CHECK(!asked.from.empty() && asked.timeout.count() > 0 && !asked.yaml);
+    CHECK(asked.initial && asked.paths == std::vector<std::string>{path});
     p.respond(asked, yaml);
     const auto told = wait_for(p, ydbx::Kind::Loaded);
     CHECK(told.reg == reg && told.datastore == "running");
@@ -27,7 +28,7 @@ static ydbx::Event load(ydbx::Peer &p, const std::string &path,
 }
 
 int main() {
-    Hub hub("load");
+    Hub hub("get");
     ydbx::Peer ui(hub.addr, "ui");
 
     // the hub has the data of the owner after its answer

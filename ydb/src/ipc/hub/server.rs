@@ -495,7 +495,7 @@ pub struct HubOptions {
     /// How long the owners have to examine and apply a change, if the request gives no
     /// time: 4000 by default, 1 to 60000 (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
-    /// The time without a `load` after which the saved configuration of a datastore with
+    /// The time without a load after which the saved configuration of a datastore with
     /// `restore=after_load` goes in: 3000 by default (docs/owner-load-design.md).
     pub restore_wait_ms: u64,
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection

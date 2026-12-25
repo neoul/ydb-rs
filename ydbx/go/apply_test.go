@@ -45,7 +45,7 @@ func ownWith(t *testing.T, h *hub, name string, registration ydbx.Registration,
 	reg, err := a.peer.Register("running", path, registration)
 	ok(t, err)
 	a.reg = reg
-	keepLoad(t, a.peer, "running")
+	keepData(t, a.peer, "running")
 	// An owner that goes without this is lost, and its path stays closed. The cleanups run
 	// last in, first out, so this runs before the peer closes.
 	t.Cleanup(func() { _ = a.peer.Unregister(reg) })
@@ -321,7 +321,7 @@ func TestAnOwnerThatAppliesHasAPathOfTheSchema(t *testing.T) {
 	refused(t, err, ydbx.ErrRemote, "bad_value")
 	_, err = ui.Register("running", "/sys", r)
 	ok(t, err)
-	// only a call, a refresh, a check, an apply and a load have an answer
+	// only a call, a get, a check and an apply have an answer
 	refused(t, ui.Respond(ydbx.Event{Kind: ydbx.Changed}, ""), ydbx.ErrInvalid, "")
 	refused(t, ui.RespondError(ydbx.Event{Kind: ydbx.Synced}, "invalid", "no"), ydbx.ErrInvalid, "")
 }

@@ -101,7 +101,7 @@ static void own(owner *o, const char *addr, const char *name, const char *path,
     o->p = join(addr, name);
     o->want_path = path;
     OK(ydbx_register(o->p, "running", path, registration, &o->reg));
-    keep_load(o->p, "running");
+    keep_data(o->p, "running");
     CHECK(pthread_create(t, NULL, serve_owner, o) == 0);
 }
 
@@ -140,7 +140,7 @@ static void host_is(ydbx_peer *ui, const char *want) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 16 && YDBX_ABI_VERSION == 16);
+    CHECK(ydbx_abi_version() == 17 && YDBX_ABI_VERSION == 17);
     ydbx_peer *ui = join(argv[1], "c-ui");
 
     /* An applier gets the differences of a change, and the data of its path before and
@@ -231,7 +231,7 @@ int main(int argc, char **argv) {
     memset(&n, 0, sizeof n);
     n.p = join(argv[1], "c-nobody");
     OK(ydbx_register(n.p, "running", "/sys/note", APPLIER(.priority = 5), &n.reg));
-    keep_load(n.p, "running");
+    keep_data(n.p, "running");
     CHECK(pthread_create(&tn, NULL, serve_nothing, &n) == 0);
     FAILS(ydbx_merge(ui, "running", "/sys/note", "n9", 0), YDBX_REMOTE, "no_handler");
     host_is(ui, "r8");
@@ -247,7 +247,7 @@ int main(int argc, char **argv) {
     n.p = join(argv[1], "c-paths");
     n.want_path = "/sys/*";
     OK(ydbx_register(n.p, "running", "/sys/*", APPLIER(), &n.reg));
-    keep_load(n.p, "running");
+    keep_data(n.p, "running");
     CHECK(pthread_create(&tn, NULL, serve_owner, &n) == 0);
     OK(ydbx_merge(ui, "running", "/sys", "{host: r10, note: n1}", 0));
     CHECK(n.applies == 1 && n.count == 2 && strcmp(n.last_path, "/s:sys/note") == 0);
@@ -264,7 +264,7 @@ int main(int argc, char **argv) {
                      APPLIER(.more_paths = more, .more_path_count = 1,
                              .flags = YDBX_REG_NO_LOCAL),
                      &n.reg));
-    keep_load(n.p, "running");
+    keep_data(n.p, "running");
     CHECK(pthread_create(&tn, NULL, serve_owner, &n) == 0);
     OK(ydbx_merge(ui, "running", "/sys/note", "n2", 0));
     CHECK(n.applies == 1 && n.count == 1 && strcmp(n.last_path, "/s:sys/note") == 0);

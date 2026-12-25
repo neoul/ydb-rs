@@ -63,7 +63,6 @@ pub(crate) enum Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Handle {
     Call,
-    Refresh,
     Check,
 }
 
@@ -77,11 +76,7 @@ pub(crate) enum LostMark {
 }
 
 const ROLES: [(&str, Role); 2] = [("subscriber", Role::Subscriber), ("owner", Role::Owner)];
-const HANDLES: [(&str, Handle); 3] = [
-    ("call", Handle::Call),
-    ("refresh", Handle::Refresh),
-    ("check", Handle::Check),
-];
+const HANDLES: [(&str, Handle); 2] = [("call", Handle::Call), ("check", Handle::Check)];
 const LOST_MARKS: [(&str, LostMark); 4] = [
     ("remove", LostMark::Remove),
     ("stale", LostMark::Stale),
@@ -280,23 +275,17 @@ pub(crate) enum Operation {
         timeout_ms: Option<u64>,
         payload: Option<Value>,
     },
-    /// The hub asks the owner of a path to write fresh data, then to answer
-    /// (docs/pull-read-design.md). Only the hub sends it. `reg` is the
-    /// registration of the owner.
-    Refresh {
-        reg: Option<u64>,
-        datastore: String,
-        path: String,
-        timeout_ms: u64,
-    },
-    /// The hub asks an owner for all its data of now at the paths of the registration
-    /// `reg`. The payload of the reply is one tree from the root. Only the hub sends it
+    /// The `get` of the hub: it asks the owner registration `reg` for its data of now at
+    /// `paths`. The payload of the reply is one tree from the root. Only the hub sends it
     /// (docs/owner-load-design.md).
-    Load {
-        reg: Option<u64>,
+    OwnerGet {
+        reg: u64,
         datastore: String,
         paths: Vec<String>,
         timeout_ms: u64,
+        /// The first request of the registration. Without it, a peer reads
+        /// (docs/pull-read-design.md).
+        initial: bool,
     },
     /// Give up the call with the id `target`.
     Cancel { target: u64 },
@@ -513,8 +502,7 @@ impl Operation {
             Operation::Edit { .. } => "edit",
             Operation::Event { .. } => "event",
             Operation::Call { .. } => "call",
-            Operation::Refresh { .. } => "refresh",
-            Operation::Load { .. } => "load",
+            Operation::OwnerGet { .. } => "get",
             Operation::Cancel { .. } => "cancel",
             Operation::Lock { .. } => "lock",
             Operation::Unlock { .. } => "unlock",
@@ -537,8 +525,7 @@ impl Operation {
                 | Operation::GetLibrary
                 | Operation::GetModule { .. }
                 | Operation::Call { .. }
-                | Operation::Refresh { .. }
-                | Operation::Load { .. }
+                | Operation::OwnerGet { .. }
                 | Operation::Lock { .. }
                 | Operation::Unlock { .. }
                 | Operation::Commit { .. }
@@ -556,6 +543,21 @@ impl Operation {
         let path = || text(v, "path");
         let payload = || v.get("payload").cloned();
         let op = match name.as_str() {
+            // the fields of the `get` of the hub to an owner
+            "get"
+                if ["reg", "paths", "initial"]
+                    .iter()
+                    .any(|k| v.get(k).is_some()) =>
+            {
+                let (path, more) = paths_from(v)?;
+                Operation::OwnerGet {
+                    reg: num(v, "reg")?,
+                    datastore: datastore()?,
+                    paths: std::iter::once(path).chain(more).collect(),
+                    timeout_ms: num(v, "timeout_ms")?,
+                    initial: flag(v, "initial")?.unwrap_or(false),
+                }
+            }
             "get" => Operation::Get {
                 datastore: datastore()?,
                 path: path()?,
@@ -641,24 +643,6 @@ impl Operation {
                 timeout_ms: opt_num(v, "timeout_ms")?,
                 payload: payload(),
             },
-            "refresh" => Operation::Refresh {
-                reg: opt_num(v, "reg")?,
-                datastore: datastore()?,
-                path: path()?,
-                timeout_ms: num(v, "timeout_ms")?,
-            },
-            "load" => Operation::Load {
-                reg: opt_num(v, "reg")?,
-                datastore: datastore()?,
-                paths: v
-                    .get("paths")
-                    .and_then(Value::as_list)
-                    .ok_or("`paths` must be a list")?
-                    .iter()
-                    .map(|p| p.as_str().map(str::to_owned).ok_or("a path must be a text"))
-                    .collect::<Result<_, _>>()?,
-                timeout_ms: num(v, "timeout_ms")?,
-            },
             "cancel" => Operation::Cancel {
                 target: num(v, "target")?,
             },
@@ -727,31 +711,21 @@ impl Operation {
                     Nodes::State => m.push(s("content", "state")),
                 }
             }
-            Operation::Refresh {
-                reg,
-                datastore,
-                path,
-                timeout_ms,
-            } => {
-                if let Some(reg) = reg {
-                    m.push(s("reg", reg));
-                }
-                at(m, datastore, path);
-                m.push(s("timeout_ms", timeout_ms));
-            }
-            Operation::Load {
+            Operation::OwnerGet {
                 reg,
                 datastore,
                 paths,
                 timeout_ms,
+                initial,
             } => {
-                if let Some(reg) = reg {
-                    m.push(s("reg", reg));
-                }
+                m.push(s("reg", reg));
                 m.push(s("datastore", datastore));
                 let paths = paths.iter().map(Value::scalar).collect();
                 m.push(("paths".into(), Value::List(paths)));
                 m.push(s("timeout_ms", timeout_ms));
+                if *initial {
+                    m.push(s("initial", true));
+                }
             }
             Operation::Unregister { reg } => m.push(s("reg", reg)),
             Operation::Register {

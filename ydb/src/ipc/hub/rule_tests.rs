@@ -289,7 +289,7 @@ fn without_a_schema_a_lock_stops_the_open_paths_only() {
 fn an_owner_has_the_fields_for_its_state_and_for_the_changes_in_one_datastore() {
     let mut s = sim();
     let (a, _) = s.join("a");
-    let mut op = owner(1, "main", "/ifs", &[Handle::Check, Handle::Refresh]);
+    let mut op = owner(1, "main", "/ifs", &[Handle::Check]);
     if let Operation::Register {
         refresh_ms,
         on_lost,
@@ -317,18 +317,14 @@ fn an_owner_has_the_fields_for_its_state_and_for_the_changes_in_one_datastore() 
 
 const EACH_OPER: &str = "/ifs/if[name=*]/oper";
 
-/// An owner registration with `on_lost` and, with `refresh_ms`, the handle `refresh`.
+/// An owner registration with `on_lost` and `refresh_ms`.
 fn state_owner(
     path: &str,
     more: &[&str],
     on_lost: &[LostMark],
     refresh_ms: Option<u64>,
 ) -> Operation {
-    let handles: &[Handle] = match refresh_ms {
-        Some(_) => &[Handle::Refresh],
-        None => &[],
-    };
-    let mut op = owner(1, "main", path, handles);
+    let mut op = owner(1, "main", path, &[]);
     if let Operation::Register {
         more_paths,
         on_lost: marks,
@@ -499,13 +495,13 @@ fn a_get_asks_an_owner_with_a_pattern_for_fresh_data() {
     assert!(
         matches!(
             &asked,
-            Message::Request { op: Operation::Refresh { path, reg: Some(1), .. }, .. } if path == "/w:ifs/if[name=e0]/oper"
+            Message::Request { op: Operation::OwnerGet { paths, reg: 1, .. }, .. } if paths == &["/w:ifs/if[name=e0]/oper"]
         ),
         "{asked:?}"
     );
-    // `refresh` without `refresh_ms` is refused, with a pattern too
+    // a `refresh_ms` of 0 is refused, with a pattern too
     let (bad, _) = s.join("bad");
-    let mut op = owner(1, "main", "/stats/*", &[Handle::Refresh]);
+    let mut op = state_owner("/stats/*", &[], &[], Some(0));
     s.ask(bad, Some(1), op.clone());
     assert_eq!(s.ack_err(bad, 1), Code::BadValue);
     // a get of a configuration node asks nobody
@@ -561,7 +557,7 @@ fn a_get_above_an_owner_with_a_pattern_asks_it_at_the_fixed_part_of_its_path() {
     assert!(
         matches!(
             &asked,
-            Message::Request { op: Operation::Refresh { path, .. }, .. } if path == "/w:ifs/if"
+            Message::Request { op: Operation::OwnerGet { paths, .. }, .. } if paths == &["/w:ifs/if"]
         ),
         "{asked:?}"
     );

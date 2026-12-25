@@ -82,14 +82,14 @@ fn again(addr: &str, name: &str) -> Peer {
 }
 
 /// Poll until an event is `last`. All the events to that one come back, with those that
-/// came with it. The peer answers each `load` in that time with the data that it held,
+/// came with it. The peer answers each load in that time with the data that it held,
 /// and these events are not in the result.
 #[track_caller]
 fn until(p: &mut Peer, last: impl Fn(&Incoming) -> bool) -> Vec<Incoming> {
     until_with(p, last, &mut Vec::new())
 }
 
-/// [`until`]. The warnings of the hub about the data of each `load` go to `warned`.
+/// [`until`]. The warnings of the hub about the data of each load go to `warned`.
 #[track_caller]
 fn until_with(
     p: &mut Peer,
@@ -103,7 +103,7 @@ fn until_with(
     let mut done = false;
     while Instant::now() < end {
         let events = p.poll(Duration::from_millis(20)).unwrap();
-        // A `load` can come in a later message than the event `last`. So the wait ends
+        // A load can come in a later message than the event `last`. So the wait ends
         // with a poll that gives nothing.
         if done && open == 0 && events.is_empty() {
             return seen;
@@ -111,8 +111,8 @@ fn until_with(
         for i in events {
             match i {
                 // The program gives back the data that the peer held before the loss.
-                Incoming::Load(call) => {
-                    p.respond(&call, call.payload.as_deref()).unwrap();
+                Incoming::Get(get) => {
+                    p.respond_get(&get, get.held.as_deref()).unwrap();
                     open += 1;
                 }
                 Incoming::Loaded {
@@ -426,7 +426,7 @@ fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again(
 }
 
 #[test]
-fn the_data_of_a_provider_is_written_again_from_its_local_data() {
+fn the_data_of_an_owner_is_written_again_from_its_local_data() {
     for kept in [false, true] {
         let addr = address();
         let dir =
@@ -508,7 +508,7 @@ fn the_data_of_a_provider_is_written_again_from_its_local_data() {
             Some("24\n")
         );
         // The peer does not hold the data of this owner registration, so the owner gave no
-        // data at the `load`. The hub has none, also if it saved the data. The program
+        // data at the load. The hub has none, also if it saved the data. The program
         // writes it again.
         let far = p.get("main", "/far/x").unwrap().yaml;
         assert_eq!(far, None, "{kept}");
@@ -568,7 +568,7 @@ fn a_peer_on_tcp_connects_again_and_restores_its_data() {
 }
 
 #[test]
-fn the_local_data_is_that_of_the_hub_if_another_provider_is_the_owner_now() {
+fn the_local_data_is_that_of_the_hub_if_another_owner_is_the_owner_now() {
     let addr = address();
     let hub = run(&addr, owner());
     let mut p = again(&addr, "p");
@@ -661,8 +661,8 @@ fn with_module(dir: &std::path::Path, module: &str, validate: Option<&str>) -> H
     }
 }
 
-/// A provider with the owner registration `/ifs`, its data in the local tree, and no connection.
-fn provider_without_connection(addr: &str, options: HubOptions) -> (Peer, u64) {
+/// An owner with the owner registration `/ifs`, its data in the local tree, and no connection.
+fn owner_without_connection(addr: &str, options: HubOptions) -> (Peer, u64) {
     let hub = run(addr, options);
     let mut p = again(addr, "p");
     own(&mut p, "main", "/ifs", Registration::owner(0));
@@ -704,7 +704,7 @@ fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
             }],
             ..HubOptions::default()
         };
-        let (mut p, local) = provider_without_connection(&addr, options());
+        let (mut p, local) = owner_without_connection(&addr, options());
         p.merge("main", "/ifs/if[name=e0]/mtu", "9000", false)
             .unwrap();
         assert_eq!(
@@ -767,7 +767,7 @@ fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
 #[test]
 fn a_write_without_a_connection_that_the_peer_cannot_do_is_an_error() {
     let addr = address();
-    let (mut p, _) = provider_without_connection(&addr, owner());
+    let (mut p, _) = owner_without_connection(&addr, owner());
     let before = read(&mut p, "/ifs");
     // the peer does not hold the data of the path
     not_connected(p.merge("main", "/far/x", "1", false));
@@ -845,7 +845,7 @@ fn the_hub_warns_about_the_writes_of_the_time_without_a_connection() {
     let module = MODULE.replace("leaf mtu {", "leaf mtu { must \". >= 100\";");
     assert!(module != MODULE);
     let with_schema = |dir: &std::path::Path| with_module(dir, &module, Some("full"));
-    let (mut p, local) = provider_without_connection(&addr, with_schema(&dir));
+    let (mut p, local) = owner_without_connection(&addr, with_schema(&dir));
     p.merge("main", "/ifs/if[name=e0]/mtu", "50", false)
         .unwrap();
     p.merge("main", "/ifs/host", "r2", false).unwrap();
@@ -903,7 +903,7 @@ fn the_peer_of_a_group_that_connects_first_is_active_after_a_loss() {
     let hub = run(&addr, owner());
     let (mut primary, mut backup) = (again(&addr, "primary"), again(&addr, "backup"));
     own(&mut primary, "main", "/svc", copy(10));
-    // the peer that waits gets no `load`
+    // the peer that waits gets no load
     backup.register("main", "/svc", copy(5)).unwrap();
     // the peer that came later learns that it is not the owner
     let told = until(&mut backup, |i| owner_of(i, false));

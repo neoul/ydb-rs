@@ -5,11 +5,11 @@ use super::*;
 
 pub(super) const LOAD: &[Handle] = &[];
 
-/// A `load` that the hub sent: (from, id, reg, paths).
+/// A load that the hub sent: (from, id, reg, paths).
 type Asked = (String, u64, u64, Vec<String>);
 
 impl Sim {
-    /// A peer `name` that registers `path` in `datastore` as an owner with `load`. The
+    /// A peer `name` that registers `path` in `datastore` as an owner. The
     /// request of the hub comes back.
     pub(super) fn loader(&mut self, name: &str, datastore: &str, path: &str) -> (u64, Asked) {
         let (c, _) = self.join(name);
@@ -21,7 +21,7 @@ impl Sim {
         (c, asked)
     }
 
-    /// The next message, which must be a `load`.
+    /// The next message, which must be a load.
     #[track_caller]
     pub(super) fn load(&mut self, c: u64) -> Asked {
         match self.take(c) {
@@ -29,10 +29,11 @@ impl Sim {
                 id: Some(id),
                 from: Some(from),
                 op:
-                    Operation::Load {
-                        reg: Some(reg),
+                    Operation::OwnerGet {
+                        reg,
                         paths,
                         timeout_ms,
+                        initial: true,
                         ..
                     },
             } => {
@@ -43,7 +44,7 @@ impl Sim {
         }
     }
 
-    /// The next message, which must be the result of a `load`: (error, warnings).
+    /// The next message, which must be the result of a load: (error, warnings).
     #[track_caller]
     pub(super) fn loaded(&mut self, c: u64) -> (Option<Code>, Vec<String>) {
         match self.take(c) {
@@ -75,10 +76,10 @@ fn an_owner_with_load_gets_the_request_and_the_datastore_gets_its_data() {
 }
 
 #[test]
-fn apply_and_load_are_no_entries_of_handles() {
+fn only_call_and_check_are_entries_of_handles() {
     let (mut s, _) = base();
     let (ifd, _) = s.join("ifd");
-    for handle in ["apply", "load"] {
+    for handle in ["apply", "get", "load", "refresh"] {
         let text = format!(
             "{{type: request, id: 1, op: register, reg: 7, datastore: running, path: /ports, \
              roles: [owner], handles: [{handle}]}}"
@@ -211,8 +212,10 @@ fn a_subscriber_gets_the_changes_of_a_load() {
     s.ack_ok(ui, 3);
     let (sysd, asked) = s.loader("sysd", "running", "/sys");
     s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r2}");
-    let (_, path, _, _) = s.change(ui);
-    assert_eq!(path, "/d:sys");
+    let (_, path, delete, _) = s.change(ui);
+    assert_eq!((path.as_str(), delete), ("/d:sys/mtu", true));
+    let (_, path, delete, _) = s.change(ui);
+    assert_eq!((path.as_str(), delete), ("/d:sys/name", false));
     assert_eq!(s.loaded(sysd), (None, vec![]));
 }
 
@@ -465,5 +468,258 @@ fn a_load_with_the_data_of_the_hub_tells_no_subscriber() {
         s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
         assert_eq!(s.loaded(sysd), (None, vec![]));
         s.none(ui);
+    }
+}
+
+/// `ui` writes `before` at the root of `datastore` and watches all of it. The owner of
+/// `path` gives `after`. The result: what `ui` hears, as (path, delete), and the content
+/// of the datastore.
+fn heard(datastore: &str, path: &str, before: &str, after: &str) -> (Vec<(String, bool)>, Value) {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    s.put(ui, 1, datastore, "/", before);
+    s.ack_ok(ui, 1);
+    s.ask(ui, Some(2), watch(datastore, "/**", false, true, None));
+    s.ack_ok(ui, 2);
+    let (p, asked) = s.loader("p", datastore, path);
+    s.answer_with(p, &asked.0, asked.1, after);
+    assert_eq!(s.loaded(p).0, None);
+    let (changes, _) = drain(&mut s, ui);
+    let content = s.now_at(ui, datastore, "/");
+    (changes, content.unwrap_or(Value::Map(Vec::new())))
+}
+
+#[test]
+fn a_load_changes_only_the_leaf_that_differs() {
+    for (datastore, at) in [("running", "/d:sys/mtu"), ("plain", "/sys/mtu")] {
+        let new = "sys: {name: r1, mtu: 9000}";
+        let (changes, content) = heard(datastore, "/sys", "sys: {name: r1, mtu: 1500}", new);
+        assert_eq!(changes, [(at.to_owned(), false)], "{datastore}");
+        let mtu = content
+            .get("sys")
+            .or_else(|| content.get("d:sys"))
+            .and_then(|v| v.get("mtu"));
+        assert_eq!(mtu, Some(&v("9000")), "{datastore}");
+    }
+}
+
+#[test]
+fn a_load_without_a_leaf_deletes_only_that_leaf() {
+    for (datastore, at) in [("running", "/d:sys/mtu"), ("plain", "/sys/mtu")] {
+        let (changes, _) = heard(
+            datastore,
+            "/sys",
+            "sys: {name: r1, mtu: 1500}",
+            "sys: {name: r1}",
+        );
+        assert_eq!(changes, [(at.to_owned(), true)], "{datastore}");
+    }
+}
+
+#[test]
+fn a_load_changes_only_the_entries_of_a_list_that_differ() {
+    let before = "ports: {port: [{name: e0, id: 1}, {name: e1, id: 2}, {name: e2, id: 3}]}";
+    let after = "ports: {port: [{name: e0, id: 1}, {name: e2, id: 4}, {name: e3, id: 5}]}";
+    let (mut changes, _) = heard("running", "/ports", before, after);
+    changes.sort();
+    let want = [
+        ("/d:ports/port[name=e1]", true),
+        ("/d:ports/port[name=e2]/id", false),
+        ("/d:ports/port[name=e3]", false),
+    ];
+    let want: Vec<(String, bool)> = want.iter().map(|(p, d)| ((*p).to_owned(), *d)).collect();
+    assert_eq!(changes, want);
+}
+
+#[test]
+fn a_load_replaces_a_node_of_another_kind_and_a_leaf_list_as_a_whole() {
+    // a mapping becomes a scalar
+    let (changes, content) = heard("plain", "/a", "a: {b: {x: 1}, c: 2}", "a: {b: 7, c: 2}");
+    assert_eq!(changes.last(), Some(&("/a/b".to_owned(), false)));
+    assert!(changes.iter().all(|c| c.0 == "/a/b"), "{changes:?}");
+    assert_eq!(content, v("a: {b: 7, c: 2}"));
+    // a sequence without a tag, and a leaf-list
+    let (_, content) = heard("plain", "/a", "a: {l: [1, 2, 3]}", "a: {l: [3, 1]}");
+    assert_eq!(content, v("a: {l: [3, 1]}"));
+    let (_, content) = heard(
+        "running",
+        "/extra",
+        "extra: {dns: [a, b]}",
+        "extra: {dns: [b, c]}",
+    );
+    let dns = content.get("d:extra").or_else(|| content.get("extra"));
+    assert_eq!(dns.and_then(|e| e.get("dns")), Some(&v("[b, c]")));
+}
+
+#[test]
+fn a_load_leaves_the_data_of_an_owner_below_that_differs() {
+    // `/a/b` is of `q`. The answer of `p` has another value there, and then none.
+    for given in ["a: {x: 2, b: {z: 5}}", "a: {x: 2}"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        let (q, asked) = s.loader("q", "plain", "/a/b");
+        s.answer_with(q, &asked.0, asked.1, "a: {b: {z: 9}}");
+        assert_eq!(s.loaded(q).0, None);
+        let (p, asked) = s.loader("p", "plain", "/a");
+        s.answer_with(p, &asked.0, asked.1, given);
+        assert_eq!(s.loaded(p).0, None);
+        assert_eq!(
+            s.now_at(ui, "plain", "/a"),
+            Some(v("{b: {z: 9}, x: 2}")),
+            "{given}"
+        );
+    }
+}
+
+#[test]
+fn a_load_writes_a_stale_node_again_and_ends_its_mark() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let (p, asked) = s.loader("p", "plain", "/a");
+    s.answer_with(p, &asked.0, asked.1, "a: {x: 1, y: 2}");
+    assert_eq!(s.loaded(p).0, None);
+    s.closed_conn(p);
+    s.ask(ui, Some(2), watch("plain", "/a/**", false, true, None));
+    s.ack_ok(ui, 2);
+    let (p, asked) = s.loader("p", "plain", "/a");
+    s.answer_with(p, &asked.0, asked.1, "a: {x: 1, y: 2}");
+    assert_eq!(s.loaded(p).0, None);
+    let (changes, _) = drain(&mut s, ui);
+    assert!(changes.contains(&("/a".to_owned(), false)), "{changes:?}");
+    assert!(s.hub.stores["plain"]
+        .stale_marks(&["a".to_owned()])
+        .is_empty());
+}
+
+#[test]
+fn a_load_without_a_schema_can_have_the_names_of_patterns() {
+    // `*` and `**` are names of members, and no path can name them
+    for (before, after) in [
+        ("{o: 1, acl: {'*': deny, bob: allow}}", "acl: {bob: allow}"),
+        (
+            "{o: 1, acl: {'**': deny, bob: allow}}",
+            "acl: {'**': {o: 9}}",
+        ),
+        (
+            "{o: 1, acl: {bob: allow}}",
+            "acl: {'*': {o: 9}, bob: allow}",
+        ),
+        (
+            "{o: 1, acl: {in: {'*': 1}, x: 1}}",
+            "acl: {in: {'*': 2}, x: 1}",
+        ),
+        ("{o: 1, acl: {'': 1, x: 1}}", "acl: {'': 2, x: 1}"),
+        ("{o: 1, acl: {'[a=b]': 1, x: 1}}", "acl: {x: 1}"),
+    ] {
+        let (_, content) = heard("plain", "/acl", before, after);
+        let after = v(after);
+        assert_eq!(
+            content.get("acl"),
+            after.get("acl"),
+            "{before} -> {after:?}"
+        );
+        assert_eq!(content.get("o"), Some(&v("1")), "{before} -> {after:?}");
+    }
+}
+
+#[test]
+fn a_load_without_a_schema_can_change_the_kind_of_a_list() {
+    let list = || eth(Some("!ydb!list:name"), "[{name: e0, rx: 1}]");
+    for (before, after) in [
+        (list(), eth(None, "{count: 2}")),
+        (list(), eth(Some("!ydb!list:id"), "[{id: e0, rx: 1}]")),
+        (list(), eth(None, "{}")),
+        (eth(None, "{count: 2}"), list()),
+        (eth(None, "{}"), eth(None, "[]")),
+    ] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        for (n, data) in [("p", &before), ("q", &after)] {
+            let (p, asked) = s.loader(n, "plain", "/if");
+            s.send(p, &answer(Some(&asked.0), asked.1, Some(data.clone())));
+            assert_eq!(s.loaded(p).0, None, "{before:?} -> {after:?}");
+        }
+        let want = after.get("if").cloned().map(untagged);
+        let got = s.now_at(ui, "plain", "/if").map(untagged);
+        assert_eq!(got, want, "{before:?} -> {after:?}");
+    }
+}
+
+/// The tree with `yaml` at `/if/eth`, which has the tag `tag`.
+pub(super) fn eth(tag: Option<&str>, yaml: &str) -> Value {
+    let value = match tag {
+        Some(tag) => Value::Tagged(tag.into(), Box::new(v(yaml))),
+        None => v(yaml),
+    };
+    Value::Map(vec![("if".into(), Value::Map(vec![("eth".into(), value)]))])
+}
+
+/// `value` without its tags.
+fn untagged(value: Value) -> Value {
+    match value {
+        Value::Tagged(_, inner) => untagged(*inner),
+        Value::Map(m) => Value::Map(m.into_iter().map(|(k, v)| (k, untagged(v))).collect()),
+        Value::List(l) => Value::List(l.into_iter().map(untagged).collect()),
+        leaf => leaf,
+    }
+}
+
+#[test]
+fn a_load_without_tags_keeps_the_lists_of_the_datastore() {
+    // `ypeer own` without a command gives the data of the hub, and a reply has no tags
+    let same = "[{name: e0, rx: 1}]";
+    let list = |l: &str| eth(Some("!ydb!list:name"), l);
+    for (path, given, want, change) in [
+        ("/if", same, list(same), None),
+        ("/if/eth[name=e0]", same, list(same), None),
+        (
+            "/if",
+            "[{name: e0, rx: 2}]",
+            list("[{name: e0, rx: 2}]"),
+            Some("/if/eth[name=e0]/rx"),
+        ),
+        // an entry without its key cannot be in the list
+        ("/if", "[{rx: 2}]", eth(None, "[{rx: 2}]"), Some("/if/eth")),
+    ] {
+        let mut s = sim();
+        let store = s.hub.stores.get_mut("plain").unwrap();
+        store.put(&[], &list(same)).unwrap();
+        let (ui, _) = s.join("ui");
+        s.ask(ui, Some(2), watch("plain", "/**", false, true, None));
+        s.ack_ok(ui, 2);
+        let (q, asked) = s.loader("second", "plain", path);
+        s.answer_with(q, &asked.0, asked.1, &format!("if: {{eth: {given}}}"));
+        assert_eq!(s.loaded(q).0, None, "{path} {given}");
+        let store = &s.hub.stores["plain"];
+        assert_eq!(store.tagged(&[], &store.content()), want, "{path} {given}");
+        let (changes, _) = drain(&mut s, ui);
+        let paths: Vec<&str> = changes.iter().map(|c| c.0.as_str()).collect();
+        assert!(paths.iter().all(|p| Some(*p) == change), "{paths:?}");
+        assert_eq!(paths.is_empty(), change.is_none(), "{path} {given}");
+    }
+}
+
+#[test]
+fn a_program_that_comes_back_with_a_path_above_gives_the_data_of_its_old_path() {
+    for (given, want, open) in [
+        (
+            "if: {mtu: 1, eth0: {rx: 5}}",
+            "{eth0: {rx: 5}, mtu: 1}",
+            true,
+        ),
+        // another registration of the program can still come and give the data
+        ("if: {mtu: 1}", "{eth0: {rx: 1}, mtu: 1}", false),
+    ] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        let (p, asked) = s.loader("ifd", "plain", "/if/eth0");
+        s.answer_with(p, &asked.0, asked.1, "if: {eth0: {rx: 1}}");
+        assert_eq!(s.loaded(p).0, None);
+        s.closed_conn(p);
+        let (p, asked) = s.loader("ifd", "plain", "/if");
+        s.answer_with(p, &asked.0, asked.1, given);
+        assert_eq!(s.loaded(p).0, None);
+        assert_eq!(s.now_at(ui, "plain", "/if"), Some(v(want)), "{given}");
+        assert_eq!(s.hub.away.is_empty(), open, "{given}");
     }
 }

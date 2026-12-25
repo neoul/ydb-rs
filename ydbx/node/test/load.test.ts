@@ -1,17 +1,18 @@
-// An owner gives its data when the hub asks with "load" (docs/owner-load-design.md).
+// An owner gives its data when the hub asks with "get" (docs/owner-load-design.md).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Event, Peer } from "../src/index.ts";
 import { refused } from "./data.test.ts";
-import { Hub, giveLoad, next, quiet } from "./hub.ts";
+import { Hub, giveData, next, quiet } from "./hub.ts";
 
-// An owner of `path` that answers its "load" with `yaml`. The result is the event "loaded".
-// Each owner gets "load": the registration names no handle for it.
+// An owner of `path` that answers its "get" with `yaml`. The result is the event "loaded".
+// Each owner gets "get": the registration names no handle for it.
 async function load(p: Peer, path: string, yaml: string | null): Promise<Event> {
   const reg = await p.register("running", path, { owner: true });
-  const asked = await next(p, "load");
+  const asked = await next(p, "get");
   assert.deepEqual([asked.reg, asked.datastore, asked.path, asked.yaml], [reg, "running", path, null]);
+  assert.deepEqual([asked.initial, asked.paths], [true, [path]]);
   assert.ok(asked.from !== "" && asked.timeoutMs > 0);
   await p.respond(asked, yaml);
   const told = await next(p, "loaded");
@@ -46,7 +47,7 @@ test("the path of an owner is closed for the other peers until its answer to loa
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
   await p.register("main", "/x", { owner: true });
-  const asked = await next(p, "load");
+  const asked = await next(p, "get");
   const error = await refused(ui.merge("main", "/x/v", "1"), "remote", "owner_lost");
   assert.match(error.message, /\/x\/v/);
   // the owner itself can write
@@ -71,7 +72,7 @@ test("an answer to load without data deletes the data of the path", async (t) =>
   await ui.merge("main", "/x/v", "1");
   await ui.merge("main", "/other", "1");
   await p.register("main", "/x", { owner: true });
-  await giveLoad(p);
+  await giveData(p);
   assert.equal((await ui.get("main", "/x")).yaml, null);
   assert.equal((await ui.get("main", "/other")).yaml, "1\n");
 });
@@ -81,7 +82,7 @@ test("an error answer to load is told, and the path stays closed", async (t) => 
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
   await p.register("main", "/x", { owner: true });
-  await p.respondError(await next(p, "load"), "denied", "no data yet");
+  await p.respondError(await next(p, "get"), "denied", "no data yet");
   assert.notEqual((await next(p, "loaded")).code, "");
   await refused(ui.merge("main", "/x/v", "1"), "remote", "owner_lost");
 });
@@ -91,7 +92,7 @@ test("a change at the path of an owner has the answer of the owner to apply", as
   const p = await hub.peer(t, "p");
   const ui = await hub.peer(t, "ui");
   await p.register("main", "/x", { owner: true });
-  await giveLoad(p);
+  await giveData(p);
   const denied = ui.merge("main", "/x/v", "1");
   denied.catch(() => {});
   await p.respondError(await next(p, "apply"), "denied", "not today");
@@ -107,9 +108,9 @@ test("an owner that closes without unregister keeps its path closed", async (t) 
   const q = await hub.peer(t, "q");
   const ui = await hub.peer(t, "ui");
   await p.register("main", "/x", { owner: true });
-  await giveLoad(p);
+  await giveData(p);
   const reg = await q.register("main", "/y", { owner: true });
-  await giveLoad(q);
+  await giveData(q);
   await p.close();
   await refused(ui.merge("main", "/x/v", "1"), "remote", "owner_lost");
   // an owner that ends its registration opens the path
@@ -122,13 +123,13 @@ test("a peer of a group that waits gets no load", async (t) => {
   const first = await hub.peer(t, "first");
   const second = await hub.peer(t, "second");
   await first.register("main", "/x", { owner: true, priority: 10, group: "x" });
-  await giveLoad(first, "x: {v: 1}");
+  await giveData(first, "x: {v: 1}");
   await second.register("main", "/x", { owner: true, priority: 5, group: "x" });
   assert.equal((await next(second, "owner")).state, "waiting");
   await quiet(second);
   // it gets the load when it becomes the active peer of its group
   await first.close();
-  const asked = await next(second, "load");
+  const asked = await next(second, "get");
   assert.equal(asked.path, "/x");
   await second.respond(asked, "x: {v: 2}");
   assert.equal((await next(second, "loaded")).code, "");
@@ -138,6 +139,6 @@ test("a peer of a group that waits gets no load", async (t) => {
 test("a handle that the package does not know is an error", async (t) => {
   const hub = await Hub.start(t);
   const p = await hub.peer(t, "p");
-  // @ts-expect-error: each owner gets "load", and it is not a handle
-  await refused(p.register("running", "/sys", { owner: true, handles: ["load"] }), "invalid");
+  // @ts-expect-error: each owner gets "get", and it is not a handle
+  await refused(p.register("running", "/sys", { owner: true, handles: ["get"] }), "invalid");
 });

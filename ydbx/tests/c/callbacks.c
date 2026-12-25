@@ -6,14 +6,14 @@
 
 /* What a callback saw. */
 typedef struct {
-    int replies, changes, synced, calls, refreshes, cancelled, other;
+    int replies, changes, synced, calls, gets, cancelled, other;
     ydbx_status status;   /* of the last reply */
     char code[32];        /* of the last reply, or "" */
     char yaml[256];       /* of the last reply or change, or "" */
-    char path[128];       /* of the last change, call or refresh */
+    char path[128];       /* of the last change, call or get */
     uint64_t id;          /* of the last reply */
     size_t unrefreshed;   /* of the last reply with content */
-    int respond;          /* 1: answer a call or a refresh in the callback */
+    int respond;          /* 1: answer a call or a get in the callback */
     void *arg;            /* the arg that the callback got */
 } seen;
 
@@ -43,11 +43,11 @@ static void note(ydbx_peer *peer, const ydbx_event *e, void *arg) {
         s->synced++;
         break;
     case YDBX_EVENT_CALL:
-    case YDBX_EVENT_REFRESH:
+    case YDBX_EVENT_GET:
         if (e->kind == YDBX_EVENT_CALL)
             s->calls++;
         else
-            s->refreshes++;
+            s->gets++;
         copy(s->path, sizeof s->path, e->path);
         if (s->respond)
             OK(ydbx_respond(peer, e->from, e->id, "done: 1"));
@@ -170,7 +170,7 @@ static void close_in_callback(ydbx_peer *peer, const ydbx_event *e, void *arg) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 16);
+    CHECK(ydbx_abi_version() == 17);
     p = join(argv[1], "c-cb-p");
     ui = join(argv[1], "c-cb-ui");
 
@@ -251,7 +251,7 @@ int main(int argc, char **argv) {
     serve_until(&call.replies, 3);
     CHECK(svc.calls == 2 && strcmp(call.code, "timeout") == 0);
 
-    /* an owner that handles refresh gets the refresh of a get */
+    /* an owner with refresh_ms gets an event for its first data, and one for a read */
     seen stats = {0}, read = {0};
     stats.respond = 1;
     ydbx_request_init(&r, YDBX_REQ_REGISTER);
@@ -261,12 +261,13 @@ int main(int argc, char **argv) {
     r.callback = note;
     r.arg = &stats;
     OK(ydbx_start(p, &r, NULL));
-    serve_until(&stats.replies, 1);
+    serve_until(&stats.other, 1); /* YDBX_EVENT_LOADED */
+    CHECK(stats.replies == 1 && stats.gets == 1);
     start(ui, YDBX_REQ_GET, "/stats", &read);
     serve_until(&read.replies, 1);
-    CHECK(stats.refreshes == 1 && read.status == YDBX_OK && read.unrefreshed == 0);
+    CHECK(stats.gets == 2 && read.status == YDBX_OK && read.unrefreshed == 0);
 
-    /* a call and a refresh that no callback gets: the answer is no_handler at once */
+    /* a call and a get that no callback gets: the answer is no_handler at once */
     OK(ydbx_register(p, "main", "/bare", OWNER(), &reg_));
     OK(ydbx_register(p, "main", "/cold", REFRESHER(1), &reg_));
     seen orphan = {0};

@@ -334,7 +334,7 @@ impl Hub {
     }
 
     /// Tell the owners that apply a change of `datastore` that is a fact: `peer` gave data
-    /// at the paths `touched` with a `load`, and the datastore has it. `old` is the tree
+    /// at the paths `touched` with a load, and the datastore has it. `old` is the tree
     /// before the change. Each owner with a node that changed gets one `apply`. The result
     /// has the id of each request and its connection. The answers change nothing
     /// (docs/owner-load-design.md).
@@ -557,6 +557,7 @@ impl Hub {
     fn txn_go(&mut self, out: &mut Vec<Out>, datastore: &str, mut t: Txn, now: Instant) {
         loop {
             if !t.waiting.is_empty() {
+                self.refreshes.overtaken(datastore);
                 self.txns.flights.insert(datastore.to_owned(), t);
                 return;
             }
@@ -601,7 +602,11 @@ impl Hub {
         let before = matches!(t.after, After::Edit { before: true, .. });
         // the state below a path of the change stays with its owner
         let writer = match t.after {
-            After::Edit { ignore, .. } => Some((t.peer.as_str(), ignore)),
+            After::Edit { ignore, .. } => Some(owner_regs::Writer {
+                peer: &t.peer,
+                reg: None,
+                ignore,
+            }),
             After::Commit { .. } | After::Saved { .. } => None,
         };
         let trial = t.trial.take();

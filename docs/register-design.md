@@ -2,9 +2,8 @@
 
 Status: the owner decided on 2026-12-21 that `register` replaces `claim` and `subscribe`, and on
 2026-12-22 that it has the two roles `subscriber` and `owner`. The owner accepted the fields and
-the other sections on 2026-12-22. The operation with the roles, `handles` with `call`,
-`refresh`, `check` and `apply`, and `unregister` are built: the hub, `Peer`, `ypeer`, `libydbx`
-and the four bindings.
+the other sections on 2026-12-22. The operation with the roles and `handles`, and
+`unregister` are built: the hub, `Peer`, `ypeer`, `libydbx` and the four bindings.
 [ipc-design.md](ipc-design.md) has the fields and the rules as they are built. This document
 keeps the reasons and the parts that are not built ("Remaining work").
 
@@ -24,7 +23,7 @@ The word `claim` also caused doubt: it can mean "to demand". The role `owner` sa
 | | Approach | For | Against |
 |---|---|---|---|
 | A | `claim` and `subscribe` stay. `subscribe` gets the roles validator and applier. The library joins them. | no change of the code that exists | two operations with fields of the same name and different meanings |
-| B | `claim` gets the roles | one operation for a provider | a claim then means "I write" in one datastore and "I apply" in another. An applier needs a subscription too. |
+| B | `claim` gets the roles | one operation for an owner | a claim then means "I write" in one datastore and "I apply" in another. An applier needs a subscription too. |
 | **C** | `register` with a list of roles | one concept, one `priority`, one id, one way to end it | all peers, bindings and documents change |
 
 The owner chose C. The library keeps no `claim` and no `subscribe` function (owner).
@@ -55,7 +54,7 @@ reg: 1                         # chosen by the peer, unique on its connection
 datastore: main
 path: /interfaces
 roles: [owner]
-handles: [check, call, refresh]
+handles: [check, call]
 priority: 10
 ```
 
@@ -69,18 +68,18 @@ The tasks of an owner follow from the kind of the node
 
 | At its path | The owner |
 |---|---|
-| the hub asks for its data (`load`) | gives the configuration and the state of now ([owner-load-design.md](owner-load-design.md)) |
+| the hub asks for its data (`get`) | gives the data of now, after `register` and, with `refresh_ms`, when a peer reads ([owner-load-design.md](owner-load-design.md)) |
 | another peer writes configuration | examines it (`check`, if it names it) and applies it to the device (`apply`) |
 | state | writes it, and sends events |
-| a `call` or a `refresh` comes | answers it |
+| a `call` comes | answers it |
 
 To examine and to apply are not roles of their own. An owner does them because it is the owner
 (owner, 2026-12-22). In a datastore with configuration only, such as `running`, to own a path
 means to apply it.
 
 - `roles` has one role or both.
-- `handles` lists the requests that the owner answers if it names them: `check`, `call`,
-  `refresh`. Each owner answers `load` and `apply`, and `handles` does not name them. A
+- `handles` lists the requests that the owner answers if it names them: `check` and `call`.
+  Each owner answers `get` and `apply`, and `handles` does not name them. A
   program that has nothing to apply answers `apply` with `ok`.
 - `unregister` with `reg` ends the registration. It replaces `unclaim` and `unsubscribe`.
 - A notice has `reg` in place of `sub`.
@@ -92,7 +91,7 @@ means to apply it.
 - `check` and `apply` are for each datastore. With a schema, the owner gets the changes of its
   configuration nodes. Without a schema, the owner gets the changes of the other peers at
   its paths ([write-rule-design.md](write-rule-design.md)).
-- With `running` and `operational`, a provider sends two registrations: one in `operational` for
+- With `running` and `operational`, an owner sends two registrations: one in `operational` for
   its state, and one in `running` for the configuration. With one datastore it sends one.
 
 Examples:
@@ -118,7 +117,7 @@ of another owner (owner, 2026-12-24). Example: `ifd` owns `/interfaces`, and `os
 | `apply` | each owner, in the order of `priority`: `ifd`, then `ospfd`. For a change that only removes nodes: `ospfd`, then `ifd` |
 | an `apply` that takes a change back | each owner that applied, in the opposite order |
 | state writes | each owner with the most exact path at the node |
-| `refresh` | each of these owners that handles it |
+| `get` of the hub when a peer reads | each of these owners that has `refresh_ms` |
 | `call` | the owner with the most exact path that handles it. One path has `call` of one group only. |
 
 - If no owner handles a `call`, the answer is `no_owner`.
@@ -135,8 +134,8 @@ the roles and `handles` from the functions that the program gives:
 | Function | Result |
 |---|---|
 | `on_change` | the role `subscriber` |
-| `check`, `call`, `refresh` | the role `owner`, and the entry in `handles` |
-| `load`, `apply` | the role `owner` |
+| `check`, `call` | the role `owner`, and the entry in `handles` |
+| `get`, `apply` | the role `owner` |
 | the option `own` | the role `owner`, for a program that only writes state |
 
 If the datastore has `config_from` and the program gives `check` or `apply`, the library sends
@@ -171,7 +170,7 @@ roles: [owner]
 | two paths of one registration that can match the same node | `bad_value`. Example: `/a` and `/a/b`. |
 | an owner with a pattern and an owner with a fixed path at the same node | a change of the node goes to the two. The owner with the most exact path writes its state ([write-rule-design.md](write-rule-design.md)). |
 | `path` | the short form of `paths` with one path |
-| `call`, state writes, `refresh` and `on_lost` | An owner with a pattern takes them too (owner, 2026-12-23). The owners with the most exact path get them, and for a `call` one of them: a fixed step comes before a pattern step, then the longer path. `on_lost` is for each node that a path matches when the owner is lost. A `get` above the path asks the owner at the part of the path before the first pattern step. |
+| `call`, state writes, `refresh_ms` and `on_lost` | An owner with a pattern takes them too (owner, 2026-12-23). The owners with the most exact path get them, and for a `call` one of them: a fixed step comes before a pattern step, then the longer path. `on_lost` is for each node that a path matches when the owner is lost. A `get` above the path asks the owner at the part of the path before the first pattern step. |
 
 All of this is built in the hub. The hub has one list of owner registrations.
 
@@ -200,10 +199,10 @@ The peers with the same `group` are copies of one program for redundancy. One pe
 group is active, and the others wait ([write-rule-design.md](write-rule-design.md), "Groups").
 Peers without `group`, or with different groups, are all active, and they own different paths.
 
-- Only the active peer gets `load`, `check`, `apply`, `call` and `refresh`, and writes state.
+- Only the active peer gets `get`, `check`, `apply` and `call`, and writes state.
 - The notice `owner` tells a registration its state: `first` (its peer is active) or
   `waiting`.
-- An owner that becomes active gives its data with `load`
+- The hub asks an owner that becomes active for its data
   ([owner-load-design.md](owner-load-design.md)).
 
 ## A lost owner
@@ -223,7 +222,7 @@ on_lost: [stale]
 
 ## Requests of the hub to a peer
 
-`call`, `refresh`, `load`, `check` and `apply` have one form: a request with an id, a time
+`call`, `get`, `check` and `apply` have one form: a request with an id, a time
 limit, a reply with `ok` or an error, and `cancel` at the time limit. A peer without a function
 for the request answers `no_handler`.
 

@@ -155,7 +155,8 @@ def _registration_summary(r):
     return RegistrationSummary(
         r.reg, _text(r.datastore), [_text(t) for t in r.paths[:r.path_count]],
         bool(r.roles & _abi.ROLE_SUBSCRIBER), bool(r.roles & _abi.ROLE_OWNER),
-        [name for name, bit in _HANDLES.items() if r.handles & bit], r.priority)
+        [name for name, bit in _HANDLES.items() if r.handles & bit], r.priority,
+        r.refresh_ms / 1000 if r.refresh_ms else None)
 
 
 def _peers(found):
@@ -170,8 +171,8 @@ def _peers(found):
 
 # in the order of `ydbx_event_kind`
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
-          "lost", "connected", "owner", "refresh", "check", "apply", "restore_failed",
-          "load", "loaded"]
+          "lost", "connected", "owner", "get", "check", "apply", "restore_failed",
+          "loaded"]
 # in the order of `ydbx_delta_op`
 _DELTA_OPS = ["created", "modified", "deleted"]
 # in the order of `ydbx_request_kind`
@@ -179,9 +180,8 @@ _REQUESTS = ["register", "unregister", "lock", "unlock", "commit", "discard", "v
              "edit", "event", "get", "call", "list_peers"]
 # in the order of `ydbx_owner_state`
 _OWNER_STATES = [None, "waiting", "first"]  # by ydbx_owner_state. 0 is no state.
-# Each owner gets the events "load" and "apply". They have no name here.
-_HANDLES = {"call": _abi.HANDLE_CALL, "refresh": _abi.HANDLE_REFRESH,
-            "check": _abi.HANDLE_CHECK}
+# Each owner gets the events "get" and "apply". They have no name here.
+_HANDLES = {"call": _abi.HANDLE_CALL, "check": _abi.HANDLE_CHECK}
 
 
 def _registration(subscriber, owner, handles, priority, on_lost, refresh, initial,
@@ -288,15 +288,21 @@ class Event:
     `"restore_failed"` with `failures`, and no `"connected"`. The connection works then,
     and the program decides what to do.
 
-    `"load"` asks an owner for all its data at the paths of the registration
+    `"get"` asks an owner for its data of now at `paths`. Answer with
+    `Peer.respond(event, yaml)` and one tree from the root, without `yaml` if the owner
+    has no data, or with `Peer.respond_error`.
+
+    With `initial`, the hub asks for the first data of the registration
     (docs/owner-load-design.md). Each owner gets it after `register`, and when it becomes
-    the active peer of its group. Answer with `Peer.respond(event, yaml)` and one tree
-    from the root, without `yaml` if the owner has no data, or with `Peer.respond_error`.
-    The answer replaces the data of the hub at the paths. Until the hub has the answer,
-    the paths are closed for the other peers. After the peer connected again, `yaml` of
-    the event is the data that the peer held at the paths before the loss, or `None`. A
-    program without another record of its data gives it back. `"loaded"` is the result in the hub: `code` and `message` are
-    `None` if the hub has the data, and `warnings` is what the check of the whole
+    the active peer of its group. The answer replaces the data of the hub at the paths.
+    Until the hub has the answer, the paths are closed for the other peers. After the peer
+    connected again, `yaml` of the event is the data that the peer held at the paths before
+    the loss, or `None`. A program without another record of its data gives it back.
+    Without `initial`, another peer reads the path. Only an owner with `refresh` gets it
+    (docs/pull-read-design.md).
+
+    `"loaded"` is the result of a `"get"` with `initial` in the hub: `code` and `message`
+    are `None` if the hub has the data, and `warnings` is what the check of the whole
     datastore found. With a `code`, the paths stay closed for a change of another peer."""
 
     kind: str
@@ -316,6 +322,8 @@ class Event:
     back: bool = False
     failures: List[RestoreFailure] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    initial: bool = False
+    paths: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -330,7 +338,8 @@ class Datastore:
 
 @dataclass
 class RegistrationSummary:
-    """One registration of a peer, as `Peer.list_peers` gives it."""
+    """One registration of a peer, as `Peer.list_peers` gives it. `refresh` is the least
+    time in seconds between two reads that ask the owner, or `None`."""
     reg: int
     datastore: str
     paths: List[str]
@@ -338,6 +347,7 @@ class RegistrationSummary:
     owner: bool
     handles: List[str]
     priority: int
+    refresh: Optional[float] = None
 
 
 @dataclass
@@ -355,9 +365,9 @@ class Peer:
     def __init__(self, addr, name="python", *, lease_ms=0,
                  connect_timeout=5.0, max_frame=0, reconnect=False, send_queue=0):
         """With `reconnect`, the peer connects again after the connection is lost. It
-        registers again. The hub asks each owner for its data with the event "load",
-        which has the data that the peer held (docs/owner-load-design.md). `poll` gives the events "lost" and "connected". `send_queue` is the
-        most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit
+        registers again. The hub asks each owner for its data with the event "get",
+        which has the data that the peer held (docs/owner-load-design.md). `poll` gives the
+        events "lost" and "connected". `send_queue` is the most bytes that wait to go to the hub (0: 128 MiB). A request that does not fit
         raises `QueueFull`."""
         self._peer = None
         name_bytes = _bytes(name)  # alive until the call returns
@@ -439,11 +449,10 @@ class Peer:
         comes back tags the events of the registration, and `unregister` takes it.
 
         With `owner`, the peer writes the data at `path` and below it. `handles` lists the
-        requests that the owner answers: `"call"`, `"refresh"` and `"check"`. Each owner
-        also answers the events `"load"` and `"apply"`, which have no handle. With `"refresh"`, a get
-        asks the peer for fresh data first, at most once in `refresh` seconds (an owner
-        with `"refresh"` must give the time): an event of
-        kind `"refresh"` asks, then write the data and answer with `respond(event)`.
+        requests that the owner answers: `"call"` and `"check"`. Each owner also
+        answers the events `"get"` and `"apply"`, which have no handle. With `refresh`, a
+        read of another peer asks the owner for its data of now with an event of the kind
+        `"get"`, at most once in `refresh` seconds.
         `on_lost` says what the hub does with the data of a lost owner. An event of kind
         `"owner"` tells the state of the owner.
 
@@ -617,7 +626,9 @@ class Peer:
                   [RestoreFailure(f.reg, _text(f.datastore), _text(f.path),
                                   _text(f.code), _text(f.message))
                    for f in e.failures[:e.failure_count]],
-                  [_text(w) for w in e.warnings[:e.warning_count]])
+                  [_text(w) for w in e.warnings[:e.warning_count]],
+                  bool(e.initial),
+                  [_text(w) for w in e.paths[:e.path_count]])
             for e in found.items[:found.count]
         ]
 

@@ -19,7 +19,7 @@ static ydbx::Event next(ydbx::Peer &peer, ydbx::Kind kind) {
 int main() {
     Hub hub("events");
     ydbx::Peer ui(hub.addr, "ui");
-    std::optional<ydbx::Peer> p(std::in_place, hub.addr, "provider");
+    std::optional<ydbx::Peer> p(std::in_place, hub.addr, "owner");
     p->register_("main", "/x", as_owner(0, ydbx::OnLost::Remove));
 
     THROWS(ui.register_("main", "bad", as_subscriber(true, false)), ydbx::Remote, "bad_value");
@@ -91,16 +91,16 @@ int main() {
     ui.unregister(sub);
     THROWS(ui.unregister(sub), ydbx::Remote, "bad_value");
 
-    // a get asks the provider for fresh data first (docs/pull-read-design.md)
+    // a get asks the owner for fresh data first (docs/pull-read-design.md)
     ydbx::Peer stats(hub.addr, "stats");
-    // an owner that gives fresh data states the time
-    THROWS(stats.register_("main", "/stats", as_refresher(std::chrono::milliseconds(0))),
-           ydbx::Remote, "bad_value");
-    // a time is only for an owner that gives fresh data
-    auto timed = as_owner();
+    // a time is only for an owner
+    auto timed = as_subscriber();
     timed.refresh = std::chrono::milliseconds(5);
     THROWS(stats.register_("main", "/stats", timed), ydbx::Remote, "bad_value");
     stats.register_("main", "/stats", as_refresher(std::chrono::milliseconds(1)));
+    give_data(stats);
+    // the hub lists the time
+    CHECK(ui.list_peers("stats")[0].registrations[0].refresh.count() == 1);
     // a negative time is refused, not a very long one
     THROWS(stats.register_("main", "/neg", as_refresher(std::chrono::milliseconds(-1))),
            ydbx::Invalid, "");
@@ -109,16 +109,15 @@ int main() {
     neg.path = "/neg";
     neg.registration = as_refresher(std::chrono::milliseconds(-5));
     THROWS(stats.start(neg), ydbx::Invalid, "");
-    std::thread provide([&stats] {
+    std::thread serving([&stats] {
         for (int n = 0; n < 2; n++) {
-            auto r = next(stats, ydbx::Kind::Refresh);
+            auto r = next(stats, ydbx::Kind::Get);
             CHECK(r.path == "/stats" && r.datastore == "main" && !r.yaml);
-            if (n == 0) {
-                stats.merge("main", "/stats", "rx: 5");
-                stats.respond(r);
-            } else {
+            CHECK(!r.initial && r.paths == std::vector<std::string>{"/stats"});
+            if (n == 0)
+                stats.respond(r, "stats: {rx: 5}");
+            else
                 stats.respond_error(r, "denied", "no counters");
-            }
         }
     });
     auto fresh = ui.get("main", "/stats");
@@ -127,7 +126,7 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     auto old = ui.get("main", "/stats", std::chrono::milliseconds(2000));
     CHECK(old.unrefreshed == std::vector<std::string>{"/stats"});
-    provide.join();
+    serving.join();
     THROWS(ui.get("main", "/stats", std::chrono::milliseconds(0)), ydbx::Remote, "bad_value");
     ydbx::Request other{ydbx::RequestKind::Register};
     other.datastore = "main";

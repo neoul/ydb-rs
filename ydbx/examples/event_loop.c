@@ -1,6 +1,6 @@
 /*
- * The consumer of consumer.c, in an epoll loop: no function waits for the hub
- * (docs/event-loop.md). It works with provider.c.
+ * The subscriber of subscriber.c, in an epoll loop: no function waits for the hub
+ * (docs/event-loop.md). It works with owner.c.
  *
  *   cc -Iydbx/include -o event_loop ydbx/examples/event_loop.c LIBDIR/libydbx.so -Wl,-rpath,LIBDIR
  *   ./event_loop [hub address]

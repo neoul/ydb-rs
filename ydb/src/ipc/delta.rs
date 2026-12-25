@@ -34,7 +34,7 @@ pub(crate) struct Delta {
 }
 
 /// The nodes below a node, each with its step in a path.
-type Members<'v> = Vec<(Seg, &'v Value)>;
+pub(crate) type Members<'v> = Vec<(Seg, &'v Value)>;
 
 fn members(m: &[(String, Value)]) -> Members<'_> {
     m.iter().map(|(k, v)| (Seg::Key(k.clone()), v)).collect()
@@ -121,7 +121,7 @@ fn parts(value: &Value) -> Option<Members<'_>> {
 }
 
 /// The parts of a value that is there before and after, if the list looks into it.
-fn inside(value: &Value) -> Option<Members<'_>> {
+pub(crate) fn inside(value: &Value) -> Option<Members<'_>> {
     match value {
         Value::Tagged(tag, inner) if tag == PRESENCE_TAG => inside(inner),
         other => parts(other),

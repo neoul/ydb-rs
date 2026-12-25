@@ -95,7 +95,7 @@ type Options struct {
 	ConnectTimeout time.Duration // 0: 5 s
 	MaxFrame       int           // 0: 16 MiB
 	// Reconnect makes the peer connect again after the connection is lost. It registers
-	// again. The hub then asks each owner for its data with an event of the kind Load.
+	// again. The hub then asks each owner for its data with an event of the kind Get.
 	// Events gives Lost and Connected, and stays open (docs/reconnect-design.md).
 	Reconnect bool
 	// SendQueue is the most bytes that wait to go to the hub (0: 128 MiB). A request that
@@ -128,7 +128,7 @@ func (o OnLost) name() string {
 }
 
 // Handle is a request that an owner answers if its registration names it. Each owner
-// answers two more, and they have no Handle. Load: give all the data of the paths. Applied:
+// answers two more, and they have no Handle. Get: give the data of the paths. Applied:
 // apply a change of another peer at the paths, or take it back
 // (docs/owner-load-design.md).
 type Handle uint32
@@ -136,8 +136,6 @@ type Handle uint32
 const (
 	// HandleCall: an event of the kind Called, for a call at the path or below it.
 	HandleCall Handle = C.YDBX_HANDLE_CALL
-	// HandleRefresh: an event of the kind Refresh, for fresh data before a get.
-	HandleRefresh Handle = C.YDBX_HANDLE_REFRESH
 	// HandleCheck: an event of the kind Checked. The owner gets a change of another peer at
 	// its path before each owner applies it, and says if the change is good
 	// (docs/transaction-design.md).
@@ -167,9 +165,9 @@ type Registration struct {
 	Handles  []Handle
 	Priority int64  // the order of apply between the owners of one change: higher is first
 	OnLost   OnLost // the zero value is OnLostStale
-	// Refresh is for HandleRefresh: a get asks the owner for fresh data at most once in this
-	// time (docs/pull-read-design.md). An owner with HandleRefresh must give it. A time
-	// below 1 ms is 1 ms.
+	// Refresh is of an owner: a read of another peer asks for the data of now with an event
+	// of the kind Get, at most once in this time (docs/pull-read-design.md). 0: the hub does
+	// not ask at a read. A time below 1 ms is 1 ms.
 	Refresh   time.Duration
 	NoInitial bool // a subscriber: no data of now, only what changes
 	NoLocal   bool // do not keep what the paths match in the peer
@@ -296,22 +294,21 @@ const (
 	// Owner tells the state of an owner registration of the peer: Event.State, Datastore
 	// and Path.
 	Owner Kind = C.YDBX_EVENT_OWNER
-	// Load asks an owner for all its data at the paths of the registration. Each owner gets
-	// it after it registers, and when it becomes the active peer of its group. Answer with
-	// Respond and one tree from the root as YAML, with an empty yaml if the owner has no
-	// data, or with RespondError. The data replaces what the hub has at the paths. Until
-	// the hub has the answer, the paths are closed for the other peers
-	// (docs/owner-load-design.md). After the peer connected again, YAML is the data that the
-	// peer held at the paths before the loss, with the tags of its lists. A program without
-	// another record of its data gives it back.
-	Load Kind = C.YDBX_EVENT_LOAD
-	// Loaded is the result of a Load in the hub. Code and Message are empty if the hub has
+	// Get asks an owner for its data of now at Paths. Answer with Respond and one tree from
+	// the root as YAML, with an empty yaml if the owner has no data, or with RespondError.
+	// With Initial, the hub asks for the first data of the registration. Each owner gets it
+	// after it registers, and when it becomes the active peer of its group. The data replaces
+	// what the hub has at the paths. Until the hub has the answer, the paths are closed for
+	// the other peers (docs/owner-load-design.md). After the peer connected again, YAML is
+	// the data that the peer held at the paths before the loss, with the tags of its lists.
+	// A program without another record of its data gives it back.
+	// Without Initial, another peer reads Path. Only an owner with Registration.Refresh gets
+	// it (docs/pull-read-design.md).
+	Get Kind = C.YDBX_EVENT_GET
+	// Loaded is the result of a Get with Initial in the hub. Code and Message are empty if the hub has
 	// the data, and Warnings is what the check of the whole datastore found. With a Code,
 	// the paths stay closed for a change of another peer.
 	Loaded Kind = C.YDBX_EVENT_LOADED
-	// Refresh asks for fresh data at Path, because a peer reads it. Write the data, then
-	// answer with Respond or RespondError. Only an owner with HandleRefresh gets it.
-	Refresh Kind = C.YDBX_EVENT_REFRESH
 	// Checked asks if a change at the path of the owner is good, before the datastore has
 	// it: Changes. Change nothing, and answer with Respond or RespondError. Before the
 	// answer, Trees gives the data of the paths before and after the change. Only an owner
@@ -376,6 +373,10 @@ type Event struct {
 	Failures []RestoreFailure
 	// Warnings is of the kind Loaded.
 	Warnings []string
+	// Initial and Paths are of the kind Get: the hub asks for the first data of the
+	// registration, and the paths that it asks for.
+	Initial bool
+	Paths   []string
 }
 
 // Trees is the data of the paths of a registration before and after a change that its
@@ -442,6 +443,8 @@ type RegistrationSummary struct {
 	Subscriber, Owner bool
 	Handles           []Handle // the requests that the owner answers
 	Priority          int64    // of the owner. 0 without the role owner
+	// Refresh is the least time between two reads that ask the owner. 0: none asks it.
+	Refresh time.Duration
 }
 
 // PeerSummary is one peer of the hub.
@@ -609,7 +612,7 @@ func failuresOf(e C.ydbx_event) []RestoreFailure {
 	return list
 }
 
-// warningsOf gives the warnings of a load.
+// warningsOf gives the warnings of the data of an owner.
 func warningsOf(e C.ydbx_event) []string {
 	if e.warning_count == 0 {
 		return nil
@@ -643,6 +646,7 @@ func (p *Peer) receive(peer *C.ydbx_peer) bool {
 				Changes: deltasOf(e), Back: e.back != 0,
 				Failures: failuresOf(e),
 				Warnings: warningsOf(e),
+				Initial:  e.initial != 0, Paths: texts(e.paths, e.path_count),
 			})
 		}
 		C.ydbx_events_free(out)
@@ -730,8 +734,9 @@ func peersOf(found *C.ydbx_peers) []PeerSummary {
 				Subscriber: r.roles&C.YDBX_ROLE_SUBSCRIBER != 0,
 				Owner:      r.roles&C.YDBX_ROLE_OWNER != 0,
 				Priority:   int64(r.priority),
+				Refresh:    time.Duration(r.refresh_ms) * time.Millisecond,
 			}
-			for _, h := range []Handle{HandleCall, HandleRefresh, HandleCheck} {
+			for _, h := range []Handle{HandleCall, HandleCheck} {
 				if Handle(r.handles)&h != 0 {
 					one.Handles = append(one.Handles, h)
 				}
@@ -1254,10 +1259,10 @@ func (p *Peer) call(ctx context.Context, datastore, path, yaml string,
 // answerable says if an event has an answer.
 func answerable(e Event) error {
 	switch e.Kind {
-	case Called, Refresh, Checked, Applied, Load:
+	case Called, Get, Checked, Applied:
 		return nil
 	}
-	return invalid("the event is not a call, a refresh, a check, an apply or a load")
+	return invalid("the event is not a call, a get, a check or an apply")
 }
 
 // Trees gives the data of the paths of the registration before and after the change of a
@@ -1291,7 +1296,7 @@ func (p *Peer) Trees(event Event) (Trees, error) {
 	return trees, err
 }
 
-// Respond answers a Called, Refresh, Checked, Applied or Load event. An empty yaml is a
+// Respond answers a Called, Get, Checked or Applied event. An empty yaml is a
 // reply without data.
 func (p *Peer) Respond(call Event, yaml string) error {
 	if err := answerable(call); err != nil {
@@ -1308,7 +1313,7 @@ func (p *Peer) Respond(call Event, yaml string) error {
 	})
 }
 
-// RespondError answers a Called, Refresh, Checked, Applied or Load event with a failure.
+// RespondError answers a Called, Get, Checked or Applied event with a failure.
 func (p *Peer) RespondError(call Event, code, message string) error {
 	if err := answerable(call); err != nil {
 		return err

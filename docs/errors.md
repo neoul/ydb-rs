@@ -53,7 +53,7 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | protocol | `busy` | the peer has 1024 pending requests. Nothing was forwarded. Try again later | `resource-denied` |
 | protocol | `timeout` | no answer in `timeout_ms` | `operation-failed` |
 | protocol | `no_owner` | nobody owns the path | `operation-failed` |
-| protocol | `no_handler` | the owner has no callback for the call, the refresh, the load, the check or the apply ([callback-design.md](callback-design.md)) | `operation-not-supported` |
+| protocol | `no_handler` | the owner has no callback for the call, the `get` of the hub, the check or the apply ([callback-design.md](callback-design.md)) | `operation-not-supported` |
 | protocol | `owner_lost` | the owner was lost while the request was pending, or while it applied a change. Also a change at the path of an owner that is lost or that did not give its data ([owner-load-design.md](owner-load-design.md)) | `operation-failed` |
 | protocol | `storage_failed` | the hub could not save the change | `operation-failed` |
 | protocol | `lock_denied` | the lock is not free, the peer does not hold it, or the candidate has changes | `lock-denied` |
@@ -139,7 +139,7 @@ reply of an owner to a `call` goes to the caller. For the checks of `call` and `
 
 ```rust
 match e.code() {
-    "no_owner" => wait_for_provider(),
+    "no_owner" => wait_for_owner(),
     "invalid" => show(e.error_path(), e.message()),
     _ => return Err(e),
 }
@@ -185,7 +185,7 @@ let xml = e.to_xml();
 - An error about a `when` or a `must` that cannot be evaluated is `operation-failed`.
 - The check of a `leafref` reads all instances of the target for each value. The cost on a
   large list is not measured.
-- **Later work (owner, 2026-12-13): a provider cannot give the error fields.**
+- **Later work (owner, 2026-12-13): an owner cannot give the error fields.**
   `Peer::respond_error` takes a `code` and a `message` only. The hub fills `layer` and
   `error_tag` from the `code`. `error_app_tag`, `error_path` and `error_info` stay empty. The
   wire has these keys and the hub passes them on. `Peer` needs a way to set them. Do this

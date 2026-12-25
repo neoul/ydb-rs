@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreInfo, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingCall, IncomingChange,
+    DatastoreInfo, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingChange, IncomingGet,
     OnLost, Peer, PeerOptions, Registration,
 };
 
@@ -26,21 +26,11 @@ commands:
   event PATH YAML            own PATH and send an event
   watch PATTERN              print changes under PATTERN (* one segment, ** any);
                              `(more)` marks a part of a change that is not the last
-  serve PATH [REPLY_YAML]    own PATH and answer its calls (default: echo)
-  provide PATH COMMAND       own PATH. When a peer reads it, run COMMAND with `sh -c`.
-                             Its output (YAML) replaces the data at PATH. No output
-                             removes the data
-  apply PATH COMMAND         own PATH. Before a change of another peer
-                             at PATH gets into the datastore, run COMMAND with `sh -c`.
-                             Its input is YAML: the list of differences, each with
-                             `op` (created, modified, deleted), `path`, `old` and
-                             `new`. An entry is a leaf, a value of a leaf-list, an
-                             entry of a list or a container with presence.
-                             Status 0 accepts the change. Another status refuses it
-                             with the first line of stderr. To take a change back,
-                             COMMAND runs again with the list the other way.
-                             PATH can be more than one, and it can have `[key=*]`
-                             or `*`. The input has only the nodes below a PATH
+  own PATH...                own each PATH until this program stops. A PATH can have
+                             `[key=*]` or `*`. The options --get, --refresh,
+                             --check, --apply and --reply say what the owner does.
+                             Each COMMAND runs with `sh -c`. Without an option, the
+                             owner keeps the data of the hub and accepts each change
   lock                       lock the datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
@@ -56,25 +46,38 @@ options:
                              group only
       --on-lost remove|stale|keep
                              what happens to the data when this peer is lost
-                             (merge: default keep; serve: default stale)
+                             (merge: default keep; own: default stale)
       --no-initial           watch: do not print the current content first
       --content all|config|state
                              get: the kind of the nodes (default all). config and
                              state need a datastore with a schema
-  -c, --count N              watch, serve, provide, apply: stop after N messages
+  -c, --count N              watch: stop after N messages. own: stop after N requests
+                             (the first --get after the start does not count)
   -T, --timeout MS           call, get: time out (default 5000). get: the longest
                              time that the hub waits for fresh data. merge, delete,
                              remove, commit: the time that the owners have to apply
                              the change (default: the time of the hub)
-      --check COMMAND        apply: run COMMAND first, for all the owners. It says if
-                             the change is good, and it changes nothing
-      --load COMMAND         serve, provide, apply: when the hub asks for the data of
-                             the owner, run COMMAND. Its output (YAML, one tree from
-                             the root) is the data at the paths. No output is no
-                             data. Until it ends with status 0, no other peer
-                             changes the paths. Without the option, serve and apply
-                             give the data that the hub has, and provide gives none
-      --refresh MS           provide: run COMMAND at most once in this time (default 1000)
+      --get COMMAND          own: the data of the owner. COMMAND runs after the start,
+                             and with --refresh when a peer reads a PATH. Its output
+                             is YAML: one tree from the root. No output is no data.
+                             YDB_PATHS has the paths that the hub wants, one for each
+                             line. YDB_INITIAL is 1 for the first run, then 0. Until
+                             the first run ends with status 0, no other peer changes
+                             the PATHs
+      --refresh MS           own: run the COMMAND of --get when a peer reads, at most
+                             once in this time
+      --check COMMAND        own: say if a change of another peer is good, and change
+                             nothing. The input and the status are those of --apply
+      --apply COMMAND        own: apply a change of another peer before it gets into
+                             the datastore. The input of COMMAND is YAML: the list of
+                             differences, each with `op` (created, modified,
+                             deleted), `path`, `old` and `new`. An entry is a leaf, a
+                             value of a leaf-list, an entry of a list or a container
+                             with presence. Status 0 accepts the change. Another
+                             status refuses it with the first line of stderr. To take
+                             a change back, COMMAND runs again with the list the
+                             other way
+      --reply YAML           own: answer each call with YAML
       --max-frame BYTES      largest message (default 16777216, at most 33554432)
   -h, --help";
 
@@ -119,9 +122,11 @@ struct Opts {
     content: ydb::Nodes,
     count: Option<usize>,
     timeout: Option<u64>,
+    get: Option<String>,
+    refresh: Option<u64>,
     check: Option<String>,
-    load: Option<String>,
-    refresh: u64,
+    apply: Option<String>,
+    reply: Option<String>,
     max_frame: Option<usize>,
 }
 
@@ -159,9 +164,11 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         content: ydb::Nodes::All,
         count: None,
         timeout: None,
+        get: None,
+        refresh: None,
         check: None,
-        load: None,
-        refresh: 1000,
+        apply: None,
+        reply: None,
         max_frame: None,
     };
     let mut rest = Vec::new();
@@ -198,9 +205,13 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "-T" | "--timeout" => {
                 o.timeout = Some(val()?.parse().map_err(|_| "timeout must be a number")?)
             }
+            "--get" => o.get = Some(val()?),
             "--check" => o.check = Some(val()?),
-            "--load" => o.load = Some(val()?),
-            "--refresh" => o.refresh = val()?.parse().map_err(|_| "refresh must be a number")?,
+            "--apply" => o.apply = Some(val()?),
+            "--reply" => o.reply = Some(val()?),
+            "--refresh" => {
+                o.refresh = Some(val()?.parse().map_err(|_| "refresh must be a number")?)
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -282,20 +293,22 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 let info: Vec<String> = s.info.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 println!("{}\t{}\t{}\t{}", s.id, s.name, s.transport, info.join(" "));
                 // one line for each registration: number, datastore, roles, handles,
-                // priority, paths
+                // priority, paths, and `refresh_ms` if the owner has it
                 for r in &s.registrations {
                     let mut roles = Vec::new();
                     roles.extend(r.subscriber.then_some("subscriber"));
                     roles.extend(r.owner.then_some("owner"));
                     let handles: Vec<&str> = r.handles.iter().map(handle_name).collect();
+                    let refresh = r.refresh.map(|t| format!("\trefresh_ms={}", t.as_millis()));
                     println!(
-                        "\t{}\t{}\t{}\t{}\t{}\t{}",
+                        "\t{}\t{}\t{}\t{}\t{}\t{}{}",
                         r.reg,
                         r.datastore,
                         roles.join(","),
                         handles.join(","),
                         r.priority,
-                        r.paths.join(" ")
+                        r.paths.join(" "),
+                        refresh.unwrap_or_default()
                     );
                 }
             }
@@ -417,131 +430,39 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
             p.unregister(sub)?;
         }
-        "serve" => {
+        "own" => {
             let path = arg(0, "PATH")?;
-            let reply = args.get(1).cloned();
-            p.register(
-                &inst,
-                path,
-                Registration {
-                    handles: vec![Handle::Call],
-                    on_lost: o.on_lost.as_deref().unwrap_or("stale").parse()?,
-                    ..owner(o.priority)
-                },
-            )?;
-            let mut n = 0usize;
-            // the requests that arrived while a command ran
-            let mut queue = VecDeque::new();
-            let duty = Duty {
-                datastore: &inst,
-                load: Some(o.load.as_deref().map_or(Load::Hub, Load::Command)),
-                accept: true,
-            };
-            while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
-                if queue.is_empty() {
-                    queue.extend(p.poll(Duration::from_millis(200))?);
-                }
-                let Some(i) = queue.pop_front() else {
-                    continue;
-                };
-                if duty.done(&mut p, &i, &mut queue)? {
-                    continue;
-                }
-                if let Incoming::Call(r) = i {
-                    n += 1;
-                    println!("call {} {} from {}", r.id, r.path, r.from);
-                    let answer = reply.clone().or_else(|| r.payload.clone());
-                    p.respond(&r, answer.as_deref())?;
-                }
+            if let Some(text) = args.iter().find(|a| !a.starts_with('/')) {
+                let m = format!("`{text}` is not a PATH. What the owner does is an option");
+                return Err(m.into());
             }
-        }
-        "provide" => {
-            let (path, command) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
-            p.register(
-                &inst,
-                path,
-                Registration {
-                    handles: vec![Handle::Refresh],
-                    refresh: Some(Duration::from_millis(o.refresh)),
-                    on_lost: o.on_lost.as_deref().unwrap_or("stale").parse()?,
-                    ..owner(o.priority)
-                },
-            )?;
-            let mut n = 0usize;
-            // the refreshes that arrived while a command ran
-            let mut queue = VecDeque::new();
-            // The data of this owner comes from COMMAND at each read. So it gives no data
-            // at a `load`, if no `--load` command gives it.
-            let duty = Duty {
-                datastore: &inst,
-                load: o.load.as_deref().map(Load::Command),
-                accept: true,
-            };
-            while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
-                if queue.is_empty() {
-                    let mut others = VecDeque::from(p.poll(Duration::from_millis(200))?);
-                    while let Some(i) = others.pop_front() {
-                        if duty.done(&mut p, &i, &mut others)? {
-                            continue;
-                        }
-                        if let Incoming::Refresh(r) = i {
-                            queue.push_back(r);
-                        }
-                    }
-                }
-                if let Some(r) = queue.pop_front() {
-                    n += 1;
-                    println!("refresh {}", r.path);
-                    provide_once(&mut p, &inst, path, command, &r, &mut queue)?;
-                }
+            if o.refresh.is_some() && o.get.is_none() {
+                return Err("--refresh needs --get".into());
             }
-        }
-        "apply" => {
-            // the last argument is the command, and each one before it is a path
-            let (path, _) = (arg(0, "PATH")?, arg(1, "COMMAND")?);
-            let command = args[args.len() - 1].as_str();
-            let more_paths = args[1..args.len() - 1].to_vec();
             let mut handles = Vec::new();
+            handles.extend(o.reply.is_some().then_some(Handle::Call));
             handles.extend(o.check.is_some().then_some(Handle::Check));
             p.register(
                 &inst,
                 path,
                 Registration {
                     handles,
-                    more_paths,
+                    more_paths: args[1..].to_vec(),
+                    refresh: o.refresh.map(Duration::from_millis),
+                    on_lost: o.on_lost.as_deref().unwrap_or("stale").parse()?,
                     ..owner(o.priority)
                 },
             )?;
             let mut n = 0usize;
             // the requests that arrived while a command ran
             let mut queue = VecDeque::new();
-            let duty = Duty {
-                datastore: &inst,
-                load: Some(o.load.as_deref().map_or(Load::Hub, Load::Command)),
-                accept: false,
-            };
             while !STOP.load(Ordering::SeqCst) && o.count.is_none_or(|c| n < c) {
                 if queue.is_empty() {
                     queue.extend(p.poll(Duration::from_millis(200))?);
                 }
-                let Some(i) = queue.pop_front() else {
-                    continue;
-                };
-                if duty.done(&mut p, &i, &mut queue)? {
-                    continue;
+                if let Some(i) = queue.pop_front() {
+                    n += usize::from(own_once(&mut p, &o, &inst, i, &mut queue)?);
                 }
-                let (check, change) = match i {
-                    Incoming::Check(c) => (true, c),
-                    Incoming::Apply(c) => (false, c),
-                    _ => continue,
-                };
-                n += 1;
-                println!("{}", if check { "check" } else { "apply" });
-                let command = match check {
-                    true => o.check.as_deref().unwrap_or("true"),
-                    false => command,
-                };
-                apply_once(&mut p, command, &change, &mut queue)?;
             }
         }
         "call" => {
@@ -594,16 +515,23 @@ fn changes_yaml(change: &IncomingChange) -> String {
     text
 }
 
+/// The request that a command runs for.
+struct Asked<'a> {
+    from: &'a str,
+    id: u64,
+    timeout_ms: u64,
+}
+
 /// Wait for `child`, which runs for the request `r`. While it runs, the peer serves its
-/// connection, so it keeps its lease, and `other` gets each event that is not the cancel
+/// connection, so it keeps its lease, and `queue` gets each event that is not the cancel
 /// of `r`. The command stops at the time-out of the request, at its cancel and at SIGTERM.
 /// The result is the status of the command, and `None` if it was stopped. The second value
 /// says if the hub cancelled the request.
 fn wait_child(
     p: &mut Peer,
     child: &mut std::process::Child,
-    r: &IncomingCall,
-    mut other: impl FnMut(Incoming),
+    r: &Asked<'_>,
+    queue: &mut VecDeque<Incoming>,
 ) -> Result<(Option<std::process::ExitStatus>, bool), Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_millis(r.timeout_ms);
     let mut cancelled = false;
@@ -619,7 +547,7 @@ fn wait_child(
                 Incoming::Cancelled { from, id } if from == r.from && id == r.id => {
                     cancelled = true
                 }
-                i => other(i),
+                i => queue.push_back(i),
             }
         }
     };
@@ -642,6 +570,11 @@ fn apply_once(
     queue: &mut VecDeque<Incoming>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let r = &change.request;
+    let asked = Asked {
+        from: &r.from,
+        id: r.id,
+        timeout_ms: r.timeout_ms,
+    };
     let mut run = Command::new("sh");
     run.args(["-c", command])
         .stdin(Stdio::piped())
@@ -673,7 +606,7 @@ fn apply_once(
             }
         })
     };
-    let (status, cancelled) = wait_child(p, &mut child, r, |i| queue.push_back(i))?;
+    let (status, cancelled) = wait_child(p, &mut child, &asked, queue)?;
     // A process that the command left in the background can keep the pipes open. So the
     // threads get a short time only, and the answer does not wait for that process.
     let end = Instant::now() + Duration::from_millis(200);
@@ -701,77 +634,83 @@ fn apply_once(
     Ok(p.respond_error(r, "invalid", &m)?)
 }
 
-/// Where the data of an owner comes from when the hub asks for it with `load`.
-#[derive(Clone, Copy)]
-enum Load<'a> {
-    /// The output of this command.
-    Command(&'a str),
-    /// The data that the hub has: the program takes the datastore as its state.
-    Hub,
-}
-
-/// What each owner does for the hub, and what a command of `ypeer` does not do itself
-/// (docs/owner-load-design.md).
-struct Duty<'a> {
-    datastore: &'a str,
-    /// `None`: the owner has no data.
-    load: Option<Load<'a>>,
-    /// Answer each `check` and each `apply` with `ok`.
-    accept: bool,
-}
-
-impl Duty<'_> {
-    /// Handle `i` if it is a `load`, the result of a `load` or, with `accept`, a change
-    /// of another peer. True if it was one of these. The requests that arrive while a
-    /// command runs go to `queue`.
-    fn done(
-        &self,
-        p: &mut Peer,
-        i: &Incoming,
-        queue: &mut VecDeque<Incoming>,
-    ) -> Result<bool, Box<dyn std::error::Error>> {
-        match i {
-            Incoming::Load(r) => {
-                println!("load");
-                match self.load {
-                    Some(Load::Command(command)) => load_once(p, command, r, queue)?,
-                    Some(Load::Hub) => {
-                        let now = p.get(self.datastore, "/")?;
-                        p.respond(r, now.yaml.as_deref())?;
-                    }
-                    None => p.respond(r, None)?,
+/// Handle one event of the owner of `ypeer own`. The events that arrive while a command
+/// runs go to `queue`. True if the event was a request that counts for `--count`: each one
+/// but the first `get`.
+fn own_once(
+    p: &mut Peer,
+    o: &Opts,
+    datastore: &str,
+    event: Incoming,
+    queue: &mut VecDeque<Incoming>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    match event {
+        Incoming::Get(g) => {
+            let first = if g.initial { " (initial)" } else { "" };
+            println!("get {}{first}", g.paths.join(" "));
+            match &o.get {
+                Some(command) => get_once(p, command, &g, queue)?,
+                // the program takes the data of the hub as its own
+                None => {
+                    let now = p.get(datastore, "/")?;
+                    p.respond_get(&g, now.yaml.as_deref())?;
                 }
             }
-            Incoming::Loaded {
-                error, warnings, ..
-            } => {
-                if let Some((code, message)) = error {
-                    eprintln!("ypeer: the hub did not take the data: {code}: {message}");
-                }
-                for w in warnings {
-                    eprintln!("ypeer: warning: {w}");
-                }
-            }
-            Incoming::Check(c) | Incoming::Apply(c) if self.accept => {
-                p.respond(&c.request, None)?;
-            }
-            _ => return Ok(false),
+            return Ok(!g.initial);
         }
-        Ok(true)
+        Incoming::Check(c) => {
+            println!("check");
+            change_once(p, o.check.as_deref(), &c, queue)?;
+        }
+        Incoming::Apply(c) => {
+            println!("apply");
+            change_once(p, o.apply.as_deref(), &c, queue)?;
+        }
+        Incoming::Call(r) => {
+            println!("call {} {} from {}", r.id, r.path, r.from);
+            p.respond(&r, o.reply.as_deref())?;
+        }
+        Incoming::Loaded {
+            error, warnings, ..
+        } => {
+            if let Some((code, message)) = error {
+                eprintln!("ypeer: the hub did not take the data: {code}: {message}");
+            }
+            for w in warnings {
+                eprintln!("ypeer: warning: {w}");
+            }
+            return Ok(false);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Run `command` for `change`, or accept the change without a command.
+fn change_once(
+    p: &mut Peer,
+    command: Option<&str>,
+    change: &IncomingChange,
+    queue: &mut VecDeque<Incoming>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
+        Some(command) => apply_once(p, command, change, queue),
+        None => Ok(p.respond(&change.request, None)?),
     }
 }
 
-/// Run `command` for the load `r`, and answer with its output as the data of the owner.
-/// No output is no data. A status that is not 0 answers `denied`. The requests that arrive
-/// while the command runs go to `queue`.
-fn load_once(
+/// Run `command` for the `get` of the hub, and answer with its output as the data of the
+/// owner. No output is no data. A status that is not 0 answers `denied`.
+fn get_once(
     p: &mut Peer,
     command: &str,
-    r: &IncomingCall,
+    g: &IncomingGet,
     queue: &mut VecDeque<Incoming>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let spawned = Command::new("sh")
         .args(["-c", command])
+        .env("YDB_PATHS", g.paths.join("\n"))
+        .env("YDB_INITIAL", if g.initial { "1" } else { "0" })
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -782,7 +721,7 @@ fn load_once(
         Err(e) => {
             let m = format!("the command did not start: {e}");
             eprintln!("ypeer: {m}");
-            return Ok(p.respond_error(r, "denied", &m)?);
+            return Ok(p.respond_get_error(g, "denied", &m)?);
         }
     };
     // a thread reads the output, so a large output does not stop the command
@@ -792,100 +731,38 @@ fn load_once(
         let _ = stdout.read_to_end(&mut b);
         b
     });
-    let (status, cancelled) = wait_child(p, &mut child, r, |i| queue.push_back(i))?;
+    let asked = Asked {
+        from: &g.from,
+        id: g.id,
+        timeout_ms: g.timeout_ms,
+    };
+    let (status, cancelled) = wait_child(p, &mut child, &asked, queue)?;
     let Some(status) = status else {
         if !STOP.load(Ordering::SeqCst) && !cancelled {
-            let m = "the command did not end in the time of the load";
+            let m = "the command did not end in the time of the request";
             eprintln!("ypeer: {m}");
-            p.respond_error(r, "timeout", m)?;
+            p.respond_get_error(g, "timeout", m)?;
         }
         return Ok(());
     };
     if !status.success() {
         let m = format!("the command failed: {status}");
         eprintln!("ypeer: {m}");
-        return Ok(p.respond_error(r, "denied", &m)?);
+        return Ok(p.respond_get_error(g, "denied", &m)?);
     }
     let output = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
     let data = (!output.trim().is_empty()).then_some(output.as_str());
-    if let Err(e) = p.respond(r, data) {
+    if let Err(e) = p.respond_get(g, data) {
         eprintln!("ypeer: {e}");
-        return Ok(p.respond_error(r, "invalid", &e.to_string())?);
+        return Ok(p.respond_get_error(g, "invalid", &e.to_string())?);
     }
     Ok(())
-}
-
-/// Run `command` for the refresh `r`, put its output at `path`, then answer. While the
-/// command runs, the peer serves its connection, so it keeps its lease. The command stops
-/// at the time-out of the refresh, at its cancel and at SIGTERM. Refreshes that arrive go to
-/// `queue`.
-fn provide_once(
-    p: &mut Peer,
-    datastore: &str,
-    path: &str,
-    command: &str,
-    r: &IncomingCall,
-    queue: &mut VecDeque<IncomingCall>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let spawned = Command::new("sh")
-        .args(["-c", command])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .process_group(0) // to stop the command with its children
-        .spawn();
-    let mut child = match spawned {
-        Ok(c) => c,
-        Err(e) => {
-            let m = format!("the command did not start: {e}");
-            eprintln!("ypeer: {m}");
-            return Ok(p.respond_error(r, "denied", &m)?);
-        }
-    };
-    // a thread reads the output, so a large output does not stop the command
-    let mut stdout = child.stdout.take().ok_or("no output of the command")?;
-    let reader = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stdout.read_to_end(&mut b);
-        b
-    });
-    let (status, cancelled) = wait_child(p, &mut child, r, |i| {
-        if let Incoming::Refresh(x) = i {
-            queue.push_back(x);
-        }
-    })?;
-    let Some(status) = status else {
-        if !STOP.load(Ordering::SeqCst) && !cancelled {
-            let m = "the command did not end in the time of the refresh";
-            eprintln!("ypeer: {m}");
-            p.respond_error(r, "timeout", m)?;
-        }
-        return Ok(());
-    };
-    let output = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
-    if !status.success() {
-        let m = format!("the command failed: {status}");
-        eprintln!("ypeer: {m}");
-        return Ok(p.respond_error(r, "denied", &m)?);
-    }
-    // the output is all the data of the path: what it does not name goes
-    let written = if output.trim().is_empty() {
-        p.remove(datastore, path)
-    } else {
-        p.edit(datastore, &[Edit::replace(path, &output)], false)
-    };
-    if let Err(e) = written {
-        eprintln!("ypeer: {e}");
-        return Ok(p.respond_error(r, "invalid", &e.to_string())?);
-    }
-    Ok(p.respond(r, None)?)
 }
 
 /// The name of a handle, as `register` has it.
 fn handle_name(h: &Handle) -> &'static str {
     match h {
         Handle::Call => "call",
-        Handle::Refresh => "refresh",
         Handle::Check => "check",
     }
 }

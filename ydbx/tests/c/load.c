@@ -1,7 +1,7 @@
-/* An owner gives its data when the hub asks with `load` (docs/owner-load-design.md). */
+/* An owner gives its data when the hub asks for it (docs/owner-load-design.md). */
 #include "check.h"
 
-/* each owner gets `load`: the registration names no handle for it */
+/* the hub asks each owner: the registration names no handle for it */
 #define LOADER (&(ydbx_registration){.roles = YDBX_ROLE_OWNER})
 
 /* Wait for the next event of `kind` of `p`, and give the list that has it. */
@@ -19,7 +19,7 @@ static const ydbx_event *next(ydbx_peer *p, int kind, ydbx_events **list) {
     return NULL;
 }
 
-/* An owner of `path` that answers its `load` with `yaml`. The result has the code of the
+/* An owner of `path` that answers the first `get` of the hub with `yaml`. The result has the code of the
  * error that the hub told, or "" if the hub has the data. */
 static const char *load(const char *addr, const char *name, const char *path, const char *yaml,
                         ydbx_peer **peer) {
@@ -28,9 +28,10 @@ static const char *load(const char *addr, const char *name, const char *path, co
     uint64_t reg = 0;
     OK(ydbx_register(p, "running", path, LOADER, &reg));
     ydbx_events *list = NULL;
-    const ydbx_event *e = next(p, YDBX_EVENT_LOAD, &list);
+    const ydbx_event *e = next(p, YDBX_EVENT_GET, &list);
     CHECK(e->reg == reg && strcmp(e->datastore, "running") == 0 && strcmp(e->path, path) == 0);
     CHECK(e->timeout_ms > 0 && strlen(e->from) > 0 && e->yaml == NULL);
+    CHECK(e->initial == 1 && e->path_count == 1 && strcmp(e->paths[0], path) == 0);
     OK(ydbx_respond(p, e->from, e->id, yaml));
     ydbx_events_free(list);
     e = next(p, YDBX_EVENT_LOADED, &list);
@@ -45,7 +46,7 @@ static const char *load(const char *addr, const char *name, const char *path, co
 
 int main(int argc, char **argv) {
     CHECK(argc == 2);
-    CHECK(ydbx_abi_version() == 16 && YDBX_ABI_VERSION == 16);
+    CHECK(ydbx_abi_version() == 17 && YDBX_ABI_VERSION == 17);
     ydbx_peer *ui = join(argv[1], "c-ui");
     ydbx_peer *a = NULL, *b = NULL;
 

@@ -45,7 +45,6 @@ inline ydbx::Registration as_owner(std::int64_t priority = 0,
 // An owner that answers calls and gives fresh data, at most once in `every`.
 inline ydbx::Registration as_refresher(std::chrono::milliseconds every) {
     auto r = as_owner();
-    r.handle_refresh = true;
     r.refresh = every;
     return r;
 }
@@ -57,22 +56,22 @@ inline ydbx::Registration as_subscriber(bool initial = true, bool local = true) 
     return r;
 }
 
-// If `e` is a `load`, answer it with the data that the peer held before it connected again.
+// If `e` is a `get`, answer it with the data that the peer held before it connected again.
 // After the first registration, the answer has no data.
-inline void answer_load(ydbx::Peer &p, const ydbx::Event &e) {
-    if (e.kind == ydbx::Kind::Load)
+inline void answer_get(ydbx::Peer &p, const ydbx::Event &e) {
+    if (e.kind == ydbx::Kind::Get)
         p.respond(e, e.yaml);
 }
 
-// Answer the `load` of the hub for a new owner registration of `p` with `yaml`, and wait for
+// Answer the `get` of the hub for a new owner registration of `p` with `yaml`, and wait for
 // the result. Without `yaml`, the owner has no data. After it, the paths of the registration
 // are open for the other peers (docs/owner-load-design.md). The other events of that time
 // are lost.
-inline void give_load(ydbx::Peer &p, const std::optional<std::string> &yaml = std::nullopt) {
+inline void give_data(ydbx::Peer &p, const std::optional<std::string> &yaml = std::nullopt) {
     for (int k = 0; k < 500; k++) {
         bool done = false;
         for (const ydbx::Event &e : p.poll(std::chrono::milliseconds(20))) {
-            if (e.kind == ydbx::Kind::Load) {
+            if (e.kind == ydbx::Kind::Get) {
                 p.respond(e, yaml);
             } else if (e.kind == ydbx::Kind::Loaded) {
                 CHECK(e.code.empty());
@@ -85,9 +84,9 @@ inline void give_load(ydbx::Peer &p, const std::optional<std::string> &yaml = st
     CHECK(!"the result of the load came");
 }
 
-// give_load() for an owner whose data is what the hub has in `datastore` now.
-inline void keep_load(ydbx::Peer &p, const std::string &datastore) {
-    give_load(p, p.get(datastore, "/").yaml);
+// give_data() for an owner whose data is what the hub has in `datastore` now.
+inline void keep_data(ydbx::Peer &p, const std::string &datastore) {
+    give_data(p, p.get(datastore, "/").yaml);
 }
 
 // A hub with `main`, `shared`, `running` and `candidate`.

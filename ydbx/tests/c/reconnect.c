@@ -63,7 +63,7 @@ static int restore_result(ydbx_peer *p) {
         int result = -1;
         for (size_t i = 0; i < events->count; i++) {
             /* the program gives back the data that the peer held */
-            answer_load(p, &events->items[i]);
+            answer_get(p, &events->items[i]);
             if (result == -1)
                 result = result_of(&events->items[i]);
         }
@@ -84,7 +84,7 @@ static int owner_is(ydbx_peer *p, int owner) {
         int found = 0, connected = -1;
         for (size_t i = 0; i < events->count; i++) {
             const ydbx_event *e = &events->items[i];
-            answer_load(p, e);
+            answer_get(p, e);
             if (result_of(e) != -1)
                 connected = result_of(e);
             if (e->kind != YDBX_EVENT_OWNER)
@@ -121,12 +121,12 @@ int main(int argc, char **argv) {
     const char *first_id = ydbx_id(p);
     uint64_t sub = 0;
     OK(ydbx_register(p, "main", "/x", OWNER(), &reg_));
-    give_load(p, NULL);
+    give_data(p, NULL);
     OK(ydbx_register(p, "main", "/x/**", SUBSCRIBER(), &sub));
     OK(ydbx_merge(p, "main", "/x/if[name=e0]/mtu", "1500", 0));
     /* two owner registrations on one path: the second one learns that it is not the owner */
     OK(ydbx_register(p, "main", "/y", OWNER(.priority = 10, .group = "y"), &reg_));
-    give_load(p, NULL);
+    give_data(p, NULL);
     ydbx_options_init(&o, "c-backup");
     o.reconnect = 1;
     ydbx_peer *backup = NULL;
@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
     OK(ydbx_register(backup, "main", "/y", OWNER(.priority = 5, .group = "y"), &reg_));
     owner_is(backup, 0);
     OK(ydbx_register(p, "shared", "/z", OWNER(), &gone_));
-    give_load(p, NULL);
+    give_data(p, NULL);
     /* a call that the peer does not answer */
     ydbx_request r;
     ydbx_request_init(&r, YDBX_REQ_CALL);

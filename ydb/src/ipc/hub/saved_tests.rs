@@ -283,3 +283,36 @@ fn the_state_of_an_owner_stays_and_the_saved_copy_does_not_take_it() {
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_saved_copy_follows_a_read_after_the_saved_configuration_went_in() {
+    let dir = saved("read", true);
+    let (mut s, ui) = start(&dir);
+    let (sysd, _) = s.join("sysd");
+    s.manual_load = true;
+    s.ask(sysd, Some(1), super::refresh::owner_at(&["/sys"], 100));
+    s.ack_ok(sysd, 1);
+    let asked = s.load(sysd);
+    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r0, mtu: 1500}");
+    assert_eq!(s.loaded(sysd), (None, vec![]));
+    // before that, the saved copy keeps its values
+    s.read(ui, 5, "/sys", super::refresh::ALL);
+    let asked = s.refresh(sysd);
+    s.read_gives(sysd, &asked, "sys: {name: r0, mtu: 1600}");
+    s.content_for(ui, 5);
+    assert_eq!(s.now_at(ui, "running-saved", "/sys/mtu"), Some(v("9000")));
+    s.advance(WAIT);
+    let apply = s.asked_to(sysd, "apply");
+    s.says(sysd, &apply, Ok(()));
+    s.read(ui, 6, "/sys", super::refresh::ALL);
+    let asked = s.refresh(sysd);
+    s.read_gives(sysd, &asked, "sys: {name: r0, mtu: 9001}");
+    s.content_for(ui, 6);
+    assert_eq!(s.now_at(ui, "running-saved", "/sys/mtu"), Some(v("9001")));
+    // a later owner starts the time again, and the value of the read stays
+    s.gives("logd", "/clock", "");
+    s.advance(WAIT);
+    s.none(sysd);
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

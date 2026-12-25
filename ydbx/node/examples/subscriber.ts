@@ -1,12 +1,12 @@
-// A consumer of the data of the provider: it reads, subscribes, calls and shows the change.
+// A subscriber of the data of the owner: it reads, subscribes, calls and shows the change.
 //
-//   YDBX_LIBRARY=$PWD/../../target/debug/libydbx.so node examples/consumer.ts [hub address]
+//   YDBX_LIBRARY=$PWD/../../target/debug/libydbx.so node examples/subscriber.ts [hub address]
 import { Peer } from "../src/index.ts";
 
 // The text of a YAML scalar, without the end of line.
 const line = (yaml: string) => yaml.split("\n")[0];
 
-const peer = await Peer.connect(process.argv[2] ?? "unix-abstract://yhub", "consumer");
+const peer = await Peer.connect(process.argv[2] ?? "unix-abstract://yhub", "subscriber");
 try {
   const level = await peer.get("main", "/demo/level");
   if (level.yaml !== null) console.log(`level before: ${line(level.yaml)}`);

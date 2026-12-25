@@ -2,13 +2,12 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 
-pub const YDBX_ABI_VERSION: u32 = 16;
+pub const YDBX_ABI_VERSION: u32 = 17;
 pub const YDBX_IGNORE_NOT_OWNER: u32 = 1;
 pub const YDBX_ROLE_SUBSCRIBER: u32 = 1;
 pub const YDBX_ROLE_OWNER: u32 = 2;
 pub const YDBX_HANDLE_CALL: u32 = 1;
-pub const YDBX_HANDLE_REFRESH: u32 = 2;
-pub const YDBX_HANDLE_CHECK: u32 = 4;
+pub const YDBX_HANDLE_CHECK: u32 = 2;
 pub const YDBX_REG_NO_LOCAL: u32 = 2;
 pub const YDBX_REG_NO_INITIAL: u32 = 4;
 
@@ -40,11 +39,10 @@ pub enum ydbx_event_kind {
     YDBX_EVENT_LOST,
     YDBX_EVENT_CONNECTED,
     YDBX_EVENT_OWNER,
-    YDBX_EVENT_REFRESH,
+    YDBX_EVENT_GET,
     YDBX_EVENT_CHECK,
     YDBX_EVENT_APPLY,
     YDBX_EVENT_RESTORE_FAILED,
-    YDBX_EVENT_LOAD,
     YDBX_EVENT_LOADED,
 }
 
@@ -203,6 +201,9 @@ pub struct ydbx_event {
     pub failure_count: usize,
     pub warnings: *const *const c_char,
     pub warning_count: usize,
+    pub initial: c_int,
+    pub paths: *const *const c_char,
+    pub path_count: usize,
 }
 
 #[repr(C)]
@@ -248,6 +249,7 @@ pub struct ydbx_registration_summary {
     pub roles: u32,
     pub handles: u32,
     pub priority: i64,
+    pub refresh_ms: u64,
 }
 
 #[repr(C)]

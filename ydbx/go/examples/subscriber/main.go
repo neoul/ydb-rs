@@ -1,9 +1,9 @@
-// A consumer of the data of the provider: it reads, subscribes, calls and shows the change.
+// A subscriber of the data of the owner: it reads, subscribes, calls and shows the change.
 //
 //	cargo build -p ydbx
 //	cd ydbx/go
 //	export CGO_LDFLAGS="-L$PWD/../../target/debug -Wl,-rpath,$PWD/../../target/debug"
-//	go run ./examples/consumer [hub address]
+//	go run ./examples/subscriber [hub address]
 package main
 
 import (
@@ -34,7 +34,7 @@ func main() {
 	if len(os.Args) > 1 {
 		addr = os.Args[1]
 	}
-	peer, err := ydbx.Connect(addr, "consumer", nil)
+	peer, err := ydbx.Connect(addr, "subscriber", nil)
 	check(err)
 	defer peer.Close()
 

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { type Event, type Handle, Peer, type Trees } from "../src/index.ts";
 import { refused } from "./data.test.ts";
-import { Hub, keepLoad } from "./hub.ts";
+import { Hub, keepData } from "./hub.ts";
 
 // An owner of a path in `running` that answers its checks and applies. It keeps what it got.
 // Its data is what the hub has, so its paths are open for the other peers.
@@ -39,7 +39,7 @@ class Owner {
       morePaths,
       local,
     });
-    await keepLoad(owner.peer, "running");
+    await keepData(owner.peer, "running");
     void owner.#serve();
     return owner;
   }
@@ -220,7 +220,7 @@ test("an owner that applies has a path of the schema and known handles", async (
   // each owner applies: "apply" is not a handle
   await refused(ui.register("running", "/sys", { owner: true, handles: ["apply" as never] }), "invalid");
   await ui.register("running", "/sys", { owner: true, handles: ["check"] });
-  // only a call, a refresh, a check, an apply and a load have an answer
+  // only a call, a get, a check and an apply have an answer
   await refused(ui.respond({ kind: "synced" } as Event), "invalid");
   await refused(ui.respondError({ kind: "change" } as Event, "invalid", "no"), "invalid");
 });

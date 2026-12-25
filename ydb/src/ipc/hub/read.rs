@@ -331,9 +331,8 @@ impl Hub {
     }
 
     /// Answer `get`: the content that the hub holds at `path`, and the stale paths that
-    /// touch it. Any peer may read; no owner is asked.
-    /// Answer `get`. The hub first asks the owners for fresh data, if their owner registrations
-    /// want it (docs/pull-read-design.md).
+    /// touch it. Each peer can read. The hub first asks the owners for fresh data, if their
+    /// registrations have `refresh_ms` (docs/pull-read-design.md).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn get(
         &mut self,
@@ -420,21 +419,21 @@ impl Hub {
     }
 
     /// The registrations of a peer, for `list_peers` (docs/ipc-design.md): the number, the
-    /// datastore, the paths, the roles and, for an owner, the handles and the priority.
+    /// datastore, the paths, the roles and, for an owner, the handles, the priority and
+    /// `refresh_ms`.
     fn registrations(&self, peer: &str) -> Value {
         struct Entry {
             datastore: String,
             paths: Vec<String>,
             subscriber: bool,
-            owner: Option<(Vec<&'static str>, i64)>,
+            owner: Option<(Vec<&'static str>, i64, Option<u64>)>,
         }
-        let names = |on: [(bool, &'static str); 3]| -> Vec<&'static str> {
+        let names = |on: [(bool, &'static str); 2]| -> Vec<&'static str> {
             on.iter().filter(|(b, _)| *b).map(|(_, n)| *n).collect()
         };
         let mut all: std::collections::BTreeMap<u64, Entry> = Default::default();
         for o in self.owner_regs.of(peer) {
-            let refresh = o.refresh_ms.is_some();
-            let handles = names([(o.calls, "call"), (refresh, "refresh"), (o.checks, "check")]);
+            let handles = names([(o.calls, "call"), (o.checks, "check")]);
             let entry = Entry {
                 datastore: o.datastore.clone(),
                 paths: match o.fixed() {
@@ -442,7 +441,7 @@ impl Hub {
                     None => o.texts.clone(),
                 },
                 subscriber: false,
-                owner: Some((handles, o.priority)),
+                owner: Some((handles, o.priority, o.refresh_ms)),
             };
             all.insert(o.reg, entry);
         }
@@ -468,11 +467,14 @@ impl Hub {
                 ("paths".into(), texts(&paths)),
                 ("roles".into(), texts(&roles)),
             ];
-            if let Some((handles, priority)) = e.owner {
+            if let Some((handles, priority, refresh_ms)) = e.owner {
                 if !handles.is_empty() {
                     m.push(("handles".into(), texts(&handles)));
                 }
                 m.push(("priority".into(), Value::scalar(priority)));
+                if let Some(ms) = refresh_ms {
+                    m.push(("refresh_ms".into(), Value::scalar(ms)));
+                }
             }
             Value::Map(m)
         });

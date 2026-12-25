@@ -26,6 +26,19 @@ const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
     leaf-list dns { type string; }
     anydata blob;
   }
+  container if {
+    list eth { key name; ordered-by user;
+      leaf name { type string; }
+      leaf mtu { type uint16; }
+      container stats { config false; leaf rx { type uint32; } leaf tx { type uint32; } }
+    }
+    list port { key name;
+      leaf name { type string; }
+      leaf mtu { type uint16; }
+      leaf rx { config false; type uint32; }
+      leaf peer { type leafref { path '../../port/name'; } }
+    }
+  }
   container cond {
     leaf mode { type string; }
     leaf speed { when '../mode = "fast"'; type uint32; }
@@ -205,11 +218,10 @@ fn a_registration_that_breaks_a_rule_of_check_and_apply_is_refused() {
     };
     let apply = || owner(1, "running", "/sys", &[]);
     let bad = [
-        // `refresh` and `refresh_ms` go together
-        owner(1, "running", "/sys", &[Handle::Refresh]),
+        // the time between two requests is 1 or more
         with(apply(), &|op| {
             if let Operation::Register { refresh_ms, .. } = op {
-                *refresh_ms = Some(100);
+                *refresh_ms = Some(0);
             }
         }),
         // not built (docs/register-design.md)
@@ -1482,19 +1494,15 @@ fn a_registration_with_paths_that_breaks_a_rule_is_refused() {
         owner_of(1, &["/sys/mtu", "/sys/other"], APPLY),
         owner_of(1, &["/nothing[name=*]"], APPLY),
         owner_of(1, &["/sys/mtu", "sys"], APPLY),
-        // `refresh` needs `refresh_ms`
-        owner_of(1, &["/sys/mtu", "/sys/name"], &[Handle::Refresh]),
-        owner_of(1, &["/ports/port[name=*]"], &[Handle::Refresh]),
         // more than one path without the role `owner`: a path that the schema does not have
         with(owner_of(1, &["/sys/mtu", "/sys/other"], &[]), &|op| {
             if let Operation::Register { roles, .. } = op {
                 *roles = vec![RegRole::Subscriber];
             }
         }),
-        // `refresh_ms` without `refresh`
         with(two(), &|op| {
             if let Operation::Register { refresh_ms, .. } = op {
-                *refresh_ms = Some(500);
+                *refresh_ms = Some(0);
             }
         }),
     ];
