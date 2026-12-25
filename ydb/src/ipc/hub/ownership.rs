@@ -116,7 +116,7 @@ impl Hub {
             let first = t.state == OwnerState::First;
             self.send(out, conn, &Message::Notify { reg, notice }, now);
             // a registration that becomes active gives its data (docs/owner-load-design.md)
-            let waits_for_load = |c: &owner_regs::OwnerReg| !c.loaded;
+            let waits_for_load = |c: &owner_regs::OwnerReg| c.loaded_ms.is_none();
             let load = self
                 .owner_regs
                 .registered(&t.peer, reg)
@@ -186,9 +186,12 @@ impl Hub {
             };
             let last = c.paths.iter().filter(others);
             let nodes = last.flat_map(|p| self.nodes_at(&c.datastore, p));
-            for node in nodes.collect::<Vec<_>>() {
+            let nodes: Vec<Vec<String>> = nodes.collect();
+            self.cause = Cause::Lost;
+            for node in nodes {
                 self.lost(out, &c.datastore, &node, c.on_lost, now);
             }
+            self.cause = Cause::Request;
         }
     }
 

@@ -214,6 +214,8 @@ pub(crate) trait Backend: Send {
     ) -> Option<Vec<(Vec<String>, Value)>>;
     /// The configuration at `path`. A datastore without a schema has configuration only.
     fn config(&mut self, path: &[String]) -> Option<Value>;
+    /// The time that the last change gave to the nodes that it changed.
+    fn stamped(&self) -> u64;
     /// Counts the changes of the configuration.
     fn version(&self) -> u64;
     /// Check the payload of a `call` or an `event` against the schema, if there is one.
@@ -271,6 +273,7 @@ pub(crate) struct TreeStore {
     /// Add the default values to the messages of `call` and `event`
     /// (`message_defaults=add`).
     add_defaults: bool,
+    stamped: u64,
     version: u64,
     /// Counts the writes of the tree and of the marks. A tree of [`Backend::trial`] is
     /// good only for the number that it has (docs/transaction-design.md).
@@ -388,6 +391,7 @@ impl TreeStore {
             no_state: false,
             state_free: false,
             add_defaults: false,
+            stamped: 0,
             version: 0,
             writes: 0,
         }
@@ -888,6 +892,7 @@ impl TreeStore {
             no_state: false,
             state_free: false,
             add_defaults: false,
+            stamped: 0,
             version: 0,
             writes: 0,
         }
@@ -1029,6 +1034,7 @@ impl TreeStore {
             schema: schema.as_deref(),
             now: times::now(),
         };
+        self.stamped = stamp.now;
         let root = self.db.root_mut();
         match before {
             Ok(before) => stamp.node(&Path::root(), Some(before), root),
@@ -1351,6 +1357,10 @@ impl Backend for TreeStore {
             }
             None => self.get(path),
         }
+    }
+
+    fn stamped(&self) -> u64 {
+        self.stamped
     }
 
     fn version(&self) -> u64 {

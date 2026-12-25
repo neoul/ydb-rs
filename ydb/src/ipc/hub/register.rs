@@ -39,6 +39,8 @@ impl Hub {
             initial,
             tags,
             schema,
+            loads,
+            config_only,
         } = op
         else {
             return;
@@ -53,9 +55,20 @@ impl Hub {
             let texts: Vec<String> = std::iter::once(&path).chain(&more_paths).cloned().collect();
             // the subscription must not fail after the owner registration is there
             let sub = match subscriber {
-                true => Some(self.checked_sub(conn, reg, &datastore, &texts, tags)?),
+                true => {
+                    let sub = self.checked_sub(conn, reg, &datastore, &texts, tags)?;
+                    Some(Sub {
+                        loads,
+                        config_only,
+                        ..sub
+                    })
+                }
                 false => None,
             };
+            if !subscriber && (loads || config_only) {
+                let m = "`loads` and `content` are for the role `subscriber`";
+                return Err(bad(m));
+            }
             if !owner {
                 let none = handles.is_empty() && on_lost.is_empty() && refresh_ms.is_none();
                 if !none || priority != 0 {
@@ -94,7 +107,7 @@ impl Hub {
                 group: group.clone(),
                 calls: handles.contains(&Handle::Call),
                 checks: handles.contains(&Handle::Check),
-                loaded: false,
+                loaded_ms: None,
                 fresh: false,
                 settled: false,
                 waits: false,

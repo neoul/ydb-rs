@@ -317,6 +317,107 @@ pub(super) fn nodes_at(
     Some(node)
 }
 
+/// The configuration of a change at `path`, for a subscriber without state: where it is, and
+/// its value. `tree` is the content after the change, `now` the time of the change, and `payload` has the tags of the
+/// lists. `None`: the change has state only.
+///
+/// A write of state can make a list entry. Its keys are configuration, so the entry is a
+/// part of the result with its keys (RFC 7950 §7.8.2).
+pub(super) fn of_change(
+    schema: &SchemaSet,
+    (tree, now): (&Node, u64),
+    path: &[String],
+    delete: bool,
+    payload: Option<&Value>,
+) -> Option<(Vec<String>, Option<Value>)> {
+    let at = parsed(path)?;
+    let segments = at.segments();
+    let prefix = |len: usize| Path::from_segments(segments[..len].iter().cloned());
+    let state = (1..=segments.len()).any(|len| is_state(schema, &prefix(len)));
+    if !state {
+        if delete {
+            return Some((path.to_vec(), None));
+        }
+        let value = config_in(schema, &at, (tree.at_path(&at), now), payload?)?;
+        return Some((path.to_vec(), Some(value)));
+    }
+    if delete {
+        return None;
+    }
+    // the entries on the way to the state that are new
+    let entry = (1..segments.len()).rev().find(|&len| {
+        matches!(schema.find(&prefix(len)), Some(Found::Entry(_)))
+            && !is_state(schema, &prefix(len))
+    })?;
+    let place = prefix(entry);
+    // an entry that was there keeps its time
+    tree.at_path(&place).filter(|n| n.modified == now)?;
+    let Some(Seg::Keys(keys)) = segments.get(entry - 1) else {
+        return None;
+    };
+    let keys = keys
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::Scalar(v.clone())));
+    let levels = crate::ipc::hub::path::levels_of(&place);
+    Some((levels, Some(Value::Map(keys.collect()))))
+}
+
+/// The configuration in `value`, which was written at `at`. `node` is the node there now.
+fn config_in(
+    schema: &SchemaSet,
+    at: &Path,
+    (node, now): (Option<&Node>, u64),
+    value: &Value,
+) -> Option<Value> {
+    if is_state(schema, at) {
+        return None;
+    }
+    let below = |seg: Seg, v: &Value| {
+        let node = node.and_then(|n| n.child(&seg));
+        config_in(schema, &at.join(seg), (node, now), v)
+    };
+    match value {
+        Value::Map(m) => {
+            let kept: Vec<_> = m
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), below(Seg::Key(k.clone()), v)?)))
+                .collect();
+            let keys: &[String] = match schema.find(at) {
+                Some(Found::Entry(s)) => match &s.kind {
+                    SKind::List { keys, .. } => keys,
+                    _ => &[],
+                },
+                _ => &[],
+            };
+            // what has state only goes, but not a new entry or an empty container
+            let only_keys = kept.iter().all(|(k, _)| keys.contains(k));
+            let state = kept.len() < m.len();
+            match state
+                && only_keys
+                && !(node.is_some_and(|n| n.modified == now) && !keys.is_empty())
+            {
+                true => None,
+                false => Some(Value::Map(kept)),
+            }
+        }
+        Value::List(l) => {
+            let kept: Vec<Value> = l
+                .iter()
+                .filter_map(|v| match entry(schema, at, v) {
+                    Seg::Key(_) => Some(v.clone()),
+                    seg => below(seg, v),
+                })
+                .collect();
+            (l.is_empty() || !kept.is_empty()).then_some(Value::List(kept))
+        }
+        Value::Tagged(tag, v) => {
+            let v = config_in(schema, at, (node, now), v)?;
+            Some(Value::Tagged(tag.clone(), Box::new(v)))
+        }
+        Value::Scalar(_) => Some(value.clone()),
+    }
+}
+
 /// The data of a node as a wire value, each text as it is.
 pub(super) fn value_of(n: &Node) -> Value {
     match &n.value {

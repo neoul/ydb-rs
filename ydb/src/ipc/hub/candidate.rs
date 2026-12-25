@@ -93,6 +93,7 @@ impl Hub {
         let list = self.difference(candidate, &target);
         if !list.is_empty() {
             self.loaded_for(peer, &target, &list)?;
+            self.ready_for(peer, &target, &list)?;
             let then = txn::After::Commit {
                 candidate: candidate.to_owned(),
             };

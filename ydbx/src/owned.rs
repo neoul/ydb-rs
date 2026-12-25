@@ -209,6 +209,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 path,
                 yaml,
                 more,
+                cause: _,
             } => {
                 e.kind = YDBX_EVENT_CHANGE;
                 e.more = i32::from(*more);
@@ -330,6 +331,8 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.delta_count = entries.len();
                 deltas.push(entries);
             }
+            // `ydbx_register` has no `loads`, so the hub does not send these
+            Incoming::OwnerLoaded { .. } | Incoming::Ready { .. } => continue,
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,
             Incoming::RestoreFailed { failures: list } => {

@@ -1,6 +1,6 @@
 # The configuration file of `yhub`, and the end of the start
 
-Status: step 1 is built (`--config`). The other steps are not built.
+Status: built.
 
 ## Intent
 
@@ -59,6 +59,7 @@ ready_timeout: 30000
 An entry has a `group`, a `datastore` and `paths`. It says that a program of this group
 will register these paths as an owner.
 
+- A peer without a group has its name in place of the group.
 - The paths are necessary. A program can make more than one registration. With the name of
   the group only, the hub cannot tell if `/if` is the last one.
 - An entry is complete when each of its paths has a first load that the hub took, from the
@@ -109,12 +110,6 @@ applies ([owner-load-design.md](owner-load-design.md), "A lost owner").
 If `ospfd` does not start, `running` is ready at 30 s with `missing: [ospfd /ospf]`. The
 configuration of `netd` goes in, and `/ospf` stays closed.
 
-## The steps
-
-1. `--config`, with the keys of the options that exist.
-2. `owners`, the closed paths from the start, `ready_timeout`, `ready` and `not_ready`.
-3. `storage`, with the steps of [storage-peer-design.md](storage-peer-design.md).
-
 ## Tests
 
 - each key, and an option that replaces a key. An unknown key, a wrong type and an unknown
@@ -129,13 +124,15 @@ configuration of `netd` goes in, and `/ospf` stays closed.
 
 ## Remaining work
 
-Steps 2 and 3 are open.
-
 For the owner to decide:
 
-- C1: `not_ready` for a change at a path without an owner. The proposal refuses it. The other
+- C1: `not_ready` for a change at a path without an owner. The hub refuses it. The other
   choice is to accept it, and to lose it if the saved configuration has another value.
 - C2: the value 30000 of `ready_timeout`.
+
+Known limits:
+
+- The time of `ready_timeout` starts at the first step of time of the hub, not at its start.
 
 Not in this design:
 

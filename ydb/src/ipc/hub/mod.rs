@@ -25,6 +25,7 @@ mod persist;
 #[cfg(test)]
 mod persist_tests;
 mod read;
+mod ready;
 pub(crate) mod tags;
 mod txn;
 pub(crate) use read::digest_of;
@@ -43,7 +44,7 @@ mod times;
 mod undo;
 pub(crate) mod write;
 
-use crate::ipc::message::{complete, Fault};
+use crate::ipc::message::{complete, Cause, Fault};
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
@@ -196,6 +197,11 @@ pub(crate) struct Hub {
     restore_first: bool,
     /// The changes that the owners examine and apply now (docs/transaction-design.md).
     txns: txn::Txns,
+    /// The start of the datastores (docs/hub-config-design.md).
+    start: ready::Start,
+    /// Why the content changes in this step. A load and the loss of an owner set it for
+    /// their time.
+    cause: Cause,
 }
 
 /// The `content` and `config_from` of datastore `d` (docs/datastore-pair-design.md).
@@ -346,9 +352,12 @@ impl Hub {
             restore_due: HashMap::new(),
             restore_first: true,
             txns: txn::Txns::default(),
+            start: ready::Start::default(),
+            cause: Cause::Request,
         };
         hub.fill_candidates()?;
         hub.read_owners()?;
+        hub.expect_owners()?;
         Ok(hub)
     }
 
@@ -881,6 +890,7 @@ impl Hub {
         self.refresh_tick(&mut out, now);
         self.load_tick(&mut out, now);
         self.restore_tick(&mut out, now);
+        self.ready_tick(&mut out, now);
         self.txn_tick(&mut out, now);
         let heartbeat = Duration::from_millis(self.cfg.heartbeat_ms);
         let mut slow = Vec::new();
@@ -940,6 +950,7 @@ impl Hub {
             .chain(self.refreshes.deadlines())
             .chain(self.loads.deadlines())
             .chain(self.restore_deadlines())
+            .chain(self.start.deadline())
             .chain(self.txns.deadlines())
         {
             wait = wait.min(p.saturating_duration_since(now));

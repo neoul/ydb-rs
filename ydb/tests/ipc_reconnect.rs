@@ -339,6 +339,7 @@ fn the_owners_and_the_subscriptions_are_there_again() {
         path: "/b".into(),
         yaml: Some("k: 1\n".into()),
         more: false,
+        cause: ydb::Cause::Request,
     };
     assert!(events.contains(&content), "{events:?}");
     assert_eq!(events.len(), 3, "{events:?}");

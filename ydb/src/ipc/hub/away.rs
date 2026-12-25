@@ -18,10 +18,13 @@ pub(super) struct Away {
     /// The name of the peer.
     pub(super) name: String,
     pub(super) group: Option<String>,
+    /// The entry is from the list of the configuration, and the owner did not come yet
+    /// (docs/hub-config-design.md).
+    pub(super) expected: bool,
 }
 
 /// The paths `texts` as patterns. `None`: a text is no path.
-fn patterns(texts: &[String]) -> Option<Vec<Vec<path::Seg>>> {
+pub(super) fn patterns(texts: &[String]) -> Option<Vec<Vec<path::Seg>>> {
     let pattern = |text: &String| match path::parse_path(text) {
         Ok(levels) => Some(levels.into_iter().map(path::Seg::Lit).collect()),
         Err(_) => path::parse_pattern(text).ok(),
@@ -92,6 +95,7 @@ impl Hub {
                 paths: c.paths.clone(),
                 name: name.to_owned(),
                 group: c.group.clone(),
+                expected: false,
             });
         }
     }
@@ -108,10 +112,13 @@ impl Hub {
     ) -> bool {
         let same = |a: &Away| a.name == name || (group.is_some() && a.group.as_deref() == group);
         let has = |a: &Away| a.texts.iter().any(|t| texts.contains(t));
-        let before = self.away.len();
-        self.away
-            .retain(|a| !(a.datastore == datastore && same(a) && has(a)));
-        self.away.len() < before
+        let mut known = false;
+        self.away.retain(|a| {
+            let back = a.datastore == datastore && same(a) && has(a);
+            known |= back && !a.expected;
+            !back
+        });
+        known
     }
 
     /// The directory of the saved data of `datastore`, or of its saved copy.
@@ -135,7 +142,8 @@ impl Hub {
             let name = &self.dir.get(&c.peer)?.name;
             Some(entry(name, c.group.as_deref(), &c.texts))
         });
-        let away = self.away.iter().filter(|a| a.datastore == datastore);
+        let of = |a: &&Away| a.datastore == datastore && !a.expected;
+        let away = self.away.iter().filter(of);
         let away = away.map(|a| entry(&a.name, a.group.as_deref(), &a.texts));
         let list = Value::List(active.chain(away).collect());
         let temporary = file.with_extension("new");
@@ -174,6 +182,7 @@ impl Hub {
                     paths,
                     name,
                     group,
+                    expected: false,
                 });
             }
         }

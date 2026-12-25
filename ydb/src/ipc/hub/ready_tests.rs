@@ -1,0 +1,431 @@
+//! The start of a datastore (docs/hub-config-design.md), and what a subscriber hears of the
+//! loads of the owners (docs/storage-peer-design.md).
+
+use super::super::times::CLOCK;
+use super::load::LOAD;
+use super::txn::{hub_saved, owner, sim, sim_with};
+use super::*;
+use crate::ipc::hub::server::OwnerSpec;
+use crate::ipc::message::Missing;
+
+const TIMEOUT: u64 = 1500;
+
+fn spec(group: &str, datastore: &str, paths: &[&str]) -> OwnerSpec {
+    OwnerSpec {
+        group: group.into(),
+        datastore: datastore.into(),
+        paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+/// `sysd` has two paths of `running`, `ifd` has one, and `store` saves `running`.
+fn waiting(cfg: &mut HubConfig) {
+    cfg.owners = vec![
+        spec("sysd", "running", &["/sys", "/clock"]),
+        spec("ifd", "running", &["/ports"]),
+    ];
+    cfg.storage.insert("running".into(), "store".into());
+    cfg.ready_timeout_ms = TIMEOUT;
+}
+
+/// The registration of a storage peer.
+fn saves(datastore: &str, config_only: bool) -> Operation {
+    let mut op = watch(datastore, "/**", true, true, None);
+    if let Operation::Register {
+        loads,
+        config_only: only,
+        ..
+    } = &mut op
+    {
+        *loads = true;
+        *only = config_only;
+    }
+    op
+}
+
+fn gone(path: &str) -> Change {
+    Change {
+        kind: crate::ipc::op::EditKind::Remove,
+        path: path.into(),
+        payload: None,
+    }
+}
+
+impl Sim {
+    /// `name` registers `paths` of `running` as an owner with the group `group`, and gives
+    /// `data`.
+    fn comes(&mut self, name: &str, group: Option<&str>, paths: &[&str], data: &str) -> u64 {
+        let (c, _) = self.join(name);
+        self.gives_at(c, 7, group, paths, data);
+        c
+    }
+
+    fn gives_at(&mut self, c: u64, reg: u64, group: Option<&str>, paths: &[&str], data: &str) {
+        let mut op = owner(reg, "running", paths[0], LOAD);
+        if let Operation::Register {
+            group: g,
+            more_paths,
+            ..
+        } = &mut op
+        {
+            *g = group.map(str::to_owned);
+            *more_paths = paths[1..].iter().map(|p| (*p).to_owned()).collect();
+        }
+        self.manual_load = true;
+        self.ask(c, Some(reg), op);
+        self.manual_load = false;
+        self.ack_ok(c, reg);
+        let asked = self.load(c);
+        self.answer_with(c, &asked.0, asked.1, data);
+        match self.take(c) {
+            Message::Notify {
+                notice: Notice::Loaded { error: None, .. },
+                ..
+            } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The notices for `c` until now, each as a text.
+    fn heard(&mut self, c: u64) -> Vec<String> {
+        let mut all = Vec::new();
+        while self.inbox.get(&c).is_some_and(|q| !q.is_empty()) {
+            let notice = match self.take(c) {
+                Message::Notify { notice, .. } => notice,
+                other => panic!("{other:?}"),
+            };
+            all.push(match notice {
+                Notice::Change {
+                    path,
+                    delete,
+                    payload,
+                    cause,
+                    ..
+                } => {
+                    let value = payload.map(|v| crate::ipc::wire::emit(&v.untagged()));
+                    let value = value.unwrap_or_default().trim().replace('\n', " ");
+                    let what = if delete { "-" } else { "+" };
+                    format!("{what}{path} {value} {cause:?}")
+                }
+                Notice::Synced => "synced".into(),
+                Notice::Stale { path, .. } => format!("stale {path}"),
+                Notice::OwnerLoaded { paths, time_ms, .. } => {
+                    format!("loaded {} {time_ms}", paths.join(" "))
+                }
+                Notice::Ready { missing, run, .. } => {
+                    assert!(!run.is_empty());
+                    let one = |m: &Missing| match &m.path {
+                        Some(p) => format!(" {}{p}", m.name),
+                        None => format!(" {}", m.name),
+                    };
+                    format!("ready{}", missing.iter().map(one).collect::<String>())
+                }
+                other => panic!("{other:?}"),
+            });
+        }
+        all
+    }
+
+    /// The code of the answer to a merge by `c`.
+    fn tries(&mut self, c: u64, id: u64, path: &str, value: &str) -> Option<Code> {
+        self.put(c, id, "running", path, value);
+        self.agree();
+        match self.take(c) {
+            Message::Reply { reply, .. } => reply.result.err().map(|e| e.0),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_start_is_complete_when_each_owner_gave_its_data_and_the_storage_peer_is_there() {
+    CLOCK.set(Some(10));
+    let mut s = sim_with(waiting);
+    let (ui, _) = s.join("ui");
+    // a path of the list is closed before its owner comes, and the other paths wait
+    assert_eq!(s.tries(ui, 1, "/sys/mtu", "9000"), Some(Code::OwnerLost));
+    assert_eq!(s.tries(ui, 2, "/extra/dns", "[a]"), Some(Code::NotReady));
+    // another datastore does not wait
+    s.put(ui, 3, "plain", "/a", "1");
+    s.ack_ok(ui, 3);
+    let (store, _) = s.join("store");
+    s.ask(store, Some(4), saves("running", true));
+    s.ack_ok(store, 4);
+    assert_eq!(s.heard(store), ["+/ {} Request", "synced"]);
+    // one of the two paths of `sysd`: the other one stays closed
+    let sysd = s.comes("a", Some("sysd"), &["/sys"], "sys: {mtu: 1500}");
+    assert_eq!(s.tries(ui, 5, "/clock/zone", "x"), Some(Code::OwnerLost));
+    assert_eq!(s.tries(ui, 6, "/sys/mtu", "9000"), Some(Code::NotReady));
+    // an owner writes its own data
+    assert_eq!(s.tries(sysd, 7, "/sys/name", "r1"), None);
+    assert_eq!(
+        s.heard(store),
+        [
+            "+/d:sys mtu: 1500 Load",
+            "loaded /sys 10",
+            "+/d:sys/name r1 Request"
+        ]
+    );
+    s.gives_at(sysd, 8, Some("sysd"), &["/clock"], "clock: {zone: utc}");
+    assert_eq!(s.heard(store).last().unwrap(), "loaded /clock 10");
+    // a peer without a group has its name for the list
+    s.comes("ifd", None, &["/ports"], "ports: {port: [{name: e0}]}");
+    let heard = s.heard(store);
+    assert_eq!(heard[heard.len() - 2..], ["loaded /ports 10", "ready"]);
+    assert_eq!(s.tries(ui, 9, "/extra/dns", "[a]"), None);
+    assert_eq!(s.tries(ui, 10, "/sys/mtu", "9000"), None);
+    // it is complete once: the loss of an owner changes nothing
+    s.closed_conn(sysd);
+    assert_eq!(s.tries(ui, 11, "/extra/dns", "[b]"), None);
+    // a subscriber that comes later hears it at once
+    let (late, _) = s.join("late");
+    s.ask(late, Some(12), saves("running", true));
+    s.ack_ok(late, 12);
+    assert_eq!(s.heard(late).last().unwrap(), "ready");
+}
+
+#[test]
+fn the_start_waits_for_the_storage_peer() {
+    let mut s = sim_with(|c| {
+        c.storage.insert("running".into(), "store".into());
+        c.ready_timeout_ms = TIMEOUT;
+    });
+    let (ui, _) = s.join("ui");
+    assert_eq!(s.tries(ui, 1, "/extra/dns", "[a]"), Some(Code::NotReady));
+    // a subscriber without `loads`, and another peer, are not the storage peer
+    let (store, _) = s.join("store");
+    s.ask(store, Some(1), watch("running", "/**", true, true, None));
+    s.ack_ok(store, 1);
+    let (other, _) = s.join("other");
+    s.ask(other, Some(1), saves("running", true));
+    s.ack_ok(other, 1);
+    assert_eq!(s.heard(other), ["+/ {} Request", "synced"]);
+    assert_eq!(s.tries(ui, 2, "/extra/dns", "[a]"), Some(Code::NotReady));
+    s.ask(store, Some(2), saves("running", true));
+    assert_eq!(s.heard(other), ["ready"]);
+    assert_eq!(s.tries(ui, 3, "/extra/dns", "[a]"), None);
+}
+
+#[test]
+fn another_group_a_failed_load_and_a_peer_that_waits_are_not_the_owner() {
+    let mut s = sim_with(|c| {
+        c.owners = vec![spec("sysd", "running", &["/sys"])];
+        c.ready_timeout_ms = TIMEOUT;
+    });
+    let (ui, _) = s.join("ui");
+    s.comes("x", Some("other"), &["/sys"], "sys: {mtu: 1}");
+    assert_eq!(s.tries(ui, 1, "/sys/mtu", "2"), Some(Code::OwnerLost));
+    let mut op = owner(7, "running", "/sys", LOAD);
+    if let Operation::Register { group, .. } = &mut op {
+        *group = Some("sysd".into());
+    }
+    let (a, _) = s.join("a");
+    let (b, _) = s.join("b");
+    s.manual_load = true;
+    s.ask(a, Some(1), op.clone());
+    s.ask(b, Some(1), op);
+    s.manual_load = false;
+    s.ack_ok(a, 1);
+    let asked = s.load(a);
+    s.answer_with(a, &asked.0, asked.1, "sys: {mtu: many}");
+    assert!(s.loaded(a).0.is_some());
+    assert_eq!(s.tries(ui, 2, "/extra/dns", "[a]"), Some(Code::NotReady));
+    // the next peer of the group is the owner, and its load completes the start
+    s.manual_load = true;
+    s.closed_conn(a);
+    s.manual_load = false;
+    let asked = loop {
+        if let Message::Request {
+            id: Some(id),
+            from,
+            op: Operation::OwnerGet { .. },
+        } = s.take(b)
+        {
+            break (from.unwrap(), id);
+        }
+    };
+    s.answer_with(b, &asked.0, asked.1, "sys: {mtu: 3}");
+    assert_eq!(s.tries(ui, 3, "/extra/dns", "[a]"), None);
+}
+
+#[test]
+fn a_registration_above_the_path_of_the_list_opens_it() {
+    let mut s = sim_with(|c| {
+        c.owners = vec![spec("ifd", "running", &["/ports/port[name=*]"])];
+        c.ready_timeout_ms = TIMEOUT;
+    });
+    let (ui, _) = s.join("ui");
+    // no data at the path of the list
+    s.comes("i", Some("ifd"), &["/ports"], "{}");
+    assert_eq!(s.tries(ui, 1, "/ports/port[name=e0]/id", "1"), None);
+}
+
+#[test]
+fn the_start_ends_with_the_time() {
+    let mut s = sim_with(waiting);
+    let (ui, _) = s.join("ui");
+    s.comes("ifd", Some("ifd"), &["/ports"], "{}");
+    let (watcher, _) = s.join("watcher");
+    s.ask(watcher, Some(1), saves("running", false));
+    s.ack_ok(watcher, 1);
+    s.advance(1);
+    s.advance(TIMEOUT - 1);
+    assert_eq!(s.tries(ui, 1, "/extra/dns", "[a]"), Some(Code::NotReady));
+    s.advance(1);
+    let heard = s.heard(watcher);
+    assert_eq!(heard.last().unwrap(), "ready sysd/sys sysd/clock store");
+    assert_eq!(s.tries(ui, 2, "/extra/dns", "[a]"), None);
+    // the path of an owner that did not come stays closed until it comes
+    assert_eq!(s.tries(ui, 3, "/sys/mtu", "9000"), Some(Code::OwnerLost));
+    s.comes("sysd", None, &["/sys", "/clock"], "sys: {mtu: 1500}");
+    assert_eq!(s.tries(ui, 4, "/sys/mtu", "9000"), None);
+}
+
+#[test]
+fn a_commit_waits_for_the_start_too() {
+    let mut s = sim_with(|c| {
+        c.storage.insert("running".into(), "store".into());
+    });
+    let (ui, _) = s.join("ui");
+    s.put(ui, 1, "candidate", "/extra/dns", "[a]");
+    s.ack_ok(ui, 1);
+    let commit = Operation::Commit {
+        datastore: "candidate".into(),
+        timeout_ms: None,
+    };
+    s.ask(ui, Some(2), commit.clone());
+    assert_eq!(s.ack_err(ui, 2), Code::NotReady);
+    let (store, _) = s.join("store");
+    s.ask(store, Some(1), saves("running", true));
+    s.ask(ui, Some(3), commit);
+    s.ack_ok(ui, 3);
+}
+
+#[test]
+fn a_datastore_without_a_list_is_ready_and_a_bad_list_stops_the_hub() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    assert_eq!(s.tries(ui, 1, "/extra/dns", "[a]"), None);
+    let (w, _) = s.join("w");
+    s.ask(w, Some(1), saves("plain", false));
+    s.ack_ok(w, 1);
+    assert_eq!(s.heard(w), ["synced", "ready"]);
+    for bad in [
+        spec("a", "none", &["/sys"]),
+        spec("a", "running", &["/none"]),
+        spec("a", "running", &["sys["]),
+        spec("a", "running", &[]),
+        spec("", "running", &["/sys"]),
+    ] {
+        let of = |c: &mut HubConfig| c.owners = vec![bad.clone()];
+        assert!(hub_saved(of, None).is_err(), "{bad:?}");
+    }
+    for (datastore, name) in [("none", "store"), ("running", "")] {
+        let of = |c: &mut HubConfig| {
+            c.storage.insert(datastore.into(), name.into());
+        };
+        assert!(hub_saved(of, None).is_err());
+    }
+}
+
+#[test]
+fn a_subscriber_of_the_configuration_gets_no_state() {
+    // `device` can have state
+    let mut s = sim_with(|c| {
+        let mut device = c.datastores[0].clone();
+        device.name = "device".into();
+        device.content = "all".into();
+        c.datastores.push(device);
+    });
+    let (own, _) = s.join("own");
+    for (n, path) in [(1, "/if"), (2, "/clock")] {
+        s.ask(own, Some(n), owner(n, "device", path, LOAD));
+        s.ack_ok(own, n);
+    }
+    CLOCK.set(Some(10));
+    s.put(own, 3, "device", "/if/port", "[{name: p0, mtu: 1, rx: 1}]");
+    s.ack_ok(own, 3);
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), saves("device", true));
+    s.ack_ok(c, 1);
+    let heard = s.heard(c);
+    assert!(
+        heard[0].contains("mtu: 1") && !heard[0].contains("rx"),
+        "{heard:?}"
+    );
+    let mut writes = 3;
+    let mut write = |s: &mut Sim, path: &str, value: &str| {
+        writes += 1;
+        CLOCK.set(Some(10 * writes));
+        s.put(own, writes, "device", path, value);
+        s.ack_ok(own, writes);
+        s.heard(c)
+    };
+    // a new value of state is no change of the configuration
+    assert!(write(&mut s, "/if/port[name=p0]/rx", "2").is_empty());
+    assert!(write(&mut s, "/if/port", "[{name: p0, rx: 3}]").is_empty());
+    assert!(write(&mut s, "/clock/ticks", "1").is_empty());
+    // configuration and state together
+    let both = write(&mut s, "/clock", "{zone: utc, ticks: 5}");
+    assert_eq!(both, ["+/d:clock zone: utc Request"]);
+    // state makes an entry: its key is configuration (RFC 7950 §7.8.2)
+    let list = write(&mut s, "/if/port", "[{name: p0, rx: 4}, {name: p1, rx: 1}]");
+    assert_eq!(list, ["+/d:if/port - name: p1 Request"]);
+    let deep = write(&mut s, "/if/eth[name=e9]/stats/rx", "1");
+    assert_eq!(deep, ["+/d:if/eth[name=e9] name: e9 Request"]);
+    s.ask(
+        own,
+        Some(90),
+        edit(
+            "device",
+            vec![gone("/clock/ticks"), gone("/clock/zone")],
+            false,
+        ),
+    );
+    s.ack_ok(own, 90);
+    assert_eq!(s.heard(c), ["-/d:clock/zone  Request"]);
+}
+
+#[test]
+fn a_subscriber_without_loads_gets_what_it_got_before() {
+    let mut s = sim();
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), watch("running", "/**", true, true, None));
+    s.ack_ok(c, 1);
+    s.comes("sysd", None, &["/sys"], "sys: {mtu: 1}");
+    assert_eq!(s.heard(c), ["synced", "+/d:sys mtu: 1 Request"]);
+    // the two fields are for a subscriber
+    for (loads, config_only) in [(true, false), (false, true)] {
+        let mut op = owner(9, "running", "/clock", LOAD);
+        if let Operation::Register {
+            loads: l,
+            config_only: o,
+            ..
+        } = &mut op
+        {
+            (*l, *o) = (loads, config_only);
+        }
+        s.ask(c, Some(9), op);
+        assert_eq!(s.ack_err(c, 9), Code::BadValue);
+    }
+}
+
+#[test]
+fn the_data_that_goes_with_its_owner_has_the_cause_lost() {
+    let mut s = sim();
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), saves("plain", true));
+    s.ack_ok(c, 1);
+    let (own, _) = s.join("own");
+    let mut op = owner(7, "plain", "/a", LOAD);
+    if let Operation::Register { on_lost, .. } = &mut op {
+        *on_lost = vec![crate::ipc::op::LostMark::Remove];
+    }
+    s.ask(own, Some(1), op);
+    s.ack_ok(own, 1);
+    s.put(own, 2, "plain", "/a", "{x: 1}");
+    s.ack_ok(own, 2);
+    s.heard(c);
+    s.closed_conn(own);
+    assert_eq!(s.heard(c), ["-/a  Lost"]);
+}

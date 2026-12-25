@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use ydb::{DatastoreSpec, HubOptions, Node, PersistThread, SchemaSpec};
+use ydb::{DatastoreSpec, HubOptions, Node, OwnerSpec, PersistThread, SchemaSpec};
 
 #[derive(Default)]
 pub struct Settings {
@@ -81,6 +81,7 @@ impl Settings {
             "heartbeat" => o.heartbeat_ms = num()?,
             "refresh_min" => o.refresh_min_ms = num()?,
             "txn_timeout" => o.txn_timeout_ms = num()?,
+            "ready_timeout" => o.ready_timeout_ms = num()?,
             "restore_wait" => o.restore_wait_ms = num()?,
             "max_frame" => o.max_frame = num()? as usize,
             "io_threads" => o.io_threads = num()? as usize,
@@ -138,6 +139,18 @@ impl Settings {
                         self.hub.datastores.push(d);
                     }
                 }
+                "owners" => {
+                    let owners = node.is_seq().then(|| node.children());
+                    for (_, owner) in owners.ok_or_else(|| bad("a list"))? {
+                        self.hub.owners.push(owner_of(owner)?);
+                    }
+                }
+                "storage" => {
+                    for (datastore, name) in members(node).ok_or_else(|| bad("a mapping"))? {
+                        let name = name.as_str().ok_or_else(|| bad("names of peers"))?;
+                        self.hub.storage.insert(datastore, name.to_owned());
+                    }
+                }
                 key if LISTS.contains(&key) => {
                     for value in texts(node).ok_or_else(|| bad("a list"))? {
                         self.set(key, value, base)?;
@@ -148,6 +161,29 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// An entry of the list `owners`.
+fn owner_of(node: &Node) -> Result<OwnerSpec, String> {
+    let mut o = OwnerSpec {
+        group: String::new(),
+        datastore: String::new(),
+        paths: Vec::new(),
+    };
+    for (key, value) in members(node).ok_or("an entry of `owners` is not a mapping")? {
+        let bad = || format!("`{key}` of `owners` has a wrong value");
+        let text = || value.as_str().map(str::to_owned).ok_or_else(bad);
+        match key.as_str() {
+            "group" => o.group = text()?,
+            "datastore" => o.datastore = text()?,
+            "paths" => {
+                let all = texts(value).ok_or_else(bad)?;
+                o.paths = all.into_iter().map(str::to_owned).collect();
+            }
+            _ => return Err(format!("unknown key `{key}` in `owners`")),
+        }
+    }
+    Ok(o)
 }
 
 /// The members of a mapping. `None`: `node` is another thing.

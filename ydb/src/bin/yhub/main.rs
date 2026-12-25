@@ -39,6 +39,8 @@ usage: yhub [options]
                           this time, also if its owner_reg asks for less (default 100)
       --txn-timeout MS    the owners examine and apply a change in this time, if the
                           request gives no time (default 4000, 1 to 60000)
+      --ready-timeout MS  the start is complete after this time, also if an owner of the
+                          configuration file did not come (default 30000)
       --restore-wait MS   with restore=after_load, the saved configuration goes in when
                           no owner gave data for this time (default 3000)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
@@ -151,6 +153,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--heartbeat" => "heartbeat",
             "--refresh-min" => "refresh_min",
             "--txn-timeout" => "txn_timeout",
+            "--ready-timeout" => "ready_timeout",
             "--restore-wait" => "restore_wait",
             "--max-frame" => "max_frame",
             "--io-threads" => "io_threads",

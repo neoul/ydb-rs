@@ -472,6 +472,18 @@ impl DatastoreSpec {
     }
 }
 
+/// An owner that will register: the hub waits for it at its start
+/// (docs/hub-config-design.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerSpec {
+    /// The group of the registration, or the name of a peer that gives no group.
+    pub group: String,
+    /// The datastore of the paths.
+    pub datastore: String,
+    /// The paths that the owner will register.
+    pub paths: Vec<String>,
+}
+
 /// Settings of a hub.
 #[derive(Clone, Debug)]
 pub struct HubOptions {
@@ -479,6 +491,15 @@ pub struct HubOptions {
     pub datastores: Vec<DatastoreSpec>,
     /// The schemas that the datastores can name.
     pub schemas: Vec<SchemaSpec>,
+    /// The owners that the hub waits for. Until they gave their data, their paths are
+    /// closed, and the start of their datastores is not complete.
+    pub owners: Vec<OwnerSpec>,
+    /// Datastore → the name of the peer that saves it. The start of the datastore is not
+    /// complete before this peer subscribes with [`crate::Registration::loads`].
+    pub storage: std::collections::BTreeMap<String, String>,
+    /// The start is complete after this time, also if something is missing: 30000 by
+    /// default.
+    pub ready_timeout_ms: u64,
     /// Id the hub gives itself (`hub.<pid>` when empty).
     pub id: String,
     /// Lease for a peer that does not ask for one.
@@ -528,6 +549,9 @@ impl Default for HubOptions {
         HubOptions {
             datastores: vec![DatastoreSpec::new("main")],
             schemas: Vec::new(),
+            owners: Vec::new(),
+            storage: d.storage,
+            ready_timeout_ms: d.ready_timeout_ms,
             id: String::new(),
             lease_default_ms: d.lease_default_ms,
             lease_min_ms: d.lease_min_ms,
@@ -631,6 +655,9 @@ impl HubServer {
             txn_timeout_ms: opts.txn_timeout_ms,
             restore_wait_ms: opts.restore_wait_ms,
             max_frame: opts.max_frame,
+            owners: opts.owners,
+            storage: opts.storage,
+            ready_timeout_ms: opts.ready_timeout_ms,
             datastores: opts
                 .datastores
                 .into_iter()

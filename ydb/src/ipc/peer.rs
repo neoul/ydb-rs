@@ -20,7 +20,7 @@ use mio::{Events, Interest, Poll, Token};
 use super::addr::Address;
 use super::hub::path;
 use super::local::{Local, Refused};
-use super::message::{Code, Message, NodeMetadata, Notice, Reply};
+use super::message::{Cause, Code, Message, Missing, NodeMetadata, Notice, Reply};
 use super::op::{self, Ack, Change, EditKind, LostMark, Nodes, OnLost, Operation, OwnerState};
 use super::session::{Hello, Range, Session};
 use super::transport::{self, Channel, Limits, Queued};
@@ -280,6 +280,33 @@ pub enum Incoming {
         /// next part comes after it. The change is complete with the first event that has
         /// `false` here.
         more: bool,
+        /// Why the content changed. Without [`Registration::loads`], it is
+        /// [`Cause::Request`].
+        cause: Cause,
+    },
+    /// The first data of an owner is in the datastore. It comes after the changes of that
+    /// load, and only with [`Registration::loads`] (docs/storage-peer-design.md).
+    OwnerLoaded {
+        /// The registration.
+        reg: u64,
+        /// The datastore of the registration.
+        datastore: String,
+        /// The paths of the owner.
+        paths: Vec<String>,
+        /// The clock of the hub at the load, in milliseconds since 1970-01-01 UTC.
+        time_ms: u64,
+    },
+    /// The start of the datastore is complete. Only with [`Registration::loads`]
+    /// (docs/hub-config-design.md).
+    Ready {
+        /// The registration.
+        reg: u64,
+        /// The datastore of the registration.
+        datastore: String,
+        /// A new value for each run of the hub.
+        run: String,
+        /// What did not come in the time.
+        missing: Vec<Missing>,
     },
     /// An event under a registration with the role `subscriber`.
     Event {
@@ -437,6 +464,12 @@ pub struct Registration {
     /// The peers with the same group are copies of one program. One of them is active
     /// (docs/write-rule-design.md).
     pub group: Option<String>,
+    /// The subscriber gets [`Incoming::OwnerLoaded`], [`Incoming::Ready`] and the cause of
+    /// each change.
+    pub loads: bool,
+    /// The subscriber gets the configuration, and no state. In a datastore without a schema,
+    /// all data is configuration.
+    pub config_only: bool,
 }
 
 impl Default for Registration {
@@ -452,6 +485,8 @@ impl Default for Registration {
             initial: true,
             local: false,
             group: None,
+            loads: false,
+            config_only: false,
         }
     }
 }
@@ -717,6 +752,8 @@ impl RegRecord {
             initial: r.initial,
             tags: true,
             schema,
+            loads: r.loads,
+            config_only: r.config_only,
         }
     }
 }
@@ -1416,6 +1453,7 @@ impl Peer {
                     delete,
                     payload,
                     more,
+                    cause,
                 } => {
                     self.local
                         .change(&datastore, reg, &path, delete, payload.as_ref());
@@ -1427,6 +1465,7 @@ impl Peer {
                         path,
                         yaml: if delete { None } else { yaml_of(&payload) },
                         more,
+                        cause,
                     }
                 }
                 Notice::Event { path, payload, .. } => Incoming::Event {
@@ -1467,6 +1506,26 @@ impl Peer {
                     datastore,
                     path,
                     state,
+                },
+                Notice::OwnerLoaded {
+                    datastore,
+                    paths,
+                    time_ms,
+                } => Incoming::OwnerLoaded {
+                    reg,
+                    datastore,
+                    paths,
+                    time_ms,
+                },
+                Notice::Ready {
+                    datastore,
+                    run,
+                    missing,
+                } => Incoming::Ready {
+                    reg,
+                    datastore,
+                    run,
+                    missing,
                 },
                 Notice::Loaded {
                     datastore,

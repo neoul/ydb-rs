@@ -1,6 +1,6 @@
 # A peer saves the configuration
 
-Status: proposal. Nothing is built. When it is built, it replaces
+Status: steps 1 and 2 are built. The hub still saves its data. When all steps are built, it replaces
 [persist-design.md](persist-design.md) and "The saved configuration" of
 [owner-load-design.md](owner-load-design.md).
 
@@ -103,13 +103,19 @@ owner. A later change of a client at these paths goes into `W` as each change do
 
 ## What the hub gets
 
-`register` with the role `subscriber` gets two fields. Without them, a subscriber gets what
-it gets today.
+`register` with the role `subscriber` has two fields. Without them, a subscriber gets the
+changes only, and no `cause`.
 
 | Field | Meaning |
 |---|---|
-| `loads: true` | a change that a load made has `load: true`, and the notices `owner_loaded` and `ready` come |
-| `content: config` | only configuration comes. A change of state wakes nobody. Without a schema, all data comes. |
+| `loads: true` | a change has its `cause`, and the notices `owner_loaded` and `ready` come |
+| `content: config` | only configuration comes. A new value of state wakes nobody. Without a schema, all data comes. |
+
+| `cause` of a change | Meaning | `W` takes it |
+|---|---|---|
+| not there | a request of a peer, or the data of an owner at a read | yes |
+| `load` | the first data of an owner after it registered | no |
+| `lost` | the data went away with its owner (`on_lost: remove`) | no |
 
 ```yaml
 type: notify
@@ -124,9 +130,11 @@ reg: 3
 kind: ready
 datastore: running
 run: 7f3a91c2            # a new random value at each start of the hub
-missing: []              # {group, path} of each part that is not there
+missing: [{name: ospfd, path: /ospf}]   # not there if nothing is missing
 ```
 
+- A write of state can make a list entry. Its keys are configuration (RFC 7950 §7.8.2), so a
+  subscriber with `content: config` gets the entry with its keys.
 - `owner_loaded` comes after the changes of that load.
 - A new registration gets the content first, then `owner_loaded` for each owner that loaded
   before, then `ready` if the datastore is ready.
@@ -230,7 +238,7 @@ Each step leaves a system that works.
 
 ## Remaining work
 
-All steps are open.
+Steps 3 and 4 are open.
 
 Known limits:
 

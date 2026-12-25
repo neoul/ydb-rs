@@ -164,7 +164,7 @@ impl Hub {
                     reg: c.reg,
                     path,
                     interval: Duration::from_millis(ms.max(min)),
-                    loaded: c.loaded,
+                    loaded: c.loaded_ms.is_some(),
                 })
             })
             .collect()

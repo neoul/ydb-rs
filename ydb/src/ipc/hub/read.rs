@@ -1,7 +1,7 @@
 //! Reading: `get`, subscriptions and the notifications to subscribers.
 
 use super::*;
-use crate::ipc::message::Fault;
+use crate::ipc::message::{Cause, Fault};
 use crate::node::Node;
 use crate::schema::SchemaSet;
 
@@ -125,23 +125,44 @@ impl Hub {
         payload: Option<Value>,
         now: Instant,
     ) {
-        let targets: Vec<(u64, u64, bool)> = self
-            .subs
-            .matching(datastore, path)
-            .map(|s| (s.conn, s.id, s.tags))
-            .collect();
+        let targets: Vec<Sub> = self.subs.matching(datastore, path).cloned().collect();
         let shown = self.shown(datastore, path);
-        let tagged = match (&payload, targets.iter().any(|t| t.2)) {
-            (Some(p), true) => Some(self.stores[datastore].tagged(path, p)),
+        let store = &self.stores[datastore];
+        let tagged = match (&payload, targets.iter().any(|t| t.tags || t.config_only)) {
+            (Some(p), true) => Some(store.tagged(path, p)),
             _ => None,
         };
-        for (conn, sub, tags) in targets {
-            let payload = if tags {
-                tagged.clone()
-            } else {
-                payload.as_ref().map(Value::untagged)
+        // the configuration of the change. With a delete, a node of the configuration.
+        let config = match (store.schema(), targets.iter().any(|t| t.config_only)) {
+            (Some(schema), true) => config::of_change(
+                schema,
+                (store.tree(), store.stamped()),
+                path,
+                delete,
+                tagged.as_ref(),
+            ),
+            _ => Some((path.to_vec(), tagged.clone())),
+        };
+        let config = config.map(|(at, value)| (self.shown(datastore, &at), value));
+        for t in targets {
+            let (shown, payload) = match (t.config_only, &config) {
+                (true, None) => continue,
+                (true, Some((at, value))) => (at.clone(), value.clone()),
+                (false, _) if t.tags => (shown.clone(), tagged.clone()),
+                (false, _) => (shown.clone(), payload.clone()),
             };
-            self.send_change(out, conn, sub, datastore, &shown, delete, payload, now);
+            let payload = match t.tags {
+                true => payload,
+                false => payload.as_ref().map(Value::untagged),
+            };
+            let cause = match t.loads {
+                true => self.cause,
+                false => Cause::Request,
+            };
+            let (conn, id) = (t.conn, t.id);
+            self.send_change(
+                out, conn, id, datastore, &shown, delete, payload, cause, now,
+            );
         }
     }
 
@@ -157,11 +178,12 @@ impl Hub {
         path: &str,
         delete: bool,
         payload: Option<Value>,
+        cause: Cause,
         now: Instant,
     ) {
         let limit = self.frame_limit(conn);
         let (datastore, path) = (datastore.to_owned(), path.to_owned());
-        let make = move || change_messages(sub, &datastore, &path, delete, payload, limit);
+        let make = move || change_messages(sub, &datastore, &path, delete, payload, cause, limit);
         self.send_made(out, conn, make, now);
     }
 
@@ -275,6 +297,8 @@ impl Hub {
             patterns,
             texts: texts.to_vec(),
             tags,
+            loads: false,
+            config_only: false,
         })
     }
 
@@ -293,6 +317,11 @@ impl Hub {
             schema,
         } = options;
         let (conn, sub, roots) = (entry.conn, entry.id, entry.roots());
+        let (loads, nodes) = match entry.config_only && self.schema_for(&entry.datastore).is_some()
+        {
+            true => (entry.loads, Nodes::Config),
+            false => (entry.loads, Nodes::All),
+        };
         let datastore = &entry.datastore.clone();
         // The subset of the schema is for one pattern. A peer with more than one path
         // works as it does without a subset (docs/peer-schema-design.md).
@@ -308,10 +337,20 @@ impl Hub {
         if initial {
             for root in &roots {
                 let s = self.stores.get_mut(datastore).expect("known datastore");
-                if let Some(v) = s.get(root) {
+                if let Some(v) = s.get_nodes(root, nodes) {
                     let v = if tags { s.tagged(root, &v) } else { v };
                     let shown = self.shown(datastore, root);
-                    self.send_change(out, conn, sub, datastore, &shown, false, Some(v), now);
+                    self.send_change(
+                        out,
+                        conn,
+                        sub,
+                        datastore,
+                        &shown,
+                        false,
+                        Some(v),
+                        Cause::Request,
+                        now,
+                    );
                 }
                 // A new subscriber must learn which data is stale (the live
                 // `stale` message reaches only those who subscribed before).
@@ -336,6 +375,9 @@ impl Hub {
                 notice: Notice::Synced,
             };
             self.send(out, conn, &synced, now);
+        }
+        if loads {
+            self.tell_start(out, conn, sub, datastore, now);
         }
     }
 
@@ -530,6 +572,7 @@ fn change_messages(
     path: &str,
     delete: bool,
     payload: Option<Value>,
+    cause: Cause,
     limit: usize,
 ) -> Vec<Arc<[u8]>> {
     let message = |payload: Option<Value>, more: bool| {
@@ -539,6 +582,7 @@ fn change_messages(
             delete,
             payload,
             more,
+            cause,
         };
         Message::Notify { reg: sub, notice }.to_bytes()
     };

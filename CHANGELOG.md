@@ -136,6 +136,11 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- The configuration file of `yhub` names the owners that the hub waits for (`owners`), the peer that
+  saves a datastore (`storage`), and the longest time of the start (`ready_timeout`). Until the start is
+  complete, a change of configuration fails with the new error `not_ready`.
+- `register` has `loads` and `content: config` for a subscriber: the cause of each change, the notices
+  `owner_loaded` and `ready`, and no state.
 - `yhub --config FILE` reads the settings from a YAML file. An option of the command line replaces
   the key of the file.
 - `get` with `metadata: true` tells when each node changed and which peers own it

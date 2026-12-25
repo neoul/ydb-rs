@@ -72,6 +72,8 @@ impl Routes {
             | Incoming::Stale { reg, .. }
             | Incoming::Synced { reg }
             | Incoming::Loaded { reg, .. }
+            | Incoming::OwnerLoaded { reg, .. }
+            | Incoming::Ready { reg, .. }
             | Incoming::Owner { reg, .. } => self.regs.get(reg).copied(),
             // the hub tells the registration of the owner, so the path does not choose
             Incoming::Call(c) => {

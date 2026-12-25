@@ -1433,6 +1433,25 @@ fn yhub_refuses_a_file_that_is_not_a_configuration() {
         ("datastores: {a: {colour: red}}\n", "colour"),
         ("datastores: {a: {schema: device}}\n", "device"),
         ("datastores: [a]\n", "datastores"),
+        ("owners: {a: b}\n", "owners"),
+        ("owners: [a]\n", "owners"),
+        ("owners: [{group: a, datastore: main}]\n", "paths"),
+        (
+            "owners: [{group: a, datastore: main, paths: /a}]\n",
+            "paths",
+        ),
+        (
+            "owners: [{group: a, datastore: main, paths: [/a], colour: red}]\n",
+            "colour",
+        ),
+        (
+            "owners: [{group: a, datastore: none, paths: [/a]}]\n",
+            "none",
+        ),
+        ("storage: [store]\n", "storage"),
+        ("storage: {main: [store]}\n", "storage"),
+        ("storage: {none: store}\n", "none"),
+        ("ready_timeout: soon\n", "ready_timeout"),
         ("- listen\n", "yhub.yaml"),
         ("a: [\n", "yhub.yaml"),
     ] {
@@ -1440,4 +1459,48 @@ fn yhub_refuses_a_file_that_is_not_a_configuration() {
         assert!(e.contains(says) && e.contains("yhub:"), "{text}: {e}");
     }
     assert!(run(None).contains("yhub.yaml"));
+}
+
+#[test]
+fn yhub_waits_for_the_owners_of_its_file() {
+    let d = Dir::new();
+    let file = d.path("yhub.yaml");
+    let owners = "owners:\n  - {group: netd, datastore: main, paths: [/if, /vlan]}\n";
+    std::fs::write(&file, format!("{owners}ready_timeout: 600000\n")).unwrap();
+    let first = hub(&d, &["--config", file.to_str().unwrap()]);
+    let o = peer(&d, &["merge", "/if/e0/mtu", "9000"]);
+    assert!(err(&o).contains("owner_lost"), "{}", err(&o));
+    let o = peer(&d, &["merge", "/ntp", "a"]);
+    assert!(err(&o).contains("not_ready"), "{}", err(&o));
+    assert!(err(&o).contains("`netd`"), "{}", err(&o));
+    let mut own = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "--name", "netd", "own", "/if", "/vlan"])
+        .args(["--get", "echo 'if: {e0: {mtu: 1500}}'"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !peer(&d, &["merge", "/ntp", "a"]).status.success() {
+        assert!(Instant::now() < end, "the hub is not ready");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = peer(&d, &["merge", "/if/e0/mtu", "9000"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let _ = own.kill();
+    let _ = own.wait();
+    drop(first);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    // the time ends the start
+    let _second = hub(
+        &d,
+        &["--config", file.to_str().unwrap(), "--ready-timeout", "0"],
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    while !peer(&d, &["merge", "/ntp", "a"]).status.success() {
+        assert!(Instant::now() < end, "the hub is not ready");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = peer(&d, &["merge", "/if/e0/mtu", "9000"]);
+    assert!(err(&o).contains("owner_lost"), "{}", err(&o));
 }

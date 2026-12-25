@@ -141,6 +141,8 @@ pub(super) fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -
         initial: true,
         tags: true,
         schema: None,
+        loads: false,
+        config_only: false,
     }
 }
 

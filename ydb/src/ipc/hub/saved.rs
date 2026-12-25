@@ -81,8 +81,9 @@ impl Hub {
     /// The saved copy takes the configuration of each new owner of `datastore` at the
     /// paths where the saved copy has nothing.
     fn adopt_new_owners(&mut self, out: &mut Vec<Out>, datastore: &str, copy: &str, now: Instant) {
-        let fresh =
-            |c: &&owner_regs::OwnerReg| c.datastore == datastore && c.fresh && c.loaded && !c.waits;
+        let fresh = |c: &&owner_regs::OwnerReg| {
+            c.datastore == datastore && c.fresh && c.loaded_ms.is_some() && !c.waits
+        };
         let regs: Vec<(String, u64, Vec<Vec<path::Seg>>)> = self
             .owner_regs
             .all()

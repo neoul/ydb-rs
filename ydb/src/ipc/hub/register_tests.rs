@@ -19,6 +19,8 @@ fn reg(n: u64, path: &str, roles: &[RegRole]) -> Operation {
         initial: true,
         tags: true,
         schema: None,
+        loads: false,
+        config_only: false,
     }
 }
 

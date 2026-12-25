@@ -245,6 +245,11 @@ pub(crate) enum Operation {
         tags: bool,
         /// Send the subset of the schema before the content (docs/peer-schema-design.md).
         schema: Option<String>,
+        /// Tell the subscriber the loads of the owners and the end of the start
+        /// (docs/storage-peer-design.md).
+        loads: bool,
+        /// The subscriber gets the configuration, and no state (`content: config`).
+        config_only: bool,
     },
     /// End the registration `reg`.
     Unregister { reg: u64 },
@@ -597,6 +602,12 @@ impl Operation {
                     initial: flag(v, "initial")?.unwrap_or(true),
                     tags: flag(v, "tags")?.unwrap_or(true),
                     schema: opt_text(v, "schema")?,
+                    loads: flag(v, "loads")?.unwrap_or(false),
+                    config_only: match opt_text(v, "content")?.as_deref() {
+                        None | Some("all") => false,
+                        Some("config") => true,
+                        Some(o) => return Err(format!("`content` is all or config, not `{o}`")),
+                    },
                 }
             }
             "unregister" => Operation::Unregister {
@@ -750,6 +761,8 @@ impl Operation {
                 initial,
                 tags,
                 schema,
+                loads,
+                config_only,
             } => {
                 m.push(s("reg", reg));
                 if more_paths.is_empty() {
@@ -785,6 +798,12 @@ impl Operation {
                 }
                 if !tags {
                     m.push(s("tags", "false"));
+                }
+                if *loads {
+                    m.push(s("loads", "true"));
+                }
+                if *config_only {
+                    m.push(s("content", "config"));
                 }
             }
             Operation::ListPeers { name } => {

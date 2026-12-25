@@ -311,9 +311,13 @@ impl Hub {
         data: Option<Value>,
         now: Instant,
     ) -> Result<Vec<String>, (Code, String)> {
-        self.take(out, f, None, data, now)?;
+        self.cause = Cause::Load;
+        let taken = self.take(out, f, None, data, now);
+        self.cause = Cause::Request;
+        taken?;
         let warnings = self.whole_check(&f.datastore);
         self.owner_regs.set_loaded(&f.peer, f.reg);
+        self.owner_loaded(out, f, now);
         self.restore_later(&f.datastore, now);
         Ok(warnings)
     }

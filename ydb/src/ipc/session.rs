@@ -494,6 +494,12 @@ pub(crate) struct HubConfig {
     pub max_frame: usize,
     pub features: Vec<String>,
     pub datastores: Vec<Datastore>,
+    /// The owners that the hub waits for at its start (docs/hub-config-design.md).
+    pub owners: Vec<super::hub::server::OwnerSpec>,
+    /// Datastore → the name of its storage peer.
+    pub storage: std::collections::BTreeMap<String, String>,
+    /// The start is complete after this time, also if something is missing.
+    pub ready_timeout_ms: u64,
 }
 
 impl Default for HubConfig {
@@ -512,6 +518,9 @@ impl Default for HubConfig {
             max_frame: STANDARD_MAX_FRAME,
             features: Vec::new(),
             datastores: Vec::new(),
+            owners: Vec::new(),
+            storage: Default::default(),
+            ready_timeout_ms: 30_000,
         }
     }
 }

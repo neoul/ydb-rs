@@ -63,8 +63,8 @@ pub(crate) struct OwnerReg {
     /// The owner examines a change (docs/transaction-design.md).
     pub checks: bool,
     /// The hub has the data of the first load of the registration
-    /// (docs/owner-load-design.md).
-    pub loaded: bool,
+    /// (docs/owner-load-design.md): the clock of the hub then.
+    pub loaded_ms: Option<u64>,
     /// The list of the owners did not have the registration before it came
     /// (docs/owner-load-design.md).
     pub fresh: bool,
@@ -406,14 +406,17 @@ impl OwnerRegs {
     pub(crate) fn not_loaded(&self, peer: &str, datastore: &str, path: &[String]) -> bool {
         let near = |c: &OwnerReg| c.paths.iter().any(|p| relevant(p, path));
         let open = |c: &&OwnerReg| c.datastore == datastore && c.peer != peer && !c.waits;
-        self.list.iter().filter(open).any(|c| !c.loaded && near(c))
+        self.list
+            .iter()
+            .filter(open)
+            .any(|c| c.loaded_ms.is_none() && near(c))
     }
 
     /// The hub has the data of the first load of the registration `reg` of `peer`.
     pub(crate) fn set_loaded(&mut self, peer: &str, reg: u64) {
         let of = |c: &&mut OwnerReg| c.peer == peer && c.reg == reg;
         if let Some(c) = self.list.iter_mut().find(of) {
-            c.loaded = true;
+            c.loaded_ms = Some(super::times::now());
         }
     }
 
@@ -426,7 +429,7 @@ impl OwnerRegs {
 
     /// The saved configuration goes into `datastore` now.
     pub(crate) fn settle(&mut self, datastore: &str) {
-        let of = |c: &&mut OwnerReg| c.datastore == datastore && c.loaded;
+        let of = |c: &&mut OwnerReg| c.datastore == datastore && c.loaded_ms.is_some();
         for c in self.list.iter_mut().filter(of) {
             c.settled = true;
         }
@@ -476,7 +479,7 @@ mod tests {
             group: None,
             calls: true,
             checks: false,
-            loaded: true,
+            loaded_ms: Some(1),
             fresh: false,
             settled: false,
             waits: false,
