@@ -72,15 +72,6 @@ impl Loads {
     }
 }
 
-/// The levels of `at` in the datastore. `None`: no path of the hub can name the node, as a
-/// member with the name `*`.
-fn levels_of(at: &Path) -> Option<Vec<String>> {
-    let text = at.to_slash();
-    let levels = path::parse_path(&text).ok()?;
-    let same = Path::parse(&path::to_string(&levels)).is_ok_and(|p| p.to_slash() == text);
-    (same && !text.ends_with('/')).then_some(levels)
-}
-
 /// What the parts of `value` are: the tag of a list, or nothing for the members of a mapping.
 fn kind_of(value: &Value) -> Option<&str> {
     match value {
@@ -159,7 +150,7 @@ fn differing(
         let parts = inside(v).filter(|_| !leaf_list(v))?;
         let place = |(seg, value)| {
             let at = at.join(seg);
-            let levels = levels_of(&at)?;
+            let levels = path::levels_of(&at)?;
             Some((at, levels, value))
         };
         parts.into_iter().map(place).collect()

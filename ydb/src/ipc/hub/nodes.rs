@@ -87,12 +87,15 @@ pub(super) fn plain_matched(content: &Value, pattern: &[Pat]) -> Vec<Vec<String>
             return;
         };
         for (name, below) in members {
+            let Some(name) = member_level(Seg::Key(name.clone())) else {
+                continue;
+            };
             let fits = match step {
-                Pat::Lit(l) => same(l, name),
+                Pat::Lit(l) => same(l, &name),
                 _ => true,
             };
             if fits {
-                levels.push(name.clone());
+                levels.push(name);
                 walk(below, rest, levels, found);
                 levels.pop();
             }
@@ -103,11 +106,14 @@ pub(super) fn plain_matched(content: &Value, pattern: &[Pat]) -> Vec<Vec<String>
     found
 }
 
-/// The level of a step of a path: `[name=e0]` for an entry, else the name.
+/// The level of a member of a mapping: its name, with the escapes of a path. `None`: no path
+/// can name the member.
+fn member_level(name: Seg) -> Option<String> {
+    super::path::levels_of(&Path::root().join(name))?.pop()
+}
+
+/// The level of a step of a path to an entry: `[name=e0]`.
 fn level(step: Seg) -> String {
-    if let Seg::Key(name) = step {
-        return name;
-    }
     let text = Path::root()
         .join(Seg::Key("x".into()))
         .join(step)
@@ -134,9 +140,12 @@ fn members<'n>(
         }
         if let Some(Seg::Key(_)) = only {
             let one = node.entry_at(only?);
-            return Some(one.map(|(_, seg, n)| (level(seg), n)).into_iter().collect());
+            let named = one.and_then(|(_, seg, n)| Some((member_level(seg)?, n)));
+            return Some(named.into_iter().collect());
         }
-        let all = node.children().map(|(k, n)| (level(k.to_seg()), n));
+        let all = node
+            .children()
+            .filter_map(|(k, n)| Some((member_level(k.to_seg())?, n)));
         return Some(all.collect());
     }
     if !node.is_branch() {

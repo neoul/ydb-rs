@@ -470,3 +470,67 @@ fn without_a_schema_a_mapping_that_stays_gives_the_entries_of_its_members() {
     let leaves = deltas(&at, Some(&v("{b: {c: 1}, x: 1}")), Some(&v("{x: 1}")));
     assert_eq!(to_string(&leaves[0].path), "/a/b/c");
 }
+
+#[test]
+fn a_member_with_the_name_of_a_pattern_has_its_own_path() {
+    let at = Path::parse("/acl").unwrap();
+    let (old, new) = (v("{'*': deny, bob: a}"), v("{'*': allow, '**': 1, bob: a}"));
+    let all = plain_deltas(&at, Some(&old), Some(&new));
+    let rows: Vec<Row> = all.into_iter().map(row).collect();
+    let want = [
+        (
+            DeltaOp::Modified,
+            "/acl/\\*".into(),
+            Some(v("deny")),
+            Some(v("allow")),
+        ),
+        (DeltaOp::Created, "/acl/\\**".into(), None, Some(v("1"))),
+    ];
+    assert_eq!(rows, want);
+}
+
+#[test]
+fn a_change_of_a_node_that_no_path_can_name_is_a_change_of_the_node_above() {
+    let at = Path::parse("/acl").unwrap();
+    let list = |old: &str, new: &str| -> Vec<Row> {
+        let all = plain_deltas(&at, Some(&v(old)), Some(&v(new)));
+        all.into_iter().map(row).collect()
+    };
+    let one = |path: &str, old: &str, new: &str| {
+        [(
+            DeltaOp::Modified,
+            path.to_owned(),
+            Some(v(old)),
+            Some(v(new)),
+        )]
+    };
+    for (old, new) in [
+        ("{'': 1, x: 1}", "{'': 2, x: 1}"),
+        ("{'': 1, x: 1}", "{x: 1}"),
+        ("{x: 1}", "{'': {y: 1}, x: 1}"),
+        ("{'': {y: 1}, x: 1}", "{'': {y: 2}, x: 2}"),
+        ("{\"a\\tb\": 1, x: 1}", "{x: 1}"),
+    ] {
+        assert_eq!(list(old, new), one("/acl", old, new));
+        let (inner_old, inner_new) = (format!("{{in: {old}}}"), format!("{{in: {new}}}"));
+        assert_eq!(list(&inner_old, &inner_new), one("/acl/in", old, new));
+    }
+    // such a node that stays does not make the list longer
+    let got = list("{'': 1, x: 1}", "{'': 1, x: 2}");
+    assert_eq!(got, one("/acl/x", "1", "2"));
+}
+
+#[test]
+fn an_entry_whose_key_no_path_can_have_is_a_change_of_its_list() {
+    let (e0, odd) = ("{name: e0, id: 1}", "{name: \"a\\x7Fb\", id: 2}");
+    let list = |all: &str| merge("/ports/port", &format!("[{all}]"));
+    let got = changes(&[list(e0)], &[list(odd)]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let at = (got[0].0, got[0].1.as_str());
+    assert_eq!(at, (DeltaOp::Modified, "/d:ports/port"));
+    // the first entry of a list
+    let got = changes(&[], &[list(odd)]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let at = (got[0].0, got[0].1.as_str());
+    assert_eq!(at, (DeltaOp::Created, "/d:ports/port"));
+}

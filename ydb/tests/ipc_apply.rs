@@ -845,3 +845,32 @@ fn without_a_schema_a_member_name_with_a_colon_is_whole_in_the_trees() {
     assert_eq!(tree(0, true), Some(json("a: {other: 1, b: {\"x:y\": 1}}")));
     assert_eq!(tree(1, false), Some(json("a: {other: 1, b: {\"x:y\": 1}}")));
 }
+
+#[test]
+fn a_member_with_an_odd_name_is_in_the_trees_with_the_other_members() {
+    // a path can name `*`, and no path can name a member without a name
+    for name in ["*", "**", "+", "", "a/b"] {
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let addr = format!("unix-abstract://ydb-apply-odd-{}-{n}", std::process::id());
+        let hub = Hub::at(&addr, HubOptions::default());
+        let mut ui = hub.peer("ui");
+        let acl = |value: &str| format!("{{acl: {{'{name}': {value}, bob: 1, sub: {{x: 1}}}}}}");
+        ui.merge("main", "/", &acl("1"), false).unwrap();
+        let ok = |_: &IncomingChange| Ok(());
+        let owner = Owner::start_in(&addr, "o", "main", &["/acl"], &[], 0, Duration::ZERO, ok);
+        ui.merge("main", "/acl", &format!("'{name}': 2"), false)
+            .unwrap();
+        let seen = owner.wait_for(1);
+        let trees = seen[0].2.as_ref().unwrap();
+        assert_eq!(
+            trees.old.as_deref().map(json),
+            Some(json(&acl("1"))),
+            "`{name}`"
+        );
+        assert_eq!(
+            trees.new.as_deref().map(json),
+            Some(json(&acl("2"))),
+            "`{name}`"
+        );
+    }
+}

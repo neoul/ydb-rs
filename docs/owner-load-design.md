@@ -281,7 +281,8 @@ message: ...
   compares each of them with the datastore and changes only what differs. A subscriber gets
   one change for one leaf. A leaf-list, and a list whose order is data, changes as a whole.
 - Without a schema, a node also changes as a whole if a list becomes a mapping or gets other
-  keys, or if no path can name a member that it has (for example the name `*`).
+  keys, or if no path can name a member that it has ([ipc-design.md](ipc-design.md),
+  "Paths").
 - A node with a mark `stale` is written again as a whole, and the mark ends.
 - What the datastore has at the paths and the tree does not have goes away. A reply without
   a payload removes all of it.
@@ -402,9 +403,6 @@ The cases:
 
 ## Remaining work
 
-- Without a schema, a member can have a name that no path can name, for example `*`. If it
-  changes, the change that the hub tells a subscriber or an owner has the path of the root
-  (`hub_path` in `ydb/src/ipc/delta.rs`).
 - After a load that failed, the hub does not ask again. The owner must end the
   registration and register again.
 - The hub gives only the first error of the check of the whole datastore as a warning.

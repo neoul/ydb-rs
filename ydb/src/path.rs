@@ -167,6 +167,10 @@ impl Path {
             match seg {
                 Seg::Index(i) => out.push_str(&i.to_string()),
                 Seg::Key(k) => {
+                    // without the escape, the whole name is an operator
+                    if matches!(k.as_str(), "*" | "**" | "+") {
+                        out.push('\\');
+                    }
                     for c in k.chars() {
                         if matches!(c, '/' | '\\' | '=' | '[') {
                             out.push('\\');
@@ -1059,5 +1063,25 @@ mod tests {
         assert_eq!(Path::root().to_string(), ".");
         assert_eq!(Path::parse(&p.to_string()).unwrap(), p);
         assert!(p.starts_with(&Path::parse("/system/fan speed/2").unwrap()));
+    }
+
+    #[test]
+    fn a_member_with_the_name_of_an_operator_has_an_escape_in_a_slash_path() {
+        for (name, text) in [("*", "\\*"), ("**", "\\**"), ("+", "\\+"), ("a*b", "a*b")] {
+            let p = Path::from_segments([Seg::from("acl"), Seg::from(name)]);
+            assert_eq!(p.to_slash(), format!("/acl/{text}"));
+            assert_eq!(Path::parse(&p.to_slash()).unwrap(), p);
+        }
+        // without the escape, the text is an operator
+        assert!(Path::parse("/acl/*").is_err());
+        let mut db = crate::Ydb::new("t");
+        for name in ["\\*", "bob"] {
+            db.put(&format!("/acl/{name}"), crate::Node::scalar("x"))
+                .unwrap();
+        }
+        let at = Path::from_segments([Seg::from("acl"), Seg::from("*")]);
+        db.remove(&at.to_slash()).unwrap();
+        let left = db.root().at_path(&Path::parse("/acl").unwrap()).unwrap();
+        assert_eq!(left.entries().count(), 1);
     }
 }

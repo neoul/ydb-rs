@@ -137,8 +137,9 @@ struct Walk {
 }
 
 impl Walk {
+    /// The path of a node of an entry. The walk goes only to nodes that a path can name.
     fn hub_path(at: &Path) -> Vec<String> {
-        path::parse_path(&at.to_slash()).unwrap_or_default()
+        path::levels_of(at).unwrap_or_default()
     }
 
     /// A node that is only before (`old`) or only after (`new`).
@@ -147,7 +148,9 @@ impl Walk {
         // or without members. With a schema, a container without presence is no node, so
         // the entries are those of its members.
         let node = self.plain && matches!(value, Value::Map(_));
-        if let Some(below) = parts(value).filter(|_| !node) {
+        // If no path can name a part, the entry is this node with its whole value.
+        let named = |below: &Members| below.iter().all(|(seg, _)| path::has_path(seg));
+        if let Some(below) = parts(value).filter(|_| !node).filter(named) {
             // an entry of a list and a value of a leaf-list are one entry each
             let whole = matches!(value, Value::Tagged(..));
             for (seg, v) in below {
@@ -188,7 +191,15 @@ impl Walk {
         if old == new {
             return;
         }
-        let Some((was, now)) = inside(old).zip(inside(new)) else {
+        // a member that differs needs a path
+        let named = |(was, now): &(Members, Members)| {
+            let same = |a: &Members, b: &Members| {
+                let mut odd = a.iter().filter(|(seg, _)| !path::has_path(seg));
+                odd.all(|m| b.contains(m))
+            };
+            same(was, now) && same(now, was)
+        };
+        let Some((was, now)) = inside(old).zip(inside(new)).filter(named) else {
             self.written.push(Delta {
                 op: DeltaOp::Modified,
                 path: Self::hub_path(at),

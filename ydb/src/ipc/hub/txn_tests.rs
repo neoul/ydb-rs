@@ -2107,3 +2107,70 @@ fn the_time_of_a_change_of_a_large_datastore() {
     let each = start.elapsed() / u32::try_from(CHANGES).unwrap();
     println!("{PORTS} ports, {OWNERS} owners: {each:?} for one change");
 }
+
+#[test]
+fn an_owner_gets_the_path_of_a_member_with_the_name_of_a_pattern() {
+    for path in ["/acl", "/acl/*"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        s.put(
+            ui,
+            1,
+            "plain",
+            "/",
+            "{o: 1, acl: {'*': deny, bob: allow, a/b: 1}}",
+        );
+        s.ack_ok(ui, 1);
+        let (a, _) = s.join("a");
+        s.ask(a, Some(1), owner(7, "plain", path, APPLY));
+        s.ack_owner(a, 1);
+        for (id, at, yaml) in [(2, "/acl", "{'*': allow}"), (3, "/acl/\\*", "deny")] {
+            let was = if id == 2 { "deny" } else { "allow" };
+            let now = if id == 2 { "allow" } else { "deny" };
+            s.put(ui, id, "plain", at, yaml);
+            let asked = s.asked_to(a, "apply");
+            let want = (
+                DeltaOp::Modified,
+                "/acl/\\*".to_owned(),
+                Some(v(was)),
+                Some(v(now)),
+            );
+            assert_eq!(asked.entries(), vec![want], "{path} {at}");
+            s.says(a, &asked, Ok(()));
+            s.ack_ok(ui, id);
+        }
+        assert_eq!(s.now_at(ui, "plain", "/acl/\\*"), Some(v("deny")));
+        s.put(ui, 4, "plain", "/acl", "{a/b: 2}");
+        let asked = s.asked_to(a, "apply");
+        let want = (
+            DeltaOp::Modified,
+            "/acl/a\\/b".to_owned(),
+            Some(v("1")),
+            Some(v("2")),
+        );
+        assert_eq!(asked.entries(), vec![want], "{path}");
+    }
+}
+
+#[test]
+fn a_commit_of_an_entry_whose_key_no_path_can_have_keeps_the_other_data() {
+    let (mut s, ui) = base();
+    let (e0, odd) = ("{name: e0}", "{name: \"a\\x7Fb\"}");
+    s.put(ui, 2, "running", "/ports", &format!("port: [{e0}, {odd}]"));
+    s.ack_ok(ui, 2);
+    // the candidate loses the entry, then gets it again
+    for (id, all) in [(3, format!("[{e0}]")), (5, format!("[{odd}, {e0}]"))] {
+        let port = format!("port: {all}");
+        let change = change(EditKind::Replace, "/ports", Some(&port));
+        s.ask(ui, Some(id), edit("candidate", vec![change], false));
+        s.ack_ok(ui, id);
+        let commit = Operation::Commit {
+            datastore: "candidate".into(),
+            timeout_ms: None,
+        };
+        s.ask(ui, Some(id + 1), commit);
+        s.ack_ok(ui, id + 1);
+        assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
+        assert_eq!(s.now_at(ui, "running", "/ports/port"), Some(v(&all)));
+    }
+}
