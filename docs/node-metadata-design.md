@@ -1,6 +1,6 @@
 # The time and the owner of a node
 
-Status: design, not built. The owner decided the aim on 2026-12-25.
+Status: step 1 is built. The owner decided the aim on 2026-12-25.
 
 ## Intent
 
@@ -40,8 +40,10 @@ The time of a node:
 - It changes when the node is made, when its value changes, and when a member of it goes
   away. A write of the same value does not change it.
 - A node that does not change keeps its time. This also applies to `replace`, which removes the
-  node and writes it again. The hub compares the node before and after the change.
-- A leaf-list is one node. A sequence without the tag of a list is one node.
+  node and writes it again. The hub compares the tree before and after the whole `edit`.
+- A leaf-list is one node. Each other sequence is one node too, because its entries have no
+  lasting name.
+- If the user gives the order of a list, a new order changes the list, and not its entries.
 - The time of a load is the time when the hub took the data. The hub does not know when the
   owner got the value.
 - A refused change changes no time.
@@ -95,6 +97,25 @@ owners:
 
 The names are my call.
 
+## The place in the code
+
+`TreeStore::settled` ends each `edit`, `commit` and load. It has the way back from the change: the
+old tree, or a note for each place that the change could touch (`undo.rs`). It compares the old
+nodes with the new ones and sets the times (`times.rs`). So no other code sets a time. The
+removal of the data of a lost owner is no `edit`, and `TreeStore::remove_lost` does the same.
+
+## Cost
+
+Measured on 2026-12-25 (WSL2, release build) with `measure_load_cost` and `measure_edit_cost`,
+before and after step 1:
+
+| | Before | After |
+|---|---|---|
+| one node | 112 bytes | 120 bytes |
+| load of 10,000 ports, no schema | 113 ms | 111 ms |
+| load of 10,000 ports, with a schema | 358 ms | 367 ms |
+| `merge` of one leaf | 2.6 µs | 3.3 µs |
+
 ## Origin
 
 The hub does not keep `origin` of RFC 8342. It tells the kind of the data (`intended`,
@@ -119,8 +140,7 @@ The hub does not keep `origin` of RFC 8342. It tells the kind of the data (`inte
 
 ## Remaining work
 
-- All steps. Nothing is built.
-- The cost is not measured. A node grows by about 8 bytes.
+- Step 2.
 - `libydbx` and the four bindings have no `metadata` in step 2.
 - The use in a protocol daemon is not designed: the YANG module with an annotation for the time
   (RFC 7952 §3), and `Last-Modified` of RESTCONF.

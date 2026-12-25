@@ -21,6 +21,8 @@ mod refresh;
 mod register;
 #[path = "rule_tests.rs"]
 mod rule;
+#[path = "times_tests.rs"]
+mod times;
 #[path = "txn_tests.rs"]
 mod txn;
 

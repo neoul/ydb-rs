@@ -5,11 +5,15 @@
 //! its key is where it was. A sequence, or a path that the walk cannot follow, is noted
 //! as a whole.
 
-use super::path::to_string;
+use std::collections::BTreeSet;
+
+use super::path::{starts_with, to_string};
+use super::times;
 use crate::node::{Node, Value};
 use crate::path::{Path, Seg};
 
 /// The state of one place of the tree before an entry changed it.
+#[derive(Clone)]
 pub(super) struct Undo {
     /// The mapping keys from the root to the place. Empty for the root.
     at: Vec<String>,
@@ -17,6 +21,53 @@ pub(super) struct Undo {
     old: Option<Node>,
     /// The position in an ordered mapping (a list with a schema), if the place is there.
     index: Option<usize>,
+    /// The time of the node above the place, which changes when the place goes away.
+    above: u64,
+}
+
+/// The node at `at`, the mapping keys from the root.
+fn node_at<'n>(root: &'n mut Node, at: &[String]) -> Option<&'n mut Node> {
+    at.iter().try_fold(root, |node, k| match &mut node.value {
+        Value::Map(m) => m.get_mut(k),
+        Value::OMap(m) => m.get_mut(k),
+        _ => None,
+    })
+}
+
+/// Set the times of the nodes that an edit changed. `notes` are those of the edit, and `root`
+/// is the tree after it (docs/node-metadata-design.md).
+pub(super) fn stamp_places(notes: &[Undo], root: &mut Node, now: u64) {
+    let mut first: BTreeSet<&[String]> = BTreeSet::new();
+    let mut places = Vec::new();
+    for note in notes {
+        let at = note.at.as_slice();
+        if (0..=at.len()).any(|len| first.contains(&at[..len])) {
+            continue;
+        }
+        let below = first.range(at..).next();
+        if below.is_some_and(|below| starts_with(below, at)) {
+            // The note has a part that an earlier entry changed. Only all the notes
+            // together give the tree before the edit.
+            let mut before = root.clone();
+            for note in notes.iter().rev() {
+                note.clone().restore(&mut before);
+            }
+            return times::stamp(Some(&before), root, now);
+        }
+        first.insert(at);
+        places.push(note);
+    }
+    for note in places {
+        match (node_at(root, &note.at), &note.old, note.at.split_last()) {
+            (Some(new), old, _) => times::stamp(old.as_ref(), new, now),
+            (None, Some(_), Some((_, parents))) => {
+                if let Some(above) = node_at(root, parents) {
+                    above.modified = now;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The key under which `node` stores the child that `seg` names, if `node` is a mapping
@@ -37,30 +88,33 @@ impl Undo {
     /// Note what an edit at `path` can change. That is the node at the path, or the first
     /// node of the path that is missing, or the last node that the walk can follow.
     pub(super) fn note(root: &Node, path: &[String]) -> Undo {
-        let whole = |at: Vec<String>, node: &Node| Undo {
+        let whole = |at: Vec<String>, node: &Node, above: u64| Undo {
             at,
             old: Some(node.clone()),
             index: None,
+            above,
         };
+        let mut above = 0;
         let mut at = Vec::new();
         let mut node = root;
         let mut index = None;
         if path.is_empty() {
-            return whole(at, node);
+            return whole(at, node, above);
         }
         let Ok(parsed) = Path::parse(&to_string(path)) else {
-            return whole(at, node);
+            return whole(at, node, above);
         };
         for seg in parsed.segments() {
             let Some(key) = key_of(node, seg) else {
-                return whole(at, node);
+                return whole(at, node, above);
             };
             let (child, position) = match &node.value {
                 Value::Map(m) => (m.get(&key), None),
                 Value::OMap(m) => (m.get(&key), m.get_index_of(&key)),
-                _ => return whole(at, node),
+                _ => return whole(at, node, above),
             };
             at.push(key);
+            above = node.modified;
             index = position;
             match child {
                 Some(c) => node = c,
@@ -69,13 +123,14 @@ impl Undo {
                         at,
                         old: None,
                         index,
+                        above,
                     }
                 }
             }
         }
         Undo {
             index,
-            ..whole(at, node)
+            ..whole(at, node, above)
         }
     }
 
@@ -87,16 +142,10 @@ impl Undo {
             }
             return;
         };
-        let mut node = root;
-        for k in parents {
-            let child = match &mut node.value {
-                Value::Map(m) => m.get_mut(k),
-                Value::OMap(m) => m.get_mut(k),
-                _ => None,
-            };
-            let Some(child) = child else { return };
-            node = child;
-        }
+        let Some(node) = node_at(root, parents) else {
+            return;
+        };
+        node.modified = self.above;
         match (&mut node.value, self.old) {
             (Value::Map(m), Some(old)) => {
                 m.insert(last.clone(), old);

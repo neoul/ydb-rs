@@ -757,3 +757,37 @@ fn a_load_of_a_list_whose_key_has_a_dot_changes_only_what_differs() {
     let new = ("/if/eth[vlan.id=1]/x".to_owned(), false);
     assert_eq!(changes, [gone, new]);
 }
+
+/// The cost of the data of an owner, for docs/node-metadata-design.md:
+/// `cargo test --release -p ydb --lib measure_load_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_load_cost() {
+    let size = std::mem::size_of::<crate::Node>();
+    println!("one node: {size} bytes");
+    for ports in [1_000usize, 10_000] {
+        for datastore in ["plain", "running"] {
+            let list = |mtu: usize| {
+                let port = |i| format!("{{name: p{i}, mtu: {mtu}}}");
+                let all: Vec<String> = (0..ports).map(port).collect();
+                format!("if: {{port: [{}]}}", all.join(", "))
+            };
+            let mut s = sim();
+            let (mut same, mut other) = (u128::MAX, u128::MAX);
+            for round in 0..5 {
+                for (mtu, best) in [(2, &mut other), (2, &mut same)] {
+                    let name = format!("p{round}{mtu}{best}");
+                    let (p, asked) = s.loader(&name, datastore, "/if");
+                    let data = list(mtu + 2 * round);
+                    let t = Instant::now();
+                    s.answer_with(p, &asked.0, asked.1, &data);
+                    *best = t.elapsed().as_micros().min(*best);
+                    s.loaded(p);
+                    s.ask(p, Some(90), Operation::Unregister { reg: 7 });
+                    s.ack_ok(p, 90);
+                }
+            }
+            println!("{ports:>6} ports, {datastore}: same {same} us, each port changed {other} us");
+        }
+    }
+}

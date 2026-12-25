@@ -53,6 +53,9 @@ pub struct Node {
     pub(crate) value: Value,
     pub(crate) tag: Option<String>,
     pub(crate) meta: Option<Box<Metadata>>,
+    /// When the hub changed the node, in milliseconds since 1970. 0 is no time. It is not
+    /// data, as the annotations (docs/node-metadata-design.md).
+    pub(crate) modified: u64,
 }
 
 /// The metadata annotations of a node: `module:name` → value (RFC 7952 §5.2.1).
@@ -172,6 +175,7 @@ impl Node {
             value: Value::Scalar(v.into()),
             tag: None,
             meta: None,
+            modified: 0,
         }
     }
     /// A null (empty) scalar.
@@ -184,6 +188,7 @@ impl Node {
             value: Value::Map(Default::default()),
             tag: None,
             meta: None,
+            modified: 0,
         }
     }
     /// An empty ordered mapping (`!!omap`).
@@ -192,6 +197,7 @@ impl Node {
             value: Value::OMap(Default::default()),
             tag: None,
             meta: None,
+            modified: 0,
         }
     }
     /// An empty sequence.
@@ -200,6 +206,7 @@ impl Node {
             value: Value::Seq(VecDeque::new()),
             tag: None,
             meta: None,
+            modified: 0,
         }
     }
     /// An empty node of the given kind.
@@ -605,6 +612,7 @@ impl Node {
                 value: Value::Seq(a.iter().map(Node::from_json).collect()),
                 tag: None,
                 meta: None,
+                modified: 0,
             },
             J::Object(o) => Node {
                 value: Value::Map(
@@ -614,6 +622,7 @@ impl Node {
                 ),
                 tag: None,
                 meta: None,
+                modified: 0,
             },
         }
     }
@@ -658,6 +667,7 @@ impl Node {
                     value: Value::Seq(out.into()),
                     tag: None,
                     meta: None,
+                    modified: 0,
                 })
             }
             _ => None,
@@ -711,6 +721,7 @@ impl Node {
             value,
             tag: self.tag.clone(),
             meta: None,
+            modified: 0,
         }
     }
 
@@ -722,6 +733,7 @@ impl Node {
             value: Value::Map(entries.collect()),
             tag: None,
             meta: None,
+            modified: 0,
         }
     }
 
@@ -749,6 +761,7 @@ impl Node {
             value,
             tag: self.tag.clone(),
             meta: None,
+            modified: 0,
         }
     }
 
