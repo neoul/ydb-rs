@@ -113,9 +113,6 @@ The registrations of a datastore tell who can change a node, not a setting of th
 |---|---|---|---|
 | `schema` | a schema name | none | [schema-datastore-design.md](schema-datastore-design.md) |
 | `validate` | `syntax`, `full` | `syntax` for a candidate. For the others `full`, but the state can break a constraint ([write-rule-design.md](write-rule-design.md)). | needs `schema`. A setting is for each write. |
-| `persist` | a directory | none | not for a candidate ([persist-design.md](persist-design.md)) |
-| `persist_content` | `all`, `config` | `all` | needs `persist`. `config` needs `schema`. |
-| `restore` | `current`, `stale`, `after_load` | `current` | needs `persist`. `after_load` needs a schema ([owner-load-design.md](owner-load-design.md)) |
 | `content` | `all`, `config` | `all` | `config` needs `schema` ([datastore-pair-design.md](datastore-pair-design.md)) |
 | `config_from` | a datastore name | none | that datastore has `content=config` and the same schema |
 | `message_defaults` | `keep`, `add` | `keep` | `add` needs `schema` ([call-event-design.md](call-event-design.md)) |
@@ -123,11 +120,11 @@ The registrations of a datastore tell who can change a node, not a setting of th
 
 A setting follows the datastore name of `yhub`, for example `-D NAME:schema=dev`. The other
 options of `yhub` are `--listen` (default `unix-abstract://yhub`), `--datastore` (default
-`main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--io-threads` and `--persist-thread`
+`main`), `--schema`, `--yang-path`, `--id`, `--max-frame`, `--io-threads`
 ([hub-threads-design.md](hub-threads-design.md)), `--daemon`, `--pid-file`,
 `--log-file`, `--verbose`, `--refresh-min`
 ([pull-read-design.md](pull-read-design.md)), `--txn-timeout` ("A change that the owners
-apply"), `--restore-wait` ([owner-load-design.md](owner-load-design.md)) and the lease and heartbeat options. `yhub --help` shows all of them.
+apply"), `--config` and `--ready-timeout` ([hub-config-design.md](hub-config-design.md)) and the lease and heartbeat options. `yhub --help` shows all of them.
 
 ### Operations
 
@@ -220,7 +217,7 @@ A peer without a connection does not write an `edit` with `before`. The conditio
 
 An `edit` of one entry changes the tree once or not at all. The hub notes what each entry can
 change if the edit has more than one entry or a `replace`. It does the same if the datastore
-has `validate=full` or `persist`. If `validate=full` and the schema has `choice` or `when`, the
+has `validate=full`. If `validate=full` and the schema has `choice` or `when`, the
 hub copies the whole tree. After a failure it puts the notes back, the latest first
 (`ipc/hub/undo.rs`). A note holds a
 place (the keys from the root) and what was there.
@@ -544,7 +541,6 @@ The order of one change:
 | the connection of an owner ends before its reply, or before it got its `apply` | `owner_lost` |
 | the connection of an owner ends after its `ok` | none. The change goes on. After an error of another owner, this owner gets no `apply` the other way. |
 | a `check` or an `apply` is larger than the largest message of an owner | `bad_value`. No owner gets a request. |
-| the hub cannot save the change after the last `apply` | the error of the hub. Each owner gets the `apply` the other way. With `--persist-thread` the write comes later: the client gets `storage_failed`, and the owners get nothing more. |
 | another `edit`, `commit`, `discard` or `lock` of the datastore, or of its candidate, during the change | that request gets `in_use` |
 
 - The time is `timeout_ms` of the `edit` or of the `commit` (1 to 60000, else `bad_value`).
@@ -690,8 +686,7 @@ or below the path has `refresh_ms`, the hub first asks it for fresh data
 - The hub runs on one thread, so the answer is the content of one moment.
 - The `reply` has no `payload` if there is nothing at the path (`status` is still `ok`).
 - `stale` in the `reply` lists the stale marks at, below or above the path. A mark means the
-  data at and below it belongs to an owner that is gone, or was loaded with
-  `restore=stale`.
+  data at and below it belongs to an owner that is gone.
 - With `metadata: true`, the `reply` also has the time of the last change and the owners of the
   nodes, in `modified` and `owners` ([node-metadata-design.md](node-metadata-design.md)).
 - An answer that is larger than `max_frame` is `bad_value`. Read a smaller part.
@@ -1297,7 +1292,7 @@ specifications (which are not in `docs/standards/`):
 - **Stale:** the data of an owner that is lost or that unregisters is marked stale (kept in the store, a
   `stale` notification goes to concerned subscribers); a write at or above the marked path clears
   it. A write below it takes only the written part out of the mark: the other children on the
-  way keep a mark ([persist-design.md](persist-design.md)). A new subscription with `initial` gets a `stale` message for
+  way keep a mark. A new subscription with `initial` gets a `stale` message for
   each mark that concerns it, after the content and before `synced`. No message says that a
   mark is gone: the new `change` says it. `on_lost: remove` deletes the subtree and
   puts back what other owners own below it (subscribers see a delete, then those writes).

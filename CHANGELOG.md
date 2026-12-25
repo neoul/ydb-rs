@@ -11,9 +11,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 ### Changed
 
 - The hub refuses a member name that is empty, has a control character or has a space at its
-  end, and a name of a list key that no path can have (docs/ipc-design.md, "Paths"). Saved
-  data, a saved path of an edit and a saved path of an owner with such a name stop the start
-  of the hub.
+  end, and a name of a list key that no path can have (docs/ipc-design.md, "Paths").
 - The hub changes only what differs when an owner gives its data (docs/owner-load-design.md).
   A subscriber gets one change for one leaf. Before, it got a delete of the whole path and
   the new data.
@@ -159,14 +157,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   differences.
 - A change of configuration at the path of an owner with `load` fails with `owner_lost`
   before the first `load`, and after the connection of the owner ended without
-  `unregister`. A datastore with saved data keeps the list of these owners in `owners.yaml`,
-  so the paths stay closed after a start of the hub. A peer of a group gets its `load` when
+  `unregister`. A peer of a group gets its `load` when
   it becomes active (`docs/owner-load-design.md`).
-- The setting `restore=after_load` of a datastore with `persist` and a schema. The
-  datastore starts empty, and each owner fills it with its `load`. The saved configuration
-  is in the datastore `NAME-saved`. When no `load` came for `yhub --restore-wait MS` (3000
-  by default), the hub puts the saved configuration in as one change, and the owners get
-  `check` and `apply` for it (`docs/owner-load-design.md`).
 - `load` in `Peer`, libydbx and the four packages, ABI 15. An owner with the handle
   (`Handle::Load`, `YDBX_HANDLE_LOAD`, `handle_load`, `"load"`, `HandleLoad`) gets the
   request (`Incoming::Load`, `YDBX_EVENT_LOAD`, `Kind::Load`, `"load"`, `Load`) and answers
@@ -402,18 +394,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   the loaded revision is used. Before, nothing told it (RFC 7950 §7.1.5, §5.6.5).
 - **Threads for the sockets.** `yhub --io-threads N` (`HubOptions::io_threads`, 64 at the
   most) makes N threads read and write the sockets and the YAML of the messages. The state
-  of the hub stays on one thread. The option is off by default. The environment variables
-  `YDB_HUB_IO_THREADS` and `YDB_HUB_PERSIST_THREAD` set the two options of a hub that left
-  them off. See `docs/hub-threads-design.md`.
-- **A thread that saves.** `yhub --persist-thread` (`HubOptions::persist_thread`,
-  `PersistThread::Wait`) makes another thread write the files of the saved datastores, with
-  one `fdatasync` for the records that wait. The hub sends no message before its data is
-  on the disk. If a write fails, each `edit` that is not on the disk gets `storage_failed`
-  and is taken back, and the hub closes a connection that waited for other data.
-  `--persist-thread=nowait` (`PersistThread::NoWait`) sends each message at once: an `edit`
-  with the reply "ok" can be lost when the hub or the machine stops. The option is off by
-  default. `HubOptions` has the new field `persist_thread`. See
-  `docs/hub-threads-design.md`.
+  of the hub stays on one thread. The option is off by default. The environment variable
+  `YDB_HUB_IO_THREADS` sets the option of a hub that left it off. See `docs/hub-threads-design.md`.
 - **The subset of a schema.** `SchemaSet::subset(pattern)` gives the part of a schema that a
   subscription pattern can match, as a tree of plain values. `SchemaSet::from_subset` builds a
   schema from it that checks a value as the first one does (type, `range`, `length`,
@@ -489,7 +471,6 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **`Yangdb::rpc_error`** shows an error as the `rpc-error` of RFC 6241 §4.3, with `RpcError::to_xml`.
 - **Error details:** a schema error has an `error-tag`, `error-app-tag`, path and info (RFC 7950 §15, RFC 6241 Appendix A). `Issue`, `Error` and the `reply` of the hub carry them (`error_tag`, `error_app_tag`, `error_path`, `error_info`). `ypeer` prints them.
 - **Schema checks of `call` and `event` in the hub:** in a datastore with a schema, the hub checks the input and the output of a `call` and the content of an `event` (RFC 7950 §8.1). A refused message gets `invalid`. XPath reads only that datastore.
-- **Saved datastores in the hub:** `-D NAME:persist=DIR[,persist_content=all|config][,restore=current|stale]` (`DatastoreSpec::persist`, `persist_content`, `restore`). An `edit` is on the disk before its reply. The files are YAML. `config` saves only `config true` nodes (RFC 7950 §6.4.1) and needs a schema. `stale` marks the loaded data as stale. New error code `storage_failed`. A struct literal of `DatastoreSpec` needs the new fields.
 - **Schemas in the hub:** `yhub --schema NAME=FILE[,FILE] --yang-path DIR -D DS:schema=NAME[,validate=syntax|full]` (`SchemaSpec`, `HubOptions::schemas`, `DatastoreSpec::validate`). `syntax`, the default for `owner`, refuses unknown nodes, wrong types and list entries without keys (RFC 8342 §5.3). `full`, the default for `any`, also checks every constraint after an `edit`, and deletes what a change makes void (RFC 7950 §8.1, §8.2, §8.3.3). A refused `edit` gets `invalid` and changes nothing. A struct literal of `DatastoreSpec` or `HubOptions` needs the new field.
 - **`lock` and `unlock`** (`Peer::lock`, `Peer::unlock`, `ypeer lock`): a lock of a datastore keeps the other peers from a change of it (RFC 6241 §7.5, §7.6). New error codes `lock_denied` and `in_use`.
 - **`get`** (IPC message, `Peer::get`, `ypeer get`): read the content at a path once, without a subscription. The answer names the stale paths (`Content::stale`), and `ypeer get` prints them on standard error. It replaces `Peer::snapshot`.
@@ -733,6 +714,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `Unresolved`, `Conformance`, ...).
 
 ### Removed
+
+- **The hub does not save data** (docs/storage-peer-design.md). `ypeer store` saves it. The keys
+  `persist`, `persist_content` and `restore` of a datastore, the options `--restore-wait` and
+  `--persist-thread` of `yhub`, the fields `persist`, `persist_content` and `restore` of
+  `DatastoreSpec`, `restore_wait_ms` and `persist_thread` of `HubOptions`, `PersistThread`, the
+  variable `YDB_HUB_PERSIST_THREAD` and the error `storage_failed` are gone. The hub does not
+  read the files of before. The document `docs/persist-design.md` is gone.
 
 - **The fields `preempt` and `restore` of `register`, and `yhub --preempt-grace`**
   (docs/write-rule-design.md). `Registration::preempt` of `Peer`,

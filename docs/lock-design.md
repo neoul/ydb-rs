@@ -17,8 +17,8 @@ changes while no other peer changes the datastore. It is step 4 of
 | **B** | A and `lock`, `unlock` | safe for several writers. No schema is needed. | no checks of the data |
 | C | `Yangdb` in the hub: schema, `candidate`, `commit`, lock | the full design | large. `Yangdb` holds three stores in one object and copies a store for each transaction. |
 
-The owner chose B on 2026-12-13. A datastore can also have a schema ([schema-datastore-design.md](schema-datastore-design.md)),
-saved data ([persist-design.md](persist-design.md)) and a candidate
+The owner chose B on 2026-12-13. A datastore can also have a schema ([schema-datastore-design.md](schema-datastore-design.md))
+and a candidate
 ([candidate-design.md](candidate-design.md)).
 
 ## Behavior

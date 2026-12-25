@@ -52,8 +52,8 @@ The time of a node:
   the time of the `commit`.
 - The hub does not use the time to find which of two values is correct, because a clock can
   change.
-- The time is not saved. After a start of the hub, the nodes of the saved data have no time
-  until they change.
+- The time is not saved. After a start of the hub, a node gets the time when its data came to the
+  new hub: from its owner or from the storage peer.
 
 A change of a time alone is not a change. No subscriber and no owner hears of it, and the
 version of the datastore stays. The YANG annotations have the same rule

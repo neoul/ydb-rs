@@ -60,26 +60,11 @@ fn datastore(name: &str, schema: Option<&str>) -> Datastore {
 /// A hub with `running` (each peer writes it, with a schema), `plain` (each peer writes it,
 /// without a schema) and `main` (only the owner writes it).
 pub(super) fn sim_with(change: impl FnOnce(&mut HubConfig)) -> Sim {
-    sim_saved(change, None)
+    hub_with(change).map(Sim::of).unwrap()
 }
 
-/// [`sim_with`], and with `save` the hub keeps `running` in that directory.
-pub(super) fn sim_saved(
-    change: impl FnOnce(&mut HubConfig),
-    save: Option<std::path::PathBuf>,
-) -> Sim {
-    let spec = |dir| schemas::SaveSpec {
-        dir: Some(dir),
-        ..schemas::SaveSpec::default()
-    };
-    hub_saved(change, save.map(spec)).map(Sim::of).unwrap()
-}
-
-/// The hub of [`sim_with`], with the settings `save` of the saved data of `running`.
-pub(super) fn hub_saved(
-    change: impl FnOnce(&mut HubConfig),
-    save: Option<schemas::SaveSpec>,
-) -> Result<Hub, String> {
+/// The hub of [`sim_with`].
+pub(super) fn hub_with(change: impl FnOnce(&mut HubConfig)) -> Result<Hub, String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("ydb-hub-txn-{}-{n}", std::process::id()));
@@ -90,9 +75,6 @@ pub(super) fn hub_saved(
     std::fs::remove_dir_all(dir).unwrap();
     let mut schemas = schemas::Schemas::default();
     schemas.sets.insert("d".into(), std::sync::Arc::new(set));
-    if let Some(spec) = save {
-        schemas.save.insert("running".into(), spec);
-    }
     let mut cfg = HubConfig {
         datastores: vec![
             Datastore {
@@ -1145,42 +1127,6 @@ fn a_lock_during_a_transaction_is_in_use() {
     let datastore = "running".into();
     s.ask(other, Some(6), Operation::Lock { datastore });
     s.ack_ok(other, 6);
-}
-
-#[test]
-fn a_change_that_the_disk_refuses_after_the_applies_gives_the_client_storage_failed() {
-    use crate::ipc::hub::persist::{write_batch, Job};
-    let dir = std::env::temp_dir().join(format!("ydb-hub-txn-save-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let mut s = sim_saved(|_| {}, Some(dir.clone()));
-    // another thread saves, and the test does its work
-    let (tx, jobs) = std::sync::mpsc::channel();
-    s.hub.save_later(tx, true);
-    let mut broken = std::collections::HashSet::new();
-    let mut write_out = |s: &mut Sim| {
-        let jobs: Vec<Job> = jobs.try_iter().collect();
-        let results = write_batch(&mut broken, jobs);
-        let outs = s.hub.saved(&results, s.now);
-        s.absorb(outs);
-    };
-    let (ui, _) = s.join("ui");
-    s.put(ui, 1, "running", "/sys/mtu", "1500");
-    write_out(&mut s);
-    s.ack_ok(ui, 1);
-    let a = s.taker("a", "/sys", APPLY, 0);
-    write_out(&mut s);
-    // from now on, no record goes into the log
-    let file = std::fs::File::open(dir.join("log")).unwrap();
-    s.hub.stores.get_mut("running").unwrap().files().log = std::sync::Arc::new(file);
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
-    let asked = s.asked_to(a, "apply");
-    s.says(a, &asked, Ok(()));
-    // the reply waits for the disk, as that of an edit without owners
-    s.none(ui);
-    write_out(&mut s);
-    assert_eq!(s.ack_err(ui, 2), Code::StorageFailed);
-    assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

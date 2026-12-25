@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ydb::{
     DatastoreInfo, DatastoreSpec, Edit, EditOptions, Error, Handle, HubOptions, HubServer,
     Incoming, Insert, Layer, Library, LibraryDatastore, LibraryModule, LibrarySchema, ModuleText,
-    Node, OnLost, Path, Peer, PeerOptions, PersistThread, Registration, SchemaSet, SchemaSpec,
+    Node, OnLost, Path, Peer, PeerOptions, Registration, SchemaSet, SchemaSpec,
 };
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -805,35 +805,6 @@ fn settings_of_a_pair_that_cannot_work_stop_the_hub() {
     assert!(HubServer::new(pair_options("good", two_datastores())).is_ok());
 }
 
-#[test]
-fn saved_state_stops_a_datastore_that_now_takes_configuration_only() {
-    let dir = std::env::temp_dir().join(format!("ydb-pair-saved-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let saved = |content: Option<&str>| DatastoreSpec {
-        persist: Some(dir.clone()),
-        content: content.map(str::to_owned),
-        ..with_schema("running", DatastoreSpec::new("running"))
-    };
-    {
-        let hub = Hub::start(pair_options("saved", vec![saved(None)]));
-        // only its owner writes state
-        let mut ports = hub.peer("ports");
-        ports
-            .register("running", "/ports", Registration::owner(0))
-            .unwrap();
-        ports
-            .merge("running", "/ports", "{port: [{name: e0, rx: 3}]}", false)
-            .unwrap();
-    }
-    let e = match HubServer::new(pair_options("saved", vec![saved(Some("config"))])) {
-        Ok(_) => panic!("the hub started"),
-        Err(e) => e.to_string(),
-    };
-    assert!(e.contains("config false"), "{e}");
-    assert!(HubServer::new(pair_options("saved", vec![saved(None)])).is_ok());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 const DEFAULTS_MODULE: &str = r#"
 module def {
   yang-version 1.1;
@@ -1254,29 +1225,6 @@ fn a_lock_keeps_others_out_and_its_end_discards_the_changes() {
 }
 
 #[test]
-fn a_commit_is_saved_with_running() {
-    let dir = std::env::temp_dir().join(format!("ydb-cand-saved-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let datastores = || {
-        let mut d = candidate_datastores();
-        d[0].persist = Some(dir.clone());
-        d
-    };
-    {
-        let hub = Hub::start(candidate_options("saved", datastores()));
-        let mut ui = hub.peer("ui");
-        started(&mut ui);
-        ui.merge("candidate", "/sys/host", "saved", false).unwrap();
-        ui.commit("candidate").unwrap();
-    }
-    let hub = Hub::start(candidate_options("saved", datastores()));
-    let mut ui = hub.peer("ui");
-    // the candidate gets the content of running at the start
-    assert!(content(&mut ui, "candidate").contains("saved"));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn an_operation_in_the_wrong_datastore_is_refused() {
     let hub = Hub::start(candidate_options("wrong", candidate_datastores()));
     let mut ui = hub.peer("ui");
@@ -1316,10 +1264,6 @@ fn settings_of_a_candidate_that_cannot_work_stop_the_hub() {
             "candidate itself",
         ),
         (change(|d| d[0].content = None), "content=config"),
-        (
-            change(|d| d[1].persist = Some("/tmp/never".into())),
-            "no `persist`",
-        ),
         (
             change(|d| {
                 let mut second = d[1].clone();
@@ -2051,7 +1995,7 @@ fn an_owner_writes_above_the_data_of_another_owner() {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("own.yang");
         std::fs::write(&file, MODULE).unwrap();
-        let options = || HubOptions {
+        let options = HubOptions {
             schemas: vec![SchemaSpec {
                 name: "own".into(),
                 files: vec![file.clone()],
@@ -2059,7 +2003,6 @@ fn an_owner_writes_above_the_data_of_another_owner() {
             }],
             datastores: vec![DatastoreSpec {
                 schema: with_schema.then(|| "own".into()),
-                persist: Some(dir.join("saved")),
                 ..DatastoreSpec::new("main")
             }],
             ..HubOptions::default()
@@ -2069,7 +2012,7 @@ fn an_owner_writes_above_the_data_of_another_owner() {
             p.get("main", &path).unwrap().yaml
         };
         {
-            let hub = Hub::start(options());
+            let hub = Hub::start(options);
             let (mut p1, mut p2, mut ui) = (hub.peer("p1"), hub.peer("p2"), hub.peer("ui"));
             p1.register("main", "/ifs", Registration::owner(0)).unwrap();
             p2.register("main", "/ifs/if[name=e1]", Registration::owner(0))
@@ -2118,16 +2061,6 @@ fn an_owner_writes_above_the_data_of_another_owner() {
                 "{with_schema}"
             );
         }
-        // the saved data has the same content
-        let hub = Hub::start(options());
-        let mut ui = hub.peer("ui");
-        assert_eq!(mtu(&mut ui, "e0"), None, "{with_schema}");
-        assert_eq!(
-            mtu(&mut ui, "e1").as_deref(),
-            Some("9000\n"),
-            "{with_schema}"
-        );
-        drop(hub);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -2135,18 +2068,9 @@ fn an_owner_writes_above_the_data_of_another_owner() {
 // The hub takes the tag of a list in the payload of an edit (docs/ipc-design.md).
 #[test]
 fn an_edit_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
-    let dir = std::env::temp_dir().join(format!("ydb-list-tag-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let options = || HubOptions {
-        datastores: vec![DatastoreSpec {
-            persist: Some(dir.clone()),
-            ..DatastoreSpec::new("main")
-        }],
-        ..HubOptions::default()
-    };
     let mtu = |p: &mut Peer| p.get("main", "/ifs/if[name=e0]/mtu").unwrap().yaml;
     {
-        let hub = Hub::start(options());
+        let hub = Hub::start(HubOptions::default());
         let (mut p, mut ui) = (hub.peer("p"), hub.peer("ui"));
         p.register(
             "main",
@@ -2213,114 +2137,6 @@ fn an_edit_with_the_tag_of_a_list_makes_a_list_without_a_schema() {
         );
         assert!(matches!(call, Err(Error::Yaml(_))), "{call:?}");
     }
-    // the saved data keeps the list
-    let hub = Hub::start(options());
-    let mut ui = hub.peer("ui");
-    assert_eq!(mtu(&mut ui).as_deref(), Some("2\n"));
-    drop(hub);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// A hub that saves on another thread (docs/hub-threads-design.md).
-fn saved_hub(dir: &std::path::Path, persist_thread: PersistThread) -> Hub {
-    Hub::start(HubOptions {
-        datastores: vec![DatastoreSpec {
-            persist: Some(dir.to_owned()),
-            ..DatastoreSpec::new("main")
-        }],
-        persist_thread,
-        ..HubOptions::default()
-    })
-}
-
-#[test]
-fn a_hub_with_a_persist_thread_has_each_edit_that_it_answered_on_the_disk() {
-    let dir = std::env::temp_dir().join(format!("ydb-persist-thread-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    {
-        let hub = saved_hub(&dir, PersistThread::Wait);
-        let mut ui = hub.peer("ui");
-        ui.register(
-            "main",
-            "/**",
-            Registration {
-                initial: false,
-                ..Registration::subscriber()
-            },
-        )
-        .unwrap();
-        let writers: Vec<_> = (0..4)
-            .map(|w| {
-                let mut p = hub.peer(&format!("w{w}"));
-                let log = dir.join("log");
-                std::thread::spawn(move || {
-                    p.register("main", &format!("/w{w}"), Registration::owner(0))
-                        .unwrap();
-                    for i in 0..25 {
-                        let path = format!("/w{w}/k{i}");
-                        p.merge("main", &path, "1", false).unwrap();
-                        // the hub said "ok", so the record is in the file
-                        let text = std::fs::read_to_string(&log).unwrap();
-                        assert!(text.contains(&path), "{path} is not in the log");
-                    }
-                })
-            })
-            .collect();
-        for w in writers {
-            w.join().unwrap();
-        }
-        let mut seen = 0;
-        let end = Instant::now() + Duration::from_secs(10);
-        while seen < 100 && Instant::now() < end {
-            for i in ui.poll(Duration::from_millis(50)).unwrap() {
-                seen += usize::from(matches!(i, Incoming::Change { .. }));
-            }
-        }
-        assert_eq!(seen, 100);
-    }
-    // a hub that saves at once reads the same files
-    let hub = saved_hub(&dir, PersistThread::Off);
-    let mut p = hub.peer("p");
-    for w in 0..4 {
-        let all = p.get("main", &format!("/w{w}")).unwrap().yaml.unwrap();
-        assert_eq!(all.lines().count(), 25, "{all}");
-    }
-    drop(hub);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_hub_with_a_persist_thread_and_no_saved_datastore_works_as_before() {
-    let hub = Hub::start(HubOptions {
-        persist_thread: PersistThread::Wait,
-        ..HubOptions::default()
-    });
-    let mut p = hub.peer("p");
-    p.register("main", "/a", Registration::owner(0)).unwrap();
-    p.merge("main", "/a/x", "1", false).unwrap();
-    assert_eq!(p.get("main", "/a/x").unwrap().yaml.as_deref(), Some("1\n"));
-    // and an edit that the hub refuses gets its error
-    assert_eq!(code(p.delete("main", "/a/none").unwrap_err()), "missing");
-}
-
-#[test]
-fn a_hub_that_does_not_wait_for_the_disk_saves_its_edits_too() {
-    let dir = std::env::temp_dir().join(format!("ydb-persist-nowait-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    {
-        let hub = saved_hub(&dir, PersistThread::NoWait);
-        let mut p = hub.peer("p");
-        p.register("main", "/a", Registration::owner(0)).unwrap();
-        for i in 0..50 {
-            p.merge("main", &format!("/a/k{i}"), "1", false).unwrap();
-        }
-        // the hub puts the records that wait on the disk before it ends
-    }
-    let hub = saved_hub(&dir, PersistThread::Off);
-    let all = hub.peer("p").get("main", "/a").unwrap().yaml.unwrap();
-    assert_eq!(all.lines().count(), 50, "{all}");
-    drop(hub);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

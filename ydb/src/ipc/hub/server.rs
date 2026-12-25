@@ -2,20 +2,16 @@
 //! feeding [`Hub`] and carrying out what it returns.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mio::{Events, Interest, Poll, Token, Waker};
 
 use super::io::{Cmd, Event, Io};
-use super::persist::{write_batch, Job, Written};
-use super::schemas::{SaveSpec, Schemas};
+use super::schemas::Schemas;
 use super::{Hub, Out};
 use crate::error::Result;
 use crate::ipc::addr::Address;
@@ -31,17 +27,14 @@ pub(crate) struct Server {
     chans: HashMap<Token, (Box<dyn Channel>, bool)>,
     next: usize,
     limits: Limits,
-    /// The thread that saves. It is after `hub`, which has the sender of its jobs: the
-    /// thread ends when the sender is gone.
-    saver: Option<Saver>,
     /// The threads for the sockets. With them, `chans` is empty.
     io: Option<Io>,
     /// Wakes this thread when another thread has something for it.
     waker: Arc<Waker>,
-    /// The threads that are not started yet: the jobs of the thread that saves, and the
-    /// number of threads for the sockets. The first [`Server::run_once`] starts them, so
-    /// that a program can make the hub, fork, and then run the hub.
-    later: Option<(Option<Receiver<Job>>, usize)>,
+    /// The number of threads for the sockets that are not started yet. The first
+    /// [`Server::run_once`] starts them, so that a program can make the hub, fork, and then
+    /// run the hub.
+    later: usize,
 }
 
 /// The events of the threads for the sockets that the hub does before it looks at its
@@ -51,70 +44,15 @@ const EVENTS: usize = 1024;
 /// The token of the waker of the other threads. The connections start at 1.
 const WAKE: Token = Token(0);
 
-/// The thread that writes the files of the saved datastores (docs/hub-threads-design.md).
-struct Saver {
-    written: Receiver<Vec<Written>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Saver {
-    /// Start the thread. It does the jobs that wait as one batch, and wakes `waker` after
-    /// each batch.
-    fn start(jobs: Receiver<Job>, waker: Arc<Waker>) -> io::Result<Saver> {
-        let (results, written) = channel();
-        let work = move || {
-            let mut broken = HashSet::new();
-            while let Ok(first) = jobs.recv() {
-                let batch: Vec<Job> = std::iter::once(first).chain(jobs.try_iter()).collect();
-                let done = write_batch(&mut broken, batch);
-                if results.send(done).is_err() {
-                    return;
-                }
-                let _ = waker.wake();
-            }
-        };
-        let thread = std::thread::Builder::new()
-            .name("ydb-hub-save".into())
-            .spawn(work)?;
-        Ok(Saver {
-            written,
-            thread: Some(thread),
-        })
-    }
-}
-
-impl Drop for Saver {
-    /// Wait until the records that wait are on the disk.
-    fn drop(&mut self) {
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 impl Server {
-    /// With `persist`, another thread writes the files of the saved datastores. With
-    /// `io_threads` above 0, so many threads have the sockets and the YAML.
-    pub(crate) fn new(
-        cfg: HubConfig,
-        schemas: &Schemas,
-        persist: PersistThread,
-        io_threads: usize,
-    ) -> Result<Server> {
+    /// With `io_threads` above 0, so many threads have the sockets and the YAML.
+    pub(crate) fn new(cfg: HubConfig, schemas: &Schemas, io_threads: usize) -> Result<Server> {
         let limits = Limits {
             max_frame: cfg.max_frame,
             send_queue: cfg.max_frame.saturating_mul(super::SEND_QUEUE_FRAMES),
         };
         let mut hub = Hub::with_schemas(cfg, schemas).map_err(crate::Error::InvalidValue)?;
         let poll = Poll::new()?;
-        let jobs = match persist {
-            PersistThread::Off => None,
-            PersistThread::Wait | PersistThread::NoWait => {
-                let (jobs, waiting) = channel();
-                hub.save_later(jobs, persist == PersistThread::Wait);
-                Some(waiting)
-            }
-        };
         if io_threads > 0 {
             hub.make_later();
         }
@@ -127,10 +65,9 @@ impl Server {
             chans: HashMap::new(),
             next: 1,
             limits,
-            saver: None,
             io: None,
             waker,
-            later: Some((jobs, io_threads)),
+            later: io_threads,
         })
     }
 
@@ -161,13 +98,9 @@ impl Server {
 
     /// Wait up to `max` for activity, handle it and the timers.
     pub(crate) fn run_once(&mut self, max: Option<Duration>) -> Result<()> {
-        if let Some((jobs, io_threads)) = self.later.take() {
-            if let Some(jobs) = jobs {
-                self.saver = Some(Saver::start(jobs, self.waker.clone())?);
-            }
-            if io_threads > 0 {
-                self.io = Some(Io::start(io_threads, self.waker.clone())?);
-            }
+        let io_threads = std::mem::take(&mut self.later);
+        if io_threads > 0 {
+            self.io = Some(Io::start(io_threads, self.waker.clone())?);
         }
         let now = Instant::now();
         let wait = self.hub.next_tick(now);
@@ -191,12 +124,6 @@ impl Server {
         let mut outs: Vec<Out> = Vec::new();
         let mut dead: Vec<u64> = Vec::new();
         let now = Instant::now();
-        // first the messages that waited for the disk: they are older than the new ones
-        if let Some(saver) = &self.saver {
-            for written in saver.written.try_iter() {
-                outs.extend(self.hub.saved(&written, now));
-            }
-        }
         if let Some(io) = &self.io {
             let mut count = 0;
             while let Some(event) = io.event() {
@@ -409,14 +336,6 @@ pub struct DatastoreSpec {
     /// What a datastore with a schema checks: `syntax` (names, types, keys) or `full`
     /// (every constraint). `None` means `syntax` for `owner` and `full` for `any`.
     pub validate: Option<String>,
-    /// The directory where the datastore is saved. `None` means it is not saved.
-    pub persist: Option<PathBuf>,
-    /// What is saved: `all` (when `None`) or `config`, the `config true` nodes, which
-    /// needs a schema.
-    pub persist_content: Option<String>,
-    /// With `stale`, all data that the hub loads is marked stale. `None` or `current`
-    /// loads it as current.
-    pub restore: Option<String>,
     /// `config`: the datastore refuses `config false` nodes. It needs a schema. `None` or
     /// `all` takes each node (docs/datastore-pair-design.md).
     pub content: Option<String>,
@@ -461,9 +380,6 @@ impl DatastoreSpec {
             name: name.into(),
             schema: None,
             validate: None,
-            persist: None,
-            persist_content: None,
-            restore: None,
             content: None,
             config_from: None,
             message_defaults: None,
@@ -516,31 +432,12 @@ pub struct HubOptions {
     /// How long the owners have to examine and apply a change, if the request gives no
     /// time: 4000 by default, 1 to 60000 (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
-    /// The time without a load after which the saved configuration of a datastore with
-    /// `restore=after_load` goes in: 3000 by default (docs/owner-load-design.md).
-    pub restore_wait_ms: u64,
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
     /// uses the smaller of this value and the value of the peer.
     pub max_frame: usize,
-    /// If another thread writes the files of the saved datastores.
-    pub persist_thread: PersistThread,
     /// The number of threads that read and write the sockets and the YAML of the
     /// messages, 64 at the most. 0: the thread of the hub does this.
     pub io_threads: usize,
-}
-
-/// How a hub writes the files of its saved datastores (`HubOptions::persist_thread`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PersistThread {
-    /// The hub writes each record itself, before it does the next message.
-    #[default]
-    Off,
-    /// Another thread writes the records. The hub does other work in this time, and it
-    /// sends no message before the records before it are on the disk.
-    Wait,
-    /// Another thread writes the records, and the hub sends each message at once. A peer
-    /// can get "ok" for an edit that is lost when the hub or the machine stops.
-    NoWait,
 }
 
 impl Default for HubOptions {
@@ -559,9 +456,7 @@ impl Default for HubOptions {
             heartbeat_ms: d.heartbeat_ms,
             refresh_min_ms: d.refresh_min_ms,
             txn_timeout_ms: d.txn_timeout_ms,
-            restore_wait_ms: d.restore_wait_ms,
             max_frame: d.max_frame,
-            persist_thread: PersistThread::Off,
             io_threads: 0,
         }
     }
@@ -598,17 +493,10 @@ impl HubServer {
             return Err(crate::Error::InvalidValue(m));
         }
         let mut opts = opts;
-        // for a trial and for the tests: the environment sets the options that are off
+        // for a trial and for the tests: the environment sets the option that is off
         if opts.io_threads == 0 {
             let n = std::env::var("YDB_HUB_IO_THREADS").ok();
             opts.io_threads = n.and_then(|n| n.parse().ok()).unwrap_or(0);
-        }
-        if opts.persist_thread == PersistThread::Off {
-            opts.persist_thread = match std::env::var("YDB_HUB_PERSIST_THREAD").as_deref() {
-                Ok("1" | "wait") => PersistThread::Wait,
-                Ok("nowait") => PersistThread::NoWait,
-                _ => PersistThread::Off,
-            };
         }
         if opts.io_threads > 64 {
             return Err(crate::Error::InvalidValue(
@@ -632,14 +520,6 @@ impl HubServer {
             if let Some(v) = &d.validate {
                 schemas.validate.insert(d.name.clone(), v.clone());
             }
-            if d.persist.is_some() || d.persist_content.is_some() || d.restore.is_some() {
-                let spec = SaveSpec {
-                    dir: d.persist.clone(),
-                    content: d.persist_content.clone(),
-                    restore: d.restore.clone(),
-                };
-                schemas.save.insert(d.name.clone(), spec);
-            }
         }
         let cfg = HubConfig {
             hub_id: if opts.id.is_empty() {
@@ -653,7 +533,6 @@ impl HubServer {
             heartbeat_ms: opts.heartbeat_ms,
             refresh_min_ms: opts.refresh_min_ms,
             txn_timeout_ms: opts.txn_timeout_ms,
-            restore_wait_ms: opts.restore_wait_ms,
             max_frame: opts.max_frame,
             owners: opts.owners,
             storage: opts.storage,
@@ -673,7 +552,7 @@ impl HubServer {
             ..HubConfig::default()
         };
         Ok(HubServer {
-            inner: Server::new(cfg, &schemas, opts.persist_thread, opts.io_threads)?,
+            inner: Server::new(cfg, &schemas, opts.io_threads)?,
         })
     }
 

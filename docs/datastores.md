@@ -64,7 +64,7 @@ edits:
 A datastore has these settings. The hub reads them at start.
 
 The settings of a datastore are in [ipc-design.md](ipc-design.md) ("Datastore settings"):
-`schema`, `validate`, `persist`, `content`, `config_from`, `commit_to`
+`schema`, `validate`, `content`, `config_from`, `commit_to`
 and `message_defaults`. A schema is a named set of YANG modules. `intended` is not a
 datastore. Use `running`.
 
@@ -72,7 +72,7 @@ Example:
 
 ```
 yhub --schema device=ietf-interfaces.yang,ietf-ip.yang --yang-path /usr/share/yang \
-     -D running:schema=device,content=config,persist=/var/ydb/running \
+     -D running:schema=device,content=config \
      -D candidate:schema=device,content=config,commit_to=running \
      -D operational:schema=device,config_from=running
 ```
@@ -89,7 +89,7 @@ permitted peer writes a configuration node: the user or the client that manages 
 | Conflicts | one group of owners for one path | lock |
 | Change | `edit`: all changes apply or none | `edit`: all changes apply or none |
 | Writer lost | the data is marked stale or removed (`on_lost`) | nothing happens, the data stays |
-| Saved to disk | by setting `persist` | by setting `persist` |
+| Saved to disk | no | by the storage peer ([storage-peer-design.md](storage-peer-design.md)) |
 
 A `call` goes to a datastore and a path. The hub sends it to the peer that owns the path,
 with the deadline and the errors `no_owner`, `owner_lost` and `timeout`. Operations such as
@@ -99,7 +99,7 @@ Example. The interface daemon registers as owner of `/interfaces/interface[name=
 and writes `oper-status: up`. `netconfd` cannot write there. If the daemon stops, the value
 is marked stale. A NETCONF user writes `enabled: false` with `edit-config`. If user A holds
 the lock, user B cannot write. If validation fails, nothing changes. The device keeps the
-configuration after a restart, so it is saved.
+configuration after a restart, so the storage peer saves it.
 
 ## 3. How the protocol operations map (proposal)
 

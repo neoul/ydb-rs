@@ -488,9 +488,6 @@ pub(crate) struct HubConfig {
     /// How long the owners have to examine and apply a change, if the request gives no
     /// time (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
-    /// The time without a load after which the saved configuration goes in
-    /// (docs/owner-load-design.md).
-    pub restore_wait_ms: u64,
     pub max_frame: usize,
     pub features: Vec<String>,
     pub datastores: Vec<Datastore>,
@@ -514,7 +511,6 @@ impl Default for HubConfig {
             heartbeat_ms: 3_000,
             refresh_min_ms: 100,
             txn_timeout_ms: 4_000,
-            restore_wait_ms: 3_000,
             max_frame: STANDARD_MAX_FRAME,
             features: Vec::new(),
             datastores: Vec::new(),

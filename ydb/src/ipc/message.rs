@@ -36,8 +36,6 @@ pub(crate) enum Code {
     LockDenied,
     /// Another peer holds the lock of the datastore (RFC 6241 `in-use`).
     InUse,
-    /// The hub could not save the change.
-    StorageFailed,
     /// The datastore changed since the version that an `edit` names.
     VersionMismatch,
     /// The owner has no handler for the call or the refresh (docs/callback-design.md).
@@ -64,7 +62,6 @@ impl Code {
             Code::UnknownOp => "unknown_op",
             Code::LockDenied => "lock_denied",
             Code::InUse => "in_use",
-            Code::StorageFailed => "storage_failed",
             Code::VersionMismatch => "version_mismatch",
             Code::NoHandler => "no_handler",
         }
@@ -89,7 +86,6 @@ impl Code {
             Code::UnknownOp,
             Code::LockDenied,
             Code::InUse,
-            Code::StorageFailed,
             Code::VersionMismatch,
             Code::NoHandler,
         ]
@@ -185,8 +181,8 @@ pub struct NodeMetadata {
 pub struct Modified {
     /// The path of the node.
     pub path: String,
-    /// The clock of the hub in milliseconds since 1970-01-01 UTC. `None`: the node did not
-    /// change after the hub read it from the disk.
+    /// The clock of the hub in milliseconds since 1970-01-01 UTC. `None`: the node never
+    /// changed.
     pub time_ms: Option<u64>,
 }
 
@@ -1588,7 +1584,6 @@ mod tests {
             Code::UnknownOp,
             Code::LockDenied,
             Code::InUse,
-            Code::StorageFailed,
             Code::VersionMismatch,
             Code::NoHandler,
         ] {

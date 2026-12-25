@@ -1,14 +1,12 @@
 # A peer saves the configuration
 
-Status: steps 1 to 3 are built. The hub still saves its data. When all steps are built, it replaces
-[persist-design.md](persist-design.md) and "The saved configuration" of
-[owner-load-design.md](owner-load-design.md).
+Status: built.
 
 ## Intent
 
-The hub saves and restores data that is not its own. At a connection, the owner is the source of
-its data. At a start, the files of the hub are the source. The two rules meet at the
-first load, and the saved copy, its timer and the mark of a new owner exist only for that.
+The data of the hub is not its own. At a connection, the owner is the source of its data. If the hub
+saved that data, its files were a second source at each start, and the two sources met at the first
+load.
 
 The owner decided the direction on 2026-12-25: the hub does not save data. One peer saves the
 configuration and puts it back as a client does. The owners stay the source, and they get
@@ -27,7 +25,7 @@ Not a goal: to save the state of a datastore with a schema. Its owner gives it a
 
 | | Approach | Result |
 |---|---|---|
-| A | the hub saves, as today | two sources for one node |
+| A | the hub saves | two sources for one node |
 | B | each protocol daemon saves (`netconfd`, `gnmid`, `restconfd`) | more than one file for one configuration. RESTCONF must update the startup configuration of the NETCONF server (RFC 8040 §1.4), so they need one store. |
 | **C** | one storage peer, `ypeer store` | one file and one program. A protocol daemon can contain the same code later. |
 
@@ -71,10 +69,6 @@ values. So the file has the list of the owner paths that it knows.
   `W` has a value already, its value stays. Then the path goes into the list.
 - This occurs at the notice `owner_loaded`, before any client can change the path. So `W` is complete
   from the first load.
-
-The saved copy of the hub does this at the end of its timer, and only if the copy has nothing at
-the path. If a client changes `e0` before that, the copy has `e0` only, and the hub then removes
-`e1` from the owner. The rule here does not have this fault.
 
 ### A change that comes at the same time
 
@@ -196,24 +190,12 @@ d:if:
       mtu: 9000
 ```
 
-## What goes away
+## Limits of this way
 
-- in the hub: the saved copy, the log and the snapshot, `owners.yaml`, the timer
-- the keys `persist`, `persist_content` and `restore` of a datastore
-- the options `--restore-wait` and `--persist-thread`
-- the error `storage_failed`
-
-Nothing is released, so there is no way to read the old files.
-
-## What gets weaker
-
-- `ok` for an `edit` means that the owners applied it. It no longer means that it is on the
+- `ok` for an `edit` means that the owners applied it. It does not mean that it is on the
   disk. If the power fails before the write ends, the last changes are lost.
 - While the storage peer does not run, a client can change the configuration, and nothing saves
   it (owner, 2026-12-25). The peer saves it at its next connection if the hub still runs.
-- The proposal in [redundancy-design.md](redundancy-design.md) uses the directory of the saved data
-  for the choice of the active hub and as the source after a failover. It needs a lock file of
-  its own, and `running` comes back from the owners and the storage peer.
 
 ## NETCONF and RESTCONF
 
@@ -224,17 +206,6 @@ Nothing is released, so there is no way to read the old files.
   if the NETCONF server has `:startup`. Then the RESTCONF server asks for a save.
 - Both need a mode in which the storage peer saves only at a request (`call`). It is not a part
   of the first version.
-
-## The steps
-
-Each step leaves a system that works.
-
-1. The configuration file of the hub ([hub-config-design.md](hub-config-design.md), steps 1 and 2).
-2. `loads` and `content` of `register`, with `owner_loaded` and `ready`.
-3. `ypeer store`, and `storage` in the file of the hub.
-4. Remove what "What goes away" names. Change `persist-design.md`, `owner-load-design.md`,
-   `redundancy-design.md`, `hub-threads-design.md`, and `architecture.md` and the introduction of
-   ydb-stack.
 
 ## Tests
 
@@ -252,8 +223,6 @@ Each step leaves a system that works.
 - a file that is not valid, a file in use, a write that fails
 
 ## Remaining work
-
-Step 4 is open.
 
 Known limits:
 

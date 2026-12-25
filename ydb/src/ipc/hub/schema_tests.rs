@@ -168,6 +168,89 @@ fn paths(done: &[super::store::Done]) -> Vec<String> {
     done.iter().map(text).collect()
 }
 
+const MIXED: &str = "module q { namespace urn:q; prefix q;
+  container c {
+    leaf uptime { config false; type uint32; }
+    leaf uplink { type string; }
+    list port { key name; leaf name { type string; } leaf mtu { type uint32; }
+      leaf rx { config false; type uint32; } }
+    list rule { key id; ordered-by user; leaf id { type string; } leaf act { type string; }
+      leaf hits { config false; type uint32; } } } }";
+
+#[test]
+fn the_version_counts_the_changes_of_the_configuration_only() {
+    let of = |kind, path: &str| (kind, p(path), None);
+    let configuration = [
+        // state can create a list entry, which is configuration
+        merge("/c/port[name=eth0]/rx", "7"),
+        merge("/c/port", "[{name: eth1, rx: 1}]"),
+        merge("/c", "{uptime: 3, port: [{name: eth2, mtu: 9, rx: 2}]}"),
+        merge("/c/rule[id=a]/hits", "1"),
+        merge("/c/rule", "[{id: a, act: x, hits: 2}]"),
+        merge("/", "{c: {uptime: 1, port: [{name: eth4, rx: 1}]}}"),
+        of(EditKind::Delete, "/c/port[name=eth1]"),
+    ];
+    let state = [
+        merge("/c/port", "[{name: eth0, rx: 2}]"),
+        merge("/c/port[name=eth0]/rx", "3"),
+        merge("/c", "{uptime: 5}"),
+        merge("/c/uptime", "6"),
+        merge("/c/rule[id=a]/hits", "9"),
+        of(EditKind::Delete, "/c/port[name=eth0]/rx"),
+    ];
+    let mut s = TreeStore::checked("s", load(MIXED), true);
+    let all = configuration.iter().map(|e| (e, 1));
+    for (entry, more) in all.chain(state.iter().map(|e| (e, 0))) {
+        let version = s.version();
+        s.edit(std::slice::from_ref(entry)).unwrap();
+        assert_eq!(s.version(), version + more, "{entry:?}");
+    }
+    // one edit with state at one place, and a delete of configuration at another place
+    let version = s.version();
+    s.edit(&[
+        merge("/c/uptime", "7"),
+        of(EditKind::Delete, "/c/port[name=eth2]"),
+    ])
+    .unwrap();
+    assert_eq!(s.version(), version + 1);
+    // an edit that fails counts nothing
+    s.edit(&[
+        merge("/c/uplink", "eth0"),
+        of(EditKind::Delete, "/c/port[name=no]"),
+    ])
+    .unwrap_err();
+    assert_eq!(s.version(), version + 1);
+}
+
+#[test]
+fn a_write_takes_its_part_out_of_a_stale_mark_of_all_the_data() {
+    for with_schema in [false, true] {
+        let mut s = match with_schema {
+            true => TreeStore::checked("s", load(MIXED), false),
+            false => TreeStore::new("s"),
+        };
+        let marks = |s: &TreeStore| -> Vec<String> {
+            let all = s.stale_marks(&[]);
+            all.iter().map(|m| super::path::to_string(m)).collect()
+        };
+        s.edit(&[
+            merge("/c/uplink", "a"),
+            merge("/c/port[name=a]/mtu", "1"),
+            merge("/c/port[name=b]/mtu", "2"),
+        ])
+        .unwrap();
+        s.mark_stale(&[]);
+        assert_eq!(marks(&s), ["/"]);
+        s.edit(&[merge("/c/port[name=a]/mtu", "9")]).unwrap();
+        let left = marks(&s);
+        assert!(left.contains(&"/c/uplink".to_owned()), "{left:?}");
+        assert!(!left.contains(&"/".to_owned()), "{left:?}");
+        assert!(!s.is_stale(&p("/c/port[name=a]/mtu")));
+        s.edit(&[merge("/", "{c: {uplink: b}}")]).unwrap();
+        assert_eq!(marks(&s), [""; 0]);
+    }
+}
+
 #[test]
 fn the_store_takes_the_tree_of_a_trial_and_gives_what_an_edit_gives() {
     let first = vec![merge("/sys", "{mode: fixed, speed: 9, copper: c0}")];

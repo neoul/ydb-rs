@@ -1,28 +1,24 @@
 # Threads of the hub
 
-State: in work. The two options are built and measured. They are off by default.
+State: built and measured. The option is off by default.
 
 ## Purpose
 
 The hub does all its work on one thread: it reads the sockets, reads the YAML of each
-message, changes the datastores, writes the YAML of each message, writes the sockets and
-saves the data. So one large message or one `fdatasync` stops all peers for its time.
+message, changes the datastores, writes the YAML of each message and writes the sockets. So
+one large message stops all peers for its time.
 
-Two options move work to other threads. With the two options off, the hub works as it does
-today. The owner decided to build the options first and to measure them then
-(2026-12-16).
+An option moves work to other threads. The owner decided to build it first and to measure it
+then (2026-12-16).
 
-## The options
+## The option
 
 | Option | Default | With the option |
 |---|---|---|
 | `yhub --io-threads N` (`HubOptions::io_threads`) | 0 | N threads read and write the sockets, read and write the YAML, and split a large content. |
-| `yhub --persist-thread` (`HubOptions::persist_thread`, `PersistThread::Wait`) | off | one thread writes the log and the snapshot of each saved datastore. The hub sends no message before its data is on the disk. |
-| `yhub --persist-thread=nowait` (`PersistThread::NoWait`) | off | the same thread, and the hub sends each message at once. |
 
-For a trial and for the tests, the environment sets an option that the program left off:
-`YDB_HUB_IO_THREADS` (a number) and `YDB_HUB_PERSIST_THREAD` (`1` or `nowait`).
-`HubServer::new` reads them. The hub starts its threads when it runs the first time, so a
+For a trial and for the tests, the environment variable `YDB_HUB_IO_THREADS` (a number)
+sets the option if the program left it off. `HubServer::new` reads it. The hub starts its threads when it runs the first time, so a
 program can make the hub, fork, and then run it.
 
 ## What stays on one thread
@@ -65,49 +61,11 @@ write the YAML, split, write   <-- the messages to send
   that are read wait for the state thread. So a peer waits, as with one thread, when the
   hub has too much work.
 
-## A thread for the saved data (`persist_thread`)
-
-`write` copies a record to the memory of the operating system. `fdatasync` waits until the
-disk has it, and this is the slow step (1.4 ms on the test machine). Without the option, the
-hub calls `fdatasync` for each `edit` and does nothing else in that time.
-
-With the option, the hub does the `edit` in its tree, gives a copy of the record to the
-persist thread, and does the next message. The persist thread writes the records that wait
-and calls `fdatasync` one time for each log. The thread writes the snapshot too. One thread
-serves all datastores of the hub. When the hub ends, it waits until the thread wrote each
-record.
-
-### `PersistThread::Wait`
-
-The hub holds each message that it makes (a reply, a notification, the reply of `get`, for
-each datastore) until each record that was given before is on the disk. The messages keep
-their order. So an `edit` with the reply "ok" is on the disk
-([persist-design.md](persist-design.md)), and no peer sees data that is not saved. A message
-waits at the most for one `fdatasync` more than without the option.
-
-If a write fails:
-
-- Each `edit` of that datastore that is not on the disk gets the error `storage_failed`.
-- The hub takes these edits back, the latest first. Nobody heard of them.
-- The datastore takes no more `edit`, as without the option.
-- The hub drops each other message that it held after the first of these edits, because
-  the message can have data of them. It closes the connections of these messages. Such a
-  peer connects again and gets the content of now ([reconnect-design.md](reconnect-design.md)).
-
-### `PersistThread::NoWait`
-
-The hub sends each message at once. This is for data that can lose its last changes.
-
-- If the hub or the machine stops, an `edit` with the reply "ok" can be lost. The time is
-  short: the thread writes a record as soon as it gets it.
-- If a write fails, the hub does not take the edits back, because the peers heard of them.
-  The datastore takes no more `edit`.
-
 ## Tokio
 
 Not used (my call, 2026-12-16). The reasons:
 
-- The work to move is processor work (YAML) and `fdatasync`. A thread and a channel of the
+- The work to move is processor work (YAML). A thread and a channel of the
   standard library do this. Tokio is for many connections that wait.
 - The hub uses `mio`, and tokio is built on `mio`.
 - `Peer` and the hub use the same transport code, and `Peer` has no runtime, for the C ABI
@@ -139,9 +97,6 @@ The hub with one thread, measured one time on 2026-12-16 (release build, AMD Ryz
 | 8 writers | 32,579 edits/s |
 | 8 writers, 4 subscribers of all | 11,433 edits/s |
 | 1 writer, 200 subscribers of all | 345 edits/s |
-| 1 writer, saved datastore | 629 edits/s |
-| 8 writers, saved datastore | 700 edits/s |
-| 32 writers, saved datastore | 716 edits/s |
 | 1 writer, writes of 31 KB | 132 edits/s (4.0 MB/s) |
 | 4 writers, writes of 31 KB | 206 edits/s (6.3 MB/s) |
 | 4 writers, writes of 31 KB, 4 subscribers of all | 107 edits/s (3.2 MB/s) |
@@ -157,10 +112,8 @@ The part of the codec in the time of the hub for one `edit`, without sockets:
 | `edit` of 31 KB | 4.0 ms | 1.7 ms | 0.001 ms | 44% |
 | `edit` of 31 KB, 4 subscribers | 7.2 ms | 2.0 ms | 1.8 ms | 53% |
 
-What the values show:
-
-- A saved datastore does about 700 edits/s with each number of writers. One `fdatasync`
-  for each `edit` is the limit.
+The codec is about one half to two thirds of the time of the state thread. A large content of now
+stops the other peers for a long time.
 
 ### With `io_threads`
 
@@ -211,55 +164,22 @@ parts of 10 s:
 No connection was lost, each subscriber got each change, and the memory did not grow. Some
 replies took 33 to 41 ms, with and without threads. The cause is not known.
 
-### With `persist_thread`
-
-Small writes of a saved datastore, measured one time on 2026-12-16 on the same machine:
-
-| Load | Off | `Wait` | `NoWait` |
-|---|---|---|---|
-| 1 writer | 687 edits/s | 638 edits/s | 8,922 edits/s |
-| 8 writers | 726 edits/s | 2,970 edits/s | 34,564 edits/s |
-| 8 writers, 4 subscribers of all | 703 edits/s | 3,187 edits/s | 13,685 edits/s |
-| 32 writers | 719 edits/s | 12,278 edits/s | 36,013 edits/s |
-
-`NoWait` is as fast as a datastore that is not saved. With one writer, `Wait` cannot be faster: the writer sends its next `edit` after the reply,
-so each `fdatasync` has one record.
-
-- The codec is about one half to two thirds of the time of the state thread.
-- A large content of now stops the other peers for a long time.
-
 ## Order of work
 
-0. Done: the measurements of the hub with one thread.
-1. Done: `persist_thread`.
+1. Done: the measurements of the hub with one thread.
 2. Done: the hub takes a message that is read, and gives messages that are not written.
 3. Done: `io_threads`.
-4. Decide the defaults. The owner decides this.
+4. Decide the default. The owner decides this.
 
 ## Remaining work
 
 - Step 4.
-- `make test-rust` runs the tests of `ydb` a second time with the two options. The tests of
-  the other languages run only without the options.
+- `make test-rust` runs the tests of `ydb` a second time with the option. The tests of
+  the other languages run only without it.
 - `io_threads`: the queue of the messages that the hub sends to an I/O thread has no limit
   of its own. The limit of the send queue of a connection holds when the I/O thread takes
   the message.
 - `io_threads`: the hub copies a reply before it gives it to the I/O thread.
-- `Wait` holds the messages of all datastores, not only those of the datastore with a
-  record that waits. A hold for each datastore needs a rule for the order of the messages
-  of one connection.
-- `Wait`, a write that fails: the hub takes back an `edit`. It does not take back another
-  change of the tree that came after it and is not saved by its own record, for example a
-  write of state with `persist_content=config`. A `commit` whose write of the target
-  fails gets the error, and the candidate is not put back.
-- The hub makes the text of a snapshot on the state thread. Only the write of the file is
-  on the persist thread.
-- With the persist thread, the hub does not know that the write of a snapshot failed. It
-  makes the next snapshot when the log is long again.
-- A real disk error with the thread is not tested. The tests give the thread a file that
-  cannot be written.
-- A peer cannot ask for one `edit` to wait or not to wait. The option is for the whole
-  hub.
 - The measurements ran one time on one machine. The peers of the load tests are threads of
   the test process, so they use processor time of the same machine.
 - The time that the state thread needs to copy the content of now from the tree is not

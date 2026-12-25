@@ -42,7 +42,6 @@ The hub does not start in these cases:
   conventional datastores share one schema and hold configuration only (RFC 8342 §5.1).
 - The two do not have the same schema.
 - Two datastores have the same `commit_to`.
-- The candidate has `persist` (RFC 8342 §5.1.2: it does not stay after a start).
 
 A candidate accepts content that is not complete, so its default is `validate=syntax`.
 
@@ -78,7 +77,7 @@ once, as today ([datastore-pair-design.md](datastore-pair-design.md)).
 | `validate` | each datastore with a schema | check all of it. Nothing changes. |
 
 - `commit` changes `NAME` completely or not at all. A subscriber of `NAME` gets only what is
-  different. A change in an `ordered-by user` list or in a leaf-list sends the whole list. If `NAME` has `persist`, the change is on the disk before the reply.
+  different. A change in an `ordered-by user` list or in a leaf-list sends the whole list.
 - `commit` fails with `in_use` if another peer holds the lock of the candidate or of `NAME`
   (RFC 6241 §8.3.4.1).
 - The hub refuses `lock` of a candidate that has changes which are not committed (§7.5).
@@ -120,7 +119,7 @@ hub.
   approach B is built.
 - Confirmed commit (RFC 6241 §8.4) is not read and not built.
 - `copy` between configuration datastores (§7.3) is second in order. `startup` is not
-  planned, because `persist` keeps `running`.
+  planned, because the storage peer keeps `running` ([storage-peer-design.md](storage-peer-design.md)).
 - `union_replace` comes with `gnmid` ([yangdb-apply-design.md](yangdb-apply-design.md)).
 - The hub accepts `validate=full` for a candidate. If `NAME` then has content that the
   candidate refuses, the candidate does not follow `NAME`. `discard` answers ok and the hub

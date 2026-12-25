@@ -10,7 +10,6 @@ mod candidate;
 mod canon;
 mod config;
 mod delivery;
-mod hold;
 mod io;
 mod library;
 pub(crate) mod load;
@@ -21,9 +20,6 @@ mod operation;
 pub(crate) mod owner_regs;
 mod ownership;
 pub(crate) mod path;
-mod persist;
-#[cfg(test)]
-mod persist_tests;
 mod read;
 mod ready;
 pub(crate) mod tags;
@@ -32,7 +28,6 @@ pub(crate) use read::digest_of;
 mod refresh;
 mod register;
 pub(crate) mod requests;
-mod saved;
 #[cfg(test)]
 mod schema_tests;
 pub(crate) mod schemas;
@@ -59,13 +54,9 @@ use super::op::{Nodes, OnLost, Operation};
 use super::session::{Datastore, ErrorCode, Failure, HubConfig, Session, HANDSHAKE_MAX_FRAME};
 use super::transport::Remote;
 use super::wire::{Limits, Value};
-use hold::Hold;
 use owner_regs::OwnerRegs;
-use persist::{Job, Later, Written};
 use requests::{Pending, Refused, Requests, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
 use schemas::Schemas;
-use std::sync::atomic::AtomicU64;
-use std::sync::mpsc::Sender;
 use store::{Backend, EditError};
 use subs::{Sub, Subs};
 
@@ -90,15 +81,6 @@ pub(crate) enum Out {
 
 /// Makes the bytes of some messages.
 pub(crate) type Make = Box<dyn FnOnce() -> Vec<Arc<[u8]>> + Send>;
-
-impl Out {
-    /// The connection.
-    pub(crate) fn conn(&self) -> u64 {
-        match self {
-            Out::Send(c, _) | Out::Make(c, _) | Out::Active(c, _) | Out::Close(c) => *c,
-        }
-    }
-}
 
 impl std::fmt::Debug for Out {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -177,10 +159,6 @@ pub(crate) struct Hub {
     /// The peers of each group, in the order in which they came. The first one is the
     /// active peer (docs/write-rule-design.md).
     groups: HashMap<String, Vec<String>>,
-    /// The messages that wait for the disk, with a thread that saves.
-    hold: Option<Hold>,
-    /// The connection and the id of the request of this step.
-    asked: Option<(u64, u64)>,
     /// Give [`Out::Make`] for the messages of the common operations, and not their bytes.
     lazy: bool,
     /// The refreshes in flight and the `get`s that wait for them (docs/pull-read-design.md).
@@ -189,12 +167,6 @@ pub(crate) struct Hub {
     loads: load::Loads,
     /// The paths of the owners that are lost (docs/owner-load-design.md).
     away: Vec<away::Away>,
-    /// Datastore → its saved copy (docs/owner-load-design.md).
-    copies: HashMap<String, String>,
-    /// Datastore → when its saved configuration goes in.
-    restore_due: HashMap<String, Instant>,
-    /// No step of time came after the start.
-    restore_first: bool,
     /// The changes that the owners examine and apply now (docs/transaction-design.md).
     txns: txn::Txns,
     /// The start of the datastores (docs/hub-config-design.md).
@@ -232,7 +204,7 @@ fn check_pair(d: &Datastore, all: &[Datastore]) -> Result<(), String> {
 }
 
 /// The `commit_to` of datastore `d` (docs/candidate-design.md).
-fn check_candidate(d: &Datastore, all: &[Datastore], schemas: &Schemas) -> Result<(), String> {
+fn check_candidate(d: &Datastore, all: &[Datastore]) -> Result<(), String> {
     let Some(to) = &d.commit_to else {
         return Ok(());
     };
@@ -258,8 +230,6 @@ fn check_candidate(d: &Datastore, all: &[Datastore], schemas: &Schemas) -> Resul
         > 1
     {
         fail(format!("`{to}` has more than one candidate"))
-    } else if schemas.save.get(&d.name).is_some_and(|s| s.dir.is_some()) {
-        fail("a candidate has no `persist`".into())
     } else {
         Ok(())
     }
@@ -304,27 +274,15 @@ impl Hub {
     /// A hub with the datastores of `cfg`, which can name the schemas of `schemas`.
     pub(crate) fn with_schemas(cfg: HubConfig, schemas: &Schemas) -> Result<Hub, String> {
         let mut stores = HashMap::new();
-        let mut copies = HashMap::new();
-        let mut saved: Vec<(String, Box<dyn Backend>)> = Vec::new();
         for i in &cfg.datastores {
-            if let Some(copy) = schemas.saved_copy(i)? {
-                let name = saved::copy_name(&i.name);
-                copies.insert(i.name.clone(), name.clone());
-                saved.push((name, Box::new(copy)));
-            }
             check_pair(i, &cfg.datastores)?;
-            check_candidate(i, &cfg.datastores, schemas)?;
+            check_candidate(i, &cfg.datastores)?;
             let backend: Box<dyn Backend> = Box::new(schemas.store(i)?);
             if let Some(schema) = backend.schema() {
                 read::subset_fits(&i.name, schema)?;
             }
             if stores.insert(i.name.clone(), backend).is_some() {
                 return Err(format!("datastore `{}` is defined twice", i.name));
-            }
-        }
-        for (name, copy) in saved {
-            if stores.insert(name.clone(), copy).is_some() {
-                return Err(format!("datastore `{name}` is the name of a saved copy"));
             }
         }
         let library = library::Library::build(&schemas.sets, &cfg.datastores);
@@ -342,21 +300,15 @@ impl Hub {
             dirty: HashSet::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
             groups: HashMap::new(),
-            hold: None,
-            asked: None,
             lazy: false,
             refreshes: refresh::Refreshes::default(),
             loads: load::Loads::default(),
             away: Vec::new(),
-            copies,
-            restore_due: HashMap::new(),
-            restore_first: true,
             txns: txn::Txns::default(),
             start: ready::Start::default(),
             cause: Cause::Request,
         };
         hub.fill_candidates()?;
-        hub.read_owners()?;
         hub.expect_owners()?;
         Ok(hub)
     }
@@ -449,94 +401,18 @@ impl Hub {
         }
     }
 
-    /// From now on, the thread that reads `jobs` writes the files of the saved datastores
-    /// (docs/hub-threads-design.md). The hub holds its messages until [`Hub::saved`] tells
-    /// that the records before them are on the disk.
-    ///
-    /// Without `wait`, the hub holds nothing: a peer can get a message before its data is
-    /// on the disk, and the hub does not take an edit back if its write fails.
-    pub(crate) fn save_later(&mut self, jobs: Sender<Job>, wait: bool) {
-        let tickets = Arc::new(AtomicU64::new(0));
-        for (name, store) in &mut self.stores {
-            store.save_later(Later {
-                jobs: jobs.clone(),
-                tickets: tickets.clone(),
-                name: name.as_str().into(),
-                wait,
-            });
-        }
-        self.hold = wait.then(|| Hold::new(tickets));
-    }
-
-    /// The output of one step: the part that can go now.
-    fn pass(&mut self, out: Vec<Out>) -> Vec<Out> {
-        let from = self.asked.take();
-        match &mut self.hold {
-            Some(hold) => hold.pass(out, from),
-            None => out,
-        }
-    }
-
-    /// The thread that saves did these writes. The result has the messages that waited for
-    /// them. If a write failed, the edits of its datastore that are not on the disk are
-    /// taken back, and each gets the error `storage_failed`.
-    pub(crate) fn saved(&mut self, written: &[Written], now: Instant) -> Vec<Out> {
-        let mut out = Vec::new();
-        for w in written {
-            let Some(store) = self.stores.get_mut(&*w.name) else {
-                continue;
-            };
-            let Some(error) = &w.error else {
-                store.saved_upto(w.ticket);
-                if let Some(hold) = &mut self.hold {
-                    out.extend(hold.release(w.ticket));
-                }
-                continue;
-            };
-            let tickets = store.save_failed();
-            if !tickets.is_empty() {
-                log::error!("ydb hub: cannot save the datastore `{}`: {error}", w.name);
-            }
-            let failed = match &mut self.hold {
-                Some(hold) => hold.fail(&tickets),
-                None => continue,
-            };
-            for (conn, id) in failed.requests {
-                let fault = Fault::from((
-                    Code::StorageFailed,
-                    format!("cannot save the change: {error}"),
-                ));
-                self.send(&mut out, conn, &reply_to(id, Err(fault)), now);
-            }
-            // a connection that lost a message cannot go on
-            for conn in failed.lost {
-                let told = self.closed_now(conn, now);
-                out.extend(self.pass(told));
-                out.push(Out::Close(conn));
-            }
-            if let Some(hold) = &mut self.hold {
-                out.extend(hold.release(w.ticket));
-            }
-        }
-        out
-    }
-
     /// One message arrived on `conn`.
     pub(crate) fn message(&mut self, conn: u64, bytes: &[u8], now: Instant) -> Vec<Out> {
-        self.asked = None;
-        let out = self.message_now(conn, bytes, None, now);
-        self.pass(out)
+        self.message_now(conn, bytes, None, now)
     }
 
     /// One message arrived on `conn`. Another thread can read a message after the
     /// handshake with [`read_message`] and give the result.
     pub(crate) fn arrived(&mut self, conn: u64, message: Arrived, now: Instant) -> Vec<Out> {
-        self.asked = None;
-        let out = match message {
+        match message {
             Arrived::Bytes(bytes) => self.message_now(conn, &bytes, None, now),
             Arrived::Read(read) => self.message_now(conn, &[], Some(*read), now),
-        };
-        self.pass(out)
+        }
     }
 
     /// `read` is the message of `bytes` after the handshake, if the caller read it.
@@ -626,10 +502,7 @@ impl Hub {
                 now,
             ),
             // `from` is written by the hub only, so the one of a peer is ignored
-            Message::Request { id, op, .. } => {
-                self.asked = id.map(|id| (conn, id));
-                self.operation(out, conn, peer, id, op, now)
-            }
+            Message::Request { id, op, .. } => self.operation(out, conn, peer, id, op, now),
             Message::Reply {
                 to: Some(to),
                 reply,
@@ -824,12 +697,6 @@ impl Hub {
 
     /// A connection closed (or the transport failed).
     pub(crate) fn closed(&mut self, conn: u64, now: Instant) -> Vec<Out> {
-        self.asked = None;
-        let out = self.closed_now(conn, now);
-        self.pass(out)
-    }
-
-    fn closed_now(&mut self, conn: u64, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         let Some(c) = self.conns.remove(&conn) else {
             return out;
@@ -871,12 +738,6 @@ impl Hub {
     /// Time passed: expire requests, silent peers and slow handshakes, and
     /// ping peers that have heard nothing for `heartbeat_ms`.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Out> {
-        self.asked = None;
-        let out = self.tick_now(now);
-        self.pass(out)
-    }
-
-    fn tick_now(&mut self, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         for p in self.reqs.expired(now) {
             let m = reply_to(
@@ -889,7 +750,6 @@ impl Hub {
         }
         self.refresh_tick(&mut out, now);
         self.load_tick(&mut out, now);
-        self.restore_tick(&mut out, now);
         self.ready_tick(&mut out, now);
         self.txn_tick(&mut out, now);
         let heartbeat = Duration::from_millis(self.cfg.heartbeat_ms);
@@ -949,7 +809,6 @@ impl Hub {
             .into_iter()
             .chain(self.refreshes.deadlines())
             .chain(self.loads.deadlines())
-            .chain(self.restore_deadlines())
             .chain(self.start.deadline())
             .chain(self.txns.deadlines())
         {

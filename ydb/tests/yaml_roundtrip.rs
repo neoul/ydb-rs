@@ -1,5 +1,5 @@
-//! The YAML dump of a tree gives the same tree when it is read again. A saved datastore of
-//! the hub depends on this (docs/persist-design.md).
+//! The YAML dump of a tree gives the same tree when it is read again. The file of the storage
+//! peer depends on this (docs/storage-peer-design.md).
 
 use ydb::{Node, Ydb};
 

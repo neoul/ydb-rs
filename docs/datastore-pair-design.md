@@ -124,5 +124,5 @@ Limits of the combined datastore:
 - The default of `validate` is `full`, and `syntax` for a candidate
   ([schema-datastore-design.md](schema-datastore-design.md)). This option did not include a
   review of it.
-- `content=config` checks the values that an `edit` writes and the saved data at the start. It
+- `content=config` checks the values that an `edit` writes and the data of an owner. It
   has no check for a schema that changes while the hub runs, because a hub cannot change one.

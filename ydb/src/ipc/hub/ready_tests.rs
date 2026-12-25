@@ -3,7 +3,7 @@
 
 use super::super::times::CLOCK;
 use super::load::LOAD;
-use super::txn::{hub_saved, owner, sim, sim_with};
+use super::txn::{hub_with, owner, sim, sim_with};
 use super::*;
 use crate::ipc::hub::server::OwnerSpec;
 use crate::ipc::message::Missing;
@@ -318,13 +318,13 @@ fn a_datastore_without_a_list_is_ready_and_a_bad_list_stops_the_hub() {
         spec("", "running", &["/sys"]),
     ] {
         let of = |c: &mut HubConfig| c.owners = vec![bad.clone()];
-        assert!(hub_saved(of, None).is_err(), "{bad:?}");
+        assert!(hub_with(of).is_err(), "{bad:?}");
     }
     for (datastore, name) in [("none", "store"), ("running", "")] {
         let of = |c: &mut HubConfig| {
             c.storage.insert(datastore.into(), name.into());
         };
-        assert!(hub_saved(of, None).is_err());
+        assert!(hub_with(of).is_err());
     }
 }
 

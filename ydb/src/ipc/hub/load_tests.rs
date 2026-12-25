@@ -384,45 +384,6 @@ fn an_owner_that_ends_its_registration_leaves_its_path_open() {
 }
 
 #[test]
-fn a_hub_that_starts_again_keeps_the_path_of_an_owner_closed() {
-    let dir = std::env::temp_dir().join(format!("ydb-hub-load-save-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let start = || {
-        let mut s = super::txn::sim_saved(|_| {}, Some(dir.clone()));
-        let (ui, _) = s.join("ui");
-        (s, ui)
-    };
-    let (mut s, ui) = start();
-    let (sysd, asked) = s.loader("sysd", "running", "/sys");
-    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
-    assert_eq!(s.loaded(sysd), (None, vec![]));
-    let (portd, asked) = s.loader("portd", "running", "/ports");
-    s.answer_with(portd, &asked.0, asked.1, "");
-    assert_eq!(s.loaded(portd), (None, vec![]));
-    // this owner ends its registration: the new hub does not wait for it
-    s.ask(portd, Some(3), Operation::Unregister { reg: 7 });
-    s.ack_ok(portd, 3);
-    drop(s);
-    // the new hub has the data, and no owner
-    let (mut s, ui2) = start();
-    assert_eq!(ui, ui2);
-    assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
-    s.put(ui, 2, "running", "/sys/mtu", "9000");
-    assert_eq!(response_code(s.take(ui)), (2, Code::OwnerLost));
-    s.put(ui, 3, "running", "/ports", "{port: [{name: e0}]}");
-    s.ack_ok(ui, 3);
-    let (sysd, asked) = s.loader("sysd", "running", "/sys");
-    s.answer_with(sysd, &asked.0, asked.1, "sys: {name: r1, mtu: 1500}");
-    assert_eq!(s.loaded(sysd), (None, vec![]));
-    s.put(ui, 4, "running", "/sys/mtu", "9000");
-    let apply = s.asked_to(sysd, "apply");
-    s.says(sysd, &apply, Ok(()));
-    s.ack_ok(ui, 4);
-    drop(s);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn a_lost_owner_of_a_group_with_another_peer_leaves_the_path_open() {
     let (mut s, ui) = base();
     s.manual_load = true;

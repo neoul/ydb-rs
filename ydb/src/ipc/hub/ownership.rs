@@ -92,11 +92,6 @@ impl Hub {
             told.extend(starts.map(|c| self.told(c, OwnerState::First)));
             self.owner_regs.start(&next, &group);
         }
-        // the list of the owners has the active peer of each group
-        let datastores: HashSet<String> = told.iter().map(|t| t.datastore.clone()).collect();
-        for datastore in datastores {
-            self.save_owners(&datastore);
-        }
         told
     }
 
@@ -138,7 +133,6 @@ impl Hub {
         let none = || (Code::BadValue, format!("no registration {reg}"));
         let c = self.owner_regs.remove(peer, reg).ok_or_else(none)?;
         let told = self.leaves(peer, c.group.iter().cloned());
-        self.save_owners(&c.datastore);
         self.released(out, vec![c], now);
         Ok(told)
     }

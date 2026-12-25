@@ -56,7 +56,6 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | protocol | `no_handler` | the owner has no callback for the call, the `get` of the hub, the check or the apply ([callback-design.md](callback-design.md)) | `operation-not-supported` |
 | protocol | `not_ready` | the hub waits for owners or for the storage peer after its start ([hub-config-design.md](hub-config-design.md)) | `operation-failed` |
 | protocol | `owner_lost` | the owner was lost while the request was pending, or while it applied a change. Also a change at the path of an owner that is lost or that did not give its data ([owner-load-design.md](owner-load-design.md)) | `operation-failed` |
-| protocol | `storage_failed` | the hub could not save the change | `operation-failed` |
 | protocol | `lock_denied` | the lock is not free, the peer does not hold it, or the candidate has changes | `lock-denied` |
 | protocol | `in_use` | another peer holds the lock, or the owners examine or apply another change of the datastore | `in-use`, app tag `locked` |
 | protocol | `version_mismatch` | the datastore changed since the `if_version` of an `edit` | `operation-failed` |

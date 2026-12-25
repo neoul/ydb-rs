@@ -22,9 +22,7 @@ usage: yhub [options]
   -D, --datastore NAME[:KEY=VALUE,...]
                           a datastore of the hub, repeatable (default main).
                           Keys: schema=NAME (default none), validate=syntax|full
-                          (default full, syntax for a candidate), persist=DIR,
-                          persist_content=all|config (default all),
-                          restore=current|stale|after_load,
+                          (default full, syntax for a candidate),
                           content=all|config (default all), config_from=NAME,
                           message_defaults=keep|add (default keep), commit_to=NAME.
       --schema NAME=FILE[,FILE]
@@ -41,14 +39,9 @@ usage: yhub [options]
                           request gives no time (default 4000, 1 to 60000)
       --ready-timeout MS  the start is complete after this time, also if an owner of the
                           configuration file did not come (default 30000)
-      --restore-wait MS   with restore=after_load, the saved configuration goes in when
-                          no owner gave data for this time (default 3000)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
       --io-threads N      threads for the sockets and the YAML of the messages (default 0:
                           the thread of the hub does this; at most 64)
-      --persist-thread[=nowait]
-                          another thread writes the files of the saved datastores.
-                          With `nowait`, the hub answers an edit before it is on the disk
   -d, --daemon            run in the background
       --pid-file FILE     write the process id here (removed at exit)
       --log-file FILE     write the log here (default: stderr; with --daemon, none)
@@ -154,19 +147,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--refresh-min" => "refresh_min",
             "--txn-timeout" => "txn_timeout",
             "--ready-timeout" => "ready_timeout",
-            "--restore-wait" => "restore_wait",
             "--max-frame" => "max_frame",
             "--io-threads" => "io_threads",
             "--pid-file" => "pid_file",
             "--log-file" => "log_file",
-            "--persist-thread" => {
-                options.push(("persist_thread", "wait".into()));
-                continue;
-            }
-            "--persist-thread=nowait" => {
-                options.push(("persist_thread", "nowait".into()));
-                continue;
-            }
             "-d" | "--daemon" => {
                 options.push(("daemon", "true".into()));
                 continue;

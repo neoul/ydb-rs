@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use ydb::{DatastoreSpec, HubOptions, Node, OwnerSpec, PersistThread, SchemaSpec};
+use ydb::{DatastoreSpec, HubOptions, Node, OwnerSpec, SchemaSpec};
 
 #[derive(Default)]
 pub struct Settings {
@@ -82,17 +82,8 @@ impl Settings {
             "refresh_min" => o.refresh_min_ms = num()?,
             "txn_timeout" => o.txn_timeout_ms = num()?,
             "ready_timeout" => o.ready_timeout_ms = num()?,
-            "restore_wait" => o.restore_wait_ms = num()?,
             "max_frame" => o.max_frame = num()? as usize,
             "io_threads" => o.io_threads = num()? as usize,
-            "persist_thread" => {
-                o.persist_thread = match value {
-                    "off" => PersistThread::Off,
-                    "wait" => PersistThread::Wait,
-                    "nowait" => PersistThread::NoWait,
-                    _ => return Err(format!("`{key}`: `{value}` is not off, wait or nowait")),
-                }
-            }
             "daemon" => {
                 let yes = value.parse::<bool>();
                 self.daemon = yes.map_err(|_| format!("`{key}`: `{value}` is not true or false"))?
@@ -134,7 +125,7 @@ impl Settings {
                         };
                         for (key, value) in keys {
                             let value = value.as_str().ok_or_else(|| bad_setting(&name, &key))?;
-                            set_datastore(&mut d, &key, value, base)?;
+                            set_datastore(&mut d, &key, value)?;
                         }
                         self.hub.datastores.push(d);
                     }
@@ -214,7 +205,7 @@ fn bad_setting(datastore: &str, item: &str) -> String {
     format!("datastore `{datastore}`: bad setting `{item}`")
 }
 
-fn set_datastore(d: &mut DatastoreSpec, key: &str, v: &str, base: &Path) -> Result<(), String> {
+fn set_datastore(d: &mut DatastoreSpec, key: &str, v: &str) -> Result<(), String> {
     let text = Some(v.to_owned());
     match key {
         "schema" => d.schema = text,
@@ -223,9 +214,6 @@ fn set_datastore(d: &mut DatastoreSpec, key: &str, v: &str, base: &Path) -> Resu
         "config_from" => d.config_from = text,
         "message_defaults" => d.message_defaults = text,
         "commit_to" => d.commit_to = text,
-        "persist" => d.persist = Some(base.join(v)),
-        "persist_content" => d.persist_content = text,
-        "restore" => d.restore = text,
         _ => return Err(bad_setting(&d.name, &format!("{key}={v}"))),
     }
     Ok(())
@@ -242,7 +230,7 @@ fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
         let (key, value) = item
             .split_once('=')
             .ok_or_else(|| bad_setting(name, item))?;
-        set_datastore(&mut d, key, value, Path::new(""))?;
+        set_datastore(&mut d, key, value)?;
     }
     Ok(d)
 }

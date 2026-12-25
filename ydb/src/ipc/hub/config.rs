@@ -1,13 +1,9 @@
-//! What a datastore with `persist_content=config` writes to its log
-//! (docs/persist-design.md, "State and the log").
+//! Which part of a tree is configuration, and which part is state.
 //!
-//! The log and the snapshot must give the same tree. A change of configuration alone is
-//! logged as it is. A change that has state in it can create a list entry, which is
-//! configuration. So the hub logs what such a change left at its place, taken out of the
-//! tree in the same way as for a snapshot.
+//! A change that has state in it can create a list entry, which is configuration. So the
+//! hub compares the configuration at the places of such a change before and after it.
 
 use super::path::to_string;
-use super::persist::Record;
 use crate::ipc::wire::Value;
 use crate::node::{self, Node};
 use crate::path::{Path, Seg};
@@ -438,23 +434,10 @@ pub(super) fn value_of(n: &Node) -> Value {
     }
 }
 
-/// The configuration at `place`, as a snapshot would hold it.
+/// The configuration at `place`.
 pub(super) fn config_at(schema: &SchemaSet, root: &Node, place: &Path) -> Option<Value> {
     let mut node = root.at_path(place)?.clone();
     let held = !node.is_empty();
     prune_state(schema, place, &mut node);
     (!(held && node.is_empty())).then(|| value_of(&node))
-}
-
-/// The records that make `place` what it is now.
-pub(super) fn replace_records(place: &Path, now: Option<Value>) -> Vec<Record> {
-    let path = place.to_slash();
-    let mut records = vec![Record {
-        path: path.clone(),
-        value: None,
-    }];
-    if now.is_some() {
-        records.push(Record { path, value: now });
-    }
-    records
 }

@@ -4,12 +4,11 @@ Status: built.
 
 ## Intent
 
-The hub does not know which programs will connect. So it cannot tell when the start of the
-system is complete, and today a timer guesses it ([owner-load-design.md](owner-load-design.md),
-"The saved configuration"). An operator knows the programs. With a list of them in a file, the hub
+The hub does not know which programs will connect. So alone it cannot tell when the start of the
+system is complete. An operator knows the programs. With a list of them in a file, the hub
 tells the end of the start as a fact.
 
-The file also holds the settings that are options of the command line today.
+The file also holds the settings that are options of the command line.
 
 The hub reads the file and never writes it. The data of the datastores is not in it: see
 [storage-peer-design.md](storage-peer-design.md).
@@ -18,8 +17,8 @@ The hub reads the file and never writes it. The data of the datastores is not in
 
 | | Approach | Result |
 |---|---|---|
-| A | a timer after the last load, as today | A slow program comes after the end. A fast system waits for no reason. |
-| B | the hub saves the list of the owners that it saw (`owners.yaml`, as today) | The first start has no list. A program that is gone stays in the list until someone removes it. |
+| A | a timer after the last load | A slow program comes after the end. A fast system waits for no reason. |
+| B | the hub saves the list of the owners that it saw | The first start has no list. A program that is gone stays in the list until someone removes it. |
 | **C** | an operator writes the list in a file | The first start is as each later one. The operator changes the list with the programs of the system. |
 
 The owner proposed C on 2026-12-25.
@@ -43,7 +42,7 @@ ready_timeout: 30000
 
 - Each option of `yhub` has a key: its long name with `_` for `-`. `--schema` has the key
   `schemas`, and `--datastore` has the key `datastores`. A datastore has the same keys as the option.
-- `persist_thread` is `off`, `wait` or `nowait`, `daemon` is `true` or `false`, and `verbose` is a
+- `daemon` is `true` or `false`, and `verbose` is a
   number.
 - An option of the command line replaces the whole key of the file. Example: one `--listen`
   replaces the list `listen`.
@@ -66,10 +65,9 @@ will register these paths as an owner.
   active peer of that group. The path of the registration is the same path or a path
   above it.
 - From the start of the hub, each path of the list has the state of the path of a lost owner:
-  a change of configuration at it fails with `owner_lost` until its load. So the list does
-  the work of `owners.yaml`.
+  a change of configuration at it fails with `owner_lost` until its load.
 - The list gives no permission. An owner that is not in the list registers and loads as
-  today. The hub does not wait for it.
+  each owner does. The hub does not wait for it.
 
 ## The end of the start (`ready`)
 

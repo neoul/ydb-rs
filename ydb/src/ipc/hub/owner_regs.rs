@@ -65,12 +65,6 @@ pub(crate) struct OwnerReg {
     /// The hub has the data of the first load of the registration
     /// (docs/owner-load-design.md): the clock of the hub then.
     pub loaded_ms: Option<u64>,
-    /// The list of the owners did not have the registration before it came
-    /// (docs/owner-load-design.md).
-    pub fresh: bool,
-    /// The saved configuration went in after the first load of the registration, or was
-    /// refused. From then on, the saved copy follows the data of the owner.
-    pub settled: bool,
     /// The peer is not the active peer of its group. The registration does nothing until
     /// the peer is active (docs/write-rule-design.md).
     pub(crate) waits: bool,
@@ -420,21 +414,6 @@ impl OwnerRegs {
         }
     }
 
-    pub(crate) fn set_fresh(&mut self, peer: &str, reg: u64, fresh: bool) {
-        let of = |c: &&mut OwnerReg| c.peer == peer && c.reg == reg;
-        if let Some(c) = self.list.iter_mut().find(of) {
-            c.fresh = fresh;
-        }
-    }
-
-    /// The saved configuration goes into `datastore` now.
-    pub(crate) fn settle(&mut self, datastore: &str) {
-        let of = |c: &&mut OwnerReg| c.datastore == datastore && c.loaded_ms.is_some();
-        for c in self.list.iter_mut().filter(of) {
-            c.settled = true;
-        }
-    }
-
     /// The owner registrations with a path that can match a node below `path`.
     pub(crate) fn below(&self, datastore: &str, path: &[String]) -> Vec<&OwnerReg> {
         let of = self.list.iter().filter(|c| c.datastore == datastore);
@@ -480,8 +459,6 @@ mod tests {
             calls: true,
             checks: false,
             loaded_ms: Some(1),
-            fresh: false,
-            settled: false,
             waits: false,
             seq: 0,
         });

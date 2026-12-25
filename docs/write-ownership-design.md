@@ -89,8 +89,7 @@ it (`Foreign`), or a part of it (`Mixed`). The store (`TreeStore::apply_owned`,
 5. It sets the stale marks of the foreign parts again.
 
 The subscribers get a `change` for each step that changed the store: a delete for each node
-of step 2, the payload of step 3, and with `ignore` the nodes that step 4 put back. The
-saved data gets the same records.
+of step 2, the payload of step 3, and with `ignore` the nodes that step 4 put back.
 
 ## Cost
 
@@ -120,8 +119,7 @@ each entry `/ports/pN`, each with three leaves. The time is for one `edit` with 
   the messages to a subscriber, an entry of a list, a path of the peer in a foreign part,
   an edit with a good and a bad entry, two foreign parts, and a stale mark in a foreign part.
 - `ydb/tests/ipc_hub.rs`: real peers, without and with a schema. A subscriber with local
-  data has the content of the hub after each write, and a hub that starts again from its
-  saved data has it too.
+  data has the content of the hub after each write.
 
 ## Remaining work
 
