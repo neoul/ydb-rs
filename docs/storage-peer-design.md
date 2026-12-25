@@ -21,7 +21,7 @@ Goals:
 - A value that a client set comes back after a restart of an owner, of the hub, of the storage
   peer, or of all of them.
 
-Not a goal: to save state. Its owner gives it at each load.
+Not a goal: to save the state of a datastore with a schema. Its owner gives it at each load.
 
 ## Approaches
 
@@ -105,7 +105,7 @@ it gets today.
 | Field | Meaning |
 |---|---|
 | `loads: true` | a change that a load made has `load: true`, and the notices `owner_loaded` and `ready` come |
-| `content: config` | only configuration comes. A change of state wakes nobody. |
+| `content: config` | only configuration comes. A change of state wakes nobody. Without a schema, all data comes. |
 
 ```yaml
 type: notify
@@ -141,8 +141,20 @@ ypeer store -D running /var/ydb/running.yaml
   log is necessary.
 - If a write fails, the peer writes an error to its log, keeps `W` and tries again.
 - If the file is not valid, the peer stops with an error and does not touch the file.
-- The datastore needs a schema. Without one, nothing tells configuration from state, and the
-  command stops with an error.
+- A datastore without a schema is saved too, with all its data (below).
+
+### A datastore without a schema
+
+All the data of such a datastore is configuration for the hub
+([ipc-design.md](ipc-design.md), "Versions"). So the storage peer saves all of it and puts all of
+it back, with the same rule. `content: config` then gives all the data.
+
+If an owner writes a counter there, the counter is saved as each other value. Example: `netd` writes
+`rx: 100` and starts again with `rx: 0`. The storage peer sends `rx: 100`, and `netd` gets it in
+`apply`. A program that does not want this keeps its state in another datastore, or the
+datastore gets a schema.
+
+### The file
 
 The file has two YAML documents. The first is for the peer. The second is the configuration,
 and an operator can read it:
@@ -172,7 +184,6 @@ Nothing is released, so there is no way to read the old files.
   disk. If the power fails before the write ends, the last changes are lost.
 - While the storage peer does not run, a client can change the configuration, and nothing saves
   it. The peer saves it at its next connection if the hub still runs.
-- A datastore without a schema is not saved.
 - The proposal in [redundancy-design.md](redundancy-design.md) uses the directory of the saved data
   for the choice of the active hub and as the source after a failover. It needs a lock file of
   its own, and `running` comes back from the owners and the storage peer.
@@ -208,8 +219,9 @@ Each step leaves a system that works.
 - a list entry that a client removed does not come back after a restart of its owner
 - a client changes a node during the restore: the value of the client stays
 - an owner refuses the restore: the file does not change, and the next load tries again
-- state is not in the file, and a change of state writes no file
-- a file that is not valid, a file in use, a write that fails, a datastore without a schema
+- with a schema, state is not in the file, and a change of state writes no file
+- without a schema, all data comes back after a restart, with the tags of its lists
+- a file that is not valid, a file in use, a write that fails
 
 ## Remaining work
 
@@ -229,5 +241,4 @@ Known limits:
 - If an owner loads and a client changes the same path while the storage peer is away, the value
   of the file wins at that path, and the change of the client is lost.
 - One write has the whole file. The cost for a large datastore is not measured.
-- Not designed: the save at a request, more than one saved version, a datastore without a
-  schema.
+- Not designed: the save at a request, more than one saved version.
