@@ -17,10 +17,14 @@ mod saved;
 #[path = "refresh_tests.rs"]
 mod refresh;
 
+#[path = "metadata_tests.rs"]
+mod metadata;
 #[path = "register_tests.rs"]
 mod register;
 #[path = "rule_tests.rs"]
 mod rule;
+#[path = "times_tests.rs"]
+mod times;
 #[path = "txn_tests.rs"]
 mod txn;
 
@@ -634,6 +638,7 @@ fn answer(to: Option<&str>, id: u64, payload: Option<Value>) -> Message {
             result: Ok(payload),
             stale: Vec::new(),
             unrefreshed: Vec::new(),
+            metadata: None,
         },
     }
 }
@@ -915,6 +920,7 @@ fn get(s: &mut Sim, c: u64, id: u64, datastore: &str, path: &str) {
         path: path.into(),
         timeout_ms: None,
         content: crate::ipc::op::Nodes::All,
+        metadata: false,
     };
     s.ask(c, Some(id), op);
 }
@@ -1672,6 +1678,7 @@ fn read(s: &mut Sim, c: u64, path: &str) -> Option<Value> {
         path: path.into(),
         timeout_ms: None,
         content: crate::ipc::op::Nodes::All,
+        metadata: false,
     };
     s.ask(c, Some(99), op);
     match s.take(c) {
@@ -1869,6 +1876,7 @@ impl Sim {
             result: Ok((!payload.is_empty()).then(|| v(payload))),
             stale: Vec::new(),
             unrefreshed: Vec::new(),
+            metadata: None,
         };
         self.send(
             c,
@@ -1966,6 +1974,7 @@ fn the_output_of_a_call_is_checked() {
         result: Err((Code::Denied, "no".into())),
         stale: Vec::new(),
         unrefreshed: Vec::new(),
+        metadata: None,
     };
     s.send(
         fan,

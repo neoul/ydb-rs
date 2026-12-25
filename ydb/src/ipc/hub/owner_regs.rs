@@ -28,7 +28,7 @@ pub(crate) fn exact(pattern: &[Pat], path: &[String]) -> Option<Exact> {
 }
 
 /// True if `pattern` can match a node below `path`, and not `path` itself.
-fn below(pattern: &[Pat], path: &[String]) -> bool {
+pub(super) fn below(pattern: &[Pat], path: &[String]) -> bool {
     let step = |(p, level): (&Pat, &String)| match p {
         Pat::Lit(l) => same(l, level),
         _ => true,

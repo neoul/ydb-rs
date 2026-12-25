@@ -20,7 +20,7 @@ use mio::{Events, Interest, Poll, Token};
 use super::addr::Address;
 use super::hub::path;
 use super::local::{Local, Refused};
-use super::message::{Code, Message, Notice, Reply};
+use super::message::{Code, Message, NodeMetadata, Notice, Reply};
 use super::op::{self, Ack, Change, EditKind, LostMark, Nodes, OnLost, Operation, OwnerState};
 use super::session::{Hello, Range, Session};
 use super::transport::{self, Channel, Limits, Queued};
@@ -572,6 +572,8 @@ pub enum Request {
         timeout: Option<Duration>,
         /// The kind of the nodes of the answer.
         content: Nodes,
+        /// Fill [`Content::metadata`].
+        metadata: bool,
     },
     /// [`Peer::call`]. Only this request can be cancelled.
     Call {
@@ -797,6 +799,8 @@ pub struct Content {
     /// The paths whose owner did not give fresh data for this read: it refused, it did
     /// not answer in time, or it was lost (docs/pull-read-design.md).
     pub unrefreshed: Vec<String>,
+    /// The time and the owners of the nodes, for [`Peer::get_metadata`].
+    pub metadata: Option<NodeMetadata>,
 }
 
 /// A datastore of the hub, as the hub lists it in its welcome message.
@@ -2066,6 +2070,7 @@ impl Peer {
             stale: found.stale,
             version: String::new(),
             unrefreshed: Vec::new(),
+            metadata: None,
         })
     }
 
@@ -2073,7 +2078,7 @@ impl Peer {
     /// names the stale paths that touch it. If an owner wants it, the hub first asks it for
     /// fresh data and waits up to 5 s ([`Registration::refresh`]).
     pub fn get(&mut self, datastore: &str, path: &str) -> Result<Content> {
-        self.get_request(datastore, path, None, Nodes::All)
+        self.get_request(datastore, path, None, Nodes::All, false)
     }
 
     /// [`Peer::get`] of the nodes of one kind: the configuration or the state of the
@@ -2086,7 +2091,7 @@ impl Peer {
         nodes: Nodes,
         timeout: Option<Duration>,
     ) -> Result<Content> {
-        self.get_request(datastore, path, timeout, nodes)
+        self.get_request(datastore, path, timeout, nodes, false)
     }
 
     /// [`Peer::get`] that waits up to `timeout` for fresh data from the owners (1 ms to
@@ -2097,7 +2102,19 @@ impl Peer {
         path: &str,
         timeout: Duration,
     ) -> Result<Content> {
-        self.get_request(datastore, path, Some(timeout), Nodes::All)
+        self.get_request(datastore, path, Some(timeout), Nodes::All, false)
+    }
+
+    /// [`Peer::get_nodes`] that also fills [`Content::metadata`]: when each node changed,
+    /// and which peers own it (docs/node-metadata-design.md).
+    pub fn get_metadata(
+        &mut self,
+        datastore: &str,
+        path: &str,
+        nodes: Nodes,
+        timeout: Option<Duration>,
+    ) -> Result<Content> {
+        self.get_request(datastore, path, timeout, nodes, true)
     }
 
     fn get_request(
@@ -2106,12 +2123,14 @@ impl Peer {
         path: &str,
         timeout: Option<Duration>,
         content: Nodes,
+        metadata: bool,
     ) -> Result<Content> {
         let request = Request::Get {
             datastore: datastore.into(),
             path: path.into(),
             timeout,
             content,
+            metadata,
         };
         match self.ask(request)?.1 {
             Answer::Content(content) => Ok(content),
@@ -2222,6 +2241,7 @@ impl Peer {
                 stale: Vec::new(),
                 detail: None,
                 unrefreshed: Vec::new(),
+                metadata: None,
             },
         })
     }
@@ -2434,12 +2454,14 @@ fn operation(request: Request) -> Result<(Operation, Kind, Duration)> {
             path,
             timeout,
             content,
+            metadata,
         } => Ok((
             Operation::Get {
                 datastore,
                 path,
                 timeout_ms: timeout.map(millis),
                 content,
+                metadata,
             },
             Kind::Content,
             timeout.map_or(REPLY_TIMEOUT, |t| t.saturating_add(CALL_MARGIN)),
@@ -2528,6 +2550,7 @@ fn answer(kind: Kind, r: Reply) -> std::result::Result<Answer, ReplyError> {
             stale: r.stale,
             version: r.version.unwrap_or_default(),
             unrefreshed: r.unrefreshed,
+            metadata: r.metadata.map(|m| *m),
         }),
         Kind::Call => Answer::Call(payload.map(|v| wire::emit(&v))),
         Kind::Peers => Answer::Peers(summaries(payload)?),

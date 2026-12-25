@@ -5,7 +5,7 @@
 //! The session messages (`hello`, `welcome`, `error`, `ping`) are in
 //! [`super::session`]; [`Message::from_text`] reads those too.
 
-use super::op::{num, opt_num, opt_text, s, Operation, OwnerState};
+use super::op::{flag, num, opt_num, opt_text, s, Operation, OwnerState};
 use super::session::{Invalid, Session};
 use super::wire::{self, Limits, Value};
 use crate::error::{of_code, ErrorDetail, Layer};
@@ -161,6 +161,87 @@ pub(crate) struct Reply {
     /// In the answer to `get`: the paths whose owner did not give fresh data
     /// (docs/pull-read-design.md).
     pub unrefreshed: Vec<String>,
+    /// In the answer to `get` with `metadata: true`.
+    pub metadata: Option<Box<NodeMetadata>>,
+}
+
+/// What the hub knows about the nodes of a read, beside their data
+/// (docs/node-metadata-design.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeMetadata {
+    /// The times of the nodes at the path and below it. A node without an entry has the
+    /// time of the node above it.
+    pub modified: Vec<Modified>,
+    /// The owners of the path, then those of a path below it.
+    pub owners: Vec<NodeOwner>,
+}
+
+/// When a node changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Modified {
+    /// The path of the node.
+    pub path: String,
+    /// The clock of the hub in milliseconds since 1970-01-01 UTC. `None`: the node did not
+    /// change after the hub read it from the disk.
+    pub time_ms: Option<u64>,
+}
+
+/// The owner of a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeOwner {
+    /// The path of the registration, which can be a pattern.
+    pub path: String,
+    /// The name of the peer.
+    pub name: String,
+    /// The group of the registration.
+    pub group: Option<String>,
+    /// The peer is not there.
+    pub lost: bool,
+}
+
+impl NodeMetadata {
+    fn read(v: &Value) -> Result<Option<Box<NodeMetadata>>, String> {
+        let (Some(modified), Some(owners)) = (v.get("modified"), v.get("owners")) else {
+            return Ok(None);
+        };
+        let text = |e: &Value, k: &str| opt_text(e, k)?.ok_or_else(|| format!("`{k}` is missing"));
+        let time = |e: &Value| {
+            let (path, time_ms) = (text(e, "path")?, opt_num(e, "time")?);
+            Ok::<_, String>(Modified { path, time_ms })
+        };
+        let owner = |e: &Value| {
+            Ok::<_, String>(NodeOwner {
+                path: text(e, "path")?,
+                name: text(e, "name")?,
+                group: opt_text(e, "group")?,
+                lost: flag(e, "lost")?.unwrap_or(false),
+            })
+        };
+        let modified = modified.as_list().ok_or("`modified` must be a list")?;
+        let owners = owners.as_list().ok_or("`owners` must be a list")?;
+        Ok(Some(Box::new(NodeMetadata {
+            modified: modified.iter().map(time).collect::<Result<_, _>>()?,
+            owners: owners.iter().map(owner).collect::<Result<_, _>>()?,
+        })))
+    }
+
+    fn write(&self, m: &mut Vec<(String, Value)>) {
+        let time = |t: &Modified| {
+            let mut e = vec![s("path", &t.path)];
+            e.extend(t.time_ms.map(|ms| s("time", ms)));
+            Value::Map(e)
+        };
+        let owner = |o: &NodeOwner| {
+            let mut e = vec![s("path", &o.path), s("name", &o.name)];
+            e.extend(o.group.as_ref().map(|g| s("group", g)));
+            e.extend(o.lost.then(|| s("lost", true)));
+            Value::Map(e)
+        };
+        let times = self.modified.iter().map(time).collect();
+        let owners = self.owners.iter().map(owner).collect();
+        m.push(("modified".into(), Value::List(times)));
+        m.push(("owners".into(), Value::List(owners)));
+    }
 }
 
 /// What the hub tells a subscriber.
@@ -305,6 +386,7 @@ fn reply_from(v: &Value) -> Result<Reply, String> {
         version: opt_text(v, "version")?,
         detail,
         unrefreshed,
+        metadata: NodeMetadata::read(v)?,
     })
 }
 
@@ -469,6 +551,9 @@ impl Message {
                 if !reply.unrefreshed.is_empty() {
                     let l = reply.unrefreshed.iter().map(|p| Value::Scalar(p.clone()));
                     m.push(("unrefreshed".into(), Value::List(l.collect())));
+                }
+                if let Some(metadata) = &reply.metadata {
+                    metadata.write(&mut m);
                 }
             }
             Message::Notify { reg, notice } => {
@@ -645,6 +730,7 @@ mod tests {
                 stale,
                 detail: None,
                 unrefreshed: Vec::new(),
+                metadata: None,
             },
         };
         let notify = |notice| Message::Notify { reg: 4, notice };
@@ -693,6 +779,7 @@ mod tests {
                     path: p("/system"),
                     timeout_ms: None,
                     content: crate::ipc::op::Nodes::All,
+                    metadata: false,
                 },
             ),
             request(
@@ -733,6 +820,7 @@ mod tests {
                     path: p("/if"),
                     timeout_ms: Some(200),
                     content: crate::ipc::op::Nodes::State,
+                    metadata: true,
                 },
             ),
             Message::Request {
@@ -755,6 +843,7 @@ mod tests {
                     stale: Vec::new(),
                     detail: None,
                     unrefreshed: vec![p("/if/eth0"), p("/if/eth1")],
+                    metadata: None,
                 },
             },
             reply(Some("a.1234"), 7, Ok(Some(doc())), Vec::new()),
@@ -1361,6 +1450,7 @@ mod tests {
                 stale: Vec::new(),
                 detail: Some(Box::new(detail)),
                 unrefreshed: Vec::new(),
+                metadata: None,
             },
         };
         let back = Message::from_text(

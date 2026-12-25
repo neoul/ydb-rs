@@ -62,6 +62,7 @@ export YDB_HUB=unix-abstract://demo
 ypeer info
 ypeer merge /system '{hostname: r1}'
 ypeer get /system
+ypeer get /system --metadata      # also when each node changed, and which peers own it
 ypeer watch '/system/**' --no-initial -c 1 &          # prints the next change, then stops
 sleep 0.5
 ypeer merge /system '{hostname: r2}'

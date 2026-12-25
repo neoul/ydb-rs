@@ -26,6 +26,7 @@ impl Sim {
             path: path.into(),
             timeout_ms,
             content: crate::ipc::op::Nodes::All,
+            metadata: false,
         };
         self.ask(c, Some(id), op);
     }
@@ -208,6 +209,7 @@ fn a_refresh_that_the_owner_refuses_marks_the_path() {
         result: Err((Code::Denied, "no counters".into())),
         stale: Vec::new(),
         unrefreshed: Vec::new(),
+        metadata: None,
     };
     s.send(
         p,
@@ -505,6 +507,7 @@ impl Sim {
             path: path.into(),
             timeout_ms: None,
             content,
+            metadata: false,
         };
         self.ask(c, Some(id), op);
     }

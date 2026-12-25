@@ -282,6 +282,7 @@ fn a_get_asks_only_an_owner_with_refresh_ms() {
         path: path.into(),
         timeout_ms: None,
         content: crate::ipc::op::Nodes::All,
+        metadata: false,
     };
     let fresh = with(reg(1, "/with", OWNER), |f| {
         f.refresh_ms = Some(1000);
@@ -403,6 +404,7 @@ fn a_call_and_a_get_carry_the_registration_of_the_owner() {
         path: "/svc".into(),
         timeout_ms: None,
         content: crate::ipc::op::Nodes::All,
+        metadata: false,
     };
     s.ask(c, Some(6), get);
     assert!(matches!(

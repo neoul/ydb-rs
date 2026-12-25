@@ -15,7 +15,8 @@ use super::operation::{self, Part};
 use super::owner_regs::Zone;
 use super::path::{is_key, is_name, parse_path, starts_with, to_string};
 use super::persist::{Later, Record, Saved};
-use super::undo::Undo;
+use super::times::{self, Stamp};
+use super::undo::{stamp_places, Undo};
 use crate::error::{ErrorDetail, Layer};
 use crate::ipc::message::Fault;
 use crate::ipc::op::{EditKind, Nodes};
@@ -161,6 +162,8 @@ pub(crate) trait Backend: Send {
         let _ = nodes;
         self.get(path)
     }
+    /// As `get_nodes`, with the times of the nodes.
+    fn node_at(&self, place: &Path, nodes: Nodes) -> Option<Node>;
     /// Apply all the entries in their order, or none of them.
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
         self.edit_owned(entries, None, false)
@@ -201,15 +204,14 @@ pub(crate) trait Backend: Send {
     fn schema_shared(&self) -> Option<std::sync::Arc<SchemaSet>>;
     /// Check all the content against the schema.
     fn validate(&self) -> Result<(), EditError>;
-    /// Save a removal that is not an edit: `on_lost: remove` deleted `path` and wrote
-    /// `kept` back.
-    /// `before` is what [`Backend::config`] gave for `path` before the removal.
-    fn save_removal(
+    /// Delete the node at `path`, the data of a lost owner, and put `kept` back: the data
+    /// of the other owners below it. The result has the entries of `kept` that are there
+    /// again, or `None` if nothing changed.
+    fn remove_lost(
         &mut self,
         path: &[String],
-        kept: &[(Vec<String>, Value)],
-        before: Option<Value>,
-    );
+        kept: Vec<(Vec<String>, Value)>,
+    ) -> Option<Vec<(Vec<String>, Value)>>;
     /// The configuration at `path`. A datastore without a schema has configuration only.
     fn config(&mut self, path: &[String]) -> Option<Value>;
     /// Counts the changes of the configuration.
@@ -787,6 +789,14 @@ impl TreeStore {
         Ok(old)
     }
 
+    /// If there is content at `path`, as [`Backend::get`] tells. It copies nothing.
+    fn has(&self, path: &[String]) -> bool {
+        match path {
+            [] => !self.db.root().is_empty(),
+            path => self.db.root().at(&to_string(path)).is_some(),
+        }
+    }
+
     fn apply(
         &mut self,
         entries: &[Entry],
@@ -804,7 +814,7 @@ impl TreeStore {
             if let (true, Some(v)) = (kind.has_payload(), value) {
                 self.refuse_names(path, v)?;
             }
-            let there = self.get(path).is_some();
+            let there = self.has(path);
             match kind {
                 EditKind::Create if there && !before => {
                     return Err(EditError::Exists(to_string(path)))
@@ -1011,15 +1021,30 @@ impl TreeStore {
         }
     }
 
+    /// Set the times of what changed after `before`: the old tree, or the notes of the
+    /// change.
+    fn stamp(&mut self, before: &Result<Node, Vec<Undo>>) {
+        let schema = self.db.schema_shared();
+        let stamp = Stamp {
+            schema: schema.as_deref(),
+            now: times::now(),
+        };
+        let root = self.db.root_mut();
+        match before {
+            Ok(before) => stamp.node(&Path::root(), Some(before), root),
+            Err(notes) => stamp_places(notes, root, stamp),
+        }
+    }
+
     /// The end of an edit with the result `r`: the files, the way back and the version.
     /// `places` and `before` are those of [`TreeStore::state_places`]. `back` is the way
-    /// back to the tree of before, if the edit can need one.
+    /// back to the tree of before, which also tells what gets a new time.
     fn settled(
         &mut self,
         mut r: Result<Vec<Done>, EditError>,
         places: Option<&[Path]>,
         before: &[Option<Value>],
-        back: Option<Back>,
+        back: Back,
     ) -> Result<Vec<Done>, EditError> {
         // on the disk before anybody hears of it
         let mut changed = false;
@@ -1039,11 +1064,14 @@ impl TreeStore {
             }
             Ok(done)
         });
-        match (&r, back, ticket) {
-            (Err(_), Some(back), _) => self.go_back(back),
+        if r.is_ok() {
+            self.stamp(&back.tree);
+        }
+        match (&r, ticket) {
+            (Err(_), _) => self.go_back(back),
             // the hub tells nobody of the edit before it is on the disk, and takes it back
             // if the write fails
-            (Ok(_), Some(back), Some(ticket)) => self.unsaved.push((ticket, back)),
+            (Ok(_), Some(ticket)) => self.unsaved.push((ticket, back)),
             _ => {}
         }
         if r.is_ok() {
@@ -1090,10 +1118,9 @@ impl Backend for TreeStore {
         guard: Option<&Guard>,
         before_edit: bool,
     ) -> Result<Vec<Done>, EditError> {
-        // One merge, create, delete or remove changes the tree once or not at all.
-        // More than that can fail half way, so note what each entry can change.
-        // With `full`, the check after the entries can fail too. The deletes of §8.2 can
-        // change places that no entry names, so then the whole tree is kept.
+        // The notes of what each entry can change give the way back and the times. The
+        // deletes of §8.2 can change places that no entry names, so then the whole tree is
+        // kept.
         self.writes += 1;
         let full = matches!(self.checks, Checks::Full { .. });
         let copy =
@@ -1103,20 +1130,14 @@ impl Backend for TreeStore {
                 "an earlier write of the log failed; start the hub again".into(),
             ));
         }
-        let many = full
-            || self.saved.is_some()
-            || entries.len() > 1
-            || entries.iter().any(|e| e.0 == EditKind::Replace)
-            // an entry above the data of another owner changes the tree in parts
-            || guard.is_some_and(|g| entries.iter().any(|e| (g.zone)(&e.1) == Zone::Mixed));
         for (kind, path, value) in entries {
             if let (true, Some(v)) = (kind.has_payload(), value) {
                 self.refuse_state(path, v)?;
             }
         }
-        let stale = many.then(|| self.stale.clone());
+        let stale = self.stale.clone();
         let mut undo = Vec::new();
-        let notes = (many && copy.is_none()).then_some(&mut undo);
+        let notes = copy.is_none().then_some(&mut undo);
         let places = self.state_places(entries);
         let before = places
             .as_deref()
@@ -1128,11 +1149,11 @@ impl Backend for TreeStore {
                 Ok(done)
             });
         }
-        let back = stale.map(|stale| Back {
+        let back = Back {
             tree: copy.ok_or(undo),
             stale,
             version: self.version,
-        });
+        };
         self.settled(r, places.as_deref(), &before, back)
     }
 
@@ -1220,7 +1241,7 @@ impl Backend for TreeStore {
             stale: std::mem::replace(&mut self.stale, trial.stale),
             version: self.version,
         };
-        Some(self.settled(Ok(trial.done), places.as_deref(), &before, Some(back)))
+        Some(self.settled(Ok(trial.done), places.as_deref(), &before, back))
     }
 
     fn tree(&self) -> &Node {
@@ -1270,7 +1291,16 @@ impl Backend for TreeStore {
         let place = Path::parse(&to_string(path)).ok();
         match (nodes, self.db.schema(), place) {
             (Nodes::All, _, _) | (_, None, _) | (_, _, None) => self.get(path),
-            (_, Some(s), Some(place)) => super::config::nodes_at(s, self.db.root(), &place, nodes),
+            (_, Some(s), Some(place)) => {
+                super::config::nodes_at(s, self.db.root(), &place, nodes).map(|n| value_of(&n))
+            }
+        }
+    }
+
+    fn node_at(&self, place: &Path, nodes: Nodes) -> Option<Node> {
+        match (nodes, self.db.schema()) {
+            (Nodes::All, _) | (_, None) => self.db.root().at_path(place).cloned(),
+            (_, Some(s)) => super::config::nodes_at(s, self.db.root(), place, nodes),
         }
     }
 
@@ -1327,18 +1357,21 @@ impl Backend for TreeStore {
         self.version
     }
 
-    fn save_removal(
+    fn remove_lost(
         &mut self,
         path: &[String],
-        kept: &[(Vec<String>, Value)],
-        before: Option<Value>,
-    ) {
-        self.writes += 1;
+        mut kept: Vec<(Vec<String>, Value)>,
+    ) -> Option<Vec<(Vec<String>, Value)>> {
+        let before = self.config(path);
+        let note = Undo::note(self.db.root(), path);
+        self.delete(path).ok()?;
+        kept.retain(|(p, v)| self.put(p, v).is_ok());
+        self.stamp(&Err(vec![note]));
         if self.config(path) != before {
             self.version += 1;
         }
         if self.saved.is_none() {
-            return;
+            return Some(kept);
         }
         let records = match self.db.schema().filter(|_| self.config_only) {
             // the tree holds the values that were written back
@@ -1365,6 +1398,7 @@ impl Backend for TreeStore {
             Ok(_) => self.compact(),
             Err(e) => log::error!("ydb hub: {e:?}"),
         }
+        Some(kept)
     }
 
     fn save_later(&mut self, later: Later) {
@@ -1566,13 +1600,15 @@ mod tests {
             }
             let set = |n: usize| (EditKind::Merge, p(&format!("/ports/p{n}/rx")), Some(v("1")));
             let replace = (EditKind::Replace, p("/ports/p1/rx"), Some(v("2")));
+            let above = (EditKind::Merge, p("/ports"), Some(v("p0: {rx: 1}")));
             let create = (EditKind::Merge, p("/ports/new"), Some(v("1")));
             let gone = (EditKind::Remove, p("/ports/new"), None);
-            let cases: [(&str, Vec<Entry>); 4] = [
+            let cases: [(&str, Vec<Entry>); 5] = [
                 ("1 merge", vec![set(0)]),
                 ("2 merges", vec![set(0), set(1)]),
                 ("1 replace", vec![replace]),
                 ("new key", vec![create, gone]),
+                ("merge above", vec![above]),
             ];
             for (name, edit) in cases {
                 let rounds = 50;
@@ -1581,7 +1617,7 @@ mod tests {
                     s.edit(&edit).unwrap();
                 }
                 println!(
-                    "{entries:>7} entries, {name:<9}: {:?}",
+                    "{entries:>7} entries, {name:<11}: {:?}",
                     t.elapsed() / rounds
                 );
             }

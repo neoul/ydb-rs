@@ -672,6 +672,7 @@ impl Editor<'_> {
             value: std::mem::replace(&mut node.value, empty),
             tag: node.tag.clone(),
             meta: None,
+            modified: 0,
         };
         for (seg, c) in old.entries().rev() {
             path.push(seg);

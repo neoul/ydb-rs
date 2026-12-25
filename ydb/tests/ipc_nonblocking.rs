@@ -144,6 +144,7 @@ fn get(path: &str) -> Request {
         path: path.into(),
         timeout: None,
         content: ydb::Nodes::All,
+        metadata: false,
     }
 }
 
@@ -245,6 +246,7 @@ fn each_request_gets_its_answer() {
             path: "/x".into(),
             timeout: None,
             content: ydb::Nodes::All,
+            metadata: false,
         })
         .unwrap();
     assert_eq!(refused(reply(&mut p, id)), "bad_value");

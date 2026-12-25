@@ -1302,3 +1302,60 @@ fn ypeer_own_with_a_get_command_that_fails_keeps_the_path_closed() {
     assert!(err(&o).contains("owner_lost"), "{}", err(&o));
     stop(a);
 }
+
+#[test]
+fn ypeer_get_with_metadata_prints_the_times_and_the_owners() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    assert!(peer(&d, &["merge", "/svc", "{a: 1, b: 2}"])
+        .status
+        .success());
+    let mut a = applier(&d, &["/svc"]);
+    let plain = out(&peer(&d, &["get", "/svc"]));
+    let with = out(&peer(&d, &["get", "/svc", "--metadata"]));
+    // the content first, and then a second YAML document
+    let (content, metadata) = with.split_once("---\n").expect(&with);
+    assert_eq!(content, plain);
+    let m = ydb::Node::from_yaml(metadata).unwrap();
+    let year = m.at("/modified/0/time").and_then(|t| t.as_str()).unwrap();
+    assert!(year.starts_with("20") && year.ends_with('Z'), "{metadata}");
+    let text = |path: &str| m.at(path).and_then(|n| n.as_str().map(str::to_owned));
+    assert_eq!(text("/modified/0/path").as_deref(), Some("/svc"));
+    assert_eq!(text("/owners/0/path").as_deref(), Some("/svc"));
+    assert_eq!(text("/owners/0/name").as_deref(), Some("ypeer"));
+    assert_eq!(text("/owners/0/lost"), None);
+    // a killed owner is lost
+    a.kill().unwrap();
+    a.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let lost = out(&peer(&d, &["get", "/svc", "--metadata"]));
+    assert!(lost.contains("lost: true"), "{lost}");
+    // nothing is there: an error as without the option, and the metadata is there
+    let o = peer(&d, &["get", "/none", "--metadata"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("nothing there"), "{}", err(&o));
+}
+
+#[test]
+fn a_peer_gets_the_metadata_only_if_it_asks() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    let options = ydb::PeerOptions::new("reader");
+    let mut p = ydb::Peer::connect(&d.sock(), options).unwrap();
+    let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let before = clock().unwrap().as_millis() as u64;
+    p.edit("main", &[ydb::Edit::merge("/a", "{x: 1}")], false)
+        .unwrap();
+    let after = clock().unwrap().as_millis() as u64;
+    assert_eq!(p.get("main", "/a").unwrap().metadata, None);
+    let read = |p: &mut ydb::Peer, path: &str| {
+        let content = p.get_metadata("main", path, ydb::Nodes::All, None);
+        content.map(|c| c.metadata.unwrap())
+    };
+    let m = read(&mut p, "/a").unwrap();
+    assert_eq!((m.modified.len(), m.owners.len()), (1, 0));
+    let time = m.modified[0].time_ms.unwrap();
+    assert!((before..=after).contains(&time), "{before} {time} {after}");
+    assert_eq!(read(&mut p, "/none").unwrap(), ydb::NodeMetadata::default());
+    assert!(read(&mut p, "/a/*").is_err());
+}

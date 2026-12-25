@@ -92,6 +92,11 @@ impl Hub {
             told.extend(starts.map(|c| self.told(c, OwnerState::First)));
             self.owner_regs.start(&next, &group);
         }
+        // the list of the owners has the active peer of each group
+        let datastores: HashSet<String> = told.iter().map(|t| t.datastore.clone()).collect();
+        for datastore in datastores {
+            self.save_owners(&datastore);
+        }
         told
     }
 
@@ -227,17 +232,11 @@ impl Hub {
                     .into_iter()
                     .filter_map(|q| s.get(&q).map(|v| (q, v)))
                     .collect();
-                let before = s.config(node);
-                if s.delete(node).is_ok() {
+                if let Some(kept) = s.remove_lost(node, keep) {
                     self.notify(out, datastore, node, true, None, now);
-                    for (q, v) in &keep {
-                        let s = self.stores.get_mut(datastore).expect("known datastore");
-                        if s.put(q, v).is_ok() {
-                            self.notify(out, datastore, q, false, Some(v.clone()), now);
-                        }
+                    for (q, v) in kept {
+                        self.notify(out, datastore, &q, false, Some(v), now);
                     }
-                    let s = self.stores.get_mut(datastore).expect("known datastore");
-                    s.save_removal(node, &keep, before);
                 }
             }
         }

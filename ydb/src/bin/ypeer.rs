@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreInfo, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingChange, IncomingGet,
-    OnLost, Peer, PeerOptions, Registration,
+    DatastoreInfo, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingChange, IncomingGet, Node,
+    NodeMetadata, OnLost, Peer, PeerOptions, Registration,
 };
 
 const USAGE: &str = "\
@@ -51,6 +51,8 @@ options:
       --content all|config|state
                              get: the kind of the nodes (default all). config and
                              state need a datastore with a schema
+      --metadata             get: print a second YAML document after the content: the
+                             time when each node changed, and the owners
   -c, --count N              watch: stop after N messages. own: stop after N requests
                              (the first --get after the start does not count)
   -T, --timeout MS           call, get: time out (default 5000). get: the longest
@@ -120,6 +122,7 @@ struct Opts {
     on_lost: Option<String>,
     initial: bool,
     content: ydb::Nodes,
+    metadata: bool,
     count: Option<usize>,
     timeout: Option<u64>,
     get: Option<String>,
@@ -151,6 +154,60 @@ fn pick_datastore(wanted: Option<&str>, hub: &[DatastoreInfo]) -> Result<String,
     }
 }
 
+/// The metadata of a read as YAML, with each time as text.
+fn metadata_text(m: &NodeMetadata) -> String {
+    let entry = |members: Vec<(&str, String)>| {
+        let mut e = Node::omap();
+        for (name, text) in members {
+            e.insert(name, Node::scalar(text));
+        }
+        e
+    };
+    let list = |entries: Vec<Node>| {
+        let mut l = Node::seq();
+        entries.into_iter().for_each(|e| l.push(e));
+        l
+    };
+    let time = |t: &ydb::Modified| {
+        let mut e = vec![("path", t.path.clone())];
+        e.extend(t.time_ms.map(|ms| ("time", time_text(ms))));
+        entry(e)
+    };
+    let owner = |o: &ydb::NodeOwner| {
+        let mut e = vec![("path", o.path.clone()), ("name", o.name.clone())];
+        e.extend(o.group.clone().map(|g| ("group", g)));
+        e.extend(o.lost.then(|| ("lost", "true".to_owned())));
+        entry(e)
+    };
+    let mut all = Node::map();
+    all.insert("modified", list(m.modified.iter().map(time).collect()));
+    all.insert("owners", list(m.owners.iter().map(owner).collect()));
+    all.to_yaml()
+}
+
+/// Milliseconds since 1970-01-01 UTC as `YYYY-MM-DDThh:mm:ss.mmmZ` (RFC 3339).
+fn time_text(ms: u64) -> String {
+    let (mut days, rest) = (ms / 86_400_000, ms % 86_400_000);
+    let leap = |y: u64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let mut year = 1970;
+    while days >= 365 + u64::from(leap(year)) {
+        days -= 365 + u64::from(leap(year));
+        year += 1;
+    }
+    let february = 28 + u64::from(leap(year));
+    let mut month = 1;
+    for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+        if days < length {
+            break;
+        }
+        days -= length;
+        month += 1;
+    }
+    let (day, s) = (days + 1, rest / 1000);
+    let (hour, minute, second, ms) = (s / 3600, s / 60 % 60, s % 60, rest % 1000);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
+}
+
 fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut o = Opts {
         addr: std::env::var("YDB_HUB").unwrap_or_else(|_| "unix-abstract://yhub".into()),
@@ -162,6 +219,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         on_lost: None,
         initial: true,
         content: ydb::Nodes::All,
+        metadata: false,
         count: None,
         timeout: None,
         get: None,
@@ -196,6 +254,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+            "--metadata" => o.metadata = true,
             "-c" | "--count" => {
                 o.count = Some(val()?.parse().map_err(|_| "count must be a number")?)
             }
@@ -314,16 +373,25 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         "get" => {
-            let c = p.get_nodes(&inst, arg(0, "PATH")?, o.content, Some(wait))?;
+            let path = arg(0, "PATH")?;
+            let c = match o.metadata {
+                true => p.get_metadata(&inst, path, o.content, Some(wait))?,
+                false => p.get_nodes(&inst, path, o.content, Some(wait))?,
+            };
             for path in &c.stale {
                 eprintln!("ypeer: stale: {path}");
             }
             for path in &c.unrefreshed {
                 eprintln!("ypeer: unrefreshed: {path}");
             }
-            match c.yaml {
-                Some(y) => print!("{y}"),
-                None => return Err("nothing there".into()),
+            if let Some(y) = &c.yaml {
+                print!("{y}");
+            }
+            if let Some(m) = &c.metadata {
+                print!("---\n{}", metadata_text(m));
+            }
+            if c.yaml.is_none() {
+                return Err("nothing there".into());
             }
         }
         "merge" => {
@@ -795,5 +863,20 @@ mod tests {
         let e = pick_datastore(Some("gamma"), &hub).unwrap_err();
         assert!(e.contains("gamma") && e.contains("alpha, beta"), "{e}");
         assert!(pick_datastore(None, &[]).is_err());
+    }
+
+    #[test]
+    fn a_time_is_the_date_and_the_time_in_utc() {
+        let cases = [
+            (0, "1970-01-01T00:00:00.000Z"),
+            (951_782_399_999, "2000-02-28T23:59:59.999Z"),
+            (951_782_400_000, "2000-02-29T00:00:00.000Z"),
+            (1_798_156_800_000, "2026-12-25T00:00:00.000Z"),
+            (1_798_761_599_001, "2026-12-31T23:59:59.001Z"),
+            (4_107_542_400_000, "2100-03-01T00:00:00.000Z"),
+        ];
+        for (ms, text) in cases {
+            assert_eq!(time_text(ms), text);
+        }
     }
 }

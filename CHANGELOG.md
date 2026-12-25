@@ -136,6 +136,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `get` with `metadata: true` tells when each node changed and which peers own it
+  (docs/node-metadata-design.md): `Peer::get_metadata`, `metadata` of `Request::Get` and of
+  `Content`, and `ypeer get --metadata`. The times are for `Last-Modified` of a resource
+  (RFC 8040 §3.5.1).
 - **The hub asks an owner for its data with `load`** (docs/owner-load-design.md). An owner
   registration with `load` in `handles` gets the request `load` after the reply to
   `register`. The payload of its reply is one tree. It replaces the data of the datastore
@@ -764,6 +768,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- An `edit` that failed after a `replace` of a node with the other form of its name (`/d:sys` for
+  `sys`) left the node there twice. Now the hub takes such a change back.
+- The saved list of the owners has only the active peer of each group.
 - A `check` or an `apply` for a member with the name `*` or `**` had the path of the root. It
   has `\*` or `\**` now (docs/ipc-design.md, "Paths").
 - A `commit` that removed a list entry with a control character in its key (for example DEL)

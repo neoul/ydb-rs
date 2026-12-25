@@ -282,9 +282,8 @@ fn a_removal_is_saved() {
     let d = Dir::new();
     let mut s = open(&d, false, false, false);
     s.edit(&[merge("/a", "{x: 1, y: 2}")]).unwrap();
-    s.delete(&p("/a")).unwrap();
-    s.put(&p("/a/y"), &v("2")).unwrap();
-    s.save_removal(&p("/a"), &[(p("/a/y"), v("2"))], None);
+    let kept = vec![(p("/a/y"), v("2"))];
+    assert_eq!(s.remove_lost(&p("/a"), kept.clone()), Some(kept));
     let before = yaml(&s);
     drop(s);
     assert_eq!(yaml(&open(&d, false, false, false)), before);
@@ -451,8 +450,7 @@ fn a_removal_of_configuration_and_state_is_saved() {
     )])
     .unwrap();
     let port = p("/c/port[name=a]");
-    s.delete(&port).unwrap();
-    s.save_removal(&port, &[], None);
+    assert_eq!(s.remove_lost(&port, Vec::new()), Some(Vec::new()));
     drop(s);
     let back = yaml(&config_store(&d, false));
     assert!(
