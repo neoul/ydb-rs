@@ -768,6 +768,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- An `edit` that failed after a `replace` of a node with the other form of its name (`/d:sys` for
+  `sys`) left the node there twice. Now the hub takes such a change back.
+- The saved list of the owners has only the active peer of each group.
 - A `check` or an `apply` for a member with the name `*` or `**` had the path of the root. It
   has `\*` or `\**` now (docs/ipc-design.md, "Paths").
 - A `commit` that removed a list entry with a control character in its key (for example DEL)

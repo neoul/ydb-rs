@@ -227,3 +227,57 @@ fn the_metadata_goes_through_a_message() {
         assert!(r.is_err(), "{fields}: {r:?}");
     }
 }
+
+#[test]
+fn an_entry_of_a_sequence_has_the_time_of_the_sequence() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    CLOCK.set(Some(10));
+    s.put(ui, 1, "running", "/extra/dns", "[a, b]");
+    s.ack_ok(ui, 1);
+    s.put(ui, 2, "plain", "/l", "[{x: 1}]");
+    s.ack_ok(ui, 2);
+    let dns = s.times(ui, "running", "/extra/dns[.=a]", Nodes::All);
+    assert_eq!(dns.len(), 1, "{dns:?}");
+    assert!(dns[0].ends_with("=10"), "{dns:?}");
+    let below = s.times(ui, "plain", "/l/0/x", Nodes::All);
+    assert_eq!(below.len(), 1, "{below:?}");
+    assert!(below[0].ends_with("=10"), "{below:?}");
+    // no such entry
+    let none = s.times(ui, "running", "/extra/dns[.=c]", Nodes::All);
+    assert!(none.is_empty(), "{none:?}");
+}
+
+#[test]
+fn after_a_restart_a_group_has_one_lost_owner() {
+    use super::txn::sim_saved;
+    let dir = std::env::temp_dir().join(format!("ydb-metadata-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let join = |s: &mut Sim, name: &str| {
+        let (c, _) = s.join(name);
+        let mut op = owner(7, "running", "/sys", APPLY);
+        if let Operation::Register { group, .. } = &mut op {
+            *group = Some("sysd".into());
+        }
+        s.ask(c, Some(1), op);
+        s.take(c);
+        c
+    };
+    let lost = |takes_over: bool| {
+        let mut s = sim_saved(|_| {}, Some(dir.clone()));
+        let a = join(&mut s, "a");
+        join(&mut s, "b");
+        if takes_over {
+            s.closed_conn(a);
+        }
+        drop(s);
+        let mut s = sim_saved(|_| {}, Some(dir.clone()));
+        let (ui, _) = s.join("ui");
+        let owners = s.owners_at(ui, "running", "/sys");
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+        owners
+    };
+    assert_eq!(lost(false), ["/sys a sysd lost"]);
+    assert_eq!(lost(true), ["/sys b sysd lost"]);
+}

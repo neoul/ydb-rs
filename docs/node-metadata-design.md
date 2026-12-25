@@ -41,8 +41,9 @@ The time of a node:
   away. A write of the same value does not change it.
 - A node that does not change keeps its time. This also applies to `replace`, which removes the
   node and writes it again. The hub compares the tree before and after the whole `edit`.
+- State that goes away gives no new time to the configuration above it.
 - A leaf-list is one node. Each other sequence is one node too, because its entries have no
-  lasting name.
+  lasting name. A read at an entry gives the time of the sequence.
 - If the user gives the order of a list, a new order changes the list, and not its entries.
 - The time of a load is the time when the hub took the data. The hub does not know when the
   owner got the value.
@@ -120,8 +121,11 @@ before and after the change:
 |---|---|---|
 | one node | 112 bytes | 120 bytes |
 | load of 10,000 ports, no schema | 113 ms | 111 ms |
-| load of 10,000 ports, with a schema | 358 ms | 367 ms |
-| `merge` of one leaf | 2.6 µs | 3.3 µs |
+| load of 10,000 ports, with a schema | 358 ms | 361 ms |
+| `merge` of one leaf | 2.7 µs | 3.6 µs |
+| `merge` of one leaf, at the path of a mapping with 10,000 entries | 16.9 ms | 16.5 ms |
+
+An `edit` at a high path costs time for all the data below it, before the change and after it.
 
 ## Origin
 

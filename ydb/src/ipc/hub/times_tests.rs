@@ -420,3 +420,190 @@ fn an_edit_that_the_disk_did_not_take_changes_no_time() {
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A store with a schema and each kind of check, with `/clock` that has state, at 10.
+fn clocks() -> [TreeStore; 2] {
+    [false, true].map(|full| {
+        let mut s = TreeStore::checked("c", txn_schema(), full);
+        at(10);
+        let clock = Some("{zone: utc, ticks: 1}");
+        s.edit(&[entry(EditKind::Merge, "/clock", clock)]).unwrap();
+        s
+    })
+}
+
+#[test]
+fn state_that_goes_away_changes_no_time_of_configuration() {
+    let gone = [
+        entry(EditKind::Remove, "/clock/ticks", None),
+        entry(EditKind::Replace, "/clock", Some("{zone: utc}")),
+    ];
+    for gone in gone {
+        for mut s in clocks() {
+            at(20);
+            s.edit(std::slice::from_ref(&gone)).unwrap();
+            check(&s, &[("/clock/ticks", None), ("/clock", Some(10))]);
+            // configuration that goes away does
+            at(30);
+            s.edit(&[entry(EditKind::Remove, "/clock/zone", None)])
+                .unwrap();
+            let clock = time_in(s.tree(), "/clock");
+            assert!(clock.is_none_or(|t| t == 30), "{clock:?}");
+        }
+    }
+    // a member of a state node that goes away changes that node
+    let mut s = TreeStore::checked("c", txn_schema(), false);
+    at(10);
+    let eth = Some("{stats: {rx: 1, tx: 1}}");
+    s.edit(&[entry(EditKind::Merge, "/if/eth[name=e0]", eth)])
+        .unwrap();
+    at(20);
+    let rx = "/if/eth[name=e0]/stats/rx";
+    s.edit(&[entry(EditKind::Remove, rx, None)]).unwrap();
+    let want = [
+        ("/if/eth[name=e0]/stats", Some(20)),
+        ("/if/eth[name=e0]", Some(10)),
+    ];
+    check(&s, &want);
+}
+
+#[test]
+fn an_entry_that_goes_to_the_end_changes_its_list() {
+    let a = "/if/eth[name=a]";
+    let moves = [
+        vec![entry(EditKind::Replace, a, Some("{name: a}"))],
+        vec![
+            entry(EditKind::Remove, a, None),
+            entry(EditKind::Merge, a, Some("{name: a}")),
+        ],
+    ];
+    for list in moves {
+        let mut s = TreeStore::checked("syntax", txn_schema(), false);
+        at(10);
+        let two = Some("[{name: a}, {name: b}]");
+        s.edit(&[entry(EditKind::Merge, "/if/eth", two)]).unwrap();
+        at(20);
+        s.edit(&list).unwrap();
+        check(&s, &[("/if/eth", Some(20)), (a, Some(10))]);
+        // the last entry stays where it is
+        at(30);
+        s.edit(&list).unwrap();
+        check(&s, &[("/if/eth", Some(20)), (a, Some(10))]);
+    }
+}
+
+#[test]
+fn a_name_with_its_module_is_the_same_node() {
+    let mut s = TreeStore::checked("syntax", txn_schema(), false);
+    at(10);
+    s.edit(&[entry(EditKind::Merge, "/sys", Some("{name: r1, mtu: 1}"))])
+        .unwrap();
+    let before = s.tree().to_yaml();
+    at(20);
+    let replace = entry(EditKind::Replace, "/d:sys", Some("{name: r2, mtu: 1}"));
+    // an edit that fails after it leaves no second node
+    let fails = entry(EditKind::Delete, "/clock", None);
+    assert!(s.edit(&[replace.clone(), fails]).is_err());
+    assert_eq!(s.tree().to_yaml(), before);
+    s.edit(&[replace]).unwrap();
+    let want = [
+        ("/sys/name", Some(20)),
+        ("/sys/mtu", Some(10)),
+        ("/sys", Some(10)),
+        ("/", Some(0)),
+    ];
+    check(&s, &want);
+}
+
+/// Each path of `node` with its time.
+fn all_times(node: &crate::Node, at: &crate::Path, out: &mut Vec<(String, u64)>) {
+    out.push((at.to_slash(), node.modified));
+    if !node.is_seq() {
+        for (seg, child) in node.entries() {
+            all_times(child, &at.join(seg), out);
+        }
+    }
+}
+
+/// An edit compares only the places that it can change. The times must be those of a
+/// comparison of the whole trees.
+#[test]
+fn the_times_of_an_edit_are_those_of_the_whole_tree() {
+    use super::super::times::Stamp;
+    let mut seed = 7u64;
+    let mut pick = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 33) as usize % n
+    };
+    let values: &[(&str, &[&str])] = &[
+        ("/", &["{sys: {name: q}}", "{clock: {ticks: 4}}"]),
+        ("/sys", &["{name: a}", "{name: b, mtu: 5}", "{mtu: 5}"]),
+        ("/d:sys", &["{name: a}", "{mtu: 6}"]),
+        ("/sys/mtu", &["1", "2"]),
+        (
+            "/clock",
+            &["{zone: x}", "{zone: x, ticks: 1}", "{ticks: 2}"],
+        ),
+        ("/clock/ticks", &["1", "2"]),
+        ("/if", &["{eth: [{name: b}]}", "{port: [{name: p, rx: 1}]}"]),
+        (
+            "/if/eth",
+            &["[{name: a}, {name: b}]", "[{name: b}, {name: a}]"],
+        ),
+        (
+            "/if/eth[name=a]",
+            &["{name: a}", "{mtu: 9}", "{stats: {rx: 1}}"],
+        ),
+        (
+            "/if/eth[name=b]",
+            &["{name: b}", "{mtu: 9, stats: {tx: 1}}"],
+        ),
+        ("/if/eth[name=a]/stats", &["{rx: 1}", "{tx: 2}"]),
+        ("/extra/dns", &["[a, b]", "[b]", "[b, a]"]),
+    ];
+    let kinds = [
+        EditKind::Merge,
+        EditKind::Merge,
+        EditKind::Replace,
+        EditKind::Remove,
+        EditKind::Delete,
+        EditKind::Create,
+    ];
+    let schema = txn_schema();
+    let (mut good, mut bad) = (0, 0);
+    for schema in [Some(schema), None] {
+        let mut s = match &schema {
+            Some(schema) => TreeStore::checked("r", schema.clone(), false),
+            None => TreeStore::new("r"),
+        };
+        for round in 1..4000 {
+            let mut list = Vec::new();
+            for _ in 0..1 + pick(3) {
+                let (path, yaml) = values[pick(values.len())];
+                let kind = kinds[pick(kinds.len())];
+                let yaml = kind.has_payload().then(|| yaml[pick(yaml.len())]);
+                list.push(entry(kind, path, yaml));
+            }
+            let before = s.tree().clone();
+            at(round);
+            let done = s.edit(&list).is_ok();
+            let mut want = s.tree().clone();
+            if done {
+                good += 1;
+                let stamp = Stamp {
+                    schema: schema.as_deref(),
+                    now: round,
+                };
+                stamp.node(&crate::Path::root(), Some(&before), &mut want);
+            } else {
+                bad += 1;
+                want = before;
+            }
+            let (mut have, mut expected) = (Vec::new(), Vec::new());
+            all_times(s.tree(), &crate::Path::root(), &mut have);
+            all_times(&want, &crate::Path::root(), &mut expected);
+            assert_eq!(have, expected, "round {round}: {list:?}");
+        }
+    }
+    assert!(good > 1000 && bad > 1000, "{good} {bad}");
+}

@@ -60,7 +60,7 @@ owner.
 | `snapshot.yaml` | the YAML dump of the tree, with its `!ydb!` tags. The first line is a comment with the number of the last change that it holds. |
 | `log` | one YAML document for each `edit` after that: its number and its changes. The line `...` ends it. |
 | `lock` | empty. The hub holds a lock on it while it runs. |
-| `owners.yaml` | the list of the owner registrations of the datastore: the name of the peer, the group and the paths of each ([owner-load-design.md](owner-load-design.md)). The hub writes a temporary file and renames it at each registration and at each `unregister`. |
+| `owners.yaml` | the list of the owner registrations of the datastore, without those that wait in their group: the name of the peer, the group and the paths of each ([owner-load-design.md](owner-load-design.md)). The hub writes a temporary file and renames it at each registration, at each `unregister`, and when a group gets another active peer. |
 
 A record holds the changes that the `edit` made, not the request: each delete and each written
 value. The deletes of RFC 7950 §8.2 are in it. So the replay needs no checks and gives the

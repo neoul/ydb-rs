@@ -128,7 +128,9 @@ impl Hub {
             return;
         };
         let file = file.join(OWNERS);
-        let active = self.owner_regs.all().filter(|c| c.datastore == datastore);
+        // a peer that waits is not the owner: its group has one entry
+        let of = |c: &&OwnerReg| c.datastore == datastore && !c.waits;
+        let active = self.owner_regs.all().filter(of);
         let active = active.filter_map(|c| {
             let name = &self.dir.get(&c.peer)?.name;
             Some(entry(name, c.group.as_deref(), &c.texts))

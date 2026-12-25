@@ -15,7 +15,7 @@ use super::operation::{self, Part};
 use super::owner_regs::Zone;
 use super::path::{is_key, is_name, parse_path, starts_with, to_string};
 use super::persist::{Later, Record, Saved};
-use super::times;
+use super::times::{self, Stamp};
 use super::undo::{stamp_places, Undo};
 use crate::error::{ErrorDetail, Layer};
 use crate::ipc::message::Fault;
@@ -789,6 +789,14 @@ impl TreeStore {
         Ok(old)
     }
 
+    /// If there is content at `path`, as [`Backend::get`] tells. It copies nothing.
+    fn has(&self, path: &[String]) -> bool {
+        match path {
+            [] => !self.db.root().is_empty(),
+            path => self.db.root().at(&to_string(path)).is_some(),
+        }
+    }
+
     fn apply(
         &mut self,
         entries: &[Entry],
@@ -806,7 +814,7 @@ impl TreeStore {
             if let (true, Some(v)) = (kind.has_payload(), value) {
                 self.refuse_names(path, v)?;
             }
-            let there = self.get(path).is_some();
+            let there = self.has(path);
             match kind {
                 EditKind::Create if there && !before => {
                     return Err(EditError::Exists(to_string(path)))
@@ -1013,6 +1021,21 @@ impl TreeStore {
         }
     }
 
+    /// Set the times of what changed after `before`: the old tree, or the notes of the
+    /// change.
+    fn stamp(&mut self, before: &Result<Node, Vec<Undo>>) {
+        let schema = self.db.schema_shared();
+        let stamp = Stamp {
+            schema: schema.as_deref(),
+            now: times::now(),
+        };
+        let root = self.db.root_mut();
+        match before {
+            Ok(before) => stamp.node(&Path::root(), Some(before), root),
+            Err(notes) => stamp_places(notes, root, stamp),
+        }
+    }
+
     /// The end of an edit with the result `r`: the files, the way back and the version.
     /// `places` and `before` are those of [`TreeStore::state_places`]. `back` is the way
     /// back to the tree of before, which also tells what gets a new time.
@@ -1042,11 +1065,7 @@ impl TreeStore {
             Ok(done)
         });
         if r.is_ok() {
-            let (root, now) = (self.db.root_mut(), times::now());
-            match &back.tree {
-                Ok(before) => times::stamp(Some(before), root, now),
-                Err(notes) => stamp_places(notes, root, now),
-            }
+            self.stamp(&back.tree);
         }
         match (&r, ticket) {
             (Err(_), _) => self.go_back(back),
@@ -1347,7 +1366,7 @@ impl Backend for TreeStore {
         let note = Undo::note(self.db.root(), path);
         self.delete(path).ok()?;
         kept.retain(|(p, v)| self.put(p, v).is_ok());
-        stamp_places(&[note], self.db.root_mut(), times::now());
+        self.stamp(&Err(vec![note]));
         if self.config(path) != before {
             self.version += 1;
         }
@@ -1581,13 +1600,15 @@ mod tests {
             }
             let set = |n: usize| (EditKind::Merge, p(&format!("/ports/p{n}/rx")), Some(v("1")));
             let replace = (EditKind::Replace, p("/ports/p1/rx"), Some(v("2")));
+            let above = (EditKind::Merge, p("/ports"), Some(v("p0: {rx: 1}")));
             let create = (EditKind::Merge, p("/ports/new"), Some(v("1")));
             let gone = (EditKind::Remove, p("/ports/new"), None);
-            let cases: [(&str, Vec<Entry>); 4] = [
+            let cases: [(&str, Vec<Entry>); 5] = [
                 ("1 merge", vec![set(0)]),
                 ("2 merges", vec![set(0), set(1)]),
                 ("1 replace", vec![replace]),
                 ("new key", vec![create, gone]),
+                ("merge above", vec![above]),
             ];
             for (name, edit) in cases {
                 let rounds = 50;
@@ -1596,7 +1617,7 @@ mod tests {
                     s.edit(&edit).unwrap();
                 }
                 println!(
-                    "{entries:>7} entries, {name:<9}: {:?}",
+                    "{entries:>7} entries, {name:<11}: {:?}",
                     t.elapsed() / rounds
                 );
             }

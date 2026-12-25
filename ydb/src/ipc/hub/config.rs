@@ -14,7 +14,7 @@ use crate::path::{Path, Seg};
 use crate::schema::{Found, SKind, SchemaSet};
 use crate::yang::Schema as Tag;
 
-fn is_state(schema: &SchemaSet, path: &Path) -> bool {
+pub(super) fn is_state(schema: &SchemaSet, path: &Path) -> bool {
     matches!(
         schema.find(path),
         Some(Found::Node(s) | Found::Entry(s) | Found::Value(s) | Found::Any(s)) if !s.config

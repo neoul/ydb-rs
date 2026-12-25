@@ -92,6 +92,11 @@ impl Hub {
             told.extend(starts.map(|c| self.told(c, OwnerState::First)));
             self.owner_regs.start(&next, &group);
         }
+        // the list of the owners has the active peer of each group
+        let datastores: HashSet<String> = told.iter().map(|t| t.datastore.clone()).collect();
+        for datastore in datastores {
+            self.save_owners(&datastore);
+        }
         told
     }
 

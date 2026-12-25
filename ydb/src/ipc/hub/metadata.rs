@@ -12,7 +12,17 @@ impl Hub {
         let mut modified = Vec::new();
         let place = Path::parse(&path::to_string(path)).ok();
         let node = place.and_then(|p| Some((self.stores[datastore].node_at(&p, nodes)?, p)));
-        if let Some((node, place)) = node {
+        if let Some((mut node, place)) = node {
+            // a sequence is one node: a part of it has the time of the whole
+            let root = self.stores[datastore].tree();
+            let above = (0..place.len()).filter_map(|len| {
+                root.at_path(&Path::from_segments(place.segments()[..len].to_vec()))
+            });
+            if let Some(whole) = above.into_iter().find(|n| n.is_seq()) {
+                let time = whole.modified;
+                node = Node::null();
+                node.modified = time;
+            }
             self.times(datastore, &place, &node, 0, &mut modified);
         }
         NodeMetadata {
