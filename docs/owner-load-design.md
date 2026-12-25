@@ -409,6 +409,11 @@ The cases:
   `owner_lost`. The option does not drop it.
 - The hub writes the list of the owners in its own thread, without `fdatasync`, also with
   the option `persist_thread`. If the write fails, the hub writes a log line and goes on.
+- `restore=after_load` can remove configuration of an owner. If a client changes one entry after
+  the first load of a new owner and before the timer ends, the saved copy has only that entry.
+  Then the hub removes the other entries from the owner. The proposal
+  [storage-peer-design.md](storage-peer-design.md) replaces the saved copy, so nobody corrects
+  this now.
 - The saved copy is not in the list of the datastores that the hub tells a peer, and not
   in the YANG library.
 - The saved copy takes all the configuration at a path that an `edit` changed. If the
