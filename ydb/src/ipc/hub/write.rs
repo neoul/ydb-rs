@@ -1,5 +1,7 @@
 //! Writing: the owner check and the change of the stored content.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::error::ErrorDetail;
 use crate::ipc::message::Fault;
@@ -215,7 +217,11 @@ impl Hub {
             };
             let done = done.map_err(refused)?;
             let applied = Applied::with(&done, follows);
+            let stay = marks_of_lists(s.as_ref(), &done);
             self.notify(out, datastore, done, now);
+            for m in stay {
+                self.notify_stale(out, datastore, &m, now);
+            }
             return Ok(applied);
         };
         // Without a schema, a path without an owner is of each peer. With a schema, the
@@ -258,10 +264,11 @@ impl Hub {
             .edit_owned(list, Some(&guard), before_edit)
             .map_err(refused)?;
         // a subscriber clears its marks below a change, so it hears of the marks that stay
-        let stay: Vec<Vec<String>> = marked(s)
+        let mut stay: Vec<Vec<String>> = marked(s)
             .into_iter()
             .filter(|m| before.contains(m))
             .collect();
+        stay.extend(marks_of_lists(s.as_ref(), &done));
         let applied = Applied::with(&done, follows);
         self.notify(out, datastore, done, now);
         for m in stay {
@@ -269,6 +276,19 @@ impl Hub {
         }
         Ok(applied)
     }
+}
+
+/// The stale marks at the lists of `done` that the hub still has. A subscriber gets such a list
+/// again as a whole, and clears its marks there.
+fn marks_of_lists(s: &dyn Backend, done: &[store::Done]) -> BTreeSet<Vec<String>> {
+    let lists = done
+        .iter()
+        .filter_map(|d| Some(&d.path[..d.list.as_ref()?.len]));
+    let marks = lists.flat_map(|list| {
+        let marks = s.stale_marks(list).into_iter();
+        marks.filter(move |m| starts_with(m, list))
+    });
+    marks.collect()
 }
 
 /// What [`Hub::apply`] did.

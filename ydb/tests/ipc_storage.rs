@@ -711,7 +711,7 @@ fn the_configuration_after_many_changes_comes_back() {
         ("/acl/rule", &["[{id: e, act: q}, {id: a}]"]),
         ("/acl", &["{rule: [{id: d, act: q}]}"]),
         ("/sys/dns", &["[p, q]", "[r]", "[q]"]),
-        ("/sys/dns[.=s]", &["s"]),
+        ("/sys/dns[.=s]", &["s", "''", "t"]),
         ("/sys/dns[0]", &["t", "u"]),
         ("/sys/dns/0", &["v"]),
         ("/acl/rule[id=a]/blob", &["{x: [p, q]}", "{x: [r], y: 1}"]),
@@ -791,6 +791,15 @@ fn the_configuration_after_many_changes_comes_back() {
             let content = |ui: &mut Client| {
                 let all = ui.has(datastore, "/");
                 let names = all.lines().map(|l| l.strip_prefix("d:").unwrap_or(l));
+                // The hub can have a value of `dns` two times. The file has it one time.
+                let mut dns = None;
+                let names = names.filter(|l| {
+                    if !l.starts_with("    - ") {
+                        dns = (*l == "  dns:").then(std::collections::HashSet::new);
+                    }
+                    dns.as_mut()
+                        .is_none_or(|values| values.insert(l.to_string()))
+                });
                 names.collect::<Vec<_>>().join("\n")
             };
             let all = content(&mut ui);

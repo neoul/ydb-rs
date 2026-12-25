@@ -414,21 +414,30 @@ pub(super) fn without_positions(done: Vec<Done>) -> Vec<Done> {
 pub(super) fn position_in(tree: &Node, done: &Done) -> Option<usize> {
     let path = &done.path;
     let node = |len: usize| parsed(&path[..len]).and_then(|at| tree.at_path(&at));
-    (0..path.len()).find(|&len| {
-        let step = &path[len];
-        if step.starts_with('[') && !step.contains('=') {
-            return true;
-        }
-        // The names in a leaf-list are its values. A write at one value can make another
-        // value of it.
-        let leaf_list = |n: &Node| matches!(n.schema(), Some(Tag::LeafList { .. }));
-        let by_name = |n: &Node| {
-            leaf_list(n) && step.starts_with('[') && (done.delete || node(len + 1).is_some())
+    // The names in a leaf-list are its values. A write at one value can make another value of
+    // it, and the hub can have one value two times.
+    let by_name = |n: &Node, len: usize| {
+        let leaf_list = matches!(n.schema(), Some(Tag::LeafList { .. }));
+        let there = node(len + 1).is_some();
+        // a write without a value adds the name, but it makes a value that is there empty
+        let has = |v: &str| n.children().any(|(_, c)| c.as_str() == Some(v));
+        let same = || match done.payload.as_ref().and_then(Value::as_str) {
+            Some("") => !has(""),
+            Some(v) => {
+                let at = parsed(&path[..=len]);
+                let step = at.as_ref().and_then(|at| at.segments().last());
+                matches!(step, Some(Seg::Keys(keys)) if keys[0].1 == v)
+            }
+            None => false,
         };
-        match node(len) {
-            Some(n) => n.kind() == node::Kind::Seq && !by_name(n),
-            // the last value went away, and the list too
-            None => done.delete && step.parse::<usize>().is_ok(),
+        leaf_list && path[len].contains('=') && if done.delete { !there } else { there && same() }
+    };
+    (0..path.len()).find(|&len| match node(len) {
+        Some(n) => n.kind() == node::Kind::Seq && !by_name(n, len),
+        // the last value went away, and the list too
+        None => {
+            let step = path[len].trim_start_matches('[').trim_end_matches(']');
+            done.delete && step.parse::<i64>().is_ok()
         }
     })
 }

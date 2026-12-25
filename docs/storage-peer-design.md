@@ -158,7 +158,8 @@ missing: [{name: ospfd, path: /ospf}]   # not there if nothing is missing
 - With `content: config`, no change has a position. A position has a meaning only in the list as it
   was at that time. So a change at a position (`/dns[0]`, `/a[-1]`) comes as a delete of the list
   and a merge of all of it, as it is after the change. A write that replaces a value of a
-  leaf-list comes in the same way.
+  leaf-list comes in the same way. If the hub still has a stale mark of the list, `stale` comes
+  after the change. In a mapping, `[0]` is the name of a member, so that path stays.
 - With `loads: true`, one `edit` is one change. Each `change` of the edit but the last has
   `more: true`, also a delete. The storage peer takes the change after the last one. So a hub
   that ends between the delete and the merge of a `replace` leaves no half of it in the file.
@@ -255,6 +256,9 @@ Known limits:
 
 - For each change at a position, the hub copies all of the list. In a long list, one edit with many
   positions is slow. The hub makes the copy also if no subscriber has `content: config`.
+- An entry of a sequence without keys must fit in one message, because the hub cannot send it in
+  parts. If it does not fit, the hub closes the connection, and the storage peer saves nothing
+  more of that datastore.
 - If an owner loads and a client changes the same path while the storage peer is away, the value
   of the file wins at that path, and the change of the client is lost.
 - An owner that called `unregister` is away for the storage peer. A change of a client at its path is

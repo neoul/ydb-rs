@@ -958,6 +958,14 @@ mod tests {
                 "!ydb!user-list:n [{n: q}, {n: p}]",
                 "{a: !ydb!user-list:n [{n: z}, {n: q}, {n: p}]}",
             ),
+            // a number is the name of a member in a mapping
+            (
+                "{m: {0: a, 5: b}}",
+                "{m: {0: a}}",
+                "/m[0]",
+                "c",
+                "{m: {0: c, 5: b}}",
+            ),
             // a sequence without keys is one node, and a change is not made two times
             ("{a: 5, o: 1}", "{a: [1]}", "/a", "[7]", "{a: [1, 7], o: 1}"),
             (

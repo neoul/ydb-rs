@@ -311,6 +311,11 @@ pub(crate) fn with_tags(node: &Node, v: &Value) -> Value {
                     })
                     .collect(),
             ),
+            // the entries of a plain sequence have positions
+            None if node.schema().is_none() && node.len() == l.len() => {
+                let entries = node.children().map(|(_, n)| n);
+                Value::List(entries.zip(l).map(|(n, e)| with_tags(n, e)).collect())
+            }
             None => v.clone(),
         },
     };

@@ -456,10 +456,11 @@ fn the_data_that_goes_with_its_owner_has_the_cause_lost() {
 }
 
 fn change(kind: crate::ipc::op::EditKind, path: &str, yaml: &str) -> Change {
+    let limits = crate::ipc::wire::Limits::default().with_tags();
     Change {
         kind,
         path: path.into(),
-        payload: Some(crate::ipc::wire::parse(yaml, &Default::default()).unwrap()),
+        payload: Some(crate::ipc::wire::parse(yaml, &limits).unwrap()),
     }
 }
 
@@ -618,6 +619,67 @@ fn a_subscriber_of_the_configuration_gets_no_position() {
         edits("running", vec![named]),
         ["-/d:extra/hop[.=x]  Request"]
     );
+    // but not if the hub has another one, or if the write makes another value of it
+    edits("running", vec![change(Merge, "/extra/hop", "[x, y]")]);
+    edits("running", vec![change(Merge, "/extra/hop[1]", "x")]);
+    assert_eq!(
+        edits("running", vec![change(Merge, "/extra/hop[.=x]", "z")]),
+        ["-/d:extra/hop  Request", "+/d:extra/hop - z - x Request"]
+    );
+    edits("running", vec![change(Merge, "/extra/hop[0]", "x")]);
+    assert_eq!(
+        edits("running", vec![gone("/extra/hop[.=x]")]),
+        ["-/d:extra/hop  Request", "+/d:extra/hop - x Request"]
+    );
+    // a number is the name of a member in a mapping
+    edits("plain", vec![change(Merge, "/m", "{0: a, 1: b}")]);
+    assert_eq!(
+        edits("plain", vec![change(Merge, "/m[0]", "c")]),
+        ["+/m[0] c Request"]
+    );
+    assert_eq!(edits("plain", vec![gone("/m[0]")]), ["-/m[0]  Request"]);
+}
+
+#[test]
+fn a_list_that_comes_again_keeps_its_tags_and_its_stale_marks() {
+    use crate::ipc::op::EditKind::Merge;
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let (c, _) = s.join("c");
+    let write = |s: &mut Sim, id: u64, path: &str, yaml: &str| {
+        s.ask(
+            ui,
+            Some(id),
+            edit("plain", vec![change(Merge, path, yaml)], false),
+        );
+        s.ack_ok(ui, id);
+    };
+    write(
+        &mut s,
+        1,
+        "/t",
+        "%TAG !ydb! tag:github.com/neoul/ydb-rs/\n---\n[{l: !ydb!list:k [{k: 1, v: 1}]}]",
+    );
+    s.ask(c, Some(1), saves("plain", true));
+    s.ack_ok(c, 1);
+    s.heard(c);
+    write(&mut s, 2, "/t[0]/l[k=1]/v", "2");
+    let raw = format!("{:?}", s.take(c));
+    let raw = raw + &format!("{:?}", s.take(c));
+    assert!(raw.contains("!ydb!list:k"), "{raw}");
+    // the hub still has the mark of the list
+    write(&mut s, 3, "/s", "[1, 2]");
+    let store = s.hub.stores.get_mut("plain").unwrap();
+    store.mark_stale(&["s".to_owned()]);
+    s.heard(c);
+    write(&mut s, 4, "/s[0]", "5");
+    assert_eq!(
+        s.heard(c),
+        ["-/s  Request", "+/s - 5 - 2 Request", "stale /s"]
+    );
+    // a write of all of the list makes it current
+    write(&mut s, 5, "/s", "[3]");
+    assert_eq!(s.heard(c), ["+/s - 3 Request"]);
 }
 
 #[test]
