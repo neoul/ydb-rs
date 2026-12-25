@@ -630,6 +630,10 @@ impl Local {
                     } else {
                         node_of(v)
                     };
+                    // the new value is the whole node, and `put` merges
+                    if d.old.is_some() && node.is_branch() {
+                        copy.delete(&parts);
+                    }
                     copy.db.put(&to_string(&parts), node)?;
                 }
             }

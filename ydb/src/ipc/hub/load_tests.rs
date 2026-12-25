@@ -593,7 +593,6 @@ fn a_load_writes_a_stale_node_again_and_ends_its_mark() {
 
 #[test]
 fn a_load_without_a_schema_can_have_the_names_of_patterns() {
-    // `*` and `**` are names of members, and no path can name them
     for (before, after) in [
         ("{o: 1, acl: {'*': deny, bob: allow}}", "acl: {bob: allow}"),
         (
@@ -608,7 +607,6 @@ fn a_load_without_a_schema_can_have_the_names_of_patterns() {
             "{o: 1, acl: {in: {'*': 1}, x: 1}}",
             "acl: {in: {'*': 2}, x: 1}",
         ),
-        ("{o: 1, acl: {'': 1, x: 1}}", "acl: {'': 2, x: 1}"),
         ("{o: 1, acl: {'[a=b]': 1, x: 1}}", "acl: {x: 1}"),
     ] {
         let (_, content) = heard("plain", "/acl", before, after);
@@ -722,4 +720,40 @@ fn a_program_that_comes_back_with_a_path_above_gives_the_data_of_its_old_path() 
         assert_eq!(s.now_at(ui, "plain", "/if"), Some(v(want)), "{given}");
         assert_eq!(s.hub.away.is_empty(), open, "{given}");
     }
+}
+
+#[test]
+fn a_load_with_a_name_that_no_path_can_have_fails() {
+    for given in ["{'': 1, x: 2}", "{in: {'bob ': 1}}", "{\"a\\tb\": 1}"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        s.put(ui, 1, "plain", "/", "{acl: {x: 1}, o: 1}");
+        s.ack_ok(ui, 1);
+        let (p, asked) = s.loader("p", "plain", "/acl");
+        s.answer_with(p, &asked.0, asked.1, &format!("acl: {given}"));
+        assert_eq!(s.loaded(p).0, Some(Code::BadValue), "{given}");
+        let now = s.now_at(ui, "plain", "/");
+        assert_eq!(now, Some(v("{acl: {x: 1}, o: 1}")), "{given}");
+    }
+}
+
+#[test]
+fn a_load_of_a_list_whose_key_has_a_dot_changes_only_what_differs() {
+    let list = |inner: &str| eth(Some("!ydb!list:vlan.id"), inner);
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let mut before = change(EditKind::Merge, "/", None);
+    before.payload = Some(list("[{vlan.id: 1, x: 1}, {vlan.id: 2}]"));
+    s.ask(ui, Some(1), edit("plain", vec![before], false));
+    s.ack_ok(ui, 1);
+    s.ask(ui, Some(2), watch("plain", "/**", false, true, None));
+    s.ack_ok(ui, 2);
+    let (p, asked) = s.loader("p", "plain", "/if");
+    let after = list("[{vlan.id: 1, x: 2}]");
+    s.send(p, &answer(Some(&asked.0), asked.1, Some(after)));
+    assert_eq!(s.loaded(p).0, None);
+    let (changes, _) = drain(&mut s, ui);
+    let gone = ("/if/eth[vlan.id=2]".to_owned(), true);
+    let new = ("/if/eth[vlan.id=1]/x".to_owned(), false);
+    assert_eq!(changes, [gone, new]);
 }

@@ -470,3 +470,32 @@ fn without_a_schema_a_mapping_that_stays_gives_the_entries_of_its_members() {
     let leaves = deltas(&at, Some(&v("{b: {c: 1}, x: 1}")), Some(&v("{x: 1}")));
     assert_eq!(to_string(&leaves[0].path), "/a/b/c");
 }
+
+#[test]
+fn a_member_with_the_name_of_a_pattern_has_its_own_path() {
+    let at = Path::parse("/acl").unwrap();
+    let (old, new) = (v("{'*': deny, bob: a}"), v("{'*': allow, '**': 1, bob: a}"));
+    let all = plain_deltas(&at, Some(&old), Some(&new));
+    let rows: Vec<Row> = all.into_iter().map(row).collect();
+    let want = [
+        (
+            DeltaOp::Modified,
+            "/acl/\\*".into(),
+            Some(v("deny")),
+            Some(v("allow")),
+        ),
+        (DeltaOp::Created, "/acl/\\**".into(), None, Some(v("1"))),
+    ];
+    assert_eq!(rows, want);
+}
+
+#[test]
+fn an_entry_with_a_control_character_in_its_key_has_its_own_path() {
+    let (e0, odd) = ("{name: e0, id: 1}", "{id: 2, name: \"a\\x7Fb\"}");
+    let list = |all: &str| merge("/ports/port", &format!("[{all}]"));
+    let path = "/d:ports/port[name=\"a\\u007fb\"]".to_owned();
+    let both = format!("{e0}, {odd}");
+    let got = changes(&[list(e0)], &[list(&both)]);
+    assert_eq!(got, [(DeltaOp::Created, path.clone(), None, Some(v(odd)))]);
+    assert_eq!(parse_path(&path).unwrap().len(), 3);
+}

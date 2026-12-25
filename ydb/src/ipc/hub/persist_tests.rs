@@ -173,6 +173,19 @@ fn an_incomplete_last_line_is_cut_off_and_a_bad_line_stops_the_start() {
 }
 
 #[test]
+fn saved_data_with_a_name_that_no_path_can_have_stops_the_start() {
+    let d = Dir::new();
+    let mut s = open(&d, false, false, false);
+    s.edit(&[merge("/a", "{bob: 1}")]).unwrap();
+    drop(s);
+    let good = d.file("log");
+    assert!(good.contains("bob"));
+    std::fs::write(d.0.join("log"), good.replace("bob", "'bob '")).unwrap();
+    let e = TreeStore::new("s").open_saved(&d.0, false, false);
+    assert!(e.unwrap_err().contains("bob "));
+}
+
+#[test]
 fn a_directory_has_one_user_and_the_schema_must_accept_the_data() {
     let d = Dir::new();
     let mut s = open(&d, false, false, false);

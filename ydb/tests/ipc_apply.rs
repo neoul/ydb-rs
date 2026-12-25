@@ -845,3 +845,59 @@ fn without_a_schema_a_member_name_with_a_colon_is_whole_in_the_trees() {
     assert_eq!(tree(0, true), Some(json("a: {other: 1, b: {\"x:y\": 1}}")));
     assert_eq!(tree(1, false), Some(json("a: {other: 1, b: {\"x:y\": 1}}")));
 }
+
+#[test]
+fn a_member_with_an_odd_name_is_in_the_trees_with_the_other_members() {
+    for name in ["*", "**", "+", "a/b"] {
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let addr = format!("unix-abstract://ydb-apply-odd-{}-{n}", std::process::id());
+        let hub = Hub::at(&addr, HubOptions::default());
+        let mut ui = hub.peer("ui");
+        let acl = |value: &str| format!("{{acl: {{'{name}': {value}, bob: 1, sub: {{x: 1}}}}}}");
+        ui.merge("main", "/", &acl("1"), false).unwrap();
+        let ok = |_: &IncomingChange| Ok(());
+        let owner = Owner::start_in(&addr, "o", "main", &["/acl"], &[], 0, Duration::ZERO, ok);
+        ui.merge("main", "/acl", &format!("'{name}': 2"), false)
+            .unwrap();
+        // the member goes, and it comes again
+        let rest = "{bob: 1, sub: {x: 1}}";
+        ui.edit("main", &[Edit::replace("/acl", rest)], false)
+            .unwrap();
+        ui.merge("main", "/", &acl("3"), false).unwrap();
+        let without = format!("{{acl: {rest}}}");
+        let want = [
+            (acl("1"), acl("2")),
+            (acl("2"), without.clone()),
+            (without, acl("3")),
+        ];
+        for (got, (old, new)) in owner.wait_for(3).iter().zip(want) {
+            let trees = got.2.as_ref().unwrap();
+            assert_eq!(trees.old.as_deref().map(json), Some(json(&old)), "`{name}`");
+            assert_eq!(trees.new.as_deref().map(json), Some(json(&new)), "`{name}`");
+        }
+    }
+}
+
+#[test]
+fn a_node_that_changes_as_a_whole_is_whole_in_the_trees() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let addr = format!("unix-abstract://ydb-apply-whole-{}-{n}", std::process::id());
+    let hub = Hub::at(&addr, HubOptions::default());
+    let mut ui = hub.peer("ui");
+    let values = ["[1, 2]", "[1]", "{x: 1, y: 2}", "[3]", "5", "{x: 1}"];
+    ui.merge("main", "/a", &format!("{{o: 1, b: {}}}", values[0]), false)
+        .unwrap();
+    let ok = |_: &IncomingChange| Ok(());
+    let owner = Owner::start_in(&addr, "o", "main", &["/a"], &[], 0, Duration::ZERO, ok);
+    for value in &values[1..] {
+        ui.edit("main", &[Edit::replace("/a/b", value)], false)
+            .unwrap();
+    }
+    let seen = owner.wait_for(values.len() - 1);
+    for (got, pair) in seen.iter().zip(values.windows(2)) {
+        let trees = got.2.as_ref().unwrap();
+        let want = |b: &str| Some(json(&format!("a: {{o: 1, b: {b}}}")));
+        assert_eq!(trees.old.as_deref().map(json), want(pair[0]), "{pair:?}");
+        assert_eq!(trees.new.as_deref().map(json), want(pair[1]), "{pair:?}");
+    }
+}

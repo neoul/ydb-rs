@@ -2107,3 +2107,205 @@ fn the_time_of_a_change_of_a_large_datastore() {
     let each = start.elapsed() / u32::try_from(CHANGES).unwrap();
     println!("{PORTS} ports, {OWNERS} owners: {each:?} for one change");
 }
+
+#[test]
+fn an_owner_gets_the_path_of_a_member_with_the_name_of_a_pattern() {
+    for path in ["/acl", "/acl/*"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        s.put(
+            ui,
+            1,
+            "plain",
+            "/",
+            "{o: 1, acl: {'*': deny, bob: allow, a/b: 1}}",
+        );
+        s.ack_ok(ui, 1);
+        let (a, _) = s.join("a");
+        s.ask(a, Some(1), owner(7, "plain", path, APPLY));
+        s.ack_owner(a, 1);
+        for (id, at, yaml) in [(2, "/acl", "{'*': allow}"), (3, "/acl/\\*", "deny")] {
+            let was = if id == 2 { "deny" } else { "allow" };
+            let now = if id == 2 { "allow" } else { "deny" };
+            s.put(ui, id, "plain", at, yaml);
+            let asked = s.asked_to(a, "apply");
+            let want = (
+                DeltaOp::Modified,
+                "/acl/\\*".to_owned(),
+                Some(v(was)),
+                Some(v(now)),
+            );
+            assert_eq!(asked.entries(), vec![want], "{path} {at}");
+            s.says(a, &asked, Ok(()));
+            s.ack_ok(ui, id);
+        }
+        assert_eq!(s.now_at(ui, "plain", "/acl/\\*"), Some(v("deny")));
+        s.put(ui, 4, "plain", "/acl", "{a/b: 2}");
+        let asked = s.asked_to(a, "apply");
+        let want = (
+            DeltaOp::Modified,
+            "/acl/a\\/b".to_owned(),
+            Some(v("1")),
+            Some(v("2")),
+        );
+        assert_eq!(asked.entries(), vec![want], "{path}");
+    }
+}
+
+#[test]
+fn a_commit_of_an_entry_with_a_control_character_in_its_key_keeps_the_other_data() {
+    let (mut s, ui) = base();
+    let (e0, odd) = ("{name: e0}", "{name: \"a\\x7Fb\"}");
+    s.put(ui, 2, "running", "/ports", &format!("port: [{e0}, {odd}]"));
+    s.ack_ok(ui, 2);
+    // the candidate loses the entry, then gets it again
+    for (id, all) in [(3, format!("[{e0}]")), (5, format!("[{odd}, {e0}]"))] {
+        let port = format!("port: {all}");
+        let change = change(EditKind::Replace, "/ports", Some(&port));
+        s.ask(ui, Some(id), edit("candidate", vec![change], false));
+        s.ack_ok(ui, id);
+        let commit = Operation::Commit {
+            datastore: "candidate".into(),
+            timeout_ms: None,
+        };
+        s.ask(ui, Some(id + 1), commit);
+        s.ack_ok(ui, id + 1);
+        assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
+        assert_eq!(s.now_at(ui, "running", "/ports/port"), Some(v(&all)));
+    }
+}
+
+#[test]
+fn a_pattern_matches_an_entry_with_a_control_character_in_its_key() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/ports/port[name=*]", APPLY, 0);
+    let odd = "{name: \"a\\x7Fb\"}";
+    s.put(ui, 2, "running", "/ports", &format!("port: [{odd}]"));
+    let asked = s.asked_to(a, "apply");
+    let path = "/d:ports/port[name=\"a\\u007fb\"]".to_owned();
+    let want = (DeltaOp::Created, path.clone(), None, Some(v(odd)));
+    assert_eq!(asked.entries(), [want]);
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+    assert_eq!(s.now_at(ui, "running", &path), Some(v(odd)));
+}
+
+#[test]
+fn an_edit_with_a_name_that_no_path_can_have_is_refused() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let before = "{acl: {x: 1}}";
+    s.put(ui, 1, "plain", "/", before);
+    s.ack_ok(ui, 1);
+    let mut id = 1;
+    for kind in [EditKind::Merge, EditKind::Replace, EditKind::Create] {
+        for value in [
+            "{'': 1}",
+            "{'bob ': 1}",
+            "{\"a\\tb\": 1}",
+            "{in: {'': 1}}",
+            "[{'': 1}]",
+        ] {
+            id += 1;
+            let good = change(EditKind::Merge, "/acl/x", Some("2"));
+            let list = vec![good, change(kind, "/new", Some(value))];
+            s.ask(ui, Some(id), edit("plain", list, false));
+            assert_eq!(s.ack_err(ui, id), Code::BadValue, "{kind:?} {value}");
+        }
+    }
+    // an entry of a list with a tag
+    id += 1;
+    let mut tagged = change(EditKind::Merge, "/new", None);
+    let entries = Box::new(v("[{k: 1, '': 1}]"));
+    tagged.payload = Some(Value::Tagged("!ydb!list:k".into(), entries));
+    s.ask(ui, Some(id), edit("plain", vec![tagged], false));
+    assert_eq!(s.ack_err(ui, id), Code::BadValue);
+    for path in ["/acl/bob ", "/bob /x", "/acl/", "//x"] {
+        id += 1;
+        s.put(ui, id, "plain", path, "1");
+        assert_eq!(s.ack_err(ui, id), Code::BadValue, "`{path}`");
+    }
+    assert_eq!(s.now_at(ui, "plain", "/"), Some(v(before)));
+    // a path can have each other name
+    let odd = "{acl: {' a b': 1, '*': 1, '[k=1]': 1, a/b: 1, x: 1, 'x=y': 1}}";
+    s.put(ui, 100, "plain", "/", odd);
+    s.ack_ok(ui, 100);
+    assert_eq!(s.now_at(ui, "plain", "/"), Some(v(odd)));
+}
+
+#[test]
+fn a_key_value_in_a_list_that_is_a_mapping_can_have_each_character() {
+    let (mut s, ui) = base();
+    let want = v("[{id: 1, name: 'e0 '}]");
+    s.put(ui, 2, "running", "/ports", "port: {'e0 ': {id: 1}}");
+    s.ack_ok(ui, 2);
+    assert_eq!(s.now_at(ui, "running", "/ports/port"), Some(want.clone()));
+    // without a schema, the tag tells the list: in the value, or in the datastore
+    let tagged = |inner: &str| Value::Tagged("!ydb!list:name".into(), Box::new(v(inner)));
+    let mut first = change(EditKind::Merge, "/port", None);
+    first.payload = Some(tagged("{'e0 ': {id: 2}}"));
+    let next = change(EditKind::Merge, "/", Some("port: {'e0 ': {id: 1}}"));
+    s.ask(ui, Some(3), edit("plain", vec![first, next], false));
+    s.ack_ok(ui, 3);
+    let at = "/port[name=\"e0 \"]/id";
+    assert_eq!(s.now_at(ui, "plain", at), Some(v("1")));
+    // the members of an entry are names
+    for (id, datastore, path) in [(4, "plain", "/"), (5, "plain", "/port")] {
+        let entry = "{'e1': {'': 1}}";
+        let value = if path == "/" {
+            format!("port: {entry}")
+        } else {
+            entry.into()
+        };
+        s.put(ui, id, datastore, path, &value);
+        assert_eq!(s.ack_err(ui, id), Code::BadValue, "{path}");
+    }
+}
+
+#[test]
+fn a_list_can_have_a_key_with_a_dot_in_its_name_and_no_key_that_no_path_can_have() {
+    let list = |key: &str, inner: &str| {
+        let mut e = change(EditKind::Merge, "/acl", None);
+        e.payload = Some(Value::Tagged(
+            format!("!ydb!list:{key}"),
+            Box::new(v(inner)),
+        ));
+        e
+    };
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let entries = "[{vlan.id: 1, x: 1}, {vlan.id: 2}]";
+    s.ask(
+        ui,
+        Some(1),
+        edit("plain", vec![list("vlan.id", entries)], false),
+    );
+    s.ack_ok(ui, 1);
+    let (a, _) = s.join("a");
+    s.ask(a, Some(1), owner(7, "plain", "/acl", APPLY));
+    s.ack_owner(a, 1);
+    s.ask(
+        ui,
+        Some(2),
+        edit(
+            "plain",
+            vec![change(EditKind::Delete, "/acl[vlan.id=2]", None)],
+            false,
+        ),
+    );
+    let asked = s.asked_to(a, "apply");
+    let paths: Vec<String> = asked.entries().into_iter().map(|e| e.1).collect();
+    assert_eq!(paths, ["/acl[vlan.id=2]"]);
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+    assert_eq!(
+        s.now_at(ui, "plain", "/acl"),
+        Some(v("[{vlan.id: 1, x: 1}]"))
+    );
+    for (id, key) in [(3, "1"), (4, "."), (5, "k;1"), (6, "a=b")] {
+        let mut e = list(key, "[]");
+        e.path = "/other".into();
+        s.ask(ui, Some(id), edit("plain", vec![e], false));
+        assert_eq!(s.ack_err(ui, id), Code::BadValue, "`{key}`");
+    }
+}

@@ -5,7 +5,9 @@
 //! their levels are equal by [`same`], not by their text.
 
 use crate::names::local_name;
-use crate::path::{Expr, Step};
+use std::borrow::Cow;
+
+use crate::path::{Expr, Path, Seg as Member, Step};
 
 /// A segment of a pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +82,9 @@ fn segments(s: &str) -> Result<Vec<String>, String> {
         if name.is_empty() {
             return Err(format!("`{s}` has an empty segment"));
         }
+        if name.ends_with(char::is_whitespace) {
+            return Err(format!("`{s}`: the name `{name}` has a space at its end"));
+        }
         segs.push(name.to_owned());
         if !pred.is_empty() {
             predicate(pred).ok_or_else(|| format!("`{s}`: `{pred}` is not a predicate"))?;
@@ -116,24 +121,42 @@ fn entry_id(seg: &str) -> Option<String> {
     }
 }
 
+/// The name that a level says: without the `\\` of an escape. A predicate stays as it is.
+fn name_of(level: &str) -> Cow<'_, str> {
+    if level.starts_with('[') || !level.contains('\\') {
+        return Cow::Borrowed(level);
+    }
+    let mut name = String::new();
+    let mut chars = level.chars();
+    while let Some(c) = chars.next() {
+        name.push(match c {
+            '\\' => chars.next().unwrap_or(c),
+            c => c,
+        });
+    }
+    Cow::Owned(name)
+}
+
 /// True if two levels of a path name the same node: `[name=e0]` is `e0`, and a name
 /// without its module is the name with it (RFC 7951 §4).
 pub(crate) fn same(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    match (entry_id(a), entry_id(b)) {
+    let (x, y) = (entry_id(a), entry_id(b));
+    let (a, b) = (&*name_of(a), &*name_of(b));
+    match (x, y) {
         (Some(x), Some(y)) => x == y,
         (Some(x), None) => x == b,
         (None, Some(y)) => a == y,
-        (None, None) => local_name(a) == Some(b) || local_name(b) == Some(a),
+        (None, None) => a == b || local_name(a) == Some(b) || local_name(b) == Some(a),
     }
 }
 
 /// A key for a map of levels: two levels that are the same by [`same`] have the same
 /// key. Two levels with the same key can be different, so compare them with `same` too.
 pub(crate) fn bucket(level: &str) -> String {
-    let text = entry_id(level).unwrap_or_else(|| level.to_owned());
+    let text = entry_id(level).unwrap_or_else(|| name_of(level).into_owned());
     local_name(&text).unwrap_or(&text).to_owned()
 }
 
@@ -188,6 +211,34 @@ pub(crate) fn parse_pattern(s: &str) -> Result<Vec<Seg>, String> {
         }
     }
     Ok(pattern)
+}
+
+/// If a path can have the name `name`. The hub refuses data with another name, so a path can
+/// name each node of a datastore (docs/ipc-design.md).
+pub(crate) fn is_name(name: &str) -> bool {
+    // the text of a path loses the space at its end
+    let end = name.chars().last();
+    end.is_some_and(|c| !c.is_whitespace()) && !name.chars().any(char::is_control)
+}
+
+/// If a predicate of a path can have the key name `name`.
+pub(crate) fn is_key(name: &str) -> bool {
+    let read = predicate(&format!("[{name}=x]"));
+    // `[.=x]` is a value of a leaf-list
+    name != "." && read == Some(Step::Keys(vec![(name.to_owned(), Some("x".into()))]))
+}
+
+/// The levels of `at`, a node of a datastore: those of [`parse_path`] for its text.
+pub(crate) fn levels_of(at: &Path) -> Vec<String> {
+    at.segments().iter().map(level_of).collect()
+}
+
+/// The level of one step of a path: `[name=e0]` for an entry, else the name with its escapes.
+pub(crate) fn level_of(step: &Member) -> String {
+    // a predicate is not the first step of a path
+    let text = Path::root().join("x").join(step.clone()).to_slash();
+    let level = &text["/x".len()..];
+    level.strip_prefix('/').unwrap_or(level).to_owned()
 }
 
 /// The text of a path.
@@ -279,6 +330,64 @@ mod tests {
         }
         assert_eq!(to_string(&p("/a/b")), "/a/b");
         assert_eq!(to_string(&[]), "/");
+    }
+
+    #[test]
+    fn an_escape_in_a_level_is_not_a_part_of_the_name() {
+        for (a, b) in [
+            ("/a/x=y", "/a/x\\=y"),
+            ("/a/l[k=x/y]", "/a/l/x\\/y"),
+            ("/m:a/\\*", "/a/\\*"),
+        ] {
+            assert!(same_path(&p(a), &p(b)), "{a} {b}");
+            let buckets = |t: &str| p(t).iter().map(|l| bucket(l)).collect::<Vec<_>>();
+            assert_eq!(buckets(a), buckets(b));
+        }
+        assert!(!same_path(&p("/a/\\*"), &p("/a/x")));
+        // an escape makes a name of a wildcard
+        assert_eq!(parse_pattern("/a/\\*").unwrap()[1], Seg::Lit("\\*".into()));
+        assert_eq!(parse_pattern("/a/*").unwrap()[1], Seg::One);
+    }
+
+    #[test]
+    fn a_key_name_is_an_identifier() {
+        for good in ["k", "vlan.id", "a-b_c", "d:e", "_x.", "a..b"] {
+            assert!(is_key(good), "{good}");
+            let at = Path::root()
+                .join("a")
+                .join(Member::Keys(vec![(good.into(), "1".into())]));
+            assert_eq!(parse_path(&at.to_slash()), Ok(levels_of(&at)));
+        }
+        for bad in [
+            "", ".", ".a", "1", "-", "a b", "a=b", "a]", "a,b", "a/b", "*",
+        ] {
+            assert!(!is_key(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_node_has_the_levels_of_its_path() {
+        assert_eq!(levels_of(&Path::root()), Vec::<String>::new());
+        // each name of up to two characters
+        let odd = "*+/\\[]=.'\",:0ab \t\n\u{7}\u{7f}\u{a0}é";
+        let one = odd.chars().map(String::from);
+        let two = one
+            .clone()
+            .flat_map(|a| odd.chars().map(move |b| format!("{a}{b}")));
+        for name in one.chain(two).chain([String::new()]) {
+            let a = Path::root().join("a");
+            let entry = a.join(Member::Keys(vec![("k".into(), name.clone())]));
+            assert_eq!(parse_path(&entry.to_slash()), Ok(levels_of(&entry)));
+            let member = a.join(Member::Key(name.clone()));
+            let read = parse_path(&member.to_slash());
+            assert_eq!(is_name(&name), read.is_ok(), "{name:?} {read:?}");
+            if is_name(&name) {
+                let levels = levels_of(&member);
+                assert_eq!(name_of(&levels[1]), name);
+                assert_eq!(Path::parse(&to_string(&levels)).unwrap(), member);
+                assert_eq!(read, Ok(levels));
+            }
+        }
     }
 
     #[test]

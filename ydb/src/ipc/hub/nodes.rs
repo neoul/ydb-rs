@@ -1,7 +1,7 @@
 //! The nodes of a content that a path of an owner names (docs/register-design.md, "The
 //! paths of an owner that examines or applies").
 
-use super::path::{same, to_string, Seg as Pat};
+use super::path::{level_of, same, to_string, Seg as Pat};
 use super::tags::entry_step;
 use crate::ipc::wire::Value;
 use crate::node::Node;
@@ -20,11 +20,7 @@ fn entry_level(schema: &SchemaSet, levels: &[String], entry: &Value, i: usize) -
         SKind::LeafList { .. } => Seg::Keys(vec![(".".into(), entry.as_str()?.to_owned())]),
         _ => return None,
     };
-    let text = Path::root()
-        .join(Seg::Key("x".into()))
-        .join(step)
-        .to_slash();
-    text.strip_prefix("/x").map(str::to_owned)
+    Some(level_of(&step))
 }
 
 fn walk(
@@ -87,12 +83,13 @@ pub(super) fn plain_matched(content: &Value, pattern: &[Pat]) -> Vec<Vec<String>
             return;
         };
         for (name, below) in members {
+            let level = level_of(&Seg::Key(name.clone()));
             let fits = match step {
-                Pat::Lit(l) => same(l, name),
+                Pat::Lit(l) => same(l, &level),
                 _ => true,
             };
             if fits {
-                levels.push(name.clone());
+                levels.push(level);
                 walk(below, rest, levels, found);
                 levels.pop();
             }
@@ -101,18 +98,6 @@ pub(super) fn plain_matched(content: &Value, pattern: &[Pat]) -> Vec<Vec<String>
     let mut found = Vec::new();
     walk(content, pattern, &mut Vec::new(), &mut found);
     found
-}
-
-/// The level of a step of a path: `[name=e0]` for an entry, else the name.
-fn level(step: Seg) -> String {
-    if let Seg::Key(name) = step {
-        return name;
-    }
-    let text = Path::root()
-        .join(Seg::Key("x".into()))
-        .join(step)
-        .to_slash();
-    text.strip_prefix("/x").map_or(text.clone(), str::to_owned)
 }
 
 /// The members of `node`, which is at `levels`, each with its level. With `only`, the
@@ -134,9 +119,13 @@ fn members<'n>(
         }
         if let Some(Seg::Key(_)) = only {
             let one = node.entry_at(only?);
-            return Some(one.map(|(_, seg, n)| (level(seg), n)).into_iter().collect());
+            return Some(
+                one.map(|(_, seg, n)| (level_of(&seg), n))
+                    .into_iter()
+                    .collect(),
+            );
         }
-        let all = node.children().map(|(k, n)| (level(k.to_seg()), n));
+        let all = node.children().map(|(k, n)| (level_of(&k.to_seg()), n));
         return Some(all.collect());
     }
     if !node.is_branch() {
@@ -177,19 +166,19 @@ fn members<'n>(
                 }
             };
             if let Some((i, _, entry)) = only.and_then(|seg| node.entry_at(seg)) {
-                return Some(vec![(level(step(entry, i)), entry)]);
+                return Some(vec![(level_of(&step(entry, i)), entry)]);
             }
             if only.is_some_and(|seg| matches!(seg, Seg::Keys(_))) && list {
                 // the list has no entry with these keys
                 return Some(Vec::new());
             }
             let all = node.children().enumerate();
-            Some(all.map(|(i, (_, e))| (level(step(e, i)), e)).collect())
+            Some(all.map(|(i, (_, e))| (level_of(&step(e, i)), e)).collect())
         }
         (None, Some(SKind::LeafList { .. })) => {
             let value = |n: &'n Node| {
                 let step = Seg::Keys(vec![(".".into(), n.as_str()?.to_owned())]);
-                Some((level(step), n))
+                Some((level_of(&step), n))
             };
             node.children().map(|(_, n)| value(n)).collect()
         }

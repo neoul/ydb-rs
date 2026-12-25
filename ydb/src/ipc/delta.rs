@@ -137,10 +137,6 @@ struct Walk {
 }
 
 impl Walk {
-    fn hub_path(at: &Path) -> Vec<String> {
-        path::parse_path(&at.to_slash()).unwrap_or_default()
-    }
-
     /// A node that is only before (`old`) or only after (`new`).
     fn alone(&mut self, at: &Path, value: &Value, created: bool) {
         // Without a schema, a mapping is a node: one that comes or goes is one entry, with
@@ -163,7 +159,7 @@ impl Walk {
 
     /// One entry for a node that is only before or only after.
     fn one(&mut self, at: &Path, value: &Value, created: bool) {
-        let path = Self::hub_path(at);
+        let path = path::levels_of(at);
         let value = plain(value).clone();
         if created {
             self.written.push(Delta {
@@ -191,7 +187,7 @@ impl Walk {
         let Some((was, now)) = inside(old).zip(inside(new)) else {
             self.written.push(Delta {
                 op: DeltaOp::Modified,
-                path: Self::hub_path(at),
+                path: path::levels_of(at),
                 old: Some(plain(old).clone()),
                 new: Some(plain(new).clone()),
             });
