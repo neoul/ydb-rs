@@ -171,10 +171,13 @@ impl Hub {
             }
             _ => Some((path.to_vec(), tagged.clone())),
         };
+        let mut before = None;
         let config = config.map(|(at, value)| {
             let (at, value) = match (store.schema(), value) {
                 (Some(schema), Some(v)) => {
-                    let (at, v) = config::from_ordered_list(schema, at, v);
+                    let tree = store.tree();
+                    let (gone, at, v) = config::from_ordered_list(schema, tree, at, v);
+                    before = gone.map(|g| self.shown(datastore, &g));
                     (at, Some(v))
                 }
                 (_, value) => (at, value),
@@ -197,16 +200,19 @@ impl Hub {
                 true => self.cause,
                 false => Cause::Request,
             };
-            all.push(Notified {
+            let notified = |path, delete, payload| Notified {
                 conn: t.conn,
                 sub: t.id,
                 loads: t.loads,
-                path: shown,
+                path,
                 delete,
                 payload,
                 cause,
                 more: false,
-            });
+            };
+            let gone = before.iter().filter(|_| t.config_only);
+            all.extend(gone.map(|g| notified(g.clone(), true, None)));
+            all.push(notified(shown, delete, payload));
         }
     }
 

@@ -377,32 +377,50 @@ pub(super) fn of_change(
 }
 
 /// The change of `value` at `path`, from the first list on the way that a user orders. The tag
-/// of the list tells the order, and a value at an entry does not have it.
+/// of the list tells the order, and a value at an entry does not have it. `tree` is the
+/// content after the change.
+///
+/// A position in a leaf-list has no meaning without the list, and a write at one value can make
+/// another value of it. Then the value has all of the leaf-list, and the first member of the result is the leaf-list, which goes away before.
 pub(super) fn from_ordered_list(
     schema: &SchemaSet,
+    tree: &Node,
     path: Vec<String>,
     value: Value,
-) -> (Vec<String>, Value) {
+) -> (Option<Vec<String>>, Vec<String>, Value) {
     // in the one form, the step of a list entry has the names of its keys
     let Some(at) = canon::one_form(schema, &path).and_then(|p| parsed(&p)) else {
-        return (path, value);
+        return (None, path, value);
     };
     let segments = at.segments();
     let prefix = |len: usize| Path::from_segments(segments[..len].iter().cloned());
-    let ordered = |len: &usize| match schema.find(&prefix(*len)) {
-        Some(Found::Node(n)) => match n.kind {
-            SKind::List { user_ordered, .. } | SKind::LeafList { user_ordered, .. } => user_ordered,
-            _ => false,
-        },
+    let kind = |len: usize| match schema.find(&prefix(len)) {
+        Some(Found::Node(n)) => Some(&n.kind),
+        _ => None,
+    };
+    let ordered = |len: &usize| match kind(*len) {
+        Some(SKind::List { user_ordered, .. } | SKind::LeafList { user_ordered, .. }) => {
+            *user_ordered
+        }
         _ => false,
     };
     let Some(list) = (1..segments.len()).find(ordered) else {
-        return (path, value);
+        return (None, path, value);
     };
-    if segments[list..].iter().any(|s| matches!(s, Seg::Index(_))) {
-        // the position tells what the value replaces
-        return (path, value);
-    }
+    let last = segments.len() - 1;
+    let step = &segments[last];
+    let by_value = |all: &Node| matches!(step, Seg::Keys(_)) && all.child(step).is_some();
+    let leaf_list = matches!(kind(last), Some(SKind::LeafList { .. }));
+    let whole = tree.at_path(&prefix(last));
+    let whole = whole.filter(|all| leaf_list && !by_value(all));
+    let (gone, segments, value) = match whole {
+        Some(node) => (
+            Some(levels_of(&prefix(last))),
+            &segments[..last],
+            value_of(node),
+        ),
+        None => (None, segments, value),
+    };
     let below = |value: Value, seg: &Seg| match (seg, value) {
         (Seg::Keys(keys), _) if matches!(&keys[..], [(name, _)] if name == ".") => {
             Value::List(vec![Value::Scalar(keys[0].1.clone())])
@@ -420,7 +438,7 @@ pub(super) fn from_ordered_list(
         (_, value) => Value::Map(vec![(seg.as_key().into_owned(), value)]),
     };
     let value = segments[list..].iter().rev().fold(value, below);
-    (levels_of(&prefix(list)), value)
+    (gone, levels_of(&prefix(list)), value)
 }
 
 /// The configuration in `value`, which was written at `at`. `node` is the node there now.

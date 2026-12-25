@@ -558,8 +558,22 @@ fn each_form_of_a_path_in_an_ordered_list_gives_the_same_entry() {
         write("/extra/hop[.=v]", "''"),
         ["+/d:extra/hop - v Request"]
     );
-    // a position replaces a value, so the path keeps it
-    assert_eq!(write("/extra/hop[0]", "w"), ["+/d:extra/hop[0] w Request"]);
+    // a position replaces a value: the whole leaf-list comes, and its tag tells the order
+    write("/extra/hop", "[x]");
+    let whole = |value: &str| {
+        let new = format!("+/d:extra/hop {value} Request");
+        ["-/d:extra/hop  Request".to_owned(), new]
+    };
+    assert_eq!(write("/extra/hop[1]", "w"), whole("- v - w"));
+    assert_eq!(write("/extra/hop/0", "u"), whole("- u - w"));
+    // a write at a value makes another value of it
+    assert_eq!(write("/extra/hop[.=u]", "o"), whole("- o - w"));
+    // also below an entry of another list
+    let new = "+/d:if/eth - name: e9   via:     - q Request";
+    assert_eq!(
+        write("/if/eth[name=e9]/via[0]", "q"),
+        ["-/d:if/eth[name=e9]/via  Request", new]
+    );
 }
 
 #[test]

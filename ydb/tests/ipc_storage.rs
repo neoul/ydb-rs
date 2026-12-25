@@ -700,3 +700,103 @@ fn a_configuration_above_the_size_of_a_message_is_told() {
     let told: Vec<_> = told.iter().filter(|t| t.contains("max_frame")).collect();
     assert_eq!(told.len(), 1, "{told:?}");
 }
+
+#[test]
+fn the_configuration_after_many_changes_comes_back() {
+    let running: &[(&str, &[&str])] = &[
+        ("/acl/rule[id=b]/act", &["x", "y"]),
+        ("/acl/rule/a/act", &["x", "y"]),
+        ("/acl/rule[id=c]", &["''", "{act: z}"]),
+        ("/acl/rule", &["[{id: e, act: q}, {id: a}]"]),
+        ("/acl", &["{rule: [{id: d, act: q}]}"]),
+        ("/sys/dns", &["[p, q]", "[r]", "[q]"]),
+        ("/sys/dns[.=s]", &["''"]),
+        ("/sys/dns[0]", &["t", "u"]),
+        ("/sys/dns/0", &["v"]),
+        ("/sys", &["{host: h, dns: [w]}"]),
+        ("/opt", &["{}", "{a: b}"]),
+        ("/if/port[name=e0]/mtu", &["1", "2"]),
+        ("/", &["{vlan: {id: [{vid: 3, text: t}]}, sys: {host: i}}"]),
+    ];
+    let plain: &[(&str, &[&str])] = &[
+        ("/a", &["{x: 1}", "[1, 2]", "[{b: 1}]", "7"]),
+        ("/a/x", &["1", "{y: [1]}"]),
+        ("/a[0]", &["5", "{b: 2}"]),
+        ("/a/1", &["6"]),
+        ("/a[0]/b", &["7"]),
+        ("/l", &["!ydb!user-list:k [{k: b}, {k: a, v: [1]}]"]),
+        ("/l[k=c]/v", &["[2]", "3"]),
+        ("/m[k=c]/v", &["1", "[{d: 1}]"]),
+        ("/", &["{a: [9], n: {o: {}}}", "{l: 1}"]),
+    ];
+    for (datastore, places) in [("running", running), ("plain", plain)] {
+        for seed in 1..=24u64 {
+            let mut state = seed;
+            let mut pick = |n: usize| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (state >> 33) as usize % n
+            };
+            let at = Place::new();
+            let hub = at.hub(|_| {});
+            let (store, _) = at.store(datastore);
+            let mut ui = at.client();
+            ui.puts(
+                datastore,
+                "/",
+                if datastore == "running" {
+                    "{sys: {host: a}}"
+                } else {
+                    "{n: 1}"
+                },
+            );
+            let mut done = Vec::new();
+            for _ in 0..80 {
+                let (path, values) = places[pick(places.len())];
+                let value = values[pick(values.len())];
+                let result = match pick(6) {
+                    0 | 1 if path != "/" => ui.0.remove(datastore, path),
+                    2 if path != "/" => {
+                        let new = ydb::Edit::replace(path, value);
+                        ui.0.edit(datastore, &[new], false)
+                    }
+                    _ => ui.0.merge(datastore, path, value, false),
+                };
+                done.push((path, value, result.is_ok()));
+            }
+            assert!(done.iter().filter(|d| d.2).count() > 30, "{done:?}");
+            ui.0.merge(
+                datastore,
+                "/",
+                if datastore == "running" {
+                    "{sys: {host: end}}"
+                } else {
+                    "{end: 1}"
+                },
+                false,
+            )
+            .unwrap();
+            // a name with its module and one without it are the same name
+            let content = |ui: &mut Client| {
+                let all = ui.has(datastore, "/");
+                let names = all.lines().map(|l| l.strip_prefix("d:").unwrap_or(l));
+                names.collect::<Vec<_>>().join("\n")
+            };
+            let all = content(&mut ui);
+            at.saves(|t| t.contains("end"));
+            drop((store, ui, hub));
+            let _hub = at.hub(|_| {});
+            let (_store, told) = at.store(datastore);
+            let mut ui = at.client();
+            let last = if datastore == "running" {
+                ("/sys/host", "end")
+            } else {
+                ("/end", "1")
+            };
+            ui.sees(datastore, last.0, last.1);
+            assert_eq!(content(&mut ui), all, "{seed} {done:?}");
+            assert_eq!(*told.lock().unwrap(), Vec::<String>::new());
+        }
+    }
+}

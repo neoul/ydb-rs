@@ -32,6 +32,7 @@ const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
       leaf name { type string; }
       leaf mtu { type uint16; }
       container stats { config false; leaf rx { type uint32; } leaf tx { type uint32; } }
+      leaf-list via { type string; }
     }
     list port { key name;
       leaf name { type string; }
