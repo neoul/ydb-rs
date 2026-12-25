@@ -806,6 +806,9 @@ impl Ydb {
     /// The paths that a write of `node` at `expr` changes.
     fn targets(&self, expr: &Expr, node: &Node) -> Result<Vec<Path>> {
         let mut targets = resolve_for_write(&self.root, expr)?;
+        if node.is_delete_marker() {
+            return Ok(targets);
+        }
         let named = |s: &Step| matches!(s, Step::Keys(kv) if kv.iter().any(|(k, _)| k == "."));
         let empty = node.is_scalar() && node.is_empty() && node.meta.is_none();
         if empty && expr.steps.last().is_some_and(named) {
@@ -840,6 +843,21 @@ impl Ydb {
             ))),
             _ => Ok(()),
         }
+    }
+
+    /// Remove the metadata annotations of the nodes at `path`.
+    pub(crate) fn drop_metadata(&mut self, path: &str) -> Result<()> {
+        let paths = resolve_for_write(&self.root, &Expr::parse(path)?)?;
+        for p in paths {
+            let segments = p.segments().iter();
+            let node = segments
+                .into_iter()
+                .try_fold(&mut self.root, |n, s| n.child_mut(s));
+            if let Some(n) = node {
+                n.meta = None;
+            }
+        }
+        Ok(())
     }
 
     /// If `path` is an entry of a leaf-list that is there. A `replace` of it is a merge then:

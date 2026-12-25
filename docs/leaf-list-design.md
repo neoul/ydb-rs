@@ -82,5 +82,6 @@ two times.
 
 - Without a schema, a write at a position can make a value two times in a leaf-list with the tag
   of a set.
-- In a `call` or an `event`, the hub checks the data but does not store it. No test covers a value
-  that is two times there.
+- The hub does not send a leaf-list that can repeat a value in parts, because a merge of a part
+  counts only the values of that part. So such a leaf-list must fit in one message
+  (`max_frame`).

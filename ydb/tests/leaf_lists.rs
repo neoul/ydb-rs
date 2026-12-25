@@ -200,3 +200,63 @@ fn the_subset_of_a_schema_tells_which_leaf_list_can_repeat_a_value() {
         assert_eq!(values(&mut db, "/c/st").len(), 1 + count);
     }
 }
+
+#[test]
+fn an_operation_can_have_a_value_more_than_one_time() {
+    let module = |version: &str| {
+        format!(
+            "module p {{ {version} namespace 'u:p'; prefix p; rpc ping {{
+              input {{ leaf-list hop {{ type string; }} }}
+              output {{ leaf-list ms {{ type uint8; }} }} }} }}"
+        )
+    };
+    let db = with(&module("yang-version 1.1;"));
+    let input = |db: &Ydb| db.validate_input("/ping", "hop: [a, a]").unwrap();
+    assert!(input(&db).is_empty(), "{:?}", input(&db));
+    assert!(db
+        .validate_output("/ping", "ms: [1, 1]")
+        .unwrap()
+        .is_empty());
+    // YANG 1.0 has no such exception (RFC 6020 §7.7)
+    assert_eq!(input(&with(&module(""))).len(), 1);
+}
+
+#[test]
+fn a_delete_marker_at_a_value_deletes_it() {
+    for path in ["/c/sys[.=x]", "/c/sys[0]"] {
+        let mut db = with(M11);
+        db.write("c: {sys: [x, y]}").unwrap();
+        db.write_at(path, "!ydb!delete").unwrap();
+        assert_eq!(values(&mut db, "/c/sys"), ["y"], "{path}");
+    }
+}
+
+#[test]
+fn a_replace_at_a_value_removes_its_annotations() {
+    const ANN: &str = "module ann { yang-version 1.1; namespace 'u:a'; prefix a;
+      import ietf-yang-metadata { prefix md; }
+      md:annotation count { type uint8; } }";
+    let dir = std::env::temp_dir().join(format!("ydb-leaf-lists-ann-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.yang"), M11).unwrap();
+    std::fs::write(dir.join("ann.yang"), ANN).unwrap();
+    let from = dir.clone();
+    let mut db = Yangdb::new(move || {
+        let mut set = SchemaSet::new();
+        set.add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/yang"));
+        set.load_file(from.join("m.yang")).unwrap();
+        set.load_file(from.join("ann.yang")).unwrap();
+        set
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    let written = "{usr: [x, y], '@usr': [{ann:count: 7}, {ann:count: 8}]}";
+    let mut apply = |edit: Edit| db.apply("s", Store::Running, &[edit]).map(|_| ());
+    apply(Edit::merge("/c", written)).unwrap();
+    apply(Edit::merge("/c/usr[.=y]", "y")).unwrap();
+    apply(Edit::replace("/c/usr[.=x]", "x")).unwrap();
+    let text = db.root(Store::Running).with_metadata_keys().to_yaml();
+    assert!(
+        !text.contains("count: 7") && text.contains("count: 8"),
+        "{text}"
+    );
+}
