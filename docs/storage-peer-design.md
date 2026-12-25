@@ -86,8 +86,8 @@ does not keep `netd` from its configuration. A part that refers to a refused par
 For a part that is refused, the datastore keeps the data of the load. `W` and the file keep
 their values, and the storage peer writes a warning. It tries again after the next load of an
 owner. A later change of a client at these paths goes into `W` as each change does. If the
-refused value has another shape (a sequence, and the hub has a mapping), `W` takes the
-nearest node of the hub that fits.
+change touches a node that has another shape in the hub (a sequence, and the hub has a mapping),
+`W` first takes that node of the hub. The other refused values stay.
 
 A saved node that the schema does not have any more is a refusal too, with the same warning.
 
@@ -104,7 +104,8 @@ where the hub did not have the value of `W` (`differs`). So the storage peer com
 the hub only with each other, and its own clock is not used.
 
 It writes no file before `ready`, because only then it knows which side is right. When the
-connection ends after `ready`, it writes the changes that came before the end.
+connection ends after `ready`, it writes the changes that came before the end. If that write
+fails, it tries again without the hub.
 
 If the hub does not answer the registration in time, the peer makes a new connection. A refusal
 of the registration is final, and the peer stops.
@@ -147,7 +148,8 @@ missing: [{name: ospfd, path: /ospf}]   # not there if nothing is missing
   at the first level and where the module changes (`/d:if`, RFC 7951 §4). So the subscriber can
   compare a value with a path without the schema.
 - With `content: config`, a change in a list that a user orders comes at the path of the list. Its
-  tag tells the order, and the subscriber knows it from the first entry.
+  tag tells the order, and the subscriber knows it from the first entry. A change at a position
+  (`/dns[0]`) keeps its path.
 - With `loads: true`, one `edit` is one change. Each `change` of the edit but the last has
   `more: true`, also a delete. The storage peer takes the change after the last one. So a hub
   that ends between the delete and the merge of a `replace` leaves no half of it in the file.

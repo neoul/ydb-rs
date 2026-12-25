@@ -22,8 +22,9 @@ use super::op::{EditKind, Nodes};
 use super::peer::{edit_value_of, Incoming, Peer, PeerOptions, Registration};
 use super::wire::{self, Value};
 use crate::error::{Error, Result};
-use crate::node::Node;
+use crate::node::{Kind, Node};
 use crate::path::Path;
+use crate::yang::list_keys;
 use crate::yangdb::Edit;
 use crate::Ydb;
 
@@ -93,6 +94,8 @@ pub struct Storage {
     write: Option<Instant>,
     /// The text of the file.
     written: String,
+    /// The next text of the file.
+    unwritten: Option<String>,
     /// The file is larger than one message of the hub.
     large: bool,
     told: Vec<String>,
@@ -139,6 +142,24 @@ fn change(tree: &mut Ydb, at: &[String], remove: bool, value: Option<&Value>) ->
     match value {
         Some(v) => tree.put(&text, node_of(v)).map(drop),
         None => Ok(()),
+    }
+}
+
+/// What a node must have in common with another one for a merge: its kind, and the keys of a
+/// list.
+fn shape(node: &Node) -> (Kind, Option<Vec<String>>) {
+    (node.kind(), list_keys(node).map(|(_, keys, _)| keys))
+}
+
+/// The nodes of `new` that `wanted` and `held` have with two shapes, the highest ones.
+fn other_shapes([new, wanted, held]: [&Node; 3], at: &Path, found: &mut Vec<Path>) {
+    for (seg, new) in new.entries() {
+        let at = at.join(seg.clone());
+        match (wanted.child(&seg), held.child(&seg)) {
+            (Some(w), Some(h)) if shape(w) != shape(h) => found.push(at),
+            (Some(w), Some(h)) => other_shapes([new, w, h], &at, found),
+            _ => {}
+        }
     }
 }
 
@@ -353,6 +374,7 @@ impl Storage {
             compare: None,
             write: None,
             written,
+            unwritten: None,
             large: false,
             told: Vec::new(),
         })
@@ -363,9 +385,11 @@ impl Storage {
     /// refused. An error is final.
     pub fn serve(&mut self, timeout: Duration) -> Result<Vec<String>> {
         let now = Instant::now();
-        let work = [self.compare, self.write].into_iter().flatten().min();
-        // before the start is complete, only a message of the hub makes work
-        let next = self.connect.or(work.filter(|_| self.ready));
+        // before the start is complete, only a write that failed is work
+        let compare = self.compare.filter(|_| self.ready);
+        let write = self.write;
+        let write = write.filter(|_| self.ready || self.unwritten.is_some());
+        let next = [self.connect, compare, write].into_iter().flatten().min();
         let wait = next.map_or(timeout, |t| t.saturating_duration_since(now).min(timeout));
         match self.connect {
             None => self.receive(wait)?,
@@ -378,8 +402,11 @@ impl Storage {
             self.compare = None;
             self.restore()?;
         }
-        if self.ready && self.write.is_some_and(|t| t <= Instant::now()) {
-            self.save();
+        if self.write.is_some_and(|t| t <= Instant::now()) {
+            match self.ready {
+                true => self.save(),
+                false => self.write_file(),
+            }
         }
         Ok(std::mem::take(&mut self.told))
     }
@@ -416,6 +443,10 @@ impl Storage {
     }
 
     fn take(&mut self, i: Incoming) -> Result<()> {
+        if self.connect.is_some() {
+            // a message of the old connection
+            return Ok(());
+        }
         match i {
             Incoming::Change {
                 path,
@@ -471,25 +502,41 @@ impl Storage {
         let remove = value.is_none();
         change(&mut self.held, &at, remove, value.as_ref())?;
         if self.synced && cause == Cause::Request {
-            if change(&mut self.wanted, &at, remove, value.as_ref()).is_err() {
-                self.take_shape(&at)?;
+            for place in self.misfits(&at, value.as_ref())? {
+                let node = self.held.root().at_path(&place).map(value_of);
+                change(
+                    &mut self.wanted,
+                    &path::levels_of(&place),
+                    true,
+                    node.as_ref(),
+                )?;
             }
+            change(&mut self.wanted, &at, remove, value.as_ref())?;
             self.write.get_or_insert(Instant::now());
         }
         Ok(())
     }
 
-    /// The change at `at` does not fit the wanted configuration, because the hub refused a
-    /// value of it that has another shape. Take the nearest node of the hub that fits.
-    fn take_shape(&mut self, at: &[String]) -> Result<()> {
-        for len in (1..at.len()).rev() {
+    /// The nodes that the change of `value` at `at` touches, where the wanted configuration
+    /// has another shape than the hub. The hub refused such a value of the file. The
+    /// change is a part of the node of the hub, so it is no change of the other value.
+    fn misfits(&self, at: &[String], value: Option<&Value>) -> Result<Vec<Path>> {
+        let node = |tree: &'_ Ydb, place: &Path| tree.root().at_path(place).map(shape);
+        for len in 1..at.len() {
             let place = Path::parse(&to_string(&at[..len]))?;
-            let node = self.held.root().at_path(&place).map(value_of);
-            if change(&mut self.wanted, &at[..len], true, node.as_ref()).is_ok() {
-                return Ok(());
+            let both = (node(&self.wanted, &place), node(&self.held, &place));
+            if matches!(both, (Some(w), Some(h)) if w != h) {
+                return Ok(vec![place]);
             }
         }
-        change(&mut self.wanted, &[], true, Some(&root_of(&self.held)))
+        let mut found = Vec::new();
+        if value.is_some() {
+            let mut new = Ydb::new("");
+            change(&mut new, at, false, value)?;
+            let trees = [new.root(), self.wanted.root(), self.held.root()];
+            other_shapes(trees, &Path::root(), &mut found);
+        }
+        Ok(found)
     }
 
     /// The connection is lost. The next hub can be another one, so the file gets the changes
@@ -694,7 +741,6 @@ impl Storage {
 
     /// Write the file, if its text changed.
     fn save(&mut self) {
-        self.write = None;
         let entries = between(&self.held, &self.wanted);
         let Some(head) = &mut self.head else {
             return;
@@ -704,6 +750,16 @@ impl Storage {
         // the text of a value with tags has the start of its document
         let start = if body.starts_with('%') { "" } else { "---\n" };
         let text = format!("{}...\n{start}{body}", head.text(&self.datastore));
+        self.unwritten = Some(text);
+        self.write_file();
+    }
+
+    /// Write the next text of the file. After a failure, it stays the next one.
+    fn write_file(&mut self) {
+        let Some(text) = self.unwritten.take() else {
+            return;
+        };
+        self.write = None;
         if text == self.written {
             return;
         }
@@ -722,6 +778,7 @@ impl Storage {
                 self.written = text;
             }
             Err(e) => {
+                self.unwritten = Some(text);
                 self.write = Some(Instant::now() + AGAIN);
                 let m = format!("cannot write `{}`: {e}", self.file.display());
                 self.told.push(m);
@@ -801,6 +858,98 @@ mod tests {
         remove(&file);
     }
 
+    fn tree(yaml: &str) -> Ydb {
+        let mut tree = Ydb::new("main");
+        let value = edit_value_of(yaml).unwrap();
+        super::change(&mut tree, &[], false, Some(&value)).unwrap();
+        tree
+    }
+
+    #[test]
+    fn a_change_takes_only_the_nodes_of_another_shape_from_the_hub() {
+        let (_hub, mut s, file) = ready("shape");
+        for (wanted, held, path, yaml, result) in [
+            // the saved value is a scalar
+            (
+                "{a: 5, o: 1}",
+                "{a: {z: 1}}",
+                "/a/x",
+                "2",
+                "{a: {x: 2, z: 1}, o: 1}",
+            ),
+            // the change is at the node itself, or above it
+            (
+                "{a: [1, 2], o: 1}",
+                "{a: {z: 1}}",
+                "/a",
+                "{x: 2}",
+                "{a: {x: 2, z: 1}, o: 1}",
+            ),
+            (
+                "{a: [1, 2], o: 1}",
+                "{a: {z: 1}}",
+                "/",
+                "{a: {x: 2}}",
+                "{a: {x: 2, z: 1}, o: 1}",
+            ),
+            // the list has other keys now
+            (
+                "{a: !ydb!list:id [{id: 1}], o: 1}",
+                "{a: !ydb!list:name [{name: p}]}",
+                "/a",
+                "!ydb!list:name [{name: q}]",
+                "{a: !ydb!list:name [{name: p}, {name: q}], o: 1}",
+            ),
+            // a refused value that the change does not have stays
+            (
+                "{a: [1, 2], o: 1}",
+                "{a: {z: 1}}",
+                "/",
+                "{b: 1}",
+                "{a: [1, 2], b: 1, o: 1}",
+            ),
+            // the same shape: only the change
+            (
+                "{a: {x: 1, y: 1}}",
+                "{a: {z: 1}}",
+                "/a/x",
+                "2",
+                "{a: {x: 2, y: 1}}",
+            ),
+        ] {
+            (s.wanted, s.held) = (tree(wanted), tree(held));
+            let value = wire::emit(&edit_value_of(yaml).unwrap());
+            s.take(change(path, Some(&value), false)).unwrap();
+            assert_eq!(
+                root_of(&s.wanted),
+                root_of(&tree(result)),
+                "{wanted} {path} {yaml}"
+            );
+        }
+        // a removal
+        (s.wanted, s.held) = (tree("{a: [1, 2], o: 1}"), tree("{a: {x: 1, z: 1}}"));
+        s.take(change("/a/x", None, false)).unwrap();
+        assert_eq!(root_of(&s.wanted), root_of(&tree("{a: {z: 1}, o: 1}")));
+        remove(&file);
+    }
+
+    #[test]
+    fn a_write_that_fails_at_the_end_of_the_hub_is_tried_again() {
+        let (_hub, mut s, file) = ready("late-write");
+        s.take(change("/a", Some("1"), false)).unwrap();
+        // the temporary file cannot be made
+        let block = beside(&file, ".new");
+        std::fs::create_dir(&block).unwrap();
+        s.take(Incoming::Lost).unwrap();
+        std::fs::remove_dir(&block).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&file).unwrap().contains("a: 1") {
+            assert!(Instant::now() < end);
+            s.serve(Duration::from_millis(20)).unwrap();
+        }
+        remove(&file);
+    }
+
     #[test]
     fn a_registration_without_an_answer_in_time_is_made_again() {
         let (mut hub, mut s, file) = ready("late");
@@ -815,6 +964,10 @@ mod tests {
         };
         s.take(Incoming::Lost).unwrap();
         s.take(failed("timeout")).unwrap();
+        // the old connection can still have messages
+        s.take(Incoming::Synced { reg: 1 }).unwrap();
+        s.take(change("/late", Some("1"), false)).unwrap();
+        assert!(!s.synced && s.held.root().is_empty());
         until(&mut hub, &mut s, |s| s.ready);
         // a refusal is final
         assert!(s.take(failed("bad_value")).is_err());

@@ -3,6 +3,7 @@
 //! A change that has state in it can create a list entry, which is configuration. So the
 //! hub compares the configuration at the places of such a change before and after it.
 
+use super::canon;
 use super::path::{levels_of, starts_with, to_string};
 use crate::ipc::wire::Value;
 use crate::node::{self, Node};
@@ -382,7 +383,8 @@ pub(super) fn from_ordered_list(
     path: Vec<String>,
     value: Value,
 ) -> (Vec<String>, Value) {
-    let Some(at) = parsed(&path) else {
+    // in the one form, the step of a list entry has the names of its keys
+    let Some(at) = canon::one_form(schema, &path).and_then(|p| parsed(&p)) else {
         return (path, value);
     };
     let segments = at.segments();
@@ -397,14 +399,25 @@ pub(super) fn from_ordered_list(
     let Some(list) = (1..segments.len()).find(ordered) else {
         return (path, value);
     };
+    if segments[list..].iter().any(|s| matches!(s, Seg::Index(_))) {
+        // the position tells what the value replaces
+        return (path, value);
+    }
     let below = |value: Value, seg: &Seg| match (seg, value) {
-        (Seg::Key(name), value) => Value::Map(vec![(name.clone(), value)]),
-        (Seg::Keys(keys), Value::Map(m)) => {
+        (Seg::Keys(keys), _) if matches!(&keys[..], [(name, _)] if name == ".") => {
+            Value::List(vec![Value::Scalar(keys[0].1.clone())])
+        }
+        (Seg::Keys(keys), value) => {
+            // an entry without a value has its keys only
+            let m = match value {
+                Value::Map(m) => m,
+                _ => Vec::new(),
+            };
             let missing = keys.iter().filter(|(k, _)| m.iter().all(|(n, _)| n != k));
             let missing = missing.map(|(k, v)| (k.clone(), Value::Scalar(v.clone())));
             Value::List(vec![Value::Map(missing.chain(m.iter().cloned()).collect())])
         }
-        (_, value) => Value::List(vec![value]),
+        (_, value) => Value::Map(vec![(seg.as_key().into_owned(), value)]),
     };
     let value = segments[list..].iter().rev().fold(value, below);
     (levels_of(&prefix(list)), value)

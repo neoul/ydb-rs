@@ -24,6 +24,7 @@ const MODULE: &str = r#"module d { yang-version 1.1; namespace urn:d; prefix d;
   }
   container extra {
     leaf-list dns { type string; }
+    leaf-list hop { type string; ordered-by user; }
     anydata blob;
   }
   container if {

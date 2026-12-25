@@ -105,15 +105,17 @@ impl Hub {
     }
 
     /// The registration `ended` of `peer` ended. The paths of the list that never got a
-    /// load are closed again, if no other peer of the group is there.
+    /// load are closed again, if no other registration of the group has them.
     pub(super) fn still_expected(&mut self, peer: &str, ended: &owner_regs::OwnerReg) {
         let group = self.program_name(peer, ended);
-        if self.groups.contains_key(&group) {
-            return;
-        }
+        let other = |e: &Expected| {
+            let mut all = self.owner_regs.all();
+            all.any(|r| e.covered_by(r, &self.program_name(&r.peer, r)))
+        };
         let owners = self.start.owners.iter();
-        let paths = owners.filter(|e| e.covered_by(ended, &group));
-        self.away.extend(paths.map(Expected::away));
+        let paths = owners.filter(|e| e.covered_by(ended, &group) && !other(e));
+        let paths: Vec<Away> = paths.map(Expected::away).collect();
+        self.away.extend(paths);
     }
 
     /// The hub took the first load of the registration of `f`.

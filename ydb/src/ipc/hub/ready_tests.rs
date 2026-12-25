@@ -530,6 +530,39 @@ fn a_subscriber_of_the_configuration_gets_the_order_of_a_list() {
 }
 
 #[test]
+fn each_form_of_a_path_in_an_ordered_list_gives_the_same_entry() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), saves("running", true));
+    s.ack_ok(c, 1);
+    s.heard(c);
+    let mut id = 1;
+    let mut write = |path: &str, value: &str| {
+        id += 1;
+        s.put(ui, id, "running", path, value);
+        s.ack_ok(ui, id);
+        s.heard(c)
+    };
+    // the key can be a plain step
+    assert_eq!(
+        write("/if/eth/e0/mtu", "7"),
+        ["+/d:if/eth - name: e0   mtu: 7 Request"]
+    );
+    // an entry without a value has its key from the path
+    assert_eq!(
+        write("/if/eth[name=e1]", "''"),
+        ["+/d:if/eth - name: e1 Request"]
+    );
+    assert_eq!(
+        write("/extra/hop[.=v]", "''"),
+        ["+/d:extra/hop - v Request"]
+    );
+    // a position replaces a value, so the path keeps it
+    assert_eq!(write("/extra/hop[0]", "w"), ["+/d:extra/hop[0] w Request"]);
+}
+
+#[test]
 fn a_subscriber_with_loads_knows_where_a_change_ends() {
     use crate::ipc::op::EditKind::{Merge, Replace};
     let (mut s, own) = device();
@@ -582,11 +615,18 @@ fn a_path_of_the_list_stays_closed_without_a_load() {
     s.ask(c, Some(7), op);
     s.manual_load = false;
     s.ack_ok(c, 7);
+    // another registration of the same peer has another path
+    let mut other = owner(9, "running", "/if", LOAD);
+    if let Operation::Register { group, .. } = &mut other {
+        *group = Some("ifd".into());
+    }
+    s.ask(c, Some(9), other);
     s.ask(c, Some(8), Operation::Unregister { reg: 7 });
     s.advance(1);
     s.advance(TIMEOUT);
     let write = |s: &mut Sim, id| s.tries(ui, id, "/ports/port[name=a]/id", "1");
     assert_eq!(write(&mut s, 2), Some(Code::OwnerLost));
+    s.ask(c, Some(10), Operation::Unregister { reg: 9 });
     // after a load, the owner can end
     let c = s.comes("ifd2", Some("ifd"), &["/ports"], "{}");
     s.ask(c, Some(8), Operation::Unregister { reg: 7 });
