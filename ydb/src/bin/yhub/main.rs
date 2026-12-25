@@ -2,15 +2,20 @@
 //! with `ypeer` or the `ydb` library; it keeps the merged state,
 //! the owner registrations and the requests in flight.
 
+mod settings;
+
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ydb::{DatastoreSpec, HubOptions, HubServer, PersistThread, SchemaSpec};
+use settings::Settings;
+use ydb::HubServer;
 
 const USAGE: &str = "\
 usage: yhub [options]
 
+  -c, --config FILE       read the settings from this file. An option replaces the key
+                          of the file with its name
   -l, --listen ADDR       address to serve, repeatable
                           (unix:///path | unix-abstract://name | tcp://host:port;
                           default unix-abstract://yhub)
@@ -86,18 +91,6 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
-fn absolute(p: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let path = std::path::Path::new(p);
-    Ok(if path.is_absolute() {
-        p.to_owned()
-    } else {
-        std::env::current_dir()?
-            .join(path)
-            .to_string_lossy()
-            .into_owned()
-    })
-}
-
 /// Detach from the terminal: the parent returns to the shell at once, the child
 /// continues. The sockets are already bound, so address errors were reported
 /// before.
@@ -138,99 +131,69 @@ fn main() -> ExitCode {
     }
 }
 
-/// Read `NAME[:KEY=VALUE,...]` into a datastore setting.
-fn parse_datastore(text: &str) -> Result<DatastoreSpec, String> {
-    let (name, rest) = text.split_once(':').unwrap_or((text, ""));
-    if name.is_empty() {
-        return Err(format!("datastore `{text}` has no name"));
-    }
-    let mut d = DatastoreSpec::new(name);
-    for item in rest.split(',').filter(|i| !i.is_empty()) {
-        match item.split_once('=') {
-            Some(("schema", v)) => d.schema = Some(v.to_owned()),
-            Some(("validate", v)) => d.validate = Some(v.to_owned()),
-            Some(("content", v)) => d.content = Some(v.to_owned()),
-            Some(("config_from", v)) => d.config_from = Some(v.to_owned()),
-            Some(("message_defaults", v)) => d.message_defaults = Some(v.to_owned()),
-            Some(("commit_to", v)) => d.commit_to = Some(v.to_owned()),
-            Some(("persist", v)) => d.persist = Some(v.into()),
-            Some(("persist_content", v)) => d.persist_content = Some(v.to_owned()),
-            Some(("restore", v)) => d.restore = Some(v.to_owned()),
-            _ => return Err(format!("datastore `{name}`: bad setting `{item}`")),
-        }
-    }
-    Ok(d)
-}
-
-/// Read `NAME=FILE[,FILE]` into a schema setting.
-fn parse_schema(text: &str) -> Result<SchemaSpec, String> {
-    let (name, files) = text.split_once('=').unwrap_or((text, ""));
-    let files: Vec<_> = files
-        .split(',')
-        .filter(|f| !f.is_empty())
-        .map(Into::into)
-        .collect();
-    if name.is_empty() || files.is_empty() {
-        return Err(format!("schema `{text}` is not NAME=FILE[,FILE]"));
-    }
-    Ok(SchemaSpec {
-        name: name.to_owned(),
-        files,
-        search: Vec::new(),
-    })
-}
-
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut search: Vec<std::path::PathBuf> = Vec::new();
-    let mut o = HubOptions::default();
-    let mut listen: Vec<String> = Vec::new();
-    let mut datastores: Vec<DatastoreSpec> = Vec::new();
-    let (mut daemon, mut verbose) = (false, 0u8);
-    let (mut pid_file, mut log_file) = (None::<String>, None::<String>);
+    let mut config = None;
+    let mut options: Vec<(&str, String)> = Vec::new();
+    let mut verbose = 0u8;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        let mut val = || args.next().ok_or_else(|| format!("{a} needs a value"));
-        let num = |s: String| {
-            s.parse::<u64>()
-                .map_err(|_| format!("{a}: `{s}` is not a number"))
-        };
-        match a.as_str() {
-            "-l" | "--listen" => listen.push(val()?),
-            "-D" | "--datastore" => datastores.push(parse_datastore(&val()?)?),
-            "--schema" => o.schemas.push(parse_schema(&val()?)?),
-            "--yang-path" => search.push(val()?.into()),
-            "--id" => o.id = val()?,
-            "--lease-default" => o.lease_default_ms = num(val()?)?,
-            "--lease-min" => o.lease_min_ms = num(val()?)?,
-            "--lease-max" => o.lease_max_ms = num(val()?)?,
-            "--heartbeat" => o.heartbeat_ms = num(val()?)?,
-            "--refresh-min" => o.refresh_min_ms = num(val()?)?,
-            "--txn-timeout" => o.txn_timeout_ms = num(val()?)?,
-            "--restore-wait" => o.restore_wait_ms = num(val()?)?,
-            "--max-frame" => o.max_frame = num(val()?)? as usize,
-            "--io-threads" => o.io_threads = num(val()?)? as usize,
-            "--persist-thread" => o.persist_thread = PersistThread::Wait,
-            "--persist-thread=nowait" => o.persist_thread = PersistThread::NoWait,
-            "-d" | "--daemon" => daemon = true,
-            "--pid-file" => pid_file = Some(absolute(&val()?)?),
-            "--log-file" => log_file = Some(absolute(&val()?)?),
-            "-v" | "--verbose" => verbose = verbose.saturating_add(1),
+        // the key of the option in the configuration file
+        let key = match a.as_str() {
+            "-c" | "--config" => "config",
+            "-l" | "--listen" => "listen",
+            "-D" | "--datastore" => "datastores",
+            "--schema" => "schemas",
+            "--yang-path" => "yang_path",
+            "--id" => "id",
+            "--lease-default" => "lease_default",
+            "--lease-min" => "lease_min",
+            "--lease-max" => "lease_max",
+            "--heartbeat" => "heartbeat",
+            "--refresh-min" => "refresh_min",
+            "--txn-timeout" => "txn_timeout",
+            "--restore-wait" => "restore_wait",
+            "--max-frame" => "max_frame",
+            "--io-threads" => "io_threads",
+            "--pid-file" => "pid_file",
+            "--log-file" => "log_file",
+            "--persist-thread" => {
+                options.push(("persist_thread", "wait".into()));
+                continue;
+            }
+            "--persist-thread=nowait" => {
+                options.push(("persist_thread", "nowait".into()));
+                continue;
+            }
+            "-d" | "--daemon" => {
+                options.push(("daemon", "true".into()));
+                continue;
+            }
+            "-v" | "--verbose" => {
+                verbose = verbose.saturating_add(1);
+                options.push(("verbose", verbose.to_string()));
+                continue;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
             }
             other => return Err(format!("unknown option {other}\n{USAGE}").into()),
+        };
+        let value = args.next().ok_or_else(|| format!("{a} needs a value"))?;
+        match key {
+            "config" => config = Some(value),
+            key => options.push((key, value)),
         }
     }
-    if !datastores.is_empty() {
-        o.datastores = datastores;
-    }
-    for s in &mut o.schemas {
-        s.search = search.clone();
-    }
-    if listen.is_empty() {
-        listen.push("unix-abstract://yhub".into());
-    }
+    let Settings {
+        hub,
+        listen,
+        daemon,
+        verbose,
+        pid_file,
+        log_file,
+        ..
+    } = Settings::read(config.as_deref(), &options)?;
 
     let file = match &log_file {
         Some(f) => Some(std::sync::Mutex::new(
@@ -256,7 +219,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _ = log::set_logger(logger);
     log::set_max_level(level);
 
-    let mut server = HubServer::new(o)?;
+    let mut server = HubServer::new(hub)?;
     for a in &listen {
         server.listen(a)?;
     }
@@ -272,7 +235,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(p) = &pid_file {
         // Written whole, then renamed, so that a reader never sees a part.
-        let tmp = format!("{p}.tmp");
+        let mut tmp = p.clone().into_os_string();
+        tmp.push(".tmp");
         std::fs::write(&tmp, format!("{}\n", std::process::id()))?;
         std::fs::rename(&tmp, p)?;
     }
@@ -284,47 +248,4 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     result?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{parse_datastore, parse_schema};
-
-    #[test]
-    fn a_datastore_option_has_a_name_and_optional_settings() {
-        let d = parse_datastore("main").unwrap();
-        assert_eq!((d.name.as_str(), d.schema), ("main", None));
-        // the registrations say who writes, not a setting (docs/write-rule-design.md)
-        assert!(parse_datastore("running:write_permission=any").is_err());
-        let d = parse_datastore("running:schema=device").unwrap();
-        assert_eq!(d.name, "running");
-        assert_eq!(d.schema.as_deref(), Some("device"));
-        let d = parse_datastore("operational:content=all,config_from=running,message_defaults=add")
-            .unwrap();
-        assert_eq!(d.message_defaults.as_deref(), Some("add"));
-        assert_eq!(d.content.as_deref(), Some("all"));
-        assert_eq!(d.config_from.as_deref(), Some("running"));
-        let d = parse_datastore("candidate:commit_to=running").unwrap();
-        assert_eq!(d.commit_to.as_deref(), Some("running"));
-    }
-
-    #[test]
-    fn a_bad_datastore_option_is_refused() {
-        assert!(parse_datastore("").is_err());
-        assert!(parse_datastore(":schema=x").is_err());
-        assert!(parse_datastore("a:colour=red").is_err());
-        assert!(parse_datastore("a:config_from").is_err());
-        assert!(parse_datastore("a:schema").is_err());
-    }
-
-    #[test]
-    fn a_schema_option_is_a_name_and_files() {
-        let d = parse_datastore("a:schema=s,validate=full").unwrap();
-        assert_eq!(d.validate.as_deref(), Some("full"));
-        let s = parse_schema("device=a.yang,b.yang").unwrap();
-        assert_eq!((s.name.as_str(), s.files.len()), ("device", 2));
-        for bad in ["device", "=a.yang", "device="] {
-            assert!(parse_schema(bad).is_err(), "{bad}");
-        }
-    }
 }

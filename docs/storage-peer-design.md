@@ -85,7 +85,11 @@ client, which goes into `W`, and compares again.
 
 ### A change that is refused
 
-If an owner refuses the `edit`, the datastore keeps the data of the load. `W` and the file keep
+If the hub refuses the `edit`, nothing of it goes in. Then the storage peer sends one `edit` for
+the paths of each owner, and one for the rest (owner, 2026-12-25). So one bad value of `ospfd`
+does not keep `netd` from its configuration. A part that refers to a refused part is refused too.
+
+For a part that is refused, the datastore keeps the data of the load. `W` and the file keep
 their values, and the storage peer writes a warning. It tries again after the next load of an
 owner. A later change of a client at these paths goes into `W` as each change does.
 
@@ -183,7 +187,7 @@ Nothing is released, so there is no way to read the old files.
 - `ok` for an `edit` means that the owners applied it. It no longer means that it is on the
   disk. If the power fails before the write ends, the last changes are lost.
 - While the storage peer does not run, a client can change the configuration, and nothing saves
-  it. The peer saves it at its next connection if the hub still runs.
+  it (owner, 2026-12-25). The peer saves it at its next connection if the hub still runs.
 - The proposal in [redundancy-design.md](redundancy-design.md) uses the directory of the saved data
   for the choice of the active hub and as the source after a failover. It needs a lock file of
   its own, and `running` comes back from the owners and the storage peer.
@@ -218,7 +222,8 @@ Each step leaves a system that works.
   does not remove `e1`
 - a list entry that a client removed does not come back after a restart of its owner
 - a client changes a node during the restore: the value of the client stays
-- an owner refuses the restore: the file does not change, and the next load tries again
+- an owner refuses the restore: the parts of the other owners go in, the file does not change,
+  and the next load tries again
 - with a schema, state is not in the file, and a change of state writes no file
 - without a schema, all data comes back after a restart, with the tags of its lists
 - a file that is not valid, a file in use, a write that fails
@@ -226,15 +231,6 @@ Each step leaves a system that works.
 ## Remaining work
 
 All steps are open.
-
-For the owner to decide:
-
-- S1: one owner that refuses its part stops the whole `edit` of the start, as today. The other
-  choice: after a refusal, the peer sends one `edit` for each owner path and one for the
-  rest. Then one bad value does not keep the other programs from their configuration. The
-  proposal is the second choice.
-- S2: while the storage peer is not there after the start, the hub accepts changes. The other choice
-  is to refuse them.
 
 Known limits:
 

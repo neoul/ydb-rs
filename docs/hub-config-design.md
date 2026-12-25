@@ -1,6 +1,6 @@
 # The configuration file of `yhub`, and the end of the start
 
-Status: proposal. Nothing is built.
+Status: step 1 is built (`--config`). The other steps are not built.
 
 ## Intent
 
@@ -38,17 +38,19 @@ owners:
   - {group: netd, datastore: running, paths: [/if, /vlan, /lag]}
   - {group: ospfd, datastore: running, paths: [/ospf]}
 storage: {running: store}
-ready_timeout_ms: 30000
+ready_timeout: 30000
 ```
 
-- Each option of `yhub` has a key: its long name with `_` for `-`. A datastore has the same
-  keys as the option `--datastore`.
+- Each option of `yhub` has a key: its long name with `_` for `-`. `--schema` has the key
+  `schemas`, and `--datastore` has the key `datastores`. A datastore has the same keys as the option.
+- `persist_thread` is `off`, `wait` or `nowait`, `daemon` is `true` or `false`, and `verbose` is a
+  number.
 - An option of the command line replaces the whole key of the file. Example: one `--listen`
   replaces the list `listen`.
 - A relative path of a file starts at the directory of the configuration file.
 - The hub does not start if the file has an unknown key, a value of a wrong type, a datastore
   in `owners` or `storage` that does not exist, or a path that is not valid.
-- `HubOptions` gets the same fields. So a program that contains a hub has the same function
+- `HubOptions` gets the fields of the owners and of the storage peer. So a program that contains a hub has the same function
   without a file.
 - The hub reads the file at its start only.
 
@@ -78,7 +80,7 @@ Each datastore becomes ready one time in a run of the hub. It is ready when
 
 A datastore without an entry and without `storage` is ready at the start.
 
-If this does not occur in `ready_timeout_ms` after the start, the datastore is ready with a
+If this does not occur in `ready_timeout` after the start, the datastore is ready with a
 list of what is missing. The hub writes the list to its log. The path of a missing owner stays
 closed until that owner loads.
 
@@ -110,7 +112,7 @@ configuration of `netd` goes in, and `/ospf` stays closed.
 ## The steps
 
 1. `--config`, with the keys of the options that exist.
-2. `owners`, the closed paths from the start, `ready_timeout_ms`, `ready` and `not_ready`.
+2. `owners`, the closed paths from the start, `ready_timeout`, `ready` and `not_ready`.
 3. `storage`, with the steps of [storage-peer-design.md](storage-peer-design.md).
 
 ## Tests
@@ -127,13 +129,13 @@ configuration of `netd` goes in, and `/ospf` stays closed.
 
 ## Remaining work
 
-All steps are open.
+Steps 2 and 3 are open.
 
 For the owner to decide:
 
 - C1: `not_ready` for a change at a path without an owner. The proposal refuses it. The other
   choice is to accept it, and to lose it if the saved configuration has another value.
-- C2: the value 30000 of `ready_timeout_ms`.
+- C2: the value 30000 of `ready_timeout`.
 
 Not in this design:
 

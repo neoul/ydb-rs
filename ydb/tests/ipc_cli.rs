@@ -1359,3 +1359,85 @@ fn a_peer_gets_the_metadata_only_if_it_asks() {
     assert_eq!(read(&mut p, "/none").unwrap(), ydb::NodeMetadata::default());
     assert!(read(&mut p, "/a/*").is_err());
 }
+
+const LEVEL: &str =
+    "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; } } }";
+
+#[test]
+fn yhub_takes_its_settings_from_a_file() {
+    let d = Dir::new();
+    // the files that the configuration names are near it, not in the current directory
+    std::fs::create_dir(d.path("yang")).unwrap();
+    std::fs::write(d.path("yang/t.yang"), LEVEL).unwrap();
+    let file = d.path("yhub.yaml");
+    let text = format!(
+        "listen: [{}]\nlease_default_ms: 2000\nschemas:\n  device: [yang/t.yang]\n\
+         datastores:\n  running: {{schema: device}}\n  extra:\n",
+        d.sock()
+    );
+    std::fs::write(&file, text.replace("lease_default_ms", "lease_default")).unwrap();
+    let start = |extra: &[&str]| {
+        let c = Command::new(env!("CARGO_BIN_EXE_yhub"))
+            .args(["--config", file.to_str().unwrap()])
+            .args(extra)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for(&d.path("hub.sock"));
+        Hub(c)
+    };
+    let first = start(&[]);
+    let t = out(&peer(&d, &["info"]));
+    assert!(t.contains("running (schema device)"), "{t}");
+    assert!(t.contains("datastore: extra\n"), "{t}");
+    assert!(t.contains("lease_ms: 2000"), "{t}");
+    let o = peer(&d, &["-D", "running", "merge", "/sys/level", "many"]);
+    assert!(err(&o).contains("invalid"), "{}", err(&o));
+    drop(first);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    // an option replaces the whole key of the file, and the other keys stay
+    let _second = start(&["-D", "one", "-D", "two", "--lease-default", "3000"]);
+    let t = out(&peer(&d, &["info"]));
+    assert!(t.contains("datastore: one\n") && t.contains("datastore: two\n"));
+    assert!(
+        !t.contains("running") && t.contains("lease_ms: 3000"),
+        "{t}"
+    );
+}
+
+#[test]
+fn yhub_refuses_a_file_that_is_not_a_configuration() {
+    let d = Dir::new();
+    let file = d.path("yhub.yaml");
+    let run = |text: Option<&str>| {
+        match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
+            .args(["--config", file.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{text:?}");
+        err(&o)
+    };
+    for (text, says) in [
+        ("colour: red\n", "colour"),
+        ("config: other.yaml\n", "config"),
+        ("lease_min: soon\n", "lease_min"),
+        ("lease_min: [1]\n", "lease_min"),
+        ("listen: {a: b}\n", "listen"),
+        ("daemon: perhaps\n", "daemon"),
+        ("schemas: {device: []}\n", "device"),
+        ("schemas: [a.yang]\n", "schemas"),
+        ("datastores: {a: {colour: red}}\n", "colour"),
+        ("datastores: {a: {schema: device}}\n", "device"),
+        ("datastores: [a]\n", "datastores"),
+        ("- listen\n", "yhub.yaml"),
+        ("a: [\n", "yhub.yaml"),
+    ] {
+        let e = run(Some(text));
+        assert!(e.contains(says) && e.contains("yhub:"), "{text}: {e}");
+    }
+    assert!(run(None).contains("yhub.yaml"));
+}

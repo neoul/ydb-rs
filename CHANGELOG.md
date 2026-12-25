@@ -136,6 +136,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `yhub --config FILE` reads the settings from a YAML file. An option of the command line replaces
+  the key of the file.
 - `get` with `metadata: true` tells when each node changed and which peers own it
   (docs/node-metadata-design.md): `Peer::get_metadata`, `metadata` of `Request::Get` and of
   `Content`, and `ypeer get --metadata`. The times are for `Last-Modified` of a resource
