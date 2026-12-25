@@ -88,8 +88,8 @@ fn a_value_of_the_configuration_is_there_one_time() {
     assert_eq!(values(&mut db, "/c/sys"), ["b", "a"]);
     db.write("c: {sys: [a, c]}").unwrap();
     assert_eq!(values(&mut db, "/c/sys"), ["b", "a", "c"]);
-    // the tag of state does not help
-    db.write("c: {usr: !ydb!state-leaf-list [b, b]}").unwrap();
+    // the tag of a leaf-list that repeats values does not help
+    db.write("c: {usr: !ydb!multi-leaf-list [b, b]}").unwrap();
     assert_eq!(values(&mut db, "/c/usr"), ["b"]);
 }
 

@@ -87,7 +87,7 @@ YANG node type은 `!ydb!` tag로 YAML node에 붙습니다. `!!`는 YAML core sc
 | list `key "a b"` | `!ydb!list:a;b` | 다중 key |
 | list `ordered-by user` | `!ydb!user-list:name` | 삽입 순서 유지 |
 | leaf-list | `!ydb!leaf-list`, `!ydb!user-leaf-list` | 중복 값 없음, 값으로 삭제 |
-| `config false` leaf-list (YANG 1.1) | `!ydb!state-leaf-list` | 같은 값이 여러 번 있을 수 있음, 쓴 순서 유지 |
+| `config false` leaf-list (YANG 1.1) | `!ydb!multi-leaf-list` | 같은 값이 여러 번 있을 수 있음, 쓴 순서 유지 |
 | anydata / anyxml | `!ydb!anydata` | 임의 subtree |
 | leaf 타입 | `!ydb!uint16`, `!ydb!boolean`, `!ydb!decimal64`, `!ydb!empty`, … | write 시 검증, 이후 tag 없는 write에도 타입 유지 |
 | choice / case | (tag 없음) | schema 전용 개념이라 data tree에는 나타나지 않음 |

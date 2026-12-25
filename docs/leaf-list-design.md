@@ -24,7 +24,10 @@ A leaf-list is a set, or it can have a value more than one time. The schema tell
 | Leaf-list | Tag | Values |
 |---|---|---|
 | configuration, or of a module of YANG 1.0 | `!ydb!leaf-list`, `!ydb!user-leaf-list` | each value one time |
-| state, or data of an operation or a notification, in a module of YANG 1.1 | `!ydb!state-leaf-list` | a value can be there more than one time |
+| state, or data of an operation or a notification, in a module of YANG 1.1 | `!ydb!multi-leaf-list` | a value can be there more than one time |
+
+The name of the tag tells what the leaf-list does, not where it is: state of YANG 1.0 is a set, and
+a datastore without a schema has no state (owner, 2026-12-26).
 
 The tag goes with the data in a message, as the other tags of a list do. So a local copy without
 a schema has the same values as the hub.

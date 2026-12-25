@@ -305,8 +305,8 @@ mod tests {
     #[test]
     fn a_leaf_list_that_repeats_a_value_is_not_split() {
         // a merge of the second part cannot tell another `a` from the first one
-        let whole = v("{tag: !ydb!state-leaf-list [a, b, a], x: 1}");
-        let want = ["{tag: !ydb!state-leaf-list [a, b, a]}", "{x: 1}"];
+        let whole = v("{tag: !ydb!multi-leaf-list [a, b, a], x: 1}");
+        let want = ["{tag: !ydb!multi-leaf-list [a, b, a]}", "{x: 1}"];
         assert_eq!(split(&whole, 1), want.map(v));
     }
 

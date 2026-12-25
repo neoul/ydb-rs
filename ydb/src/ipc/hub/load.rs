@@ -517,7 +517,7 @@ mod tests {
     fn data_that_comes_again_gets_the_tag_of_its_leaf_list() {
         let list = Value::List(["1", "2", "1"].map(|v| Value::Scalar(v.into())).to_vec());
         let data = Value::Map(vec![("use".into(), list.clone())]);
-        for (tag, known) in [("!ydb!state-leaf-list", true), ("!ydb!leaf-list", false)] {
+        for (tag, known) in [("!ydb!multi-leaf-list", true), ("!ydb!leaf-list", false)] {
             let mut db = crate::Ydb::new("t");
             db.write(&format!("use: {tag} [1, 2, 1]")).unwrap();
             let again = with_known_tags(db.root(), data.clone());

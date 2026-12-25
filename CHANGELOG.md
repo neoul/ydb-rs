@@ -14,7 +14,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   another value): the error is `invalid-value`. Remove the old value and add the new one
   (RFC 7950 §7.7.9, docs/leaf-list-design.md). A `replace` at a value keeps its place.
 - A leaf-list of state in a YANG 1.1 module keeps a value that is there more than one time
-  (RFC 7950 §7.7). Its tag is `!ydb!state-leaf-list`. `Schema::LeafList` has the field
+  (RFC 7950 §7.7). Its tag is `!ydb!multi-leaf-list`. `Schema::LeafList` has the field
   `repeats`, and `SKind::LeafList` has `yang_1_1`.
 - `validate()` tells a value that is two times in a leaf-list of the configuration.
 - The hub refuses a member name that is empty, has a control character or has a space at its

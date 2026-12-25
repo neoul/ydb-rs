@@ -188,7 +188,7 @@ const LIST_TAGS: [&str; 5] = [
     "user-list:",
     "leaf-list",
     "user-leaf-list",
-    "state-leaf-list",
+    "multi-leaf-list",
 ];
 
 /// The `!ydb!` tag of the mapping of a container with presence. Only `check` and `apply`

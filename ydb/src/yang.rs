@@ -13,7 +13,7 @@
 //! | list, `ordered-by user`      | `!ydb!user-list:a;b`             | entries keyed by key values, insertion order |
 //! | leaf-list                    | `!ydb!leaf-list`                 | sequence of unique values |
 //! | leaf-list, `ordered-by user` | `!ydb!user-leaf-list`            | sequence of unique values |
-//! | leaf-list of state, YANG 1.1 | `!ydb!state-leaf-list`           | sequence, a value can be there more than one time |
+//! | leaf-list of state, YANG 1.1 | `!ydb!multi-leaf-list`           | sequence, a value can be there more than one time |
 //! | anydata                      | `!ydb!anydata`                   | any subtree |
 //! | leaf of a built-in type      | `!ydb!uint16`, `!ydb!boolean`… | scalar, validated on write |
 //!
@@ -248,9 +248,9 @@ impl Schema {
                 keys: keys(),
                 user_ordered: true,
             },
-            "leaf-list" | "user-leaf-list" | "state-leaf-list" => Schema::LeafList {
+            "leaf-list" | "user-leaf-list" | "multi-leaf-list" => Schema::LeafList {
                 user_ordered: head == "user-leaf-list",
-                repeats: head == "state-leaf-list",
+                repeats: head == "multi-leaf-list",
             },
             t => Schema::Leaf(LeafType::from_name(t)?),
         })
@@ -270,7 +270,7 @@ impl Schema {
                 )
             }
             // the order of state is not of the user (RFC 7950 §7.7.7)
-            Schema::LeafList { repeats: true, .. } => "!ydb!state-leaf-list".into(),
+            Schema::LeafList { repeats: true, .. } => "!ydb!multi-leaf-list".into(),
             Schema::LeafList {
                 user_ordered: true, ..
             } => "!ydb!user-leaf-list".into(),
