@@ -736,3 +736,24 @@ fn a_load_with_a_name_that_no_path_can_have_fails() {
         assert_eq!(now, Some(v("{acl: {x: 1}, o: 1}")), "{given}");
     }
 }
+
+#[test]
+fn a_load_of_a_list_whose_key_has_a_dot_changes_only_what_differs() {
+    let list = |inner: &str| eth(Some("!ydb!list:vlan.id"), inner);
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let mut before = change(EditKind::Merge, "/", None);
+    before.payload = Some(list("[{vlan.id: 1, x: 1}, {vlan.id: 2}]"));
+    s.ask(ui, Some(1), edit("plain", vec![before], false));
+    s.ack_ok(ui, 1);
+    s.ask(ui, Some(2), watch("plain", "/**", false, true, None));
+    s.ack_ok(ui, 2);
+    let (p, asked) = s.loader("p", "plain", "/if");
+    let after = list("[{vlan.id: 1, x: 2}]");
+    s.send(p, &answer(Some(&asked.0), asked.1, Some(after)));
+    assert_eq!(s.loaded(p).0, None);
+    let (changes, _) = drain(&mut s, ui);
+    let gone = ("/if/eth[vlan.id=2]".to_owned(), true);
+    let new = ("/if/eth[vlan.id=1]/x".to_owned(), false);
+    assert_eq!(changes, [gone, new]);
+}

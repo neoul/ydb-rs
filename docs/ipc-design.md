@@ -649,9 +649,11 @@ A path of the hub is `/` and the levels of the data tree. A list entry is `eth[n
 - A `\` before a character makes it a part of the name: `a\/b` is the member `a/b`, and `\*` is
   the member `*`. The hub writes the paths of such members in this way.
 - In a key, a control character has the form `\u007f` in double quotes.
-- A name is not empty, has no control character and has no space at its end. The hub refuses
-  another name with `bad_value`, in a path and in the data of an `edit` or of an owner. So a
-  path can name each node of a datastore.
+- A name is not empty, has no control character and has no space at its end. The name of a
+  key of a list has only letters, digits, `_`, `-`, `:` and `.`, and does not start with `.`.
+  The hub refuses another name in a path and in the data of an `edit` or of an owner. The
+  error is `bad_value`, or `invalid` for data of a datastore with a schema. So a path can name
+  each node of a datastore. The value of a key can have each character.
 - `[name=*]` is `*`. It is allowed only in a subscription.
 - A schemaless datastore accepts each path, and sends it in the spelling of the writer.
 - A datastore with a schema refuses, with `bad_value`, a `get` or `register` of a

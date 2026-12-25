@@ -685,9 +685,15 @@ impl Parser {
                 self.i += 1;
                 ".".to_owned()
             } else {
-                let id = self.ident();
+                let mut id = self.ident();
                 if id.is_empty() {
                     return Err(self.err("expected a key name"));
+                }
+                // a YANG identifier can have a `.` after its first character (RFC 7950 §14)
+                while self.peek() == Some('.') {
+                    self.i += 1;
+                    id.push('.');
+                    id.push_str(&self.ident());
                 }
                 id
             };

@@ -13,7 +13,7 @@ use super::config::{
 };
 use super::operation::{self, Part};
 use super::owner_regs::Zone;
-use super::path::{is_name, parse_path, starts_with, to_string};
+use super::path::{is_key, is_name, parse_path, starts_with, to_string};
 use super::persist::{Later, Record, Saved};
 use super::undo::Undo;
 use crate::error::{ErrorDetail, Layer};
@@ -569,7 +569,7 @@ impl TreeStore {
             }
         }
         if let Some(v) = self.get(&[]) {
-            refuse_names(&[], &v).map_err(|e| fail(e.text()))?;
+            self.refuse_names(&[], &v).map_err(|e| fail(e.text()))?;
             // a datastore that held state before it became a configuration datastore
             self.refuse_state(&[], &v).map_err(|e| fail(e.text()))?;
         }
@@ -794,11 +794,6 @@ impl TreeStore {
         guard: Option<&Guard>,
         before: bool,
     ) -> Result<Vec<Done>, EditError> {
-        for (kind, path, value) in entries {
-            if let (true, Some(v)) = (kind.has_payload(), value) {
-                refuse_names(path, v)?;
-            }
-        }
         let mut done = Vec::new();
         let old = if before {
             self.judge_before(entries)?
@@ -806,6 +801,9 @@ impl TreeStore {
             Vec::new()
         };
         for (i, (kind, path, value)) in entries.iter().enumerate() {
+            if let (true, Some(v)) = (kind.has_payload(), value) {
+                self.refuse_names(path, v)?;
+            }
             let there = self.get(path).is_some();
             match kind {
                 EditKind::Create if there && !before => {
@@ -917,6 +915,44 @@ impl TreeStore {
             "a `config false` node in a configuration datastore".into(),
             Some(Box::new(detail)),
         ))
+    }
+
+    /// Refuse the value at `path` if it has a name that no path can have: of a member, or of
+    /// a key of a list (docs/ipc-design.md).
+    fn refuse_names(&self, path: &[String], value: &Value) -> Result<(), EditError> {
+        fn odd<'v>(db: &Ydb, at: &Path, value: &'v Value, list: bool) -> Option<&'v str> {
+            match value {
+                Value::Map(members) => {
+                    // a list can be a mapping: a name is the value of the key then
+                    let bad = members.iter().find(|(name, _)| !is_name(name));
+                    let list = || list || matches!(db.order_at(at), Some((true, _)));
+                    if let Some((name, _)) = bad.filter(|_| !list()) {
+                        return Some(name);
+                    }
+                    let below = |(k, v): &'v (String, Value)| {
+                        odd(db, &at.join(Seg::Key(k.clone())), v, false)
+                    };
+                    members.iter().find_map(below)
+                }
+                Value::List(entries) => {
+                    let below = |(i, v)| odd(db, &at.join(Seg::Index(i)), v, false);
+                    entries.iter().enumerate().find_map(below)
+                }
+                Value::Tagged(tag, inner) => {
+                    let keys = tag.split_once("list:").map(|(_, keys)| keys);
+                    let bad = keys.and_then(|keys| keys.split(';').find(|k| !is_key(k)));
+                    bad.or_else(|| odd(db, at, inner, keys.is_some()))
+                }
+                Value::Scalar(_) => None,
+            }
+        }
+        let place = to_string(path);
+        let at = Path::parse(&place).map_err(refusal)?;
+        let Some(name) = odd(&self.db, &at, value, false) else {
+            return Ok(());
+        };
+        let m = format!("the value at `{place}` has {name:?}, and no path can have this name");
+        Err(EditError::Bad(m, None))
     }
 
     /// The full check does not cover the state.
@@ -1045,30 +1081,6 @@ impl TreeStore {
             None => Ok(()),
         }
     }
-}
-
-/// Refuse the value at `path` if it has a member with a name that no path can have
-/// (docs/ipc-design.md).
-fn refuse_names(path: &[String], value: &Value) -> Result<(), EditError> {
-    fn odd(value: &Value) -> Option<&str> {
-        match value {
-            Value::Map(members) => members
-                .iter()
-                .find_map(|(name, below)| match is_name(name) {
-                    true => odd(below),
-                    false => Some(name),
-                }),
-            Value::List(entries) => entries.iter().find_map(odd),
-            Value::Tagged(_, inner) => odd(inner),
-            Value::Scalar(_) => None,
-        }
-    }
-    let Some(name) = odd(value) else {
-        return Ok(());
-    };
-    let at = to_string(path);
-    let m = format!("the value at `{at}` has the member {name:?}, and no path can have this name");
-    Err(EditError::Bad(m, None))
 }
 
 impl Backend for TreeStore {

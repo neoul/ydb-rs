@@ -221,6 +221,13 @@ pub(crate) fn is_name(name: &str) -> bool {
     end.is_some_and(|c| !c.is_whitespace()) && !name.chars().any(char::is_control)
 }
 
+/// If a predicate of a path can have the key name `name`.
+pub(crate) fn is_key(name: &str) -> bool {
+    let read = predicate(&format!("[{name}=x]"));
+    // `[.=x]` is a value of a leaf-list
+    name != "." && read == Some(Step::Keys(vec![(name.to_owned(), Some("x".into()))]))
+}
+
 /// The levels of `at`, a node of a datastore: those of [`parse_path`] for its text.
 pub(crate) fn levels_of(at: &Path) -> Vec<String> {
     at.segments().iter().map(level_of).collect()
@@ -340,6 +347,22 @@ mod tests {
         // an escape makes a name of a wildcard
         assert_eq!(parse_pattern("/a/\\*").unwrap()[1], Seg::Lit("\\*".into()));
         assert_eq!(parse_pattern("/a/*").unwrap()[1], Seg::One);
+    }
+
+    #[test]
+    fn a_key_name_is_an_identifier() {
+        for good in ["k", "vlan.id", "a-b_c", "d:e", "_x.", "a..b"] {
+            assert!(is_key(good), "{good}");
+            let at = Path::root()
+                .join("a")
+                .join(Member::Keys(vec![(good.into(), "1".into())]));
+            assert_eq!(parse_path(&at.to_slash()), Ok(levels_of(&at)));
+        }
+        for bad in [
+            "", ".", ".a", "1", "-", "a b", "a=b", "a]", "a,b", "a/b", "*",
+        ] {
+            assert!(!is_key(bad), "{bad}");
+        }
     }
 
     #[test]

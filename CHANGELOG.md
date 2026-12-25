@@ -10,9 +10,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
-- The hub refuses with `bad_value` a member name that is empty, has a control character or has
-  a space at its end, in a path and in the data (docs/ipc-design.md, "Paths"). Saved data with
-  such a name stops the start of the hub.
+- The hub refuses a member name that is empty, has a control character or has a space at its
+  end, and a name of a list key that no path can have (docs/ipc-design.md, "Paths"). Saved
+  data, a saved path of an edit and a saved path of an owner with such a name stop the start
+  of the hub.
 - The hub changes only what differs when an owner gives its data (docs/owner-load-design.md).
   A subscriber gets one change for one leaf. Before, it got a delete of the whole path and
   the new data.
@@ -770,6 +771,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - `Peer::trees` in a datastore without a schema: a list without a tag that changes, and a node
   that becomes a list or a mapping, has its new value only. Before, the tree had the old
   entries too.
+- A path can have a key name with a `.`, for example `/if[vlan.id=1]` (RFC 7950 §14). Before, a
+  `commit` did not remove such an entry from the target.
 - `Path::to_slash` writes the names `*`, `**` and `+` with a `\`, so `Path::parse` reads the same
   path. Two paths of the hub with and without a `\` that has no effect name the same node.
 - `Peer::trees` in a datastore without a schema: a member name with `:` is whole in the
