@@ -2153,7 +2153,7 @@ fn an_owner_gets_the_path_of_a_member_with_the_name_of_a_pattern() {
 }
 
 #[test]
-fn a_commit_of_an_entry_whose_key_no_path_can_have_keeps_the_other_data() {
+fn a_commit_of_an_entry_with_a_control_character_in_its_key_keeps_the_other_data() {
     let (mut s, ui) = base();
     let (e0, odd) = ("{name: e0}", "{name: \"a\\x7Fb\"}");
     s.put(ui, 2, "running", "/ports", &format!("port: [{e0}, {odd}]"));
@@ -2173,4 +2173,19 @@ fn a_commit_of_an_entry_whose_key_no_path_can_have_keeps_the_other_data() {
         assert_eq!(s.now_at(ui, "running", "/sys/mtu"), Some(v("1500")));
         assert_eq!(s.now_at(ui, "running", "/ports/port"), Some(v(&all)));
     }
+}
+
+#[test]
+fn a_pattern_matches_an_entry_with_a_control_character_in_its_key() {
+    let (mut s, ui) = base();
+    let a = s.taker("a", "/ports/port[name=*]", APPLY, 0);
+    let odd = "{name: \"a\\x7Fb\"}";
+    s.put(ui, 2, "running", "/ports", &format!("port: [{odd}]"));
+    let asked = s.asked_to(a, "apply");
+    let path = "/d:ports/port[name=\"a\\u007fb\"]".to_owned();
+    let want = (DeltaOp::Created, path.clone(), None, Some(v(odd)));
+    assert_eq!(asked.entries(), [want]);
+    s.says(a, &asked, Ok(()));
+    s.ack_ok(ui, 2);
+    assert_eq!(s.now_at(ui, "running", &path), Some(v(odd)));
 }

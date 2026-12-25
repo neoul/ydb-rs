@@ -630,7 +630,17 @@ impl Local {
                     } else {
                         node_of(v)
                     };
-                    copy.db.put(&to_string(&parts), node)?;
+                    let text = to_string(&parts);
+                    let at = Path::parse(&text)?;
+                    let mut there = at.segments().iter();
+                    let there = there.try_fold(copy.db.root_mut(), |n, seg| n.child_mut(seg));
+                    match there {
+                        // the new value is the whole node, and `put` merges
+                        Some(old) if node.is_branch() => *old = node,
+                        _ => {
+                            copy.db.put(&text, node)?;
+                        }
+                    }
                 }
             }
         }

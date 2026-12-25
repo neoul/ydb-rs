@@ -723,3 +723,11 @@ fn a_program_that_comes_back_with_a_path_above_gives_the_data_of_its_old_path() 
         assert_eq!(s.hub.away.is_empty(), open, "{given}");
     }
 }
+
+#[test]
+fn a_load_at_the_root_can_have_a_member_without_a_name() {
+    for after in ["{x: 1}", "{'': 2, x: 1}", "{x: 1, y: 2}"] {
+        let (_, content) = heard("plain", "/", "{'': 1, x: 1}", after);
+        assert_eq!(content, v(after));
+    }
+}

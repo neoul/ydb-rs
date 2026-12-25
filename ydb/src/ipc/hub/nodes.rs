@@ -20,11 +20,7 @@ fn entry_level(schema: &SchemaSet, levels: &[String], entry: &Value, i: usize) -
         SKind::LeafList { .. } => Seg::Keys(vec![(".".into(), entry.as_str()?.to_owned())]),
         _ => return None,
     };
-    let text = Path::root()
-        .join(Seg::Key("x".into()))
-        .join(step)
-        .to_slash();
-    text.strip_prefix("/x").map(str::to_owned)
+    Some(level(step))
 }
 
 fn walk(

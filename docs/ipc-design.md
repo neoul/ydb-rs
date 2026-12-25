@@ -648,10 +648,10 @@ A path of the hub is `/` and the levels of the data tree. A list entry is `eth[n
 - A predicate is a level of its own. So `*` matches a list entry in each spelling.
 - A `\` before a character makes it a part of the name: `a\/b` is the member `a/b`, and `\*` is
   the member `*`. The hub writes the paths of such members in this way.
-- No path can name a member without a name, a member with a control character in its name, and
-  an entry with a control character in a key (other than tab, line feed and carriage return).
-  If such a node changes, the change has the path of the node above it, with its whole old and
-  new value. A pattern does not match such a node.
+- In a key, a control character has the form `\u007f` in double quotes.
+- No path can name a member without a name, a member with a control character in its name, and a
+  member with a space at the end of its name. If such a node changes, the change has the path of
+  the node above it, with its whole old and new value. A pattern does not match such a node.
 - `[name=*]` is `*`. It is allowed only in a subscription.
 - A schemaless datastore accepts each path, and sends it in the spelling of the writer.
 - A datastore with a schema refuses, with `bad_value`, a `get` or `register` of a

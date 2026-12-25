@@ -510,6 +510,8 @@ fn a_change_of_a_node_that_no_path_can_name_is_a_change_of_the_node_above() {
         ("{x: 1}", "{'': {y: 1}, x: 1}"),
         ("{'': {y: 1}, x: 1}", "{'': {y: 2}, x: 2}"),
         ("{\"a\\tb\": 1, x: 1}", "{x: 1}"),
+        // the text of a path loses the space at its end
+        ("{'bob ': 1, x: 1}", "{x: 1}"),
     ] {
         assert_eq!(list(old, new), one("/acl", old, new));
         let (inner_old, inner_new) = (format!("{{in: {old}}}"), format!("{{in: {new}}}"));
@@ -521,16 +523,12 @@ fn a_change_of_a_node_that_no_path_can_name_is_a_change_of_the_node_above() {
 }
 
 #[test]
-fn an_entry_whose_key_no_path_can_have_is_a_change_of_its_list() {
-    let (e0, odd) = ("{name: e0, id: 1}", "{name: \"a\\x7Fb\", id: 2}");
+fn an_entry_with_a_control_character_in_its_key_has_its_own_path() {
+    let (e0, odd) = ("{name: e0, id: 1}", "{id: 2, name: \"a\\x7Fb\"}");
     let list = |all: &str| merge("/ports/port", &format!("[{all}]"));
-    let got = changes(&[list(e0)], &[list(odd)]);
-    assert_eq!(got.len(), 1, "{got:?}");
-    let at = (got[0].0, got[0].1.as_str());
-    assert_eq!(at, (DeltaOp::Modified, "/d:ports/port"));
-    // the first entry of a list
-    let got = changes(&[], &[list(odd)]);
-    assert_eq!(got.len(), 1, "{got:?}");
-    let at = (got[0].0, got[0].1.as_str());
-    assert_eq!(at, (DeltaOp::Created, "/d:ports/port"));
+    let path = "/d:ports/port[name=\"a\\u007fb\"]".to_owned();
+    let both = format!("{e0}, {odd}");
+    let got = changes(&[list(e0)], &[list(&both)]);
+    assert_eq!(got, [(DeltaOp::Created, path.clone(), None, Some(v(odd)))]);
+    assert_eq!(parse_path(&path).unwrap().len(), 3);
 }

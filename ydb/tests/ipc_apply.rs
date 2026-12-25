@@ -860,17 +860,21 @@ fn a_member_with_an_odd_name_is_in_the_trees_with_the_other_members() {
         let owner = Owner::start_in(&addr, "o", "main", &["/acl"], &[], 0, Duration::ZERO, ok);
         ui.merge("main", "/acl", &format!("'{name}': 2"), false)
             .unwrap();
-        let seen = owner.wait_for(1);
-        let trees = seen[0].2.as_ref().unwrap();
-        assert_eq!(
-            trees.old.as_deref().map(json),
-            Some(json(&acl("1"))),
-            "`{name}`"
-        );
-        assert_eq!(
-            trees.new.as_deref().map(json),
-            Some(json(&acl("2"))),
-            "`{name}`"
-        );
+        // the member goes, and it comes again
+        let rest = "{bob: 1, sub: {x: 1}}";
+        ui.edit("main", &[Edit::replace("/acl", rest)], false)
+            .unwrap();
+        ui.merge("main", "/", &acl("3"), false).unwrap();
+        let without = format!("{{acl: {rest}}}");
+        let want = [
+            (acl("1"), acl("2")),
+            (acl("2"), without.clone()),
+            (without, acl("3")),
+        ];
+        for (got, (old, new)) in owner.wait_for(3).iter().zip(want) {
+            let trees = got.2.as_ref().unwrap();
+            assert_eq!(trees.old.as_deref().map(json), Some(json(&old)), "`{name}`");
+            assert_eq!(trees.new.as_deref().map(json), Some(json(&new)), "`{name}`");
+        }
     }
 }

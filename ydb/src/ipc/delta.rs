@@ -128,6 +128,16 @@ pub(crate) fn inside(value: &Value) -> Option<Members<'_>> {
     }
 }
 
+/// If a path can name each of the members `was` and `now` that differs. If not, the change is
+/// a change of the node that has them.
+fn named(was: &Members, now: &Members) -> bool {
+    let stay = |some: &Members, others: &Members| {
+        let mut odd = some.iter().filter(|(seg, _)| !path::has_path(seg));
+        odd.all(|m| others.contains(m))
+    };
+    stay(was, now) && stay(now, was)
+}
+
 #[derive(Default)]
 struct Walk {
     deleted: Vec<(usize, Delta)>,
@@ -191,15 +201,10 @@ impl Walk {
         if old == new {
             return;
         }
-        // a member that differs needs a path
-        let named = |(was, now): &(Members, Members)| {
-            let same = |a: &Members, b: &Members| {
-                let mut odd = a.iter().filter(|(seg, _)| !path::has_path(seg));
-                odd.all(|m| b.contains(m))
-            };
-            same(was, now) && same(now, was)
-        };
-        let Some((was, now)) = inside(old).zip(inside(new)).filter(named) else {
+        let Some((was, now)) = inside(old)
+            .zip(inside(new))
+            .filter(|(was, now)| named(was, now))
+        else {
             self.written.push(Delta {
                 op: DeltaOp::Modified,
                 path: Self::hub_path(at),

@@ -234,9 +234,9 @@ impl Hub {
     }
 }
 
-/// The hub path of `at`. [`diff`] goes only to nodes that a path can name.
+/// The hub path of `at`.
 fn hub_path(at: &Path) -> Vec<String> {
-    path::levels_of(at).unwrap_or_default()
+    path::parse_path(&at.to_slash()).unwrap_or_default()
 }
 
 /// The keys of each entry, if `value` is a list of entries that all have them.
@@ -290,9 +290,7 @@ fn diff(
             _ => None,
         },
     };
-    // a list with an entry that no path can name is written as a whole
-    let named = |(a, b): &(Members, Members)| a.iter().chain(b).all(|(s, _)| path::has_path(s));
-    let Some((old, new)) = children.filter(named) else {
+    let Some((old, new)) = children else {
         let kind = EditKind::Replace;
         written.push((kind, hub_path(at), Some(new.clone())));
         return;

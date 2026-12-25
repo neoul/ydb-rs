@@ -763,8 +763,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - A `check` or an `apply` for a member with the name `*` or `**` had the path of the root. It
   has `\*` or `\**` now. For a node that no path can name, it has the path of the node above
   with the whole value (docs/ipc-design.md, "Paths").
-- A `commit` that removed a list entry with a key that no path can have deleted all the data
-  of the target.
+- A `commit` that removed a list entry with a control character in its key (for example DEL)
+  deleted all the data of the target. A path has the form `\u007f` for such a character now.
+- `Peer::trees` gives the correct tree if the new value of a mapping or a list lost a member.
 - `Path::to_slash` writes the names `*`, `**` and `+` with a `\`, so `Path::parse` reads the same
   path. Two paths of the hub with and without a `\` that has no effect name the same node.
 - `Peer::trees` in a datastore without a schema: a member name with `:` is whole in the

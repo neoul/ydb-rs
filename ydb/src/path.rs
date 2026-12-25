@@ -242,9 +242,11 @@ pub(crate) fn is_plain_key(k: &str) -> bool {
 fn pred_value(v: &str) -> String {
     let bare = !v.is_empty()
         && v != "*"
-        && !v
-            .chars()
-            .any(|c| c.is_whitespace() || matches!(c, ']' | '[' | '"' | '\'' | ',' | '=' | '\\'));
+        && !v.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, ']' | '[' | '"' | '\'' | ',' | '=' | '\\')
+        });
     if bare {
         v.to_owned()
     } else {
@@ -301,7 +303,7 @@ fn quote(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
