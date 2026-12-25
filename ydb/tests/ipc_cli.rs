@@ -1504,3 +1504,64 @@ fn yhub_waits_for_the_owners_of_its_file() {
     let o = peer(&d, &["merge", "/if/e0/mtu", "9000"]);
     assert!(err(&o).contains("owner_lost"), "{}", err(&o));
 }
+
+#[test]
+fn ypeer_store_saves_a_datastore_and_puts_it_back() {
+    let d = Dir::new();
+    let conf = d.path("yhub.yaml");
+    std::fs::write(&conf, "storage: {main: store}\n").unwrap();
+    let file = d.path("main.yaml");
+    let store = |stderr: Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_ypeer"))
+            .args(["--addr", &d.sock(), "-D", "main", "store"])
+            .arg(&file)
+            .stderr(stderr)
+            .spawn()
+            .unwrap()
+    };
+    let put = |path: &str, value: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !peer(&d, &["merge", path, value]).status.success() {
+            assert!(Instant::now() < end, "the hub is not ready");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let first = hub(&d, &["--config", conf.to_str().unwrap()]);
+    let o = peer(&d, &["merge", "/a", "1"]);
+    assert!(err(&o).contains("`store`"), "{}", err(&o));
+    let mut one = store(Stdio::null());
+    put("/a", "1");
+    // SIGTERM ends it well, and the last change is in the file
+    // SAFETY: the process is a child of this test.
+    unsafe { libc::kill(one.id() as libc::pid_t, libc::SIGTERM) };
+    assert!(one.wait().unwrap().success());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("a: 1"));
+    drop(first);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    let _second = hub(&d, &["--config", conf.to_str().unwrap()]);
+    let mut two = store(Stdio::null());
+    put("/b", "2");
+    let end = Instant::now() + Duration::from_secs(10);
+    while out(&peer(&d, &["get", "/a"])).trim() != "1" {
+        assert!(Instant::now() < end, "`/a` did not come back");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // a second storage peer cannot use the file
+    let o = store(Stdio::piped()).wait_with_output().unwrap();
+    assert!(
+        !o.status.success() && err(&o).contains("in use"),
+        "{}",
+        err(&o)
+    );
+    let _ = two.kill();
+    let _ = two.wait();
+    std::fs::write(&file, "a: b\n").unwrap();
+    let o = peer(&d, &["store", file.to_str().unwrap()]);
+    assert!(
+        !o.status.success() && err(&o).contains("main.yaml"),
+        "{}",
+        err(&o)
+    );
+    let o = peer(&d, &["store"]);
+    assert!(err(&o).contains("FILE"), "{}", err(&o));
+}

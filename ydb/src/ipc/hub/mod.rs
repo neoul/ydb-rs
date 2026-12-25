@@ -13,7 +13,7 @@ mod delivery;
 mod hold;
 mod io;
 mod library;
-mod load;
+pub(crate) mod load;
 mod lock;
 mod metadata;
 mod nodes;

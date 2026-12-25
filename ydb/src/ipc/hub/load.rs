@@ -133,7 +133,7 @@ fn with_known_tags(node: &Node, value: Value) -> Value {
 /// The entries that make `old` into `new`, the contents at `at` with their tags: what goes,
 /// and what is written. An entry is the lowest node that differs.
 /// A leaf-list and a list whose order is data are one node each.
-fn differing(
+pub(crate) fn differing(
     at: &Path,
     levels: &[String],
     (old, new): (&Value, &Value),

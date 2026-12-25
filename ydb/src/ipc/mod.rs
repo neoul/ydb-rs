@@ -20,6 +20,8 @@ pub(crate) mod op;
 pub mod peer;
 #[allow(dead_code)] // used by the hub, built in the next step
 pub(crate) mod session;
+/// A peer that saves the configuration of a datastore.
+pub mod storage;
 pub(crate) mod transport;
 #[allow(dead_code)] // used by the session and the hub, built in the next steps
 pub(crate) mod wire;

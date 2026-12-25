@@ -136,6 +136,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `ypeer store FILE` and `Storage`: a peer that saves the configuration of a datastore, and puts it back
+  after an owner loads its data and after the hub starts.
+- `Registration::tags`: the YAML of a change has the tags of its lists.
 - The configuration file of `yhub` names the owners that the hub waits for (`owners`), the peer that
   saves a datastore (`storage`), and the longest time of the start (`ready_timeout`). Until the start is
   complete, a change of configuration fails with the new error `not_ready`.

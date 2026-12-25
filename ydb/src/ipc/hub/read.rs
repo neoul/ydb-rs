@@ -143,7 +143,10 @@ impl Hub {
             ),
             _ => Some((path.to_vec(), tagged.clone())),
         };
-        let config = config.map(|(at, value)| (self.shown(datastore, &at), value));
+        let config = config.map(|(at, value)| {
+            let value = value.map(|v| one_form(store.schema(), &at, v));
+            (self.shown(datastore, &at), value)
+        });
         for t in targets {
             let (shown, payload) = match (t.config_only, &config) {
                 (true, None) => continue,
@@ -339,6 +342,11 @@ impl Hub {
                 let s = self.stores.get_mut(datastore).expect("known datastore");
                 if let Some(v) = s.get_nodes(root, nodes) {
                     let v = if tags { s.tagged(root, &v) } else { v };
+                    let v = match nodes {
+                        Nodes::Config if tags => one_form(s.schema(), root, v),
+                        Nodes::Config => one_form(s.schema(), root, v).untagged(),
+                        _ => v,
+                    };
                     let shown = self.shown(datastore, root);
                     self.send_change(
                         out,
@@ -609,4 +617,15 @@ fn change_messages(
         return vec![whole];
     }
     messages
+}
+
+/// `value`, which is at `path`, with each name as the paths of the changes have it. A
+/// subscriber of the configuration compares names of a payload with names of a path
+/// (docs/storage-peer-design.md).
+fn one_form(schema: Option<&SchemaSet>, path: &[String], value: Value) -> Value {
+    let at = crate::path::Path::parse(&path::to_string(path)).ok();
+    match (schema, at) {
+        (Some(schema), Some(at)) => super::tags::with_schema_tags(schema, &at, &value),
+        _ => value,
+    }
 }

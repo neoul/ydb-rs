@@ -1,6 +1,6 @@
 # A peer saves the configuration
 
-Status: steps 1 and 2 are built. The hub still saves its data. When all steps are built, it replaces
+Status: steps 1 to 3 are built. The hub still saves its data. When all steps are built, it replaces
 [persist-design.md](persist-design.md) and "The saved configuration" of
 [owner-load-design.md](owner-load-design.md).
 
@@ -69,7 +69,7 @@ values. So the file has the list of the owner paths that it knows.
 
 - When a path that is not in the list loads, `W` takes the configuration of the load. Where
   `W` has a value already, its value stays. Then the path goes into the list.
-- This occurs at the notice `loaded`, before any client can change the path. So `W` is complete
+- This occurs at the notice `owner_loaded`, before any client can change the path. So `W` is complete
   from the first load.
 
 The saved copy of the hub does this at the end of its timer, and only if the copy has nothing at
@@ -98,8 +98,14 @@ owner. A later change of a client at these paths goes into `W` as each change do
 | The run of the hub | What the storage peer does |
 |---|---|
 | another run than the run in the file | the hub lost its data. `W` stays, and the rule for `ready` applies. |
-| the same run | `W` takes `R`, except at the paths of an owner that loaded after the last save. There `W` stays. |
+| the same run | `W` takes `R`, but `W` stays in three places: the paths of an owner that loaded after the last save, the paths of an owner that is away, and the paths in `differs`. |
 | there is no file | `W` takes `R` |
+
+The file has the time of the load that the hub had for each owner path (`loaded_ms`), and the paths
+where the hub did not have the value of `W` (`differs`). So the storage peer compares the times of
+the hub only with each other, and its own clock is not used.
+
+It writes no file before `ready`, because only then it knows which side is right.
 
 ## What the hub gets
 
@@ -135,6 +141,9 @@ missing: [{name: ospfd, path: /ospf}]   # not there if nothing is missing
 
 - A write of state can make a list entry. Its keys are configuration (RFC 7950 §7.8.2), so a
   subscriber with `content: config` gets the entry with its keys.
+- With `content: config`, each name in a value has the form that the paths have: with its module
+  at the first level and where the module changes (`/d:if`, RFC 7951 §4). So the subscriber can
+  compare a value with a path without the schema.
 - `owner_loaded` comes after the changes of that load.
 - A new registration gets the content first, then `owner_loaded` for each owner that loaded
   before, then `ready` if the datastore is ready.
@@ -147,11 +156,11 @@ ypeer store -D running /var/ydb/running.yaml
 
 - The name of the peer is `store`, or the value of `--name`. `storage` in the file of the hub has
   this name.
-- The peer holds a lock on the file, so two storage peers cannot write one file.
-- The peer writes a temporary file, calls `fsync`, renames it and calls `fsync` on the
+- The peer holds a lock on `running.yaml.lock`, so two storage peers cannot write one file.
+- The peer writes `running.yaml.new`, calls `fsync`, renames it and calls `fsync` on the
   directory. Changes that come during a write go into the next write together. So no
   log is necessary.
-- If a write fails, the peer writes an error to its log, keeps `W` and tries again.
+- If a write fails, the peer writes an error to stderr, keeps `W` and tries again after 500 ms.
 - If the file is not valid, the peer stops with an error and does not touch the file.
 - A datastore without a schema is saved too, with all its data (below).
 
@@ -169,16 +178,22 @@ datastore gets a schema.
 ### The file
 
 The file has two YAML documents. The first is for the peer. The second is the configuration,
-and an operator can read it:
+and an operator can read it. A list has its tag, so the peer knows its keys without the schema:
 
 ```yaml
 datastore: running
 run: 7f3a91c2
-saved_ms: 1798194127000
-owners: [/if, /vlan, /lag, /ospf]
+owners:
+  - path: /if
+    loaded_ms: 1798194126000
+differs: []
+...
+%TAG !ydb! tag:github.com/neoul/ydb-rs/
 ---
-if:
-  - {name: e0, mtu: 9000}
+d:if:
+  port: !ydb!list:name
+    - name: e0
+      mtu: 9000
 ```
 
 ## What goes away
@@ -238,11 +253,14 @@ Each step leaves a system that works.
 
 ## Remaining work
 
-Steps 3 and 4 are open.
+Step 4 is open.
 
 Known limits:
 
 - If an owner loads and a client changes the same path while the storage peer is away, the value
   of the file wins at that path, and the change of the client is lost.
+- An owner that called `unregister` is away for the storage peer. A change of a client at its path is
+  lost too, if the storage peer was away at that time.
+- A difference that contains the paths of more than one owner goes into the part of no owner.
 - One write has the whole file. The cost for a large datastore is not measured.
 - Not designed: the save at a request, more than one saved version.

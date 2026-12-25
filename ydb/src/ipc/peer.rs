@@ -470,6 +470,9 @@ pub struct Registration {
     /// The subscriber gets the configuration, and no state. In a datastore without a schema,
     /// all data is configuration.
     pub config_only: bool,
+    /// The YAML of a change has the `!ydb!` tags of its lists (docs/local-data-design.md).
+    /// The parsers of other languages refuse them.
+    pub tags: bool,
 }
 
 impl Default for Registration {
@@ -487,6 +490,7 @@ impl Default for Registration {
             group: None,
             loads: false,
             config_only: false,
+            tags: false,
         }
     }
 }
@@ -975,7 +979,7 @@ fn value_of(yaml: &str) -> Result<Value> {
 
 /// Read the YAML of an edit. It can have the tag of a list or of a leaf-list
 /// (`!ydb!list:name`, `!ydb!leaf-list`), without a `%TAG` line.
-fn edit_value_of(yaml: &str) -> Result<Value> {
+pub(crate) fn edit_value_of(yaml: &str) -> Result<Value> {
     let limits = wire::Limits::frame(usize::MAX).with_tags();
     let declared;
     let text = if yaml.contains("!ydb!") && !yaml.starts_with('%') {
@@ -1460,10 +1464,16 @@ impl Peer {
                     if self.copy_only(reg) {
                         return;
                     }
+                    let tags = self.regs.iter().any(|c| c.reg == reg && c.r.tags);
+                    let yaml = match (delete, tags) {
+                        (true, _) => None,
+                        (_, true) => payload.as_ref().map(wire::emit),
+                        _ => yaml_of(&payload),
+                    };
                     Incoming::Change {
                         reg,
                         path,
-                        yaml: if delete { None } else { yaml_of(&payload) },
+                        yaml,
                         more,
                         cause,
                     }

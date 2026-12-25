@@ -65,6 +65,7 @@ pub use ipc::peer::{
     LibrarySchema, ModuleText, Peer, PeerOptions, PeerSummary, Registration, RegistrationSummary,
     ReplyError, Request, RestoreFailure,
 };
+pub use ipc::storage::Storage;
 pub use names::Names;
 pub use node::{Children, Key, Kind, Metadata, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};

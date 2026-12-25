@@ -387,6 +387,26 @@ fn a_subscriber_of_the_configuration_gets_no_state() {
 }
 
 #[test]
+fn a_subscriber_of_the_configuration_gets_each_name_in_one_form() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    s.put(ui, 1, "running", "/sys/mtu", "9000");
+    s.ack_ok(ui, 1);
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), saves("running", true));
+    s.ack_ok(c, 1);
+    // the path of a change has the module (`/d:sys`), so the first content has it too
+    assert_eq!(
+        s.heard(c),
+        ["+/ d:sys:   mtu: 9000 Request", "synced", "ready"]
+    );
+    s.put(ui, 2, "running", "/", "sys: {mtu: 1500}");
+    s.ack_ok(ui, 2);
+    let heard = s.heard(c);
+    assert!(heard.iter().all(|h| h.contains("d:sys")), "{heard:?}");
+}
+
+#[test]
 fn a_subscriber_without_loads_gets_what_it_got_before() {
     let mut s = sim();
     let (c, _) = s.join("c");
