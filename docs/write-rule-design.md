@@ -380,7 +380,8 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 - `Peer`, libydbx and the four packages have no test with two owners of one path.
 - Two owners of one state node: the hub does not know which owner wrote a node, so the state
-  of an owner that is lost has no mark while another owner has the path.
+  of an owner that is lost has no mark while another owner has the path. The design is in
+  [node-source-design.md](node-source-design.md).
 - In a datastore without a schema, a path of an owner matches a list entry in the form
   `[key=value]` only if the list came with the tag of a list. The hub does not know the
   keys of a sequence without the tag. So the owner gets the whole sequence at the member
