@@ -281,8 +281,7 @@ message: ...
   compares each of them with the datastore and changes only what differs. A subscriber gets
   one change for one leaf. A leaf-list, and a list whose order is data, changes as a whole.
 - Without a schema, a node also changes as a whole if a list becomes a mapping or gets other
-  keys, or if no path can name a member that it has ([ipc-design.md](ipc-design.md),
-  "Paths").
+  keys.
 - A node with a mark `stale` is written again as a whole, and the mark ends.
 - What the datastore has at the paths and the tree does not have goes away. A reply without
   a payload removes all of it.

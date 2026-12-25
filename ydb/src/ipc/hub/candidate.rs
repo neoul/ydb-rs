@@ -234,11 +234,6 @@ impl Hub {
     }
 }
 
-/// The hub path of `at`.
-fn hub_path(at: &Path) -> Vec<String> {
-    path::parse_path(&at.to_slash()).unwrap_or_default()
-}
-
 /// The keys of each entry, if `value` is a list of entries that all have them.
 fn keyed<'v>(keys: &[String], value: &'v Value) -> Option<Vec<(Seg, &'v Value)>> {
     let Value::List(entries) = value else {
@@ -292,19 +287,23 @@ fn diff(
     };
     let Some((old, new)) = children else {
         let kind = EditKind::Replace;
-        written.push((kind, hub_path(at), Some(new.clone())));
+        written.push((kind, path::levels_of(at), Some(new.clone())));
         return;
     };
     for (seg, _) in &old {
         if !new.iter().any(|(s, _)| s == seg) {
-            removed.push((EditKind::Remove, hub_path(&at.join(seg.clone())), None));
+            removed.push((
+                EditKind::Remove,
+                path::levels_of(&at.join(seg.clone())),
+                None,
+            ));
         }
     }
     for (seg, value) in new {
         let at = at.join(seg.clone());
         match old.iter().find(|(s, _)| *s == seg) {
             Some((_, was)) => diff(schema, &at, was, value, removed, written),
-            None => written.push((EditKind::Create, hub_path(&at), Some(value.clone()))),
+            None => written.push((EditKind::Create, path::levels_of(&at), Some(value.clone()))),
         }
     }
 }

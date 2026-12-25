@@ -848,8 +848,7 @@ fn without_a_schema_a_member_name_with_a_colon_is_whole_in_the_trees() {
 
 #[test]
 fn a_member_with_an_odd_name_is_in_the_trees_with_the_other_members() {
-    // a path can name `*`, and no path can name a member without a name
-    for name in ["*", "**", "+", "", "a/b"] {
+    for name in ["*", "**", "+", "a/b"] {
         let n = N.fetch_add(1, Ordering::SeqCst);
         let addr = format!("unix-abstract://ydb-apply-odd-{}-{n}", std::process::id());
         let hub = Hub::at(&addr, HubOptions::default());
@@ -876,5 +875,29 @@ fn a_member_with_an_odd_name_is_in_the_trees_with_the_other_members() {
             assert_eq!(trees.old.as_deref().map(json), Some(json(&old)), "`{name}`");
             assert_eq!(trees.new.as_deref().map(json), Some(json(&new)), "`{name}`");
         }
+    }
+}
+
+#[test]
+fn a_node_that_changes_as_a_whole_is_whole_in_the_trees() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let addr = format!("unix-abstract://ydb-apply-whole-{}-{n}", std::process::id());
+    let hub = Hub::at(&addr, HubOptions::default());
+    let mut ui = hub.peer("ui");
+    let values = ["[1, 2]", "[1]", "{x: 1, y: 2}", "[3]", "5", "{x: 1}"];
+    ui.merge("main", "/a", &format!("{{o: 1, b: {}}}", values[0]), false)
+        .unwrap();
+    let ok = |_: &IncomingChange| Ok(());
+    let owner = Owner::start_in(&addr, "o", "main", &["/a"], &[], 0, Duration::ZERO, ok);
+    for value in &values[1..] {
+        ui.edit("main", &[Edit::replace("/a/b", value)], false)
+            .unwrap();
+    }
+    let seen = owner.wait_for(values.len() - 1);
+    for (got, pair) in seen.iter().zip(values.windows(2)) {
+        let trees = got.2.as_ref().unwrap();
+        let want = |b: &str| Some(json(&format!("a: {{o: 1, b: {b}}}")));
+        assert_eq!(trees.old.as_deref().map(json), want(pair[0]), "{pair:?}");
+        assert_eq!(trees.new.as_deref().map(json), want(pair[1]), "{pair:?}");
     }
 }

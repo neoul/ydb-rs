@@ -82,6 +82,9 @@ fn segments(s: &str) -> Result<Vec<String>, String> {
         if name.is_empty() {
             return Err(format!("`{s}` has an empty segment"));
         }
+        if name.ends_with(char::is_whitespace) {
+            return Err(format!("`{s}`: the name `{name}` has a space at its end"));
+        }
         segs.push(name.to_owned());
         if !pred.is_empty() {
             predicate(pred).ok_or_else(|| format!("`{s}`: `{pred}` is not a predicate"))?;
@@ -210,29 +213,25 @@ pub(crate) fn parse_pattern(s: &str) -> Result<Vec<Seg>, String> {
     Ok(pattern)
 }
 
-/// The levels of `at` in a datastore. `None`: no path of the hub can name the node, as a
-/// member without a name, with a control character in its name or with a space at the end of
-/// its name.
-pub(crate) fn levels_of(at: &Path) -> Option<Vec<String>> {
-    let text = at.to_slash();
-    let levels = parse_path(&text).ok()?;
-    let read = Path::parse(&to_string(&levels)).ok()?;
-    // the text of a member without a name is that of the node above it
-    let same = read.len() == at.len() && read.starts_with(at);
-    same.then_some(levels)
+/// If a path can have the name `name`. The hub refuses data with another name, so a path can
+/// name each node of a datastore (docs/ipc-design.md).
+pub(crate) fn is_name(name: &str) -> bool {
+    // the text of a path loses the space at its end
+    let end = name.chars().last();
+    end.is_some_and(|c| !c.is_whitespace()) && !name.chars().any(char::is_control)
 }
 
-/// If a path of the hub can name the member at the step `step` ([`levels_of`]).
-pub(crate) fn has_path(step: &Member) -> bool {
-    match step {
-        Member::Key(name) => {
-            // the text of a path loses the space at its end
-            let end = name.chars().last();
-            end.is_some_and(|c| !c.is_whitespace()) && !name.chars().any(char::is_control)
-        }
-        // the quotes of a predicate have an escape for each character
-        Member::Keys(_) | Member::Index(_) => true,
-    }
+/// The levels of `at`, a node of a datastore: those of [`parse_path`] for its text.
+pub(crate) fn levels_of(at: &Path) -> Vec<String> {
+    at.segments().iter().map(level_of).collect()
+}
+
+/// The level of one step of a path: `[name=e0]` for an entry, else the name with its escapes.
+pub(crate) fn level_of(step: &Member) -> String {
+    // a predicate is not the first step of a path
+    let text = Path::root().join("x").join(step.clone()).to_slash();
+    let level = &text["/x".len()..];
+    level.strip_prefix('/').unwrap_or(level).to_owned()
 }
 
 /// The text of a path.
@@ -344,38 +343,26 @@ mod tests {
     }
 
     #[test]
-    fn a_node_that_no_path_can_name_has_no_levels() {
-        let at = |name: &str| Path::root().join("a").join(name);
-        assert_eq!(levels_of(&Path::root()), Some(vec![]));
-        for name in [
-            "*", "**", "+", "x/y", "x=y", "[k=1]", "a'b", "d:e", "0", "x/",
-        ] {
-            let levels = levels_of(&at(name)).unwrap();
-            assert_eq!(name_of(&levels[1]), name);
-        }
-        assert_eq!(levels_of(&at("")), None);
-        assert_eq!(levels_of(&at("x\ty")), None);
-        assert_eq!(levels_of(&Path::root().join("")), None);
-        // `has_path` tells the same for one step, for each name of up to two characters
+    fn a_node_has_the_levels_of_its_path() {
+        assert_eq!(levels_of(&Path::root()), Vec::<String>::new());
+        // each name of up to two characters
         let odd = "*+/\\[]=.'\",:0ab \t\n\u{7}\u{7f}\u{a0}é";
-        let mut names = vec![String::new()];
-        for from in [0, 1] {
-            let more: Vec<String> = names[from..]
-                .iter()
-                .flat_map(|n| odd.chars().map(move |c| format!("{n}{c}")))
-                .collect();
-            names.extend(more);
-        }
-        for name in names {
-            let entry = Member::Keys(vec![("k".into(), name.clone())]);
-            for step in [Member::Key(name.clone()), entry] {
-                for above in [Path::root(), Path::root().join("a")] {
-                    if above.is_empty() && matches!(step, Member::Keys(_)) {
-                        continue;
-                    }
-                    let known = levels_of(&above.join(step.clone()));
-                    assert_eq!(has_path(&step), known.is_some(), "{step:?} {known:?}");
-                }
+        let one = odd.chars().map(String::from);
+        let two = one
+            .clone()
+            .flat_map(|a| odd.chars().map(move |b| format!("{a}{b}")));
+        for name in one.chain(two).chain([String::new()]) {
+            let a = Path::root().join("a");
+            let entry = a.join(Member::Keys(vec![("k".into(), name.clone())]));
+            assert_eq!(parse_path(&entry.to_slash()), Ok(levels_of(&entry)));
+            let member = a.join(Member::Key(name.clone()));
+            let read = parse_path(&member.to_slash());
+            assert_eq!(is_name(&name), read.is_ok(), "{name:?} {read:?}");
+            if is_name(&name) {
+                let levels = levels_of(&member);
+                assert_eq!(name_of(&levels[1]), name);
+                assert_eq!(Path::parse(&to_string(&levels)).unwrap(), member);
+                assert_eq!(read, Ok(levels));
             }
         }
     }

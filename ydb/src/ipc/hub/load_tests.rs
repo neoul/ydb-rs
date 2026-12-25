@@ -593,7 +593,6 @@ fn a_load_writes_a_stale_node_again_and_ends_its_mark() {
 
 #[test]
 fn a_load_without_a_schema_can_have_the_names_of_patterns() {
-    // `*` and `**` are names of members, and no path can name them
     for (before, after) in [
         ("{o: 1, acl: {'*': deny, bob: allow}}", "acl: {bob: allow}"),
         (
@@ -608,7 +607,6 @@ fn a_load_without_a_schema_can_have_the_names_of_patterns() {
             "{o: 1, acl: {in: {'*': 1}, x: 1}}",
             "acl: {in: {'*': 2}, x: 1}",
         ),
-        ("{o: 1, acl: {'': 1, x: 1}}", "acl: {'': 2, x: 1}"),
         ("{o: 1, acl: {'[a=b]': 1, x: 1}}", "acl: {x: 1}"),
     ] {
         let (_, content) = heard("plain", "/acl", before, after);
@@ -725,9 +723,16 @@ fn a_program_that_comes_back_with_a_path_above_gives_the_data_of_its_old_path() 
 }
 
 #[test]
-fn a_load_at_the_root_can_have_a_member_without_a_name() {
-    for after in ["{x: 1}", "{'': 2, x: 1}", "{x: 1, y: 2}"] {
-        let (_, content) = heard("plain", "/", "{'': 1, x: 1}", after);
-        assert_eq!(content, v(after));
+fn a_load_with_a_name_that_no_path_can_have_fails() {
+    for given in ["{'': 1, x: 2}", "{in: {'bob ': 1}}", "{\"a\\tb\": 1}"] {
+        let mut s = sim();
+        let (ui, _) = s.join("ui");
+        s.put(ui, 1, "plain", "/", "{acl: {x: 1}, o: 1}");
+        s.ack_ok(ui, 1);
+        let (p, asked) = s.loader("p", "plain", "/acl");
+        s.answer_with(p, &asked.0, asked.1, &format!("acl: {given}"));
+        assert_eq!(s.loaded(p).0, Some(Code::BadValue), "{given}");
+        let now = s.now_at(ui, "plain", "/");
+        assert_eq!(now, Some(v("{acl: {x: 1}, o: 1}")), "{given}");
     }
 }

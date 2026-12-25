@@ -490,39 +490,6 @@ fn a_member_with_the_name_of_a_pattern_has_its_own_path() {
 }
 
 #[test]
-fn a_change_of_a_node_that_no_path_can_name_is_a_change_of_the_node_above() {
-    let at = Path::parse("/acl").unwrap();
-    let list = |old: &str, new: &str| -> Vec<Row> {
-        let all = plain_deltas(&at, Some(&v(old)), Some(&v(new)));
-        all.into_iter().map(row).collect()
-    };
-    let one = |path: &str, old: &str, new: &str| {
-        [(
-            DeltaOp::Modified,
-            path.to_owned(),
-            Some(v(old)),
-            Some(v(new)),
-        )]
-    };
-    for (old, new) in [
-        ("{'': 1, x: 1}", "{'': 2, x: 1}"),
-        ("{'': 1, x: 1}", "{x: 1}"),
-        ("{x: 1}", "{'': {y: 1}, x: 1}"),
-        ("{'': {y: 1}, x: 1}", "{'': {y: 2}, x: 2}"),
-        ("{\"a\\tb\": 1, x: 1}", "{x: 1}"),
-        // the text of a path loses the space at its end
-        ("{'bob ': 1, x: 1}", "{x: 1}"),
-    ] {
-        assert_eq!(list(old, new), one("/acl", old, new));
-        let (inner_old, inner_new) = (format!("{{in: {old}}}"), format!("{{in: {new}}}"));
-        assert_eq!(list(&inner_old, &inner_new), one("/acl/in", old, new));
-    }
-    // such a node that stays does not make the list longer
-    let got = list("{'': 1, x: 1}", "{'': 1, x: 2}");
-    assert_eq!(got, one("/acl/x", "1", "2"));
-}
-
-#[test]
 fn an_entry_with_a_control_character_in_its_key_has_its_own_path() {
     let (e0, odd) = ("{name: e0, id: 1}", "{id: 2, name: \"a\\x7Fb\"}");
     let list = |all: &str| merge("/ports/port", &format!("[{all}]"));

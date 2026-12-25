@@ -13,7 +13,7 @@ use super::config::{
 };
 use super::operation::{self, Part};
 use super::owner_regs::Zone;
-use super::path::{parse_path, starts_with, to_string};
+use super::path::{is_name, parse_path, starts_with, to_string};
 use super::persist::{Later, Record, Saved};
 use super::undo::Undo;
 use crate::error::{ErrorDetail, Layer};
@@ -568,8 +568,9 @@ impl TreeStore {
                 return Err(fail(issue.to_string()));
             }
         }
-        // a datastore that held state before it became a configuration datastore
         if let Some(v) = self.get(&[]) {
+            refuse_names(&[], &v).map_err(|e| fail(e.text()))?;
+            // a datastore that held state before it became a configuration datastore
             self.refuse_state(&[], &v).map_err(|e| fail(e.text()))?;
         }
         self.saved = Some(saved);
@@ -793,6 +794,11 @@ impl TreeStore {
         guard: Option<&Guard>,
         before: bool,
     ) -> Result<Vec<Done>, EditError> {
+        for (kind, path, value) in entries {
+            if let (true, Some(v)) = (kind.has_payload(), value) {
+                refuse_names(path, v)?;
+            }
+        }
         let mut done = Vec::new();
         let old = if before {
             self.judge_before(entries)?
@@ -1039,6 +1045,30 @@ impl TreeStore {
             None => Ok(()),
         }
     }
+}
+
+/// Refuse the value at `path` if it has a member with a name that no path can have
+/// (docs/ipc-design.md).
+fn refuse_names(path: &[String], value: &Value) -> Result<(), EditError> {
+    fn odd(value: &Value) -> Option<&str> {
+        match value {
+            Value::Map(members) => members
+                .iter()
+                .find_map(|(name, below)| match is_name(name) {
+                    true => odd(below),
+                    false => Some(name),
+                }),
+            Value::List(entries) => entries.iter().find_map(odd),
+            Value::Tagged(_, inner) => odd(inner),
+            Value::Scalar(_) => None,
+        }
+    }
+    let Some(name) = odd(value) else {
+        return Ok(());
+    };
+    let at = to_string(path);
+    let m = format!("the value at `{at}` has the member {name:?}, and no path can have this name");
+    Err(EditError::Bad(m, None))
 }
 
 impl Backend for TreeStore {

@@ -2189,3 +2189,46 @@ fn a_pattern_matches_an_entry_with_a_control_character_in_its_key() {
     s.ack_ok(ui, 2);
     assert_eq!(s.now_at(ui, "running", &path), Some(v(odd)));
 }
+
+#[test]
+fn an_edit_with_a_name_that_no_path_can_have_is_refused() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let before = "{acl: {x: 1}}";
+    s.put(ui, 1, "plain", "/", before);
+    s.ack_ok(ui, 1);
+    let mut id = 1;
+    for kind in [EditKind::Merge, EditKind::Replace, EditKind::Create] {
+        for value in [
+            "{'': 1}",
+            "{'bob ': 1}",
+            "{\"a\\tb\": 1}",
+            "{in: {'': 1}}",
+            "[{'': 1}]",
+        ] {
+            id += 1;
+            let good = change(EditKind::Merge, "/acl/x", Some("2"));
+            let list = vec![good, change(kind, "/new", Some(value))];
+            s.ask(ui, Some(id), edit("plain", list, false));
+            assert_eq!(s.ack_err(ui, id), Code::BadValue, "{kind:?} {value}");
+        }
+    }
+    // an entry of a list with a tag
+    id += 1;
+    let mut tagged = change(EditKind::Merge, "/new", None);
+    let entries = Box::new(v("[{k: 1, '': 1}]"));
+    tagged.payload = Some(Value::Tagged("!ydb!list:k".into(), entries));
+    s.ask(ui, Some(id), edit("plain", vec![tagged], false));
+    assert_eq!(s.ack_err(ui, id), Code::BadValue);
+    for path in ["/acl/bob ", "/bob /x", "/acl/", "//x"] {
+        id += 1;
+        s.put(ui, id, "plain", path, "1");
+        assert_eq!(s.ack_err(ui, id), Code::BadValue, "`{path}`");
+    }
+    assert_eq!(s.now_at(ui, "plain", "/"), Some(v(before)));
+    // a path can have each other name
+    let odd = "{acl: {' a b': 1, '*': 1, '[k=1]': 1, a/b: 1, x: 1, 'x=y': 1}}";
+    s.put(ui, 100, "plain", "/", odd);
+    s.ack_ok(ui, 100);
+    assert_eq!(s.now_at(ui, "plain", "/"), Some(v(odd)));
+}
