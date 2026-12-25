@@ -5,6 +5,7 @@
 
 use super::canon;
 use super::path::{levels_of, starts_with, to_string};
+use super::store::Done;
 use crate::ipc::wire::Value;
 use crate::node::{self, Node};
 use crate::path::{Path, Seg};
@@ -376,50 +377,84 @@ pub(super) fn of_change(
     Some((levels, Some(Value::Map(keys.collect()))))
 }
 
+/// The changes `done` of one edit without positions. A position has a meaning only in the list
+/// as it was at that time. So a change that goes through a position is a new value of all
+/// of the list.
+pub(super) fn without_positions(done: Vec<Done>) -> Vec<Done> {
+    let mut all: Vec<Done> = Vec::new();
+    let mut changes = done.into_iter().peekable();
+    while let Some(d) = changes.next() {
+        let Some(list) = d.list else {
+            all.push(d);
+            continue;
+        };
+        let path = &d.path[..list.len];
+        let same = |next: &Done| {
+            let next = next.list.as_ref().map(|l| &next.path[..l.len]);
+            next == Some(path)
+        };
+        if changes.peek().is_some_and(same) {
+            // the next change has the list with this change in it
+            continue;
+        }
+        let change = |delete, payload| Done {
+            path: path.to_vec(),
+            delete,
+            payload,
+            list: None,
+        };
+        all.push(change(true, None));
+        all.extend(list.value.map(|v| change(false, Some(v))));
+    }
+    all
+}
+
+/// The length of the path of the first list that `done` goes through by a position. `tree` is
+/// the content after the change.
+pub(super) fn position_in(tree: &Node, done: &Done) -> Option<usize> {
+    let path = &done.path;
+    let node = |len: usize| parsed(&path[..len]).and_then(|at| tree.at_path(&at));
+    (0..path.len()).find(|&len| {
+        let step = &path[len];
+        if step.starts_with('[') && !step.contains('=') {
+            return true;
+        }
+        // The names in a leaf-list are its values. A write at one value can make another
+        // value of it.
+        let leaf_list = |n: &Node| matches!(n.schema(), Some(Tag::LeafList { .. }));
+        let by_name = |n: &Node| {
+            leaf_list(n) && step.starts_with('[') && (done.delete || node(len + 1).is_some())
+        };
+        match node(len) {
+            Some(n) => n.kind() == node::Kind::Seq && !by_name(n),
+            // the last value went away, and the list too
+            None => done.delete && step.parse::<usize>().is_ok(),
+        }
+    })
+}
+
 /// The change of `value` at `path`, from the first list on the way that a user orders. The tag
-/// of the list tells the order, and a value at an entry does not have it. `tree` is the
-/// content after the change.
-///
-/// A position in a leaf-list has no meaning without the list, and a write at one value can make
-/// another value of it. Then the value has all of the leaf-list, and the first member of the result is the leaf-list, which goes away before.
+/// of the list tells the order, and a value at an entry does not have it.
 pub(super) fn from_ordered_list(
     schema: &SchemaSet,
-    tree: &Node,
     path: Vec<String>,
     value: Value,
-) -> (Option<Vec<String>>, Vec<String>, Value) {
+) -> (Vec<String>, Value) {
     // in the one form, the step of a list entry has the names of its keys
     let Some(at) = canon::one_form(schema, &path).and_then(|p| parsed(&p)) else {
-        return (None, path, value);
+        return (path, value);
     };
     let segments = at.segments();
     let prefix = |len: usize| Path::from_segments(segments[..len].iter().cloned());
-    let kind = |len: usize| match schema.find(&prefix(len)) {
-        Some(Found::Node(n)) => Some(&n.kind),
-        _ => None,
-    };
-    let ordered = |len: &usize| match kind(*len) {
-        Some(SKind::List { user_ordered, .. } | SKind::LeafList { user_ordered, .. }) => {
-            *user_ordered
-        }
+    let ordered = |len: &usize| match schema.find(&prefix(*len)) {
+        Some(Found::Node(n)) => match n.kind {
+            SKind::List { user_ordered, .. } | SKind::LeafList { user_ordered, .. } => user_ordered,
+            _ => false,
+        },
         _ => false,
     };
     let Some(list) = (1..segments.len()).find(ordered) else {
-        return (None, path, value);
-    };
-    let last = segments.len() - 1;
-    let step = &segments[last];
-    let by_value = |all: &Node| matches!(step, Seg::Keys(_)) && all.child(step).is_some();
-    let leaf_list = matches!(kind(last), Some(SKind::LeafList { .. }));
-    let whole = tree.at_path(&prefix(last));
-    let whole = whole.filter(|all| leaf_list && !by_value(all));
-    let (gone, segments, value) = match whole {
-        Some(node) => (
-            Some(levels_of(&prefix(last))),
-            &segments[..last],
-            value_of(node),
-        ),
-        None => (None, segments, value),
+        return (path, value);
     };
     let below = |value: Value, seg: &Seg| match (seg, value) {
         (Seg::Keys(keys), _) if matches!(&keys[..], [(name, _)] if name == ".") => {
@@ -438,7 +473,7 @@ pub(super) fn from_ordered_list(
         (_, value) => Value::Map(vec![(seg.as_key().into_owned(), value)]),
     };
     let value = segments[list..].iter().rev().fold(value, below);
-    (gone, levels_of(&prefix(list)), value)
+    (levels_of(&prefix(list)), value)
 }
 
 /// The configuration in `value`, which was written at `at`. `node` is the node there now.

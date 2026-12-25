@@ -23,7 +23,7 @@ use super::peer::{edit_value_of, Incoming, Peer, PeerOptions, Registration};
 use super::wire::{self, Value};
 use crate::error::{Error, Result};
 use crate::node::{Kind, Node};
-use crate::path::{Path, Seg};
+use crate::path::Path;
 use crate::yang::{list_keys, Schema};
 use crate::yangdb::Edit;
 use crate::Ydb;
@@ -155,31 +155,26 @@ fn shape(node: &Node) -> (Kind, Option<Vec<String>>) {
     (kind, list_keys(node).map(|(_, keys, _)| keys))
 }
 
-/// If a change at `step` of `node`, or at `node` without a step, has a meaning only with all
-/// of `node`: a sequence has positions, and no names. The names in a leaf-list are its values,
-/// but a write at one value can make another value of it.
-fn one_node(node: &Node, step: Option<&Seg>, removal: bool) -> bool {
-    let by_name = match step {
-        None => true,
-        Some(s @ Seg::Keys(_)) => removal || node.child(s).is_some(),
-        Some(_) => false,
-    };
+/// If a merge at `node` has a meaning only with all of `node`: a sequence has positions, and no
+/// names. The names in a leaf-list are its values.
+fn one_node(node: &Node) -> bool {
     let leaf_list = matches!(node.schema(), Some(Schema::LeafList { .. }));
-    node.kind() == Kind::Seq && !(leaf_list && by_name)
+    node.kind() == Kind::Seq && !leaf_list
 }
 
 /// The nodes of `new` that the wanted configuration gets from the hub, the highest ones.
-fn to_copy([new, wanted, held]: [&Node; 3], at: &Path, found: &mut Vec<Path>) {
+fn to_copy(new: &Node, wanted: Option<&Node>, held: &Node, at: &Path, found: &mut Vec<Path>) {
     for (seg, new) in new.entries() {
         let at = at.join(seg.clone());
         let Some(h) = held.child(&seg) else {
             continue;
         };
-        match wanted.child(&seg) {
-            _ if one_node(h, None, false) => found.push(at),
+        match wanted.and_then(|w| w.child(&seg)) {
+            _ if one_node(h) => found.push(at),
+            // the change has the order that a user gives, and the file does not know it
+            Some(w) if new.kind() == Kind::OMap && w.kind() != h.kind() => found.push(at),
             Some(w) if shape(w) != shape(h) => found.push(at),
-            Some(w) => to_copy([new, w, h], &at, found),
-            None => {}
+            w => to_copy(new, w, h, &at, found),
         }
     }
 }
@@ -534,19 +529,16 @@ impl Storage {
 
     /// Make the change of `value` at `at` in the wanted configuration too. The two trees can
     /// differ, because the hub refused a value of the file or because a restore did not
-    /// come yet. So the change goes by names and keys only. Where that is not possible,
-    /// the wanted configuration gets the node of the hub.
+    /// come yet. The hub sends no position, so the change goes by names and keys. Where that is
+    /// not possible, the wanted configuration gets the node of the hub.
     fn follow(&mut self, at: &Path, value: Option<&Value>) -> Result<()> {
         let segments = at.segments();
         for len in 0..=segments.len() {
             let place = Path::from_segments(segments[..len].iter().cloned());
             let held = self.held.root().at_path(&place);
             let wanted = self.wanted.root().at_path(&place);
-            let Some(node) = held.or(wanted) else {
-                break;
-            };
             let two = matches!((wanted, held), (Some(w), Some(h)) if shape(w) != shape(h));
-            if two || one_node(node, segments.get(len), value.is_none()) {
+            if two || held.is_some_and(one_node) {
                 return self.copy(&place);
             }
         }
@@ -557,8 +549,8 @@ impl Storage {
         let mut new = Ydb::new("");
         change(&mut new, &levels, false, value)?;
         let mut places = Vec::new();
-        let trees = [new.root(), self.wanted.root(), self.held.root()];
-        to_copy(trees, &Path::root(), &mut places);
+        let (wanted, held) = (self.wanted.root(), self.held.root());
+        to_copy(new.root(), Some(wanted), held, &Path::root(), &mut places);
         for place in &places {
             new.remove(&to_string(&path::levels_of(place)))?;
         }
@@ -958,16 +950,30 @@ mod tests {
                 "1",
                 "{a: !ydb!list:n [{n: p, x: 1}, {n: q}]}",
             ),
+            // but the change has the order of the hub
+            (
+                "{a: !ydb!list:n [{n: p}, {n: z}]}",
+                "{a: !ydb!user-list:n [{n: z}]}",
+                "/a",
+                "!ydb!user-list:n [{n: q}, {n: p}]",
+                "{a: !ydb!user-list:n [{n: z}, {n: q}, {n: p}]}",
+            ),
             // a sequence without keys is one node, and a change is not made two times
             ("{a: 5, o: 1}", "{a: [1]}", "/a", "[7]", "{a: [1, 7], o: 1}"),
-            ("{a: [x]}", "{a: [x, y, z]}", "/a[2]", "w", "{a: [x, y, w]}"),
-            ("{a: [x, y]}", "{a: [x, y]}", "/a/1", "w", "{a: [x, w]}"),
             (
                 "{a: [{b: 1}, {c: 2}], o: 1}",
                 "{a: [1]}",
                 "/a",
                 "[7]",
                 "{a: [1, 7], o: 1}",
+            ),
+            // also below a node that the file does not have
+            (
+                "{o: 1}",
+                "{a: {s: [1], t: 1}}",
+                "/a",
+                "{s: [7]}",
+                "{a: {s: [1, 7]}, o: 1}",
             ),
             // a leaf-list has its values as names
             (
@@ -999,9 +1005,6 @@ mod tests {
         (s.wanted, s.held) = (tree("{a: [1, 2], o: 1}"), tree("{a: {x: 1, z: 1}}"));
         s.take(change("/a/x", None, false)).unwrap();
         assert_eq!(root_of(&s.wanted), root_of(&tree("{a: {z: 1}, o: 1}")));
-        (s.wanted, s.held) = (tree("{a: [x, y], o: 1}"), tree("{a: [z, x, y]}"));
-        s.take(change("/a[0]", None, false)).unwrap();
-        assert_eq!(root_of(&s.wanted), root_of(&tree("{a: [x, y], o: 1}")));
         remove(&file);
     }
 

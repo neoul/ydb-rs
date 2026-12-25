@@ -91,9 +91,9 @@ owner. A later change of a client at these paths goes into `W` as each change do
 takes the whole node of the hub, and the other refused values stay:
 
 - The node has another shape in the hub. Example: `W` has a sequence, and the hub has a mapping.
+  A list in the order of its keys is another shape too, if the change brings the order of a user.
 - The node is a sequence without keys. It has positions only, and position 2 of `W` can be
-  another value than position 2 of `R`. In a leaf-list, a write at a position or a write that
-  replaces a value has the same effect.
+  another value than position 2 of `R`.
 
 A saved node that the schema does not have any more is a refusal too, with the same warning.
 
@@ -154,9 +154,11 @@ missing: [{name: ospfd, path: /ospf}]   # not there if nothing is missing
   at the first level and where the module changes (`/d:if`, RFC 7951 §4). So the subscriber can
   compare a value with a path without the schema.
 - With `content: config`, a change in a list that a user orders comes at the path of the list. Its
-  tag tells the order, and the subscriber knows it from the first entry. A write at a position of
-  a leaf-list in such a list, or of an ordered leaf-list (`/dns[0]`), comes as a delete of the
-  leaf-list and all of its values.
+  tag tells the order, and the subscriber knows it from the first entry.
+- With `content: config`, no change has a position. A position has a meaning only in the list as it
+  was at that time. So a change at a position (`/dns[0]`, `/a[-1]`) comes as a delete of the list
+  and a merge of all of it, as it is after the change. A write that replaces a value of a
+  leaf-list comes in the same way.
 - With `loads: true`, one `edit` is one change. Each `change` of the edit but the last has
   `more: true`, also a delete. The storage peer takes the change after the last one. So a hub
   that ends between the delete and the merge of a `replace` leaves no half of it in the file.
@@ -251,6 +253,8 @@ d:if:
 
 Known limits:
 
+- For each change at a position, the hub copies all of the list. In a long list, one edit with many
+  positions is slow. The hub makes the copy also if no subscriber has `content: config`.
 - If an owner loads and a client changes the same path while the storage peer is away, the value
   of the file wins at that path, and the change of the client is lost.
 - An owner that called `unregister` is away for the storage peer. A change of a client at its path is

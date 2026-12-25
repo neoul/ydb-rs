@@ -14,6 +14,7 @@ use ydb::{
 static N: AtomicUsize = AtomicUsize::new(0);
 
 const MODULE: &str = "module d {
+  yang-version 1.1;
   namespace urn:d; prefix d;
   container if {
     list port {
@@ -25,7 +26,7 @@ const MODULE: &str = "module d {
   }
   container vlan { list id { key vid; leaf vid { type uint16; } leaf text { type string; } } }
   container acl { list rule { key id; ordered-by user;
-    leaf id { type string; } leaf act { type string; } } }
+    leaf id { type string; } leaf act { type string; } anydata blob; } }
   container opt { presence on; leaf a { type string; } }
   container sys { leaf host { type string; } leaf-list dns { type string; ordered-by user; } }
 }";
@@ -710,9 +711,12 @@ fn the_configuration_after_many_changes_comes_back() {
         ("/acl/rule", &["[{id: e, act: q}, {id: a}]"]),
         ("/acl", &["{rule: [{id: d, act: q}]}"]),
         ("/sys/dns", &["[p, q]", "[r]", "[q]"]),
-        ("/sys/dns[.=s]", &["''"]),
+        ("/sys/dns[.=s]", &["s"]),
         ("/sys/dns[0]", &["t", "u"]),
         ("/sys/dns/0", &["v"]),
+        ("/acl/rule[id=a]/blob", &["{x: [p, q]}", "{x: [r], y: 1}"]),
+        ("/acl/rule[id=a]/blob/x[0]", &["s"]),
+        ("/acl/rule[id=a]/blob/x/1", &["t", "{z: 1}"]),
         ("/sys", &["{host: h, dns: [w]}"]),
         ("/opt", &["{}", "{a: b}"]),
         ("/if/port[name=e0]/mtu", &["1", "2"]),
@@ -724,6 +728,7 @@ fn the_configuration_after_many_changes_comes_back() {
         ("/a[0]", &["5", "{b: 2}"]),
         ("/a/1", &["6"]),
         ("/a[0]/b", &["7"]),
+        ("/a[-1]", &["8"]),
         ("/l", &["!ydb!user-list:k [{k: b}, {k: a, v: [1]}]"]),
         ("/l[k=c]/v", &["[2]", "3"]),
         ("/m[k=c]/v", &["1", "[{d: 1}]"]),
@@ -753,19 +758,24 @@ fn the_configuration_after_many_changes_comes_back() {
             );
             let mut done = Vec::new();
             for _ in 0..80 {
-                let (path, values) = places[pick(places.len())];
-                let value = values[pick(values.len())];
-                let result = match pick(6) {
-                    0 | 1 if path != "/" => ui.0.remove(datastore, path),
-                    2 if path != "/" => {
-                        let new = ydb::Edit::replace(path, value);
-                        ui.0.edit(datastore, &[new], false)
-                    }
-                    _ => ui.0.merge(datastore, path, value, false),
+                let mut one = |edits: &mut Vec<ydb::Edit>| {
+                    let (path, values) = places[pick(places.len())];
+                    let value = values[pick(values.len())];
+                    edits.push(match pick(6) {
+                        0 | 1 if path != "/" => ydb::Edit::remove(path),
+                        2 if path != "/" => ydb::Edit::replace(path, value),
+                        _ => ydb::Edit::merge(path, value),
+                    });
                 };
-                done.push((path, value, result.is_ok()));
+                let mut edits = Vec::new();
+                one(&mut edits);
+                one(&mut edits);
+                // most edits have one entry
+                edits.truncate(1 + usize::from(done.len() % 4 == 0));
+                let result = ui.0.edit(datastore, &edits, false);
+                done.push((edits, result.is_ok()));
             }
-            assert!(done.iter().filter(|d| d.2).count() > 30, "{done:?}");
+            assert!(done.iter().filter(|d| d.1).count() > 30, "{done:?}");
             ui.0.merge(
                 datastore,
                 "/",

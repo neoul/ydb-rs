@@ -577,6 +577,50 @@ fn each_form_of_a_path_in_an_ordered_list_gives_the_same_entry() {
 }
 
 #[test]
+fn a_subscriber_of_the_configuration_gets_no_position() {
+    use crate::ipc::op::EditKind::Merge;
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let (c, _) = s.join("c");
+    for (id, datastore) in [(1, "running"), (2, "plain")] {
+        s.ask(c, Some(id), saves(datastore, true));
+        s.ack_ok(c, id);
+        s.heard(c);
+    }
+    let mut id = 1;
+    let mut edits = |datastore: &str, list: Vec<Change>| {
+        id += 1;
+        s.ask(ui, Some(id), edit(datastore, list, false));
+        s.ack_ok(ui, id);
+        s.heard(c)
+    };
+    // the list comes one time, as it is after the edit
+    edits("running", vec![change(Merge, "/extra/hop", "[a, b, c]")]);
+    let two = vec![change(Merge, "/extra/hop[0]", "x"), gone("/extra/hop[1]")];
+    assert_eq!(
+        edits("running", two),
+        ["-/d:extra/hop  Request", "+/d:extra/hop - x - c Request"]
+    );
+    // the hub can have a value two times, and a removal takes one of them
+    edits("running", vec![change(Merge, "/extra/hop[1]", "x")]);
+    assert_eq!(
+        edits("running", vec![gone("/extra/hop[0]")]),
+        ["-/d:extra/hop  Request", "+/d:extra/hop - x Request"]
+    );
+    edits("plain", vec![change(Merge, "/a", "[x, y]")]);
+    assert_eq!(
+        edits("plain", vec![gone("/a[-1]")]),
+        ["-/a  Request", "+/a - x Request"]
+    );
+    // a removal of a value by its name stays
+    let named = gone("/extra/hop[.=x]");
+    assert_eq!(
+        edits("running", vec![named]),
+        ["-/d:extra/hop[.=x]  Request"]
+    );
+}
+
+#[test]
 fn a_subscriber_with_loads_knows_where_a_change_ends() {
     use crate::ipc::op::EditKind::{Merge, Replace};
     let (mut s, own) = device();

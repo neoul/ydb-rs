@@ -124,12 +124,10 @@ impl Hub {
         now: Instant,
     ) {
         let mut all = Vec::new();
-        let mut gone: Vec<&[String]> = Vec::new();
-        for d in &done {
-            self.changes(&mut all, datastore, d, &gone);
-            if d.delete {
-                gone.push(&d.path);
-            }
+        self.changes(&mut all, datastore, &done, false);
+        if self.subs.of_config(datastore) {
+            let done = config::without_positions(done);
+            self.changes(&mut all, datastore, &done, true);
         }
         // A subscriber with `loads` takes one edit as one change
         // (docs/storage-peer-design.md).
@@ -142,21 +140,42 @@ impl Hub {
         }
     }
 
-    /// Add the change `done` for each subscriber that it concerns. `gone` has the places that
-    /// the edit deleted before it.
+    /// Add the changes `done` for the subscribers with `content: config`, or for the others.
     fn changes(
+        &self,
+        all: &mut Vec<Notified>,
+        datastore: &str,
+        done: &[store::Done],
+        config_only: bool,
+    ) {
+        // the places that the edit deleted before a change
+        let mut gone: Vec<&[String]> = Vec::new();
+        for d in done {
+            self.change(all, datastore, d, &gone, config_only);
+            if d.delete {
+                gone.push(&d.path);
+            }
+        }
+    }
+
+    fn change(
         &self,
         all: &mut Vec<Notified>,
         datastore: &str,
         done: &store::Done,
         gone: &[&[String]],
+        config_only: bool,
     ) {
         let (path, delete) = (done.path.as_slice(), done.delete);
         let payload = done.payload.clone();
-        let targets: Vec<Sub> = self.subs.matching(datastore, path).cloned().collect();
+        let targets = self.subs.matching(datastore, path);
+        let targets: Vec<Sub> = targets
+            .filter(|t| t.config_only == config_only)
+            .cloned()
+            .collect();
         let shown = self.shown(datastore, path);
         let store = &self.stores[datastore];
-        let tagged = match (&payload, targets.iter().any(|t| t.tags || t.config_only)) {
+        let tagged = match (&payload, targets.iter().any(|t| t.tags || config_only)) {
             (Some(p), true) => Some(store.tagged(path, p)),
             _ => None,
         };
@@ -165,19 +184,16 @@ impl Hub {
             gone,
         };
         // the configuration of the change. With a delete, a node of the configuration.
-        let config = match (store.schema(), targets.iter().any(|t| t.config_only)) {
+        let config = match (store.schema(), config_only) {
             (Some(schema), true) => {
                 config::of_change(schema, (store.tree(), fresh), path, delete, tagged.as_ref())
             }
             _ => Some((path.to_vec(), tagged.clone())),
         };
-        let mut before = None;
         let config = config.map(|(at, value)| {
             let (at, value) = match (store.schema(), value) {
                 (Some(schema), Some(v)) => {
-                    let tree = store.tree();
-                    let (gone, at, v) = config::from_ordered_list(schema, tree, at, v);
-                    before = gone.map(|g| self.shown(datastore, &g));
+                    let (at, v) = config::from_ordered_list(schema, at, v);
                     (at, Some(v))
                 }
                 (_, value) => (at, value),
@@ -200,19 +216,16 @@ impl Hub {
                 true => self.cause,
                 false => Cause::Request,
             };
-            let notified = |path, delete, payload| Notified {
+            all.push(Notified {
                 conn: t.conn,
                 sub: t.id,
                 loads: t.loads,
-                path,
+                path: shown,
                 delete,
                 payload,
                 cause,
                 more: false,
-            };
-            let gone = before.iter().filter(|_| t.config_only);
-            all.extend(gone.map(|g| notified(g.clone(), true, None)));
-            all.push(notified(shown, delete, payload));
+            });
         }
     }
 

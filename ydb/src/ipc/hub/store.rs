@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::config::{config_at, has_state, merge_places, place, state_in, value_of};
+use super::config::{config_at, has_state, merge_places, place, position_in, state_in, value_of};
 use super::operation::{self, Part};
 use super::owner_regs::Zone;
 use super::path::{is_key, is_name, levels_of, parse_path, starts_with, to_string};
@@ -30,6 +30,16 @@ pub(crate) struct Done {
     pub path: Vec<String>,
     pub delete: bool,
     pub payload: Option<Value>,
+    /// The change goes through a position in a list: the list as it is after the change.
+    pub list: Option<List>,
+}
+
+/// A list without names for its entries.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct List {
+    /// How many steps of the path of the change it has.
+    pub len: usize,
+    pub value: Option<Value>,
 }
 
 /// What [`Backend::trial`] gives: the datastore as it is after the entries.
@@ -559,6 +569,7 @@ impl TreeStore {
                     path: top.clone(),
                     delete: true,
                     payload: None,
+                    list: None,
                 });
             }
         }
@@ -568,6 +579,7 @@ impl TreeStore {
                 path: path.clone(),
                 delete: false,
                 payload: Some(v.clone()),
+                list: None,
             });
         }
         let after = self.parts_below(path, guard.zone);
@@ -594,6 +606,7 @@ impl TreeStore {
                 path: p.clone(),
                 delete: true,
                 payload: None,
+                list: None,
             });
         }
         for (p, n) in old {
@@ -603,6 +616,7 @@ impl TreeStore {
                 path: p,
                 delete: false,
                 payload,
+                list: None,
             });
         }
         self.stale.extend(marks);
@@ -660,7 +674,10 @@ impl TreeStore {
         } else {
             Vec::new()
         };
+        let mut noted = 0;
         for (i, (kind, path, value)) in entries.iter().enumerate() {
+            self.note_lists(&mut done[noted..]);
+            noted = done.len();
             if let (true, Some(v)) = (kind.has_payload(), value) {
                 self.refuse_names(path, v)?;
             }
@@ -694,6 +711,7 @@ impl TreeStore {
                         path: path.clone(),
                         delete: false,
                         payload: Some(v.clone()),
+                        list: None,
                     });
                 }
             }
@@ -712,6 +730,7 @@ impl TreeStore {
                     path: path.clone(),
                     delete: true,
                     payload: None,
+                    list: None,
                 });
             }
             if let (true, Some(v)) = (kind.has_payload(), value) {
@@ -720,10 +739,26 @@ impl TreeStore {
                     path: path.clone(),
                     delete: false,
                     payload: Some(v.clone()),
+                    list: None,
                 });
             }
         }
+        self.note_lists(&mut done[noted..]);
         Ok(done)
+    }
+
+    /// Note the list of each change that goes through a position. The position has no
+    /// meaning after the next change.
+    fn note_lists(&self, done: &mut [Done]) {
+        for d in done {
+            d.list = position_in(self.db.root(), d).map(|len| List {
+                len,
+                value: Path::parse(&to_string(&d.path[..len]))
+                    .ok()
+                    .and_then(|at| self.db.root().at_path(&at))
+                    .map(|n| with_tags(n, &value_of(n))),
+            });
+        }
     }
 
     pub(crate) fn new(name: &str) -> TreeStore {
@@ -932,6 +967,7 @@ impl TreeStore {
                     path,
                     delete: true,
                     payload: None,
+                    list: None,
                 });
             }
         }

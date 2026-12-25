@@ -77,6 +77,12 @@ impl Subs {
         self.list.iter().filter(move |s| s.conn == conn)
     }
 
+    /// If `datastore` has a subscription without state.
+    pub(crate) fn of_config(&self, datastore: &str) -> bool {
+        let mut all = self.list.iter();
+        all.any(|s| s.config_only && s.datastore == datastore)
+    }
+
     /// The subscriptions of `datastore` that hear of the loads.
     pub(crate) fn loads<'a>(&'a self, datastore: &'a str) -> impl Iterator<Item = &'a Sub> {
         let of = move |s: &&Sub| s.loads && s.datastore == datastore;

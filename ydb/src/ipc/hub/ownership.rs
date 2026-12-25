@@ -234,11 +234,13 @@ impl Hub {
                         path: node.to_vec(),
                         delete: true,
                         payload: None,
+                        list: None,
                     }];
                     done.extend(kept.into_iter().map(|(path, v)| store::Done {
                         path,
                         delete: false,
                         payload: Some(v),
+                        list: None,
                     }));
                     self.notify(out, datastore, done, now);
                 }
