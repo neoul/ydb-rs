@@ -52,7 +52,7 @@ Letters follow the order in RFC 7950 §1.1. Section numbers are the ones the RFC
 | v | Identities from multiple bases (§7.18, §9.10) | Supported. Several `base` statements in an `identity` or an `identityref` are reported in a 1.0 module (RFC 6020 §9.10.2). |
 | w | Enumerations and bits can be subtyped (§9.6, §9.7) | Partial. A derived `enum` or `bit` list must be a subset of the base. The check compares names, not `value`. |
 | x | Leaf-lists can have defaults (§7.7.2) | Supported |
-| y | Non-unique values allowed in non-configuration leaf-lists (§7.7) | Not implemented. A leaf-list is stored as a set without duplicates. |
+| y | Non-unique values allowed in non-configuration leaf-lists (§7.7) | Supported ([leaf-list-design.md](leaf-list-design.md)) |
 | z | Case-sensitive grammar (RFC 7405) | Supported |
 | aa | Module advertisement changed (§5.6.4) | N/A (NETCONF server behaviour) |
 | bb | Submodule scoping: a submodule sees all submodules of its module without `include` | Supported. Includes are followed transitively. |
@@ -91,5 +91,4 @@ excuse change p, which is about import by revision.
   imported (RFC 8525 `import-only-module`).
 - j, w: see the table.
 - c: a key leaf in a grouping of another module (`uses p:g`) is not checked.
-- y: non-unique values in non-configuration leaf-lists.
 - How RFC 8528 (schema mount) fits the one-revision rule of §5.6.5 was not read in detail.

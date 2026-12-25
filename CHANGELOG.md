@@ -10,6 +10,13 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- A write cannot change a value of a leaf-list of the configuration (`/dns[1]` or `/dns[.=x]` with
+  another value): the error is `invalid-value`. Remove the old value and add the new one
+  (RFC 7950 §7.7.9, docs/leaf-list-design.md). A `replace` at a value keeps its place.
+- A leaf-list of state in a YANG 1.1 module keeps a value that is there more than one time
+  (RFC 7950 §7.7). Its tag is `!ydb!state-leaf-list`. `Schema::LeafList` has the field
+  `repeats`, and `SKind::LeafList` has `yang_1_1`.
+- `validate()` tells a value that is two times in a leaf-list of the configuration.
 - The hub refuses a member name that is empty, has a control character or has a space at its
   end, and a name of a list key that no path can have (docs/ipc-design.md, "Paths").
 - The hub changes only what differs when an owner gives its data (docs/owner-load-design.md).

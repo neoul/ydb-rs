@@ -53,6 +53,7 @@ fn container_for(next: Option<&Seg>) -> Node {
         Some(Seg::Index(_)) => Node::seq(),
         Some(Seg::Keys(kv)) if kv.iter().any(|(k, _)| k == ".") => Schema::LeafList {
             user_ordered: false,
+            repeats: false,
         }
         .empty_node(),
         Some(Seg::Keys(kv)) => Schema::List {
@@ -279,21 +280,29 @@ impl Editor<'_> {
             }
             Value::Seq(items) => {
                 // Sequences behave as FIFO queues: new entries go to the tail.
-                // Leaf-lists skip values they already hold.
-                let dedupe = is_leaf_list(target);
+                // Leaf-lists skip values they already hold. If a value can be there more than
+                // one time, each value of `src` stands for another one of the target.
+                let repeats = match target.schema() {
+                    Some(Schema::LeafList { repeats, .. }) => Some(repeats),
+                    _ => None,
+                };
+                let mut taken = std::collections::HashSet::new();
                 for v in items {
                     if v.is_delete_marker() {
                         continue;
                     }
-                    if dedupe {
-                        if let Value::Seq(have) = &mut target.value {
-                            if let Some(n) = have
-                                .iter_mut()
-                                .find(|n| n.as_str().is_some() && n.as_str() == v.as_str())
-                            {
-                                n.merge_metadata(v.meta);
-                                continue;
-                            }
+                    let end = target.len();
+                    if let (Some(repeats), Value::Seq(have)) = (repeats, &mut target.value) {
+                        let mut all = have.iter_mut().enumerate();
+                        let same = all.find(|(i, n)| {
+                            n.as_str().is_some() && n.as_str() == v.as_str() && !taken.contains(i)
+                        });
+                        if repeats {
+                            taken.insert(same.as_ref().map_or(end, |(i, _)| *i));
+                        }
+                        if let Some((_, n)) = same {
+                            n.merge_metadata(v.meta);
+                            continue;
                         }
                     }
                     let idx = target.len();
@@ -558,7 +567,8 @@ impl Editor<'_> {
                     )));
                 }
                 let by_value = matches!(seg, Seg::Keys(kv) if kv.iter().any(|(k, _)| k == "."));
-                if last && is_leaf_list(cur) && idx == len {
+                let repeats = matches!(cur.schema(), Some(Schema::LeafList { repeats: true, .. }));
+                if last && is_leaf_list(cur) && idx == len && !repeats {
                     // Adding a value a leaf-list already has is a no-op.
                     let v = fresh.as_ref().map_or(src.as_str(), Node::as_str);
                     if v.is_some_and(|v| cur.children().any(|(_, n)| n.as_str() == Some(v))) {

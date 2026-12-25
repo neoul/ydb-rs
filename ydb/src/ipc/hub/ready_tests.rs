@@ -559,16 +559,16 @@ fn each_form_of_a_path_in_an_ordered_list_gives_the_same_entry() {
         write("/extra/hop[.=v]", "''"),
         ["+/d:extra/hop - v Request"]
     );
-    // a position replaces a value: the whole leaf-list comes, and its tag tells the order
+    // with a position the whole leaf-list comes, and its tag tells the order
     write("/extra/hop", "[x]");
     let whole = |value: &str| {
         let new = format!("+/d:extra/hop {value} Request");
         ["-/d:extra/hop  Request".to_owned(), new]
     };
-    assert_eq!(write("/extra/hop[1]", "w"), whole("- v - w"));
-    assert_eq!(write("/extra/hop/0", "u"), whole("- u - w"));
-    // a write at a value makes another value of it
-    assert_eq!(write("/extra/hop[.=u]", "o"), whole("- o - w"));
+    assert_eq!(write("/extra/hop[2]", "w"), whole("- v - x - w"));
+    assert_eq!(write("/extra/hop/3", "u"), whole("- v - x - w - u"));
+    // the name of a value tells the change
+    assert_eq!(write("/extra/hop[.=o]", "o"), ["+/d:extra/hop - o Request"]);
     // also below an entry of another list
     let new = "+/d:if/eth - name: e9   via:     - q Request";
     assert_eq!(
@@ -597,16 +597,14 @@ fn a_subscriber_of_the_configuration_gets_no_position() {
     };
     // the list comes one time, as it is after the edit
     edits("running", vec![change(Merge, "/extra/hop", "[a, b, c]")]);
-    let two = vec![change(Merge, "/extra/hop[0]", "x"), gone("/extra/hop[1]")];
+    let two = vec![
+        gone("/extra/hop[0]"),
+        change(Merge, "/extra/hop[2]", "x"),
+        gone("/extra/hop[0]"),
+    ];
     assert_eq!(
         edits("running", two),
-        ["-/d:extra/hop  Request", "+/d:extra/hop - x - c Request"]
-    );
-    // the hub can have a value two times, and a removal takes one of them
-    edits("running", vec![change(Merge, "/extra/hop[1]", "x")]);
-    assert_eq!(
-        edits("running", vec![gone("/extra/hop[0]")]),
-        ["-/d:extra/hop  Request", "+/d:extra/hop - x Request"]
+        ["-/d:extra/hop  Request", "+/d:extra/hop - c - x Request"]
     );
     edits("plain", vec![change(Merge, "/a", "[x, y]")]);
     assert_eq!(
@@ -619,17 +617,19 @@ fn a_subscriber_of_the_configuration_gets_no_position() {
         edits("running", vec![named]),
         ["-/d:extra/hop[.=x]  Request"]
     );
-    // but not if the hub has another one, or if the write makes another value of it
-    edits("running", vec![change(Merge, "/extra/hop", "[x, y]")]);
-    edits("running", vec![change(Merge, "/extra/hop[1]", "x")]);
+    // without a schema, a leaf-list can have a value two times. Then a removal takes one of
+    // them, and a write can make another value of it.
+    let tag = "%TAG !ydb! tag:github.com/neoul/ydb-rs/\n---\n!ydb!leaf-list [x, y]";
+    edits("plain", vec![change(Merge, "/h", tag)]);
+    edits("plain", vec![change(Merge, "/h[1]", "x")]);
     assert_eq!(
-        edits("running", vec![change(Merge, "/extra/hop[.=x]", "z")]),
-        ["-/d:extra/hop  Request", "+/d:extra/hop - z - x Request"]
+        edits("plain", vec![change(Merge, "/h[.=x]", "z")]),
+        ["-/h  Request", "+/h - z - x Request"]
     );
-    edits("running", vec![change(Merge, "/extra/hop[0]", "x")]);
+    edits("plain", vec![change(Merge, "/h[0]", "x")]);
     assert_eq!(
-        edits("running", vec![gone("/extra/hop[.=x]")]),
-        ["-/d:extra/hop  Request", "+/d:extra/hop - x Request"]
+        edits("plain", vec![gone("/h[.=x]")]),
+        ["-/h  Request", "+/h - x Request"]
     );
     // a number is the name of a member in a mapping
     edits("plain", vec![change(Merge, "/m", "{0: a, 1: b}")]);

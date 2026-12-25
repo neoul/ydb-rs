@@ -183,7 +183,13 @@ impl fmt::Display for Rejected {
 impl std::error::Error for Rejected {}
 
 /// The `!ydb!` tags that a message can have: those of a list and of a leaf-list.
-const LIST_TAGS: [&str; 4] = ["list:", "user-list:", "leaf-list", "user-leaf-list"];
+const LIST_TAGS: [&str; 5] = [
+    "list:",
+    "user-list:",
+    "leaf-list",
+    "user-leaf-list",
+    "state-leaf-list",
+];
 
 /// The `!ydb!` tag of the mapping of a container with presence. Only `check` and `apply`
 /// have it (docs/transaction-design.md).

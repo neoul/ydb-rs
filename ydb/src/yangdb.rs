@@ -375,6 +375,7 @@ fn apply_edit(db: &mut Ydb, e: &Edit) -> Result<()> {
     };
     let r = match e.op {
         EditOp::Merge => write_at(db, &e.path, yaml),
+        EditOp::Replace if db.is_value(&e.path) => write_at(db, &e.path, yaml),
         EditOp::Replace => {
             delete_at(db, &e.path)?;
             write_at(db, &e.path, yaml)

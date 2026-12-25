@@ -87,6 +87,7 @@ YANG node type은 `!ydb!` tag로 YAML node에 붙습니다. `!!`는 YAML core sc
 | list `key "a b"` | `!ydb!list:a;b` | 다중 key |
 | list `ordered-by user` | `!ydb!user-list:name` | 삽입 순서 유지 |
 | leaf-list | `!ydb!leaf-list`, `!ydb!user-leaf-list` | 중복 값 없음, 값으로 삭제 |
+| `config false` leaf-list (YANG 1.1) | `!ydb!state-leaf-list` | 같은 값이 여러 번 있을 수 있음, 쓴 순서 유지 |
 | anydata / anyxml | `!ydb!anydata` | 임의 subtree |
 | leaf 타입 | `!ydb!uint16`, `!ydb!boolean`, `!ydb!decimal64`, `!ydb!empty`, … | write 시 검증, 이후 tag 없는 write에도 타입 유지 |
 | choice / case | (tag 없음) | schema 전용 개념이라 data tree에는 나타나지 않음 |
@@ -347,4 +348,4 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import하면 먼저 로드된 것을 쓰고 경고(`RevisionNotLoaded`)를 냅니다.
 - **YANG data structure**: `sx:structure`, `sx:augment-structure`(RFC 8791)와 `rc:yang-data`(RFC 8040 §8)는 datastore의 data가 아닙니다. `SchemaSet::structure_schema`로 그 data를 검사하는 schema를 얻습니다. `sx:structure` 자체의 `must`는 검사하지 않습니다([docs/yang-datastore-design.md](docs/yang-datastore-design.md)).
 - **metadata annotation**: YAML의 `@` key로 쓰고 node에 저장합니다(RFC 7952). JSON은 `@` member로, XML은 attribute로 주고받습니다(`encode_json_with_metadata`, `encode_xml_with_metadata`). CBOR 변환과 hub·peer는 아직 annotation을 싣지 않습니다([docs/yang-datastore-design.md](docs/yang-datastore-design.md)).
-- **leaf-list 중복**: config false leaf-list에서도 중복 값을 허용하지 않습니다(YANG 1.1은 허용).
+- **schema 없는 leaf-list**: 위치로 쓰면(`/dns[1]`) 같은 값이 두 번 들어갈 수 있습니다([docs/leaf-list-design.md](docs/leaf-list-design.md)).

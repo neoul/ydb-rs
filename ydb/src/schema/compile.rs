@@ -1378,9 +1378,11 @@ impl<'a> Compiler<'a> {
                     if defaults.is_empty() {
                         defaults.extend(tdefault);
                     }
+                    let module = self.frames[frame].module.clone();
                     SKind::LeafList {
                         ty,
                         user_ordered,
+                        yang_1_1: !self.is_v1(&module),
                         min,
                         max,
                         defaults,
