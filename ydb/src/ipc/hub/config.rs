@@ -290,7 +290,7 @@ pub(super) fn nodes_at(
     root: &Node,
     place: &Path,
     nodes: crate::ipc::op::Nodes,
-) -> Option<Value> {
+) -> Option<Node> {
     use crate::ipc::op::Nodes;
     let mut node = root.at_path(place)?.clone();
     let state = !place.is_empty() && is_state(schema, place);
@@ -314,7 +314,7 @@ pub(super) fn nodes_at(
             }
         }
     }
-    Some(value_of(&node))
+    Some(node)
 }
 
 /// The data of a node as a wire value, each text as it is.

@@ -106,6 +106,7 @@ impl Sim {
             path: path.into(),
             timeout_ms: None,
             content: crate::ipc::op::Nodes::All,
+            metadata: false,
         };
         self.ask(c, Some(51), op);
         match self.take(c) {
@@ -488,6 +489,7 @@ fn a_get_asks_an_owner_with_a_pattern_for_fresh_data() {
         path: path.into(),
         timeout_ms: None,
         content: crate::ipc::op::Nodes::All,
+        metadata: false,
     };
     // at a node of the owner: the owner gets the path of the `get`
     s.ask(ui, Some(5), get("/ifs/if[name=e0]/oper"));
@@ -551,6 +553,7 @@ fn a_get_above_an_owner_with_a_pattern_asks_it_at_the_fixed_part_of_its_path() {
         path: path.into(),
         timeout_ms: None,
         content: crate::ipc::op::Nodes::All,
+        metadata: false,
     };
     s.ask(ui, Some(5), get("/ifs"));
     let asked = s.take(ifd);
@@ -646,6 +649,7 @@ impl Sim {
             path: path.into(),
             timeout_ms: None,
             content,
+            metadata: false,
         };
         self.ask(c, Some(53), op);
         match self.take(c) {

@@ -1,6 +1,6 @@
 # The time and the owner of a node
 
-Status: step 1 is built. The owner decided the aim on 2026-12-25.
+Status: built on 2026-12-25. The owner decided the aim on the same day.
 
 ## Intent
 
@@ -89,9 +89,16 @@ owners:
 
 - `modified` has the nodes at the path and below it. A node without an entry has the time of the
   node above it. One change gives one time to all its nodes, so the list is short.
-- `owners` has the owners of the path itself, and each registration below it. An entry has the
-  `group` too, if there is one.
-- `ypeer get --metadata` shows both, with the time as text.
+- An entry without `time` is a node without a time below a node that has one. If the node at the
+  path has no time, it has no entry.
+- `content` applies to `modified` too: it has only the nodes of the answer. It does not apply to
+  `owners`.
+- `owners` has the owners of the path itself, and then the paths of the registrations below it.
+  An entry has the `group` too, if there is one.
+- If nothing is at the path, `modified` is empty, and `owners` still has the owners.
+- The library has `Peer::get_metadata`, and `metadata` of `Request::Get`.
+- `ypeer get --metadata` prints both as a second YAML document after the content, with the time
+  as text.
 - A `change` for a subscriber has neither.
 - No message can write a time.
 
@@ -107,7 +114,7 @@ removal of the data of a lost owner is no `edit`, and `TreeStore::remove_lost` d
 ## Cost
 
 Measured on 2026-12-25 (WSL2, release build) with `measure_load_cost` and `measure_edit_cost`,
-before and after step 1:
+before and after the change:
 
 | | Before | After |
 |---|---|---|
@@ -121,12 +128,10 @@ before and after step 1:
 The hub does not keep `origin` of RFC 8342. It tells the kind of the data (`intended`,
 `system`, `learned`), and not the program. A protocol daemon that needs `origin` makes it.
 
-## Order of the work
-
-1. The time in the node, for each write of the hub.
-2. `metadata` of `get`, `Peer` and `ypeer`.
-
 ## Tests
+
+`ydb/src/ipc/hub/times_tests.rs` has the tests of the times, `metadata_tests.rs` those of `get`,
+and `ydb/tests/ipc_cli.rs` those of `Peer` and `ypeer`.
 
 - a new node, a new value, the same value, a member that goes away, and a `replace` with an equal
   part, with a schema and without one
@@ -140,7 +145,6 @@ The hub does not keep `origin` of RFC 8342. It tells the kind of the data (`inte
 
 ## Remaining work
 
-- Step 2.
-- `libydbx` and the four bindings have no `metadata` in step 2.
+- `libydbx` and the four bindings have no `metadata`.
 - The use in a protocol daemon is not designed: the YANG module with an annotation for the time
   (RFC 7952 §3), and `Last-Modified` of RESTCONF.

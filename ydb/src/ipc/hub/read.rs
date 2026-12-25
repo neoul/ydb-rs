@@ -17,6 +17,15 @@ fn s_marks(
         .unwrap_or_default()
 }
 
+/// What the answer to a `get` has.
+#[derive(Clone, Copy)]
+pub(super) struct Wanted {
+    /// The kind of the nodes.
+    pub nodes: Nodes,
+    /// The time and the owners of the nodes too (docs/node-metadata-design.md).
+    pub metadata: bool,
+}
+
 /// The options of a `subscribe`.
 pub(super) struct SubOptions {
     pub initial: bool,
@@ -341,7 +350,7 @@ impl Hub {
         id: u64,
         datastore: &str,
         path_text: &str,
-        (timeout_ms, nodes): (Option<u64>, Nodes),
+        (timeout_ms, wanted): (Option<u64>, Wanted),
         now: Instant,
     ) {
         let timeout = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
@@ -350,7 +359,7 @@ impl Hub {
             .and_then(|_| path::parse_path(path_text).map_err(|e| (Code::BadValue, e)))
             .and_then(|p| self.path_in_schema(datastore, &p).map(|_| p))
             .and_then(|p| match self.schema_for(datastore) {
-                None if nodes != Nodes::All => {
+                None if wanted.nodes != Nodes::All => {
                     let m = "`content` needs a datastore with a schema";
                     Err((Code::BadValue, m.to_owned()))
                 }
@@ -371,10 +380,10 @@ impl Hub {
             }
         };
         let deadline = now + Duration::from_millis(timeout);
-        if self.ask_refresh(out, conn, id, datastore, (&p, nodes), deadline, now) {
+        if self.ask_refresh(out, conn, id, datastore, (&p, wanted), deadline, now) {
             return;
         }
-        self.send_content(out, conn, id, datastore, (&p, nodes), Vec::new(), now);
+        self.send_content(out, conn, id, datastore, (&p, wanted), Vec::new(), now);
     }
 
     /// The reply to `get` `id`: the content of the datastore at `p` now.
@@ -385,7 +394,7 @@ impl Hub {
         conn: u64,
         id: u64,
         datastore: &str,
-        (p, nodes): (&[String], Nodes),
+        (p, wanted): (&[String], Wanted),
         unrefreshed: Vec<String>,
         now: Instant,
     ) {
@@ -395,14 +404,18 @@ impl Hub {
             .map(|m| self.shown(datastore, m))
             .collect();
         let version = Some(self.version(datastore));
+        let metadata = wanted
+            .metadata
+            .then(|| Box::new(self.metadata(datastore, &p, wanted.nodes)));
         let s = self.stores.get_mut(datastore).expect("known datastore");
         let reply = Reply {
             id,
-            result: Ok(s.get_nodes(&p, nodes)),
+            result: Ok(s.get_nodes(&p, wanted.nodes)),
             stale,
             version,
             detail: None,
             unrefreshed,
+            metadata,
         };
         let m = Message::Reply { to: None, reply };
         let max = self.frame_limit(conn);

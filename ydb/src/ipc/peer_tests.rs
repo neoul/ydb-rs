@@ -136,6 +136,7 @@ impl Conn {
                     stale: Vec::new(),
                     detail: None,
                     unrefreshed: Vec::new(),
+                    metadata: None,
                 },
             });
         }

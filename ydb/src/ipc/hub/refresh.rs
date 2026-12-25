@@ -26,8 +26,7 @@ struct Waiting {
     id: u64,
     datastore: String,
     path: Vec<String>,
-    /// The kind of the nodes that the `get` wants.
-    nodes: Nodes,
+    wanted: read::Wanted,
     deadline: Instant,
     /// The refreshes that did not end yet.
     left: Vec<u64>,
@@ -180,7 +179,7 @@ impl Hub {
         conn: u64,
         id: u64,
         datastore: &str,
-        (p, nodes): (&[String], Nodes),
+        (p, wanted): (&[String], read::Wanted),
         deadline: Instant,
         now: Instant,
     ) -> bool {
@@ -217,7 +216,7 @@ impl Hub {
             id,
             datastore: datastore.to_owned(),
             path: p.to_vec(),
-            nodes,
+            wanted,
             deadline,
             left,
             failed,
@@ -353,7 +352,7 @@ impl Hub {
             .map(|p| self.shown(&w.datastore, p))
             .collect();
         paths.dedup();
-        let at = (w.path.as_slice(), w.nodes);
+        let at = (w.path.as_slice(), w.wanted);
         self.send_content(out, w.conn, w.id, &w.datastore, at, paths, now);
     }
 

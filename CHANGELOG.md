@@ -136,6 +136,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
+- `get` with `metadata: true` tells when each node changed and which peers own it
+  (docs/node-metadata-design.md): `Peer::get_metadata`, `metadata` of `Request::Get` and of
+  `Content`, and `ypeer get --metadata`. The times are for `Last-Modified` of a resource
+  (RFC 8040 §3.5.1).
 - **The hub asks an owner for its data with `load`** (docs/owner-load-design.md). An owner
   registration with `load` in `handles` gets the request `load` after the reply to
   `register`. The payload of its reply is one tree. It replaces the data of the datastore

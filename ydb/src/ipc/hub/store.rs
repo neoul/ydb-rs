@@ -162,6 +162,8 @@ pub(crate) trait Backend: Send {
         let _ = nodes;
         self.get(path)
     }
+    /// As `get_nodes`, with the times of the nodes.
+    fn node_at(&self, place: &Path, nodes: Nodes) -> Option<Node>;
     /// Apply all the entries in their order, or none of them.
     fn edit(&mut self, entries: &[Entry]) -> Result<Vec<Done>, EditError> {
         self.edit_owned(entries, None, false)
@@ -1270,7 +1272,16 @@ impl Backend for TreeStore {
         let place = Path::parse(&to_string(path)).ok();
         match (nodes, self.db.schema(), place) {
             (Nodes::All, _, _) | (_, None, _) | (_, _, None) => self.get(path),
-            (_, Some(s), Some(place)) => super::config::nodes_at(s, self.db.root(), &place, nodes),
+            (_, Some(s), Some(place)) => {
+                super::config::nodes_at(s, self.db.root(), &place, nodes).map(|n| value_of(&n))
+            }
+        }
+    }
+
+    fn node_at(&self, place: &Path, nodes: Nodes) -> Option<Node> {
+        match (nodes, self.db.schema()) {
+            (Nodes::All, _) | (_, None) => self.db.root().at_path(place).cloned(),
+            (_, Some(s)) => super::config::nodes_at(s, self.db.root(), place, nodes),
         }
     }
 

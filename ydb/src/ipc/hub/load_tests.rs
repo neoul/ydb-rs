@@ -185,6 +185,7 @@ fn an_error_or_no_answer_to_a_load_changes_nothing_and_is_told() {
             result: Err((Code::Invalid, "no data".into())),
             stale: Vec::new(),
             unrefreshed: Vec::new(),
+            metadata: None,
         },
     };
     s.send(sysd, &refusal);

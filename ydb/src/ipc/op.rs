@@ -208,6 +208,9 @@ pub(crate) enum Operation {
         timeout_ms: Option<u64>,
         /// The kind of the nodes of the answer.
         content: Nodes,
+        /// The answer tells the time and the owners of the nodes
+        /// (docs/node-metadata-design.md).
+        metadata: bool,
     },
     /// Ask the hub for the peers (all, or those called `name`).
     ListPeers { name: Option<String> },
@@ -366,7 +369,7 @@ fn signed(v: &Value, k: &str) -> Result<Option<i64>, String> {
     }
 }
 
-fn flag(v: &Value, k: &str) -> Result<Option<bool>, String> {
+pub(super) fn flag(v: &Value, k: &str) -> Result<Option<bool>, String> {
     match v.get(k).map(|x| x.as_str()) {
         None => Ok(None),
         Some(Some("true")) => Ok(Some(true)),
@@ -568,6 +571,7 @@ impl Operation {
                     Some("state") => Nodes::State,
                     Some(o) => return Err(format!("`content` is all, config or state, not `{o}`")),
                 },
+                metadata: flag(v, "metadata")?.unwrap_or(false),
             },
             "register" => {
                 let roles = names(v, "roles", &ROLES)?;
@@ -700,6 +704,7 @@ impl Operation {
                 path,
                 timeout_ms,
                 content,
+                metadata,
             } => {
                 at(m, datastore, path);
                 if let Some(t) = timeout_ms {
@@ -709,6 +714,9 @@ impl Operation {
                     Nodes::All => {}
                     Nodes::Config => m.push(s("content", "config")),
                     Nodes::State => m.push(s("content", "state")),
+                }
+                if *metadata {
+                    m.push(s("metadata", true));
                 }
             }
             Operation::OwnerGet {

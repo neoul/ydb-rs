@@ -201,6 +201,7 @@ impl Hub {
                 stale: Vec::new(),
                 detail: error.map(|code| complete(code, detail)),
                 unrefreshed: Vec::new(),
+                metadata: None,
             },
         };
         let bytes = m.to_bytes();

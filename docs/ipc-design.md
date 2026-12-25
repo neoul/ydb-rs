@@ -691,6 +691,8 @@ or below the path has `refresh_ms`, the hub first asks it for fresh data
 - `stale` in the `reply` lists the stale marks at, below or above the path. A mark means the
   data at and below it belongs to an owner that is gone, or was loaded with
   `restore=stale`.
+- With `metadata: true`, the `reply` also has the time of the last change and the owners of the
+  nodes, in `modified` and `owners` ([node-metadata-design.md](node-metadata-design.md)).
 - An answer that is larger than `max_frame` is `bad_value`. Read a smaller part.
 
 ## Versions

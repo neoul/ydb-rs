@@ -605,6 +605,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
             path: path()?,
             timeout: (r.timeout_ms > 0).then(|| Duration::from_millis(r.timeout_ms)),
             content: ydb::Nodes::All,
+            metadata: false,
         },
         YDBX_REQ_CALL => Request::Call {
             datastore: datastore()?,

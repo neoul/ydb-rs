@@ -15,6 +15,7 @@ mod io;
 mod library;
 mod load;
 mod lock;
+mod metadata;
 mod nodes;
 mod operation;
 pub(crate) mod owner_regs;
@@ -273,6 +274,7 @@ fn reply_to(id: u64, result: Result<Option<Value>, Fault>) -> Message {
             version: None,
             detail,
             unrefreshed: Vec::new(),
+            metadata: None,
         },
     }
 }
@@ -693,9 +695,14 @@ impl Hub {
                 path,
                 timeout_ms,
                 content,
+                metadata,
             } => {
-                let limits = (timeout_ms, content);
-                self.get(out, conn, asked, &datastore, &path, limits, now)
+                let wanted = read::Wanted {
+                    nodes: content,
+                    metadata,
+                };
+                let read = (timeout_ms, wanted);
+                self.get(out, conn, asked, &datastore, &path, read, now)
             }
             op @ (Operation::OwnerGet { .. }
             | Operation::Check { .. }

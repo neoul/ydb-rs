@@ -275,6 +275,7 @@ fn an_owner_that_leaves_a_datastore_that_each_peer_writes_marks_no_data() {
         path: "/sys".into(),
         timeout_ms: None,
         content: crate::ipc::op::Nodes::All,
+        metadata: false,
     };
     s.ask(ui, Some(4), get);
     match s.take(ui) {
@@ -449,6 +450,7 @@ impl Sim {
             stale: Vec::new(),
             version: None,
             unrefreshed: Vec::new(),
+            metadata: None,
         };
         let to = Some(asked.from.clone());
         self.send(c, &Message::Reply { to, reply });
@@ -472,6 +474,7 @@ impl Sim {
             path: path.into(),
             timeout_ms: None,
             content: crate::ipc::op::Nodes::All,
+            metadata: false,
         };
         self.ask(c, Some(99), op);
         match self.take(c) {
@@ -2098,6 +2101,7 @@ fn the_time_of_a_change_of_a_large_datastore() {
                     stale: Vec::new(),
                     version: None,
                     unrefreshed: Vec::new(),
+                    metadata: None,
                 };
                 s.send(c, &Message::Reply { to: from, reply });
             }

@@ -11,13 +11,13 @@ pub(super) const OWNERS: &str = "owners.yaml";
 
 /// The paths of one owner registration whose peer is not there.
 pub(super) struct Away {
-    datastore: String,
+    pub(super) datastore: String,
     /// The paths as the peer gave them.
-    texts: Vec<String>,
-    paths: Vec<Vec<path::Seg>>,
+    pub(super) texts: Vec<String>,
+    pub(super) paths: Vec<Vec<path::Seg>>,
     /// The name of the peer.
-    name: String,
-    group: Option<String>,
+    pub(super) name: String,
+    pub(super) group: Option<String>,
 }
 
 /// The paths `texts` as patterns. `None`: a text is no path.
