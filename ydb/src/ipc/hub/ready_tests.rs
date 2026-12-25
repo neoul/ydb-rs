@@ -28,6 +28,22 @@ fn waiting(cfg: &mut HubConfig) {
     cfg.ready_timeout_ms = TIMEOUT;
 }
 
+/// `running` and `device`, which can have state. `own` owns `/if` and `/clock` of `device`.
+fn device() -> (Sim, u64) {
+    let mut s = sim_with(|c| {
+        let mut device = c.datastores[0].clone();
+        device.name = "device".into();
+        device.content = "all".into();
+        c.datastores.push(device);
+    });
+    let (own, _) = s.join("own");
+    for (n, path) in [(1, "/if"), (2, "/clock")] {
+        s.ask(own, Some(n), owner(n, "device", path, LOAD));
+        s.ack_ok(own, n);
+    }
+    (s, own)
+}
+
 /// The registration of a storage peer.
 fn saves(datastore: &str, config_only: bool) -> Operation {
     let mut op = watch(datastore, "/**", true, true, None);
@@ -330,18 +346,7 @@ fn a_datastore_without_a_list_is_ready_and_a_bad_list_stops_the_hub() {
 
 #[test]
 fn a_subscriber_of_the_configuration_gets_no_state() {
-    // `device` can have state
-    let mut s = sim_with(|c| {
-        let mut device = c.datastores[0].clone();
-        device.name = "device".into();
-        device.content = "all".into();
-        c.datastores.push(device);
-    });
-    let (own, _) = s.join("own");
-    for (n, path) in [(1, "/if"), (2, "/clock")] {
-        s.ask(own, Some(n), owner(n, "device", path, LOAD));
-        s.ack_ok(own, n);
-    }
+    let (mut s, own) = device();
     CLOCK.set(Some(10));
     s.put(own, 3, "device", "/if/port", "[{name: p0, mtu: 1, rx: 1}]");
     s.ack_ok(own, 3);
@@ -372,7 +377,7 @@ fn a_subscriber_of_the_configuration_gets_no_state() {
     let list = write(&mut s, "/if/port", "[{name: p0, rx: 4}, {name: p1, rx: 1}]");
     assert_eq!(list, ["+/d:if/port - name: p1 Request"]);
     let deep = write(&mut s, "/if/eth[name=e9]/stats/rx", "1");
-    assert_eq!(deep, ["+/d:if/eth[name=e9] name: e9 Request"]);
+    assert_eq!(deep, ["+/d:if/eth - name: e9 Request"]);
     s.ask(
         own,
         Some(90),
@@ -448,4 +453,143 @@ fn the_data_that_goes_with_its_owner_has_the_cause_lost() {
     s.heard(c);
     s.closed_conn(own);
     assert_eq!(s.heard(c), ["-/a  Lost"]);
+}
+
+fn change(kind: crate::ipc::op::EditKind, path: &str, yaml: &str) -> Change {
+    Change {
+        kind,
+        path: path.into(),
+        payload: Some(crate::ipc::wire::parse(yaml, &Default::default()).unwrap()),
+    }
+}
+
+#[test]
+fn an_entry_that_state_replaces_is_still_configuration() {
+    use crate::ipc::op::EditKind::Replace;
+    let (mut s, own) = device();
+    CLOCK.set(Some(10));
+    s.put(own, 3, "device", "/if/port", "[{name: p0, mtu: 1, rx: 1}]");
+    s.ack_ok(own, 3);
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), saves("device", true));
+    s.ack_ok(c, 1);
+    s.heard(c);
+    // the entry keeps its time, but the subscriber hears that it went
+    CLOCK.set(Some(20));
+    let new = change(Replace, "/if/port[name=p0]", "{name: p0, rx: 5}");
+    s.ask(own, Some(4), edit("device", vec![new], false));
+    s.ack_ok(own, 4);
+    let last = s.heard(c).pop();
+    assert_eq!(
+        last.as_deref(),
+        Some("+/d:if/port[name=p0] name: p0 Request")
+    );
+    CLOCK.set(Some(30));
+    let new = change(Replace, "/if/port", "[{name: p0, rx: 6}]");
+    s.ask(own, Some(5), edit("device", vec![new], false));
+    s.ack_ok(own, 5);
+    let last = s.heard(c).pop();
+    assert_eq!(last.as_deref(), Some("+/d:if/port - name: p0 Request"));
+}
+
+#[test]
+fn a_subscriber_of_the_configuration_gets_the_order_of_a_list() {
+    let mut s = sim();
+    let (ui, _) = s.join("ui");
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), saves("running", true));
+    s.ack_ok(c, 1);
+    s.heard(c);
+    // the tag of the list tells that a user orders it, so the value starts at the list
+    s.put(ui, 2, "running", "/if/eth[name=b]/mtu", "1");
+    s.ack_ok(ui, 2);
+    match s.take(c) {
+        Message::Notify {
+            notice:
+                Notice::Change {
+                    path,
+                    payload: Some(v),
+                    ..
+                },
+            ..
+        } => {
+            assert_eq!(path, "/d:if/eth");
+            let text = crate::ipc::wire::emit(&v);
+            assert!(text.contains("!ydb!user-list:name"), "{text}");
+            assert!(
+                text.contains("name: b") && text.contains("mtu: 1"),
+                "{text}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // the hub orders this one
+    s.put(ui, 3, "running", "/if/port[name=b]/mtu", "1");
+    s.ack_ok(ui, 3);
+    assert_eq!(s.heard(c), ["+/d:if/port[name=b]/mtu 1 Request"]);
+}
+
+#[test]
+fn a_subscriber_with_loads_knows_where_a_change_ends() {
+    use crate::ipc::op::EditKind::{Merge, Replace};
+    let (mut s, own) = device();
+    s.put(own, 3, "device", "/clock", "{zone: utc, ticks: 1}");
+    s.ack_ok(own, 3);
+    let (c, _) = s.join("c");
+    s.ask(c, Some(1), saves("device", true));
+    let (w, _) = s.join("w");
+    s.ask(w, Some(1), watch("device", "/**", true, true, None));
+    for id in [c, w] {
+        s.ack_ok(id, 1);
+        s.heard(id);
+    }
+    // the last change is of state, and `c` does not get it
+    let edits = vec![
+        change(Replace, "/clock/zone", "cet"),
+        change(Merge, "/if/port[name=p1]/mtu", "9"),
+        change(Merge, "/clock/ticks", "2"),
+    ];
+    s.ask(own, Some(4), edit("device", edits, false));
+    s.ack_ok(own, 4);
+    let mut more = |id: u64| {
+        let mut all = Vec::new();
+        while s.inbox.get(&id).is_some_and(|q| !q.is_empty()) {
+            match s.take(id) {
+                Message::Notify {
+                    notice: Notice::Change { more, .. },
+                    ..
+                } => all.push(more),
+                other => panic!("{other:?}"),
+            }
+        }
+        all
+    };
+    assert_eq!(more(c), [true, true, false]);
+    // another subscriber gets `more` for the parts of one value only
+    assert_eq!(more(w), [false; 4]);
+}
+
+#[test]
+fn a_path_of_the_list_stays_closed_without_a_load() {
+    let mut s = sim_with(waiting);
+    let (ui, _) = s.join("ui");
+    let (c, _) = s.join("ifd");
+    let mut op = owner(7, "running", "/ports", LOAD);
+    if let Operation::Register { group, .. } = &mut op {
+        *group = Some("ifd".into());
+    }
+    s.manual_load = true;
+    s.ask(c, Some(7), op);
+    s.manual_load = false;
+    s.ack_ok(c, 7);
+    s.ask(c, Some(8), Operation::Unregister { reg: 7 });
+    s.advance(1);
+    s.advance(TIMEOUT);
+    let write = |s: &mut Sim, id| s.tries(ui, id, "/ports/port[name=a]/id", "1");
+    assert_eq!(write(&mut s, 2), Some(Code::OwnerLost));
+    // after a load, the owner can end
+    let c = s.comes("ifd2", Some("ifd"), &["/ports"], "{}");
+    s.ask(c, Some(8), Operation::Unregister { reg: 7 });
+    s.ack_ok(c, 8);
+    assert_eq!(write(&mut s, 3), None);
 }

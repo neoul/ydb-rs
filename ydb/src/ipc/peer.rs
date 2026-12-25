@@ -1118,6 +1118,11 @@ impl Peer {
         self.link == Link::Up && !self.closed
     }
 
+    /// The largest message of the connection.
+    pub(crate) fn max_frame(&self) -> usize {
+        self.max_frame
+    }
+
     /// True if no request can go to the hub now.
     fn offline(&self) -> bool {
         matches!(self.link, Link::Lost(_) | Link::Hello(_))

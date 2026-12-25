@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path as FilePath, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,6 +31,9 @@ use crate::Ydb;
 const AGAIN: Duration = Duration::from_millis(500);
 
 type Pattern = Vec<Part>;
+
+/// A change of the hub: the place, the new value, and why. `None`: the node goes away.
+type Changed = (Vec<String>, Option<Value>, Cause);
 
 /// What the file tells about the hub and the owners.
 #[derive(Default)]
@@ -58,6 +62,10 @@ enum Put {
 /// lost.
 pub struct Storage {
     peer: Peer,
+    addr: String,
+    options: PeerOptions,
+    /// When to connect with a new peer, because the hub did not answer the registration.
+    connect: Option<Instant>,
     datastore: String,
     /// The kind of the nodes to read: a datastore without a schema has one kind.
     nodes: Nodes,
@@ -73,6 +81,8 @@ pub struct Storage {
     loads: BTreeMap<String, u64>,
     /// The paths of each owner registration that loaded.
     owners: Vec<Vec<String>>,
+    /// The messages of a change that is not complete.
+    parts: Vec<Changed>,
     /// The hub sent all of its content.
     synced: bool,
     /// The start of the datastore is complete.
@@ -83,6 +93,8 @@ pub struct Storage {
     write: Option<Instant>,
     /// The text of the file.
     written: String,
+    /// The file is larger than one message of the hub.
+    large: bool,
     told: Vec<String>,
 }
 
@@ -230,16 +242,55 @@ fn beside(file: &FilePath, end: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// If the same request can work later.
+fn temporary(e: &Error) -> bool {
+    let codes = ["busy", "in_use", "lock_denied", "queue_full", "not_ready"];
+    matches!(e, Error::Timeout | Error::NotConnected(_)) || codes.contains(&e.code())
+}
+
 /// Put `text` in the place of `file`: after a failure, the file is the old one or the new
-/// one.
+/// one. The configuration can have secrets, so only the user of the program reads a new file.
+/// A file that was there keeps its owner and its mode.
 fn replace(file: &FilePath, text: &str) -> io::Result<()> {
     let new = beside(file, ".new");
-    let mut f = File::create(&new)?;
+    // a file that is left from an earlier write has its own mode
+    if let Err(e) = std::fs::remove_file(&new) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e);
+        }
+    }
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?;
+    if let Ok(old) = std::fs::metadata(file) {
+        let has = f.metadata()?;
+        let same = (has.uid(), has.gid()) == (old.uid(), old.gid());
+        // without the right to give the file away, it stays private
+        if same || fchown(&f, Some(old.uid()), Some(old.gid())).is_ok() {
+            f.set_permissions(old.permissions())?;
+        }
+    }
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
     std::fs::rename(&new, file)?;
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty());
     File::open(dir.unwrap_or(FilePath::new(".")))?.sync_all()
+}
+
+/// A peer with the registration of a storage peer of `datastore`.
+fn connected(addr: &str, options: &PeerOptions, datastore: &str) -> Result<Peer> {
+    let mut peer = Peer::connect(addr, options.clone())?;
+    let registration = Registration {
+        local: false,
+        loads: true,
+        config_only: true,
+        tags: true,
+        ..Registration::subscriber()
+    };
+    peer.register(datastore, "/**", registration)?;
+    Ok(peer)
 }
 
 impl Storage {
@@ -279,19 +330,14 @@ impl Storage {
             reconnect: true,
             ..options
         };
-        let mut peer = Peer::connect(addr, options)?;
+        let peer = connected(addr, &options, datastore)?;
         let mut all = peer.datastores().iter();
         let schema = all.any(|d| d.name == datastore && d.schema.is_some());
-        let registration = Registration {
-            local: false,
-            loads: true,
-            config_only: true,
-            tags: true,
-            ..Registration::subscriber()
-        };
-        peer.register(datastore, "/**", registration)?;
         Ok(Storage {
             peer,
+            addr: addr.to_owned(),
+            options,
+            connect: None,
             datastore: datastore.to_owned(),
             nodes: if schema { Nodes::Config } else { Nodes::All },
             file,
@@ -301,11 +347,13 @@ impl Storage {
             held: Ydb::new(datastore),
             loads: BTreeMap::new(),
             owners: Vec::new(),
+            parts: Vec::new(),
             synced: false,
             ready: false,
             compare: None,
             write: None,
             written,
+            large: false,
             told: Vec::new(),
         })
     }
@@ -315,9 +363,17 @@ impl Storage {
     /// refused. An error is final.
     pub fn serve(&mut self, timeout: Duration) -> Result<Vec<String>> {
         let now = Instant::now();
-        let next = [self.compare, self.write].into_iter().flatten().min();
+        let work = [self.compare, self.write].into_iter().flatten().min();
+        // before the start is complete, only a message of the hub makes work
+        let next = self.connect.or(work.filter(|_| self.ready));
         let wait = next.map_or(timeout, |t| t.saturating_duration_since(now).min(timeout));
-        self.receive(wait)?;
+        match self.connect {
+            None => self.receive(wait)?,
+            Some(_) => {
+                std::thread::sleep(wait);
+                self.connect_again()?;
+            }
+        }
         if self.ready && self.compare.is_some_and(|t| t <= Instant::now()) {
             self.compare = None;
             self.restore()?;
@@ -326,6 +382,21 @@ impl Storage {
             self.save();
         }
         Ok(std::mem::take(&mut self.told))
+    }
+
+    /// Make a new connection, if it is time.
+    fn connect_again(&mut self) -> Result<()> {
+        if self.connect.is_none_or(|t| t > Instant::now()) {
+            return Ok(());
+        }
+        match connected(&self.addr, &self.options, &self.datastore) {
+            Ok(peer) => (self.peer, self.connect) = (peer, None),
+            Err(e) if temporary(&e) || matches!(e, Error::Io(_)) => {
+                self.connect = Some(Instant::now() + AGAIN);
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
 
     /// Take the messages that are there, for one second at most.
@@ -345,21 +416,23 @@ impl Storage {
     }
 
     fn take(&mut self, i: Incoming) -> Result<()> {
-        let now = Instant::now();
         match i {
             Incoming::Change {
-                path, yaml, cause, ..
+                path,
+                yaml,
+                cause,
+                more,
+                ..
             } => {
                 let at = parse_path(&path).map_err(Error::Protocol)?;
                 let limits = wire::Limits::frame(usize::MAX).with_owner_tags();
                 let value = yaml.map(|y| wire::parse(&y, &limits)).transpose();
                 let value = value.map_err(|e| Error::Protocol(e.to_string()))?;
-                let value = value.map(plain_presence);
-                let remove = value.is_none();
-                change(&mut self.held, &at, remove, value.as_ref())?;
-                if self.synced && cause == Cause::Request {
-                    change(&mut self.wanted, &at, remove, value.as_ref())?;
-                    self.write.get_or_insert(now);
+                self.parts.push((at, value.map(plain_presence), cause));
+                if !more {
+                    for part in std::mem::take(&mut self.parts) {
+                        self.changed(part)?;
+                    }
                 }
             }
             Incoming::Synced { .. } => self.synced = true,
@@ -372,29 +445,64 @@ impl Storage {
                 }
                 self.start(run)?;
             }
-            Incoming::Lost => {
-                if let (true, Some(head)) = (self.ready, &mut self.head) {
-                    let entries = between(&self.held, &self.wanted);
-                    head.differs = entries.iter().map(|e| to_string(&e.1)).collect();
-                }
-                self.held.clear();
-                self.loads.clear();
-                self.owners.clear();
-                (self.synced, self.ready) = (false, false);
-            }
+            Incoming::Lost => self.lost(),
             Incoming::RestoreFailed { failures } => {
                 let first = failures.into_iter().next();
                 let (code, message) = first.map(|f| (f.code, f.message)).unwrap_or_default();
-                return Err(Error::Remote {
-                    code,
-                    message,
-                    detail: None,
-                });
+                if code != "timeout" {
+                    return Err(Error::Remote {
+                        code,
+                        message,
+                        detail: None,
+                    });
+                }
+                // the hub can have the registration, so a new connection makes it again
+                self.lost();
+                self.connect = Some(Instant::now());
             }
             Incoming::Error { code, message } => self.told.push(format!("{code}: {message}")),
             _ => {}
         }
         Ok(())
+    }
+
+    /// The hub changed its configuration.
+    fn changed(&mut self, (at, value, cause): Changed) -> Result<()> {
+        let remove = value.is_none();
+        change(&mut self.held, &at, remove, value.as_ref())?;
+        if self.synced && cause == Cause::Request {
+            if change(&mut self.wanted, &at, remove, value.as_ref()).is_err() {
+                self.take_shape(&at)?;
+            }
+            self.write.get_or_insert(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// The change at `at` does not fit the wanted configuration, because the hub refused a
+    /// value of it that has another shape. Take the nearest node of the hub that fits.
+    fn take_shape(&mut self, at: &[String]) -> Result<()> {
+        for len in (1..at.len()).rev() {
+            let place = Path::parse(&to_string(&at[..len]))?;
+            let node = self.held.root().at_path(&place).map(value_of);
+            if change(&mut self.wanted, &at[..len], true, node.as_ref()).is_ok() {
+                return Ok(());
+            }
+        }
+        change(&mut self.wanted, &[], true, Some(&root_of(&self.held)))
+    }
+
+    /// The connection is lost. The next hub can be another one, so the file gets the changes
+    /// that came before.
+    fn lost(&mut self) {
+        if self.ready {
+            self.save();
+        }
+        self.held.clear();
+        self.parts.clear();
+        self.loads.clear();
+        self.owners.clear();
+        (self.synced, self.ready) = (false, false);
     }
 
     /// An owner gave its data. The configuration takes the values of an owner that the file
@@ -554,7 +662,8 @@ impl Storage {
         let read = self.peer.get_nodes(&self.datastore, &at, self.nodes, None);
         let version = match read {
             Ok(c) => c.version,
-            Err(_) => return Ok(Put::Later(AGAIN)),
+            Err(e) if temporary(&e) => return Ok(Put::Later(AGAIN)),
+            Err(e) => return Ok(Put::Refused(e)),
         };
         self.receive(Duration::ZERO)?;
         if !self.ready {
@@ -577,12 +686,9 @@ impl Storage {
         self.receive(Duration::ZERO)?;
         Ok(match done {
             Ok(()) => Put::Done,
-            Err(Error::Timeout | Error::NotConnected(_)) => Put::Later(AGAIN),
-            Err(e) => match e.code() {
-                "version_mismatch" => Put::Later(Duration::ZERO),
-                "busy" | "in_use" | "lock_denied" | "queue_full" | "not_ready" => Put::Later(AGAIN),
-                _ => Put::Refused(e),
-            },
+            Err(e) if e.code() == "version_mismatch" => Put::Later(Duration::ZERO),
+            Err(e) if temporary(&e) => Put::Later(AGAIN),
+            Err(e) => Put::Refused(e),
         })
     }
 
@@ -602,12 +708,116 @@ impl Storage {
             return;
         }
         match replace(&self.file, &text) {
-            Ok(()) => self.written = text,
+            Ok(()) => {
+                let (size, most) = (text.len(), self.peer.max_frame());
+                if size > most && !self.large {
+                    let file = self.file.display();
+                    let m = format!(
+                        "`{file}` has {size} bytes, and one message has {most} at the most: the \
+                         hub can refuse it after a start. Make `max_frame` larger"
+                    );
+                    self.told.push(m);
+                }
+                self.large = size > most;
+                self.written = text;
+            }
             Err(e) => {
                 self.write = Some(Instant::now() + AGAIN);
                 let m = format!("cannot write `{}`: {e}", self.file.display());
                 self.told.push(m);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::peer::RestoreFailure;
+    use crate::{HubOptions, HubServer};
+
+    /// A hub, a storage peer of `main` that is ready, and its file.
+    fn ready(name: &str) -> (HubServer, Storage, PathBuf) {
+        let name = format!("ydb-storage-unit-{name}-{}", std::process::id());
+        let addr = format!("unix-abstract://{name}");
+        let mut hub = HubServer::new(HubOptions::default()).unwrap();
+        hub.listen(&addr).unwrap();
+        let file = std::env::temp_dir().join(name);
+        let of = file.clone();
+        let opened = std::thread::spawn(move || {
+            Storage::open(&addr, PeerOptions::new("store"), "main", of).unwrap()
+        });
+        while !opened.is_finished() {
+            hub.run_once(Some(Duration::from_millis(1))).unwrap();
+        }
+        let mut s = opened.join().unwrap();
+        until(&mut hub, &mut s, |s| s.ready);
+        (hub, s, file)
+    }
+
+    fn until(hub: &mut HubServer, s: &mut Storage, done: impl Fn(&Storage) -> bool + Sync) {
+        let end = Instant::now() + Duration::from_secs(10);
+        std::thread::scope(|t| {
+            let served = t.spawn(|| {
+                while !done(s) {
+                    assert!(Instant::now() < end);
+                    s.serve(Duration::from_millis(5)).unwrap();
+                }
+            });
+            while !served.is_finished() {
+                hub.run_once(Some(Duration::from_millis(1))).unwrap();
+            }
+        });
+    }
+
+    fn change(path: &str, yaml: Option<&str>, more: bool) -> Incoming {
+        Incoming::Change {
+            reg: 1,
+            path: path.into(),
+            yaml: yaml.map(str::to_owned),
+            more,
+            cause: Cause::Request,
+        }
+    }
+
+    fn remove(file: &FilePath) {
+        for end in ["", ".lock"] {
+            let _ = std::fs::remove_file(beside(file, end));
+        }
+    }
+
+    #[test]
+    fn a_change_that_is_not_complete_is_not_saved() {
+        let (_hub, mut s, file) = ready("parts");
+        s.take(change("/acl", Some("{a: 1}"), false)).unwrap();
+        // the hub ends between the two messages of a `replace`
+        s.take(change("/acl", None, true)).unwrap();
+        s.take(Incoming::Lost).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("a: 1"));
+        s.take(Incoming::Synced { reg: 1 }).unwrap();
+        s.take(change("/acl", None, true)).unwrap();
+        s.take(change("/acl", Some("{b: 1}"), false)).unwrap();
+        assert_eq!(wire::emit(&root_of(&s.wanted)).trim(), "acl:\n  b: 1");
+        remove(&file);
+    }
+
+    #[test]
+    fn a_registration_without_an_answer_in_time_is_made_again() {
+        let (mut hub, mut s, file) = ready("late");
+        let failed = |code: &str| Incoming::RestoreFailed {
+            failures: vec![RestoreFailure {
+                reg: 1,
+                datastore: "main".into(),
+                path: "/**".into(),
+                code: code.into(),
+                message: "no reply".into(),
+            }],
+        };
+        s.take(Incoming::Lost).unwrap();
+        s.take(failed("timeout")).unwrap();
+        until(&mut hub, &mut s, |s| s.ready);
+        // a refusal is final
+        assert!(s.take(failed("bad_value")).is_err());
+        remove(&file);
     }
 }

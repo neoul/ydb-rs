@@ -129,6 +129,9 @@ impl Settings {
                         }
                         self.hub.datastores.push(d);
                     }
+                    let names = names_in_order(&text, "datastores");
+                    let place = |d: &DatastoreSpec| names.iter().position(|n| *n == d.name);
+                    self.hub.datastores.sort_by_key(place);
                 }
                 "owners" => {
                     let owners = node.is_seq().then(|| node.children());
@@ -152,6 +155,17 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// The names in the mapping `key` of `text`, as the text has them. A `Node` sorts them, and
+/// the first datastore is the default of `ypeer`.
+fn names_in_order(text: &str, key: &str) -> Vec<String> {
+    let documents = yaml_rust2::YamlLoader::load_from_str(text).unwrap_or_default();
+    let mapping = documents.first().and_then(|d| d[key].as_hash());
+    let names = mapping.into_iter().flat_map(|m| m.keys());
+    names
+        .filter_map(|n| n.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// An entry of the list `owners`.

@@ -16,6 +16,26 @@ struct Expected {
     path: Vec<path::Seg>,
 }
 
+impl Expected {
+    /// If `reg`, whose program is `group`, has the path.
+    fn covered_by(&self, reg: &owner_regs::OwnerReg, group: &str) -> bool {
+        let covers = reg.paths.iter().any(|p| covers(p, &self.path));
+        self.datastore == reg.datastore && self.group == group && covers
+    }
+
+    /// The path as one of a lost owner.
+    fn away(&self) -> Away {
+        Away {
+            datastore: self.datastore.clone(),
+            texts: vec![self.text.clone()],
+            paths: vec![self.path.clone()],
+            name: self.group.clone(),
+            group: Some(self.group.clone()),
+            expected: true,
+        }
+    }
+}
+
 /// What the hub waits for.
 #[derive(Default)]
 pub(super) struct Start {
@@ -57,20 +77,14 @@ impl Hub {
                 let paths = patterns(one).ok_or_else(|| format!("{at}: bad path `{text}`"))?;
                 self.in_schema(&o.datastore, &paths[0])
                     .map_err(|(_, m)| format!("{at}: {m}"))?;
-                self.start.owners.push(Expected {
+                let expected = Expected {
                     datastore: o.datastore.clone(),
                     group: o.group.clone(),
                     text: text.clone(),
                     path: paths[0].clone(),
-                });
-                self.away.push(Away {
-                    datastore: o.datastore.clone(),
-                    texts: one.to_vec(),
-                    paths,
-                    name: o.group.clone(),
-                    group: Some(o.group.clone()),
-                    expected: true,
-                });
+                };
+                self.away.push(expected.away());
+                self.start.owners.push(expected);
             }
             self.start.open.insert(o.datastore.clone());
         }
@@ -84,13 +98,30 @@ impl Hub {
         Ok(())
     }
 
+    /// The group of `reg`, or the name of its peer.
+    fn program_name(&self, peer: &str, reg: &owner_regs::OwnerReg) -> String {
+        let name = self.dir.get(peer).map(|r| r.name.clone());
+        reg.group.clone().or(name).unwrap_or_default()
+    }
+
+    /// The registration `ended` of `peer` ended. The paths of the list that never got a
+    /// load are closed again, if no other peer of the group is there.
+    pub(super) fn still_expected(&mut self, peer: &str, ended: &owner_regs::OwnerReg) {
+        let group = self.program_name(peer, ended);
+        if self.groups.contains_key(&group) {
+            return;
+        }
+        let owners = self.start.owners.iter();
+        let paths = owners.filter(|e| e.covered_by(ended, &group));
+        self.away.extend(paths.map(Expected::away));
+    }
+
     /// The hub took the first load of the registration of `f`.
     pub(super) fn owner_loaded(&mut self, out: &mut Vec<Out>, f: &Giver, now: Instant) {
         let Some(reg) = self.owner_regs.registered(&f.peer, f.reg).cloned() else {
             return;
         };
-        let name = self.dir.get(&f.peer).map(|r| r.name.clone());
-        let group = reg.group.clone().or(name).unwrap_or_default();
+        let group = self.program_name(&f.peer, &reg);
         let given = |datastore: &str, of: &str, path: &[path::Seg]| {
             datastore == f.datastore && of == group && reg.paths.iter().any(|p| covers(p, path))
         };

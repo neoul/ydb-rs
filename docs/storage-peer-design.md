@@ -85,7 +85,11 @@ does not keep `netd` from its configuration. A part that refers to a refused par
 
 For a part that is refused, the datastore keeps the data of the load. `W` and the file keep
 their values, and the storage peer writes a warning. It tries again after the next load of an
-owner. A later change of a client at these paths goes into `W` as each change does.
+owner. A later change of a client at these paths goes into `W` as each change does. If the
+refused value has another shape (a sequence, and the hub has a mapping), `W` takes the
+nearest node of the hub that fits.
+
+A saved node that the schema does not have any more is a refusal too, with the same warning.
 
 ### A new connection of the storage peer
 
@@ -99,7 +103,11 @@ The file has the time of the load that the hub had for each owner path (`loaded_
 where the hub did not have the value of `W` (`differs`). So the storage peer compares the times of
 the hub only with each other, and its own clock is not used.
 
-It writes no file before `ready`, because only then it knows which side is right.
+It writes no file before `ready`, because only then it knows which side is right. When the
+connection ends after `ready`, it writes the changes that came before the end.
+
+If the hub does not answer the registration in time, the peer makes a new connection. A refusal
+of the registration is final, and the peer stops.
 
 ## What the hub gets
 
@@ -138,6 +146,11 @@ missing: [{name: ospfd, path: /ospf}]   # not there if nothing is missing
 - With `content: config`, each name in a value has the form that the paths have: with its module
   at the first level and where the module changes (`/d:if`, RFC 7951 §4). So the subscriber can
   compare a value with a path without the schema.
+- With `content: config`, a change in a list that a user orders comes at the path of the list. Its
+  tag tells the order, and the subscriber knows it from the first entry.
+- With `loads: true`, one `edit` is one change. Each `change` of the edit but the last has
+  `more: true`, also a delete. The storage peer takes the change after the last one. So a hub
+  that ends between the delete and the merge of a `replace` leaves no half of it in the file.
 - `owner_loaded` comes after the changes of that load.
 - A new registration gets the content first, then `owner_loaded` for each owner that loaded
   before, then `ready` if the datastore is ready.
@@ -154,6 +167,8 @@ ypeer store -D running /var/ydb/running.yaml
 - The peer writes `running.yaml.new`, calls `fsync`, renames it and calls `fsync` on the
   directory. Changes that come during a write go into the next write together. So no
   log is necessary.
+- A new file has the mode 0600, because a configuration can have secrets. A file that was there
+  keeps its owner and its mode. If the peer cannot keep the owner, the mode is 0600.
 - If a write fails, the peer writes an error to stderr, keeps `W` and tries again after 500 ms.
 - If the file is not valid, the peer stops with an error and does not touch the file.
 - A datastore without a schema is saved too, with all its data (below).
@@ -231,5 +246,9 @@ Known limits:
 - An owner that called `unregister` is away for the storage peer. A change of a client at its path is
   lost too, if the storage peer was away at that time.
 - A difference that contains the paths of more than one owner goes into the part of no owner.
+- The restore of one part is one `edit`, so it must fit in one message (`max_frame`, 16 MiB by
+  default). The hub sends a larger content in parts, so the file has it, but a restore of it
+  fails. The peer writes a warning when the file is larger than one message. More than one
+  `edit` for one part is not a solution, because the first ones stay if a later one fails.
 - One write has the whole file. The cost for a large datastore is not measured.
 - Not designed: the save at a request, more than one saved version.

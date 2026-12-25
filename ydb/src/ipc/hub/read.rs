@@ -115,16 +115,44 @@ impl Hub {
         }
     }
 
-    /// Tell every subscriber a change concerns.
+    /// Tell every subscriber what the edit `done` changed.
     pub(super) fn notify(
         &mut self,
         out: &mut Vec<Out>,
         datastore: &str,
-        path: &[String],
-        delete: bool,
-        payload: Option<Value>,
+        done: Vec<store::Done>,
         now: Instant,
     ) {
+        let mut all = Vec::new();
+        let mut gone: Vec<&[String]> = Vec::new();
+        for d in &done {
+            self.changes(&mut all, datastore, d, &gone);
+            if d.delete {
+                gone.push(&d.path);
+            }
+        }
+        // A subscriber with `loads` takes one edit as one change
+        // (docs/storage-peer-design.md).
+        let mut ends = HashSet::new();
+        for c in all.iter_mut().rev() {
+            c.more = c.loads && !ends.insert((c.conn, c.sub));
+        }
+        for c in all {
+            self.send_change(out, datastore, c, now);
+        }
+    }
+
+    /// Add the change `done` for each subscriber that it concerns. `gone` has the places that
+    /// the edit deleted before it.
+    fn changes(
+        &self,
+        all: &mut Vec<Notified>,
+        datastore: &str,
+        done: &store::Done,
+        gone: &[&[String]],
+    ) {
+        let (path, delete) = (done.path.as_slice(), done.delete);
+        let payload = done.payload.clone();
         let targets: Vec<Sub> = self.subs.matching(datastore, path).cloned().collect();
         let shown = self.shown(datastore, path);
         let store = &self.stores[datastore];
@@ -132,18 +160,25 @@ impl Hub {
             (Some(p), true) => Some(store.tagged(path, p)),
             _ => None,
         };
+        let fresh = config::Fresh {
+            now: store.stamped(),
+            gone,
+        };
         // the configuration of the change. With a delete, a node of the configuration.
         let config = match (store.schema(), targets.iter().any(|t| t.config_only)) {
-            (Some(schema), true) => config::of_change(
-                schema,
-                (store.tree(), store.stamped()),
-                path,
-                delete,
-                tagged.as_ref(),
-            ),
+            (Some(schema), true) => {
+                config::of_change(schema, (store.tree(), fresh), path, delete, tagged.as_ref())
+            }
             _ => Some((path.to_vec(), tagged.clone())),
         };
         let config = config.map(|(at, value)| {
+            let (at, value) = match (store.schema(), value) {
+                (Some(schema), Some(v)) => {
+                    let (at, v) = config::from_ordered_list(schema, at, v);
+                    (at, Some(v))
+                }
+                (_, value) => (at, value),
+            };
             let value = value.map(|v| one_form(store.schema(), &at, v));
             (self.shown(datastore, &at), value)
         });
@@ -162,31 +197,25 @@ impl Hub {
                 true => self.cause,
                 false => Cause::Request,
             };
-            let (conn, id) = (t.conn, t.id);
-            self.send_change(
-                out, conn, id, datastore, &shown, delete, payload, cause, now,
-            );
+            all.push(Notified {
+                conn: t.conn,
+                sub: t.id,
+                loads: t.loads,
+                path: shown,
+                delete,
+                payload,
+                cause,
+                more: false,
+            });
         }
     }
 
-    /// Send a `change` of `sub`. A payload that is too large for one message goes in parts
+    /// Send a `change`. A payload that is too large for one message goes in parts
     /// (docs/ipc-design.md, "Content in parts").
-    #[allow(clippy::too_many_arguments)]
-    fn send_change(
-        &mut self,
-        out: &mut Vec<Out>,
-        conn: u64,
-        sub: u64,
-        datastore: &str,
-        path: &str,
-        delete: bool,
-        payload: Option<Value>,
-        cause: Cause,
-        now: Instant,
-    ) {
-        let limit = self.frame_limit(conn);
-        let (datastore, path) = (datastore.to_owned(), path.to_owned());
-        let make = move || change_messages(sub, &datastore, &path, delete, payload, cause, limit);
+    fn send_change(&mut self, out: &mut Vec<Out>, datastore: &str, c: Notified, now: Instant) {
+        let (conn, limit) = (c.conn, self.frame_limit(c.conn));
+        let datastore = datastore.to_owned();
+        let make = move || change_messages(&datastore, c, limit);
         self.send_made(out, conn, make, now);
     }
 
@@ -348,17 +377,17 @@ impl Hub {
                         _ => v,
                     };
                     let shown = self.shown(datastore, root);
-                    self.send_change(
-                        out,
+                    let content = Notified {
                         conn,
                         sub,
-                        datastore,
-                        &shown,
-                        false,
-                        Some(v),
-                        Cause::Request,
-                        now,
-                    );
+                        loads,
+                        path: shown,
+                        delete: false,
+                        payload: Some(v),
+                        cause: Cause::Request,
+                        more: false,
+                    };
+                    self.send_change(out, datastore, content, now);
                 }
                 // A new subscriber must learn which data is stale (the live
                 // `stale` message reaches only those who subscribed before).
@@ -571,32 +600,37 @@ impl Hub {
     }
 }
 
-/// The messages of a `change` of the subscription `sub`. A payload that is too large for
-/// one message goes in parts (docs/ipc-design.md, "Content in parts"). `limit` is the
-/// largest message of the connection.
-fn change_messages(
+/// A `change` for the subscription `sub` of `conn`.
+struct Notified {
+    conn: u64,
     sub: u64,
-    datastore: &str,
-    path: &str,
+    loads: bool,
+    path: String,
     delete: bool,
     payload: Option<Value>,
     cause: Cause,
-    limit: usize,
-) -> Vec<Arc<[u8]>> {
+    /// Another `change` of the same edit comes after it.
+    more: bool,
+}
+
+/// The messages of a `change`. A payload that is too large for one message goes in parts
+/// (docs/ipc-design.md, "Content in parts"). `limit` is the largest message of the
+/// connection.
+fn change_messages(datastore: &str, c: Notified, limit: usize) -> Vec<Arc<[u8]>> {
     let message = |payload: Option<Value>, more: bool| {
         let notice = Notice::Change {
             datastore: datastore.to_owned(),
-            path: path.to_owned(),
-            delete,
+            path: c.path.clone(),
+            delete: c.delete,
             payload,
             more,
-            cause,
+            cause: c.cause,
         };
-        Message::Notify { reg: sub, notice }.to_bytes()
+        Message::Notify { reg: c.sub, notice }.to_bytes()
     };
     let most = limit.min(split::PART_SIZE);
-    let whole = message(payload.clone(), false);
-    let Some(payload) = payload.filter(|_| whole.len() > most) else {
+    let whole = message(c.payload.clone(), c.more);
+    let Some(payload) = c.payload.clone().filter(|_| whole.len() > most) else {
         return vec![whole];
     };
     let around = message(Some(Value::scalar("")), true).len();
@@ -609,7 +643,7 @@ fn change_messages(
     let messages: Vec<Arc<[u8]>> = parts
         .into_iter()
         .enumerate()
-        .map(|(i, part)| message(Some(part), i < last))
+        .map(|(i, part)| message(Some(part), i < last || c.more))
         .collect();
     // A value that no part can hold ends the connection. No part goes before it, so the
     // peer does not merge a part of the content.

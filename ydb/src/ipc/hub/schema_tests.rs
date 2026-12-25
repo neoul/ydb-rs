@@ -223,6 +223,22 @@ fn the_version_counts_the_changes_of_the_configuration_only() {
 }
 
 #[test]
+fn the_version_counts_a_delete_that_a_write_of_state_makes() {
+    let of_choice = "module r { namespace urn:r; prefix r;
+  choice way { leaf wire { type string; } leaf radio { config false; type string; } }
+  leaf up { config false; type string; } }";
+    let mut s = TreeStore::checked("s", load(of_choice), true);
+    s.edit(&[merge("/wire", "w0")]).unwrap();
+    let version = s.version();
+    s.edit(&[merge("/up", "yes")]).unwrap();
+    assert_eq!(s.version(), version);
+    // the write of one case deletes the other one (RFC 7950 §7.9)
+    s.edit(&[merge("/radio", "r0")]).unwrap();
+    assert_eq!(s.get(&p("/wire")), None);
+    assert_eq!(s.version(), version + 1);
+}
+
+#[test]
 fn a_write_takes_its_part_out_of_a_stale_mark_of_all_the_data() {
     for with_schema in [false, true] {
         let mut s = match with_schema {

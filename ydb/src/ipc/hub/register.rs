@@ -281,10 +281,14 @@ impl Hub {
         now: Instant,
     ) -> Result<Vec<Told>, Refusal> {
         let subscribed = self.subs.remove(conn, reg);
-        match self.owner_regs.registered(peer, reg).is_some() {
-            true => self.end_owner(out, peer, reg, now),
-            false if subscribed => Ok(Vec::new()),
-            false => Err(bad(format!("no registration {reg}"))),
+        match self.owner_regs.registered(peer, reg).cloned() {
+            Some(ended) => {
+                let told = self.end_owner(out, peer, reg, now)?;
+                self.still_expected(peer, &ended);
+                Ok(told)
+            }
+            None if subscribed => Ok(Vec::new()),
+            None => Err(bad(format!("no registration {reg}"))),
         }
     }
 }

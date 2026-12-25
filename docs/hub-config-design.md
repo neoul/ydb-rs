@@ -44,6 +44,7 @@ ready_timeout: 30000
   `schemas`, and `--datastore` has the key `datastores`. A datastore has the same keys as the option.
 - `daemon` is `true` or `false`, and `verbose` is a
   number.
+- The first datastore of the file is the default of `ypeer`, as with `-D`.
 - An option of the command line replaces the whole key of the file. Example: one `--listen`
   replaces the list `listen`.
 - A relative path of a file starts at the directory of the configuration file.
@@ -65,7 +66,8 @@ will register these paths as an owner.
   active peer of that group. The path of the registration is the same path or a path
   above it.
 - From the start of the hub, each path of the list has the state of the path of a lost owner:
-  a change of configuration at it fails with `owner_lost` until its load.
+  a change of configuration at it fails with `owner_lost` until its load. If the registration ends
+  without a load, the path is closed again.
 - The list gives no permission. An owner that is not in the list registers and loads as
   each owner does. The hub does not wait for it.
 

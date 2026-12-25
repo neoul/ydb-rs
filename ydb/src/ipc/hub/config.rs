@@ -3,7 +3,7 @@
 //! A change that has state in it can create a list entry, which is configuration. So the
 //! hub compares the configuration at the places of such a change before and after it.
 
-use super::path::to_string;
+use super::path::{levels_of, starts_with, to_string};
 use crate::ipc::wire::Value;
 use crate::node::{self, Node};
 use crate::path::{Path, Seg};
@@ -313,15 +313,33 @@ pub(super) fn nodes_at(
     Some(node)
 }
 
+/// What an edit made new.
+#[derive(Clone, Copy)]
+pub(super) struct Fresh<'a> {
+    /// The time of the edit.
+    pub now: u64,
+    /// The places that the edit deleted before the change.
+    pub gone: &'a [&'a [String]],
+}
+
+impl Fresh<'_> {
+    /// If a subscriber does not have the list entry `node` at `at`.
+    fn has(&self, at: &Path, node: &Node) -> bool {
+        let levels = levels_of(at);
+        // an entry that was there keeps its time
+        node.modified == self.now || self.gone.iter().any(|g| starts_with(&levels, g))
+    }
+}
+
 /// The configuration of a change at `path`, for a subscriber without state: where it is, and
-/// its value. `tree` is the content after the change, `now` the time of the change, and `payload` has the tags of the
+/// its value. `tree` is the content after the change, and `payload` has the tags of the
 /// lists. `None`: the change has state only.
 ///
 /// A write of state can make a list entry. Its keys are configuration, so the entry is a
 /// part of the result with its keys (RFC 7950 §7.8.2).
 pub(super) fn of_change(
     schema: &SchemaSet,
-    (tree, now): (&Node, u64),
+    (tree, fresh): (&Node, Fresh),
     path: &[String],
     delete: bool,
     payload: Option<&Value>,
@@ -334,7 +352,7 @@ pub(super) fn of_change(
         if delete {
             return Some((path.to_vec(), None));
         }
-        let value = config_in(schema, &at, (tree.at_path(&at), now), payload?)?;
+        let value = config_in(schema, &at, (tree.at_path(&at), fresh), payload?)?;
         return Some((path.to_vec(), Some(value)));
     }
     if delete {
@@ -346,23 +364,57 @@ pub(super) fn of_change(
             && !is_state(schema, &prefix(len))
     })?;
     let place = prefix(entry);
-    // an entry that was there keeps its time
-    tree.at_path(&place).filter(|n| n.modified == now)?;
+    tree.at_path(&place).filter(|n| fresh.has(&place, n))?;
     let Some(Seg::Keys(keys)) = segments.get(entry - 1) else {
         return None;
     };
     let keys = keys
         .iter()
         .map(|(k, v)| (k.clone(), Value::Scalar(v.clone())));
-    let levels = crate::ipc::hub::path::levels_of(&place);
+    let levels = levels_of(&place);
     Some((levels, Some(Value::Map(keys.collect()))))
+}
+
+/// The change of `value` at `path`, from the first list on the way that a user orders. The tag
+/// of the list tells the order, and a value at an entry does not have it.
+pub(super) fn from_ordered_list(
+    schema: &SchemaSet,
+    path: Vec<String>,
+    value: Value,
+) -> (Vec<String>, Value) {
+    let Some(at) = parsed(&path) else {
+        return (path, value);
+    };
+    let segments = at.segments();
+    let prefix = |len: usize| Path::from_segments(segments[..len].iter().cloned());
+    let ordered = |len: &usize| match schema.find(&prefix(*len)) {
+        Some(Found::Node(n)) => match n.kind {
+            SKind::List { user_ordered, .. } | SKind::LeafList { user_ordered, .. } => user_ordered,
+            _ => false,
+        },
+        _ => false,
+    };
+    let Some(list) = (1..segments.len()).find(ordered) else {
+        return (path, value);
+    };
+    let below = |value: Value, seg: &Seg| match (seg, value) {
+        (Seg::Key(name), value) => Value::Map(vec![(name.clone(), value)]),
+        (Seg::Keys(keys), Value::Map(m)) => {
+            let missing = keys.iter().filter(|(k, _)| m.iter().all(|(n, _)| n != k));
+            let missing = missing.map(|(k, v)| (k.clone(), Value::Scalar(v.clone())));
+            Value::List(vec![Value::Map(missing.chain(m.iter().cloned()).collect())])
+        }
+        (_, value) => Value::List(vec![value]),
+    };
+    let value = segments[list..].iter().rev().fold(value, below);
+    (levels_of(&prefix(list)), value)
 }
 
 /// The configuration in `value`, which was written at `at`. `node` is the node there now.
 fn config_in(
     schema: &SchemaSet,
     at: &Path,
-    (node, now): (Option<&Node>, u64),
+    (node, fresh): (Option<&Node>, Fresh),
     value: &Value,
 ) -> Option<Value> {
     if is_state(schema, at) {
@@ -370,7 +422,7 @@ fn config_in(
     }
     let below = |seg: Seg, v: &Value| {
         let node = node.and_then(|n| n.child(&seg));
-        config_in(schema, &at.join(seg), (node, now), v)
+        config_in(schema, &at.join(seg), (node, fresh), v)
     };
     match value {
         Value::Map(m) => {
@@ -388,10 +440,8 @@ fn config_in(
             // what has state only goes, but not a new entry or an empty container
             let only_keys = kept.iter().all(|(k, _)| keys.contains(k));
             let state = kept.len() < m.len();
-            match state
-                && only_keys
-                && !(node.is_some_and(|n| n.modified == now) && !keys.is_empty())
-            {
+            let new = !keys.is_empty() && node.is_some_and(|n| fresh.has(at, n));
+            match state && only_keys && !new {
                 true => None,
                 false => Some(Value::Map(kept)),
             }
@@ -407,7 +457,7 @@ fn config_in(
             (l.is_empty() || !kept.is_empty()).then_some(Value::List(kept))
         }
         Value::Tagged(tag, v) => {
-            let v = config_in(schema, at, (node, now), v)?;
+            let v = config_in(schema, at, (node, fresh), v)?;
             Some(Value::Tagged(tag.clone(), Box::new(v)))
         }
         Value::Scalar(_) => Some(value.clone()),

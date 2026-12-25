@@ -282,7 +282,8 @@ and for a live change. `ydb/src/ipc/hub/split.rs` has the code.
 - Each part but the last has the field `more: true`. The change is complete with the first
   `change` of the subscription without it. This is so for the content of now too: its last
   part has no `more`, and `synced` comes after it. A `change` that is one message has no
-  `more`.
+  `more`. A subscriber with `loads: true` gets `more` for a whole `edit`
+  ([storage-peer-design.md](storage-peer-design.md)).
 - A peer merges the parts in their order. After the last part it has the data of the whole
   payload. The local data of `Peer` does this as for each other `change`.
 - The hub makes all parts in one step, and no other message of the subscription comes

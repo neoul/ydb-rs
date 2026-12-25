@@ -24,6 +24,8 @@ const MODULE: &str = "module d {
     }
   }
   container vlan { list id { key vid; leaf vid { type uint16; } leaf text { type string; } } }
+  container acl { list rule { key id; ordered-by user;
+    leaf id { type string; } leaf act { type string; } } }
   container opt { presence on; leaf a { type string; } }
   container sys { leaf host { type string; } leaf-list dns { type string; ordered-by user; } }
 }";
@@ -317,6 +319,8 @@ fn a_node_that_a_client_removed_does_not_come_back() {
     let owner = at.owner("running", &["/vlan"], ids, "");
     let mut ui = at.client();
     ui.puts("running", "/sys/host", "r1");
+    // the path is open after the load
+    ui.sees("running", "/vlan/id[vid=2]/text", "b");
     ui.0.remove("running", "/vlan/id[vid=2]").unwrap();
     at.saves(|t| t.contains("text: a") && !t.contains("text: b"));
     drop(owner);
@@ -552,4 +556,147 @@ fn a_container_with_presence_comes_back() {
     assert_eq!(*told.lock().unwrap(), Vec::<String>::new());
     ui.0.remove("running", "/opt").unwrap();
     at.saves(|t| !t.contains("opt"));
+}
+
+/// Call `s` until `done` is true. The result is what it told.
+#[track_caller]
+fn serve_until(s: &mut Storage, done: impl Fn() -> bool) -> Vec<String> {
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut told = Vec::new();
+    while !done() {
+        assert!(Instant::now() < end, "{told:?}");
+        told.extend(s.serve(Duration::from_millis(5)).unwrap());
+    }
+    told
+}
+
+#[test]
+fn a_saved_node_that_the_schema_does_not_have_is_told() {
+    let at = Place::new();
+    let _hub = at.hub(|_| {});
+    let text = "datastore: running\nrun: old\n---\n\
+                'd:aaa': 1\n\
+                'd:if': {port: !<tag:github.com/neoul/ydb-rs/list:name> [{name: e0, mtu: 9000}]}\n";
+    std::fs::write(at.file(), text).unwrap();
+    let _owner = at.owner("running", &["/if"], PORTS, "");
+    std::thread::sleep(Duration::from_millis(50));
+    let (_store, told) = at.store("running");
+    let bad = |t: &String| t.contains("/d:aaa");
+    wait(
+        || told.lock().unwrap().iter().any(bad),
+        || format!("{:?}", told.lock().unwrap()),
+    );
+    // the part of the owner goes in
+    at.client().sees("running", "/if/port[name=e0]/mtu", "9000");
+}
+
+#[test]
+fn a_change_right_before_the_end_of_the_hub_is_saved() {
+    let at = Place::new();
+    let hub = at.hub(|_| {});
+    let mut s = at.storage("running").unwrap();
+    let mut ui = at.client();
+    serve_until(&mut s, || at.file().exists());
+    ui.puts("running", "/sys/host", "r9");
+    drop((ui, hub));
+    // the change and the loss come together
+    s.serve(Duration::from_secs(1)).unwrap();
+    assert!(at.saved().1.contains("r9"), "{:?}", at.saved());
+}
+
+#[test]
+fn the_order_of_a_list_that_a_user_orders_comes_back() {
+    let at = Place::new();
+    let hub = at.hub(|_| {});
+    let (store, _) = at.store("running");
+    let mut ui = at.client();
+    ui.puts("running", "/acl/rule[id=b]/act", "drop");
+    ui.puts("running", "/acl/rule[id=a]/act", "pass");
+    ui.puts("running", "/sys/dns", "[w]");
+    ui.puts("running", "/sys/dns", "[v]");
+    let order = ui.has("running", "/acl");
+    assert!(order.find("id: b") < order.find("id: a"), "{order}");
+    let dns = ui.has("running", "/sys/dns");
+    at.saves(|t| t.contains("pass") && t.contains("- v"));
+    drop((store, ui, hub));
+    let _hub = at.hub(|_| {});
+    let _store = at.store("running");
+    let mut ui = at.client();
+    ui.sees("running", "/sys/dns", &dns);
+    assert_eq!(ui.has("running", "/acl"), order);
+}
+
+#[test]
+fn the_storage_peer_sleeps_while_the_start_is_not_complete() {
+    let at = Place::new();
+    let _hub = at.hub(|o| {
+        o.owners = vec![OwnerSpec {
+            group: "vlan".into(),
+            datastore: "running".into(),
+            paths: vec!["/vlan".into()],
+        }];
+    });
+    let mut s = at.storage("running").unwrap();
+    let _owner = at.owner("running", &["/if"], PORTS, "");
+    let end = Instant::now() + Duration::from_millis(500);
+    let mut calls = 0;
+    while Instant::now() < end {
+        s.serve(Duration::from_millis(50)).unwrap();
+        calls += 1;
+    }
+    assert!(calls < 50, "{calls} calls");
+}
+
+#[test]
+fn a_change_at_a_refused_value_of_another_shape_is_saved() {
+    let at = Place::new();
+    let _hub = at.hub(|_| {});
+    let text = "datastore: plain\nrun: old\n---\na: [1, 2]\nb: 1\n";
+    std::fs::write(at.file(), text).unwrap();
+    let _owner = at.owner("plain", &["/a"], "a: {x: 1, z: 1}", "1,");
+    std::thread::sleep(Duration::from_millis(50));
+    let (_store, told) = at.store("plain");
+    let refused = |t: &String| t.contains("refuses");
+    wait(
+        || told.lock().unwrap().iter().any(refused),
+        || format!("{:?}", told.lock().unwrap()),
+    );
+    let mut ui = at.client();
+    ui.puts("plain", "/a/x", "2");
+    // the node of the hub is the wanted one now, and the other nodes stay
+    at.saves(|t| t.contains("x: 2") && t.contains("z: 1") && t.contains("b: 1"));
+}
+
+#[test]
+fn the_file_is_for_its_owner_only_and_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let at = Place::new();
+    let _hub = at.hub(|_| {});
+    let _store = at.store("running");
+    let mut ui = at.client();
+    let mode = || at.file().metadata().unwrap().permissions().mode() & 0o777;
+    ui.puts("running", "/sys/host", "r1");
+    at.saves(|t| t.contains("r1"));
+    assert_eq!(mode(), 0o600);
+    std::fs::set_permissions(at.file(), PermissionsExt::from_mode(0o640)).unwrap();
+    ui.puts("running", "/sys/host", "r2");
+    at.saves(|t| t.contains("r2"));
+    assert_eq!(mode(), 0o640);
+}
+
+#[test]
+fn a_configuration_above_the_size_of_a_message_is_told() {
+    let at = Place::new();
+    let _hub = at.hub(|o| o.max_frame = 4096);
+    let mut s = at.storage("running").unwrap();
+    let mut ui = at.client();
+    let told = serve_until(&mut s, || at.file().exists());
+    assert_eq!(told, [""; 0]);
+    let long = "x".repeat(1500);
+    for id in ["1", "2", "3"] {
+        ui.puts("running", &format!("/vlan/id[vid={id}]/text"), &long);
+    }
+    let told = serve_until(&mut s, || at.saved().1.matches(&long).count() == 3);
+    let told: Vec<_> = told.iter().filter(|t| t.contains("max_frame")).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
 }

@@ -1343,7 +1343,7 @@ fn yhub_takes_its_settings_from_a_file() {
     let file = d.path("yhub.yaml");
     let text = format!(
         "listen: [{}]\nlease_default_ms: 2000\nschemas:\n  device: [yang/t.yang]\n\
-         datastores:\n  running: {{schema: device}}\n  extra:\n",
+         datastores:\n  running: {{schema: device}}\n  extra:\n  main:\n",
         d.sock()
     );
     std::fs::write(&file, text.replace("lease_default_ms", "lease_default")).unwrap();
@@ -1360,7 +1360,12 @@ fn yhub_takes_its_settings_from_a_file() {
     let first = start(&[]);
     let t = out(&peer(&d, &["info"]));
     assert!(t.contains("running (schema device)"), "{t}");
-    assert!(t.contains("datastore: extra\n"), "{t}");
+    // the order of the file: the first datastore is the default of `ypeer`
+    let names: Vec<_> = t
+        .lines()
+        .filter_map(|l| l.strip_prefix("datastore: "))
+        .collect();
+    assert_eq!(names, ["running (schema device)", "extra", "main"], "{t}");
     assert!(t.contains("lease_ms: 2000"), "{t}");
     let o = peer(&d, &["-D", "running", "merge", "/sys/level", "many"]);
     assert!(err(&o).contains("invalid"), "{}", err(&o));

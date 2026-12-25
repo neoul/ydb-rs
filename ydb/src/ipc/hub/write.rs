@@ -215,9 +215,7 @@ impl Hub {
             };
             let done = done.map_err(refused)?;
             let applied = Applied::with(&done, follows);
-            for d in done {
-                self.notify(out, datastore, &d.path, d.delete, d.payload, now);
-            }
+            self.notify(out, datastore, done, now);
             return Ok(applied);
         };
         // Without a schema, a path without an owner is of each peer. With a schema, the
@@ -265,9 +263,7 @@ impl Hub {
             .filter(|m| before.contains(m))
             .collect();
         let applied = Applied::with(&done, follows);
-        for d in done {
-            self.notify(out, datastore, &d.path, d.delete, d.payload, now);
-        }
+        self.notify(out, datastore, done, now);
         for m in stay {
             self.notify_stale(out, datastore, &m, now);
         }

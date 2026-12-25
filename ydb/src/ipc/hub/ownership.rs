@@ -230,10 +230,17 @@ impl Hub {
                     .filter_map(|q| s.get(&q).map(|v| (q, v)))
                     .collect();
                 if let Some(kept) = s.remove_lost(node, keep) {
-                    self.notify(out, datastore, node, true, None, now);
-                    for (q, v) in kept {
-                        self.notify(out, datastore, &q, false, Some(v), now);
-                    }
+                    let mut done = vec![store::Done {
+                        path: node.to_vec(),
+                        delete: true,
+                        payload: None,
+                    }];
+                    done.extend(kept.into_iter().map(|(path, v)| store::Done {
+                        path,
+                        delete: false,
+                        payload: Some(v),
+                    }));
+                    self.notify(out, datastore, done, now);
                 }
             }
         }

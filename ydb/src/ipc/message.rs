@@ -253,7 +253,7 @@ pub(crate) enum Notice {
         path: String,
         delete: bool,
         payload: Option<Value>,
-        /// The payload is a part of a change, and the next part comes after it
+        /// The message is a part of a change, and the next part comes after it
         /// (docs/ipc-design.md, "Content in parts").
         more: bool,
         /// Why the content changed. Only a subscriber with `loads` gets another cause than
@@ -461,7 +461,11 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
                 o => return Err(format!("`edit` is merge or delete, not `{o}`")),
             },
             payload: payload(),
-            more: more(v, "payload")?,
+            // a delete has no payload
+            more: match need("edit")?.as_str() {
+                "delete" => more(v, "path")?,
+                _ => more(v, "payload")?,
+            },
             cause: match opt_text(v, "cause")?.as_deref() {
                 None => Cause::Request,
                 Some("load") => Cause::Load,
@@ -988,7 +992,7 @@ mod tests {
                 path: p("/a"),
                 delete: true,
                 payload: None,
-                more: false,
+                more: true,
                 cause: Cause::Request,
             }),
             notify(Notice::Event {
@@ -1151,7 +1155,7 @@ mod tests {
             "type: reply\nid: 1\nstatus: ok\nunrefreshed: [[/a]]\n",
             "type: notify\nreg: 0\nkind: owner\ndatastore: main\npath: /a\n",
             "type: notify\nreg: 1\nkind: schema\ndigest: d1\nmore: true\n",
-            "type: notify\nreg: 1\nkind: change\nedit: delete\ndatastore: main\npath: /a\nmore: true\n",
+            "type: notify\nreg: 1\nkind: change\nedit: merge\ndatastore: main\npath: /a\nmore: true\n",
             "type: notify\nreg: 1\nkind: change\nedit: merge\ndatastore: main\npath: /a\nmore: 1\npayload: {a: 1}\n",
             "type: notify\nreg: 1\nkind: schema\ndigest: d1\nmore: some\nnodes: []\n",
             "type: request\nop: edit\ndatastore: main\n",

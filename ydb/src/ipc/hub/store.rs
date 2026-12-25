@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::config::{config_at, has_state, merge_places, place, state_in, value_of};
 use super::operation::{self, Part};
 use super::owner_regs::Zone;
-use super::path::{is_key, is_name, parse_path, starts_with, to_string};
+use super::path::{is_key, is_name, levels_of, parse_path, starts_with, to_string};
 use super::times::{self, Stamp};
 use super::undo::{stamp_places, Undo};
 use crate::error::{ErrorDetail, Layer};
@@ -898,7 +898,13 @@ impl TreeStore {
         match &r {
             Ok(done) => {
                 let changed = match places {
-                    Some(places) => self.config_at_places(places) != before,
+                    // a delete of RFC 7950 §8.2 can be at another place
+                    Some(places) => {
+                        let levels: Vec<_> = places.iter().map(levels_of).collect();
+                        let other = |d: &Done| !levels.iter().any(|l| starts_with(&d.path, l));
+                        let gone = |d: &Done| d.delete && other(d) && self.is_config(d);
+                        self.config_at_places(places) != before || done.iter().any(gone)
+                    }
                     None => done.iter().any(|d| self.is_config(d)),
                 };
                 self.stamp(&back.tree);
