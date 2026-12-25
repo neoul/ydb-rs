@@ -76,7 +76,8 @@ fn kind_of(value: &Value) -> Option<&str> {
 }
 
 /// `value` with the tags that the lists of `node` have, where `value` has none. A list gets
-/// the tag only if each entry has its keys and no entry is there twice. Without a schema, a
+/// the tag only if each entry has its keys and no entry is there twice, but for a leaf-list
+/// that can have a value more than one time. Without a schema, a
 /// program that reads its data and gives it back has no other way to know the tags.
 fn with_known_tags(node: &Node, value: Value) -> Value {
     use crate::yang::Schema;
@@ -106,7 +107,11 @@ fn with_known_tags(node: &Node, value: Value) -> Value {
                 }
                 _ => None,
             };
+            let repeats = matches!(node.schema(), Some(Schema::LeafList { repeats: true, .. }));
             let once = |s: &Vec<Seg>| {
+                if repeats {
+                    return true;
+                }
                 let mut seen = HashSet::new();
                 s.iter().all(|step| seen.insert(format!("{step:?}")))
             };
@@ -501,5 +506,23 @@ impl Hub {
     pub(super) fn load_peer_closed(&mut self, conn: u64) {
         self.loads.flights.retain(|_, f| f.from.conn != conn);
         self.loads.told.retain(|_, t| t.0 != conn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_that_comes_again_gets_the_tag_of_its_leaf_list() {
+        let list = Value::List(["1", "2", "1"].map(|v| Value::Scalar(v.into())).to_vec());
+        let data = Value::Map(vec![("use".into(), list.clone())]);
+        for (tag, known) in [("!ydb!multi-leaf-list", true), ("!ydb!leaf-list", false)] {
+            let mut db = crate::Ydb::new("t");
+            db.write(&format!("use: {tag} [1, 2, 1]")).unwrap();
+            let again = with_known_tags(db.root(), data.clone());
+            let tagged = matches!(again.get("use"), Some(Value::Tagged(t, _)) if t == tag);
+            assert_eq!(tagged, known, "{tag}: {again:?}");
+        }
     }
 }

@@ -378,10 +378,11 @@ impl SchemaSet {
             SKind::LeafList {
                 ty, user_ordered, ..
             } => {
-                if n.tag.is_none() {
+                if n.tag.is_none() || matches!(n.schema(), Some(Tag::LeafList { .. })) {
                     n.tag = Some(
                         Tag::LeafList {
                             user_ordered: *user_ordered,
+                            repeats: s.repeats(),
                         }
                         .tag(),
                     );
@@ -680,7 +681,9 @@ impl SchemaSet {
                     path.pop();
                 }
             }
-            SKind::LeafList { ty, max, .. } => {
+            SKind::LeafList {
+                ty, max, yang_1_1, ..
+            } => {
                 if let Some(m) = max {
                     if n.len() as u64 > *m {
                         let msg = format!("{} values; max-elements is {m}", n.len());
@@ -690,9 +693,17 @@ impl SchemaSet {
                         );
                     }
                 }
-                for (seg, v) in n.entries() {
-                    path.push(seg);
+                // the input of an operation is not configuration
+                let repeats = s.repeats() || (*yang_1_1 && x.operation.get());
+                let mut seen = std::collections::HashSet::new();
+                for (i, (_, v)) in n.children().enumerate() {
+                    path.push(Seg::Index(i));
                     self.v_value(ty, v, path, out);
+                    let text = v.as_str().filter(|_| !repeats);
+                    if let Some(text) = text.filter(|t| !seen.insert(*t)) {
+                        let msg = format!("the value `{text}` is there two times (RFC 7950 §7.7)");
+                        out.push(Issue::new(path.clone(), "operation-failed", msg));
+                    }
                     path.pop();
                 }
             }

@@ -480,7 +480,8 @@ changes:
   A list entry or a container with presence that is created or deleted is one entry with its
   whole value. A leaf that changes in a list entry that stays is one `modified` entry.
 - A list or a leaf-list with `ordered-by user` that changes is one `modified` entry with the
-  whole value.
+  whole value. This is also so for a leaf-list that can have a value more than one time
+  ([leaf-list-design.md](leaf-list-design.md)).
 - Without a schema, a mapping is a node (owner, 2026-12-24). A mapping that comes or goes
   is one entry at its path with its whole value, with or without members. A mapping that
   stays gives the entries of its members. So `deleted /a/b` removes the mapping `b`, and

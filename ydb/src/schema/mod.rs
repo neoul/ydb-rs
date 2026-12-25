@@ -156,6 +156,8 @@ pub enum SKind {
     LeafList {
         ty: Type,
         user_ordered: bool,
+        /// The module is of YANG 1.1. See [`SNode::repeats`].
+        yang_1_1: bool,
         min: u64,
         max: Option<u64>,
         defaults: Vec<String>,
@@ -190,6 +192,12 @@ impl SNode {
                 | SKind::Leaf { .. }
                 | SKind::Anydata
         )
+    }
+
+    /// A leaf-list that can have a value more than one time: YANG 1.1 allows it for data that
+    /// is not configuration (RFC 7950 §7.7).
+    pub fn repeats(&self) -> bool {
+        !self.config && matches!(self.kind, SKind::LeafList { yang_1_1: true, .. })
     }
 
     /// The data child called `name` (`module:name` also accepted), looking

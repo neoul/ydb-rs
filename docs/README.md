@@ -31,6 +31,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [local-data-design.md](local-data-design.md) | the current values that a peer keeps and reads itself |
 | [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with another owner below its path |
 | [write-rule-design.md](write-rule-design.md) | the registrations decide who writes a node: one group of owners for one path, in place of a setting of the datastore (step 1 built) |
+| [leaf-list-design.md](leaf-list-design.md) | the values of a leaf-list: unique in configuration, more than one time in state, and a write at one value |
 | [owner-load-design.md](owner-load-design.md) | the hub asks an owner for its data (`get`) at each connection, and a lost owner closes its path |
 | [node-metadata-design.md](node-metadata-design.md) | the time of the last change of a node, and the owner that is responsible for it (design) |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its registrations and data |

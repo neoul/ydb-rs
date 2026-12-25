@@ -791,15 +791,6 @@ fn the_configuration_after_many_changes_comes_back() {
             let content = |ui: &mut Client| {
                 let all = ui.has(datastore, "/");
                 let names = all.lines().map(|l| l.strip_prefix("d:").unwrap_or(l));
-                // The hub can have a value of `dns` two times. The file has it one time.
-                let mut dns = None;
-                let names = names.filter(|l| {
-                    if !l.starts_with("    - ") {
-                        dns = (*l == "  dns:").then(std::collections::HashSet::new);
-                    }
-                    dns.as_mut()
-                        .is_none_or(|values| values.insert(l.to_string()))
-                });
                 names.collect::<Vec<_>>().join("\n")
             };
             let all = content(&mut ui);

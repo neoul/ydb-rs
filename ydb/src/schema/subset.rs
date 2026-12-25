@@ -299,6 +299,9 @@ impl Subsetter<'_> {
             } => {
                 out.insert("type", self.ty(ty, names, 0));
                 ordered(out, *user_ordered, *min, *max);
+                if n.repeats() {
+                    out.insert("repeats", scalar(true));
+                }
             }
             SKind::Leaf { ty, mandatory, .. } => {
                 out.insert("type", self.ty(ty, names, 0));
@@ -630,6 +633,7 @@ fn node_from(n: &Node, parent: Option<&str>) -> Result<SNode> {
         Some("leaf-list") => SKind::LeafList {
             ty: ty()?,
             user_ordered,
+            yang_1_1: flag(n, "repeats")?,
             min,
             max,
             defaults: Vec::new(),

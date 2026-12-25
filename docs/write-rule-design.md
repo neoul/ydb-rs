@@ -380,9 +380,6 @@ For each rule, one test that passes and one that fails, in the hub and through a
 
 - If a client removes a list entry that can have state by its schema, the entry stays with its
   keys, also if no state is there. The key goes only when the owner removes the entry.
-- The hub accepts a write at a position of a leaf-list that makes one value two times (`v` at
-  `/dns/1`, and `/dns/0` is `v`). The values of a leaf-list of configuration must be unique
-  (RFC 7950 §7.7).
 - `Peer`, libydbx and the four packages have no test with two owners of one path.
 - Two owners of one state node: the hub does not know which owner wrote a node, so the state
   of an owner that is lost has no mark while another owner has the path.

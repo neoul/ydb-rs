@@ -48,7 +48,7 @@ For each node of the subset:
 | each | `name`, `module` (if not that of the parent), `kind`, `config`, `when` (a flag, no expression) |
 | container | `presence` |
 | list | `keys`, `ordered_by`, `min`, `max`, `unique` |
-| leaf-list | `type`, `ordered_by`, `min`, `max` |
+| leaf-list | `type`, `ordered_by`, `min`, `max`, and `repeats: true` if a value can be there more than one time |
 | leaf | `type`, `mandatory` |
 | choice, case | `mandatory` of a choice |
 

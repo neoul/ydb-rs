@@ -724,8 +724,9 @@ impl TreeStore {
                 self.apply_owned(&(*kind, path.clone(), value.clone()), there, g, &mut done)?;
                 continue;
             }
+            let value_there = || self.db.is_value(&to_string(path));
             if matches!(kind, EditKind::Delete | EditKind::Remove)
-                || (*kind == EditKind::Replace && there)
+                || (*kind == EditKind::Replace && there && !value_there())
             {
                 if *kind != EditKind::Replace {
                     self.keeps_keys(path)?;
