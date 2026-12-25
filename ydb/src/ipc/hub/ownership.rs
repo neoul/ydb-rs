@@ -92,11 +92,6 @@ impl Hub {
             told.extend(starts.map(|c| self.told(c, OwnerState::First)));
             self.owner_regs.start(&next, &group);
         }
-        // the list of the owners has the active peer of each group
-        let datastores: HashSet<String> = told.iter().map(|t| t.datastore.clone()).collect();
-        for datastore in datastores {
-            self.save_owners(&datastore);
-        }
         told
     }
 
@@ -116,7 +111,7 @@ impl Hub {
             let first = t.state == OwnerState::First;
             self.send(out, conn, &Message::Notify { reg, notice }, now);
             // a registration that becomes active gives its data (docs/owner-load-design.md)
-            let waits_for_load = |c: &owner_regs::OwnerReg| !c.loaded;
+            let waits_for_load = |c: &owner_regs::OwnerReg| c.loaded_ms.is_none();
             let load = self
                 .owner_regs
                 .registered(&t.peer, reg)
@@ -138,7 +133,6 @@ impl Hub {
         let none = || (Code::BadValue, format!("no registration {reg}"));
         let c = self.owner_regs.remove(peer, reg).ok_or_else(none)?;
         let told = self.leaves(peer, c.group.iter().cloned());
-        self.save_owners(&c.datastore);
         self.released(out, vec![c], now);
         Ok(told)
     }
@@ -186,9 +180,12 @@ impl Hub {
             };
             let last = c.paths.iter().filter(others);
             let nodes = last.flat_map(|p| self.nodes_at(&c.datastore, p));
-            for node in nodes.collect::<Vec<_>>() {
+            let nodes: Vec<Vec<String>> = nodes.collect();
+            self.cause = Cause::Lost;
+            for node in nodes {
                 self.lost(out, &c.datastore, &node, c.on_lost, now);
             }
+            self.cause = Cause::Request;
         }
     }
 
@@ -233,10 +230,19 @@ impl Hub {
                     .filter_map(|q| s.get(&q).map(|v| (q, v)))
                     .collect();
                 if let Some(kept) = s.remove_lost(node, keep) {
-                    self.notify(out, datastore, node, true, None, now);
-                    for (q, v) in kept {
-                        self.notify(out, datastore, &q, false, Some(v), now);
-                    }
+                    let mut done = vec![store::Done {
+                        path: node.to_vec(),
+                        delete: true,
+                        payload: None,
+                        list: None,
+                    }];
+                    done.extend(kept.into_iter().map(|(path, v)| store::Done {
+                        path,
+                        delete: false,
+                        payload: Some(v),
+                        list: None,
+                    }));
+                    self.notify(out, datastore, done, now);
                 }
             }
         }

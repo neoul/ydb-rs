@@ -4,15 +4,15 @@
 //! cargo test --release -p ydb --test hub_load -- --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! The environment sets the options of the hub (`HubServer::new` reads it):
-//! `YDB_HUB_IO_THREADS` (a number) and `YDB_HUB_PERSIST_THREAD` (`1` or `nowait`).
+//! The environment variable `YDB_HUB_IO_THREADS` (a number) sets the option of the hub
+//! (`HubServer::new` reads it).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ydb::{DatastoreSpec, HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration};
+use ydb::{HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration};
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -20,37 +20,20 @@ struct Hub {
     addr: String,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    dir: Option<std::path::PathBuf>,
 }
 
 /// The options of the hub from the environment, as text for the report.
 fn mode() -> String {
     let get = |name: &str| std::env::var(name).unwrap_or_else(|_| "0".into());
-    format!(
-        "io_threads={} persist_thread={}",
-        get("YDB_HUB_IO_THREADS"),
-        get("YDB_HUB_PERSIST_THREAD")
-    )
+    format!("io_threads={}", get("YDB_HUB_IO_THREADS"))
 }
 
 impl Hub {
-    /// A hub with the datastore `main`. With `persist`, the datastore is saved.
-    fn start(persist: bool) -> Hub {
+    /// A hub with the datastore `main`.
+    fn start() -> Hub {
         let n = N.fetch_add(1, Ordering::SeqCst);
         let addr = format!("unix-abstract://ydb-load-{}-{n}", std::process::id());
-        let dir = persist.then(|| {
-            let dir = std::env::temp_dir().join(format!("ydb-load-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            dir
-        });
-        let options = HubOptions {
-            datastores: vec![DatastoreSpec {
-                persist: dir.clone(),
-                ..DatastoreSpec::new("main")
-            }],
-            ..HubOptions::default()
-        };
-        let mut server = HubServer::new(options).unwrap();
+        let mut server = HubServer::new(HubOptions::default()).unwrap();
         server.listen(&addr).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
@@ -63,7 +46,6 @@ impl Hub {
             addr,
             stop,
             thread: Some(thread),
-            dir,
         }
     }
 
@@ -77,9 +59,6 @@ impl Drop for Hub {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
-        }
-        if let Some(dir) = &self.dir {
-            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
@@ -145,8 +124,8 @@ fn rate(count: usize, time: Duration) -> String {
 }
 
 /// Small writes of some owners, with some subscribers of all.
-fn small_writes(label: &str, persist: bool, writers: usize, edits: usize, subscribers: usize) {
-    let hub = Hub::start(persist);
+fn small_writes(label: &str, writers: usize, edits: usize, subscribers: usize) {
+    let hub = Hub::start();
     let subs: Vec<_> = (0..subscribers)
         .map(|s| subscriber(&hub, &format!("s{s}"), writers * edits))
         .collect();
@@ -165,21 +144,11 @@ fn small_writes(label: &str, persist: bool, writers: usize, edits: usize, subscr
 #[ignore = "a measurement, not a check"]
 fn measure_small_writes() {
     println!("-- small writes ({})", mode());
-    small_writes("one writer", false, 1, 20_000, 0);
-    small_writes("one writer, subscribers", false, 1, 20_000, 4);
-    small_writes("writers", false, 8, 5_000, 0);
-    small_writes("writers, subscribers", false, 8, 5_000, 4);
-    small_writes("one writer, many subscribers", false, 1, 2_000, 200);
-}
-
-#[test]
-#[ignore = "a measurement, not a check"]
-fn measure_saved_writes() {
-    println!("-- small writes of a saved datastore ({})", mode());
-    small_writes("one writer, saved", true, 1, 1_000, 0);
-    small_writes("writers, saved", true, 8, 500, 0);
-    small_writes("writers, subscribers, saved", true, 8, 500, 4);
-    small_writes("many writers, saved", true, 32, 200, 0);
+    small_writes("one writer", 1, 20_000, 0);
+    small_writes("one writer, subscribers", 1, 20_000, 4);
+    small_writes("writers", 8, 5_000, 0);
+    small_writes("writers, subscribers", 8, 5_000, 4);
+    small_writes("one writer, many subscribers", 1, 2_000, 200);
 }
 
 #[test]
@@ -193,7 +162,7 @@ fn measure_large_writes() {
     let yaml = format!("{{{}}}", entries.join(", "));
     let size = yaml.len();
     for (writers, subscribers) in [(1, 0), (4, 0), (4, 4)] {
-        let hub = Hub::start(false);
+        let hub = Hub::start();
         let edits = 100;
         let subs: Vec<_> = (0..subscribers)
             .map(|s| subscriber(&hub, &format!("s{s}"), writers * edits))
@@ -218,7 +187,7 @@ fn measure_large_writes() {
 fn measure_content_of_now() {
     println!("-- the content of now of a large datastore ({})", mode());
     for entries in [10_000usize, 100_000] {
-        let hub = Hub::start(false);
+        let hub = Hub::start();
         let mut p = hub.peer("p");
         p.register("main", "/", Registration::owner(0)).unwrap();
         for part in (0..entries).collect::<Vec<_>>().chunks(2_000) {

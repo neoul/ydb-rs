@@ -14,6 +14,11 @@ pub(crate) struct Sub {
     pub texts: Vec<String>,
     /// The payloads have the tags of the lists.
     pub tags: bool,
+    /// The subscriber hears of the loads and of the end of the start
+    /// (docs/storage-peer-design.md).
+    pub loads: bool,
+    /// The payloads have no state.
+    pub config_only: bool,
 }
 
 impl Sub {
@@ -72,6 +77,18 @@ impl Subs {
         self.list.iter().filter(move |s| s.conn == conn)
     }
 
+    /// If `datastore` has a subscription without state.
+    pub(crate) fn of_config(&self, datastore: &str) -> bool {
+        let mut all = self.list.iter();
+        all.any(|s| s.config_only && s.datastore == datastore)
+    }
+
+    /// The subscriptions of `datastore` that hear of the loads.
+    pub(crate) fn loads<'a>(&'a self, datastore: &'a str) -> impl Iterator<Item = &'a Sub> {
+        let of = move |s: &&Sub| s.loads && s.datastore == datastore;
+        self.list.iter().filter(of)
+    }
+
     pub(crate) fn remove_conn(&mut self, conn: u64) {
         self.list.retain(|s| s.conn != conn);
     }
@@ -106,6 +123,8 @@ mod tests {
             texts: vec![pat.into()],
             patterns: vec![parse_pattern(pat).unwrap()],
             tags: false,
+            loads: false,
+            config_only: false,
         }
     }
 

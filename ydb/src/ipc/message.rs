@@ -14,6 +14,8 @@ use crate::error::{of_code, ErrorDetail, Layer};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Code {
     BadRequest,
+    /// The start of the datastore is not complete (docs/hub-config-design.md).
+    NotReady,
     /// The message is readable, but a value in it does not fit the request.
     BadValue,
     NoOwner,
@@ -34,8 +36,6 @@ pub(crate) enum Code {
     LockDenied,
     /// Another peer holds the lock of the datastore (RFC 6241 `in-use`).
     InUse,
-    /// The hub could not save the change.
-    StorageFailed,
     /// The datastore changed since the version that an `edit` names.
     VersionMismatch,
     /// The owner has no handler for the call or the refresh (docs/callback-design.md).
@@ -47,6 +47,7 @@ impl Code {
         match self {
             Code::BadRequest => "bad_request",
             Code::BadValue => "bad_value",
+            Code::NotReady => "not_ready",
             Code::NoOwner => "no_owner",
             Code::OwnerLost => "owner_lost",
             Code::Timeout => "timeout",
@@ -61,7 +62,6 @@ impl Code {
             Code::UnknownOp => "unknown_op",
             Code::LockDenied => "lock_denied",
             Code::InUse => "in_use",
-            Code::StorageFailed => "storage_failed",
             Code::VersionMismatch => "version_mismatch",
             Code::NoHandler => "no_handler",
         }
@@ -71,6 +71,7 @@ impl Code {
         [
             Code::BadRequest,
             Code::BadValue,
+            Code::NotReady,
             Code::NoOwner,
             Code::OwnerLost,
             Code::Timeout,
@@ -85,7 +86,6 @@ impl Code {
             Code::UnknownOp,
             Code::LockDenied,
             Code::InUse,
-            Code::StorageFailed,
             Code::VersionMismatch,
             Code::NoHandler,
         ]
@@ -181,8 +181,8 @@ pub struct NodeMetadata {
 pub struct Modified {
     /// The path of the node.
     pub path: String,
-    /// The clock of the hub in milliseconds since 1970-01-01 UTC. `None`: the node did not
-    /// change after the hub read it from the disk.
+    /// The clock of the hub in milliseconds since 1970-01-01 UTC. `None`: the node never
+    /// changed.
     pub time_ms: Option<u64>,
 }
 
@@ -253,9 +253,12 @@ pub(crate) enum Notice {
         path: String,
         delete: bool,
         payload: Option<Value>,
-        /// The payload is a part of a change, and the next part comes after it
+        /// The message is a part of a change, and the next part comes after it
         /// (docs/ipc-design.md, "Content in parts").
         more: bool,
+        /// Why the content changed. Only a subscriber with `loads` gets another cause than
+        /// `Request` (docs/storage-peer-design.md).
+        cause: Cause,
     },
     /// The owner sent an event.
     Event {
@@ -289,6 +292,43 @@ pub(crate) enum Notice {
         error: Option<(Code, String)>,
         warnings: Vec<String>,
     },
+    /// The first load of an owner registration is in the datastore.
+    OwnerLoaded {
+        datastore: String,
+        paths: Vec<String>,
+        /// The clock of the hub at the load.
+        time_ms: u64,
+    },
+    /// The start of the datastore is complete (docs/hub-config-design.md).
+    Ready {
+        datastore: String,
+        /// A new value for each run of the hub.
+        run: String,
+        /// What did not come in the time.
+        missing: Vec<Missing>,
+    },
+}
+
+/// Why the content of a datastore changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cause {
+    /// A peer asked for it, or an owner gave it at a read.
+    #[default]
+    Request,
+    /// The first data of an owner after it registered.
+    Load,
+    /// The owner is lost.
+    Lost,
+}
+
+/// A program of the list of the hub that did not come before the end of the start
+/// (docs/hub-config-design.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missing {
+    /// The group of the owner, or the name of the storage peer.
+    pub name: String,
+    /// The path that no owner of the group loaded. `None` for the storage peer.
+    pub path: Option<String>,
 }
 
 /// A message after the handshake.
@@ -401,6 +441,13 @@ fn more(v: &Value, with: &str) -> Result<bool, String> {
     }
 }
 
+/// The texts of the list `key`.
+fn texts(v: &Value, key: &str) -> Result<Vec<String>, String> {
+    let list = v.get(key).and_then(Value::as_list);
+    let texts = list.and_then(|l| l.iter().map(|t| t.as_str().map(str::to_owned)).collect());
+    texts.ok_or_else(|| format!("`{key}` is not a list of texts"))
+}
+
 fn notice_from(v: &Value) -> Result<Notice, String> {
     let need = |k: &str| opt_text(v, k)?.ok_or_else(|| format!("`{k}` is missing"));
     let payload = || v.get("payload").cloned();
@@ -414,7 +461,17 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
                 o => return Err(format!("`edit` is merge or delete, not `{o}`")),
             },
             payload: payload(),
-            more: more(v, "payload")?,
+            // a delete has no payload
+            more: match need("edit")?.as_str() {
+                "delete" => more(v, "path")?,
+                _ => more(v, "payload")?,
+            },
+            cause: match opt_text(v, "cause")?.as_deref() {
+                None => Cause::Request,
+                Some("load") => Cause::Load,
+                Some("lost") => Cause::Lost,
+                Some(o) => return Err(format!("`cause` is load or lost, not `{o}`")),
+            },
         },
         "event" => Notice::Event {
             datastore: need("datastore")?,
@@ -457,6 +514,30 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
                 Some(_) => return Err("`warnings` is not a list".into()),
             },
         },
+        "owner_loaded" => Notice::OwnerLoaded {
+            datastore: need("datastore")?,
+            paths: texts(v, "paths")?,
+            time_ms: need("time_ms")?
+                .parse()
+                .map_err(|_| "`time_ms` is not a number")?,
+        },
+        "ready" => Notice::Ready {
+            datastore: need("datastore")?,
+            run: need("run")?,
+            missing: match v.get("missing") {
+                None => Vec::new(),
+                Some(Value::List(l)) => l
+                    .iter()
+                    .map(|m| {
+                        Ok(Missing {
+                            name: opt_text(m, "name")?.ok_or("`name` is missing")?,
+                            path: opt_text(m, "path")?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+                Some(_) => return Err("`missing` is not a list".into()),
+            },
+        },
         "owner" => Notice::Owner {
             datastore: need("datastore")?,
             path: need("path")?,
@@ -468,7 +549,8 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
         },
         o => {
             return Err(format!(
-                "`kind` is change, event, stale, synced, schema or owner, not `{o}`"
+                "`kind` is change, event, stale, synced, schema, loaded, owner, owner_loaded or \
+                 ready, not `{o}`"
             ))
         }
     })
@@ -566,12 +648,18 @@ impl Message {
                         delete,
                         payload,
                         more,
+                        cause,
                     } => {
                         m.push(s("kind", "change"));
                         m.push(s("edit", if *delete { "delete" } else { "merge" }));
                         at(&mut m, datastore, path);
                         if *more {
                             m.push(s("more", "true"));
+                        }
+                        match cause {
+                            Cause::Request => {}
+                            Cause::Load => m.push(s("cause", "load")),
+                            Cause::Lost => m.push(s("cause", "lost")),
                         }
                         body(&mut m, payload);
                     }
@@ -611,6 +699,35 @@ impl Message {
                         m.push(s("kind", "owner"));
                         at(&mut m, datastore, path);
                         m.push(s("state", state.as_str()));
+                    }
+                    Notice::OwnerLoaded {
+                        datastore,
+                        paths,
+                        time_ms,
+                    } => {
+                        m.push(s("kind", "owner_loaded"));
+                        m.push(s("datastore", datastore));
+                        let l = paths.iter().map(Value::scalar).collect();
+                        m.push(("paths".into(), Value::List(l)));
+                        m.push(s("time_ms", time_ms));
+                    }
+                    Notice::Ready {
+                        datastore,
+                        run,
+                        missing,
+                    } => {
+                        m.push(s("kind", "ready"));
+                        m.push(s("datastore", datastore));
+                        m.push(s("run", run));
+                        let one = |x: &Missing| {
+                            let mut m = vec![s("name", &x.name)];
+                            m.extend(x.path.as_ref().map(|p| s("path", p)));
+                            Value::Map(m)
+                        };
+                        if !missing.is_empty() {
+                            let l = missing.iter().map(one).collect();
+                            m.push(("missing".into(), Value::List(l)));
+                        }
                     }
                     Notice::Loaded {
                         datastore,
@@ -860,6 +977,7 @@ mod tests {
                 delete: false,
                 payload: Some(doc()),
                 more: false,
+                cause: Cause::Request,
             }),
             notify(Notice::Change {
                 datastore: ds(),
@@ -867,13 +985,15 @@ mod tests {
                 delete: false,
                 payload: Some(doc()),
                 more: true,
+                cause: Cause::Request,
             }),
             notify(Notice::Change {
                 datastore: ds(),
                 path: p("/a"),
                 delete: true,
                 payload: None,
-                more: false,
+                more: true,
+                cause: Cause::Request,
             }),
             notify(Notice::Event {
                 datastore: ds(),
@@ -885,6 +1005,46 @@ mod tests {
                 path: p("/a"),
             }),
             notify(Notice::Synced),
+            notify(Notice::Change {
+                datastore: ds(),
+                path: p("/a"),
+                delete: false,
+                payload: Some(doc()),
+                more: false,
+                cause: Cause::Load,
+            }),
+            notify(Notice::Change {
+                datastore: ds(),
+                path: p("/a"),
+                delete: true,
+                payload: None,
+                more: false,
+                cause: Cause::Lost,
+            }),
+            notify(Notice::OwnerLoaded {
+                datastore: ds(),
+                paths: vec![p("/a"), p("/b")],
+                time_ms: 1_798_194_126_000,
+            }),
+            notify(Notice::Ready {
+                datastore: ds(),
+                run: p("7f3a91c2"),
+                missing: Vec::new(),
+            }),
+            notify(Notice::Ready {
+                datastore: ds(),
+                run: p("7f3a91c2"),
+                missing: vec![
+                    Missing {
+                        name: p("ospfd"),
+                        path: Some(p("/ospf")),
+                    },
+                    Missing {
+                        name: p("store"),
+                        path: None,
+                    },
+                ],
+            }),
             notify(Notice::Loaded {
                 datastore: ds(),
                 error: None,
@@ -952,6 +1112,7 @@ mod tests {
                 delete,
                 payload: (!delete).then(|| Value::scalar("1")),
                 more: false,
+                cause: Cause::Request,
             },
         };
         for (delete, field) in [(false, "\nedit: merge\n"), (true, "\nedit: delete\n")] {
@@ -994,7 +1155,7 @@ mod tests {
             "type: reply\nid: 1\nstatus: ok\nunrefreshed: [[/a]]\n",
             "type: notify\nreg: 0\nkind: owner\ndatastore: main\npath: /a\n",
             "type: notify\nreg: 1\nkind: schema\ndigest: d1\nmore: true\n",
-            "type: notify\nreg: 1\nkind: change\nedit: delete\ndatastore: main\npath: /a\nmore: true\n",
+            "type: notify\nreg: 1\nkind: change\nedit: merge\ndatastore: main\npath: /a\nmore: true\n",
             "type: notify\nreg: 1\nkind: change\nedit: merge\ndatastore: main\npath: /a\nmore: 1\npayload: {a: 1}\n",
             "type: notify\nreg: 1\nkind: schema\ndigest: d1\nmore: some\nnodes: []\n",
             "type: request\nop: edit\ndatastore: main\n",
@@ -1088,6 +1249,8 @@ mod tests {
             initial: false,
             tags: false,
             schema: Some("true".into()),
+            loads: false,
+            config_only: false,
         };
         let small = Operation::Register {
             reg: 1,
@@ -1103,6 +1266,8 @@ mod tests {
             initial: true,
             tags: true,
             schema: None,
+            loads: false,
+            config_only: false,
         };
         for op in [full, small.clone(), Operation::Unregister { reg: 7 }] {
             let m = request(Some(3), op);
@@ -1423,7 +1588,6 @@ mod tests {
             Code::UnknownOp,
             Code::LockDenied,
             Code::InUse,
-            Code::StorageFailed,
             Code::VersionMismatch,
             Code::NoHandler,
         ] {

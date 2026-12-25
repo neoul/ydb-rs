@@ -10,7 +10,7 @@ use crate::de::{from_node, to_node};
 use crate::error::{Error, Result};
 use crate::mount::Mount;
 use crate::node::{Node, WalkOptions};
-use crate::path::{parse_assignment_ext, Expr, Path, Seg};
+use crate::path::{parse_assignment_ext, Expr, Path, Seg, Step};
 use crate::query::{resolve_for_write, select};
 use crate::schema::{Found, Issue, SKind, SNode, SchemaSet};
 use crate::tree::Editor;
@@ -210,8 +210,15 @@ impl Ydb {
     /// Declare a YANG `leaf-list` at `path`: a sequence that never holds the
     /// same value twice. Values are addressed as `.path[.=value]`.
     pub fn define_leaf_list(&mut self, path: &str, user_ordered: bool) -> Result<()> {
-        self.put(path, Schema::LeafList { user_ordered }.empty_node())
-            .map(|_| ())
+        self.put(
+            path,
+            Schema::LeafList {
+                user_ordered,
+                repeats: false,
+            }
+            .empty_node(),
+        )
+        .map(|_| ())
     }
 
     /// Set a leaf with a YANG built-in type; the value is validated now and
@@ -231,7 +238,7 @@ impl Ydb {
     }
 
     fn put_expr(&mut self, expr: &Expr, node: Node) -> Result<usize> {
-        let targets = resolve_for_write(&self.root, expr)?;
+        let targets = self.targets(expr, &node)?;
         let n = targets.len();
         // With a schema: check each write, and create missing lists and
         // leaf-lists on the way with their schema-given shape.
@@ -784,7 +791,7 @@ impl Ydb {
         }
         match self.root.at_path(p)?.schema()? {
             Schema::List { user_ordered, .. } => Some((true, user_ordered)),
-            Schema::LeafList { user_ordered } => Some((false, user_ordered)),
+            Schema::LeafList { user_ordered, .. } => Some((false, user_ordered)),
             _ => None,
         }
     }
@@ -794,6 +801,80 @@ impl Ydb {
     /// schema first, then the subtree of each attached schema.
     fn prepare(&self, node: Node, at: &Path) -> Result<Vec<(Path, Node)>> {
         prepared(&self.schema, &self.mounts, self.strict, node, at)
+    }
+
+    /// The paths that a write of `node` at `expr` changes.
+    fn targets(&self, expr: &Expr, node: &Node) -> Result<Vec<Path>> {
+        let mut targets = resolve_for_write(&self.root, expr)?;
+        if node.is_delete_marker() {
+            return Ok(targets);
+        }
+        let named = |s: &Step| matches!(s, Step::Keys(kv) if kv.iter().any(|(k, _)| k == "."));
+        let empty = node.is_scalar() && node.is_empty() && node.meta.is_none();
+        if empty && expr.steps.last().is_some_and(named) {
+            // a name without a value: an entry that is there stays as it is
+            targets.retain(|p| self.root.at_path(p).is_none());
+            return Ok(targets);
+        }
+        targets.iter().try_for_each(|p| self.keeps_value(p, node))?;
+        Ok(targets)
+    }
+
+    /// The value of an entry of a leaf-list is its name. So a write cannot change it in the
+    /// configuration (RFC 7950 §7.7.9, docs/leaf-list-design.md).
+    fn keeps_value(&self, p: &Path, node: &Node) -> Result<()> {
+        let Some((last, above)) = p.segments().split_last() else {
+            return Ok(());
+        };
+        let list = Path::from_segments(above.iter().cloned());
+        let (schema, rel) = self.schema_at(&list);
+        match schema.and_then(|s| s.find(&rel)) {
+            Some(Found::Node(n)) if n.config && matches!(n.kind, SKind::LeafList { .. }) => {}
+            _ => return Ok(()),
+        }
+        let name = match last {
+            Seg::Keys(kv) => kv.first().map(|(_, v)| v.as_str()),
+            _ => self.root.at_path(p).and_then(Node::as_str),
+        };
+        match name.zip(node.as_str()) {
+            Some((name, value)) if name != value => Err(Error::Validation(format!(
+                "{p}: a write cannot change the value `{name}` of a leaf-list to `{value}`. \
+                 Remove the old value and add the new one"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Remove the metadata annotations of the nodes at `path`.
+    pub(crate) fn drop_metadata(&mut self, path: &str) -> Result<()> {
+        let paths = resolve_for_write(&self.root, &Expr::parse(path)?)?;
+        for p in paths {
+            let segments = p.segments().iter();
+            let node = segments
+                .into_iter()
+                .try_fold(&mut self.root, |n, s| n.child_mut(s));
+            if let Some(n) = node {
+                n.meta = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// If `path` is an entry of a leaf-list that is there. A `replace` of it is a merge then:
+    /// the entry has nothing below it, and it keeps its place.
+    pub(crate) fn is_value(&self, path: &str) -> bool {
+        let Ok(expr) = Expr::parse(path) else {
+            return false;
+        };
+        let Some((_, above)) = expr.steps.split_last().filter(|_| expr.is_concrete()) else {
+            return false;
+        };
+        let list = Expr {
+            steps: above.to_vec(),
+        };
+        let leaf_list = |n: &Node| matches!(n.schema(), Some(Schema::LeafList { .. }));
+        let lists = select(&self.root, &list);
+        lists.iter().any(|(_, n)| leaf_list(n)) && !select(&self.root, &expr).is_empty()
     }
 
     /// The empty list or leaf-list node to create at `prefix`, which a write

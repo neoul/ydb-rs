@@ -123,7 +123,7 @@ fn matches(pattern: &[Part], path: &[String]) -> bool {
 }
 
 /// True if `path` is a node that the pattern matches, or is below one.
-fn holds(pattern: &[Part], path: &[String]) -> bool {
+pub(crate) fn holds(pattern: &[Part], path: &[String]) -> bool {
     (0..=path.len()).any(|n| matches(pattern, &path[..n]))
 }
 

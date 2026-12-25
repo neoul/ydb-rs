@@ -5,14 +5,14 @@ Status: built on 2026-12-13. The owner chose approach A and approved the design.
 ## Intent
 
 A hub datastore with a schema refuses data that the YANG modules do not permit. It is the next
-part of O1 in [datastores.md](datastores.md). `candidate`, `commit` and saved data come
+part of O1 in [datastores.md](datastores.md). `candidate` and `commit` come
 later, on the same datastores.
 
 ## Approaches
 
 | | Content | For | Against |
 |---|---|---|---|
-| **A** | the hub store gets a schema | keeps the undo log and the lock. Works for `operational`. | the hub must build `commit`, `copy` and saved data |
+| **A** | the hub store gets a schema | keeps the undo log and the lock. Works for `operational`. | the hub must build `commit` and `copy` |
 | B | the hub uses `Yangdb` | has commit and saved data | 68 ms for one leaf with 10,000 list entries. Three fixed names. Two lock systems. |
 | C | A with type checks only | smallest | a datastore keeps configuration that breaks the model |
 

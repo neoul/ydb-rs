@@ -269,6 +269,7 @@ fn a_peer_writes_no_data_of_an_owner_at_the_restore() {
             delete: false,
             payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
             more: false,
+            cause: crate::Cause::Request,
         }));
         c.send(&content(Notice::Synced));
         assert!(c.next(SHORT).is_none());
@@ -392,6 +393,7 @@ fn a_local_subscription_without_its_first_content_takes_no_write_without_a_conne
             delete: false,
             payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
             more: false,
+            cause: crate::Cause::Request,
         }));
         c.send(&content(Notice::Synced));
         drop(c);
@@ -444,6 +446,7 @@ fn a_local_subscription_with_a_part_of_its_new_content_takes_no_write_without_a_
             delete: false,
             payload: Some(wire::parse(yaml, &wire::Limits::default()).unwrap()),
             more,
+            cause: crate::Cause::Request,
         },
     };
     let hub = std::thread::spawn(move || {
@@ -694,6 +697,7 @@ fn a_local_subscribe_returns_when_the_content_of_now_is_in_the_peer() {
             delete: false,
             payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
             more: false,
+            cause: crate::Cause::Request,
         }));
         c.send(&content(Notice::Synced));
         // a second subscription gets its reply, and no content: the hub ends
@@ -749,6 +753,7 @@ fn a_local_subscription_keeps_the_subset_of_the_schema_and_checks_a_write_with_i
                 delete: false,
                 payload: Some(wire::parse("a: 1", &wire::Limits::default()).unwrap()),
                 more: false,
+                cause: crate::Cause::Request,
             }));
             c.send(&notify(Notice::Synced));
         };

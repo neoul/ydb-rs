@@ -7,6 +7,7 @@ use crate::ipc::delta::PRESENCE_TAG;
 use crate::ipc::wire::Value;
 use crate::path::{Path, Seg};
 use crate::schema::{Found, SKind, SchemaSet};
+use crate::yang::Schema;
 
 /// The step of the list entry `entry`: its keys, or its position `i` if a key is missing.
 pub(super) fn entry_step(keys: &[String], entry: &Value, i: usize) -> Seg {
@@ -70,12 +71,11 @@ pub(crate) fn with_schema_tags(schema: &SchemaSet, at: &Path, value: &Value) -> 
                 tagged(tag, Value::List(l.iter().enumerate().map(each).collect()))
             }
             SKind::LeafList { user_ordered, .. } => {
-                let kind = if *user_ordered {
-                    "user-leaf-list"
-                } else {
-                    "leaf-list"
+                let tag = Schema::LeafList {
+                    user_ordered: *user_ordered,
+                    repeats: n.repeats(),
                 };
-                tagged(format!("!ydb!{kind}"), value.clone())
+                tagged(tag.tag(), value.clone())
             }
             _ => value.clone(),
         },

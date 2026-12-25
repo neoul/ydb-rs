@@ -54,8 +54,8 @@ pub use db::{HookId, Ydb};
 pub use de::{from_node, from_yaml, to_node, to_yaml};
 pub use error::{Error, ErrorDetail, Layer, Result};
 pub use ipc::addr::Address;
-pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, PersistThread, SchemaSpec};
-pub use ipc::message::{Modified, NodeMetadata, NodeOwner};
+pub use ipc::hub::server::{DatastoreSpec, HubOptions, HubServer, OwnerSpec, SchemaSpec};
+pub use ipc::message::{Cause, Missing, Modified, NodeMetadata, NodeOwner};
 pub use ipc::op::{Nodes, OnLost, OwnerState};
 pub use ipc::peer::{
     Answer, ChangeTrees, Content, DatastoreInfo, Delta, DeltaOp, EditOptions, Handle, Incoming,
@@ -63,6 +63,7 @@ pub use ipc::peer::{
     LibrarySchema, ModuleText, Peer, PeerOptions, PeerSummary, Registration, RegistrationSummary,
     ReplyError, Request, RestoreFailure,
 };
+pub use ipc::storage::Storage;
 pub use names::Names;
 pub use node::{Children, Key, Kind, Metadata, Node, Value, WalkOptions, DELETE_TAG};
 pub use path::{parse_assignment, Expr, Path, Seg};

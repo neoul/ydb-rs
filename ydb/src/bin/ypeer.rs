@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ydb::{
     DatastoreInfo, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingChange, IncomingGet, Node,
-    NodeMetadata, OnLost, Peer, PeerOptions, Registration,
+    NodeMetadata, OnLost, Peer, PeerOptions, Registration, Storage,
 };
 
 const USAGE: &str = "\
@@ -31,6 +31,9 @@ commands:
                              --check, --apply and --reply say what the owner does.
                              Each COMMAND runs with `sh -c`. Without an option, the
                              owner keeps the data of the hub and accepts each change
+  store FILE                 save the configuration of the datastore in FILE until this
+                             program stops, and put it back after a load of an owner
+                             and after a start of the hub. The default name is `store`
   lock                       lock the datastore until this program stops
   commit, discard, validate  work with a datastore, for example -D candidate commit
   call PATH [YAML]           ask the owner of PATH to do something, print the answer
@@ -38,7 +41,7 @@ commands:
 options:
   -a, --addr ADDR            hub address (default: $YDB_HUB or unix-abstract://yhub)
   -D, --datastore NAME       datastore of the hub (default: the first datastore of the hub)
-  -n, --name NAME            name of this peer (default ypeer)
+  -n, --name NAME            name of this peer (default ypeer, and store for `store`)
   -p, --priority N           priority of the owner (default 0)
       --owner                merge, delete, remove: own PATH first. Only its owner
                              writes a state node
@@ -115,7 +118,7 @@ fn install_signals() {
 struct Opts {
     addr: String,
     datastore: Option<String>,
-    name: String,
+    name: Option<String>,
     priority: i64,
     owner: bool,
     group: Option<String>,
@@ -212,7 +215,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut o = Opts {
         addr: std::env::var("YDB_HUB").unwrap_or_else(|_| "unix-abstract://yhub".into()),
         datastore: None,
-        name: "ypeer".into(),
+        name: None,
         priority: 0,
         owner: false,
         group: None,
@@ -236,7 +239,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         match a.as_str() {
             "-a" | "--addr" => o.addr = val()?,
             "-D" | "--datastore" => o.datastore = Some(val()?),
-            "-n" | "--name" => o.name = val()?,
+            "-n" | "--name" => o.name = Some(val()?),
             "--owner" => o.owner = true,
             "--group" => o.group = Some(val()?),
             "-p" | "--priority" => {
@@ -294,16 +297,33 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             .ok_or_else(|| format!("{cmd} needs {what}"))
     };
     install_signals();
-    let mut options = PeerOptions::new(&o.name);
+    let name = match cmd.as_str() {
+        "store" => "store",
+        _ => "ypeer",
+    };
+    let mut options = PeerOptions::new(o.name.as_deref().unwrap_or(name));
     if let Some(n) = o.max_frame {
         options.max_frame = n;
     }
-    let mut p = Peer::connect(&o.addr, options)?;
+    let mut p = Peer::connect(&o.addr, options.clone())?;
     let inst = if matches!(cmd.as_str(), "info" | "find") {
         String::new()
     } else {
         pick_datastore(o.datastore.as_deref(), p.datastores())?
     };
+    if cmd == "store" {
+        let file = arg(0, "FILE")?;
+        drop(p);
+        let mut storage = Storage::open(&o.addr, options, &inst, file)?;
+        while !STOP.load(Ordering::SeqCst) {
+            for line in storage.serve(Duration::from_millis(200))? {
+                eprintln!("ypeer: {line}");
+            }
+        }
+        // what the hub sent before the signal goes into the file
+        storage.serve(Duration::ZERO)?;
+        return Ok(());
+    }
     // with `--owner`, a write registers the peer as the owner of the path first
     let owned = o.owner;
     // `ypeer` passes the data on and keeps no copy of it (docs/local-data-design.md)

@@ -278,16 +278,7 @@ fn a_peer_tells_that_the_connection_is_lost_and_that_it_is_there_again() {
 #[test]
 fn the_owners_and_the_subscriptions_are_there_again() {
     let addr = address();
-    let dir = std::env::temp_dir().join(format!("ydb-reconnect-subs-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let saved = || HubOptions {
-        datastores: vec![DatastoreSpec {
-            persist: Some(dir.clone()),
-            ..DatastoreSpec::new("main")
-        }],
-        ..HubOptions::default()
-    };
-    let hub = run(&addr, saved());
+    let hub = run(&addr, HubOptions::default());
     let mut p = again(&addr, "p");
     own(&mut p, "main", "/a", Registration::owner(3));
     let gone = own(&mut p, "main", "/gone", Registration::owner(0));
@@ -327,21 +318,15 @@ fn the_owners_and_the_subscriptions_are_there_again() {
     drop(hub);
     until(&mut p, lost);
 
-    let _hub = run(&addr, saved());
-    // the subscription with the content of now gets it again, and the one without it gets
-    // nothing: three events in all
+    let _hub = run(&addr, HubOptions::default());
+    // the subscription with the content of now gets `synced` again, and the one without it
+    // gets nothing
     let mut events = Vec::new();
     while !(events.iter().any(connected) && events.contains(&Incoming::Synced { reg: first })) {
         events.extend(until(&mut p, |_| true));
     }
-    let content = Incoming::Change {
-        reg: first,
-        path: "/b".into(),
-        yaml: Some("k: 1\n".into()),
-        more: false,
-    };
-    assert!(events.contains(&content), "{events:?}");
-    assert_eq!(events.len(), 3, "{events:?}");
+    // the new hub has no data: `connected` and `synced` only
+    assert_eq!(events.len(), 2, "{events:?}");
     // the owner registration: with its priority, and not the one that was given up
     p.merge("main", "/a/x", "1", false).unwrap();
     let mut w = peer(&addr, "w");
@@ -373,7 +358,6 @@ fn the_owners_and_the_subscriptions_are_there_again() {
     subs.sort_unstable();
     assert_eq!(subs, [first, second]);
     assert_eq!(p.poll(Duration::from_millis(100)).unwrap(), []);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -427,94 +411,80 @@ fn a_owner_and_a_subscription_that_the_hub_refuses_are_told_and_not_tried_again(
 
 #[test]
 fn the_data_of_an_owner_is_written_again_from_its_local_data() {
-    for kept in [false, true] {
-        let addr = address();
-        let dir =
-            std::env::temp_dir().join(format!("ydb-reconnect-data-{}-{kept}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let options = || HubOptions {
-            datastores: vec![DatastoreSpec {
-                persist: kept.then(|| dir.clone()),
-                ..DatastoreSpec::new("main")
-            }],
-            ..HubOptions::default()
-        };
-        let hub = run(&addr, options());
-        let mut p = again(&addr, "p");
-        own(&mut p, "main", "/ifs", Registration::owner(0));
-        own(&mut p, "main", "/none", Registration::owner(0));
-        own(&mut p, "main", "/far", Registration::owner(0));
-        let local = p
-            .register(
-                "main",
-                "/ifs/**",
-                Registration {
-                    local: true,
-                    ..Registration::subscriber()
-                },
-            )
-            .unwrap();
-        p.register(
+    let addr = address();
+    let hub = run(&addr, HubOptions::default());
+    let mut p = again(&addr, "p");
+    own(&mut p, "main", "/ifs", Registration::owner(0));
+    own(&mut p, "main", "/none", Registration::owner(0));
+    own(&mut p, "main", "/far", Registration::owner(0));
+    let local = p
+        .register(
             "main",
-            "/none/**",
+            "/ifs/**",
             Registration {
                 local: true,
                 ..Registration::subscriber()
             },
         )
         .unwrap();
-        p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
-            .unwrap();
-        p.merge(
-            "main",
-            "/ifs/if[name=e0]/addr[ip=10.0.0.1]/len",
-            "24",
-            false,
-        )
+    p.register(
+        "main",
+        "/none/**",
+        Registration {
+            local: true,
+            ..Registration::subscriber()
+        },
+    )
+    .unwrap();
+    p.merge("main", "/ifs/if[name=e0]/mtu", "1500", false)
         .unwrap();
-        p.merge("main", "/ifs", "tag: !ydb!leaf-list [a, b]", false)
-            .unwrap();
-        p.merge("main", "/ifs/host", "r1", false).unwrap();
-        p.merge("main", "/far/x", "1", false).unwrap();
-        let before = same(&mut p, "/ifs");
-        assert!(before.is_some());
-        drop(hub);
-        until(&mut p, lost);
-        // the data stays, and it is stale
-        let now = p.read("main", "/ifs").unwrap();
-        assert_eq!(
-            (now.yaml, &now.stale[..]),
-            (before.clone(), &["/ifs".to_owned()][..])
-        );
+    p.merge(
+        "main",
+        "/ifs/if[name=e0]/addr[ip=10.0.0.1]/len",
+        "24",
+        false,
+    )
+    .unwrap();
+    p.merge("main", "/ifs", "tag: !ydb!leaf-list [a, b]", false)
+        .unwrap();
+    p.merge("main", "/ifs/host", "r1", false).unwrap();
+    p.merge("main", "/far/x", "1", false).unwrap();
+    let before = same(&mut p, "/ifs");
+    assert!(before.is_some());
+    drop(hub);
+    until(&mut p, lost);
+    // the data stays, and it is stale
+    let now = p.read("main", "/ifs").unwrap();
+    assert_eq!(
+        (now.yaml, &now.stale[..]),
+        (before.clone(), &["/ifs".to_owned()][..])
+    );
 
-        let _hub = run(&addr, options());
-        let events = until(
-            &mut p,
-            |i| matches!(i, Incoming::Synced { reg } if *reg == local),
-        );
-        assert!(
-            !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
-            "{events:?}"
-        );
-        assert_eq!(same(&mut p, "/ifs"), before, "{kept}");
-        assert_eq!(same(&mut p, "/none"), None);
-        // the lists are lists: an entry merges by its key
-        p.merge("main", "/ifs", "if: [{name: e0, mtu: 9000}]", false)
-            .unwrap();
-        let all = same(&mut p, "/ifs").unwrap();
-        assert_eq!(all.matches("name: e0").count(), 1, "{all}");
-        assert_eq!(
-            same(&mut p, "/ifs/if[name=e0]/addr[ip=10.0.0.1]/len").as_deref(),
-            Some("24\n")
-        );
-        // The peer does not hold the data of this owner registration, so the owner gave no
-        // data at the load. The hub has none, also if it saved the data. The program
-        // writes it again.
-        let far = p.get("main", "/far/x").unwrap().yaml;
-        assert_eq!(far, None, "{kept}");
-        p.merge("main", "/far/x", "1", false).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    let _hub = run(&addr, HubOptions::default());
+    let events = until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
+    );
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
+        "{events:?}"
+    );
+    assert_eq!(same(&mut p, "/ifs"), before);
+    assert_eq!(same(&mut p, "/none"), None);
+    // the lists are lists: an entry merges by its key
+    p.merge("main", "/ifs", "if: [{name: e0, mtu: 9000}]", false)
+        .unwrap();
+    let all = same(&mut p, "/ifs").unwrap();
+    assert_eq!(all.matches("name: e0").count(), 1, "{all}");
+    assert_eq!(
+        same(&mut p, "/ifs/if[name=e0]/addr[ip=10.0.0.1]/len").as_deref(),
+        Some("24\n")
+    );
+    // The peer does not hold the data of this owner registration, so the owner gave no
+    // data at the load, and the hub has none. The program writes it again.
+    let far = p.get("main", "/far/x").unwrap().yaml;
+    assert_eq!(far, None);
+    p.merge("main", "/far/x", "1", false).unwrap();
 }
 
 #[test]
@@ -692,76 +662,63 @@ fn read(p: &mut Peer, path: &str) -> Option<String> {
 
 #[test]
 fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
-    for kept in [false, true] {
-        let addr = address();
-        let dir =
-            std::env::temp_dir().join(format!("ydb-reconnect-write-{}-{kept}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let options = || HubOptions {
-            datastores: vec![DatastoreSpec {
-                persist: kept.then(|| dir.clone()),
-                ..DatastoreSpec::new("main")
-            }],
-            ..HubOptions::default()
-        };
-        let (mut p, local) = owner_without_connection(&addr, options());
-        p.merge("main", "/ifs/if[name=e0]/mtu", "9000", false)
-            .unwrap();
-        assert_eq!(
-            read(&mut p, "/ifs/if[name=e0]/mtu").as_deref(),
-            Some("9000\n")
-        );
-        p.merge("main", "/ifs/if[name=e1]/mtu", "1", false).unwrap();
-        p.merge(
-            "main",
-            "/ifs",
-            "{host: r2, if: [{name: e0, up: true}]}",
-            false,
-        )
+    let addr = address();
+    let (mut p, local) = owner_without_connection(&addr, HubOptions::default());
+    p.merge("main", "/ifs/if[name=e0]/mtu", "9000", false)
         .unwrap();
-        p.remove("main", "/ifs/nothing").unwrap();
-        p.delete("main", "/ifs/host").unwrap();
-        let edits = [
-            Edit::create("/ifs/host", "r3"),
-            Edit::replace("/ifs/if[name=e1]", "{name: e1, mtu: 2}"),
-        ];
-        p.edit("main", &edits, false).unwrap();
-        // a request without a wait gets its reply from `poll`
-        let id = p
-            .start(Request::Edit {
-                timeout: None,
-                datastore: "main".into(),
-                edits: vec![Edit::merge("/ifs/new", "tag: !ydb!leaf-list [a]")],
-                ignore: false,
-                if_version: None,
-                before: false,
-            })
-            .unwrap();
-        // the program gets no `change` for its writes
-        let events = p.poll(Duration::ZERO).unwrap();
-        assert!(
-            matches!(&events[..], [Incoming::Reply { id: got, result: Ok(_) }] if *got == id),
-            "{events:?}"
-        );
-        let all = read(&mut p, "/ifs").unwrap();
-        assert_eq!(all.matches("name: e0").count(), 1, "{all}");
-        for part in ["host: r3", "mtu: 9000", "up: \"true\"", "mtu: 2", "- a"] {
-            assert!(all.contains(part), "{part} in {all}");
-        }
-        assert!(!p.connected());
-
-        let _hub = run(&addr, options());
-        let events = until(
-            &mut p,
-            |i| matches!(i, Incoming::Synced { reg } if *reg == local),
-        );
-        assert!(
-            !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
-            "{events:?}"
-        );
-        assert_eq!(same(&mut p, "/ifs"), Some(all), "{kept}");
-        let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        read(&mut p, "/ifs/if[name=e0]/mtu").as_deref(),
+        Some("9000\n")
+    );
+    p.merge("main", "/ifs/if[name=e1]/mtu", "1", false).unwrap();
+    p.merge(
+        "main",
+        "/ifs",
+        "{host: r2, if: [{name: e0, up: true}]}",
+        false,
+    )
+    .unwrap();
+    p.remove("main", "/ifs/nothing").unwrap();
+    p.delete("main", "/ifs/host").unwrap();
+    let edits = [
+        Edit::create("/ifs/host", "r3"),
+        Edit::replace("/ifs/if[name=e1]", "{name: e1, mtu: 2}"),
+    ];
+    p.edit("main", &edits, false).unwrap();
+    // a request without a wait gets its reply from `poll`
+    let id = p
+        .start(Request::Edit {
+            timeout: None,
+            datastore: "main".into(),
+            edits: vec![Edit::merge("/ifs/new", "tag: !ydb!leaf-list [a]")],
+            ignore: false,
+            if_version: None,
+            before: false,
+        })
+        .unwrap();
+    // the program gets no `change` for its writes
+    let events = p.poll(Duration::ZERO).unwrap();
+    assert!(
+        matches!(&events[..], [Incoming::Reply { id: got, result: Ok(_) }] if *got == id),
+        "{events:?}"
+    );
+    let all = read(&mut p, "/ifs").unwrap();
+    assert_eq!(all.matches("name: e0").count(), 1, "{all}");
+    for part in ["host: r3", "mtu: 9000", "up: \"true\"", "mtu: 2", "- a"] {
+        assert!(all.contains(part), "{part} in {all}");
     }
+    assert!(!p.connected());
+
+    let _hub = run(&addr, HubOptions::default());
+    let events = until(
+        &mut p,
+        |i| matches!(i, Incoming::Synced { reg } if *reg == local),
+    );
+    assert!(
+        !events.iter().any(|i| matches!(i, Incoming::Error { .. })),
+        "{events:?}"
+    );
+    assert_eq!(same(&mut p, "/ifs"), Some(all));
 }
 
 #[test]

@@ -39,6 +39,8 @@ impl Hub {
             initial,
             tags,
             schema,
+            loads,
+            config_only,
         } = op
         else {
             return;
@@ -53,9 +55,20 @@ impl Hub {
             let texts: Vec<String> = std::iter::once(&path).chain(&more_paths).cloned().collect();
             // the subscription must not fail after the owner registration is there
             let sub = match subscriber {
-                true => Some(self.checked_sub(conn, reg, &datastore, &texts, tags)?),
+                true => {
+                    let sub = self.checked_sub(conn, reg, &datastore, &texts, tags)?;
+                    Some(Sub {
+                        loads,
+                        config_only,
+                        ..sub
+                    })
+                }
                 false => None,
             };
+            if !subscriber && (loads || config_only) {
+                let m = "`loads` and `content` are for the role `subscriber`";
+                return Err(bad(m));
+            }
             if !owner {
                 let none = handles.is_empty() && on_lost.is_empty() && refresh_ms.is_none();
                 if !none || priority != 0 {
@@ -94,9 +107,7 @@ impl Hub {
                 group: group.clone(),
                 calls: handles.contains(&Handle::Call),
                 checks: handles.contains(&Handle::Check),
-                loaded: false,
-                fresh: false,
-                settled: false,
+                loaded_ms: None,
                 waits: false,
                 seq: 0,
             };
@@ -107,12 +118,11 @@ impl Hub {
             Err(e) => return self.reply(out, conn, Some(id), Err(e), now),
         };
         let mut load = false;
-        // each owner registration is in the list of the owners of the datastore
-        let mut listed = None;
+        let mut texts = None;
         if let Some(mut owner_reg) = owner_reg {
             owner_reg.waits = self.joins(group.as_deref(), peer);
             load = !owner_reg.waits;
-            listed = Some(owner_reg.texts.clone());
+            texts = Some(owner_reg.texts.clone());
             let told = match self.add_owner(owner_reg) {
                 Ok(told) => told,
                 Err(e) => {
@@ -137,15 +147,13 @@ impl Hub {
                 self.subscribe(out, id, sub, options, now);
             }
         }
-        if let Some(texts) = listed {
+        if let Some(texts) = texts {
             let name = self
                 .dir
                 .get(peer)
                 .map(|r| r.name.clone())
                 .unwrap_or_default();
-            let known = self.came_back(&name, &datastore, group.as_deref(), &texts);
-            self.owner_regs.set_fresh(peer, reg, !known);
-            self.save_owners(&datastore);
+            self.came_back(&name, &datastore, group.as_deref(), &texts);
         }
         // the request comes after the reply to the registration
         if load {
@@ -273,10 +281,14 @@ impl Hub {
         now: Instant,
     ) -> Result<Vec<Told>, Refusal> {
         let subscribed = self.subs.remove(conn, reg);
-        match self.owner_regs.registered(peer, reg).is_some() {
-            true => self.end_owner(out, peer, reg, now),
-            false if subscribed => Ok(Vec::new()),
-            false => Err(bad(format!("no registration {reg}"))),
+        match self.owner_regs.registered(peer, reg).cloned() {
+            Some(ended) => {
+                let told = self.end_owner(out, peer, reg, now)?;
+                self.still_expected(peer, &ended);
+                Ok(told)
+            }
+            None if subscribed => Ok(Vec::new()),
+            None => Err(bad(format!("no registration {reg}"))),
         }
     }
 }

@@ -54,9 +54,8 @@ The owner approved the design and this order (2026-12-12).
    datastore ([ipc-design.md](ipc-design.md), "Cost of `edit`").
 4. Done: `any` datastores with `lock` and `unlock`
    ([lock-design.md](lock-design.md)). Schema
-   ([schema-datastore-design.md](schema-datastore-design.md)), `candidate` and `commit`
-   ([candidate-design.md](candidate-design.md)) and saved data
-   ([persist-design.md](persist-design.md)) are built too.
+   ([schema-datastore-design.md](schema-datastore-design.md)) and `candidate` with `commit`
+   ([candidate-design.md](candidate-design.md)) are built too.
 
 **Required by the owner:** this structure is the core logic of the IPC, and
 [ipc-design.md](ipc-design.md) MUST explain it. Step 2 wrote it there.

@@ -65,7 +65,6 @@ owner                           hub
   the data of now          -->  replace at the paths, with the small check
                            <--  ok, and the warnings of the full check
                                 other owners of these nodes get `apply`
-                           <--  apply (the saved configuration, see below)
 ```
 
 - It is a request of the hub to a peer, as `call`, `check` and `apply` are
@@ -94,10 +93,9 @@ error.
 ## A lost owner
 
 - The hub keeps the list of the owner registrations: datastore, paths, name of the peer
-  and group. A datastore with `persist` saves the list with its data
-  ([persist-design.md](persist-design.md)). A hub that starts again reads the list. A path
-  of the list has no owner then, so a change of configuration at it fails with
-  `owner_lost` until its owner registers again. The saved state is stale until the load.
+  and group. The list ends with the hub. A hub that starts again closes the paths that its
+  configuration file names in `owners` ([hub-config-design.md](hub-config-design.md)). Each
+  other path is open until an owner registers.
 - When the connection of an owner ends without `unregister`, its paths stay in the list.
   An `edit` or a `commit` that changes configuration at such a path, above it or below it
   fails with `owner_lost`. A `get` works. An owner of another registration writes its own
@@ -106,8 +104,6 @@ error.
   one of the paths as an owner. The path opens after the first load of that registration.
 - An entry leaves the list only with `unregister`. A program that is gone for good needs a
   request of an administrator that removes its entry. Without it, the path stays closed.
-- A datastore without `persist` has no saved list. After a start of the hub, its paths are
-  open until an owner registers.
 - If another peer of the group takes over, the path has an owner, and nothing fails
   ([write-rule-design.md](write-rule-design.md), "Groups").
 - The marks `stale`, `remove` and `keep` of `on_lost` stay for the state. `on_lost` has no
@@ -146,75 +142,11 @@ datastore shows the system, and the owner accepted this.
 
 ## The saved configuration
 
-The data of a datastore with `persist` does not go into the datastore at the start. If it
-did, the first load of an owner with its default values replaced it.
+The hub saves nothing. A peer saves the configuration and puts it back after a load as a
+change, so the owners get `check` and `apply` ([storage-peer-design.md](storage-peer-design.md)).
 
-- The saved configuration goes into a second datastore, the saved copy. The datastore
-  itself starts empty, and each load fills it.
-- Then the hub puts the configuration of the saved copy into the datastore as a change.
-  The owners get `check` and `apply` with the difference from the data of their load.
-  Example: `ifd` loads `mtu: 1500`, the saved copy has `mtu: 9000`, and `ifd` gets an
-  `apply` from 1500 to 9000.
-- This is the way of a `commit` from one datastore to another
-  ([candidate-design.md](candidate-design.md)): the hub has it.
-- A setting of the datastore turns this on. Without it, the hub saves nothing, and each
-  program saves its own configuration and gives it in its answer.
-- After the change, the saved copy follows the configuration of the datastore. It does not
-  save state.
-
-The owner decided these two points on 2026-12-24:
-
-- A timer decides when the saved configuration goes in. Each load starts the timer
-  again. When no load came for the time of the timer, the hub puts in the saved
-  configuration at the paths that have an owner now, as one change. So the owners that
-  start together get one change, and the full check sees the data of all of them. An owner
-  that comes later starts the timer again, and its part goes in when the timer ends.
-- If an owner refuses the saved configuration, the datastore keeps the data of the load,
-  and the hub writes a warning. The saved copy keeps its values at the paths of that owner
-  until a change at these paths succeeds. An operator can read the two datastores and
-  compare them.
-
-My calls, for the owner to change:
-
-- The timer also starts when the hub starts. So configuration at a path without an owner
-  goes in when the timer ends the first time, also if no owner connects.
-- A path of the saved list whose owner is not there keeps its part in the saved copy. No
-  time limit ends this wait.
-- The time of the timer is a setting of the hub. Its default is not decided.
-- The saved copy does not change at a path before the saved configuration of that path
-  went in or was refused.
-- `get` and `apply` are not entries of `handles`: each owner answers them.
-
-### The parts of the saved copy
-
-My calls, for the owner to change:
-
-- The setting is `restore=after_load` of a datastore with `persist` and a schema. A
-  datastore without a schema cannot tell configuration from state, so it cannot have it.
-- The saved copy of the datastore `running` is the datastore `running-saved`. The hub
-  makes it. A peer reads it with `get`. An `edit` of it by a peer fails with `bad_value`.
-- The files of `persist` hold the saved copy, not the datastore
-  ([persist-design.md](persist-design.md)).
-- The saved copy follows each `edit` and each `commit` that changed the datastore: it takes
-  the configuration at each path that changed. It does not follow a load. So
-  after a load the difference of the two datastores is the configuration that the hub puts
-  in. It follows the data of a read only after the saved configuration went in for that
-  owner or was refused.
-- When the timer ends, the hub compares the configuration of the datastore with the saved
-  copy. The entries that are different make one change. An entry at the path of a lost
-  owner, above it or below it, or of an owner without its first load, stays out.
-- The owners get `check` and `apply` for this change. No peer asked for it, so no peer
-  gets a reply. If the change fails, the hub writes a warning.
-- The saved configuration replaces the configuration of a load: a node that the saved
-  copy does not have goes away. The exception is a new owner. An owner is new if the list
-  of the owners did not have it before its registration. If the saved copy has no node at
-  a path of a new owner, the saved copy takes the configuration of the load there.
-  Example: a new program `ntpd` registers `/ntp` and loads `server: a`. The saved copy has
-  no `/ntp`, so it takes `server: a`, and `ntpd` gets no `apply`.
-- If a change of the datastore is in work, or a peer has the lock, or a load has no
-  answer when the timer ends, the timer starts again.
-- The time of the timer is `restore_wait_ms` of the hub, 3000 by default
-  (`yhub --restore-wait MS`).
+`get` and `apply` are not entries of `handles`: each owner answers them (my call, for the owner
+to change).
 
 ## The request
 
@@ -394,9 +326,6 @@ The cases:
 - a load with a wrong type: an error. A load that breaks a `must`: a warning, and the
   next edit fails,
 - another owner of the same node gets `apply` for the change of a load,
-- a hub with `persist` that starts again: the path is closed until the owner registers.
-  The saved configuration comes as `apply` when the timer ends, not before. A second
-  load before that starts the timer again. A refusal keeps the saved copy,
 - a datastore without a schema: a write of another peer goes to `apply`, and an error of
   the owner refuses it.
 
@@ -407,19 +336,6 @@ The cases:
 - The hub gives only the first error of the check of the whole datastore as a warning.
 - A write with `ignore` at the path of an owner that did not give its data fails with
   `owner_lost`. The option does not drop it.
-- The hub writes the list of the owners in its own thread, without `fdatasync`, also with
-  the option `persist_thread`. If the write fails, the hub writes a log line and goes on.
-- The saved copy is not in the list of the datastores that the hub tells a peer, and not
-  in the YANG library.
-- The saved copy takes all the configuration at a path that an `edit` changed. If the
-  `edit` merged a value into a node, the saved copy can take configuration of a load
-  below that node with it.
-- The time for the saved configuration starts at the first step of time of the hub, not
-  at its start.
-- A peer can register as an owner in the saved copy, and can lock it.
-- A different entry of the saved configuration can be at a node above the path of a lost
-  owner, for example when the datastore has nothing there. Then the whole entry stays out
-  until that owner gave its data.
 - A request that removes the list entry of a program that is gone. Its form is not decided.
 - The error `owner_lost` of a change at a closed path has no error path. Its message names
   the path.

@@ -7,13 +7,10 @@ use crate::ipc::wire::parse;
 use crate::{ErrorDetail, Layer};
 use std::collections::VecDeque;
 
-#[path = "later_tests.rs"]
-mod later;
 #[path = "load_tests.rs"]
 mod load;
-#[path = "saved_tests.rs"]
-mod saved;
-
+#[path = "ready_tests.rs"]
+mod ready;
 #[path = "refresh_tests.rs"]
 mod refresh;
 
@@ -102,6 +99,8 @@ fn own(o: Own) -> Operation {
         initial: true,
         tags: true,
         schema: None,
+        loads: false,
+        config_only: false,
     }
 }
 
@@ -135,6 +134,8 @@ fn watch(
         initial,
         tags,
         schema: schema.map(str::to_owned),
+        loads: false,
+        config_only: false,
     }
 }
 

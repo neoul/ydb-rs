@@ -781,3 +781,81 @@ fn an_owner_that_is_a_subscriber_too_gets_the_events() {
         events.extend(p.poll(Duration::from_secs(5)).unwrap());
     }
 }
+
+/// The values of a leaf-list in the hub and in the copy of a subscriber
+/// (docs/leaf-list-design.md).
+#[test]
+fn a_leaf_list_of_state_has_the_same_values_in_a_local_copy() {
+    let dir = std::env::temp_dir().join(format!("ydb-local-ll-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("m.yang");
+    let module = "module m { yang-version 1.1; namespace 'u:m'; prefix m; container cpu {
+      leaf-list use { type uint8; config false; }
+      leaf-list bind { type uint8; ordered-by user; } } }";
+    std::fs::write(&file, module).unwrap();
+    let hub = Hub::start(HubOptions {
+        schemas: vec![SchemaSpec {
+            name: "m".into(),
+            files: vec![file],
+            search: vec![],
+        }],
+        datastores: vec![DatastoreSpec {
+            schema: Some("m".into()),
+            ..DatastoreSpec::new("running")
+        }],
+        ..HubOptions::default()
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (mut w, mut ui) = (hub.peer("w"), hub.peer("ui"));
+    own_with(
+        &mut w,
+        "running",
+        "/cpu",
+        Registration::owner(0),
+        Some("{cpu: {use: [10, 20, 10], bind: [1, 2]}}"),
+    );
+    ui.register("running", "/cpu", Registration::subscriber())
+        .unwrap();
+    let has = |ui: &mut Peer, values: &str| {
+        same(ui, "running", &["/cpu", "/cpu/use"]);
+        let text = ui.read("running", "/cpu/use").unwrap().yaml.unwrap();
+        assert_eq!(text.replace("- ", "").trim().replace('\n', " "), values);
+    };
+    has(&mut ui, "10 20 10");
+    for (edit, values) in [
+        (Edit::merge("/cpu/use", "[10, 20, 10]"), "10 20 10"),
+        (Edit::merge("/cpu/use[1]", "10"), "10 10 10"),
+        (Edit::replace("/cpu/use[0]", "30"), "30 10 10"),
+        (Edit::remove("/cpu/use[.=10]"), "30 10"),
+        (Edit::merge("/cpu", "{use: [10, 10]}"), "30 10 10"),
+        (Edit::replace("/cpu/use", "[5, 5]"), "5 5"),
+    ] {
+        w.edit("running", std::slice::from_ref(&edit), false)
+            .unwrap_or_else(|e| panic!("{edit:?}: {e}"));
+        has(&mut ui, values);
+    }
+    // a value of the configuration does not change, and the refusal changes nothing
+    for edit in [
+        Edit::merge("/cpu/bind[0]", "2"),
+        Edit::replace("/cpu/bind[0]", "3"),
+        Edit::replace("/cpu/bind[.=1]", "3"),
+    ] {
+        match w.edit("running", &[edit], false) {
+            Err(Error::Remote { code, message, .. }) => {
+                assert_eq!(code, "invalid");
+                assert!(message.contains("cannot change the value"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let bind = ui.read("running", "/cpu/bind").unwrap().yaml.unwrap();
+    assert_eq!(bind.trim(), "- 1\n- 2");
+    let change = [
+        Edit::remove("/cpu/bind[.=1]"),
+        Edit::merge("/cpu/bind[.=3]", "3"),
+    ];
+    w.edit("running", &change, false).unwrap();
+    same(&mut ui, "running", &["/cpu"]);
+    let bind = ui.read("running", "/cpu/bind").unwrap().yaml.unwrap();
+    assert_eq!(bind.trim(), "- 2\n- 3");
+}

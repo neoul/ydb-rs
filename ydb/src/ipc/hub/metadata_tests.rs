@@ -247,37 +247,3 @@ fn an_entry_of_a_sequence_has_the_time_of_the_sequence() {
     let none = s.times(ui, "running", "/extra/dns[.=c]", Nodes::All);
     assert!(none.is_empty(), "{none:?}");
 }
-
-#[test]
-fn after_a_restart_a_group_has_one_lost_owner() {
-    use super::txn::sim_saved;
-    let dir = std::env::temp_dir().join(format!("ydb-metadata-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let join = |s: &mut Sim, name: &str| {
-        let (c, _) = s.join(name);
-        let mut op = owner(7, "running", "/sys", APPLY);
-        if let Operation::Register { group, .. } = &mut op {
-            *group = Some("sysd".into());
-        }
-        s.ask(c, Some(1), op);
-        s.take(c);
-        c
-    };
-    let lost = |takes_over: bool| {
-        let mut s = sim_saved(|_| {}, Some(dir.clone()));
-        let a = join(&mut s, "a");
-        join(&mut s, "b");
-        if takes_over {
-            s.closed_conn(a);
-        }
-        drop(s);
-        let mut s = sim_saved(|_| {}, Some(dir.clone()));
-        let (ui, _) = s.join("ui");
-        let owners = s.owners_at(ui, "running", "/sys");
-        drop(s);
-        std::fs::remove_dir_all(&dir).unwrap();
-        owners
-    };
-    assert_eq!(lost(false), ["/sys a sysd lost"]);
-    assert_eq!(lost(true), ["/sys b sysd lost"]);
-}

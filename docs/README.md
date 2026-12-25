@@ -31,7 +31,8 @@ This is the index. Each topic has one document. The rules for documents are in
 | [local-data-design.md](local-data-design.md) | the current values that a peer keeps and reads itself |
 | [write-ownership-design.md](write-ownership-design.md) | a write that changes only the data of its owner, with another owner below its path |
 | [write-rule-design.md](write-rule-design.md) | the registrations decide who writes a node: one group of owners for one path, in place of a setting of the datastore (step 1 built) |
-| [owner-load-design.md](owner-load-design.md) | the hub asks an owner for its data (`get`) at each connection, a lost owner closes its path, and the saved configuration comes as a change |
+| [leaf-list-design.md](leaf-list-design.md) | the values of a leaf-list: unique in configuration, more than one time in state, and a write at one value |
+| [owner-load-design.md](owner-load-design.md) | the hub asks an owner for its data (`get`) at each connection, and a lost owner closes its path |
 | [node-metadata-design.md](node-metadata-design.md) | the time of the last change of a node, and the owner that is responsible for it (design) |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its registrations and data |
 | [pull-read-design.md](pull-read-design.md) | a `get` that asks the owner of the path for fresh data first, with a guard against repeated requests |
@@ -45,7 +46,8 @@ This is the index. Each topic has one document. The rules for documents are in
 | [candidate-design.md](candidate-design.md) | `candidate`, `commit`, `discard` and `validate` in the hub |
 | [schema-datastore-design.md](schema-datastore-design.md) | the YANG schema of a hub datastore |
 | [call-event-design.md](call-event-design.md) | the schema checks of `call` and `event` |
-| [persist-design.md](persist-design.md) | the saved data of a datastore |
+| [hub-config-design.md](hub-config-design.md) | the configuration file of `yhub`, the list of the owners that the hub waits for, and the end of the start (in work) |
+| [storage-peer-design.md](storage-peer-design.md) | one peer saves the configuration and puts it back, in place of the files of the hub (proposal) |
 | [redundancy-design.md](redundancy-design.md) | an active hub and standby hubs in the protocol daemons, the failover, and a supervisor without systemd (proposal) |
 | [datastore-pair-design.md](datastore-pair-design.md) | one datastore or two for configuration and state |
 

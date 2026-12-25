@@ -87,6 +87,7 @@ YANG node type은 `!ydb!` tag로 YAML node에 붙습니다. `!!`는 YAML core sc
 | list `key "a b"` | `!ydb!list:a;b` | 다중 key |
 | list `ordered-by user` | `!ydb!user-list:name` | 삽입 순서 유지 |
 | leaf-list | `!ydb!leaf-list`, `!ydb!user-leaf-list` | 중복 값 없음, 값으로 삭제 |
+| `config false` leaf-list (YANG 1.1) | `!ydb!multi-leaf-list` | 같은 값이 여러 번 있을 수 있음, 쓴 순서 유지 |
 | anydata / anyxml | `!ydb!anydata` | 임의 subtree |
 | leaf 타입 | `!ydb!uint16`, `!ydb!boolean`, `!ydb!decimal64`, `!ydb!empty`, … | write 시 검증, 이후 tag 없는 write에도 타입 유지 |
 | choice / case | (tag 없음) | schema 전용 개념이라 data tree에는 나타나지 않음 |
@@ -263,7 +264,7 @@ ypeer own /svc --reply 'state: reset' &          # /svc의 owner로 등록하고
 ypeer call /svc/reset 'kind: hard'               # 소유자에게 동작 요청
 ypeer own /stats --get 'cat /tmp/stats.yaml' --refresh 1000 &   # get 때 command를 실행해 최신 값을 줌 (docs/pull-read-design.md)
 yhub --schema dev=a.yang,b.yang --yang-path DIR -D running:schema=dev   # schema 검사
-yhub -D running:persist=/var/ydb/running               # 저장
+ypeer store -D running /var/ydb/running.yaml &   # configuration을 file에 저장하고, hub나 owner가 다시 시작하면 되돌림 (docs/storage-peer-design.md)
 # 설정/상태를 datastore 둘로 (하나로 쓰려면 datastore 하나만 만듭니다. docs/datastore-pair-design.md)
 yhub --schema sys=sys.yang -D running:schema=sys,content=config -D operational:schema=sys,config_from=running
 # candidate에 모아 쓰고 한 번에 반영 (docs/candidate-design.md): 위 두 -D에 더해
@@ -331,7 +332,8 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 - **pull on read**: `refresh_ms`를 적은 owner에게 다른 peer의 `get` 때 최신 값을 요청합니다(`refresh_ms`가 최소 간격). 구독의 initial 내용은 이 요청을 일으키지 않고, hub가 다시 시작하면 guard 시간을 잊습니다([docs/pull-read-design.md](docs/pull-read-design.md)).
 - **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), 요청 payload의 `!ydb!` tag는 `edit`의 list tag만 가능, peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)). `Peer` 재접속([docs/reconnect-design.md](docs/reconnect-design.md))은 option `reconnect`를 켜야 하고, 주소 하나에만 다시 붙으며, 끊긴 동안의 write는 peer가 local data로 가진 owner registration에만 가능하고, 재접속 뒤 `get` event의 payload로 program에 돌아오며 program이 그것으로 답해야 hub에 들어감.
 - **edit tree**: `SchemaSet::edits_from_tree`는 NETCONF `insert`·`key`·`value` attribute를 거절하고, leaf point 옆의 다른 annotation도 거절합니다. `Yangdb::apply`와 `ydbx`, binding에는 edit option `before`가 없습니다([docs/edit-tree-design.md](docs/edit-tree-design.md)).
-- **node의 시각과 owner**: `get`의 `metadata`(언제 바뀌었는지, owner가 누구인지)는 Rust `Peer`와 `ypeer`에만 있습니다. `ydbx`와 각 언어 package에는 아직 없고, 저장된 data는 hub가 다시 시작한 뒤 바뀔 때까지 시각이 없습니다([docs/node-metadata-design.md](docs/node-metadata-design.md)).
+- **node의 시각과 owner**: `get`의 `metadata`(언제 바뀌었는지, owner가 누구인지)는 Rust `Peer`와 `ypeer`에만 있습니다. `ydbx`와 각 언어 package에는 아직 없고, 시각은 저장하지 않으므로 hub가 다시 시작하면 data가 다시 들어온 시각이 됩니다([docs/node-metadata-design.md](docs/node-metadata-design.md)).
+- **저장된 configuration**: hub는 저장하지 않고 `ypeer store`가 저장합니다. `edit`의 `ok`는 disk에 썼다는 뜻이 아닙니다. storage peer가 없는 동안 owner가 다시 load하고 client가 같은 path를 바꾸면 file의 값이 이깁니다. message 하나(`max_frame`, 기본 16 MiB)보다 큰 configuration은 저장되지만 되돌리지 못하며, 그 크기가 되면 경고합니다. 요청할 때만 저장하는 mode와 여러 version 보관은 아직 없습니다([docs/storage-peer-design.md](docs/storage-peer-design.md)).
 - **YANG library**: hub의 `get_library`·`get_module`은 Rust `Peer`에만 있습니다. `ydbx`와 각 언어 package에는 아직 없고, `max_frame`보다 큰 module text는 보낼 수 없습니다([docs/yang-library-design.md](docs/yang-library-design.md)).
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.
@@ -346,4 +348,4 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 - **모듈 revision**: 모듈을 이름으로만 구분합니다. 같은 모듈의 다른 revision을 import하면 먼저 로드된 것을 쓰고 경고(`RevisionNotLoaded`)를 냅니다.
 - **YANG data structure**: `sx:structure`, `sx:augment-structure`(RFC 8791)와 `rc:yang-data`(RFC 8040 §8)는 datastore의 data가 아닙니다. `SchemaSet::structure_schema`로 그 data를 검사하는 schema를 얻습니다. `sx:structure` 자체의 `must`는 검사하지 않습니다([docs/yang-datastore-design.md](docs/yang-datastore-design.md)).
 - **metadata annotation**: YAML의 `@` key로 쓰고 node에 저장합니다(RFC 7952). JSON은 `@` member로, XML은 attribute로 주고받습니다(`encode_json_with_metadata`, `encode_xml_with_metadata`). CBOR 변환과 hub·peer는 아직 annotation을 싣지 않습니다([docs/yang-datastore-design.md](docs/yang-datastore-design.md)).
-- **leaf-list 중복**: config false leaf-list에서도 중복 값을 허용하지 않습니다(YANG 1.1은 허용).
+- **schema 없는 leaf-list**: 위치로 쓰면(`/dns[1]`) 같은 값이 두 번 들어갈 수 있습니다([docs/leaf-list-design.md](docs/leaf-list-design.md)).

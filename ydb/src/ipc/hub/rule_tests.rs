@@ -65,6 +65,8 @@ fn owner(reg: u64, datastore: &str, path: &str, handles: &[Handle]) -> Operation
         initial: true,
         tags: true,
         schema: None,
+        loads: false,
+        config_only: false,
     }
 }
 

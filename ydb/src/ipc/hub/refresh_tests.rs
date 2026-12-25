@@ -285,6 +285,8 @@ fn a_get_asks_each_owner_of_the_path_and_waits_for_all() {
             initial: true,
             tags: true,
             schema: None,
+            loads: false,
+            config_only: false,
         };
         s.ask(c, Some(1), op);
         s.ack_ok(c, 1);
@@ -496,6 +498,8 @@ pub(super) fn owner_at(paths: &[&str], refresh_ms: u64) -> Operation {
         initial: true,
         tags: true,
         schema: None,
+        loads: false,
+        config_only: false,
     }
 }
 

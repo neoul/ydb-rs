@@ -50,11 +50,6 @@ impl Loads {
         self.flights.contains_key(&id) || self.told.contains_key(&id)
     }
 
-    /// If a load of `datastore` has no answer.
-    pub(crate) fn waits_for(&self, datastore: &str) -> bool {
-        self.flights.values().any(|f| f.from.datastore == datastore)
-    }
-
     /// If the registration `reg` of the connection `conn` has a load without an answer.
     pub(crate) fn asked(&self, conn: u64, reg: u64) -> bool {
         self.flights
@@ -81,7 +76,8 @@ fn kind_of(value: &Value) -> Option<&str> {
 }
 
 /// `value` with the tags that the lists of `node` have, where `value` has none. A list gets
-/// the tag only if each entry has its keys and no entry is there twice. Without a schema, a
+/// the tag only if each entry has its keys and no entry is there twice, but for a leaf-list
+/// that can have a value more than one time. Without a schema, a
 /// program that reads its data and gives it back has no other way to know the tags.
 fn with_known_tags(node: &Node, value: Value) -> Value {
     use crate::yang::Schema;
@@ -111,7 +107,11 @@ fn with_known_tags(node: &Node, value: Value) -> Value {
                 }
                 _ => None,
             };
+            let repeats = matches!(node.schema(), Some(Schema::LeafList { repeats: true, .. }));
             let once = |s: &Vec<Seg>| {
+                if repeats {
+                    return true;
+                }
                 let mut seen = HashSet::new();
                 s.iter().all(|step| seen.insert(format!("{step:?}")))
             };
@@ -133,7 +133,7 @@ fn with_known_tags(node: &Node, value: Value) -> Value {
 /// The entries that make `old` into `new`, the contents at `at` with their tags: what goes,
 /// and what is written. An entry is the lowest node that differs.
 /// A leaf-list and a list whose order is data are one node each.
-fn differing(
+pub(crate) fn differing(
     at: &Path,
     levels: &[String],
     (old, new): (&Value, &Value),
@@ -311,10 +311,13 @@ impl Hub {
         data: Option<Value>,
         now: Instant,
     ) -> Result<Vec<String>, (Code, String)> {
-        self.take(out, f, None, data, now)?;
+        self.cause = Cause::Load;
+        let taken = self.take(out, f, None, data, now);
+        self.cause = Cause::Request;
+        taken?;
         let warnings = self.whole_check(&f.datastore);
         self.owner_regs.set_loaded(&f.peer, f.reg);
-        self.restore_later(&f.datastore, now);
+        self.owner_loaded(out, f, now);
         Ok(warnings)
     }
 
@@ -446,11 +449,7 @@ impl Hub {
         store.syntax_only(false);
         let applied = applied.map_err(|fault| (fault.code, fault.message))?;
         if applied.changed {
-            let reg = self.owner_regs.registered(&f.peer, f.reg);
-            if reg.is_some_and(|r| r.settled) {
-                self.copy_follows(out, &f.datastore, applied.replay.as_ref(), now);
-            }
-            self.candidate_follows(out, &f.datastore, applied.replay, now);
+            self.changed(out, &f.datastore, applied.replay, now);
         }
         if let Some(old) = old.filter(|_| applied.changed) {
             let end = now + Duration::from_millis(self.cfg.txn_timeout_ms);
@@ -507,5 +506,23 @@ impl Hub {
     pub(super) fn load_peer_closed(&mut self, conn: u64) {
         self.loads.flights.retain(|_, f| f.from.conn != conn);
         self.loads.told.retain(|_, t| t.0 != conn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_that_comes_again_gets_the_tag_of_its_leaf_list() {
+        let list = Value::List(["1", "2", "1"].map(|v| Value::Scalar(v.into())).to_vec());
+        let data = Value::Map(vec![("use".into(), list.clone())]);
+        for (tag, known) in [("!ydb!multi-leaf-list", true), ("!ydb!leaf-list", false)] {
+            let mut db = crate::Ydb::new("t");
+            db.write(&format!("use: {tag} [1, 2, 1]")).unwrap();
+            let again = with_known_tags(db.root(), data.clone());
+            let tagged = matches!(again.get("use"), Some(Value::Tagged(t, _)) if t == tag);
+            assert_eq!(tagged, known, "{tag}: {again:?}");
+        }
     }
 }

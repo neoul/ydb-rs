@@ -13,6 +13,7 @@
 //! | list, `ordered-by user`      | `!ydb!user-list:a;b`             | entries keyed by key values, insertion order |
 //! | leaf-list                    | `!ydb!leaf-list`                 | sequence of unique values |
 //! | leaf-list, `ordered-by user` | `!ydb!user-leaf-list`            | sequence of unique values |
+//! | leaf-list of state, YANG 1.1 | `!ydb!multi-leaf-list`           | sequence, a value can be there more than one time |
 //! | anydata                      | `!ydb!anydata`                   | any subtree |
 //! | leaf of a built-in type      | `!ydb!uint16`, `!ydb!boolean`… | scalar, validated on write |
 //!
@@ -216,6 +217,9 @@ pub enum Schema {
     LeafList {
         /// `ordered-by user`.
         user_ordered: bool,
+        /// A value can be there more than one time: state of a YANG 1.1 module
+        /// (RFC 7950 §7.7, docs/leaf-list-design.md).
+        repeats: bool,
     },
     /// `leaf` of a built-in type.
     Leaf(LeafType),
@@ -244,10 +248,10 @@ impl Schema {
                 keys: keys(),
                 user_ordered: true,
             },
-            "leaf-list" => Schema::LeafList {
-                user_ordered: false,
+            "leaf-list" | "user-leaf-list" | "multi-leaf-list" => Schema::LeafList {
+                user_ordered: head == "user-leaf-list",
+                repeats: head == "multi-leaf-list",
             },
-            "user-leaf-list" => Schema::LeafList { user_ordered: true },
             t => Schema::Leaf(LeafType::from_name(t)?),
         })
     }
@@ -265,10 +269,12 @@ impl Schema {
                     keys.join(";")
                 )
             }
+            // the order of state is not of the user (RFC 7950 §7.7.7)
+            Schema::LeafList { repeats: true, .. } => "!ydb!multi-leaf-list".into(),
             Schema::LeafList {
-                user_ordered: false,
-            } => "!ydb!leaf-list".into(),
-            Schema::LeafList { user_ordered: true } => "!ydb!user-leaf-list".into(),
+                user_ordered: true, ..
+            } => "!ydb!user-leaf-list".into(),
+            Schema::LeafList { .. } => "!ydb!leaf-list".into(),
             Schema::Leaf(t) => format!("!ydb!{}", t.name()),
         }
     }
@@ -465,7 +471,7 @@ pub(crate) fn normalize(node: &mut Node) -> Result<()> {
             };
             Ok(())
         }
-        Some(Schema::LeafList { .. }) => {
+        Some(Schema::LeafList { repeats, .. }) => {
             if let Value::Scalar(s) = &node.value {
                 node.value = if s.is_empty() {
                     Value::Seq(Default::default())
@@ -475,7 +481,7 @@ pub(crate) fn normalize(node: &mut Node) -> Result<()> {
             }
             if let Value::Seq(q) = &mut node.value {
                 let mut seen = std::collections::HashSet::new();
-                q.retain(|v| v.as_str().is_none_or(|s| seen.insert(s.to_owned())));
+                q.retain(|v| repeats || v.as_str().is_none_or(|s| seen.insert(s.to_owned())));
                 for v in q.iter() {
                     if !v.is_scalar() {
                         return Err(Error::Validation("leaf-list values must be scalars".into()));
@@ -561,7 +567,10 @@ mod tests {
         );
         assert_eq!(
             Schema::from_tag("!ydb!user-leaf-list"),
-            Some(Schema::LeafList { user_ordered: true })
+            Some(Schema::LeafList {
+                user_ordered: true,
+                repeats: false
+            })
         );
         assert_eq!(
             Schema::from_tag("!ydb!uint16"),

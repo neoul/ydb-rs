@@ -116,6 +116,8 @@ fn parts(v: &Value, budget: usize, depth: usize) -> Vec<Value> {
                     let groups = pack(entries, room, weigh, open).into_iter();
                     groups.map(|g| again(Value::List(g))).collect()
                 }
+                // a merge of a part counts its own values only (docs/leaf-list-design.md)
+                (Some(Schema::LeafList { repeats: true, .. }), _) => vec![v.clone()],
                 _ => parts(inner, room, depth).into_iter().map(again).collect(),
             }
         }
@@ -298,6 +300,14 @@ mod tests {
         let parts = split(&whole, 1);
         let want = ["{tag: !ydb!leaf-list [a]}", "{tag: !ydb!leaf-list [b]}"];
         assert_eq!(parts, want.map(v));
+    }
+
+    #[test]
+    fn a_leaf_list_that_repeats_a_value_is_not_split() {
+        // a merge of the second part cannot tell another `a` from the first one
+        let whole = v("{tag: !ydb!multi-leaf-list [a, b, a], x: 1}");
+        let want = ["{tag: !ydb!multi-leaf-list [a, b, a]}", "{x: 1}"];
+        assert_eq!(split(&whole, 1), want.map(v));
     }
 
     const NODES: &str = "- name: a

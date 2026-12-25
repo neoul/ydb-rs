@@ -605,80 +605,51 @@ fn yhub_loads_a_schema_and_ypeer_is_told_what_is_invalid() {
     assert!(err(&o).contains("invalid"), "{}", err(&o));
 }
 
+// The hub saves nothing: the storage peer does (docs/storage-peer-design.md).
 #[test]
-fn yhub_keeps_the_data_of_a_saved_datastore() {
+fn yhub_refuses_the_options_and_the_keys_that_saved_a_datastore() {
     let d = Dir::new();
-    let setting = format!("main:persist={}", d.path("saved").display());
-    let first = hub(&d, &["-D", &setting]);
-    let o = peer(&d, &["merge", "/a", "v: 1"]);
-    assert!(o.status.success(), "{}", err(&o));
-    drop(first);
-    std::fs::remove_file(d.path("hub.sock")).unwrap();
-    let _second = hub(&d, &["-D", &format!("{setting},restore=stale")]);
-    let o = peer(&d, &["get", "/a"]);
-    assert!(out(&o).contains("v: 1"), "{} {}", out(&o), err(&o));
-    assert!(err(&o).contains("stale"), "{}", err(&o));
-    // settings that do not fit
-    for bad in [
-        "main:restore=stale",
-        "main:persist=x,persist_content=config",
-    ] {
-        let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
-            .args(["--listen", &Dir::new().sock(), "-D", bad])
-            .output()
+    let file = d.path("yhub.yaml");
+    let refused = |args: &[&str], name: &str| {
+        let mut hub = Command::new(env!("CARGO_BIN_EXE_yhub"))
+            .args(["--listen", &d.sock()])
+            .args(args)
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
-        assert!(!o.status.success(), "{bad}");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while hub.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > end {
+                hub.kill().unwrap();
+                hub.wait().unwrap();
+                panic!("the hub started with {args:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let o = hub.wait_with_output().unwrap();
+        assert!(!o.status.success(), "{args:?}");
+        // the first line is the error, and the usage can follow it
+        let text = err(&o);
+        let first = text.lines().next().unwrap_or_default();
+        assert!(first.contains(name), "{args:?}: {text}");
+    };
+    for (setting, name) in [
+        ("main:persist=x", "persist"),
+        ("main:persist_content=all", "persist_content"),
+        ("main:restore=stale", "restore"),
+    ] {
+        refused(&["-D", setting], name);
     }
-}
-
-#[test]
-fn yhub_saves_on_another_thread_with_persist_thread() {
-    let d = Dir::new();
-    let setting = format!("main:persist={}", d.path("saved").display());
-    let first = hub(&d, &["-D", &setting, "--persist-thread"]);
-    let o = peer(&d, &["merge", "/a", "v: 1"]);
-    assert!(o.status.success(), "{}", err(&o));
-    drop(first);
-    std::fs::remove_file(d.path("hub.sock")).unwrap();
-    let second = hub(&d, &["-D", &setting]);
-    let o = peer(&d, &["get", "/a"]);
-    assert!(out(&o).contains("v: 1"), "{} {}", out(&o), err(&o));
-    drop(second);
-    std::fs::remove_file(d.path("hub.sock")).unwrap();
-    let third = hub(&d, &["-D", &setting, "--persist-thread=nowait"]);
-    let o = peer(&d, &["merge", "/b", "v: 2"]);
-    assert!(o.status.success(), "{}", err(&o));
-    // the test kills the hub, and the hub did not wait for the file
-    let log = d.path("saved").join("log");
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !std::fs::read_to_string(&log)
-        .unwrap_or_default()
-        .contains("/b")
-    {
-        assert!(
-            std::time::Instant::now() < end,
-            "the record is not in the log"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    refused(&["--persist-thread"], "--persist-thread");
+    refused(&["--restore-wait", "5"], "--restore-wait");
+    for (text, name) in [
+        ("datastores: {main: {persist: x}}\n", "persist"),
+        ("restore_wait: 5\n", "restore_wait"),
+        ("persist_thread: wait\n", "persist_thread"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        refused(&["--config", file.to_str().unwrap()], name);
     }
-    drop(third);
-    std::fs::remove_file(d.path("hub.sock")).unwrap();
-    let _fourth = hub(&d, &["-D", &setting]);
-    let o = peer(&d, &["get", "/b"]);
-    assert!(out(&o).contains("v: 2"), "{} {}", out(&o), err(&o));
-    // the option takes no other value
-    let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
-        .args(["--listen", &Dir::new().sock(), "--persist-thread=later"])
-        .output()
-        .unwrap();
-    assert!(!o.status.success());
-    // the option takes no value
-    let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
-        .args(["--listen", &Dir::new().sock(), "--persist-thread", "2"])
-        .output()
-        .unwrap();
-    assert!(!o.status.success());
-    assert!(err(&o).contains("unknown option 2"), "{}", err(&o));
 }
 
 #[test]
@@ -1358,4 +1329,215 @@ fn a_peer_gets_the_metadata_only_if_it_asks() {
     assert!((before..=after).contains(&time), "{before} {time} {after}");
     assert_eq!(read(&mut p, "/none").unwrap(), ydb::NodeMetadata::default());
     assert!(read(&mut p, "/a/*").is_err());
+}
+
+const LEVEL: &str =
+    "module t { namespace urn:t; prefix t; container sys { leaf level { type uint8; } } }";
+
+#[test]
+fn yhub_takes_its_settings_from_a_file() {
+    let d = Dir::new();
+    // the files that the configuration names are near it, not in the current directory
+    std::fs::create_dir(d.path("yang")).unwrap();
+    std::fs::write(d.path("yang/t.yang"), LEVEL).unwrap();
+    let file = d.path("yhub.yaml");
+    let text = format!(
+        "listen: [{}]\nlease_default_ms: 2000\nschemas:\n  device: [yang/t.yang]\n\
+         datastores:\n  running: {{schema: device}}\n  extra:\n  main:\n",
+        d.sock()
+    );
+    std::fs::write(&file, text.replace("lease_default_ms", "lease_default")).unwrap();
+    let start = |extra: &[&str]| {
+        let c = Command::new(env!("CARGO_BIN_EXE_yhub"))
+            .args(["--config", file.to_str().unwrap()])
+            .args(extra)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for(&d.path("hub.sock"));
+        Hub(c)
+    };
+    let first = start(&[]);
+    let t = out(&peer(&d, &["info"]));
+    assert!(t.contains("running (schema device)"), "{t}");
+    // the order of the file: the first datastore is the default of `ypeer`
+    let names: Vec<_> = t
+        .lines()
+        .filter_map(|l| l.strip_prefix("datastore: "))
+        .collect();
+    assert_eq!(names, ["running (schema device)", "extra", "main"], "{t}");
+    assert!(t.contains("lease_ms: 2000"), "{t}");
+    let o = peer(&d, &["-D", "running", "merge", "/sys/level", "many"]);
+    assert!(err(&o).contains("invalid"), "{}", err(&o));
+    drop(first);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    // an option replaces the whole key of the file, and the other keys stay
+    let _second = start(&["-D", "one", "-D", "two", "--lease-default", "3000"]);
+    let t = out(&peer(&d, &["info"]));
+    assert!(t.contains("datastore: one\n") && t.contains("datastore: two\n"));
+    assert!(
+        !t.contains("running") && t.contains("lease_ms: 3000"),
+        "{t}"
+    );
+}
+
+#[test]
+fn yhub_refuses_a_file_that_is_not_a_configuration() {
+    let d = Dir::new();
+    let file = d.path("yhub.yaml");
+    let run = |text: Option<&str>| {
+        match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
+            .args(["--config", file.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{text:?}");
+        err(&o)
+    };
+    for (text, says) in [
+        ("colour: red\n", "colour"),
+        ("config: other.yaml\n", "config"),
+        ("lease_min: soon\n", "lease_min"),
+        ("lease_min: [1]\n", "lease_min"),
+        ("listen: {a: b}\n", "listen"),
+        ("daemon: perhaps\n", "daemon"),
+        ("schemas: {device: []}\n", "device"),
+        ("schemas: [a.yang]\n", "schemas"),
+        ("datastores: {a: {colour: red}}\n", "colour"),
+        ("datastores: {a: {schema: device}}\n", "device"),
+        ("datastores: [a]\n", "datastores"),
+        ("owners: {a: b}\n", "owners"),
+        ("owners: [a]\n", "owners"),
+        ("owners: [{group: a, datastore: main}]\n", "paths"),
+        (
+            "owners: [{group: a, datastore: main, paths: /a}]\n",
+            "paths",
+        ),
+        (
+            "owners: [{group: a, datastore: main, paths: [/a], colour: red}]\n",
+            "colour",
+        ),
+        (
+            "owners: [{group: a, datastore: none, paths: [/a]}]\n",
+            "none",
+        ),
+        ("storage: [store]\n", "storage"),
+        ("storage: {main: [store]}\n", "storage"),
+        ("storage: {none: store}\n", "none"),
+        ("ready_timeout: soon\n", "ready_timeout"),
+        ("- listen\n", "yhub.yaml"),
+        ("a: [\n", "yhub.yaml"),
+    ] {
+        let e = run(Some(text));
+        assert!(e.contains(says) && e.contains("yhub:"), "{text}: {e}");
+    }
+    assert!(run(None).contains("yhub.yaml"));
+}
+
+#[test]
+fn yhub_waits_for_the_owners_of_its_file() {
+    let d = Dir::new();
+    let file = d.path("yhub.yaml");
+    let owners = "owners:\n  - {group: netd, datastore: main, paths: [/if, /vlan]}\n";
+    std::fs::write(&file, format!("{owners}ready_timeout: 600000\n")).unwrap();
+    let first = hub(&d, &["--config", file.to_str().unwrap()]);
+    let o = peer(&d, &["merge", "/if/e0/mtu", "9000"]);
+    assert!(err(&o).contains("owner_lost"), "{}", err(&o));
+    let o = peer(&d, &["merge", "/ntp", "a"]);
+    assert!(err(&o).contains("not_ready"), "{}", err(&o));
+    assert!(err(&o).contains("`netd`"), "{}", err(&o));
+    let mut own = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "--name", "netd", "own", "/if", "/vlan"])
+        .args(["--get", "echo 'if: {e0: {mtu: 1500}}'"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !peer(&d, &["merge", "/ntp", "a"]).status.success() {
+        assert!(Instant::now() < end, "the hub is not ready");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = peer(&d, &["merge", "/if/e0/mtu", "9000"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let _ = own.kill();
+    let _ = own.wait();
+    drop(first);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    // the time ends the start
+    let _second = hub(
+        &d,
+        &["--config", file.to_str().unwrap(), "--ready-timeout", "0"],
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    while !peer(&d, &["merge", "/ntp", "a"]).status.success() {
+        assert!(Instant::now() < end, "the hub is not ready");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = peer(&d, &["merge", "/if/e0/mtu", "9000"]);
+    assert!(err(&o).contains("owner_lost"), "{}", err(&o));
+}
+
+#[test]
+fn ypeer_store_saves_a_datastore_and_puts_it_back() {
+    let d = Dir::new();
+    let conf = d.path("yhub.yaml");
+    std::fs::write(&conf, "storage: {main: store}\n").unwrap();
+    let file = d.path("main.yaml");
+    let store = |stderr: Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_ypeer"))
+            .args(["--addr", &d.sock(), "-D", "main", "store"])
+            .arg(&file)
+            .stderr(stderr)
+            .spawn()
+            .unwrap()
+    };
+    let put = |path: &str, value: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !peer(&d, &["merge", path, value]).status.success() {
+            assert!(Instant::now() < end, "the hub is not ready");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let first = hub(&d, &["--config", conf.to_str().unwrap()]);
+    let o = peer(&d, &["merge", "/a", "1"]);
+    assert!(err(&o).contains("`store`"), "{}", err(&o));
+    let mut one = store(Stdio::null());
+    put("/a", "1");
+    // SIGTERM ends it well, and the last change is in the file
+    // SAFETY: the process is a child of this test.
+    unsafe { libc::kill(one.id() as libc::pid_t, libc::SIGTERM) };
+    assert!(one.wait().unwrap().success());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("a: 1"));
+    drop(first);
+    std::fs::remove_file(d.path("hub.sock")).unwrap();
+    let _second = hub(&d, &["--config", conf.to_str().unwrap()]);
+    let mut two = store(Stdio::null());
+    put("/b", "2");
+    let end = Instant::now() + Duration::from_secs(10);
+    while out(&peer(&d, &["get", "/a"])).trim() != "1" {
+        assert!(Instant::now() < end, "`/a` did not come back");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // a second storage peer cannot use the file
+    let o = store(Stdio::piped()).wait_with_output().unwrap();
+    assert!(
+        !o.status.success() && err(&o).contains("in use"),
+        "{}",
+        err(&o)
+    );
+    let _ = two.kill();
+    let _ = two.wait();
+    std::fs::write(&file, "a: b\n").unwrap();
+    let o = peer(&d, &["store", file.to_str().unwrap()]);
+    assert!(
+        !o.status.success() && err(&o).contains("main.yaml"),
+        "{}",
+        err(&o)
+    );
+    let o = peer(&d, &["store"]);
+    assert!(err(&o).contains("FILE"), "{}", err(&o));
 }

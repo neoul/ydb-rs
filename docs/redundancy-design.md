@@ -24,7 +24,7 @@ question of [architecture.md](https://github.com/neoul/ydb-stack/blob/main/docs/
 | Approach | Good | Bad |
 |---|---|---|
 | A. A hub in each protocol daemon, active and standby (this document) | no extra process. A standby daemon is a peer. The gap is the time to start a hub. | a fault or an overload of a protocol daemon also stops the hub, so failovers occur more often than with B |
-| B. One `yhub` process that a supervisor starts again | simpler. The hub has its own process. | there is no hub while it starts again. We expect less than 1 second to load the saved data, but we did not measure it (R6). |
+| B. One `yhub` process that a supervisor starts again | simpler. The hub has its own process. | there is no hub while it starts again. We expect less than 1 second until the owners and the storage peer gave the data again, but we did not measure it (R6). |
 | C. Standby hubs that copy the data of the active hub with a `**` subscription | works across hosts | it is difficult to know which commit the copy holds completely |
 
 The proposal is A. The split of the frontend and the hub (below) also makes B possible
@@ -65,22 +65,21 @@ with a change of the settings only. So the choice between A and B can wait.
   channel in memory (R2).
 - The hub runs on a **thread other than the thread of the frontend**. Many gNMI
   subscriptions must not block the event loop of the hub.
-- All the daemons read **the same settings of the hub** (schemas, datastores, the
-  directory of the saved data) from one file.
+- All the daemons read **the same settings of the hub** (schemas, datastores, owners,
+  the lock file) from one file ([hub-config-design.md](hub-config-design.md)).
 
 ## The choice of the active hub and its address
 
 | Item | Design | Reason |
 |---|---|---|
-| Choice of the active hub | a blocking `flock` on the lock file in the directory of the saved data | the kernel decides, so there is no split brain on one host. The lock is free at once when the process stops. |
+| Choice of the active hub | a blocking `flock` on a lock file that the settings of the hub name | the kernel decides, so there is no split brain on one host. The lock is free at once when the process stops. |
 | The wait | `flock` on its own thread. When it gets the lock, it wakes the event loop with a `Waker`. | the event loop does not block |
 | Address of the hub | one fixed **abstract socket** name (`unix-abstract://name`) | the name is free at once when the process stops. No old socket file stays. |
 | Address of a peer | that one name | the reconnect of `Peer` ([reconnect-design.md](reconnect-design.md)) works. It needs only a random delay (see "Failover"). No list of addresses. |
 | Preempt | no | the old active daemon stays standby when it comes back. This prevents a change back and forth. |
 
-- The lock of the directory of the saved data is the lock of the active hub. Now the hub
-  takes it with `flock(LOCK_EX | LOCK_NB)` and fails when the directory is in use
-  (`ydb/src/ipc/hub/persist.rs`). A standby waits for it without `LOCK_NB`.
+- The hub has no lock file now. The storage peer has one for its file, and that lock is not the
+  lock of the active hub ([storage-peer-design.md](storage-peer-design.md)).
 - An abstract socket has no access control. So the hub must check the uid and the gid of
   each peer with `SO_PEERCRED`. This check is not built.
 - With a Unix socket file, the hub removes the file at the path when no process answers on
@@ -92,17 +91,16 @@ with a change of the settings only. So the choice between A and B can wait.
 | State | Kind | After a failover |
 |---|---|---|
 | state nodes (`operational` and others) | soft | the owners connect again, register as owner again and write again |
-| configuration nodes (`running`) | hard | **the new hub reads the directory of the saved data** |
+| configuration nodes (`running`) | hard | the owners give their data, and **the storage peer puts the saved configuration back** |
 | registrations (owners and subscriptions) | soft | the reconnect of each peer makes them again |
 | locks and `candidate` | state of a session | **dropped**. This is the same as the end of a NETCONF session. |
 | requests in flight | none | they end with `connection_lost` |
 
-- On one host, **the directory of the saved data is the source of truth**. The hub syncs
-  the log for each change ([persist-design.md](persist-design.md)), so the new hub reads the snapshot and
-  the log. No copy over the network is necessary.
-- With `PersistThread::NoWait` ([hub-threads-design.md](hub-threads-design.md)), a peer can get "ok" for a
-  change that is not on the disk. A failover can lose that change. Redundancy uses `Off`
-  or `Wait`.
+- The new hub starts empty, as each hub does. It is ready when the owners of its configuration
+  file gave their data and the storage peer is there. Then the storage peer puts the configuration
+  back ([storage-peer-design.md](storage-peer-design.md)). No copy over the network is necessary.
+- `ok` for an `edit` does not mean that the change is on the disk. If the storage peer and the hub stop
+  together, the last changes can be lost. So the storage peer must be a process of its own.
 - A `**` subscription of a standby is only a warm cache that makes the start faster. A
   subscription alone does not tell which commit the copy holds completely.
 
@@ -110,10 +108,9 @@ with a change of the settings only. So the choice between A and B can wait.
 
 1. The active daemon stops. The kernel frees the `flock` and the abstract socket name.
 2. One standby daemon that waits on the `flock` gets the lock.
-3. It reads `running` from the directory of the saved data, makes a hub, **increments the
-   epoch** and listens on the fixed address.
+3. It makes a hub, **increments the epoch** and listens on the fixed address.
 4. All peers, also its own frontend, connect again to the same address. The reconnect
-   registers and writes `operational` again. A **random delay (jitter)** before
+   registers, and each owner gives its data again. A **random delay (jitter)** before
    each reconnect prevents all peers from connecting at the same time.
 5. The supervisor starts the stopped daemon again. It joins as a standby (a peer).
 
@@ -123,8 +120,7 @@ with a change of the settings only. So the choice between A and B can wait.
   moves.
 - A request in flight of a daemon that does not stop ends with `connection_lost`. Decide if
   the daemon gives it back to the client as an `rpc-error`, or sends it again (R1). To send
-  it again, the hub must find a duplicate `mid` (not designed). The saved log must record the
-  `mid` too.
+  it again, the hub must find a duplicate `mid` (not designed).
 
 ## Without systemd
 
@@ -159,24 +155,19 @@ These three functions of systemd need another solution.
 
 ## Crashes in a chain
 
-When the snapshot or the log holds data that makes the hub crash, each standby reads the
-same files and crashes. Then redundancy stops the whole device.
+When the saved configuration makes the hub crash, the storage peer sends it to each new
+hub, and each one crashes. Then redundancy stops the whole device.
 
-- When the hub cannot read the saved data, it does not panic. It **refuses to be active**
-  and writes a log line.
-- The hub keeps **the last good snapshot** and can go back to it (R5).
+- The storage peer keeps **the last good file** and can go back to it (R5).
 - The supervisor stops the starts after N crashes in a short time.
 
 ## Two hosts
 
 On two hosts, `flock` and a shared directory are not available.
 
-- **Copy:** send the saved log, not a `**` subscription. Each record has a number already
-  (`ydb/src/ipc/hub/persist.rs`). The standby asks for the records "from n". When the numbers
-  have a gap, it gets the snapshot first.
-- **Sync or async:** `PersistThread::Wait` holds a reply until the record is on the disk.
-  When it also holds the reply until the standby has the record, the copy is synchronous.
-  An asynchronous copy can lose the last commits.
+- **Copy:** a storage peer on the second host subscribes to the active hub and keeps its own file.
+  It is behind the active hub by the changes that are on their way, so an asynchronous copy can lose
+  the last commits. A synchronous copy is not designed.
 - **Fencing:** the hub increments the epoch each time it becomes active, and sends it in
   `welcome`. A peer refuses a hub with a lower epoch.
 - **Address of a peer:** a peer has a list of addresses. A standby answers `hello` with a
@@ -194,16 +185,15 @@ Nothing of this document is built. The open decisions:
 | R2 | when to make a transport in one process (at first, a Unix socket) |
 | R3 | the supervisor: the init system of the platform, or one in ydb |
 | R4 | the interval of the heartbeat, the time until a hang, and the use of the hardware watchdog |
-| R5 | how many good snapshots the hub keeps, and how it decides that a snapshot is good |
+| R5 | how many good files the storage peer keeps, and how it decides that a file is good |
 | R6 | measure the time to start a hub again on one host, to compare with approach B |
 | R7 | if and when two hosts are supported |
 
 The steps to build, when the design is chosen:
 
-- a blocking wait on the lock of the directory of the saved data, on its own thread
+- the lock file of the active hub, and a blocking wait on it, on its own thread
 - the `SO_PEERCRED` check of each peer
 - the check that a Unix socket file is a socket before its removal
 - a random delay before a reconnect of `Peer`
 - the epoch in `welcome`
-- a hub that refuses to be active when it cannot read the saved data
 - the heartbeat of the hub, and the supervisor (R3, R4)

@@ -276,34 +276,6 @@ fn the_data_of_another_owner_keeps_its_time() {
 }
 
 #[test]
-fn saved_data_has_no_time_until_it_changes() {
-    let dir = std::env::temp_dir().join(format!("ydb-times-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let open = || {
-        let mut s = TreeStore::new("s");
-        std::fs::create_dir_all(&dir).unwrap();
-        s.open_saved(&dir, false, false).unwrap();
-        s
-    };
-    at(10);
-    let mut s = open();
-    s.edit(&[entry(EditKind::Merge, "/a", Some("{x: 1, y: 1}"))])
-        .unwrap();
-    drop(s);
-    let mut s = open();
-    check(&s, &[("/a", Some(0)), ("/a/x", Some(0))]);
-    at(20);
-    s.edit(&[entry(EditKind::Merge, "/a", Some("{x: 2, y: 1}"))])
-        .unwrap();
-    check(
-        &s,
-        &[("/a", Some(0)), ("/a/x", Some(20)), ("/a/y", Some(0))],
-    );
-    drop(s);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn an_edit_with_two_entries_at_one_place_compares_with_the_tree_before_it() {
     for mut s in stores() {
         at(20);
@@ -389,36 +361,6 @@ fn a_lost_owner_whose_data_goes_away_changes_the_node_above_it() {
     at(30);
     s.closed_conn(b);
     assert_eq!(s.time("plain", "/if"), Some(10));
-}
-
-#[test]
-fn an_edit_that_the_disk_did_not_take_changes_no_time() {
-    use super::super::persist::Later;
-    let dir = std::env::temp_dir().join(format!("ydb-times-later-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut s = TreeStore::new("s");
-    s.open_saved(&dir, false, false).unwrap();
-    at(10);
-    s.edit(&[entry(EditKind::Merge, "/a", Some("{x: 1, y: 1}"))])
-        .unwrap();
-    let (jobs, _kept) = std::sync::mpsc::channel();
-    s.save_later(Later {
-        jobs,
-        tickets: Default::default(),
-        name: "s".into(),
-        wait: true,
-    });
-    at(20);
-    s.edit(&[entry(EditKind::Remove, "/a/x", None)]).unwrap();
-    s.edit(&[entry(EditKind::Merge, "/a/y", Some("2"))])
-        .unwrap();
-    check(&s, &[("/a", Some(20)), ("/a/y", Some(20))]);
-    assert_eq!(s.save_failed().len(), 2);
-    let want = [("/a", Some(10)), ("/a/x", Some(10)), ("/a/y", Some(10))];
-    check(&s, &want);
-    drop(s);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A store with a schema and each kind of check, with `/clock` that has state, at 10.
