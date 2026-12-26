@@ -1604,3 +1604,31 @@ fn ypeer_refuses_the_former_command_names_find_and_store() {
         assert!(err(&o).contains("unknown command"), "{}", err(&o));
     }
 }
+
+#[test]
+fn ypeer_fails_when_the_hub_does_not_take_its_push() {
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    // this owner needs a second for each change
+    let a = applier(&d, &["/sys", "--apply", "cat > /dev/null; sleep 1"]);
+    let client = Command::new(env!("CARGO_BIN_EXE_ypeer"))
+        .args(["--addr", &d.sock(), "merge", "/sys/level", "5"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    // The owners apply the change of the client now. The hub does not take this push, and
+    // it cannot ask later: the command ends its registration.
+    let o = peer(&d, &["--owner", "merge", "/sys/level", "7"]);
+    assert!(!o.status.success(), "{}", err(&o));
+    assert!(err(&o).contains("in_use"), "{}", err(&o));
+    stop(client);
+    stop(a);
+    // without a change in work, the same push is taken
+    let d = Dir::new();
+    let _h = apply_hub(&d);
+    let o = peer(&d, &["--owner", "merge", "/sys/level", "7"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "7");
+}

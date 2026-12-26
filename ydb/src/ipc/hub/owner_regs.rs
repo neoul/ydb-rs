@@ -115,6 +115,9 @@ pub(crate) struct Writer<'a> {
     pub reg: Option<u64>,
     /// Drop a change of the data of another owner. Without it, such a change is an error.
     pub ignore: bool,
+    /// The writer tells a fact: a push that no other owner examined
+    /// (docs/owner-edit-design.md).
+    pub fact: bool,
 }
 
 impl Writer<'_> {
@@ -591,6 +594,7 @@ mod tests {
             peer: "me",
             reg: None,
             ignore: false,
+            fact: false,
         };
         let closed = c.zones(&me, "main", false, false, &[]);
         assert_eq!(closed.zone(&p("/a/x/oper")), Zone::Own);

@@ -21,6 +21,9 @@ struct Flight {
     /// The owners got a change of the datastore after this request. The answer can be from
     /// before the change, or it can have a change that fails.
     overtaken: bool,
+    /// The request is for the data of a push that the hub did not take. No `get` of a peer
+    /// asks again for it, so the hub does.
+    pushed: bool,
 }
 
 /// A `get` that waits for refreshes.
@@ -68,6 +71,8 @@ struct Target {
     interval: Duration,
     /// The hub has the first data of the registration.
     loaded: bool,
+    /// The request is for the data of a push that the hub did not take.
+    pushed: bool,
 }
 
 impl Refreshes {
@@ -161,6 +166,7 @@ impl Hub {
                     path,
                     interval: Duration::from_millis(ms.max(min)),
                     loaded: c.loaded_ms.is_some(),
+                    pushed: false,
                 })
             })
             .collect()
@@ -252,9 +258,26 @@ impl Hub {
             path,
             interval: Duration::ZERO,
             loaded: true,
+            pushed: true,
         };
         let deadline = now + Duration::from_millis(self.cfg.txn_timeout_ms);
         self.start_refresh(out, t, datastore, deadline, now);
+    }
+
+    /// The answer for a push was of no use, because a new change came. Ask again: now, or
+    /// when that change ends.
+    fn push_again(
+        &mut self,
+        out: &mut Vec<Out>,
+        datastore: &str,
+        peer: &str,
+        path: Vec<String>,
+        now: Instant,
+    ) {
+        match self.no_txn_for(datastore) {
+            Ok(()) => self.refresh_pushed(out, datastore, peer, path, now),
+            Err(_) => self.keep_push(datastore, peer, std::iter::once(path)),
+        }
     }
 
     fn start_refresh(
@@ -288,6 +311,7 @@ impl Hub {
             deadline,
             interval: t.interval,
             overtaken: false,
+            pushed: t.pushed,
         };
         self.refreshes.flights.insert(id, flight);
         id
@@ -313,10 +337,16 @@ impl Hub {
             datastore: f.datastore.clone(),
         };
         let path = f.path.clone();
-        let overtaken = f.overtaken;
+        let (overtaken, pushed) = (f.overtaken, f.pushed);
         let ok = match reply.result {
             // the next `get` asks again, without the interval
-            Ok(_) if overtaken => return self.refresh_ended(out, reply.id, (false, None), now),
+            Ok(_) if overtaken => {
+                self.refresh_ended(out, reply.id, (false, None), now);
+                if pushed {
+                    self.push_again(out, &from.datastore, &from.peer, path, now);
+                }
+                return;
+            }
             Ok(data) => match self.take_read(out, &from, &path, data, now) {
                 Ok(warnings) => {
                     if !warnings.is_empty() {

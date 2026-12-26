@@ -25,6 +25,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - With `accept`, a push while the owners apply another change gets `ok` with the warning
   `in_use`. When that change ends, the hub sends the owner a `get` for the paths of the
   push.
+- A `replace` of an owner at its own path is a push, also with a payload of state only or
+  an empty payload: it takes configuration away.
+- `ypeer --owner merge`, `delete` and `remove` end with an error if the hub answers with
+  the warning `in_use`: the hub did not take the data.
 
 ### Changed
 

@@ -165,14 +165,19 @@ impl Hub {
             let m = format!("`{datastore}` changed since the version of the edit");
             return Err((Code::VersionMismatch, m).into());
         }
-        let writer = Some(Writer {
+        let writer = Writer {
             peer,
             reg: None,
             ignore,
-        });
+            fact: false,
+        };
         if push {
             match self.cfg.owner_edit {
                 OwnerEdit::Accept => {
+                    let writer = Some(Writer {
+                        fact: true,
+                        ..writer
+                    });
                     let taken = self.accept_push(out, peer, datastore, &list, writer, before, now);
                     return taken.map(Edited::Done);
                 }
@@ -191,7 +196,7 @@ impl Hub {
                 txn::Started::No(tree) => trial = tree,
             }
         }
-        let applied = self.apply(out, datastore, &list, writer, before, trial, now)?;
+        let applied = self.apply(out, datastore, &list, Some(writer), before, trial, now)?;
         if applied.changed {
             self.changed(out, datastore, applied.replay, now);
         }
@@ -200,7 +205,7 @@ impl Hub {
 
     /// True if `list` of `peer` is a push: each entry is at a node that an active owner
     /// registration of the peer has, and with a schema one entry at least has
-    /// configuration. A more exact owner does not hide the node, with a schema and without
+    /// configuration or can take configuration away. A more exact owner does not hide the node, with a schema and without
     /// one (docs/owner-edit-design.md).
     fn is_push(&self, peer: &str, datastore: &str, list: &[Entry]) -> bool {
         let schema = self.schema_for(datastore);
@@ -215,9 +220,12 @@ impl Hub {
         let Some(schema) = schema else {
             return true;
         };
-        let config = |(_, p, payload): &Entry| match payload {
-            Some(v) => config::has_config(schema, p, v),
-            None => config::part(schema, p) != config::Part::State,
+        // a `replace` also takes away the configuration that its payload does not have
+        let config = |(kind, p, payload): &Entry| match payload {
+            Some(v) if *kind != crate::ipc::op::EditKind::Replace => {
+                config::has_config(schema, p, v)
+            }
+            _ => config::part(schema, p) != config::Part::State,
         };
         list.iter().any(config)
     }
@@ -327,9 +335,16 @@ impl Hub {
             let all = owner_regs.owners(datastore, &e.1);
             all.iter().any(|o| !o.waits && o.peer == writer.peer)
         };
-        let agreed = schema.is_none() && !list.iter().all(own);
+        let agreed = schema.is_none() && !writer.fact && !list.iter().all(own);
+        // No owner examined a fact. It opens only its entries at the path of another owner:
+        // an entry at a path of the writer does not change the data of that owner.
+        let opened: Vec<&Vec<String>> = match writer.fact && schema.is_none() {
+            true => list.iter().filter(|e| !own(e)).map(|e| &e.1).collect(),
+            false => Vec::new(),
+        };
         let zones = owner_regs.zones(&writer, datastore, schema.is_none(), agreed, &lost);
         let zone = |path: &[String]| match schema.as_deref().map(|s| config::part(s, path)) {
+            None if opened.iter().any(|p| starts_with(path, p)) => Zone::Own,
             None | Some(config::Part::State) => zones.zone(path),
             // the owner that gives its data does not change that of another owner
             Some(_) if gives => zones.zone(path),

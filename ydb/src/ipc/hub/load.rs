@@ -26,6 +26,7 @@ impl Giver {
             peer: &self.peer,
             reg: Some(self.reg),
             ignore: true,
+            fact: false,
         }
     }
 }

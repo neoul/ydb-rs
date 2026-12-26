@@ -86,6 +86,20 @@ options:
       --max-frame BYTES      largest message (default 16777216, at most 33554432)
   -h, --help";
 
+/// Print the warnings of the last edit: what the hub found and did not refuse
+/// (docs/owner-edit-design.md). With the warning `in_use`, the hub did not take the data
+/// and asks the owner for it later. This command does not stay for that request, so the
+/// result is an error.
+fn print_warnings(p: &Peer) -> std::result::Result<(), String> {
+    for w in p.warnings() {
+        eprintln!("ypeer: warning: {w}");
+    }
+    match p.warnings().iter().any(|w| w.code == "in_use") {
+        true => Err("the hub did not take the data. Send it again".into()),
+        false => Ok(()),
+    }
+}
+
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -425,15 +439,13 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 false => None,
             };
             p.edit_with(&inst, &[Edit::merge(path, yaml)], &limit)?;
-            // the hub took the data, and tells what it found (docs/owner-edit-design.md)
-            for w in p.warnings() {
-                eprintln!("ypeer: warning: {w}");
-            }
+            let taken = print_warnings(&p);
             // An owner that goes without `unregister` is lost, and its path stays closed
             // for the other peers (docs/owner-load-design.md).
             if let Some(reg) = reg {
                 p.unregister(reg)?;
             }
+            taken?;
         }
         "delete" | "remove" => {
             let path = arg(0, "PATH")?;
@@ -450,12 +462,11 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 _ => Edit::remove(path),
             };
             p.edit_with(&inst, &[edit], &limit)?;
-            for w in p.warnings() {
-                eprintln!("ypeer: warning: {w}");
-            }
+            let taken = print_warnings(&p);
             if let Some(reg) = reg {
                 p.unregister(reg)?;
             }
+            taken?;
         }
         "event" => {
             let (path, yaml) = (arg(0, "PATH")?, arg(1, "YAML")?);

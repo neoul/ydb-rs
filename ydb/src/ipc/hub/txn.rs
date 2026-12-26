@@ -114,14 +114,25 @@ struct Candidate {
     paths: Vec<Vec<Pat>>,
 }
 
+/// A push that the hub did not take, because the owners applied a change.
+#[derive(PartialEq)]
+struct KeptPush {
+    /// The datastore of that change. The hub asks for the data when it ends.
+    busy: String,
+    /// The datastore of the push: `busy`, or a candidate that commits to it.
+    datastore: String,
+    peer: String,
+    /// The path of one entry of the push.
+    path: Vec<String>,
+}
+
 /// The transaction in flight of each datastore.
 #[derive(Default)]
 pub(super) struct Txns {
     flights: HashMap<String, Txn>,
-    /// The pushes that came during the change of a datastore: the datastore, the peer and
-    /// the path of each entry. The hub asks for their data when the change ends
-    /// (docs/owner-edit-design.md).
-    kept_pushes: Vec<(String, String, Vec<String>)>,
+    /// The pushes that came during the change of a datastore. The hub asks for their data
+    /// when the change ends (docs/owner-edit-design.md).
+    kept_pushes: Vec<KeptPush>,
 }
 
 impl Txns {
@@ -605,6 +616,7 @@ impl Hub {
                 peer: &t.peer,
                 reg: None,
                 ignore,
+                fact: false,
             }),
             After::Commit { .. } => None,
         };
@@ -667,10 +679,10 @@ impl Hub {
             self.reply(out, t.client.conn, t.client.id, r.map(|_| None), now);
         }
         let all = std::mem::take(&mut self.txns.kept_pushes);
-        let (ended, other) = all.into_iter().partition(|p| p.0 == t.datastore);
+        let (ended, other) = all.into_iter().partition(|p| p.busy == t.datastore);
         self.txns.kept_pushes = other;
-        for (datastore, peer, path) in ended {
-            self.refresh_pushed(out, &datastore, &peer, path, now);
+        for p in ended {
+            self.refresh_pushed(out, &p.datastore, &p.peer, p.path, now);
         }
     }
 
@@ -689,7 +701,12 @@ impl Hub {
             return;
         };
         for path in paths {
-            let entry = (busy.clone(), peer.to_owned(), path);
+            let entry = KeptPush {
+                busy: busy.clone(),
+                datastore: datastore.to_owned(),
+                peer: peer.to_owned(),
+                path,
+            };
             if !self.txns.kept_pushes.contains(&entry) {
                 self.txns.kept_pushes.push(entry);
             }

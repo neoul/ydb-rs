@@ -383,6 +383,31 @@ fn a_write_of_state_only_is_no_push() {
 }
 
 #[test]
+fn a_replace_that_takes_configuration_away_is_a_push() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "main", "/sys", &[]);
+    assert_eq!(s.push(a, "main", "/sys/name", "r1"), NONE);
+    // the lock of a client does not stop a push
+    s.push_lock(ui, "main");
+    let send = |s: &mut Sim, yaml: &str| {
+        let list = vec![change(EditKind::Replace, "/sys", Some(yaml))];
+        s.ask(a, Some(60), edit("main", list, false));
+        s.push_reply(a)
+    };
+    // the payload has state only, and the configuration goes away
+    assert_eq!(send(&mut s, "{up: 1}"), NONE);
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), None);
+    assert_eq!(s.push(a, "main", "/sys/name", "r2"), NONE);
+    // the payload is empty
+    assert_eq!(send(&mut s, "{}"), NONE);
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), None);
+    // a merge with state only stays a write of state: it changes no configuration
+    assert_eq!(s.push(a, "main", "/sys", "{up: 2}"), NONE);
+    assert_eq!(s.push_get(ui, "main", "/sys/up"), Some(v("2")));
+}
+
+#[test]
 fn without_a_schema_a_push_follows_the_setting() {
     // accept: the other owner of the path gets the fact
     let mut s = sim(OwnerEdit::Accept);
@@ -447,6 +472,85 @@ fn without_a_schema_an_owner_above_makes_a_push_at_the_node_of_a_more_exact_owne
     s.says(b, &check, Err((Code::Denied, "no")));
     assert_eq!(s.push_reply(a), Err(Code::Denied));
     assert_eq!(s.push_get(ui, "plain", "/a/b/x"), None);
+}
+
+#[test]
+fn without_a_schema_an_entry_at_the_path_of_another_owner_does_not_open_the_other_entries() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "plain", "/a", LOAD);
+    let b = s.push_owner("b", "plain", "/a/b", LOAD);
+    assert_eq!(s.push(b, "plain", "/a/b/x", "0"), NONE);
+    s.asked_to(a, "apply");
+    // the entry at `/a` has data of `b` in its payload: the store refuses it, also with
+    // an entry at the path of `b` in the same push
+    let list = vec![merge("/a", "{b: {x: 1}, c: 2}"), merge("/a/b/y", "3")];
+    s.ask(a, Some(60), edit("plain", list, false));
+    assert_eq!(s.push_reply(a), Err(Code::NotOwner));
+    assert_eq!(s.push_get(ui, "plain", "/a/b/x"), Some(v("0")));
+    assert_eq!(s.push_get(ui, "plain", "/a/b/y"), None);
+    // without the data of `b` in the payload, the hub takes the two entries
+    let list = vec![merge("/a", "{c: 2}"), merge("/a/b/y", "3")];
+    s.ask(a, Some(60), edit("plain", list, false));
+    assert_eq!(s.push_reply(a), NONE);
+    assert_eq!(s.push_get(ui, "plain", "/a/b/y"), Some(v("3")));
+    assert_eq!(s.push_get(ui, "plain", "/a/c"), Some(v("2")));
+}
+
+#[test]
+fn the_hub_asks_again_for_the_data_of_a_push_when_a_new_change_came_before_the_answer() {
+    let (mut s, ui, a, apply) = in_a_change(OwnerEdit::Accept);
+    assert!(s.push(a, "main", "/sys/mtu", "1500").is_ok());
+    s.says(a, &apply, Ok(()));
+    s.ack_ok(ui, 70);
+    let first = s.refresh(a);
+    // a new change starts before the program answers
+    let again = edit("main", vec![merge("/sys/name", "r2")], false);
+    s.ask(ui, Some(71), again);
+    let apply = s.asked_to(a, "apply");
+    // this answer can be from before the new change: the hub does not use it
+    s.read_gives(a, &first, "{sys: {mtu: 1500}}");
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), None);
+    s.says(a, &apply, Ok(()));
+    s.ack_ok(ui, 71);
+    // the new change ended: the hub asks again
+    let second = s.refresh(a);
+    assert_eq!(second.2, "/p:sys/mtu");
+    s.read_gives(a, &second, "{sys: {mtu: 1500}}");
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), Some(v("1500")));
+    s.none(a);
+}
+
+#[test]
+fn the_hub_asks_for_a_push_to_a_candidate_in_the_candidate_after_a_commit() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "running", "/sys", &[]);
+    s.ask(a, Some(2), owner(2, "candidate", "/sys", &[]));
+    s.ack_ok(a, 2);
+    // the owner of the path in the candidate applies the change of the client
+    s.push_send(ui, "candidate", "/sys/name", "r1");
+    let apply = s.asked_to(a, "apply");
+    s.says(a, &apply, Ok(()));
+    assert_eq!(s.push_reply(ui), NONE);
+    let commit = Operation::Commit {
+        datastore: "candidate".into(),
+        timeout_ms: None,
+    };
+    s.ask(ui, Some(63), commit);
+    let apply = s.asked_to(a, "apply");
+    // the commit stops a change of the candidate: the hub keeps the push
+    let warnings = s.push(a, "candidate", "/sys/mtu", "1500").unwrap();
+    assert_eq!(warnings[0].code, Code::InUse);
+    s.says(a, &apply, Ok(()));
+    s.ack_ok(ui, 63);
+    match s.take(a) {
+        Message::Request {
+            op: Operation::OwnerGet { datastore, reg, .. },
+            ..
+        } => assert_eq!((datastore.as_str(), reg), ("candidate", 2)),
+        other => panic!("expected a `get` in the candidate, got {other:?}"),
+    }
 }
 
 impl Sim {

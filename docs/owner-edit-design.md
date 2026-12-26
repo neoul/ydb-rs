@@ -68,6 +68,10 @@ A push is an `edit` in which
 - one entry at least has configuration. A datastore without a schema has no kinds of nodes,
   so there each such `edit` is a push (owner, 2026-12-26).
 
+An entry has configuration if its payload has a configuration leaf, or if it has no payload
+and its path is not state only. A `replace` at such a path counts too, also with a payload
+of state only: it takes away the configuration that the payload does not have.
+
 "Has" is as for `check` and `apply`: a path of the registration is the path of the node or
 the first part of it. A more exact owner below does not hide the node. A registration that
 waits in its group is not active.
@@ -143,6 +147,11 @@ operator sets 1500 at the CLI of the program, and the program pushes 1500.
   of the program is the data of now, and the hub takes it as it takes the answer of a `get`
   at a read ([pull-read-design.md](pull-read-design.md), "What the hub takes"). This `get`
   corrects the hub. The reply does not.
+  - If a new change starts before the answer comes, the hub does not use the answer. It
+    asks again when that change ends.
+  - A push to a candidate during a `commit` is asked for in the candidate.
+  - `ypeer --owner merge` ends with an error after this warning: the command ends its
+    registration and does not stay for the `get`.
 - With `ask`, the reply is the error `in_use`. The program did not apply the value yet. It
   sends the `edit` again or tells its operator.
 
@@ -320,6 +329,20 @@ The rule (owner, 2026-12-26: a `commit` tells that its data is old):
   that come often pays for it.
 - The hub writes no log line when a program does not answer the `get` after a push during
   a change.
+- For the `apply` of a fact, `Peer::trees` gives a wrong tree of before. The hub changes the
+  datastore and tells the subscribers first, so the copy of the program has the new data
+  when the `apply` comes, and the library takes that copy as the tree of before. A load has
+  the same result. The `apply` needs a field that tells "the datastore has this change".
+  The program then also knows that it cannot refuse. This is a decision of the owner.
+- An owner above pushes at the node of a more exact owner while the owners apply a change.
+  The hub keeps the path and sends a `get` later. It does not take the part of the answer
+  at the node of the more exact owner: the data of an answer to `get` is only for the nodes
+  of the registration. Outside a change, the hub takes the same push.
+- The form of an error changed (`errors`), and the protocol version stays 1. A program
+  with the former library and a hub of now accept each other and cannot read the errors.
+  Nothing is released, so no such program is there.
+- A `merge` that makes a list entry with only its keys is not a push: its payload has no
+  configuration leaf.
 - The hub gives only the first error of the full check as a warning
   ([owner-load-design.md](owner-load-design.md), "Remaining work").
 - A value that an operator set at the CLI while the program had no connection comes with the
