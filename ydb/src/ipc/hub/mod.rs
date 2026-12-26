@@ -758,7 +758,7 @@ impl Hub {
         self.txn_peer_closed(&mut out, conn, now);
         let owner_regs = self.owner_regs.remove_peer(&peer);
         let groups: Vec<String> = owner_regs.iter().filter_map(|c| c.group.clone()).collect();
-        let started = self.leaves(&peer, groups.into_iter());
+        let started = self.leave_groups(&peer, groups.into_iter());
         self.went_away(name.as_deref().unwrap_or_default(), &owner_regs);
         self.released(&mut out, owner_regs, now);
         self.tell_owners(&mut out, started, now);

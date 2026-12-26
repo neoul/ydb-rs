@@ -295,7 +295,7 @@ impl Type {
                 return match (&self.target, &self.path) {
                     // the app-tag of the other leaf is not that of this one
                     (Some(t), _) => t.check(v, env).map_err(|e| TypeError::from(e.message)),
-                    (None, Some(_)) => env.leafref(self, v).map_err(TypeError::from),
+                    (None, Some(_)) => env.check_leafref(self, v).map_err(TypeError::from),
                     (None, None) => Ok(()),
                 };
             }
@@ -307,7 +307,7 @@ impl Type {
                     };
                 }
                 return env
-                    .identity(v, &self.bases, &self.module)
+                    .check_identity(v, &self.bases, &self.module)
                     .map_err(TypeError::from);
             }
             _ => {}
@@ -506,19 +506,19 @@ fn base64_len(v: &str) -> Option<u64> {
 /// Checks that need the schema.
 pub trait TypeEnv {
     /// `value` is an identity derived from every one of `bases`.
-    fn identity(&self, value: &str, bases: &[QName], module: &str) -> Result<(), String>;
+    fn check_identity(&self, value: &str, bases: &[QName], module: &str) -> Result<(), String>;
     /// `value` is valid for the leaf that the `path` of the leafref type `ty` points to.
-    fn leafref(&self, ty: &Type, value: &str) -> Result<(), String>;
+    fn check_leafref(&self, ty: &Type, value: &str) -> Result<(), String>;
 }
 
 /// No schema: identityref and leafref values are accepted.
 pub struct NoEnv;
 
 impl TypeEnv for NoEnv {
-    fn identity(&self, _: &str, _: &[QName], _: &str) -> Result<(), String> {
+    fn check_identity(&self, _: &str, _: &[QName], _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn leafref(&self, _: &Type, _: &str) -> Result<(), String> {
+    fn check_leafref(&self, _: &Type, _: &str) -> Result<(), String> {
         Ok(())
     }
 }

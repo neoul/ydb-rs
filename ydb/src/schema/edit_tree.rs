@@ -123,7 +123,7 @@ impl SchemaSet {
                         match operation(m)? {
                             Some(op) => {
                                 refuse_below(under, Some(op), &p)?;
-                                only_operation(m, &p)?;
+                                refuse_other_annotations(m, &p)?;
                                 let vp = p.join(Seg::Keys(vec![(".".into(), text.to_owned())]));
                                 points.push(point(op, &vp, Some(v.clone())));
                             }
@@ -145,7 +145,7 @@ impl SchemaSet {
                 SKind::Leaf { .. } => match operation(beside)? {
                     Some(op) => {
                         refuse_below(under, Some(op), &p)?;
-                        only_operation(beside, &p)?;
+                        refuse_other_annotations(beside, &p)?;
                         if keys.contains(name) {
                             return Err(Error::InvalidValue(format!(
                                 "{}: `operation` on a key of a list entry",
@@ -273,7 +273,7 @@ fn operation(meta: Option<&Node>) -> Result<Option<EditOp>> {
 
 /// A point on a leaf or a leaf-list value has a scalar payload, which cannot carry
 /// other annotations.
-fn only_operation(meta: Option<&Node>, at: &Path) -> Result<()> {
+fn refuse_other_annotations(meta: Option<&Node>, at: &Path) -> Result<()> {
     match meta.and_then(without_operation) {
         Some(_) => Err(Error::InvalidValue(format!(
             "{}: an annotation beside `operation` on a leaf or leaf-list value is not supported",

@@ -54,7 +54,7 @@ impl Schemas {
         // The setting `validate`, if it is there, is for each write. Without it, the state
         // can break a constraint (docs/write-rule-design.md).
         Ok(match level {
-            None => store.state_free(),
+            None => store.state_unchecked(),
             Some(_) => store,
         })
     }

@@ -404,7 +404,7 @@ impl Subsetter<'_> {
             out.extend(
                 texts
                     .into_iter()
-                    .filter(|t| env.identity(t, &ty.bases, &ty.module).is_ok()),
+                    .filter(|t| env.check_identity(t, &ty.bases, &ty.module).is_ok()),
             );
         }
         out.sort();

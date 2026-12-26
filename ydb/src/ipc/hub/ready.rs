@@ -106,7 +106,7 @@ impl Hub {
 
     /// The registration `ended` of `peer` ended. The paths of the list that never got a
     /// load are closed again, if no other registration of the group has them.
-    pub(super) fn still_expected(&mut self, peer: &str, ended: &owner_regs::OwnerReg) {
+    pub(super) fn expect_again(&mut self, peer: &str, ended: &owner_regs::OwnerReg) {
         let group = self.program_name(peer, ended);
         let other = |e: &Expected| {
             let mut all = self.owner_regs.all();

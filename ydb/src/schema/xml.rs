@@ -717,7 +717,7 @@ impl SchemaSet {
                         m.xd_children(&e.children, &m.roots, at, cx)
                     }
                     None => {
-                        self.xd_text_free(e, at)?;
+                        self.xd_no_text(e, at)?;
                         let mut n = self.xd_children(&e.children, &s.children, at, cx)?;
                         if let Some(m) = self.xd_meta(e, at, cx)? {
                             n.insert("@".to_owned(), m);
@@ -768,7 +768,7 @@ impl SchemaSet {
         }
     }
 
-    fn xd_text_free(&self, e: &Elem, at: &Path) -> Result<()> {
+    fn xd_no_text(&self, e: &Elem, at: &Path) -> Result<()> {
         if !e.text.trim().is_empty() {
             return xml_err(format!(
                 "{at}: text in `{}`, which has subelements",
@@ -779,7 +779,7 @@ impl SchemaSet {
     }
 
     fn xd_entry(&self, e: &Elem, l: &SNode, at: &Path, cx: Xd<'_>) -> Result<Node> {
-        self.xd_text_free(e, at)?;
+        self.xd_no_text(e, at)?;
         // Mount points below an entry are found by the entry's concrete path,
         // which its key elements give.
         let mut entry_at = at.clone();

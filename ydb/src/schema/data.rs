@@ -72,7 +72,7 @@ pub(super) struct Env<'a> {
 }
 
 impl TypeEnv for Env<'_> {
-    fn identity(
+    fn check_identity(
         &self,
         value: &str,
         bases: &[QName],
@@ -93,7 +93,7 @@ impl TypeEnv for Env<'_> {
         Ok(())
     }
 
-    fn leafref(&self, lr: &Type, value: &str) -> std::result::Result<(), String> {
+    fn check_leafref(&self, lr: &Type, value: &str) -> std::result::Result<(), String> {
         // A lenient schema can have a circular chain of leafrefs, also through a union.
         // Such a chain has no type at its end, so the value is accepted.
         let _step = match LeafrefStep::begin() {
@@ -353,7 +353,7 @@ impl SchemaSet {
                         .tag(),
                     );
                 }
-                self.entry_names(n, s, keys, path)?;
+                self.check_entry_names(n, s, keys, path)?;
                 let entries: Vec<&mut Node> = match &mut n.value {
                     Value::Seq(q) => q.iter_mut().collect(),
                     Value::Map(m) => m.values_mut().collect(),
@@ -414,7 +414,13 @@ impl SchemaSet {
 
     /// A list as a mapping: the name of each entry is the value of the key of the list. So
     /// it has the type of the key leaf, and a key leaf in the entry has the same value.
-    fn entry_names(&self, n: &Node, list: &SNode, keys: &[String], path: &Path) -> Result<()> {
+    fn check_entry_names(
+        &self,
+        n: &Node,
+        list: &SNode,
+        keys: &[String],
+        path: &Path,
+    ) -> Result<()> {
         let [key] = keys else {
             return Ok(());
         };

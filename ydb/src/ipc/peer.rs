@@ -1220,7 +1220,7 @@ impl Peer {
             sent &= self.register_again(c);
         }
         if sent {
-            self.restored();
+            self.finish_restore();
         }
         sent
     }
@@ -1270,7 +1270,7 @@ impl Peer {
     }
 
     /// Tell the program when no request of the restore waits.
-    fn restored(&mut self) {
+    fn finish_restore(&mut self) {
         let waits = |p: &Pending| matches!(p.note, Note::Restore(_));
         if self.link == Link::Restoring && !self.pending.values().any(waits) {
             self.link = Link::Up;
@@ -1289,7 +1289,7 @@ impl Peer {
         if let Err((code, message)) = result {
             self.restore_failed(part, code.as_str().to_owned(), message);
         }
-        self.restored();
+        self.finish_restore();
     }
 
     /// The hub accepted a request: keep the record of a registration.
@@ -1503,7 +1503,7 @@ impl Peer {
                     Incoming::Stale { reg, path }
                 }
                 Notice::Synced => {
-                    self.local.synced(reg);
+                    self.local.mark_synced(reg);
                     if self.copy_only(reg) {
                         // the copy is complete: the program gets the reply now
                         self.inbox.extend(self.copying.remove(&reg));
@@ -1652,7 +1652,7 @@ impl Peer {
                         warnings: warnings.into_iter().map(ErrorEntry::from).collect(),
                         result: answer(p.kind, reply),
                     };
-                    if self.copy_only(id) && !self.local.complete(id) {
+                    if self.copy_only(id) && !self.local.is_synced(id) {
                         self.copying.insert(id, i);
                         return;
                     }
@@ -2005,7 +2005,7 @@ impl Peer {
         let (reg, _) = self.ask(request)?;
         // the local data is complete when the function returns
         let end = Instant::now() + REPLY_TIMEOUT;
-        while local && !self.local.complete(reg) && self.link == Link::Up {
+        while local && !self.local.is_synced(reg) && self.link == Link::Up {
             let now = Instant::now();
             if now >= end || self.pump(now + Duration::from_millis(200)).is_err() {
                 break;

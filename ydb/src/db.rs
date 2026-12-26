@@ -816,13 +816,15 @@ impl Ydb {
             targets.retain(|p| self.root.at_path(p).is_none());
             return Ok(targets);
         }
-        targets.iter().try_for_each(|p| self.keeps_value(p, node))?;
+        targets
+            .iter()
+            .try_for_each(|p| self.check_value_kept(p, node))?;
         Ok(targets)
     }
 
     /// The value of an entry of a leaf-list is its name. So a write cannot change it in the
     /// configuration (RFC 7950 §7.7.9, docs/leaf-list-design.md).
-    fn keeps_value(&self, p: &Path, node: &Node) -> Result<()> {
+    fn check_value_kept(&self, p: &Path, node: &Node) -> Result<()> {
         let Some((last, above)) = p.segments().split_last() else {
             return Ok(());
         };

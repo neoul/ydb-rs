@@ -660,7 +660,7 @@ impl Node {
                     .iter()
                     .map(|i| i.meta.as_deref().map_or_else(Node::null, object))
                     .collect();
-                while out.last().is_some_and(|n| n.meta_free_null()) {
+                while out.last().is_some_and(|n| n.is_null_scalar()) {
                     out.pop();
                 }
                 (!out.is_empty()).then(|| Node {
@@ -738,7 +738,7 @@ impl Node {
     }
 
     /// A null scalar (the placeholder of an entry without annotations).
-    fn meta_free_null(&self) -> bool {
+    fn is_null_scalar(&self) -> bool {
         matches!(&self.value, Value::Scalar(s) if s.is_empty())
     }
 

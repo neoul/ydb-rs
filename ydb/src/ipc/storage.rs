@@ -317,7 +317,7 @@ fn replace(file: &FilePath, text: &str) -> io::Result<()> {
 }
 
 /// A peer with the registration of a storage peer of `datastore`.
-fn connected(addr: &str, options: &PeerOptions, datastore: &str) -> Result<Peer> {
+fn connect_and_register(addr: &str, options: &PeerOptions, datastore: &str) -> Result<Peer> {
     let mut peer = Peer::connect(addr, options.clone())?;
     let registration = Registration {
         local: false,
@@ -367,7 +367,7 @@ impl Storage {
             reconnect: true,
             ..options
         };
-        let peer = connected(addr, &options, datastore)?;
+        let peer = connect_and_register(addr, &options, datastore)?;
         let mut all = peer.datastores().iter();
         let schema = all.any(|d| d.name == datastore && d.schema.is_some());
         Ok(Storage {
@@ -432,7 +432,7 @@ impl Storage {
         if self.connect.is_none_or(|t| t > Instant::now()) {
             return Ok(());
         }
-        match connected(&self.addr, &self.options, &self.datastore) {
+        match connect_and_register(&self.addr, &self.options, &self.datastore) {
             Ok(peer) => (self.peer, self.connect) = (peer, None),
             Err(e) if temporary(&e) || matches!(e, Error::Io(_)) => {
                 self.connect = Some(Instant::now() + AGAIN);

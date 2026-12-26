@@ -252,7 +252,7 @@ pub(crate) struct TreeStore {
     no_state: bool,
     /// The full check does not cover the state: the default of a datastore
     /// (docs/write-rule-design.md, RFC 8342 §5.3).
-    state_free: bool,
+    state_unchecked: bool,
     /// Add the default values to the messages of `call` and `event`
     /// (`message_defaults=add`).
     add_defaults: bool,
@@ -374,7 +374,7 @@ impl TreeStore {
             checks: Checks::None,
             full: None,
             no_state: false,
-            state_free: false,
+            state_unchecked: false,
             add_defaults: false,
             stamped: 0,
             version: 0,
@@ -562,11 +562,11 @@ impl TreeStore {
             || (*kind == EditKind::Replace && there)
         {
             if *kind != EditKind::Replace {
-                self.keeps_keys(path)?;
+                self.refuse_key_leaf(path)?;
             }
             for top in &before.own {
                 // a key leaf stays with its entry, which has data of another owner
-                if self.keeps_keys(top).is_err() {
+                if self.refuse_key_leaf(top).is_err() {
                     continue;
                 }
                 self.delete(top)?;
@@ -729,7 +729,7 @@ impl TreeStore {
                 || (*kind == EditKind::Replace && there && !value_there())
             {
                 if *kind != EditKind::Replace {
-                    self.keeps_keys(path)?;
+                    self.refuse_key_leaf(path)?;
                 }
                 self.delete(path)?;
                 done.push(Done {
@@ -774,7 +774,7 @@ impl TreeStore {
             checks: Checks::None,
             full: None,
             no_state: false,
-            state_free: false,
+            state_unchecked: false,
             add_defaults: false,
             stamped: 0,
             version: 0,
@@ -855,12 +855,12 @@ impl TreeStore {
     }
 
     /// The full check does not cover the state.
-    pub(crate) fn state_free(mut self) -> TreeStore {
-        self.state_free = true;
+    pub(crate) fn state_unchecked(mut self) -> TreeStore {
+        self.state_unchecked = true;
         self
     }
 
-    /// The first problem that the full check finds. With `state_free`, a problem at a
+    /// The first problem that the full check finds. With `state_unchecked`, a problem at a
     /// state node is no problem.
     fn first_issue(&self) -> Option<crate::schema::Issue> {
         let state = |issue: &crate::schema::Issue| {
@@ -868,7 +868,7 @@ impl TreeStore {
             let part = path
                 .zip(self.db.schema())
                 .map(|(p, s)| super::config::part(s, &p));
-            self.state_free && part == Some(super::config::Part::State)
+            self.state_unchecked && part == Some(super::config::Part::State)
         };
         self.db.validate().into_iter().find(|i| !state(i))
     }
@@ -889,7 +889,7 @@ impl TreeStore {
     }
 
     /// A key leaf goes only with its entry (RFC 7950 §8.1).
-    fn keeps_keys(&self, path: &[String]) -> Result<(), EditError> {
+    fn refuse_key_leaf(&self, path: &[String]) -> Result<(), EditError> {
         let (Some(schema), Ok(p)) = (self.db.schema(), Path::parse(&to_string(path))) else {
             return Ok(());
         };
@@ -963,7 +963,11 @@ impl TreeStore {
     }
 
     /// After the entries: the deletes of §8.2, then every constraint.
-    fn check_all(&mut self, before: Option<&Node>, done: &mut Vec<Done>) -> Result<(), EditError> {
+    fn settle_and_check(
+        &mut self,
+        before: Option<&Node>,
+        done: &mut Vec<Done>,
+    ) -> Result<(), EditError> {
         if let Some(before) = before {
             let gone = settle(&mut self.db, before).map_err(refusal)?;
             for p in gone {
@@ -1016,7 +1020,7 @@ impl Backend for TreeStore {
         let mut r = self.apply(entries, notes, guard, before_edit);
         if full {
             r = r.and_then(|mut done| {
-                self.check_all(copy.as_ref(), &mut done)?;
+                self.settle_and_check(copy.as_ref(), &mut done)?;
                 Ok(done)
             });
         }
@@ -1043,7 +1047,7 @@ impl Backend for TreeStore {
         let mut r = self.apply(entries, None, None, before);
         if matches!(self.checks, Checks::Full { .. }) {
             r = r.and_then(|mut done| {
-                self.check_all(settles.then_some(&root), &mut done)?;
+                self.settle_and_check(settles.then_some(&root), &mut done)?;
                 Ok(done)
             });
         }

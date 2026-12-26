@@ -120,14 +120,14 @@ impl Hub {
         let mut load = false;
         let mut texts = None;
         if let Some(mut owner_reg) = owner_reg {
-            owner_reg.waits = self.joins(group.as_deref(), peer);
+            owner_reg.waits = self.join_group(group.as_deref(), peer);
             load = !owner_reg.waits;
             texts = Some(owner_reg.texts.clone());
             let told = match self.add_owner(owner_reg) {
                 Ok(told) => told,
                 Err(e) => {
                     // the peer is in the group only with a registration
-                    let told = self.leaves(peer, group.into_iter());
+                    let told = self.leave_groups(peer, group.into_iter());
                     self.tell_owners(out, told, now);
                     return self.reply(out, conn, Some(id), Err(e), now);
                 }
@@ -284,7 +284,7 @@ impl Hub {
         match self.owner_regs.registered(peer, reg).cloned() {
             Some(ended) => {
                 let told = self.end_owner(out, peer, reg, now)?;
-                self.still_expected(peer, &ended);
+                self.expect_again(peer, &ended);
                 Ok(told)
             }
             None if subscribed => Ok(Vec::new()),

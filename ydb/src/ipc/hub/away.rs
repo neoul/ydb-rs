@@ -44,7 +44,7 @@ impl Hub {
     /// `f` gives the data `given`. If the same program has a lost path with data in it, the
     /// path is of `f` now. Without data there, another registration of the program can
     /// still come.
-    pub(super) fn gives_away(&mut self, f: &load::Giver, given: &crate::Node) {
+    pub(super) fn came_back_with_data(&mut self, f: &load::Giver, given: &crate::Node) {
         let name = self.dir.get(&f.peer).map(|r| r.name.as_str());
         let reg = self.owner_regs.registered(&f.peer, f.reg);
         let group = reg.and_then(|r| r.group.as_deref());

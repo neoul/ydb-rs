@@ -235,7 +235,7 @@ fn list_value(items: &[String]) -> Value {
 }
 
 /// A peer name: not empty, not long, no control characters.
-pub(crate) fn valid_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("`name` is empty".into());
     }
@@ -250,7 +250,7 @@ pub(crate) fn valid_name(name: &str) -> Result<(), String> {
 
 fn hello_from(v: &Value) -> Result<Hello, String> {
     let name = text(v, "name")?.to_owned();
-    valid_name(&name)?;
+    check_name(&name)?;
     let codecs = strings(v, "codecs")?;
     if codecs.is_empty() {
         return Err("`codecs` is empty".into());

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 
-use super::session::valid_name;
+use super::session::check_name;
 use super::transport::Remote;
 use super::wire::Value;
 
@@ -83,7 +83,7 @@ impl Directory {
         lease_ms: u64,
         remote: Remote,
     ) -> Result<String, String> {
-        valid_name(name)?;
+        check_name(name)?;
         // Four hex digits are enough to tell a few peers of one name apart;
         // a clash makes the suffix longer.
         let mut digits = 4;

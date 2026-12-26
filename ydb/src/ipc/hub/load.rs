@@ -391,7 +391,7 @@ impl Hub {
             let merged = given.edit_owned(&all, None, false);
             merged.map_err(write::refused)?;
         }
-        self.gives_away(f, given.tree());
+        self.came_back_with_data(f, given.tree());
         // the data of another registration stays, also of a lost owner
         let lost = self.away_paths(&f.datastore);
         let zones = self

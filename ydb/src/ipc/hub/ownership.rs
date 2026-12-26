@@ -47,7 +47,7 @@ impl Hub {
     /// `peer` makes an owner registration with `group`. True if the registration waits: the
     /// group has an active peer, and it is not `peer` (docs/write-rule-design.md). A peer
     /// without a group is a group of its own.
-    pub(super) fn joins(&mut self, group: Option<&str>, peer: &str) -> bool {
+    pub(super) fn join_group(&mut self, group: Option<&str>, peer: &str) -> bool {
         let Some(group) = group else {
             return false;
         };
@@ -62,7 +62,11 @@ impl Hub {
     /// of `peer` now loses the peer. If the peer was active, the peer of the group that came
     /// first of the others is active: all its registrations of the group start. The answer
     /// has these registrations, for [`Hub::tell_owners`].
-    pub(super) fn leaves(&mut self, peer: &str, groups: impl Iterator<Item = String>) -> Vec<Told> {
+    pub(super) fn leave_groups(
+        &mut self,
+        peer: &str,
+        groups: impl Iterator<Item = String>,
+    ) -> Vec<Told> {
         let mut told = Vec::new();
         for group in groups {
             let named = Some(group.as_str());
@@ -132,7 +136,7 @@ impl Hub {
     ) -> Result<Vec<Told>, (Code, String)> {
         let none = || (Code::BadValue, format!("no registration {reg}"));
         let c = self.owner_regs.remove(peer, reg).ok_or_else(none)?;
-        let told = self.leaves(peer, c.group.iter().cloned());
+        let told = self.leave_groups(peer, c.group.iter().cloned());
         self.released(out, vec![c], now);
         Ok(told)
     }
