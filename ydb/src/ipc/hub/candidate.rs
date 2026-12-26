@@ -69,7 +69,7 @@ impl Hub {
         self.no_txn_for(candidate)?;
         // The target changed after the first change of the candidate: the commit would
         // put the old values back (docs/owner-edit-design.md).
-        let based = self.dirty.get(candidate);
+        let based = self.candidate_base.get(candidate);
         if based.is_some_and(|v| *v != self.stores[&target].version()) {
             let m = format!(
                 "`{target}` changed after the first change of `{candidate}`. Send `discard`, \
@@ -97,7 +97,7 @@ impl Hub {
 
     /// The target has the content of `candidate`.
     pub(super) fn committed(&mut self, out: &mut Vec<Out>, candidate: &str, now: Instant) {
-        self.dirty.remove(candidate);
+        self.candidate_base.remove(candidate);
         // the checks of the target can remove data (RFC 7950 §8.2)
         self.drop_changes(out, candidate, now);
     }
@@ -113,7 +113,7 @@ impl Hub {
         self.unlocked_for(peer, candidate)?;
         // the candidate and its target
         self.no_txn_for(candidate)?;
-        self.dirty.remove(candidate);
+        self.candidate_base.remove(candidate);
         self.drop_changes(out, candidate, now);
         Ok(())
     }
@@ -133,7 +133,7 @@ impl Hub {
         let Some(target) = self.target(datastore) else {
             return;
         };
-        self.dirty.remove(datastore);
+        self.candidate_base.remove(datastore);
         let list = self.difference(&target, datastore);
         if list.is_empty() {
             return;
@@ -149,7 +149,7 @@ impl Hub {
     /// The candidate of `datastore` that follows it now: it has no changes.
     pub(super) fn follower(&self, datastore: &str) -> Option<String> {
         let candidate = self.candidate_for(datastore)?;
-        (!self.dirty.contains_key(&candidate)).then_some(candidate)
+        (!self.candidate_base.contains_key(&candidate)).then_some(candidate)
     }
 
     /// After an edit of `datastore`: a candidate with changes keeps them. A candidate
@@ -165,7 +165,9 @@ impl Hub {
         if let Some(target) = self.target(datastore) {
             // the candidate keeps the version of its target from its first change
             let version = self.stores[&target].version();
-            self.dirty.entry(datastore.to_owned()).or_insert(version);
+            self.candidate_base
+                .entry(datastore.to_owned())
+                .or_insert(version);
             return;
         }
         let Some(candidate) = self.follower(datastore) else {

@@ -10,6 +10,7 @@ mod candidate;
 mod canon;
 mod config;
 mod delivery;
+mod facts;
 mod io;
 mod library;
 pub(crate) mod load;
@@ -152,7 +153,7 @@ pub(crate) struct Hub {
     reqs: Requests,
     /// The candidates that have changes which are not committed, each with the version
     /// that its target had at the first of them (docs/owner-edit-design.md).
-    dirty: HashMap<String, u64>,
+    candidate_base: HashMap<String, u64>,
     /// Makes the versions of this run different from those of each other run.
     run: String,
     /// The YANG library of the schemas (docs/yang-library-design.md).
@@ -166,6 +167,11 @@ pub(crate) struct Hub {
     refreshes: refresh::Refreshes,
     /// The loads that an owner did not answer yet (docs/owner-load-design.md).
     loads: load::Loads,
+    /// The `apply` requests that tell an owner a change that the datastore has.
+    facts: facts::Facts,
+    /// The id of the last request that the hub sent to a peer. The requests of the
+    /// transactions, the loads, the refreshes and the facts have one sequence.
+    last_request: u64,
     /// The paths of the owners that are lost (docs/owner-load-design.md).
     away: Vec<away::Away>,
     /// The changes that the owners examine and apply now (docs/transaction-design.md).
@@ -299,12 +305,14 @@ impl Hub {
             stores,
             locks: HashMap::new(),
             reqs: Requests::default(),
-            dirty: HashMap::new(),
+            candidate_base: HashMap::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
             groups: HashMap::new(),
             lazy: false,
             refreshes: refresh::Refreshes::default(),
             loads: load::Loads::default(),
+            facts: facts::Facts::default(),
+            last_request: 0,
             away: Vec::new(),
             txns: txn::Txns::default(),
             start: ready::Start::default(),
@@ -755,6 +763,7 @@ impl Hub {
         }
         self.refresh_peer_closed(&mut out, conn, &peer, now);
         self.load_peer_closed(conn);
+        self.fact_peer_closed(conn);
         self.txn_peer_closed(&mut out, conn, now);
         let owner_regs = self.owner_regs.remove_peer(&peer);
         let groups: Vec<String> = owner_regs.iter().filter_map(|c| c.group.clone()).collect();
@@ -780,6 +789,7 @@ impl Hub {
         }
         self.refresh_tick(&mut out, now);
         self.load_tick(&mut out, now);
+        self.fact_tick(&mut out, now);
         self.ready_tick(&mut out, now);
         self.txn_tick(&mut out, now);
         let heartbeat = Duration::from_millis(self.cfg.heartbeat_ms);
@@ -831,6 +841,12 @@ impl Hub {
         out
     }
 
+    /// The id of the next request that the hub sends to a peer.
+    fn next_request_id(&mut self) -> u64 {
+        self.last_request += 1;
+        self.last_request
+    }
+
     /// How long the caller may sleep before the next [`Hub::tick`] matters.
     pub(crate) fn next_tick(&self, now: Instant) -> Duration {
         let mut wait = Duration::from_millis(500);
@@ -839,6 +855,7 @@ impl Hub {
             .into_iter()
             .chain(self.refreshes.deadlines())
             .chain(self.loads.deadlines())
+            .chain(self.facts.deadlines())
             .chain(self.start.deadline())
             .chain(self.txns.deadlines())
         {

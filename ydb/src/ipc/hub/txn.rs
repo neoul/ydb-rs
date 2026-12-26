@@ -121,7 +121,7 @@ pub(super) struct Txns {
     /// The pushes that came during the change of a datastore: the datastore, the peer and
     /// the path of each entry. The hub asks for their data when the change ends
     /// (docs/owner-edit-design.md).
-    pushed: Vec<(String, String, Vec<String>)>,
+    kept_pushes: Vec<(String, String, Vec<String>)>,
 }
 
 impl Txns {
@@ -334,11 +334,9 @@ impl Hub {
         }
     }
 
-    /// Tell the owners that apply a change of `datastore` that is a fact: `peer` gave data
-    /// at the paths `touched` with a load, and the datastore has it. `old` is the tree
-    /// before the change. Each owner with a node that changed gets one `apply`. The result
-    /// has the id of each request and its connection. The answers change nothing
-    /// (docs/owner-load-design.md).
+    /// Tell the other owners at the paths `touched` a change of `peer` that the datastore
+    /// has. `old` is the tree before the change. Each owner with a node that changed gets
+    /// one `apply`. The answers change nothing (the module `facts`).
     pub(super) fn tell_fact(
         &mut self,
         out: &mut Vec<Out>,
@@ -347,7 +345,7 @@ impl Hub {
         old: &Node,
         touched: &[Vec<String>],
         now: Instant,
-    ) -> Vec<(u64, u64)> {
+    ) {
         let mut regs: Vec<&owner_regs::OwnerReg> = Vec::new();
         for p in touched {
             for c in self.owner_regs.takers(datastore, p) {
@@ -383,20 +381,19 @@ impl Hub {
             };
             requests.push(k);
         }
-        let mut sent = Vec::new();
+        let end = now + Duration::from_millis(self.cfg.txn_timeout_ms);
         for k in requests {
-            let id = self.refreshes.next_id();
+            let id = self.next_request_id();
             let (hub, ms) = (&self.cfg.hub_id, self.cfg.txn_timeout_ms);
             let m = request(id, hub, Stage::Apply, &k, datastore, ms);
             if m.to_bytes().len() > self.frame_limit(k.conn) {
                 let reg = k.reg;
-                log::warn!("ydb hub: the change of a load is too large for registration {reg}");
+                log::warn!("ydb hub: a change is too large for registration {reg}");
                 continue;
             }
             self.send(out, k.conn, &m, now);
-            sent.push((id, k.conn));
+            self.facts.add(id, k.conn, end);
         }
-        sent
     }
 
     /// Start the transaction of `list`, which `peer` asks for. [`Started::Yes`]: the owners
@@ -546,7 +543,7 @@ impl Hub {
         stage: Stage,
         now: Instant,
     ) {
-        let id = self.refreshes.next_id();
+        let id = self.next_request_id();
         let left = t.deadline.saturating_duration_since(now).as_millis();
         let left = u64::try_from(left).unwrap_or(u64::MAX).max(1);
         let k = &t.takers[i];
@@ -569,7 +566,7 @@ impl Hub {
                     let open = |k: &Taker| !k.asked && !k.gone;
                     let next = t.takers.iter().filter(|k| open(k)).map(|k| k.key);
                     let Some(key) = next.max() else {
-                        return self.txn_finish(out, datastore, t, now);
+                        return self.txn_write(out, datastore, t, now);
                     };
                     t.steps += 1;
                     for i in 0..t.takers.len() {
@@ -585,7 +582,7 @@ impl Hub {
                     let open = |k: &Taker| k.applied && !k.gone;
                     let next = t.takers.iter().filter(|k| open(k)).map(|k| k.step);
                     let Some(step) = next.max() else {
-                        return self.txn_end(out, t, now);
+                        return self.txn_end_failed(out, t, now);
                     };
                     for i in 0..t.takers.len() {
                         let k = &mut t.takers[i];
@@ -600,7 +597,7 @@ impl Hub {
     }
 
     /// Each owner answered `ok`: the datastore gets the change.
-    fn txn_finish(&mut self, out: &mut Vec<Out>, datastore: &str, mut t: Txn, now: Instant) {
+    fn txn_write(&mut self, out: &mut Vec<Out>, datastore: &str, mut t: Txn, now: Instant) {
         let before = matches!(t.after, After::Edit { before: true, .. });
         // the state below a path of the change stays with its owner
         let writer = match t.after {
@@ -621,7 +618,7 @@ impl Hub {
                     After::Edit { .. } => {}
                     After::Commit { candidate } => self.committed(out, candidate, now),
                 }
-                self.txn_answer(out, &t, Ok(()), now);
+                self.txn_close(out, &t, Ok(()), now);
             }
             // the store refuses now: each owner takes its change back
             Err(f) => self.txn_fail(out, datastore, t, f, now),
@@ -656,30 +653,30 @@ impl Hub {
     }
 
     /// The end of a transaction that failed: the client gets the first error.
-    fn txn_end(&mut self, out: &mut Vec<Out>, mut t: Txn, now: Instant) {
+    fn txn_end_failed(&mut self, out: &mut Vec<Out>, mut t: Txn, now: Instant) {
         let lost = || (Code::Timeout, "an owner did not answer in time".to_owned()).into();
         let error: Fault = t.error.take().unwrap_or_else(lost);
-        self.txn_answer(out, &t, Err(error), now);
+        self.txn_close(out, &t, Err(error), now);
     }
 
     /// The transaction `t` ended: answer its client, and ask for the data of the pushes
     /// that came during it.
-    fn txn_answer(&mut self, out: &mut Vec<Out>, t: &Txn, r: Result<(), Fault>, now: Instant) {
+    fn txn_close(&mut self, out: &mut Vec<Out>, t: &Txn, r: Result<(), Fault>, now: Instant) {
         // the client can be gone: the transaction does not stop for that
         if self.conns.contains_key(&t.client.conn) {
             self.reply(out, t.client.conn, t.client.id, r.map(|_| None), now);
         }
-        let all = std::mem::take(&mut self.txns.pushed);
+        let all = std::mem::take(&mut self.txns.kept_pushes);
         let (ended, other) = all.into_iter().partition(|p| p.0 == t.datastore);
-        self.txns.pushed = other;
+        self.txns.kept_pushes = other;
         for (datastore, peer, path) in ended {
-            self.ask_pushed(out, &datastore, &peer, path, now);
+            self.refresh_pushed(out, &datastore, &peer, path, now);
         }
     }
 
     /// A push of `peer` at `paths` came while the owners apply a change that stops a
     /// change of `datastore`. Keep the paths for the end of that change.
-    pub(super) fn txn_pushed(
+    pub(super) fn keep_push(
         &mut self,
         datastore: &str,
         peer: &str,
@@ -693,8 +690,8 @@ impl Hub {
         };
         for path in paths {
             let entry = (busy.clone(), peer.to_owned(), path);
-            if !self.txns.pushed.contains(&entry) {
-                self.txns.pushed.push(entry);
+            if !self.txns.kept_pushes.contains(&entry) {
+                self.txns.kept_pushes.push(entry);
             }
         }
     }
@@ -751,7 +748,7 @@ impl Hub {
             };
             if t.stage == Stage::Revert {
                 self.txn_cancel(out, &mut t, now);
-                self.txn_end(out, t, now);
+                self.txn_end_failed(out, t, now);
             } else {
                 let m = "an owner did not answer in time".to_owned();
                 self.txn_fail(out, &datastore, t, (Code::Timeout, m).into(), now);

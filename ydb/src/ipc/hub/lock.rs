@@ -43,7 +43,7 @@ impl Hub {
         // of a lock must not see that change (RFC 6241 §7.5).
         self.no_txn_for(datastore)?;
         // RFC 6241 §7.5: not a candidate with changes
-        if self.dirty.contains_key(datastore) && self.holder(datastore)?.is_none() {
+        if self.candidate_base.contains_key(datastore) && self.holder(datastore)?.is_none() {
             let m = format!("`{datastore}` has changes that are not committed");
             return Err((Code::LockDenied, m).into());
         }

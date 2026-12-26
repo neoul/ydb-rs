@@ -324,7 +324,7 @@ fn an_owner_has_the_fields_for_its_state_and_for_the_changes_in_one_datastore() 
 const EACH_OPER: &str = "/ifs/if[name=*]/oper";
 
 /// An owner registration with `on_lost` and `refresh_ms`.
-fn state_owner(
+fn owners_only_node(
     path: &str,
     more: &[&str],
     on_lost: &[LostMark],
@@ -393,7 +393,11 @@ fn the_owner_with_the_most_exact_path_writes_a_state_node() {
 fn one_owner_registration_has_state_at_more_than_one_path() {
     let (mut s, ui) = with_entries();
     let (ifd, _) = s.join("ifd");
-    s.ask(ifd, Some(1), state_owner("/stats", &[EACH_OPER], &[], None));
+    s.ask(
+        ifd,
+        Some(1),
+        owners_only_node("/stats", &[EACH_OPER], &[], None),
+    );
     s.ack_ok(ifd, 1);
     assert_eq!(s.rule_merge(ifd, "main", "/stats/up", "1"), None);
     assert_eq!(
@@ -432,7 +436,7 @@ fn stale(s: &Sim) -> Vec<String> {
 fn on_lost_is_for_each_state_node_that_a_pattern_of_the_owner_matches() {
     let (mut s, ui) = with_entries();
     let (ifd, _) = s.join("ifd");
-    s.ask(ifd, Some(1), state_owner(EACH_OPER, &[], &[], None));
+    s.ask(ifd, Some(1), owners_only_node(EACH_OPER, &[], &[], None));
     s.ack_ok(ifd, 1);
     assert_eq!(
         s.rule_merge(ifd, "main", "/ifs/if[name=e0]/oper", "up"),
@@ -450,7 +454,7 @@ fn on_lost_is_for_each_state_node_that_a_pattern_of_the_owner_matches() {
     );
     // with `remove`, the state nodes go away and the configuration stays
     let (again, _) = s.join("ifd");
-    let remove = state_owner(EACH_OPER, &[], &[LostMark::Remove], None);
+    let remove = owners_only_node(EACH_OPER, &[], &[LostMark::Remove], None);
     s.ask(again, Some(1), remove);
     s.ack_ok(again, 1);
     assert_eq!(
@@ -468,7 +472,7 @@ fn on_lost_is_for_each_state_node_that_a_pattern_of_the_owner_matches() {
     s.ask(
         kept,
         Some(1),
-        state_owner(EACH_OPER, &[], &[LostMark::Keep], None),
+        owners_only_node(EACH_OPER, &[], &[LostMark::Keep], None),
     );
     s.ack_ok(kept, 1);
     assert_eq!(
@@ -487,7 +491,11 @@ fn on_lost_is_for_each_state_node_that_a_pattern_of_the_owner_matches() {
 fn a_get_asks_an_owner_with_a_pattern_for_fresh_data() {
     let (mut s, ui) = with_entries();
     let (ifd, _) = s.join("ifd");
-    s.ask(ifd, Some(1), state_owner(EACH_OPER, &[], &[], Some(1000)));
+    s.ask(
+        ifd,
+        Some(1),
+        owners_only_node(EACH_OPER, &[], &[], Some(1000)),
+    );
     s.ack_ok(ifd, 1);
     let get = |path: &str| Operation::Get {
         datastore: "main".into(),
@@ -508,7 +516,7 @@ fn a_get_asks_an_owner_with_a_pattern_for_fresh_data() {
     );
     // a `refresh_ms` of 0 is refused, with a pattern too
     let (bad, _) = s.join("bad");
-    let mut op = state_owner("/stats/*", &[], &[], Some(0));
+    let mut op = owners_only_node("/stats/*", &[], &[], Some(0));
     s.ask(bad, Some(1), op.clone());
     assert_eq!(s.ack_err(bad, 1), Code::BadValue);
     // a get of a configuration node asks nobody
@@ -551,7 +559,11 @@ fn without_a_schema_an_owner_with_a_pattern_gets_the_writes_at_its_nodes() {
 fn a_get_above_an_owner_with_a_pattern_asks_it_at_the_fixed_part_of_its_path() {
     let (mut s, ui) = with_entries();
     let (ifd, _) = s.join("ifd");
-    s.ask(ifd, Some(1), state_owner(EACH_OPER, &[], &[], Some(1000)));
+    s.ask(
+        ifd,
+        Some(1),
+        owners_only_node(EACH_OPER, &[], &[], Some(1000)),
+    );
     s.ack_ok(ifd, 1);
     let get = |path: &str| Operation::Get {
         datastore: "main".into(),

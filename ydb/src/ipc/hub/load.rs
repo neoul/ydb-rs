@@ -40,14 +40,11 @@ struct Flight {
 #[derive(Default)]
 pub(crate) struct Loads {
     flights: HashMap<u64, Flight>,
-    /// The `apply` requests that tell another owner the change of a load: the connection
-    /// of each and the end of its time. The answer changes nothing.
-    told: HashMap<u64, (u64, Instant)>,
 }
 
 impl Loads {
     pub(crate) fn has(&self, id: u64) -> bool {
-        self.flights.contains_key(&id) || self.told.contains_key(&id)
+        self.flights.contains_key(&id)
     }
 
     /// If the registration `reg` of the connection `conn` has a load without an answer.
@@ -58,12 +55,7 @@ impl Loads {
     }
 
     pub(crate) fn deadlines(&self) -> Vec<Instant> {
-        let told = self.told.values().map(|t| t.1);
-        self.flights
-            .values()
-            .map(|f| f.deadline)
-            .chain(told)
-            .collect()
+        self.flights.values().map(|f| f.deadline).collect()
     }
 }
 
@@ -216,7 +208,7 @@ impl Hub {
         };
         let datastore = owner_reg.datastore.clone();
         let paths = owner_reg.texts.clone();
-        let id = self.refreshes.next_id();
+        let id = self.next_request_id();
         let timeout_ms = self.cfg.txn_timeout_ms;
         let m = Message::Request {
             id: Some(id),
@@ -250,17 +242,6 @@ impl Hub {
         reply: Reply,
         now: Instant,
     ) {
-        if let Some(&(owner, _)) = self.loads.told.get(&reply.id) {
-            if owner != conn {
-                return;
-            }
-            self.loads.told.remove(&reply.id);
-            // the change is a fact: an error of the owner changes nothing
-            if let Err((code, message)) = &reply.result {
-                log::warn!("ydb hub: an owner refused the change of a load: {code:?} {message}");
-            }
-            return;
-        }
         if self.loads.flights[&reply.id].from.conn != conn {
             log::debug!("ydb hub: load {} answered by another peer", reply.id);
             return;
@@ -463,27 +444,9 @@ impl Hub {
             self.changed(out, &f.datastore, applied.replay, now);
         }
         if let Some(old) = old.filter(|_| applied.changed) {
-            self.tell_change(out, &f.peer, &f.datastore, &old, &touched, now);
+            self.tell_fact(out, &f.peer, &f.datastore, &old, &touched, now);
         }
         Ok(applied.changed && has_config)
-    }
-
-    /// Tell the other owners at the paths `touched` a change of `peer` that the datastore
-    /// has: each gets an `apply` as a fact. `old` is the tree before the change. The hub
-    /// keeps the requests until their answers come or their time is over.
-    pub(super) fn tell_change(
-        &mut self,
-        out: &mut Vec<Out>,
-        peer: &str,
-        datastore: &str,
-        old: &Node,
-        touched: &[Vec<String>],
-        now: Instant,
-    ) {
-        let end = now + Duration::from_millis(self.cfg.txn_timeout_ms);
-        for (id, conn) in self.tell_fact(out, peer, datastore, old, touched, now) {
-            self.loads.told.insert(id, (conn, end));
-        }
     }
 
     /// Refuse a change of `list` by `peer` at the path of an owner registration that did
@@ -519,19 +482,11 @@ impl Hub {
             let e = (Code::Timeout, "no answer to `get` in time".to_owned());
             self.tell_loaded(out, &f.from, Err(e.into()), now);
         }
-        let late = |(id, t): (&u64, &(u64, Instant))| (t.1 <= now).then_some((*id, t.0));
-        let late: Vec<(u64, u64)> = self.loads.told.iter().filter_map(late).collect();
-        for (id, conn) in late {
-            self.loads.told.remove(&id);
-            let c = cancel_of(id, &self.cfg.hub_id);
-            self.send(out, conn, &c, now);
-        }
     }
 
     /// The connection `conn` closed: its loads end.
     pub(super) fn load_peer_closed(&mut self, conn: u64) {
         self.loads.flights.retain(|_, f| f.from.conn != conn);
-        self.loads.told.retain(|_, t| t.0 != conn);
     }
 }
 

@@ -145,6 +145,9 @@ impl Hub {
         if to == self.cfg.hub_id && self.loads.has(reply.id) {
             return self.load_answered(out, conn, reply, now);
         }
+        if to == self.cfg.hub_id && self.facts.has(reply.id) {
+            return self.fact_answered(conn, reply);
+        }
         if to == self.cfg.hub_id && !self.txns.has(reply.id) {
             log::debug!(
                 "ydb hub: reply {} came after the end of its request",

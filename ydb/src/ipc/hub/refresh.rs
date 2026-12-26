@@ -1,5 +1,8 @@
-//! Fresh data for a `get` of a peer (docs/pull-read-design.md): the hub asks the owners whose
-//! registrations have `refresh_ms`, puts their answers into the datastore, then reads it.
+//! Fresh data from an owner: the hub sends the owner a `get` and puts the answer into the
+//! datastore. A `get` of a peer starts it for the owners whose registrations have
+//! `refresh_ms`, and the hub reads the datastore after it (docs/pull-read-design.md). A push
+//! that the hub did not take starts it for the paths of the push
+//! (docs/owner-edit-design.md).
 
 use std::collections::HashMap;
 
@@ -40,7 +43,6 @@ type Place = (String, u64, String, Vec<String>);
 /// The refreshes in flight, the `get`s that wait for them, and when each refresh ended.
 #[derive(Default)]
 pub(crate) struct Refreshes {
-    next: u64,
     flights: HashMap<u64, Flight>,
     waiting: Vec<Waiting>,
     /// When the last refresh of a place ended, and the interval of the registration.
@@ -76,12 +78,6 @@ impl Refreshes {
         for f in self.flights.values_mut().filter(of) {
             f.overtaken = true;
         }
-    }
-
-    /// The id of the next request that the hub sends to a peer.
-    pub(super) fn next_id(&mut self) -> u64 {
-        self.next += 1;
-        self.next
     }
 
     pub(crate) fn has(&self, id: u64) -> bool {
@@ -231,7 +227,7 @@ impl Hub {
     /// Ask `peer` for its data at `path` of `datastore`, where it made a push that the hub
     /// did not take. The answer goes into the datastore as that of a `get` at a read
     /// (docs/owner-edit-design.md).
-    pub(super) fn ask_pushed(
+    pub(super) fn refresh_pushed(
         &mut self,
         out: &mut Vec<Out>,
         datastore: &str,
@@ -269,7 +265,7 @@ impl Hub {
         deadline: Instant,
         now: Instant,
     ) -> u64 {
-        let id = self.refreshes.next_id();
+        let id = self.next_request_id();
         let timeout_ms = deadline.saturating_duration_since(now).as_millis();
         let m = Message::Request {
             id: Some(id),

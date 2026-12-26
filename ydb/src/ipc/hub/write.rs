@@ -58,7 +58,7 @@ impl Hub {
     /// one in the payload. Without a schema, it is the path, if `peer` is one of its owners,
     /// or if each of its owners waits. A path of other owners is for all: its owners get the
     /// change as `apply` (docs/owner-load-design.md).
-    fn state_owner(
+    fn owners_only_node(
         &self,
         peer: &str,
         datastore: &str,
@@ -133,7 +133,7 @@ impl Hub {
         let mut open = false;
         let schema = self.schema_for(datastore);
         for (_, p, payload) in &list {
-            let refusal = match self.state_owner(peer, datastore, p, payload.as_ref()) {
+            let refusal = match self.owners_only_node(peer, datastore, p, payload.as_ref()) {
                 None => {
                     open = true;
                     continue;
@@ -173,7 +173,7 @@ impl Hub {
         if push {
             match self.cfg.owner_edit {
                 OwnerEdit::Accept => {
-                    let taken = self.take_push(out, peer, datastore, &list, writer, before, now);
+                    let taken = self.accept_push(out, peer, datastore, &list, writer, before, now);
                     return taken.map(Edited::Done);
                 }
                 // the other owners examine and apply it, also without a schema
@@ -229,9 +229,11 @@ impl Hub {
     /// Take the push `list` of `peer` as a fact: the program applied it. The check is the
     /// small one. The result has the errors of the check of the whole datastore, as
     /// warnings. The other owners of the nodes get the change as an `apply`, and the hub
-    /// does not wait for them (docs/owner-edit-design.md).
+    /// does not wait for them (docs/owner-edit-design.md). While the owners apply another
+    /// change, the hub does not take the push: it keeps the paths, and the result is the
+    /// warning `in_use`.
     #[allow(clippy::too_many_arguments)]
-    fn take_push(
+    fn accept_push(
         &mut self,
         out: &mut Vec<Out>,
         peer: &str,
@@ -245,7 +247,7 @@ impl Hub {
         // program applied last. It asks the program when that change ends.
         if let Err(mut busy) = self.no_txn_for(datastore) {
             let paths = list.iter().map(|e| e.1.clone());
-            self.txn_pushed(datastore, peer, paths);
+            self.keep_push(datastore, peer, paths);
             busy.message += ". The hub asks for the data when the change ends";
             return Ok(vec![busy]);
         }
@@ -265,7 +267,7 @@ impl Hub {
         }
         self.changed(out, datastore, applied.replay, now);
         if let Some(old) = old {
-            self.tell_change(out, peer, datastore, &old, &touched, now);
+            self.tell_fact(out, peer, datastore, &old, &touched, now);
         }
         Ok(self.whole_check(datastore))
     }
