@@ -323,7 +323,7 @@ impl Hub {
 
     /// Refuse a change of `datastore` while the owners examine or apply a change of it, or
     /// of the datastore that it commits to.
-    pub(super) fn txn_free(&self, datastore: &str) -> Result<(), Fault> {
+    pub(super) fn no_txn_for(&self, datastore: &str) -> Result<(), Fault> {
         let target = self.target(datastore);
         let names = [Some(datastore), target.as_deref()];
         let busy = names.into_iter().flatten().find(|d| self.txns.busy(d));

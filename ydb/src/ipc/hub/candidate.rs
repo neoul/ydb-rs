@@ -66,7 +66,7 @@ impl Hub {
         self.unlocked_for(peer, candidate)?;
         self.unlocked_for(peer, &target)?;
         // the candidate and its target
-        self.txn_free(candidate)?;
+        self.no_txn_for(candidate)?;
         // The target changed after the first change of the candidate: the commit would
         // put the old values back (docs/owner-edit-design.md).
         let based = self.dirty.get(candidate);
@@ -112,7 +112,7 @@ impl Hub {
         self.need_target(candidate)?;
         self.unlocked_for(peer, candidate)?;
         // the candidate and its target
-        self.txn_free(candidate)?;
+        self.no_txn_for(candidate)?;
         self.dirty.remove(candidate);
         self.drop_changes(out, candidate, now);
         Ok(())

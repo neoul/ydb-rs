@@ -184,7 +184,7 @@ impl Hub {
         if open {
             self.loaded_for(peer, datastore, &list)?;
             self.ready_for(peer, datastore, &list)?;
-            self.txn_free(datastore)?;
+            self.no_txn_for(datastore)?;
             let then = txn::After::Edit { before, ignore };
             match self.txn_start(out, asks, peer, datastore, &list, then, now)? {
                 txn::Started::Yes => return Ok(Edited::Later),
@@ -243,7 +243,7 @@ impl Hub {
     ) -> Result<Vec<Fault>, Fault> {
         // The owners apply another change now, and the hub cannot tell which value the
         // program applied last. It asks the program when that change ends.
-        if let Err(mut busy) = self.txn_free(datastore) {
+        if let Err(mut busy) = self.no_txn_for(datastore) {
             let paths = list.iter().map(|e| e.1.clone());
             self.txn_pushed(datastore, peer, paths);
             busy.message += ". The hub asks for the data when the change ends";

@@ -187,7 +187,7 @@ impl Hub {
         // the peer that reads cannot answer while it waits for the reply
         let reader = self.peer_for(conn);
         let targets = self.refresh_targets(datastore, p);
-        let busy = self.txn_free(datastore).is_err();
+        let busy = self.no_txn_for(datastore).is_err();
         for t in targets
             .into_iter()
             .filter(|t| Some(&t.owner) != reader.as_ref())
