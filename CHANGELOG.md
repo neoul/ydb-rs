@@ -8,8 +8,29 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ## Unreleased
 
+### Added
+
+- The hub has the setting `owner_edit` for an `edit` of an owner at its own paths that has
+  configuration: `yhub --owner-edit accept|ask`, the key `owner_edit` of the configuration
+  file and `HubOptions::owner_edit`. With `accept` (the default), the hub takes the change at
+  once with the check of the names, the types and the keys, and the other owners of the
+  nodes get it as an `apply`. With `ask`, the other owners get `check` and `apply`, and the
+  hub makes the full check (docs/owner-edit-design.md).
+- A `reply` with `ok` can have the list `warnings`. With `accept`, it has what the full
+  check found. `Peer::warnings` and the field `warnings` of `Incoming::Reply` give them, and
+  `ypeer` writes each as a line `ypeer: warning: ...`.
+- With `accept`, a push while the owners apply another change gets `ok` with the warning
+  `in_use`. When that change ends, the hub sends the owner a `get` for the paths of the
+  push.
+
 ### Changed
 
+- The lock of another peer does not stop an `edit` of an owner with each entry at its own
+  paths. Before, it stopped the configuration of the owner. This differs from RFC 6241 §7.5
+  (docs/lock-design.md).
+- In a datastore without a schema, each other owner with a path at the node of a write of
+  its owner, or above it, gets the change: an `apply` with `accept`, `check` and `apply`
+  with `ask`. Before, the hub asked no owner.
 - An error reply has its fields in the list `errors`, not beside `id`. The notice `loaded` has
   the lists `errors` and `warnings`, and an entry of each has the fields of an error (RFC 6241
   §4.3, docs/errors.md). `Incoming::Loaded` gives each as an `ErrorEntry`, with the path of the

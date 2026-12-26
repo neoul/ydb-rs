@@ -281,7 +281,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.id = *id;
                 e.from = a.text(from);
             }
-            Incoming::Reply { id, result } => {
+            Incoming::Reply { id, result, .. } => {
                 e.kind = YDBX_EVENT_REPLY;
                 e.id = *id;
                 e.reply = replies.add(&mut a, result);

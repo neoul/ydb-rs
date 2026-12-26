@@ -425,6 +425,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 false => None,
             };
             p.edit_with(&inst, &[Edit::merge(path, yaml)], &limit)?;
+            // the hub took the data, and tells what it found (docs/owner-edit-design.md)
+            for w in p.warnings() {
+                eprintln!("ypeer: warning: {w}");
+            }
             // An owner that goes without `unregister` is lost, and its path stays closed
             // for the other peers (docs/owner-load-design.md).
             if let Some(reg) = reg {
@@ -446,6 +450,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 _ => Edit::remove(path),
             };
             p.edit_with(&inst, &[edit], &limit)?;
+            for w in p.warnings() {
+                eprintln!("ypeer: warning: {w}");
+            }
             if let Some(reg) = reg {
                 p.unregister(reg)?;
             }

@@ -232,7 +232,7 @@ fn a_peer_tells_that_the_connection_is_lost_and_that_it_is_there_again() {
     // the request that waits fails, then the event comes
     let events = until(&mut p, lost);
     assert!(
-        matches!(&events[..], [Incoming::Reply { id, result: Err(ReplyError::NotConnected(_)) }, Incoming::Lost] if *id == call),
+        matches!(&events[..], [Incoming::Reply { id, result: Err(ReplyError::NotConnected(_)), .. }, Incoming::Lost] if *id == call),
         "{events:?}"
     );
     assert!(!p.connected());
@@ -699,7 +699,7 @@ fn a_write_without_a_connection_goes_into_the_local_data_and_then_to_the_hub() {
     // the program gets no `change` for its writes
     let events = p.poll(Duration::ZERO).unwrap();
     assert!(
-        matches!(&events[..], [Incoming::Reply { id: got, result: Ok(_) }] if *got == id),
+        matches!(&events[..], [Incoming::Reply { id: got, result: Ok(_), .. }] if *got == id),
         "{events:?}"
     );
     let all = read(&mut p, "/ifs").unwrap();

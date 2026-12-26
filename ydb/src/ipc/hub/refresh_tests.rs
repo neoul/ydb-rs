@@ -209,6 +209,7 @@ fn a_refresh_that_the_owner_refuses_marks_the_path() {
         result: Err((Code::Denied, "no counters".into())),
         stale: Vec::new(),
         unrefreshed: Vec::new(),
+        warnings: Vec::new(),
         metadata: None,
     };
     s.send(
@@ -631,6 +632,8 @@ fn a_read_leaves_the_stale_data_of_a_lost_owner_below() {
     s.add_owner(q, 1, "/if/eth0/ospf", 0, OnLost::Stale);
     s.ack_owner(q, 1);
     s.write(q, None, "/if/eth0/ospf", "cost: 1");
+    // an owner above has the node too: it gets the write as a fact
+    s.agree();
     s.closed_conn(q);
     s.get(c, 7, "/if/eth0", None);
     let asked = s.refresh(p);
@@ -760,6 +763,8 @@ fn a_read_leaves_the_data_of_an_owner_below() {
     s.add_owner(q, 1, "/if/eth0/ospf", 0, OnLost::Stale);
     s.ack_owner(q, 1);
     s.write(q, None, "/if/eth0/ospf", "cost: 1");
+    // an owner above has the node too: it gets the write as a fact
+    s.agree();
     s.get(c, 7, "/if/eth0", None);
     let asked = s.refresh(p);
     s.read_gives(p, &asked, "if: {eth0: {rx: 2, ospf: {cost: 9}}}");

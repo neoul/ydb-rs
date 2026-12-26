@@ -263,6 +263,8 @@ fn the_data_of_another_owner_keeps_its_time() {
     s.ack_owner(b, 1);
     s.put(b, 2, "plain", "/if/stats", "{rx: 1}");
     s.ack_ok(b, 2);
+    // an owner above has the node too: it gets the write as a fact
+    s.agree();
     s.put(a, 2, "plain", "/if/mtu", "1");
     s.ack_ok(a, 2);
     at(20);

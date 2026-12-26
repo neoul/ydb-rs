@@ -472,6 +472,30 @@ impl Session {
     }
 }
 
+/// What the hub does with an `edit` of an owner at its own paths that has configuration
+/// (docs/owner-edit-design.md).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OwnerEdit {
+    /// The program applied the value. The hub takes it at once with the small check, and
+    /// the other owners get it as a fact.
+    #[default]
+    Accept,
+    /// The program applies the value after the `ok` of the hub. The other owners examine
+    /// and apply it first, and the hub makes the full check.
+    Ask,
+}
+
+impl OwnerEdit {
+    /// The value of the name `text`: `accept` or `ask`.
+    pub fn parse(text: &str) -> Option<OwnerEdit> {
+        match text {
+            "accept" => Some(OwnerEdit::Accept),
+            "ask" => Some(OwnerEdit::Ask),
+            _ => None,
+        }
+    }
+}
+
 /// What the hub offers and allows.
 #[derive(Clone, Debug)]
 pub(crate) struct HubConfig {
@@ -488,6 +512,7 @@ pub(crate) struct HubConfig {
     /// How long the owners have to examine and apply a change, if the request gives no
     /// time (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
+    pub owner_edit: OwnerEdit,
     pub max_frame: usize,
     pub features: Vec<String>,
     pub datastores: Vec<Datastore>,
@@ -511,6 +536,7 @@ impl Default for HubConfig {
             heartbeat_ms: 3_000,
             refresh_min_ms: 100,
             txn_timeout_ms: 4_000,
+            owner_edit: OwnerEdit::Accept,
             max_frame: STANDARD_MAX_FRAME,
             features: Vec::new(),
             datastores: Vec::new(),

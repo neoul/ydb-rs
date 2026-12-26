@@ -214,8 +214,8 @@ No message shows this to a client.
 |---|---|---|
 | P2 | which owners take part | each owner registration with `check` or `apply` whose content changes at its path or below it. This includes a node that a delete of RFC 7950 §8.2 removes, at a path that the request does not name. |
 | P4 | the time limit | the client gives `timeout_ms`. Without it, the setting `txn_timeout_ms` of the hub applies. `Peer` waits two times the limit and 2 s for the reply, because the hub has the time once more to take a change back. |
-| P5 | the peer that sends the change owns the path | the hub does not ask it. It knows its own change, and a peer that waits for a reply cannot answer an `apply`. |
-| P6 | another change or a `lock` of the datastore during this | `in_use` |
+| P5 | the peer that sends the change owns the path | the hub does not ask it. It knows its own change, and a peer that waits for a reply cannot answer an `apply`. If each entry is at its own paths, the setting `owner_edit` of the hub tells what the other owners get ([owner-edit-design.md](owner-edit-design.md)). |
+| P6 | another change or a `lock` of the datastore during this | `in_use`. With `owner_edit: accept`, the push of an owner gets `ok` with the warning `in_use`, and the hub asks for its data when the change ends. |
 | P7 | the error for the client | that of the owner that refused, `timeout`, or `owner_lost` |
 | P8 | an owner of a configuration node | valid. Each peer can send an `edit` for the node. The owner does not write it. It handles `check`, `apply` and `call`. |
 | P10 | a `check` or an `apply` that is larger than the largest message of an owner | the change fails with `bad_value` |

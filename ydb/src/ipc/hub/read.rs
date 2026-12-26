@@ -513,6 +513,7 @@ impl Hub {
             version,
             detail: None,
             unrefreshed,
+            warnings: Vec::new(),
             metadata,
         };
         let m = Message::Reply { to: None, reply };

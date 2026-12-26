@@ -207,6 +207,7 @@ fn the_metadata_goes_through_a_message() {
             stale: Vec::new(),
             version: None,
             unrefreshed: Vec::new(),
+            warnings: Vec::new(),
             metadata: metadata.map(Box::new),
         };
         let m = Message::Reply { to: None, reply };

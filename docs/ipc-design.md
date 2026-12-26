@@ -185,8 +185,11 @@ edits:                  # all of them apply, or none
 | `none` | none | change nothing. The node must exist ([edit-tree-design.md](edit-tree-design.md)) | `missing` |
 
 An entry at a node that only its owner writes needs that owner as the sender
-([write-rule-design.md](write-rule-design.md), "The rule"). If one entry is refused, nothing
-changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
+([write-rule-design.md](write-rule-design.md), "The rule"). An `edit` of an owner with each
+entry at its own paths tells the hub a change that the program made. The setting
+`owner_edit` of the hub (`yhub --owner-edit accept|ask`) tells what the hub does with it,
+and its `reply` can have `warnings` ([owner-edit-design.md](owner-edit-design.md)). If one
+entry is refused, nothing changes. `on_not_owner: ignore` then drops the whole `edit` without an error.
 An entry changes only the data of its owner. The data that another peer owns below the path
 stays ([write-ownership-design.md](write-ownership-design.md)).
 The operations are those of `Yangdb::apply` ([yangdb-apply-design.md](yangdb-apply-design.md)).

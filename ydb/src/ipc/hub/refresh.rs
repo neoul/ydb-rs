@@ -228,6 +228,39 @@ impl Hub {
         true
     }
 
+    /// Ask `peer` for its data at `path` of `datastore`, where it made a push that the hub
+    /// did not take. The answer goes into the datastore as that of a `get` at a read
+    /// (docs/owner-edit-design.md).
+    pub(super) fn ask_pushed(
+        &mut self,
+        out: &mut Vec<Out>,
+        datastore: &str,
+        peer: &str,
+        path: Vec<String>,
+        now: Instant,
+    ) {
+        let Some(&owner_conn) = self.by_peer.get(peer) else {
+            return;
+        };
+        // the registration of the peer with the most exact path
+        let active = |r: &&owner_regs::OwnerReg| r.datastore == datastore && !r.waits;
+        let regs = self.owner_regs.of(peer).filter(active);
+        let best = regs.filter_map(|r| Some((r.exact(&path)?, r.reg)));
+        let Some((_, reg)) = best.max_by(|a, b| a.0.cmp(&b.0)) else {
+            return;
+        };
+        let t = Target {
+            owner: peer.to_owned(),
+            owner_conn,
+            reg,
+            path,
+            interval: Duration::ZERO,
+            loaded: true,
+        };
+        let deadline = now + Duration::from_millis(self.cfg.txn_timeout_ms);
+        self.start_refresh(out, t, datastore, deadline, now);
+    }
+
     fn start_refresh(
         &mut self,
         out: &mut Vec<Out>,

@@ -250,6 +250,7 @@ fn reply_to(id: u64, result: Result<Option<Value>, Fault>) -> Message {
             version: None,
             detail,
             unrefreshed: Vec::new(),
+            warnings: Vec::new(),
             metadata: None,
         },
     }
@@ -550,9 +551,13 @@ impl Hub {
                         out, peer, &datastore, edits, ignore, want, before, asks, now,
                     )
                 });
-                // with `Ok(true)`, the reply comes when the owners answered
-                if !matches!(r, Ok(true)) {
-                    self.reply(out, conn, id, r.map(|_| None), now);
+                match r {
+                    // the reply comes when the owners answered
+                    Ok(write::Edited::Later) => {}
+                    Ok(write::Edited::Done(warnings)) => {
+                        self.reply_with(out, conn, id, warnings, now)
+                    }
+                    Err(e) => self.reply(out, conn, id, Err(e), now),
                 }
             }
             Operation::Event {
@@ -685,6 +690,30 @@ impl Hub {
             }
             (None, Ok(_)) => {}
         }
+    }
+
+    /// Answer a request with `ok` and with `warnings`: what the hub found and did not
+    /// refuse (docs/owner-edit-design.md).
+    fn reply_with(
+        &mut self,
+        out: &mut Vec<Out>,
+        conn: u64,
+        id: Option<u64>,
+        warnings: Vec<Fault>,
+        now: Instant,
+    ) {
+        let Some(id) = id else {
+            return;
+        };
+        let mut m = reply_to(id, Ok(None));
+        if let Message::Reply { reply, .. } = &mut m {
+            let whole = |w: Fault| Fault {
+                detail: Some(complete(w.code, w.detail)),
+                ..w
+            };
+            reply.warnings = warnings.into_iter().map(whole).collect();
+        }
+        self.send(out, conn, &m, now);
     }
 
     fn known(&self, datastore: &str) -> Result<(), (Code, String)> {

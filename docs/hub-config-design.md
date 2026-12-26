@@ -38,6 +38,7 @@ owners:
   - {group: ospfd, datastore: running, paths: [/ospf]}
 storage: {running: store}
 ready_timeout: 30000
+owner_edit: accept      # or ask (owner-edit-design.md)
 ```
 
 - Each option of `yhub` has a key: its long name with `_` for `-`. `--schema` has the key

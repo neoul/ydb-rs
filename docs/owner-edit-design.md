@@ -1,8 +1,8 @@
 # An owner writes the configuration at its own paths
 
-Status: design. The owner chose the two ways and the default on 2026-12-26. Not built. The
-other documents tell how the hub is now. They change when this design is built ("Remaining
-work").
+Status: the push and the form of the errors are built in the hub, in the Rust library and
+in the commands. The owner chose the two ways and the default on 2026-12-26. The rule for
+`commit`, the C library and the packages are not built ("Remaining work").
 
 ## Intent
 
@@ -72,6 +72,11 @@ A push is an `edit` in which
 the first part of it. A more exact owner below does not hide the node. A registration that
 waits in its group is not active.
 
+A datastore without a schema has an older rule: a node is the data of the owners with the
+most exact path ([write-ownership-design.md](write-ownership-design.md)). So there, only
+these owners make a push at the node. The `edit` of an owner above is the request of a
+client, and the owners of the node get `check` and `apply` (my call).
+
 The setting `owner_edit` of the hub chooses what the hub does with a push.
 
 | | `accept` (the default) | `ask` |
@@ -99,12 +104,16 @@ Other rules:
 - An `edit` with state only is as now: its owner writes it at each time
   ([write-rule-design.md](write-rule-design.md)).
 - A datastore without a schema follows the setting too (owner, 2026-12-26). Only the checks
-  of the schema are not there. With `accept`, it is as now: a write of an owner at its path
-  is its data ([owner-load-design.md](owner-load-design.md), "A datastore without a
-  schema"). With `ask`, the other owners of the node get `check` and `apply`, also for a
-  value that is state for the program. A program that has such values registers them at a
-  path of its own, as the rule for these datastores tells
+  of the schema are not there. Such a datastore has no kinds of nodes, so each write of an
+  owner at its node is a push, also a value that is state for the program. With `accept`,
+  the hub takes it at once, and each other owner with a path at the node or above it gets
+  the `apply` as a fact. With `ask`, these owners get `check` and `apply`. A program that
+  has values that change often registers them at a path that no other owner has
   ([write-rule-design.md](write-rule-design.md), "The rule").
+- With `accept`, the hub takes a push also while another owner at the path is lost or did
+  not give its first data. The push is a fact, and that owner gives its data when it comes
+  ([owner-load-design.md](owner-load-design.md)) (my call). With `ask`, the push gets
+  `owner_lost`, as the request of a client.
 - A load is as now with the two values of the setting.
 - After a push with `accept`, the datastore can have content that breaks a `must` or a
   `leafref`. Then the next request of a client fails the full check until the content is
@@ -147,18 +156,21 @@ owner_edit: accept      # or ask
 
 The option of the command line is `yhub --owner-edit accept`
 ([hub-config-design.md](hub-config-design.md)). `HubOptions` gets the same field. The hub
-does not start with another value. The setting is for all datastores of the hub.
+does not start with another value. The setting is for all datastores of the hub. In Rust,
+the values are `OwnerEdit::Accept` and `OwnerEdit::Ask`.
 
 ### Messages
 
-No message gets a new form. A push is the operation `edit` as it is
-([ipc-design.md](ipc-design.md)). `Peer::edit` and the functions of the packages do not
-change.
+No request gets a new form. A push is the operation `edit` as it is
+([ipc-design.md](ipc-design.md)). Its `reply` can have `warnings`. `Peer::edit` and the
+functions of the packages do not change. In Rust, `Peer::warnings` gives the warnings of
+the last request that waited for its reply, and `Incoming::Reply` has them for a request of
+`Peer::start`. `ypeer` writes each warning as a line `ypeer: warning: ...`.
 
 ### One form for errors and warnings
 
-Status: built in the hub and in the Rust library, but for `warnings` in a `reply`, which
-comes with the push. The C library and the packages are in "Remaining work".
+Status: built in the hub and in the Rust library. The C library and the packages are in
+"Remaining work".
 
 The hub had three forms. The owner decided on 2026-12-26 to make them one, with a key
 for the errors as `warnings` is a key for the warnings.
@@ -278,18 +290,27 @@ The rule (owner, 2026-12-26: a `commit` tells that its data is old):
 
 ## Tests
 
-Not written. Each row of the table of the rule gets a success test and a failure test for
-each value of the setting, through a real hub. So do each line of "Other rules", the push
-during a change, the setting, the form of `errors` and of `warnings` in the `reply` and in `loaded`, and each line of the rule for `commit`.
-The tests of the hub that tell the old rule change with the code, for example
-`a_lock_stops_a_client_and_not_an_owner_that_writes_its_state`.
+- `ydb/src/ipc/hub/push_tests.rs`: each row of the table of the rule for each value of the
+  setting, each line of "Other rules", and the push during a change with its `get`.
+- `ydb/tests/ipc_push.rs`: the same through a real hub with `Peer`: the warnings, the lock,
+  the `apply` of another owner.
+- `ydb/tests/ipc_cli.rs`: the option `--owner-edit`, the key `owner_edit` and the warning
+  line of `ypeer`.
+- `ydb/src/ipc/message.rs`: the form of `errors` and of `warnings` in the `reply` and in
+  `loaded`.
+- The rule for `commit` has no test: it is not built.
 
 ## Remaining work
 
-- All of this design, but the form of the errors. The rest is not built.
+- The rule for `commit` ("A `commit` after its target changed") is not built.
 - The C library and the packages give the error and the warnings of a load as texts
-  ([owner-load-design.md](owner-load-design.md)).
-- `warnings` in a `reply`.
+  ([owner-load-design.md](owner-load-design.md)). They do not give the warnings of a
+  `reply`.
+- With `accept`, the hub copies the tree of the datastore for each push at a node that
+  another owner has, to make the differences of the `apply`. A large datastore with pushes
+  that come often pays for it.
+- The hub writes no log line when a program does not answer the `get` after a push during
+  a change.
 - The hub gives only the first error of the full check as a warning
   ([owner-load-design.md](owner-load-design.md), "Remaining work").
 - A value that an operator set at the CLI while the program had no connection comes with the
@@ -301,11 +322,7 @@ The tests of the hub that tell the old rule change with the code, for example
 - A `commit` fails after each change of its target, also at a node that the candidate did
   not change. The hub could compare the nodes that each side changed.
 - A program cannot ask if a peer holds the lock of a datastore.
-- When this is built, these documents change: [write-rule-design.md](write-rule-design.md)
-  ("The rule"), [transaction-design.md](transaction-design.md) (P5 and P6),
-  [lock-design.md](lock-design.md), [candidate-design.md](candidate-design.md),
-  [ipc-design.md](ipc-design.md) (`edit` and its reply), [owner-load-design.md](owner-load-design.md) (the notice `loaded`), [hub-config-design.md](hub-config-design.md),
-  [errors.md](errors.md), [guides/commands.md](guides/commands.md), `README.md` and
-  `CHANGELOG.md`.
+- When the rule for `commit` is built, [candidate-design.md](candidate-design.md) and
+  [errors.md](errors.md) change.
 - Not read: RFC 6241 §8.4, RFC 8040 §3.4.1.3 and §3.9, and what RFC 8342 tells about the origin of a
   value that the system set.

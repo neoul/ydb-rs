@@ -81,6 +81,11 @@ impl Settings {
             "heartbeat" => o.heartbeat_ms = num()?,
             "refresh_min" => o.refresh_min_ms = num()?,
             "txn_timeout" => o.txn_timeout_ms = num()?,
+            "owner_edit" => {
+                let known = ydb::OwnerEdit::parse(value);
+                o.owner_edit =
+                    known.ok_or_else(|| format!("`{key}`: `{value}` is not accept or ask"))?
+            }
             "ready_timeout" => o.ready_timeout_ms = num()?,
             "max_frame" => o.max_frame = num()? as usize,
             "io_threads" => o.io_threads = num()? as usize,

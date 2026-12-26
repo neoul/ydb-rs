@@ -212,6 +212,9 @@ pub(crate) struct Reply {
     /// In the answer to `get`: the paths whose owner did not give fresh data
     /// (docs/pull-read-design.md).
     pub unrefreshed: Vec<String>,
+    /// What the hub found and did not refuse, with `status: ok`
+    /// (docs/owner-edit-design.md).
+    pub warnings: Vec<Fault>,
     /// In the answer to `get` with `metadata: true`.
     pub metadata: Option<Box<NodeMetadata>>,
 }
@@ -436,6 +439,10 @@ fn reply_from(v: &Value) -> Result<Reply, String> {
         (Some("error"), None) => return Err("`errors` is missing".into()),
         _ => return Err("`status` must be ok or error".into()),
     };
+    let warnings = entries_from(v, "warnings")?;
+    if result.is_err() && !warnings.is_empty() {
+        return Err("a reply with `status: error` has no `warnings`".into());
+    }
     let stale = match v.get("stale") {
         None => Vec::new(),
         Some(l) => l
@@ -469,6 +476,7 @@ fn reply_from(v: &Value) -> Result<Reply, String> {
         version: opt_text(v, "version")?,
         detail,
         unrefreshed,
+        warnings,
         metadata: NodeMetadata::read(v)?,
     })
 }
@@ -660,6 +668,11 @@ impl Message {
                 if !reply.unrefreshed.is_empty() {
                     let l = reply.unrefreshed.iter().map(|p| Value::Scalar(p.clone()));
                     m.push(("unrefreshed".into(), Value::List(l.collect())));
+                }
+                if !reply.warnings.is_empty() {
+                    let entry = |w: &Fault| entry_value(w.code, &w.message, w.detail.as_deref());
+                    let l = reply.warnings.iter().map(entry);
+                    m.push(("warnings".into(), Value::List(l.collect())));
                 }
                 if let Some(metadata) = &reply.metadata {
                     metadata.write(&mut m);
@@ -875,6 +888,7 @@ mod tests {
                 stale,
                 detail: None,
                 unrefreshed: Vec::new(),
+                warnings: Vec::new(),
                 metadata: None,
             },
         };
@@ -988,6 +1002,7 @@ mod tests {
                     stale: Vec::new(),
                     detail: None,
                     unrefreshed: vec![p("/if/eth0"), p("/if/eth1")],
+                    warnings: Vec::new(),
                     metadata: None,
                 },
             },
@@ -1642,6 +1657,7 @@ mod tests {
                 stale: Vec::new(),
                 detail: Some(Box::new(detail)),
                 unrefreshed: Vec::new(),
+                warnings: Vec::new(),
                 metadata: None,
             },
         };
@@ -1688,6 +1704,44 @@ mod tests {
         assert_eq!(wire.get("code"), None);
         assert_eq!(wire.get("message"), None);
         assert_eq!(wire.get("layer"), None);
+    }
+
+    #[test]
+    fn a_reply_with_ok_has_its_warnings_in_a_list() {
+        let text = format!(
+            "type: reply\nid: 3\nstatus: ok\nwarnings: [{ENTRY}, {{code: in_use, message: later}}]\n"
+        );
+        let m = read(&text).unwrap();
+        let Message::Reply { reply, .. } = &m else {
+            panic!("{m:?}")
+        };
+        assert_eq!(reply.result, Ok(None));
+        assert_eq!(reply.warnings.len(), 2);
+        assert_eq!(reply.warnings[0].code, Code::Invalid);
+        let detail = reply.warnings[0].detail.as_ref().unwrap();
+        assert_eq!(detail.error_path.as_deref(), Some("/ports/limit"));
+        assert_eq!(reply.warnings[1].code, Code::InUse);
+        assert_eq!(reply.warnings[1].message, "later");
+        let wire = fields(&m);
+        let entries = wire.get("warnings").and_then(Value::as_list).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].get("code"), Some(&Value::scalar("in_use")));
+        // without a warning, the key is absent
+        let m = read("type: reply\nid: 3\nstatus: ok\n").unwrap();
+        assert_eq!(fields(&m).get("warnings"), None);
+    }
+
+    #[test]
+    fn a_reply_with_warnings_in_a_wrong_form_or_with_an_error_is_refused() {
+        for bad in [
+            "status: ok\nwarnings: text",
+            "status: ok\nwarnings: [text]",
+            "status: ok\nwarnings: [{message: no}]",
+            "status: error\nerrors: [{code: invalid}]\nwarnings: [{code: in_use}]",
+        ] {
+            let text = format!("type: reply\nid: 3\n{bad}\n");
+            assert!(read(&text).is_err(), "{bad}");
+        }
     }
 
     #[test]

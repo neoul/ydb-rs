@@ -37,6 +37,10 @@ usage: yhub [options]
                           this time, also if its owner_reg asks for less (default 100)
       --txn-timeout MS    the owners examine and apply a change in this time, if the
                           request gives no time (default 4000, 1 to 60000)
+      --owner-edit HOW    an owner tells a change of the configuration at its own paths.
+                          accept (default): the hub takes it at once, and what the full
+                          check finds is a warning. ask: the other owners examine and
+                          apply it first, and the hub makes the full check
       --ready-timeout MS  the start is complete after this time, also if an owner of the
                           configuration file did not come (default 30000)
       --max-frame BYTES   largest message (default 16777216, at most 33554432)
@@ -146,6 +150,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--heartbeat" => "heartbeat",
             "--refresh-min" => "refresh_min",
             "--txn-timeout" => "txn_timeout",
+            "--owner-edit" => "owner_edit",
             "--ready-timeout" => "ready_timeout",
             "--max-frame" => "max_frame",
             "--io-threads" => "io_threads",

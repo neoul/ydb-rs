@@ -220,7 +220,7 @@ fn a_call_reaches_only_an_owner_that_handles_calls() {
     assert_eq!(call.reg, own);
     fan.respond(&call, Some("done: true")).unwrap();
     let reply = wait_for(&mut ui, |i| matches!(i, Incoming::Reply { .. }));
-    assert!(matches!(reply, Incoming::Reply { id: i, result: Ok(_) } if i == id));
+    assert!(matches!(reply, Incoming::Reply { id: i, result: Ok(_), .. } if i == id));
 }
 
 #[test]

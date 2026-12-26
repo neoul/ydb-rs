@@ -75,6 +75,8 @@ struct Taker {
 }
 
 struct Txn {
+    /// The datastore that gets the change.
+    datastore: String,
     client: Client,
     /// The peer that asks for the change.
     peer: String,
@@ -116,6 +118,10 @@ struct Candidate {
 #[derive(Default)]
 pub(super) struct Txns {
     flights: HashMap<String, Txn>,
+    /// The pushes that came during the change of a datastore: the datastore, the peer and
+    /// the path of each entry. The hub asks for their data when the change ends
+    /// (docs/owner-edit-design.md).
+    pushed: Vec<(String, String, Vec<String>)>,
 }
 
 impl Txns {
@@ -507,6 +513,7 @@ impl Hub {
             }
         }
         let mut t = Txn {
+            datastore: datastore.to_owned(),
             client: asks,
             peer: peer.to_owned(),
             list: list.to_vec(),
@@ -655,10 +662,40 @@ impl Hub {
         self.txn_answer(out, &t, Err(error), now);
     }
 
+    /// The transaction `t` ended: answer its client, and ask for the data of the pushes
+    /// that came during it.
     fn txn_answer(&mut self, out: &mut Vec<Out>, t: &Txn, r: Result<(), Fault>, now: Instant) {
         // the client can be gone: the transaction does not stop for that
         if self.conns.contains_key(&t.client.conn) {
             self.reply(out, t.client.conn, t.client.id, r.map(|_| None), now);
+        }
+        let all = std::mem::take(&mut self.txns.pushed);
+        let (ended, other) = all.into_iter().partition(|p| p.0 == t.datastore);
+        self.txns.pushed = other;
+        for (datastore, peer, path) in ended {
+            self.ask_pushed(out, &datastore, &peer, path, now);
+        }
+    }
+
+    /// A push of `peer` at `paths` came while the owners apply a change that stops a
+    /// change of `datastore`. Keep the paths for the end of that change.
+    pub(super) fn txn_pushed(
+        &mut self,
+        datastore: &str,
+        peer: &str,
+        paths: impl Iterator<Item = Vec<String>>,
+    ) {
+        let target = self.target(datastore);
+        let names = [Some(datastore), target.as_deref()];
+        let busy = names.into_iter().flatten().find(|d| self.txns.busy(d));
+        let Some(busy) = busy.map(str::to_owned) else {
+            return;
+        };
+        for path in paths {
+            let entry = (busy.clone(), peer.to_owned(), path);
+            if !self.txns.pushed.contains(&entry) {
+                self.txns.pushed.push(entry);
+            }
         }
     }
 

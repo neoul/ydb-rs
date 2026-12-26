@@ -353,7 +353,7 @@ impl Hub {
     }
 
     /// The errors of the check of the whole `datastore`.
-    fn whole_check(&self, datastore: &str) -> Vec<Fault> {
+    pub(super) fn whole_check(&self, datastore: &str) -> Vec<Fault> {
         let store = self.stores.get(datastore).expect("known datastore");
         match store.validate() {
             Ok(()) => Vec::new(),
@@ -463,12 +463,27 @@ impl Hub {
             self.changed(out, &f.datastore, applied.replay, now);
         }
         if let Some(old) = old.filter(|_| applied.changed) {
-            let end = now + Duration::from_millis(self.cfg.txn_timeout_ms);
-            for (id, conn) in self.tell_fact(out, &f.peer, &f.datastore, &old, &touched, now) {
-                self.loads.told.insert(id, (conn, end));
-            }
+            self.tell_change(out, &f.peer, &f.datastore, &old, &touched, now);
         }
         Ok(applied.changed && has_config)
+    }
+
+    /// Tell the other owners at the paths `touched` a change of `peer` that the datastore
+    /// has: each gets an `apply` as a fact. `old` is the tree before the change. The hub
+    /// keeps the requests until their answers come or their time is over.
+    pub(super) fn tell_change(
+        &mut self,
+        out: &mut Vec<Out>,
+        peer: &str,
+        datastore: &str,
+        old: &Node,
+        touched: &[Vec<String>],
+        now: Instant,
+    ) {
+        let end = now + Duration::from_millis(self.cfg.txn_timeout_ms);
+        for (id, conn) in self.tell_fact(out, peer, datastore, old, touched, now) {
+            self.loads.told.insert(id, (conn, end));
+        }
     }
 
     /// Refuse a change of `list` by `peer` at the path of an owner registration that did

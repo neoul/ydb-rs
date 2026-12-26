@@ -24,8 +24,9 @@ and a candidate
 ## Behavior
 
 Each datastore has one lock. The lock stops an `edit` of a peer that is not the holder. It
-does not stop an owner that writes its own state
-([write-rule-design.md](write-rule-design.md), "The rule").
+does not stop an owner at its own paths: its state
+([write-rule-design.md](write-rule-design.md), "The rule") and its configuration
+([owner-edit-design.md](owner-edit-design.md)). This differs from RFC 6241 §7.5.
 
 ```yaml
 type: request
@@ -43,6 +44,7 @@ The lock follows RFC 6241 §7.5 and §7.6:
 | `unlock` by the holder | the lock is free |
 | `unlock`, no lock exists or another peer holds it | `lock_denied` |
 | `edit` by a peer that is not the holder | `in_use`. The message names the holder. Nothing changes. |
+| `edit` by an owner with each entry at its own paths | the lock does not stop it |
 | `lock` while the owners examine or apply a change of the datastore | `in_use` ([ipc-design.md](ipc-design.md), "A change that the owners apply") |
 | the connection of the holder ends | the lock is free |
 

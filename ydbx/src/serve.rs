@@ -92,7 +92,7 @@ impl Routes {
                 found
             }
             Incoming::Cancelled { from, id } => self.calls.remove(&(from.clone(), *id)),
-            Incoming::Reply { id, result } => {
+            Incoming::Reply { id, result, .. } => {
                 let (callback, effect) = self.started.remove(id)?;
                 match (effect, result.is_ok()) {
                     (Effect::Register, false) => self.forget(*id),

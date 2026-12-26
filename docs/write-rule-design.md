@@ -66,7 +66,7 @@ With a schema, the kind of the node decides what its owner does.
 |---|---|---|
 | `config false`, with an owner | its owners only. The others get `not_owner`. | writes the node, and with `refresh_ms` the hub asks for it when a peer reads |
 | `config false`, without an owner | nobody (`not_owner`) | |
-| `config true`, with an owner | each peer. With a lock, only the holder. | each owner whose path has the node gets `check` and `apply` for each change |
+| `config true`, with an owner | each peer. With a lock, only the holder and the owners of the node. | each owner whose path has the node gets `check` and `apply` for each change of another peer. An owner tells its own change with an `edit` ([owner-edit-design.md](owner-edit-design.md)). |
 | `config true`, without an owner | each peer. With a lock, only the holder. | |
 
 - A path without a registration is open (owner, 2026-12-23). `ypeer merge` writes a
@@ -286,7 +286,7 @@ configuration to the other.
 | `preempt`, `restore`, `preempt_grace_ms`, `yhub --preempt-grace` | a peer that comes back waits |
 | `event`, `refresh_ms`, `on_lost`: only for an `owner` datastore | for each owner. `refresh_ms` and `on_lost` are for its state nodes. |
 | a pattern owner: only for an `any` datastore with a schema | for each owner |
-| `lock`: only for an `any` datastore | for each datastore. It does not stop an owner that writes its state. |
+| `lock`: only for an `any` datastore | for each datastore. It does not stop an owner at its own paths. |
 | `ypeer merge` registers as owner first in an `owner` datastore | it writes without a registration. A state node needs `--owner`. |
 | the option `local` is off by default | on by default for a subscriber |
 
@@ -372,7 +372,7 @@ For each rule, one test that passes and one that fails, in the hub and through a
 - a datastore without a schema: a write by another peer below the path of an owner (the
   owner gets `check` and `apply`), a write of the owner (no request), and a write at a path
   whose owners all wait (`not_owner`)
-- a lock does not stop an owner that writes its state, and stops a client
+- a lock does not stop an owner at its own paths, and stops a client
 - a subscriber reads its copy without the option, and has no copy with `local: false`
 - two subscriptions of one peer that overlap: the copy gets each change one time
 

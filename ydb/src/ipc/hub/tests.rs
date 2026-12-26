@@ -16,6 +16,8 @@ mod refresh;
 
 #[path = "metadata_tests.rs"]
 mod metadata;
+#[path = "push_tests.rs"]
+mod push;
 #[path = "register_tests.rs"]
 mod register;
 #[path = "rule_tests.rs"]
@@ -465,22 +467,22 @@ impl Sim {
         assert_eq!(self.take(c), Message::Notify { reg, notice });
     }
 
-    /// True if the hub accepts a write of `c` at `/svc`.
-    /// True if the hub accepts a write of `c` at `/svc/x` and asks no owner.
+    /// True if the hub accepts a write of `c` at `/svc/x` as the write of its owner.
     fn owns(&mut self, c: u64) -> bool {
         self.writes_as_owner(c, "/svc/x")
     }
 
-    /// True if the hub accepts a write of `c` at `path` and asks no owner. An owner that
-    /// the hub asks refuses the write.
+    /// True if the hub accepts a write of `c` at `path` as the write of its owner. An owner
+    /// that the hub asks refuses the write. The refusal of a fact changes nothing
+    /// (docs/owner-edit-design.md).
     fn writes_as_owner(&mut self, c: u64, path: &str) -> bool {
         // a new value each time: the hub asks no owner for a write that changes nothing
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.write(c, Some(9), path, &n.to_string());
-        let asked = self.answer_changes(false);
+        self.answer_changes(false);
         match self.take(c) {
-            Message::Reply { reply, .. } => reply.result.is_ok() && !asked,
+            Message::Reply { reply, .. } => reply.result.is_ok(),
             other => panic!("{other:?}"),
         }
     }
@@ -639,6 +641,7 @@ fn answer(to: Option<&str>, id: u64, payload: Option<Value>) -> Message {
             result: Ok(payload),
             stale: Vec::new(),
             unrefreshed: Vec::new(),
+            warnings: Vec::new(),
             metadata: None,
         },
     }
@@ -1877,6 +1880,7 @@ impl Sim {
             result: Ok((!payload.is_empty()).then(|| v(payload))),
             stale: Vec::new(),
             unrefreshed: Vec::new(),
+            warnings: Vec::new(),
             metadata: None,
         };
         self.send(
@@ -1975,6 +1979,7 @@ fn the_output_of_a_call_is_checked() {
         result: Err((Code::Denied, "no".into())),
         stale: Vec::new(),
         unrefreshed: Vec::new(),
+        warnings: Vec::new(),
         metadata: None,
     };
     s.send(
@@ -2224,6 +2229,9 @@ fn nested() -> (Sim, u64, u64, u64) {
     s.write(p1, None, "/a/x", "1");
     s.write(p1, None, "/a/y", "2");
     s.write(p2, None, "/a/b/z", "9");
+    // `p1` has the node too: it gets the write of `p2` as a fact
+    // (docs/owner-edit-design.md)
+    s.agree();
     s.subscribe(ui, 1, "/**");
     s.ack_ok(ui, 1);
     s.change(ui);
@@ -2425,6 +2433,8 @@ fn an_entry_of_a_list_and_a_owner_in_the_part_of_another_owner_are_kept_apart() 
     }
     s.write(p1, None, "/ifs/if[name=e0]/mtu", "1");
     s.write(p2, None, "/ifs/if[name=e1]/mtu", "2");
+    // an owner above has the node too: it gets the write as a fact
+    s.agree();
     one(
         &mut s,
         p1,
@@ -2454,6 +2464,7 @@ fn an_entry_of_a_list_and_a_owner_in_the_part_of_another_owner_are_kept_apart() 
     s.write(p1, None, "/a/x", "1");
     s.write(p1, None, "/a/b/mine", "m");
     s.write(p2, None, "/a/b/z", "9");
+    s.agree();
     one(&mut s, p1, 7, EditKind::Delete, "/a", None, false);
     s.ack_ok(p1, 7);
     assert_eq!(content_of(&mut s, p1, "/a"), Some(v("b: {z: 9}")));
@@ -2498,6 +2509,8 @@ fn a_owner_of_a_third_peer_in_the_part_of_another_owner_is_kept_from_both() {
     s.add_owner(p3, 1, "/a/b/c", 0, OnLost::Stale);
     s.ack_ok(p3, 1);
     s.write(p3, None, "/a/b/c/k", "7");
+    // an owner above has the node too: it gets the write as a fact
+    s.agree();
     drain(&mut s, ui);
     // the owner of /a/b replaces its data: the data of p3 below it stays
     one(
@@ -2510,6 +2523,7 @@ fn a_owner_of_a_third_peer_in_the_part_of_another_owner_is_kept_from_both() {
         false,
     );
     s.ack_ok(p2, 5);
+    s.agree();
     // the owner of /a replaces its data: the data of p2 and of p3 stays
     one(&mut s, p1, 5, EditKind::Replace, "/a", Some("x: 5"), false);
     s.ack_ok(p1, 5);
@@ -2630,6 +2644,8 @@ fn of_two_parts_of_other_owners_only_the_changed_one_is_refused_or_put_back() {
     s.add_owner(p3, 1, "/a/c", 0, OnLost::Stale);
     s.ack_ok(p3, 1);
     s.write(p3, None, "/a/c/k", "7");
+    // an owner above has the node too: it gets the write as a fact
+    s.agree();
     drain(&mut s, ui);
     let yaml = "{x: 5, b: {z: 9}, c: {k: 0}}";
     one(&mut s, p1, 5, EditKind::Merge, "/a", Some(yaml), false);
@@ -3585,6 +3601,8 @@ fn with_before_a_merge_below_a_replace_keeps_the_data_of_another_owner() {
     s.ack_ok(q, 1);
     s.write(q, Some(2), "/a/c/s", "[1, 2]");
     s.ack_ok(q, 2);
+    // an owner above has the node too: it gets the write as a fact
+    s.agree();
     let edits = vec![
         change(EditKind::Replace, "/a", Some("z: 3")),
         merge("/a/c", "m: 2"),

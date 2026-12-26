@@ -33,7 +33,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [write-rule-design.md](write-rule-design.md) | the registrations decide who writes a node: one group of owners for one path, in place of a setting of the datastore (step 1 built) |
 | [leaf-list-design.md](leaf-list-design.md) | the values of a leaf-list: unique in configuration, more than one time in state, and a write at one value |
 | [owner-load-design.md](owner-load-design.md) | the hub asks an owner for its data (`get`) at each connection, and a lost owner closes its path |
-| [owner-edit-design.md](owner-edit-design.md) | an owner writes the configuration at its own paths: a setting of the hub chooses if the other owners are asked, and a `commit` fails after its target changed (design, not built) |
+| [owner-edit-design.md](owner-edit-design.md) | an owner writes the configuration at its own paths: a setting of the hub chooses if the other owners are asked, and a `commit` fails after its target changed (the rule for `commit` is not built) |
 | [node-metadata-design.md](node-metadata-design.md) | the time of the last change of a node, and the owner that is responsible for it (design) |
 | [reconnect-design.md](reconnect-design.md) | a peer that connects again and restores its registrations and data |
 | [pull-read-design.md](pull-read-design.md) | a `get` that asks the owner of the path for fresh data first, with a guard against repeated requests |

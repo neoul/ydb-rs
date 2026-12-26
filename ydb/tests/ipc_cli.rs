@@ -432,6 +432,8 @@ fn the_hub_refuses_bad_options_and_a_taken_address() {
         &["--txn-timeout", "soon"],
         &["--txn-timeout", "0"],
         &["--txn-timeout", "60001"],
+        &["--owner-edit", "maybe"],
+        &["--owner-edit"],
     ] {
         let o = run(args);
         assert!(!o.status.success(), "{args:?} succeeded");
@@ -603,6 +605,56 @@ fn yhub_loads_a_schema_and_ypeer_is_told_what_is_invalid() {
     let o = peer(&d, &["merge", "/sys/level", "many"]);
     assert!(!o.status.success());
     assert!(err(&o).contains("invalid"), "{}", err(&o));
+}
+
+// The setting `owner_edit` of the hub (docs/owner-edit-design.md).
+#[test]
+fn yhub_takes_the_push_of_an_owner_as_the_setting_owner_edit_tells() {
+    const LIMIT: &str = "module t { yang-version 1.1; namespace urn:t; prefix t;
+      container sys { leaf level { type uint8; must '. > 5'; } } }";
+    let push = |d: &Dir, value: &str| peer(d, &["--owner", "merge", "/sys/level", value]);
+    let start = |d: &Dir, extra: &[&str]| {
+        std::fs::write(d.path("t.yang"), LIMIT).unwrap();
+        let schema = format!("device={}", d.path("t.yang").display());
+        let all = [&["--schema", &schema, "-D", "main:schema=device"], extra].concat();
+        hub(d, &all)
+    };
+    // without the setting, the hub accepts: the value that breaks the `must` is a warning
+    let d = Dir::new();
+    let _h = start(&d, &[]);
+    let o = push(&d, "3");
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains("warning: invalid: /sys/level"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(out(&peer(&d, &["get", "/sys/level"])).trim(), "3");
+    let o = push(&d, "9");
+    assert!(o.status.success() && err(&o).is_empty(), "{}", err(&o));
+    // the option `ask`: the same value is an error
+    let d = Dir::new();
+    let _h = start(&d, &["--owner-edit", "ask"]);
+    let o = push(&d, "3");
+    assert!(!o.status.success());
+    assert!(err(&o).contains("invalid"), "{}", err(&o));
+    assert!(push(&d, "9").status.success());
+    // the key of the configuration file
+    let d = Dir::new();
+    let file = d.path("yhub.yaml");
+    std::fs::write(&file, "owner_edit: ask\n").unwrap();
+    let _h = start(&d, &["--config", file.to_str().unwrap()]);
+    assert!(!push(&d, "3").status.success());
+    // another value of the key: the hub does not start
+    let d = Dir::new();
+    let file = d.path("yhub.yaml");
+    std::fs::write(&file, "owner_edit: maybe\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_yhub"))
+        .args(["--listen", &d.sock(), "--config", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(err(&o).contains("owner_edit"), "{}", err(&o));
 }
 
 // The hub saves nothing: the storage peer does (docs/storage-peer-design.md).

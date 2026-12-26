@@ -234,7 +234,7 @@ fn a_replace_and_a_delete_of_a_client_keep_the_state_below() {
 }
 
 #[test]
-fn a_lock_stops_a_client_and_not_an_owner_that_writes_its_state() {
+fn a_lock_stops_a_client_and_not_an_owner_at_its_own_paths() {
     let mut s = sim();
     let (ui, _) = s.join("ui");
     let (other, _) = s.join("other");
@@ -244,11 +244,14 @@ fn a_lock_stops_a_client_and_not_an_owner_that_writes_its_state() {
         s.rule_merge(other, "main", &format!("{E0}/mtu"), "1"),
         Some(Code::InUse)
     );
-    assert_eq!(
-        s.rule_merge(ifd, "main", &format!("{E0}/mtu"), "1"),
-        Some(Code::InUse)
-    );
+    // the owner tells its configuration and its state (docs/owner-edit-design.md)
+    assert_eq!(s.rule_merge(ifd, "main", &format!("{E0}/mtu"), "1"), None);
     assert_eq!(s.rule_merge(ifd, "main", &format!("{E0}/oper"), "up"), None);
+    // outside its paths, the owner is a client
+    assert_eq!(
+        s.rule_merge(ifd, "main", "/stats/up", "1"),
+        Some(Code::NotOwner)
+    );
     assert_eq!(s.rule_merge(ui, "main", &format!("{E0}/mtu"), "2"), None);
 }
 
@@ -731,18 +734,25 @@ fn a_get_of_one_kind_of_nodes_needs_a_schema() {
 #[test]
 fn an_entry_with_configuration_and_state_obeys_the_rules_of_the_configuration() {
     let mut s = sim();
-    let (ui, _) = s.join("ui");
     let ifd = s.rule_owner("ifd", "main", "/ifs", &[]);
-    s.rule_lock(ui, "main");
-    // the state of the owner does not hide the configuration in the same entry
-    for yaml in [
-        "{name: e0, oper: up, mtu: 9}",
-        "{name: e0, mtu: 9, oper: up}",
+    let copy = s.rule_owner("copy", "main", "/ifs", &[]);
+    // The state of the owner does not hide the configuration in the same entry: the other
+    // owner of the path gets the change (docs/owner-edit-design.md).
+    for (at, yaml) in [
+        ("/w:ifs/if[name=e0]", "{name: e0, oper: up, mtu: 8}"),
+        ("/w:ifs/if[name=e0]/mtu", "{name: e0, mtu: 9, oper: up}"),
     ] {
-        assert_eq!(s.rule_merge(ifd, "main", E0, yaml), Some(Code::InUse));
+        s.ask(ifd, Some(50), edit("main", vec![merge(E0, yaml)], false));
+        s.ack_ok(ifd, 50);
+        let fact = s.asked_to(copy, "apply");
+        let paths: Vec<String> = fact.entries().into_iter().map(|e| e.1).collect();
+        assert_eq!(paths, [at], "{fact:?}");
     }
-    // state alone is not stopped by the lock
-    assert_eq!(s.rule_merge(ifd, "main", E0, "{name: e0, oper: up}"), None);
+    // state alone is no change for the other owner
+    let state = merge(E0, "{name: e0, oper: down}");
+    s.ask(ifd, Some(50), edit("main", vec![state], false));
+    s.ack_ok(ifd, 50);
+    s.none(copy);
 }
 
 #[test]

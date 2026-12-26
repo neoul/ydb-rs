@@ -6,9 +6,22 @@ use super::*;
 use crate::error::ErrorDetail;
 use crate::ipc::message::Fault;
 use crate::ipc::op::Change;
+use crate::ipc::session::OwnerEdit;
 use owner_regs::{Writer, Zone};
 use path::starts_with;
 use store::{Entry, Guard};
+
+/// What [`Hub::edit`] did.
+pub(super) enum Edited {
+    /// The owners examine and apply the change. The reply comes when they answered.
+    Later,
+    /// The edit is complete. The reply has these warnings.
+    Done(Vec<Fault>),
+}
+
+impl Edited {
+    const DONE: Edited = Edited::Done(Vec::new());
+}
 
 impl Hub {
     /// The owner check of an edit or an event. With `below`, an owner registration of another peer
@@ -81,8 +94,8 @@ impl Hub {
         format!("{}-{}", self.run, self.stores[datastore].version())
     }
 
-    /// Apply the entries of an `edit`: all of them, or none. `Ok(true)`: the owners of the
-    /// paths examine and apply the change first, and the reply to `asks` comes later
+    /// Apply the entries of an `edit`: all of them, or none. [`Edited::Later`]: the owners
+    /// of the paths examine and apply the change first, and the reply to `asks` comes later
     /// (docs/transaction-design.md).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn edit(
@@ -96,7 +109,7 @@ impl Hub {
         before: bool,
         asks: txn::Client,
         now: Instant,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Edited, Fault> {
         self.known(datastore)?;
         let bad = |m: String| (Code::BadValue, m);
         if edits.is_empty() {
@@ -136,12 +149,15 @@ impl Hub {
             };
             // with `ignore`, the hub drops the whole edit
             return if ignore {
-                Ok(false)
+                Ok(Edited::DONE)
             } else {
                 Err(not_owner(&refusal.0, refusal.1))
             };
         }
-        if open {
+        // An owner tells a change of the configuration at its own paths. A lock does not
+        // stop it (docs/owner-edit-design.md).
+        let push = self.is_push(peer, datastore, &list);
+        if open && !push {
             self.unlocked_for(peer, datastore)?;
         }
         // the hub handles one message at a time, so no change comes between this and the edit
@@ -154,6 +170,16 @@ impl Hub {
             reg: None,
             ignore,
         });
+        if push {
+            match self.cfg.owner_edit {
+                OwnerEdit::Accept => {
+                    let taken = self.take_push(out, peer, datastore, &list, writer, before, now);
+                    return taken.map(Edited::Done);
+                }
+                // the other owners examine and apply it, also without a schema
+                OwnerEdit::Ask => open = true,
+            }
+        }
         let mut trial = None;
         if open {
             self.loaded_for(peer, datastore, &list)?;
@@ -161,7 +187,7 @@ impl Hub {
             self.txn_free(datastore)?;
             let then = txn::After::Edit { before, ignore };
             match self.txn_start(out, asks, peer, datastore, &list, then, now)? {
-                txn::Started::Yes => return Ok(true),
+                txn::Started::Yes => return Ok(Edited::Later),
                 txn::Started::No(tree) => trial = tree,
             }
         }
@@ -169,7 +195,79 @@ impl Hub {
         if applied.changed {
             self.changed(out, datastore, applied.replay, now);
         }
-        Ok(false)
+        Ok(Edited::DONE)
+    }
+
+    /// True if `list` of `peer` is a push: each entry is at a node that an active owner
+    /// registration of the peer has, and with a schema one entry at least has
+    /// configuration. Without a schema, a node is of the owners with the most exact path,
+    /// so only these have it (docs/owner-edit-design.md).
+    fn is_push(&self, peer: &str, datastore: &str, list: &[Entry]) -> bool {
+        let schema = self.schema_for(datastore);
+        let mine = |r: &&owner_regs::OwnerReg| r.peer == peer && !r.waits;
+        let has = |p: &[String]| match schema {
+            Some(_) => {
+                let here = |r: &&owner_regs::OwnerReg| r.datastore == datastore;
+                let mut regs = self.owner_regs.of(peer).filter(here).filter(mine);
+                regs.any(|r| r.exact(p).is_some())
+            }
+            None => self.owner_regs.owners(datastore, p).iter().any(mine),
+        };
+        if !list.iter().all(|e| has(&e.1)) {
+            return false;
+        }
+        let Some(schema) = schema else {
+            return true;
+        };
+        let config = |(_, p, payload): &Entry| match payload {
+            Some(v) => config::has_config(schema, p, v),
+            None => config::part(schema, p) != config::Part::State,
+        };
+        list.iter().any(config)
+    }
+
+    /// Take the push `list` of `peer` as a fact: the program applied it. The check is the
+    /// small one. The result has the errors of the check of the whole datastore, as
+    /// warnings. The other owners of the nodes get the change as an `apply`, and the hub
+    /// does not wait for them (docs/owner-edit-design.md).
+    #[allow(clippy::too_many_arguments)]
+    fn take_push(
+        &mut self,
+        out: &mut Vec<Out>,
+        peer: &str,
+        datastore: &str,
+        list: &[Entry],
+        writer: Option<Writer>,
+        before: bool,
+        now: Instant,
+    ) -> Result<Vec<Fault>, Fault> {
+        // The owners apply another change now, and the hub cannot tell which value the
+        // program applied last. It asks the program when that change ends.
+        if let Err(mut busy) = self.txn_free(datastore) {
+            let paths = list.iter().map(|e| e.1.clone());
+            self.txn_pushed(datastore, peer, paths);
+            busy.message += ". The hub asks for the data when the change ends";
+            return Ok(vec![busy]);
+        }
+        let touched: Vec<Vec<String>> = list.iter().map(|e| e.1.clone()).collect();
+        let other = |c: &&owner_regs::OwnerReg| c.peer != peer;
+        let takers = |p: &Vec<String>| self.owner_regs.takers(datastore, p);
+        let others = touched.iter().any(|p| takers(p).iter().any(other));
+        let store = self.stores.get_mut(datastore).expect("known datastore");
+        let old = others.then(|| store.tree().clone());
+        store.syntax_only(true);
+        let applied = self.apply(out, datastore, list, writer, before, None, now);
+        let store = self.stores.get_mut(datastore).expect("known datastore");
+        store.syntax_only(false);
+        let applied = applied?;
+        if !applied.changed {
+            return Ok(Vec::new());
+        }
+        self.changed(out, datastore, applied.replay, now);
+        if let Some(old) = old {
+            self.tell_change(out, peer, datastore, &old, &touched, now);
+        }
+        Ok(self.whole_check(datastore))
     }
 
     /// Change the store, and tell the subscribers. True if something changed. `trial` is

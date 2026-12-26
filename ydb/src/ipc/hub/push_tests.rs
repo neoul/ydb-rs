@@ -1,0 +1,377 @@
+//! An owner tells the hub a change of the configuration at its own paths
+//! (docs/owner-edit-design.md).
+
+use super::load::LOAD;
+use super::txn::owner;
+use super::*;
+use crate::ipc::op::Handle;
+use crate::ipc::session::OwnerEdit;
+
+const MODULE: &str = "module p { yang-version 1.1; namespace urn:p; prefix p;
+  container sys {
+    leaf name { type string; }
+    leaf mtu { type uint16; must '. > 67'; }
+    leaf up { config false; type uint32; }
+  }
+  container other { leaf x { type string; } }
+}";
+
+/// A hub with `main` (with a schema) and `plain` (without a schema), and the setting
+/// `owner_edit`.
+fn sim(owner_edit: OwnerEdit) -> Sim {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("ydb-hub-push-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.yang"), MODULE).unwrap();
+    let mut set = crate::schema::SchemaSet::new();
+    set.load_file(dir.join("p.yang")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let mut schemas = schemas::Schemas::default();
+    schemas.sets.insert("p".into(), std::sync::Arc::new(set));
+    let datastore = |name: &str, schema: Option<&str>| Datastore {
+        name: name.into(),
+        schema: schema.map(str::to_owned),
+        content: "all".into(),
+        config_from: None,
+        message_defaults: "keep".into(),
+        commit_to: None,
+    };
+    let cfg = HubConfig {
+        datastores: vec![datastore("main", Some("p")), datastore("plain", None)],
+        owner_edit,
+        ..HubConfig::default()
+    };
+    Sim::of(Hub::with_schemas(cfg, &schemas).unwrap())
+}
+
+/// The reply to an `edit`: its warnings, or the code of its error.
+type Pushed = Result<Vec<Fault>, Code>;
+
+impl Sim {
+    /// The peer `name`, which owns `path` of `datastore` with `handles`.
+    fn push_owner(&mut self, name: &str, datastore: &str, path: &str, handles: &[Handle]) -> u64 {
+        let (c, _) = self.join(name);
+        self.ask(c, Some(1), owner(1, datastore, path, handles));
+        self.ack_ok(c, 1);
+        c
+    }
+
+    /// `c` sends a merge. No owner answers.
+    fn push_send(&mut self, c: u64, datastore: &str, path: &str, yaml: &str) {
+        self.ask(c, Some(60), edit(datastore, vec![merge(path, yaml)], false));
+    }
+
+    /// The reply to the `edit` of [`Sim::push_send`], which is the next message for `c`.
+    #[track_caller]
+    fn push_reply(&mut self, c: u64) -> Pushed {
+        match self.take(c) {
+            Message::Reply { reply, .. } => {
+                assert_eq!(reply.id, 60);
+                reply.result.map(|_| reply.warnings).map_err(|e| e.0)
+            }
+            other => panic!("expected the reply to an edit, got {other:?}"),
+        }
+    }
+
+    /// `c` sends a merge, and its reply comes before an owner answers.
+    #[track_caller]
+    fn push(&mut self, c: u64, datastore: &str, path: &str, yaml: &str) -> Pushed {
+        self.push_send(c, datastore, path, yaml);
+        self.push_reply(c)
+    }
+
+    fn push_get(&mut self, c: u64, datastore: &str, path: &str) -> Option<Value> {
+        let op = Operation::Get {
+            datastore: datastore.into(),
+            path: path.into(),
+            timeout_ms: None,
+            content: crate::ipc::op::Nodes::All,
+            metadata: false,
+        };
+        self.ask(c, Some(61), op);
+        match self.take(c) {
+            Message::Reply { reply, .. } => reply.result.ok().flatten(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn push_lock(&mut self, c: u64, datastore: &str) {
+        let op = Operation::Lock {
+            datastore: datastore.into(),
+        };
+        self.ask(c, Some(62), op);
+        self.ack_ok(c, 62);
+    }
+}
+
+const NONE: Pushed = Ok(Vec::new());
+
+#[test]
+fn the_setting_of_a_hub_is_accept_without_another_value() {
+    assert_eq!(HubConfig::default().owner_edit, OwnerEdit::Accept);
+    assert_eq!(OwnerEdit::parse("accept"), Some(OwnerEdit::Accept));
+    assert_eq!(OwnerEdit::parse("ask"), Some(OwnerEdit::Ask));
+    assert_eq!(OwnerEdit::parse("Accept"), None);
+    assert_eq!(OwnerEdit::parse(""), None);
+}
+
+#[test]
+fn with_accept_the_hub_takes_a_push_at_once_and_tells_the_other_owners_the_fact() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "main", "/sys", &[Handle::Check]);
+    let b = s.push_owner("b", "main", "/sys", &[Handle::Check]);
+    // the reply comes before the other owner answers
+    assert_eq!(s.push(a, "main", "/sys/name", "r1"), NONE);
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), Some(v("r1")));
+    // the sender gets no request
+    s.none(a);
+    // the other owner gets the fact: an `apply` without a `check`
+    let fact = s.asked_to(b, "apply");
+    assert!(!fact.back);
+    assert_eq!(fact.entries().len(), 1);
+    assert_eq!(fact.entries()[0].1, "/p:sys/name");
+    assert_eq!(fact.entries()[0].3, Some(v("r1")));
+    // an error in its answer changes nothing
+    s.says(b, &fact, Err((Code::Denied, "no")));
+    s.none(a);
+    s.none(b);
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), Some(v("r1")));
+}
+
+#[test]
+fn with_accept_a_push_gets_the_small_check_and_the_full_check_gives_warnings() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "main", "/sys", &[]);
+    // the type of the value is wrong: the hub refuses the push
+    assert_eq!(s.push(a, "main", "/sys/mtu", "many"), Err(Code::Invalid));
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), None);
+    // the value breaks a `must`: the hub takes it and tells a warning
+    let warnings = s.push(a, "main", "/sys/mtu", "10").unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, Code::Invalid);
+    let detail = warnings[0].detail.as_ref().unwrap();
+    assert_eq!(detail.error_app_tag.as_deref(), Some("must-violation"));
+    assert_eq!(detail.error_path.as_deref(), Some("/sys/mtu"));
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), Some(v("10")));
+    // the same value from a client is an error
+    assert_eq!(s.push(ui, "main", "/other/x", "t"), Err(Code::Invalid));
+    // a correct value has no warning
+    assert_eq!(s.push(a, "main", "/sys/mtu", "1500"), NONE);
+}
+
+#[test]
+fn with_ask_the_other_owners_examine_and_apply_a_push_and_can_refuse_it() {
+    let mut s = sim(OwnerEdit::Ask);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "main", "/sys", &[Handle::Check]);
+    let b = s.push_owner("b", "main", "/sys", &[Handle::Check]);
+    s.push_send(a, "main", "/sys/name", "r1");
+    // the reply waits for the other owner
+    s.none(a);
+    let check = s.asked_to(b, "check");
+    s.says(b, &check, Ok(()));
+    let apply = s.asked_to(b, "apply");
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), None);
+    s.says(b, &apply, Ok(()));
+    assert_eq!(s.push_reply(a), NONE);
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), Some(v("r1")));
+    // the other owner refuses: nothing changes
+    s.push_send(a, "main", "/sys/name", "r2");
+    let check = s.asked_to(b, "check");
+    s.says(b, &check, Err((Code::Denied, "no")));
+    assert_eq!(s.push_reply(a), Err(Code::Denied));
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), Some(v("r1")));
+    s.none(a);
+}
+
+#[test]
+fn with_ask_a_push_gets_the_full_check() {
+    let mut s = sim(OwnerEdit::Ask);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "main", "/sys", &[]);
+    assert_eq!(s.push(a, "main", "/sys/mtu", "10"), Err(Code::Invalid));
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), None);
+    assert_eq!(s.push(a, "main", "/sys/mtu", "1500"), NONE);
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), Some(v("1500")));
+}
+
+#[test]
+fn the_lock_of_another_peer_does_not_stop_a_push() {
+    for setting in [OwnerEdit::Accept, OwnerEdit::Ask] {
+        let mut s = sim(setting);
+        let (ui, _) = s.join("ui");
+        let (cli, _) = s.join("cli");
+        let a = s.push_owner("a", "main", "/sys", &[]);
+        s.push_lock(ui, "main");
+        assert_eq!(s.push(a, "main", "/sys/name", "r1"), NONE);
+        assert_eq!(s.push_get(ui, "main", "/sys/name"), Some(v("r1")));
+        // the lock stops another client
+        assert_eq!(s.push(cli, "main", "/sys/name", "r2"), Err(Code::InUse));
+        // and the owner outside its paths
+        assert_eq!(s.push(a, "main", "/other/x", "t"), Err(Code::InUse));
+        assert_eq!(s.push_get(ui, "main", "/sys/name"), Some(v("r1")));
+    }
+}
+
+#[test]
+fn an_edit_with_one_entry_outside_the_paths_of_the_sender_is_the_request_of_a_client() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "main", "/sys", &[]);
+    let b = s.push_owner("b", "main", "/other", &[Handle::Check]);
+    let both = vec![merge("/sys/name", "r1"), merge("/other/x", "t")];
+    s.ask(a, Some(60), edit("main", both.clone(), false));
+    // the owner of the other path examines it, and the reply waits
+    s.none(a);
+    let check = s.asked_to(b, "check");
+    s.says(b, &check, Err((Code::Denied, "no")));
+    assert_eq!(s.push_reply(a), Err(Code::Denied));
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), None);
+    // the full check is for all of it
+    let low = vec![merge("/sys/mtu", "10"), merge("/other/x", "t")];
+    s.ask(a, Some(60), edit("main", low, false));
+    assert_eq!(s.push_reply(a), Err(Code::Invalid));
+    // and the lock stops it
+    s.push_lock(ui, "main");
+    s.ask(a, Some(60), edit("main", both, false));
+    assert_eq!(s.push_reply(a), Err(Code::InUse));
+}
+
+#[test]
+fn a_registration_that_waits_makes_no_push() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let group = |reg| {
+        let mut op = owner(reg, "main", "/sys", &[]);
+        if let Operation::Register { group, .. } = &mut op {
+            *group = Some("g".into());
+        }
+        op
+    };
+    let (a, _) = s.join("a");
+    s.ask(a, Some(1), group(1));
+    s.ack_ok(a, 1);
+    let (b, _) = s.join("b");
+    s.ask(b, Some(1), group(1));
+    // the notice tells `b` that its registration waits
+    assert!(matches!(s.take(b), Message::Notify { .. }));
+    s.ack_ok(b, 1);
+    s.push_lock(ui, "main");
+    // `b` waits in its group: its edit is the request of a client
+    assert_eq!(s.push(b, "main", "/sys/name", "r2"), Err(Code::InUse));
+    assert_eq!(s.push(a, "main", "/sys/name", "r1"), NONE);
+}
+
+/// A client changes `/sys/name`, and the owner `a` has the `apply` of it.
+fn in_a_change(setting: OwnerEdit) -> (Sim, u64, u64, txn::Asked) {
+    let mut s = sim(setting);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "main", "/sys", &[]);
+    s.ask(
+        ui,
+        Some(70),
+        edit("main", vec![merge("/sys/name", "r1")], false),
+    );
+    let apply = s.asked_to(a, "apply");
+    (s, ui, a, apply)
+}
+
+#[test]
+fn with_accept_a_push_during_a_change_gets_a_warning_and_the_hub_asks_for_the_data_later() {
+    let (mut s, ui, a, apply) = in_a_change(OwnerEdit::Accept);
+    let warnings = s.push(a, "main", "/sys/mtu", "1500").unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, Code::InUse);
+    // the hub does not take the data
+    s.none(a);
+    s.says(a, &apply, Ok(()));
+    s.ack_ok(ui, 70);
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), None);
+    // the change ended: the hub asks the sender for the path of the push
+    let asked = s.refresh(a);
+    assert_eq!(asked.2, "/p:sys/mtu");
+    s.read_gives(a, &asked, "{sys: {mtu: 1500}}");
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), Some(v("1500")));
+    assert_eq!(s.push_get(ui, "main", "/sys/name"), Some(v("r1")));
+    s.none(a);
+}
+
+#[test]
+fn the_hub_asks_for_the_data_of_a_push_also_after_a_change_that_failed() {
+    let (mut s, ui, a, apply) = in_a_change(OwnerEdit::Accept);
+    s.hub.cfg.txn_timeout_ms = 100;
+    assert!(s.push(a, "main", "/sys/mtu", "1500").is_ok());
+    // two pushes at one path make one request
+    assert!(s.push(a, "main", "/sys/mtu", "1400").is_ok());
+    s.says(a, &apply, Err((Code::Denied, "no")));
+    assert_eq!(s.ack_err(ui, 70), Code::Denied);
+    let asked = s.refresh(a);
+    assert_eq!(asked.2, "/p:sys/mtu");
+    s.none(a);
+    // without an answer in the time limit, the hub keeps its data
+    s.advance(s.hub.cfg.txn_timeout_ms);
+    let cancel = Operation::Cancel { target: asked.1 };
+    assert!(matches!(s.take(a), Message::Request { op, .. } if op == cancel));
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), None);
+}
+
+#[test]
+fn with_ask_a_push_during_a_change_is_an_error() {
+    let (mut s, ui, a, apply) = in_a_change(OwnerEdit::Ask);
+    assert_eq!(s.push(a, "main", "/sys/mtu", "1500"), Err(Code::InUse));
+    s.says(a, &apply, Ok(()));
+    s.ack_ok(ui, 70);
+    // the hub does not ask for the data
+    s.none(a);
+    assert_eq!(s.push_get(ui, "main", "/sys/mtu"), None);
+}
+
+#[test]
+fn a_write_of_state_only_is_no_push() {
+    let (mut s, ui, a, apply) = in_a_change(OwnerEdit::Accept);
+    // the owner writes its state at each time, without a warning
+    assert_eq!(s.push(a, "main", "/sys/up", "3"), NONE);
+    assert_eq!(s.push_get(ui, "main", "/sys/up"), Some(v("3")));
+    s.says(a, &apply, Ok(()));
+    s.ack_ok(ui, 70);
+    s.none(a);
+}
+
+#[test]
+fn without_a_schema_a_push_follows_the_setting() {
+    // accept: the other owner of the path gets the fact
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "plain", "/a", LOAD);
+    let b = s.push_owner("b", "plain", "/a", &[Handle::Check]);
+    assert_eq!(s.push(a, "plain", "/a/x", "1"), NONE);
+    assert_eq!(s.push_get(ui, "plain", "/a/x"), Some(v("1")));
+    let fact = s.asked_to(b, "apply");
+    assert_eq!(fact.entries()[0].1, "/a");
+    assert_eq!(fact.entries()[0].3, Some(v("{x: 1}")));
+    s.none(a);
+    // ask: the other owner examines the push and refuses it
+    let mut s = sim(OwnerEdit::Ask);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "plain", "/a", LOAD);
+    let b = s.push_owner("b", "plain", "/a", &[Handle::Check]);
+    s.push_send(a, "plain", "/a/x", "1");
+    let check = s.asked_to(b, "check");
+    s.says(b, &check, Err((Code::Denied, "no")));
+    assert_eq!(s.push_reply(a), Err(Code::Denied));
+    assert_eq!(s.push_get(ui, "plain", "/a/x"), None);
+    // a path without an owner is no push: the lock stops it
+    s.push_lock(ui, "plain");
+    assert_eq!(s.push(a, "plain", "/b", "1"), Err(Code::InUse));
+    // the lock does not stop the push
+    s.push_send(a, "plain", "/a/y", "2");
+    let check = s.asked_to(b, "check");
+    s.says(b, &check, Ok(()));
+    let apply = s.asked_to(b, "apply");
+    s.says(b, &apply, Ok(()));
+    assert_eq!(s.push_reply(a), NONE);
+    assert_eq!(s.push_get(ui, "plain", "/a/y"), Some(v("2")));
+}

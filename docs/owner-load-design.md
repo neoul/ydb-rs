@@ -121,7 +121,7 @@ The hub has no schema that tells configuration from state, so it uses the writer
 | The path of the write | The result |
 |---|---|
 | no owner at it, above it or below it | each peer writes |
-| the writer is an active owner of it | the data of that owner. The hub asks no owner. The part of another owner below it stays. |
+| the writer is an active owner of it | the data of that owner. The setting `owner_edit` of the hub tells what the other owners at the path and above it get ([owner-edit-design.md](owner-edit-design.md)). The part of another owner below it stays. |
 | other active owners | the owners get `check` and `apply`, also for the part of the writer in the same edit |
 | each owner of it waits in its group | `not_owner` |
 

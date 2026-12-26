@@ -436,6 +436,7 @@ impl Sim {
             stale: Vec::new(),
             version: None,
             unrefreshed: Vec::new(),
+            warnings: Vec::new(),
             metadata: None,
         };
         let to = Some(asked.from.clone());
@@ -2051,6 +2052,7 @@ fn the_time_of_a_change_of_a_large_datastore() {
                     stale: Vec::new(),
                     version: None,
                     unrefreshed: Vec::new(),
+                    warnings: Vec::new(),
                     metadata: None,
                 };
                 s.send(c, &Message::Reply { to: from, reply });

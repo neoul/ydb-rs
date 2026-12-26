@@ -136,6 +136,7 @@ impl Conn {
                     stale: Vec::new(),
                     detail: None,
                     unrefreshed: Vec::new(),
+                    warnings: Vec::new(),
                     metadata: None,
                 },
             });
@@ -1349,12 +1350,14 @@ fn the_reply_of_an_owner_registration_comes_when_its_copy_is_complete() {
     let reply = Incoming::Reply {
         id,
         result: Ok(Answer::Done),
+        warnings: Vec::new(),
     };
     assert_eq!(until(&mut p, &reply), [reply]);
     let id = p.start(register(owner_only())).unwrap();
     let reply = Incoming::Reply {
         id,
         result: Ok(Answer::Done),
+        warnings: Vec::new(),
     };
     assert_eq!(until(&mut p, &reply), [reply]);
     go.send(()).unwrap();

@@ -201,6 +201,7 @@ impl Hub {
                 stale: Vec::new(),
                 detail: error.map(|code| complete(code, detail)),
                 unrefreshed: Vec::new(),
+                warnings: Vec::new(),
                 metadata: None,
             },
         };

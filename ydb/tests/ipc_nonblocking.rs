@@ -119,7 +119,9 @@ fn until<T>(peer: &mut Peer, mut want: impl FnMut(&Incoming) -> Option<T>) -> T 
 
 fn reply(peer: &mut Peer, id: u64) -> Result<Answer, ReplyError> {
     until(peer, |i| match i {
-        Incoming::Reply { id: got, result } if *got == id => Some(result.clone()),
+        Incoming::Reply {
+            id: got, result, ..
+        } if *got == id => Some(result.clone()),
         _ => None,
     })
 }
@@ -434,7 +436,7 @@ fn requests_fail_when_the_hub_goes_away() {
     let end = Instant::now() + Duration::from_secs(10);
     while failed.len() < 2 && Instant::now() < end {
         for i in p.poll(Duration::from_millis(100)).unwrap() {
-            if let Incoming::Reply { id, result } = i {
+            if let Incoming::Reply { id, result, .. } = i {
                 assert!(
                     matches!(result, Err(ReplyError::NotConnected(_))),
                     "{result:?}"

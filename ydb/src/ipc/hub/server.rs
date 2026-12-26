@@ -432,6 +432,9 @@ pub struct HubOptions {
     /// How long the owners have to examine and apply a change, if the request gives no
     /// time: 4000 by default, 1 to 60000 (docs/transaction-design.md).
     pub txn_timeout_ms: u64,
+    /// What the hub does with an `edit` of an owner at its own paths that has
+    /// configuration: [`OwnerEdit::Accept`] by default (docs/owner-edit-design.md).
+    pub owner_edit: crate::ipc::session::OwnerEdit,
     /// Largest message after the handshake: 16 MiB by default, at most 32 MiB. A connection
     /// uses the smaller of this value and the value of the peer.
     pub max_frame: usize,
@@ -456,6 +459,7 @@ impl Default for HubOptions {
             heartbeat_ms: d.heartbeat_ms,
             refresh_min_ms: d.refresh_min_ms,
             txn_timeout_ms: d.txn_timeout_ms,
+            owner_edit: d.owner_edit,
             max_frame: d.max_frame,
             io_threads: 0,
         }
@@ -533,6 +537,7 @@ impl HubServer {
             heartbeat_ms: opts.heartbeat_ms,
             refresh_min_ms: opts.refresh_min_ms,
             txn_timeout_ms: opts.txn_timeout_ms,
+            owner_edit: opts.owner_edit,
             max_frame: opts.max_frame,
             owners: opts.owners,
             storage: opts.storage,

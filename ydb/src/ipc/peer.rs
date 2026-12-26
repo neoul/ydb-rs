@@ -377,6 +377,8 @@ pub enum Incoming {
         id: u64,
         /// The answer, or why there is none.
         result: std::result::Result<Answer, ReplyError>,
+        /// What the hub found and did not refuse (docs/owner-edit-design.md).
+        warnings: Vec<ErrorEntry>,
     },
     /// The connection is lost. The peer tries to connect again. Only a peer with
     /// [`PeerOptions::reconnect`] sends this.
@@ -908,6 +910,8 @@ pub struct Peer {
     last_heard: Instant,
     next_id: u64,
     inbox: VecDeque<Incoming>,
+    /// The warnings of the last reply that a function waited for.
+    warnings: Vec<ErrorEntry>,
     pending: HashMap<u64, Pending>,
     /// Bytes wait in the queue, so the socket is watched for write.
     want_write: bool,
@@ -1032,6 +1036,7 @@ impl Peer {
             next_id: 1,
             max_frame: opts.max_frame,
             inbox: VecDeque::new(),
+            warnings: Vec::new(),
             pending: HashMap::new(),
             want_write: false,
             closed: false,
@@ -1620,7 +1625,7 @@ impl Peer {
                 Incoming::Cancelled { from, id: target }
             }
             // a reply to no pending request is late or cancelled
-            Message::Reply { reply, .. } => match self.pending.remove(&reply.id) {
+            Message::Reply { mut reply, .. } => match self.pending.remove(&reply.id) {
                 Some(Pending {
                     note: Note::Restore(part),
                     ..
@@ -1638,8 +1643,10 @@ impl Peer {
                         _ => {}
                     }
                     let id = reply.id;
+                    let warnings = std::mem::take(&mut reply.warnings);
                     let i = Incoming::Reply {
                         id,
+                        warnings: warnings.into_iter().map(ErrorEntry::from).collect(),
                         result: answer(p.kind, reply),
                     };
                     if self.copy_only(id) && !self.local.complete(id) {
@@ -1735,20 +1742,35 @@ impl Peer {
             self.inbox.push_back(Incoming::Reply {
                 id,
                 result: Err(error.clone()),
+                warnings: Vec::new(),
             });
         }
     }
 
-    /// Remove the reply to `id` from the inbox.
+    /// Remove the reply to `id` from the inbox. Its warnings are those of
+    /// [`Peer::warnings`] from now on.
     fn take(&mut self, id: u64) -> Option<std::result::Result<Answer, ReplyError>> {
         let at = self
             .inbox
             .iter()
             .position(|i| matches!(i, Incoming::Reply { id: got, .. } if *got == id))?;
         match self.inbox.remove(at) {
-            Some(Incoming::Reply { result, .. }) => Some(result),
+            Some(Incoming::Reply {
+                result, warnings, ..
+            }) => {
+                self.warnings = warnings;
+                Some(result)
+            }
             _ => None,
         }
+    }
+
+    /// The warnings of the last request that waited for its reply, for example of
+    /// [`Peer::edit`]: what the hub found and did not refuse. A push of an owner that
+    /// breaks a constraint of the schema has them (docs/owner-edit-design.md). The reply of
+    /// [`Peer::start`] has its warnings in [`Incoming::Reply`].
+    pub fn warnings(&self) -> &[ErrorEntry] {
+        &self.warnings
     }
 
     /// Send a request. The reply comes later with the returned id.
@@ -1932,7 +1954,11 @@ impl Peer {
                 detail,
             }),
         };
-        self.inbox.push_back(Incoming::Reply { id, result });
+        self.inbox.push_back(Incoming::Reply {
+            id,
+            result,
+            warnings: Vec::new(),
+        });
         self.arm();
         Ok(id)
     }
@@ -2314,6 +2340,7 @@ impl Peer {
                 stale: Vec::new(),
                 detail: None,
                 unrefreshed: Vec::new(),
+                warnings: Vec::new(),
                 metadata: None,
             },
         })
