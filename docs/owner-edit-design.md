@@ -1,0 +1,218 @@
+# An owner writes the configuration at its own paths
+
+Status: design. The owner chose the two ways and the default on 2026-12-26. Not built. The
+other documents tell how the hub is now. They change when this design is built ("Remaining
+work").
+
+## Intent
+
+A program can get its configuration from a place that is not the hub: an operator at its CLI,
+or a file of its own. Then the device has the value, and the hub does not. The program sends
+the value to the hub with an `edit` at its own path. This document tells what the hub does
+with that `edit`.
+
+The hub now handles such an `edit` as the request of a client
+([write-rule-design.md](write-rule-design.md), "The rule"). So a lock of another peer, the
+full check, or another owner can refuse a value that the device already has. Then the hub
+and the device differ, and no refusal can change the device back.
+
+## How data comes to the hub and to a program
+
+The owner listed these cases on 2026-12-26. Only case 1 changes.
+
+| | Case | Who starts | Message | Design |
+|---|---|---|---|---|
+| 1 | a program got its configuration from its CLI and tells the hub | the program | `edit` | this document |
+| 2 | a client writes configuration, and the programs apply it | a client | `edit` or `commit`, then `check` and `apply` | [transaction-design.md](transaction-design.md) |
+| 3 | a program tells its state | the program | `edit` | [write-rule-design.md](write-rule-design.md) |
+| 4 | a client reads data that changes often, with a limit for the rate | a client | `get`, then `get` of the hub with `refresh_ms` | [pull-read-design.md](pull-read-design.md) |
+| 5 | a client calls a function of a program | a client | `call` | [call-event-design.md](call-event-design.md) |
+| 6 | a program sends a notice that the hub does not keep | the program | `event` | [call-event-design.md](call-event-design.md) |
+
+Case 1 and case 3 are the same act for a program: it tells what is true on its side. The
+hub handles case 3 as a fact, and case 1 as a request.
+
+## What the standards tell
+
+| Topic | Rule | Source |
+|---|---|---|
+| a lock | the server MUST prevent each change by another session. SNMP and CLI requests to modify the resource MUST fail. | RFC 6241 §7.5 |
+| `commit` and a lock | `commit` MUST fail with `in-use` if another session holds the lock of `running` or of the candidate | RFC 6241 §8.3.4.1 |
+| an error for "the data changed since you read it" | NETCONF has none. `operation-failed` is for an error that no other tag covers. | RFC 6241 Appendix A |
+| the same in RESTCONF | an `If-Match` or `If-Unmodified-Since` header makes the server refuse the edit with `412 Precondition Failed` | RFC 8040 §3.4.1 |
+
+Read for this document: RFC 6241 §7.5 and §8.3.4.1 in full, the entries `in-use` and
+`operation-failed` of Appendix A, and RFC 8040 §3.4.1 with §3.4.1.1 and the first part of
+§3.4.1.2. Not read: RFC 6241 §8.4 (confirmed commit), RFC 8040 §3.4.1.3, and RFC 8342 on the
+origin of a value in `operational`.
+
+No standard tells how a program inside a device tells the management system a change of its
+own. That is between the hub and its peers.
+
+## Approaches
+
+| | Approach | Result |
+|---|---|---|
+| A | a new operation, or a field of `edit`, that says "this is a fact" | Each program must choose for each write. A client could mark a request as a fact. |
+| B | the program tells only that its data changed, and the hub asks with `get` | The program needs no list of its changes. Each small change sends all data of the registration. |
+| C | one owner for one path, so no other owner is there to ask | The hub must cut a change into the parts of each owner again ([write-rule-design.md](write-rule-design.md), "More than one owner of a node"). |
+| **D (owner)** | the sender tells the kind: an `edit` of an owner at its own paths. A setting of the hub chooses if the other owners are asked. | No new message. One rule for configuration and state. |
+
+## The rule
+
+A push is an `edit` in a datastore with a schema in which
+
+- each entry is at a node that an active owner registration of the sender has, and
+- one entry at least has configuration.
+
+"Has" is as for `check` and `apply`: a path of the registration is the path of the node or
+the first part of it. A more exact owner below does not hide the node. A registration that
+waits in its group is not active.
+
+The setting `owner_edit` of the hub chooses what the hub does with a push.
+
+| | `accept` (the default) | `ask` |
+|---|---|---|
+| for a program that | applied the value before it tells the hub | applies the value after the `ok` of the hub |
+| the sender | no `check`, no `apply` | the same |
+| the other owners of the nodes | no `check`. They cannot refuse. | `check`, then `apply`, as for the request of a client |
+| the lock of another peer | does not stop the push | does not stop the push |
+| the checks of the hub | the small check: the names, the types and the keys. An error refuses the push. The errors of the full check are warnings. | the full check. An error refuses the push. |
+| a change of the datastore that the owners apply at that time | `in_use`. When that change ends, the hub asks the sender for its data. | `in_use` |
+| the reply | `ok` when the datastore has the data, with `warnings` | `ok` when each owner answered `ok` and the datastore has the data |
+
+With `accept`, a push is handled as the data of a load
+([owner-load-design.md](owner-load-design.md), "The check of the data of a load"), but it
+changes only the nodes of its entries. With `ask`, the hub does what it does now, but for
+the lock.
+
+Other rules:
+
+- An `edit` with one entry outside the paths of the sender is no push. All of it is the
+  request of a client, also the entries at the paths of the sender. An `edit` applies
+  completely or not at all, so the hub does not cut it in two.
+- An `edit` with state only is as now: its owner writes it at each time
+  ([write-rule-design.md](write-rule-design.md)).
+- A datastore without a schema is as now: a write of an owner at its path is its data, and
+  the hub asks no owner ([owner-load-design.md](owner-load-design.md), "A datastore without
+  a schema"). The hub cannot tell configuration from state there. With `ask`, each new value
+  of a counter would go to the `check` of another owner.
+- A load is as now with the two values of the setting.
+- After a push with `accept`, the datastore can have content that breaks a `must` or a
+  `leafref`. Then the next request of a client fails the full check until the content is
+  correct. This is the same as after a load.
+- The subscribers get the change of a push as each other change. The storage peer saves it
+  ([storage-peer-design.md](storage-peer-design.md), "The rule").
+
+### A push during a change that the owners apply
+
+A client sets the MTU to 9000. The hub sends `apply` to the program. At the same time an
+operator sets 1500 at the CLI of the program, and the program pushes 1500.
+
+- The two messages can pass each other. The hub cannot tell which value the program applied
+  last. Only the program knows.
+- So the hub does not take the push, and does not keep it for later. It answers `in_use`.
+- With `accept`, the hub then sends a `get` for the paths of the entries of the push when
+  the change ends, with success or with an error. The answer of the program is the data of
+  now, and the hub takes it as it takes the answer of a `get` at a read
+  ([pull-read-design.md](pull-read-design.md), "What the hub takes").
+- With `ask`, the program did not apply the value yet. It sends the `edit` again or tells
+  its operator.
+
+### The setting
+
+```yaml
+# the configuration file of yhub
+owner_edit: accept      # or ask
+```
+
+The option of the command line is `yhub --owner-edit accept`
+([hub-config-design.md](hub-config-design.md)). `HubOptions` gets the same field. The hub
+does not start with another value. The setting is for all datastores of the hub.
+
+### Messages
+
+No message gets a new form. A push is the operation `edit` as it is
+([ipc-design.md](ipc-design.md)). `Peer::edit` and the functions of the packages do not
+change.
+
+The reply `ok` to an `edit` gets the field `warnings`, a list of texts, if a push with
+`accept` left errors of the full check. It has the form of `warnings` in the notice `loaded`
+(my call).
+
+## A `commit` after its target changed
+
+A lock does not stop a push. So `running` can change while a client prepares a candidate.
+
+```text
+running:  mtu 9000
+client:   lock, then an edit of the description in the candidate
+program:  pushes mtu 1500          running: mtu 1500
+client:   commit                   the candidate has mtu 9000
+```
+
+Now the `commit` gives `running` the whole content of the candidate
+([candidate-design.md](candidate-design.md)). The program gets an `apply` with 9000. The
+device and the hub agree, but the value of the operator is gone and no one got an error.
+
+The rule (owner, 2026-12-26: a `commit` tells that its data is old):
+
+- A candidate keeps the version of its target from the time when it got its first change.
+  Before that, it follows the target.
+- A `commit` fails with `version_mismatch` if the target does not have that version. Nothing
+  changes. The message names the target.
+- The client sends `discard`. The candidate then has the content of the target of now, and
+  the client makes its changes again.
+- The rule is for each change of the target, also for an `edit` of a client that does not
+  use the candidate.
+- A change of state does not change the version of a target, because a target has
+  configuration only.
+
+`netconfd` gives `version_mismatch` as `operation-failed` with the message of the hub
+([errors.md](errors.md)). RESTCONF has `412 Precondition Failed` for it.
+
+## Differences from RFC 6241
+
+- §7.5 says that a CLI request MUST fail while a session holds the lock. The hub cannot stop
+  the CLI of a program. With `accept`, the device has the value before the hub hears of it.
+  The hub takes the fact, and the holder of the lock gets `version_mismatch` at its `commit`.
+- With `ask`, the hub could obey §7.5 and refuse the push with `in_use`. The owner decided
+  on 2026-12-26 that a lock does not stop an owner at its own paths.
+- A program that wants to obey §7.5 must refuse the command at its CLI. It has no way to
+  ask the hub for the lock now ("Remaining work").
+
+## Tests
+
+Not written. Each row of the table of the rule gets a success test and a failure test for
+each value of the setting, through a real hub. So do each line of "Other rules", the push
+during a change, the setting, the field `warnings`, and each line of the rule for `commit`.
+The tests of the hub that tell the old rule change with the code, for example
+`a_lock_stops_a_client_and_not_an_owner_that_writes_its_state`.
+
+## Remaining work
+
+- All of this design. Nothing is built.
+- Open decision: how the other owners hear of a push with `accept`. One way is the change
+  notice only: the copy of an owner changes, and the program gets an event only with the
+  role `subscriber`. The other way is an `apply` as a fact, without `check`, as for a load.
+  Then a program has one function for each change of configuration at its paths, and it
+  gets the old value. A load sends such an `apply` now.
+- Open decision: the storage peer puts the saved value back after an owner loaded
+  ([storage-peer-design.md](storage-peer-design.md), "The rule"). So a value that an
+  operator set at the CLI while the program had no connection goes away. A setting for each
+  owner could say which side is the source after a load.
+- The setting is for the whole hub. A hub with one program of each kind needs it for each
+  registration, as a field of `register`.
+- A `commit` fails after each change of its target, also at a node that the candidate did
+  not change. The hub could compare the nodes that each side changed.
+- A program cannot ask if a peer holds the lock of a datastore.
+- The change notice has no old value. A program that needs it compares the notice with its
+  copy.
+- When this is built, these documents change: [write-rule-design.md](write-rule-design.md)
+  ("The rule"), [transaction-design.md](transaction-design.md) (P5 and P6),
+  [lock-design.md](lock-design.md), [candidate-design.md](candidate-design.md),
+  [ipc-design.md](ipc-design.md) (`edit` and its reply), [hub-config-design.md](hub-config-design.md),
+  [errors.md](errors.md), [guides/commands.md](guides/commands.md), `README.md` and
+  `CHANGELOG.md`.
+- Not read: RFC 6241 §8.4, RFC 8040 §3.4.1.3, and what RFC 8342 tells about the origin of a
+  value that the system set.
