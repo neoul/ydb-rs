@@ -35,7 +35,7 @@ pub fn give(p: &mut Peer, data: Option<&str>) -> Option<(String, String)> {
         for i in p.poll(Duration::from_millis(20)).unwrap() {
             match i {
                 Incoming::Get(get) => p.respond_get(&get, data).unwrap(),
-                Incoming::Loaded { error, .. } => return error,
+                Incoming::Loaded { error, .. } => return error.map(|e| (e.code, e.message)),
                 _ => {}
             }
         }

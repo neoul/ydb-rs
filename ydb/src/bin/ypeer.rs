@@ -761,8 +761,8 @@ fn own_once(
         Incoming::Loaded {
             error, warnings, ..
         } => {
-            if let Some((code, message)) = error {
-                eprintln!("ypeer: the hub did not take the data: {code}: {message}");
+            if let Some(e) = error {
+                eprintln!("ypeer: the hub did not take the data: {e}");
             }
             for w in warnings {
                 eprintln!("ypeer: warning: {w}");

@@ -266,8 +266,16 @@ impl Hub {
             return;
         }
         let f = self.loads.flights.remove(&reply.id).expect("checked").from;
+        // an error of the owner goes on with its detail
+        let detail = reply.detail;
+        let refused = |(code, message)| Fault {
+            code,
+            message,
+            detail,
+        };
         let result = reply
             .result
+            .map_err(refused)
             .and_then(|data| self.take_load(out, &f, data, now));
         self.tell_loaded(out, &f, result, now);
     }
@@ -277,17 +285,23 @@ impl Hub {
         &mut self,
         out: &mut Vec<Out>,
         f: &Giver,
-        result: Result<Vec<String>, (Code, String)>,
+        result: Result<Vec<Fault>, Fault>,
         now: Instant,
     ) {
+        // each entry has its layer and its tag, as an error reply has (docs/errors.md)
+        let whole = |f: Fault| Fault {
+            detail: Some(complete(f.code, f.detail)),
+            ..f
+        };
         let (error, warnings) = match result {
-            Ok(warnings) => (None, warnings),
-            Err(e) => (Some(e), Vec::new()),
+            Ok(warnings) => (None, warnings.into_iter().map(whole).collect()),
+            Err(e) => (Some(whole(e)), Vec::new()),
         };
         for w in &warnings {
-            log::warn!("ydb hub: data of {} in `{}`: {w}", f.peer, f.datastore);
+            let (peer, datastore) = (&f.peer, &f.datastore);
+            log::warn!("ydb hub: data of {peer} in `{datastore}`: {}", w.message);
         }
-        if let Some((code, message)) = &error {
+        if let Some(Fault { code, message, .. }) = &error {
             let (peer, datastore) = (&f.peer, &f.datastore);
             log::warn!("ydb hub: data of {peer} in `{datastore}` failed: {code:?} {message}");
         }
@@ -310,7 +324,7 @@ impl Hub {
         f: &Giver,
         data: Option<Value>,
         now: Instant,
-    ) -> Result<Vec<String>, (Code, String)> {
+    ) -> Result<Vec<Fault>, Fault> {
         self.cause = Cause::Load;
         let taken = self.take(out, f, None, data, now);
         self.cause = Cause::Request;
@@ -331,7 +345,7 @@ impl Hub {
         path: &[String],
         data: Option<Value>,
         now: Instant,
-    ) -> Result<Vec<String>, (Code, String)> {
+    ) -> Result<Vec<Fault>, Fault> {
         match self.take(out, f, Some(path), data, now)? {
             true => Ok(self.whole_check(&f.datastore)),
             false => Ok(Vec::new()),
@@ -339,11 +353,11 @@ impl Hub {
     }
 
     /// The errors of the check of the whole `datastore`.
-    fn whole_check(&self, datastore: &str) -> Vec<String> {
+    fn whole_check(&self, datastore: &str) -> Vec<Fault> {
         let store = self.stores.get(datastore).expect("known datastore");
         match store.validate() {
             Ok(()) => Vec::new(),
-            Err(e) => vec![write::refused(e).message],
+            Err(e) => vec![write::refused(e)],
         }
     }
 
@@ -355,8 +369,8 @@ impl Hub {
         read: Option<&[String]>,
         data: Option<Value>,
         now: Instant,
-    ) -> Result<bool, (Code, String)> {
-        let gone = || (Code::BadValue, format!("no registration {}", f.reg));
+    ) -> Result<bool, Fault> {
+        let gone = || Fault::from((Code::BadValue, format!("no registration {}", f.reg)));
         let owner_reg = self
             .owner_regs
             .registered(&f.peer, f.reg)
@@ -375,10 +389,7 @@ impl Hub {
             }
             let all = [(EditKind::Merge, Vec::new(), Some(data))];
             let merged = given.edit_owned(&all, None, false);
-            merged.map_err(|e| {
-                let fault = write::refused(e);
-                (fault.code, fault.message)
-            })?;
+            merged.map_err(write::refused)?;
         }
         self.gives_away(f, given.tree());
         // the data of another registration stays, also of a lost owner
@@ -429,7 +440,7 @@ impl Hub {
         mut list: Vec<Entry>,
         zones: &owner_regs::Zones,
         now: Instant,
-    ) -> Result<bool, (Code, String)> {
+    ) -> Result<bool, Fault> {
         let store = self.stores.get_mut(&f.datastore).expect("known datastore");
         let schema = store.schema_shared();
         let part = |p: &[String]| schema.as_deref().map(|s| config::part(s, p));
@@ -447,7 +458,7 @@ impl Hub {
         let applied = self.apply(out, &f.datastore, &list, Some(f.writer()), false, None, now);
         let store = self.stores.get_mut(&f.datastore).expect("known datastore");
         store.syntax_only(false);
-        let applied = applied.map_err(|fault| (fault.code, fault.message))?;
+        let applied = applied?;
         if applied.changed {
             self.changed(out, &f.datastore, applied.replay, now);
         }
@@ -491,7 +502,7 @@ impl Hub {
             let c = cancel_of(id, &self.cfg.hub_id);
             self.send(out, f.from.conn, &c, now);
             let e = (Code::Timeout, "no answer to `get` in time".to_owned());
-            self.tell_loaded(out, &f.from, Err(e), now);
+            self.tell_loaded(out, &f.from, Err(e.into()), now);
         }
         let late = |(id, t): (&u64, &(u64, Instant))| (t.1 <= now).then_some((*id, t.0));
         let late: Vec<(u64, u64)> = self.loads.told.iter().filter_map(late).collect();

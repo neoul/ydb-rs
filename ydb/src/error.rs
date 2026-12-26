@@ -153,6 +153,28 @@ pub struct ErrorDetail {
     pub error_info: Vec<(String, String)>,
 }
 
+/// One error or one warning in a notice of the hub: an entry of `errors` or of `warnings`
+/// (docs/errors.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ErrorEntry {
+    /// The error code.
+    pub code: String,
+    /// The explanation for people.
+    pub message: String,
+    /// Which constraint failed and where, if the hub says.
+    pub detail: ErrorDetail,
+}
+
+impl std::fmt::Display for ErrorEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: ", self.code)?;
+        if let Some(path) = &self.detail.error_path {
+            write!(f, "{path}: ")?;
+        }
+        write!(f, "{}", self.message)
+    }
+}
+
 impl ErrorDetail {
     pub(crate) fn new(tag: &str, path: &str) -> ErrorDetail {
         ErrorDetail {

@@ -90,13 +90,15 @@ impl Drop for Hub {
 }
 
 /// What the hub told about a load: the code of the error, and the warnings.
-type Told = (Option<String>, Vec<String>);
+type Told = (Option<String>, Vec<ydb::ErrorEntry>);
 
 /// A program that owns `/ports` of `running` in its own thread. It answers each load
 /// with what `data` gives.
 struct Owner {
     loads: Arc<AtomicUsize>,
     told: Arc<Mutex<Vec<Told>>>,
+    /// The error of each load that the hub did not take.
+    errors: Arc<Mutex<Vec<ydb::ErrorEntry>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -111,6 +113,8 @@ impl Owner {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, is_ready) = mpsc::channel();
         let addr = addr.to_owned();
+        let errors: Arc<Mutex<Vec<ydb::ErrorEntry>>> = Arc::default();
+        let errors2 = errors.clone();
         let (loads2, told2, stop2) = (loads.clone(), told.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
             let options = PeerOptions {
@@ -143,8 +147,9 @@ impl Owner {
                             warnings,
                         } => {
                             assert_eq!((of, datastore.as_str()), (reg, "running"));
-                            let code = error.map(|e| e.0);
+                            let code = error.as_ref().map(|e| e.code.clone());
                             told2.lock().unwrap().push((code, warnings));
+                            errors2.lock().unwrap().extend(error);
                         }
                         Incoming::Apply(c) => {
                             let _ = p.respond(&c.request, None);
@@ -158,6 +163,7 @@ impl Owner {
         Owner {
             loads,
             told,
+            errors,
             stop,
             thread: Some(thread),
         }
@@ -234,6 +240,12 @@ fn data_that_the_schema_refuses_is_told_and_the_path_stays_closed() {
     let owner = Owner::start(&hub.addr, move || Ok(Some(bad)));
     let told = owner.told(1);
     assert_eq!(told[0].0.as_deref(), Some("invalid"));
+    // the error has the fields of an error reply (docs/owner-edit-design.md)
+    let error = owner.errors.lock().unwrap()[0].clone();
+    assert_eq!(error.detail.layer, Some(ydb::Layer::Schema));
+    assert_eq!(error.detail.error_tag.as_deref(), Some("invalid-value"));
+    let path = error.detail.error_path.as_deref();
+    assert_eq!(path, Some("/ports/port[name=p1]/mtu"));
     let mut ui = hub.peer("ui");
     let edit = ui.merge("running", "/ports/port[name=p1]/mtu", "9000", false);
     assert_eq!(code(edit), "owner_lost");

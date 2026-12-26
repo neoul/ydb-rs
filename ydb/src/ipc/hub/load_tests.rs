@@ -46,14 +46,14 @@ impl Sim {
 
     /// The next message, which must be the result of a load: (error, warnings).
     #[track_caller]
-    pub(super) fn loaded(&mut self, c: u64) -> (Option<Code>, Vec<String>) {
+    pub(super) fn loaded(&mut self, c: u64) -> (Option<Code>, Vec<Fault>) {
         match self.take(c) {
             Message::Notify {
                 reg: 7,
                 notice: Notice::Loaded {
                     error, warnings, ..
                 },
-            } => (error.map(|e| e.0), warnings),
+            } => (error.map(|e| e.code), warnings),
             other => panic!("expected the result of a load, got {other:?}"),
         }
     }
@@ -157,6 +157,12 @@ fn a_load_that_breaks_a_rule_of_the_whole_tree_gives_a_warning_and_stays() {
     let (error, warnings) = s.loaded(condd);
     assert_eq!(error, None);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
+    // a warning has the fields of an error (docs/owner-edit-design.md)
+    let detail = warnings[0].detail.as_ref().unwrap();
+    assert_eq!(warnings[0].code, Code::Invalid);
+    assert_eq!(detail.layer, Some(crate::Layer::Schema));
+    assert_eq!(detail.error_path.as_deref(), Some("/cond/speed"));
+    assert!(detail.error_tag.is_some());
     assert_eq!(s.now_at(ui, "running", "/cond/speed"), Some(v("10")));
 }
 

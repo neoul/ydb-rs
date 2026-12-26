@@ -25,8 +25,8 @@ use super::op::{self, Ack, Change, EditKind, LostMark, Nodes, OnLost, Operation,
 use super::session::{Hello, Range, Session};
 use super::transport::{self, Channel, Limits, Queued};
 use super::wire::{self, Value};
-use crate::error::ErrorDetail;
 use crate::error::{Error, Result};
+use crate::error::{ErrorDetail, ErrorEntry};
 use crate::ipc::session::{check_max_frame, STANDARD_MAX_FRAME};
 use crate::{Edit, EditOp};
 
@@ -357,13 +357,12 @@ pub enum Incoming {
         reg: u64,
         /// The datastore of the registration.
         datastore: String,
-        /// The code and the message of the error, if the hub did not take the data. After
-        /// the first request, the paths of the registration then stay closed for a change
-        /// of another peer.
-        error: Option<(String, String)>,
+        /// The error, if the hub did not take the data. After the first request, the paths
+        /// of the registration then stay closed for a change of another peer.
+        error: Option<ErrorEntry>,
         /// What the check of the whole datastore found after the change. The hub has the
         /// data.
-        warnings: Vec<String>,
+        warnings: Vec<ErrorEntry>,
     },
     /// The caller gave up (or is gone).
     Cancelled {
@@ -1549,8 +1548,8 @@ impl Peer {
                 } => Incoming::Loaded {
                     reg,
                     datastore,
-                    error: error.map(|(code, message)| (code.as_str().to_owned(), message)),
-                    warnings,
+                    error: error.map(ErrorEntry::from),
+                    warnings: warnings.into_iter().map(ErrorEntry::from).collect(),
                 },
             },
             Message::Request {

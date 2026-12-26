@@ -112,6 +112,16 @@ impl From<(Code, String)> for Fault {
     }
 }
 
+impl From<Fault> for crate::error::ErrorEntry {
+    fn from(f: Fault) -> crate::error::ErrorEntry {
+        crate::error::ErrorEntry {
+            code: f.code.as_str().to_owned(),
+            message: f.message,
+            detail: f.detail.map(|d| *d).unwrap_or_default(),
+        }
+    }
+}
+
 /// The detail of a refusal with the layer and the tag that each error reply has
 /// (docs/errors.md).
 pub(crate) fn complete(code: Code, detail: Option<Box<ErrorDetail>>) -> Box<ErrorDetail> {
@@ -145,6 +155,47 @@ fn detail_from(v: &Value) -> Result<Option<Box<ErrorDetail>>, String> {
         }
     }
     Ok((d != ErrorDetail::default()).then(|| Box::new(d)))
+}
+
+/// One entry of `errors` or of `warnings`: the fields of an error (docs/errors.md).
+fn entry_value(code: Code, message: &str, detail: Option<&ErrorDetail>) -> Value {
+    let mut m = vec![s("code", code.as_str()), s("message", message)];
+    if let Some(d) = detail {
+        write_detail(&mut m, d);
+    }
+    Value::Map(m)
+}
+
+/// The entries of the list `key` of `v`. No list is no entry.
+fn entries_from(v: &Value, key: &str) -> Result<Vec<Fault>, String> {
+    let Some(list) = v.get(key) else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_list()
+        .ok_or_else(|| format!("`{key}` must be a list"))?;
+    let entry = |e: &Value| -> Result<Fault, String> {
+        if !matches!(e, Value::Map(_)) {
+            return Err(format!("an entry of `{key}` must be a mapping"));
+        }
+        let c = opt_text(e, "code")?.ok_or("`code` is missing")?;
+        Ok(Fault {
+            code: Code::parse(&c).ok_or_else(|| format!("unknown error code `{c}`"))?,
+            message: opt_text(e, "message")?.unwrap_or_default(),
+            detail: detail_from(e)?,
+        })
+    };
+    list.iter().map(entry).collect()
+}
+
+/// The first entry of `errors` of `v`. With the key, the list has one entry at least.
+fn error_from(v: &Value) -> Result<Option<Fault>, String> {
+    let mut all = entries_from(v, "errors")?;
+    match (v.get("errors"), all.is_empty()) {
+        (None, _) => Ok(None),
+        (Some(_), true) => Err("`errors` has no entry".into()),
+        (Some(_), false) => Ok(Some(all.swap_remove(0))),
+    }
 }
 
 /// The answer to a request.
@@ -289,8 +340,8 @@ pub(crate) enum Notice {
     /// of the whole datastore after the load.
     Loaded {
         datastore: String,
-        error: Option<(Code, String)>,
-        warnings: Vec<String>,
+        error: Option<Fault>,
+        warnings: Vec<Fault>,
     },
     /// The first load of an owner registration is in the datastore.
     OwnerLoaded {
@@ -378,20 +429,12 @@ fn write_detail(m: &mut Vec<(String, Value)>, d: &ErrorDetail) {
 
 fn reply_from(v: &Value) -> Result<Reply, String> {
     let id = num(v, "id")?;
-    let result = match opt_text(v, "status")?.as_deref() {
-        Some("ok") => Ok(v.get("payload").cloned()),
-        Some("error") => {
-            let c = opt_text(v, "code")?.ok_or("`code` is missing")?;
-            Err((
-                Code::parse(&c).ok_or_else(|| format!("unknown error code `{c}`"))?,
-                opt_text(v, "message")?.unwrap_or_default(),
-            ))
-        }
+    let (result, detail) = match (opt_text(v, "status")?.as_deref(), error_from(v)?) {
+        (Some("ok"), None) => (Ok(v.get("payload").cloned()), None),
+        (Some("ok"), Some(_)) => return Err("a reply with `status: ok` has no `errors`".into()),
+        (Some("error"), Some(e)) => (Err((e.code, e.message)), e.detail),
+        (Some("error"), None) => return Err("`errors` is missing".into()),
         _ => return Err("`status` must be ok or error".into()),
-    };
-    let detail = match &result {
-        Err(_) => detail_from(v)?,
-        Ok(_) => None,
     };
     let stale = match v.get("stale") {
         None => Vec::new(),
@@ -494,25 +537,12 @@ fn notice_from(v: &Value) -> Result<Notice, String> {
         },
         "loaded" => Notice::Loaded {
             datastore: need("datastore")?,
-            error: match opt_text(v, "code")? {
-                None => None,
-                Some(c) => Some((
-                    Code::parse(&c).ok_or_else(|| format!("unknown error code `{c}`"))?,
-                    opt_text(v, "message")?.unwrap_or_default(),
-                )),
+            // a `code` beside the fields of the notice is not read as "no error"
+            error: match v.get("code") {
+                Some(_) => return Err("the error of `loaded` is in `errors`".into()),
+                None => error_from(v)?,
             },
-            warnings: match v.get("warnings") {
-                None => Vec::new(),
-                Some(Value::List(l)) => l
-                    .iter()
-                    .map(|w| {
-                        w.as_str()
-                            .map(str::to_owned)
-                            .ok_or("a warning must be a text")
-                    })
-                    .collect::<Result<_, _>>()?,
-                Some(_) => return Err("`warnings` is not a list".into()),
-            },
+            warnings: entries_from(v, "warnings")?,
         },
         "owner_loaded" => Notice::OwnerLoaded {
             datastore: need("datastore")?,
@@ -616,11 +646,8 @@ impl Message {
                     }
                     Err((c, msg)) => {
                         m.push(s("status", "error"));
-                        m.push(s("code", c.as_str()));
-                        m.push(s("message", msg));
-                        if let Some(d) = &reply.detail {
-                            write_detail(&mut m, d);
-                        }
+                        let entry = entry_value(*c, msg, reply.detail.as_deref());
+                        m.push(("errors".into(), Value::List(vec![entry])));
                     }
                 }
                 if let Some(v) = &reply.version {
@@ -736,12 +763,13 @@ impl Message {
                     } => {
                         m.push(s("kind", "loaded"));
                         m.push(s("datastore", datastore));
-                        if let Some((code, message)) = error {
-                            m.push(s("code", code.as_str()));
-                            m.push(s("message", message));
+                        let entry =
+                            |f: &Fault| entry_value(f.code, &f.message, f.detail.as_deref());
+                        if let Some(e) = error {
+                            m.push(("errors".into(), Value::List(vec![entry(e)])));
                         }
                         if !warnings.is_empty() {
-                            let l = warnings.iter().map(Value::scalar).collect();
+                            let l = warnings.iter().map(entry).collect();
                             m.push(("warnings".into(), Value::List(l)));
                         }
                     }
@@ -1048,11 +1076,11 @@ mod tests {
             notify(Notice::Loaded {
                 datastore: ds(),
                 error: None,
-                warnings: vec![p("a `must` is false")],
+                warnings: vec![(Code::Invalid, p("a `must` is false")).into()],
             }),
             notify(Notice::Loaded {
                 datastore: ds(),
-                error: Some((Code::Invalid, p("a wrong type"))),
+                error: Some((Code::Invalid, p("a wrong type")).into()),
                 warnings: vec![],
             }),
             notify(Notice::Schema {
@@ -1186,7 +1214,7 @@ mod tests {
             "type: request\nid: 1\nop: get_module\nname: [a]\n",
             "type: request\nid: 1\nop: get_module\nname: a\nrevision: [b]\n",
             "type: reply\nid: 1\nstatus: fine\n",
-            "type: reply\nid: 1\nstatus: error\ncode: whoops\n",
+            "type: reply\nid: 1\nstatus: error\nerrors: [{code: whoops}]\n",
             "type: reply\nstatus: ok\n",
             "type: reply\nid: 1\nstatus: ok\nstale: /a\n",
             "type: reply\nid: 1\nstatus: ok\nstale: [{a: b}]\n",
@@ -1623,11 +1651,98 @@ mod tests {
         );
         assert_eq!(back.map_err(|e| e.message), Ok(m));
         for bad in ["error_info: x", "error_info: [{name: a}]", "error_tag: [a]"] {
-            let text = format!("type: reply\nid: 3\nstatus: error\ncode: invalid\n{bad}\n");
+            let text =
+                format!("type: reply\nid: 3\nstatus: error\nerrors: [{{code: invalid, {bad}}}]\n");
             assert!(
                 Message::from_text(&text, &Default::default()).is_err(),
                 "{bad}"
             );
         }
+    }
+
+    /// The fields of the message `m`, as the wire has them.
+    fn fields(m: &Message) -> Value {
+        let text = String::from_utf8(m.to_bytes().to_vec()).unwrap();
+        wire::parse(&text, &Limits::default().with_owner_tags()).unwrap()
+    }
+
+    const ENTRY: &str = "{code: invalid, layer: schema, error_tag: operation-failed, \
+                         error_path: /ports/limit, message: no}";
+
+    #[test]
+    fn an_error_reply_has_its_errors_in_a_list() {
+        let text = format!("type: reply\nid: 3\nstatus: error\nerrors: [{ENTRY}]\n");
+        let m = read(&text).unwrap();
+        let Message::Reply { reply, .. } = &m else {
+            panic!("{m:?}")
+        };
+        assert_eq!(reply.result, Err((Code::Invalid, "no".into())));
+        let detail = reply.detail.as_ref().unwrap();
+        assert_eq!(detail.error_path.as_deref(), Some("/ports/limit"));
+        // the fields of the error are in the entry, not beside `id`
+        let wire = fields(&m);
+        let entries = wire.get("errors").and_then(Value::as_list).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].get("code"), Some(&Value::scalar("invalid")));
+        assert_eq!(entries[0].get("message"), Some(&Value::scalar("no")));
+        assert_eq!(wire.get("code"), None);
+        assert_eq!(wire.get("message"), None);
+        assert_eq!(wire.get("layer"), None);
+    }
+
+    #[test]
+    fn an_error_reply_without_a_correct_list_of_errors_is_refused() {
+        for bad in [
+            "code: invalid\nmessage: no",
+            "errors: []",
+            "errors: {code: invalid}",
+            "errors: [text]",
+            "errors: [{message: no}]",
+            "errors: [{code: whoops}]",
+            "errors: [{code: invalid, error_info: x}]",
+            "errors: [{code: invalid, error_tag: [a]}]",
+        ] {
+            let text = format!("type: reply\nid: 3\nstatus: error\n{bad}\n");
+            assert!(read(&text).is_err(), "{bad}");
+        }
+        // a reply without an error has no errors
+        let text = format!("type: reply\nid: 3\nstatus: ok\nerrors: [{ENTRY}]\n");
+        assert!(read(&text).is_err());
+    }
+
+    #[test]
+    fn the_notice_of_a_load_has_errors_and_warnings_with_the_fields_of_an_error() {
+        let text = format!(
+            "type: notify\nreg: 7\nkind: loaded\ndatastore: running\n\
+             errors: [{ENTRY}]\nwarnings: [{ENTRY}, {{code: in_use, message: later}}]\n"
+        );
+        let m = read(&text).unwrap();
+        let wire = fields(&m);
+        for (key, count) in [("errors", 1), ("warnings", 2)] {
+            let entries = wire.get(key).and_then(Value::as_list).unwrap();
+            assert_eq!(entries.len(), count, "{key}");
+            let path = Value::scalar("/ports/limit");
+            assert_eq!(entries[0].get("error_path"), Some(&path), "{key}");
+        }
+        assert_eq!(wire.get("code"), None);
+        assert_eq!(
+            read(std::str::from_utf8(&m.to_bytes()).unwrap()).ok(),
+            Some(m)
+        );
+    }
+
+    #[test]
+    fn a_notice_of_a_load_with_a_text_as_a_warning_is_refused() {
+        let head = "type: notify\nreg: 7\nkind: loaded\ndatastore: running\n";
+        for bad in [
+            "warnings: [text]",
+            "warnings: {code: invalid}",
+            "errors: [text]",
+            "errors: []",
+            "code: invalid\nmessage: no",
+        ] {
+            assert!(read(&format!("{head}{bad}\n")).is_err(), "{bad}");
+        }
+        assert!(read(head).is_ok());
     }
 }

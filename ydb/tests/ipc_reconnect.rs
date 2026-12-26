@@ -119,7 +119,7 @@ fn until_with(
                     error, warnings, ..
                 } => {
                     assert_eq!(error, None);
-                    warned.extend(warnings);
+                    warned.extend(warnings.into_iter().map(|w| w.message));
                     open -= 1;
                 }
                 i => {

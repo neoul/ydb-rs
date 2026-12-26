@@ -157,10 +157,13 @@ change.
 
 ### One form for errors and warnings
 
-Now the hub has three forms. The owner decided on 2026-12-26 to make them one, with a key
+Status: built in the hub and in the Rust library, but for `warnings` in a `reply`, which
+comes with the push. The C library and the packages are in "Remaining work".
+
+The hub had three forms. The owner decided on 2026-12-26 to make them one, with a key
 for the errors as `warnings` is a key for the warnings.
 
-| Where | Form now |
+| Where | Form before |
 |---|---|
 | a `reply` with `status: error` | the fields `code`, `layer`, `error_tag`, `error_app_tag`, `error_path`, `message` and `error_info` beside `type` and `id` ([errors.md](errors.md)) |
 | the error of the notice `loaded` | `code` and `message` beside the fields of the notice |
@@ -226,9 +229,9 @@ errors:
 - `errors` is a list because one request can have more than one error: an `<rpc-reply>` can
   have more than one `<rpc-error>` (RFC 6241 §4.3). The hub gives one error now.
 - The reply of an owner to a `check`, an `apply`, a `get` or a `call` has the same form.
-- In the libraries, a warning and the error of `Loaded` have the type of the detail of an
-  error (`ErrorDetail` in Rust), in place of a text. An error of the hub stays one
-  `Error::Remote` with the first entry.
+- In Rust, a warning and the error of `Incoming::Loaded` are an `ErrorEntry`: the code, the
+  message and the `ErrorDetail`. An error of the hub stays one `Error::Remote` with the
+  first entry.
 - The session message `error` stays as it is: the message itself is the error, and the hub
   closes the connection after it ([ipc-design.md](ipc-design.md)) (my call).
 
@@ -283,7 +286,10 @@ The tests of the hub that tell the old rule change with the code, for example
 
 ## Remaining work
 
-- All of this design. Nothing is built.
+- All of this design, but the form of the errors. The rest is not built.
+- The C library and the packages give the error and the warnings of a load as texts
+  ([owner-load-design.md](owner-load-design.md)).
+- `warnings` in a `reply`.
 - The hub gives only the first error of the full check as a warning
   ([owner-load-design.md](owner-load-design.md), "Remaining work").
 - A value that an operator set at the CLI while the program had no connection comes with the

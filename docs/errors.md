@@ -116,17 +116,28 @@ A `reply` with `status: error`:
 type: reply
 id: 1
 status: error
-code: invalid
-layer: schema
-error_tag: operation-failed
-error_app_tag: must-violation
-error_path: /ports/port[name=a]/mtu
-message: "`must . <= /ports/limit` is false"
-error_info:
-  - {name: non-unique, value: /ports/port[name=b]/address}
+errors:
+  - code: invalid
+    layer: schema
+    error_tag: operation-failed
+    error_app_tag: must-violation
+    error_path: /ports/port[name=a]/mtu
+    message: "`must . <= /ports/limit` is false"
+    error_info:
+      - {name: non-unique, value: /ports/port[name=b]/address}
 ```
 
-`error_app_tag`, `error_path` and `error_info` are absent when the hub does not know them. A
+- `errors` is a list with one entry at least. The hub gives one entry now. A library uses the
+  first entry.
+- `error_app_tag`, `error_path` and `error_info` are absent when the hub does not know them.
+- A reply with `status: ok` has no `errors`.
+- A warning is an error that did not stop the request. The list `warnings` has entries with
+  the same fields. The notice `loaded` has `errors` and `warnings`
+  ([owner-load-design.md](owner-load-design.md)).
+- The reason for the two lists is in [owner-edit-design.md](owner-edit-design.md), "One form
+  for errors and warnings".
+
+ A
 reply of an owner to a `call` goes to the caller. For the checks of `call` and `event`, see
 [call-event-design.md](call-event-design.md).
 

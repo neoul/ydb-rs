@@ -264,11 +264,12 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.kind = YDBX_EVENT_LOADED;
                 e.reg = *reg;
                 e.datastore = a.text(datastore);
-                if let Some((code, message)) = error {
-                    e.code = a.text(code);
-                    e.message = a.text(message);
+                if let Some(error) = error {
+                    e.code = a.text(&error.code);
+                    e.message = a.text(&error.message);
                 }
-                let entries: Vec<*const c_char> = list.iter().map(|w| a.text(w)).collect();
+                let text = |w: &ydb::ErrorEntry| a.text(&w.message);
+                let entries: Vec<*const c_char> = list.iter().map(text).collect();
                 if !entries.is_empty() {
                     e.warnings = start(&entries);
                     e.warning_count = entries.len();

@@ -187,10 +187,15 @@ type: notify
 reg: 7
 kind: loaded
 datastore: running
-warnings: [...]        # the errors of the check of the whole datastore
-code: invalid          # only if the hub did not take the data
-message: ...
+warnings:              # the errors of the check of the whole datastore
+  - {code: invalid, layer: schema, error_tag: operation-failed,
+     error_path: /ports/port[name=e0]/mtu, message: ...}
+errors:                # only if the hub did not take the data
+  - {code: invalid, layer: schema, error_tag: invalid-value,
+     error_path: /ports/port[name=e0]/id, message: ...}
 ```
+
+An entry of `errors` or of `warnings` has the fields of an error ([errors.md](errors.md)).
 
 - Only the hub sends a `get` with `reg`, `paths` or `initial`. The hub answers one of a peer
   with the session error `bad_request`.
@@ -259,8 +264,10 @@ message: ...
 - The event has the paths, `initial`, and the data that the peer held (below).
 - The program answers the request as a `call`: with one tree from the root as YAML,
   without a payload if it has no data, or with an error.
-- The result has the code and the message of the error, if the hub did not take the data,
-  and the warnings.
+- The result has the error, if the hub did not take the data, and the warnings. In Rust
+  each is an `ErrorEntry`: the code, the message and the detail of an error. The C library
+  and the packages give the code and the message of the error, and the message of each
+  warning ("Remaining work").
 - The libraries give events, and the program answers them. So a library cannot know at
   `register` if the program answers. A program that does not answer the first `get` gets
   the result `timeout`, and its paths stay closed. A program that does not answer an
@@ -334,6 +341,8 @@ The cases:
 - After a load that failed, the hub does not ask again. The owner must end the
   registration and register again.
 - The hub gives only the first error of the check of the whole datastore as a warning.
+- The C library and the packages do not give the layer, the tag and the path of the error
+  and of a warning of a load.
 - A write with `ignore` at the path of an owner that did not give its data fails with
   `owner_lost`. The option does not drop it.
 - A request that removes the list entry of a program that is gone. Its form is not decided.

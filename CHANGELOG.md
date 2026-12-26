@@ -10,6 +10,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- An error reply has its fields in the list `errors`, not beside `id`. The notice `loaded` has
+  the lists `errors` and `warnings`, and an entry of each has the fields of an error (RFC 6241
+  §4.3, docs/errors.md). `Incoming::Loaded` gives each as an `ErrorEntry`, with the path of the
+  node.
 - A write cannot change a value of a leaf-list of the configuration (`/dns[1]` or `/dns[.=x]` with
   another value): the error is `invalid-value`. Remove the old value and add the new one
   (RFC 7950 §7.7.9, docs/leaf-list-design.md). A `replace` at a value keeps its place.

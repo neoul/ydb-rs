@@ -767,8 +767,9 @@ In a datastore with a schema, the `path` of a `call` names the operation itself,
 
 ### Error codes
 
-A `status: error` reply has a `code`, a `layer`, an `error_tag` and a `message`. The list of
-codes and the other fields are in [errors.md](errors.md).
+A `status: error` reply has the list `errors`. An entry has a `code`, a `layer`, an
+`error_tag` and a `message`. The list of codes and the other fields are in
+[errors.md](errors.md).
 
 ### Message id
 
