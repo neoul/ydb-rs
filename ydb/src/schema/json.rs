@@ -217,7 +217,7 @@ impl SchemaSet {
         for (name, v) in m {
             let j = self
                 .annotation(name)
-                .and_then(|a| self.json_of(&a.ty, v, &a.module, &[], 0))
+                .and_then(|a| self.json_from_text(&a.ty, v, &a.module, &[], 0))
                 .unwrap_or_else(|| J::String(v.clone()));
             o.insert(name.clone(), j);
         }
@@ -256,13 +256,14 @@ impl SchemaSet {
             return bad(at, "a scalar value is expected");
         };
         let leaf = super::data_names(at);
-        self.json_of(ty, text, &s.module, &leaf, 0).ok_or_else(|| {
-            Error::Validation(format!("{at}: `{text}` has no JSON form for its type"))
-        })
+        self.json_from_text(ty, text, &s.module, &leaf, 0)
+            .ok_or_else(|| {
+                Error::Validation(format!("{at}: `{text}` has no JSON form for its type"))
+            })
     }
 
     /// The JSON value of `text` for type `ty` (RFC 7951 §6).
-    fn json_of(
+    fn json_from_text(
         &self,
         ty: &Type,
         text: &str,
@@ -278,7 +279,7 @@ impl SchemaSet {
                 let names = leafref_names(ty, leaf)?;
                 match &self.find_names(&names)?.kind {
                     SKind::Leaf { ty: t, .. } | SKind::LeafList { ty: t, .. } => {
-                        self.json_of(t, text, module, &names, depth + 1)
+                        self.json_from_text(t, text, module, &names, depth + 1)
                     }
                     _ => None,
                 }
@@ -289,7 +290,7 @@ impl SchemaSet {
                     leaf: leaf.to_vec(),
                 };
                 let m = ty.union.iter().find(|m| m.check(text, &env).is_ok())?;
-                self.json_of(m, text, module, leaf, depth + 1)
+                self.json_from_text(m, text, module, leaf, depth + 1)
             }
             LeafType::Identityref => {
                 // §6.8: qualified when the identity is in another module.
@@ -544,7 +545,7 @@ impl SchemaSet {
                             format!("`{name}` is not an annotation of the loaded modules"),
                         );
                     };
-                    let Some(text) = self.text_of(&a.ty, x, &[], 0) else {
+                    let Some(text) = self.text_from_json(&a.ty, x, &[], 0) else {
                         return bad(
                             at,
                             format!(
@@ -564,7 +565,7 @@ impl SchemaSet {
     /// The text of a leaf value, after checking the JSON type (§6).
     fn dec_value(&self, ty: &Type, v: &J, at: &Path) -> Result<String> {
         let leaf = super::data_names(at);
-        self.text_of(ty, v, &leaf, 0).ok_or_else(|| {
+        self.text_from_json(ty, v, &leaf, 0).ok_or_else(|| {
             Error::Validation(format!(
                 "{at}: JSON {} is not valid for type `{}` (RFC 7951 §6)",
                 kind_of(v),
@@ -573,7 +574,7 @@ impl SchemaSet {
         })
     }
 
-    pub(super) fn text_of(
+    pub(super) fn text_from_json(
         &self,
         ty: &Type,
         v: &J,
@@ -588,7 +589,7 @@ impl SchemaSet {
                 let names = leafref_names(ty, leaf)?;
                 return match &self.find_names(&names)?.kind {
                     SKind::Leaf { ty: t, .. } | SKind::LeafList { ty: t, .. } => {
-                        self.text_of(t, v, &names, depth + 1)
+                        self.text_from_json(t, v, &names, depth + 1)
                     }
                     _ => None,
                 };
@@ -599,7 +600,7 @@ impl SchemaSet {
                     leaf: leaf.to_vec(),
                 };
                 return ty.union.iter().find_map(|m| {
-                    let t = self.text_of(m, v, leaf, depth + 1)?;
+                    let t = self.text_from_json(m, v, leaf, depth + 1)?;
                     m.check(&t, &env).ok().map(|_| t)
                 });
             }

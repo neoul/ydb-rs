@@ -116,21 +116,92 @@ fn named_documents(source: &str) -> Vec<String> {
 /// `path:line: name`. AGENTS.md keeps that form for a free function. The directories `target`
 /// and `node_modules`, and those that start with `.`, are not read.
 pub fn x_of_methods(root: &Path) -> Vec<String> {
+    problems_of_signatures(root, |signature| {
+        x_of_method(signature).map(|name| format!("the method `{name}` has the form `x_of`"))
+    })
+}
+
+/// The functions of the repository at `root` with a name `is_x` or `has_x` that do other
+/// work than an answer of yes or no, one line each: `path:line: problem`. AGENTS.md keeps
+/// these names for a function that gives a `bool` and changes nothing.
+pub fn misnamed_predicates(root: &Path) -> Vec<String> {
+    problems_of_signatures(root, predicate_problem)
+}
+
+/// One line for each signature of the repository at `root` in which `problem` finds
+/// something.
+fn problems_of_signatures(root: &Path, problem: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let mut problems = Vec::new();
     for file in rust_files(root) {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        for (i, line) in text.lines().enumerate() {
-            if let Some(name) = x_of_method(line) {
+        for (line, signature) in signatures(&text) {
+            if let Some(found) = problem(&signature) {
                 let at = file.strip_prefix(root).unwrap_or(&file).display();
-                problems.push(format!(
-                    "{at}:{}: the method `{name}` has the form `x_of`",
-                    i + 1
-                ));
+                problems.push(format!("{at}:{line}: {found}"));
             }
         }
     }
     problems.sort();
     problems
+}
+
+/// The declarations of functions in `text`: the number of the first line, and the text to
+/// the `{` or the `;` as one line. A declaration can have its parameters on more lines.
+pub fn signatures(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut lines = text.lines().enumerate();
+    while let Some((i, line)) = lines.next() {
+        if !declares_function(line) {
+            continue;
+        }
+        let mut signature = line.trim().to_owned();
+        while !(signature.contains('{') || signature.contains(';')) {
+            let Some((_, more)) = lines.next() else { break };
+            signature.push(' ');
+            signature.push_str(more.trim());
+        }
+        out.push((i + 1, signature));
+    }
+    out
+}
+
+/// If `line` starts the declaration of a function.
+fn declares_function(line: &str) -> bool {
+    let line = line.trim_start();
+    let Some(at) = line.find("fn ") else {
+        return false;
+    };
+    let before = line[..at].split_whitespace();
+    let mut before = before.filter(|w| !w.starts_with("pub"));
+    let name = line[at + 3..].chars().next();
+    before.all(|w| ["const", "async", "unsafe", "extern", "\"C\"", "default"].contains(&w))
+        && name.is_some_and(|c| c.is_alphabetic() || c == '_')
+}
+
+/// What is wrong with the declaration `signature`, if its name is `is_x` or `has_x`: it
+/// can change its object, or its result is not a `bool`. A question that can fail gives
+/// `Result<bool>`.
+pub fn predicate_problem(signature: &str) -> Option<String> {
+    let rest = &signature[signature.find("fn ")? + 3..];
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+    let name = &rest[..end];
+    if !(name.starts_with("is_") || name.starts_with("has_")) {
+        return None;
+    }
+    if rest.contains("&mut self") {
+        return Some(format!(
+            "`{name}` reads as a question, but it has `&mut self`"
+        ));
+    }
+    let result = rest.rsplit_once(") -> ").map(|(_, r)| r);
+    let result = result.map(|r| r.trim_end_matches(['{', ';', ' ']).trim());
+    match result {
+        Some("bool" | "Result<bool>") => None,
+        Some(r) => Some(format!("`{name}` reads as a question, but it gives `{r}`")),
+        None => Some(format!(
+            "`{name}` reads as a question, but it gives nothing"
+        )),
+    }
 }
 
 /// The name of the method that `line` declares, if the name has the form `x_of`. A method

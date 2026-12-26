@@ -598,7 +598,7 @@ impl SchemaSet {
                     leaf: leaf.to_vec(),
                 };
                 for m in &ty.union {
-                    if let Some(t) = self.text_of(m, v, leaf, depth + 1) {
+                    if let Some(t) = self.text_from_json(m, v, leaf, depth + 1) {
                         if m.check(&t, &env).is_ok() {
                             return self.val_to_cbor(m, v, leaf, true, depth + 1);
                         }
@@ -795,7 +795,7 @@ impl SchemaSet {
                 for m in &ty.union {
                     if let Ok(j) = self.val_from_cbor(m, v, leaf, true, depth + 1, at) {
                         if self
-                            .text_of(m, &j, leaf, depth + 1)
+                            .text_from_json(m, &j, leaf, depth + 1)
                             .is_some_and(|t| m.check(&t, &env).is_ok())
                         {
                             return Ok(j);

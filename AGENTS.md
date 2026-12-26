@@ -139,7 +139,24 @@ crate, CLI `ydb`, hub `yhub`, peer `ypeer`), `ydbx` (the C library, its tests ne
 - **A name of the form `x_of` is for a free function only** (owner, 2026-12-21). `node_of(value)`
   reads as "the node of `value`". A method has `self` before it, so `schema.edits_of(tree)` reads
   as "the edits of the schema". Name a method by its result and its source: `edits_from_tree`.
-  `checks/tests/names.rs` checks it.
+  `checks/tests/names.rs` checks it, also for a declaration on more than one line.
+
+- **A name tells what the function does** (owner, 2026-12-26). A reader knows from the name
+  if a function answers a question, examines a rule or changes something.
+  - A function that answers yes or no has a name that reads as a question, for example
+    `is_x` or `has_x`. It gives a `bool` and changes nothing. If the question can fail, it
+    gives `Result<bool>`.
+  - A function that examines a rule and gives `Result<()>` has a name `check_x` or
+    `refuse_x`, or a name that ends in `_for` and tells the state that it needs:
+    `no_txn_for`, `unlocked_for`. Do not name it as a question or as a property:
+    `no_txn_for`, not `txn_free`. `x_free` reads as "release `x`".
+  - A function that changes something has a verb in the base form: `join_group`, not `joins`.
+    A past participle such as `synced` is not the name of an action.
+  - A name does not hide a second task. If a function does two things, name the two or divide
+    the function.
+  - A name does not say the opposite of the result. Name a `bool` so that `true` is clear.
+  `checks/tests/names.rs` examines the `is_x` and `has_x` names. Examine the other parts
+  when you read or review code.
 
 - **Analysis of the original libydb goes into `docs/original-libydb.md`.** Every time the
   original C code (<https://github.com/neoul/libydb>) is read to understand a behavior, add a
