@@ -41,8 +41,9 @@ hub handles case 3 as a fact, and case 1 as a request.
 | an error for "the data changed since you read it" | NETCONF has none. `operation-failed` is for an error that no other tag covers. | RFC 6241 Appendix A |
 | the same in RESTCONF | an `If-Match` or `If-Unmodified-Since` header makes the server refuse the edit with `412 Precondition Failed` | RFC 8040 §3.4.1 |
 | more than one error | an `<rpc-reply>` MAY have more than one `<rpc-error>`. A server is not required to report more than one. | RFC 6241 §4.3 |
+| a warning | an `<rpc-error>` with `<error-severity>` `warning`. No error of the standard uses it. It is for future use. | RFC 6241 §4.3 |
 
-Read for this document: RFC 6241 §7.5 and §8.3.4.1 in full, the first three paragraphs of §4.3, the entries `in-use` and
+Read for this document: RFC 6241 §7.5 and §8.3.4.1 in full, §4.3 to the description of `error-path`, the entries `in-use` and
 `operation-failed` of Appendix A, and RFC 8040 §3.4.1 with §3.4.1.1 and the first part of
 §3.4.1.2. Not read: RFC 6241 §8.4 (confirmed commit), RFC 8040 §3.4.1.3 and §3.9 (the `errors` template), and RFC 8342 on the
 origin of a value in `operational`.
@@ -218,6 +219,10 @@ errors:
 - A `reply` with `status: error` has `errors` with one entry at least. A `reply` with
   `status: ok` has no `errors`. `warnings` is there only if it has an entry.
 - A field of an entry that the hub does not know is absent, as now.
+- The errors and the warnings are two lists (owner, 2026-12-26). NETCONF has one list with
+  `error-severity` in each entry. With two lists, a program sees a failure without a look at
+  each entry. `netconfd` makes one `<rpc-error>` from each entry, with the severity `error`
+  for `errors` and `warning` for `warnings`.
 - `errors` is a list because one request can have more than one error: an `<rpc-reply>` can
   have more than one `<rpc-error>` (RFC 6241 §4.3). The hub gives one error now.
 - The reply of an owner to a `check`, an `apply`, a `get` or a `call` has the same form.
