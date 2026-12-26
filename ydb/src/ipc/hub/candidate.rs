@@ -67,6 +67,16 @@ impl Hub {
         self.unlocked_for(peer, &target)?;
         // the candidate and its target
         self.txn_free(candidate)?;
+        // The target changed after the first change of the candidate: the commit would
+        // put the old values back (docs/owner-edit-design.md).
+        let based = self.dirty.get(candidate);
+        if based.is_some_and(|v| *v != self.stores[&target].version()) {
+            let m = format!(
+                "`{target}` changed after the first change of `{candidate}`. Send `discard`, \
+                 and make the changes again"
+            );
+            return Err((Code::VersionMismatch, m).into());
+        }
         self.validate(candidate)?;
         let list = self.difference(candidate, &target);
         if !list.is_empty() {
@@ -139,7 +149,7 @@ impl Hub {
     /// The candidate of `datastore` that follows it now: it has no changes.
     pub(super) fn follower(&self, datastore: &str) -> Option<String> {
         let candidate = self.candidate_for(datastore)?;
-        (!self.dirty.contains(&candidate)).then_some(candidate)
+        (!self.dirty.contains_key(&candidate)).then_some(candidate)
     }
 
     /// After an edit of `datastore`: a candidate with changes keeps them. A candidate
@@ -152,8 +162,10 @@ impl Hub {
         replay: Option<Vec<Entry>>,
         now: Instant,
     ) {
-        if self.target(datastore).is_some() {
-            self.dirty.insert(datastore.to_owned());
+        if let Some(target) = self.target(datastore) {
+            // the candidate keeps the version of its target from its first change
+            let version = self.stores[&target].version();
+            self.dirty.entry(datastore.to_owned()).or_insert(version);
             return;
         }
         let Some(candidate) = self.follower(datastore) else {

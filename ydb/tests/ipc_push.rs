@@ -38,10 +38,19 @@ fn options(owner_edit: OwnerEdit) -> HubOptions {
             files: vec![file],
             search: vec![],
         }],
-        datastores: vec![DatastoreSpec {
-            schema: Some("sys".into()),
-            ..DatastoreSpec::new("running")
-        }],
+        datastores: vec![
+            DatastoreSpec {
+                schema: Some("sys".into()),
+                content: Some("config".into()),
+                ..DatastoreSpec::new("running")
+            },
+            DatastoreSpec {
+                schema: Some("sys".into()),
+                content: Some("config".into()),
+                commit_to: Some("running".into()),
+                ..DatastoreSpec::new("candidate")
+            },
+        ],
         owner_edit,
         ..HubOptions::default()
     }
@@ -224,4 +233,30 @@ fn another_owner_of_the_path_gets_a_push_as_an_apply() {
     assert!(own
         .iter()
         .all(|i| !matches!(i, Incoming::Apply(_) | Incoming::Check(_))));
+}
+
+#[test]
+fn a_commit_tells_that_a_push_changed_its_target() {
+    let hub = Hub::start(OwnerEdit::Accept);
+    let mut ui = hub.peer("ui");
+    let mut a = hub.owner("a");
+    a.merge("running", "/sys/mtu", "9000", false).unwrap();
+    // the client holds the lock and prepares a change
+    ui.lock("running").unwrap();
+    ui.merge("candidate", "/sys/name", "r1", false).unwrap();
+    // the operator changes the device, and the program tells the hub
+    a.merge("running", "/sys/mtu", "1500", false).unwrap();
+    let e = ui.commit("candidate").unwrap_err();
+    assert!(
+        matches!(&e, Error::Remote { code, .. } if code == "version_mismatch"),
+        "{e}"
+    );
+    assert_eq!(value(&mut ui, "/sys/mtu").as_deref(), Some("1500"));
+    assert_eq!(value(&mut ui, "/sys/name"), None);
+    // the client drops its changes, makes them again, and the commit succeeds
+    ui.discard("candidate").unwrap();
+    ui.merge("candidate", "/sys/name", "r1", false).unwrap();
+    support::with_owner(&mut a, true, || ui.commit("candidate")).unwrap();
+    assert_eq!(value(&mut ui, "/sys/name").as_deref(), Some("r1"));
+    assert_eq!(value(&mut ui, "/sys/mtu").as_deref(), Some("1500"));
 }

@@ -1,8 +1,8 @@
 # An owner writes the configuration at its own paths
 
-Status: the push and the form of the errors are built in the hub, in the Rust library and
-in the commands. The owner chose the two ways and the default on 2026-12-26. The rule for
-`commit`, the C library and the packages are not built ("Remaining work").
+Status: built in the hub, in the Rust library and in the commands. The owner chose the two
+ways and the default on 2026-12-26. The C library and the packages do not give the warnings
+("Remaining work").
 
 ## Intent
 
@@ -258,9 +258,10 @@ program:  pushes mtu 1500          running: mtu 1500
 client:   commit                   the candidate has mtu 9000
 ```
 
-Now the `commit` gives `running` the whole content of the candidate
-([candidate-design.md](candidate-design.md)). The program gets an `apply` with 9000. The
-device and the hub agree, but the value of the operator is gone and no one got an error.
+A `commit` gives `running` the whole content of the candidate
+([candidate-design.md](candidate-design.md)). Without a rule, the program gets an `apply`
+with 9000. The device and the hub agree, but the value of the operator is gone and no one
+got an error.
 
 The rule (owner, 2026-12-26: a `commit` tells that its data is old):
 
@@ -298,11 +299,13 @@ The rule (owner, 2026-12-26: a `commit` tells that its data is old):
   line of `ypeer`.
 - `ydb/src/ipc/message.rs`: the form of `errors` and of `warnings` in the `reply` and in
   `loaded`.
-- The rule for `commit` has no test: it is not built.
+- The rule for `commit`: `push_tests.rs` (a push and the edit of a client change the
+  target, the candidate follows before its first change, `discard`) and `ipc_push.rs`.
 
 ## Remaining work
 
-- The rule for `commit` ("A `commit` after its target changed") is not built.
+- `netconfd` does not have a test for `version_mismatch` of a `commit`
+  (ydb-netconf, when it uses this version).
 - The C library and the packages give the error and the warnings of a load as texts
   ([owner-load-design.md](owner-load-design.md)). They do not give the warnings of a
   `reply`.
@@ -322,7 +325,5 @@ The rule (owner, 2026-12-26: a `commit` tells that its data is old):
 - A `commit` fails after each change of its target, also at a node that the candidate did
   not change. The hub could compare the nodes that each side changed.
 - A program cannot ask if a peer holds the lock of a datastore.
-- When the rule for `commit` is built, [candidate-design.md](candidate-design.md) and
-  [errors.md](errors.md) change.
 - Not read: RFC 6241 §8.4, RFC 8040 §3.4.1.3 and §3.9, and what RFC 8342 tells about the origin of a
   value that the system set.

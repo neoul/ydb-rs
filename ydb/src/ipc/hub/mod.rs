@@ -150,8 +150,9 @@ pub(crate) struct Hub {
     /// The peer that holds the lock of a datastore.
     locks: HashMap<String, Option<String>>,
     reqs: Requests,
-    /// The candidates that have changes which are not committed.
-    dirty: HashSet<String>,
+    /// The candidates that have changes which are not committed, each with the version
+    /// that its target had at the first of them (docs/owner-edit-design.md).
+    dirty: HashMap<String, u64>,
     /// Makes the versions of this run different from those of each other run.
     run: String,
     /// The YANG library of the schemas (docs/yang-library-design.md).
@@ -298,7 +299,7 @@ impl Hub {
             stores,
             locks: HashMap::new(),
             reqs: Requests::default(),
-            dirty: HashSet::new(),
+            dirty: HashMap::new(),
             run: format!("{:x}", RandomState::new().hash_one(SystemTime::now())),
             groups: HashMap::new(),
             lazy: false,

@@ -28,6 +28,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - The lock of another peer does not stop an `edit` of an owner with each entry at its own
   paths. Before, it stopped the configuration of the owner. This differs from RFC 6241 §7.5
   (docs/lock-design.md).
+- A `commit` fails with `version_mismatch` if its target changed after the first change of
+  the candidate. Before, it put the values of the candidate over the change. The client sends
+  `discard` and makes its changes again (docs/candidate-design.md).
 - In a datastore without a schema, each other owner with a path at the node of a write of
   its owner, or above it, gets the change: an `apply` with `accept`, `check` and `apply`
   with `ask`. Before, the hub asked no owner.

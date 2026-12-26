@@ -80,6 +80,9 @@ once, as today ([datastore-pair-design.md](datastore-pair-design.md)).
   different. A change in an `ordered-by user` list or in a leaf-list sends the whole list.
 - `commit` fails with `in_use` if another peer holds the lock of the candidate or of `NAME`
   (RFC 6241 §8.3.4.1).
+- `commit` fails with `version_mismatch` if `NAME` changed after the first change of the
+  candidate. Nothing changes. The client sends `discard` and makes its changes again
+  ([owner-edit-design.md](owner-edit-design.md), "A `commit` after its target changed").
 - The hub refuses `lock` of a candidate that has changes which are not committed (§7.5).
 - When the lock of a candidate ends, by `unlock` or a lost connection, the hub discards the
   changes (§8.3.5.2).

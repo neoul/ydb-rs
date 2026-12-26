@@ -58,7 +58,7 @@ A program decides what to do from the `code`. It is more exact than the `error_t
 | protocol | `owner_lost` | the owner was lost while the request was pending, or while it applied a change. Also a change at the path of an owner that is lost or that did not give its data ([owner-load-design.md](owner-load-design.md)) | `operation-failed` |
 | protocol | `lock_denied` | the lock is not free, the peer does not hold it, or the candidate has changes | `lock-denied` |
 | protocol | `in_use` | another peer holds the lock, or the owners examine or apply another change of the datastore. As a warning of a `reply` with `ok`: the hub did not take the push of an owner, and asks for its data later ([owner-edit-design.md](owner-edit-design.md)). | `in-use`, app tag `locked` |
-| protocol | `version_mismatch` | the datastore changed since the `if_version` of an `edit` | `operation-failed` |
+| protocol | `version_mismatch` | the datastore changed since the `if_version` of an `edit`, or the target of a `commit` changed after the first change of the candidate ([owner-edit-design.md](owner-edit-design.md)) | `operation-failed` |
 | data | `exists` | a `create` found the data | `data-exists` |
 | data | `missing` | the data that the request needs is not there | `data-missing` |
 | data | `bad_path` | the path is not usable, or does not fit the data | `invalid-value` |

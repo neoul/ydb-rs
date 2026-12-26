@@ -16,8 +16,8 @@ const MODULE: &str = "module p { yang-version 1.1; namespace urn:p; prefix p;
   container other { leaf x { type string; } }
 }";
 
-/// A hub with `main` (with a schema) and `plain` (without a schema), and the setting
-/// `owner_edit`.
+/// A hub with `main` (with a schema), `plain` (without a schema), `running` (with a schema,
+/// for configuration only) and its `candidate`, and the setting `owner_edit`.
 fn sim(owner_edit: OwnerEdit) -> Sim {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -37,8 +37,18 @@ fn sim(owner_edit: OwnerEdit) -> Sim {
         message_defaults: "keep".into(),
         commit_to: None,
     };
+    let config = |name: &str, commit_to: Option<&str>| Datastore {
+        commit_to: commit_to.map(str::to_owned),
+        content: "config".into(),
+        ..datastore(name, Some("p"))
+    };
     let cfg = HubConfig {
-        datastores: vec![datastore("main", Some("p")), datastore("plain", None)],
+        datastores: vec![
+            datastore("main", Some("p")),
+            datastore("plain", None),
+            config("running", None),
+            config("candidate", Some("running")),
+        ],
         owner_edit,
         ..HubConfig::default()
     };
@@ -374,4 +384,89 @@ fn without_a_schema_a_push_follows_the_setting() {
     s.says(b, &apply, Ok(()));
     assert_eq!(s.push_reply(a), NONE);
     assert_eq!(s.push_get(ui, "plain", "/a/y"), Some(v("2")));
+}
+
+impl Sim {
+    /// The result of a `commit` of `candidate` by `c`. The owners accept the change.
+    fn push_commit(&mut self, c: u64) -> Result<(), (Code, String)> {
+        let commit = Operation::Commit {
+            datastore: "candidate".into(),
+            timeout_ms: None,
+        };
+        self.ask(c, Some(63), commit);
+        self.agree();
+        match self.take(c) {
+            Message::Reply { reply, .. } => reply.result.map(|_| ()),
+            other => panic!("expected the reply to a commit, got {other:?}"),
+        }
+    }
+
+    fn push_discard(&mut self, c: u64) {
+        let discard = Operation::Discard {
+            datastore: "candidate".into(),
+        };
+        self.ask(c, Some(64), discard);
+        self.ack_ok(c, 64);
+    }
+}
+
+#[test]
+fn a_commit_fails_after_a_push_changed_its_target() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "running", "/sys", &[]);
+    assert_eq!(s.push(a, "running", "/sys/mtu", "9000"), NONE);
+    // the client prepares a change with the lock, and the operator changes the device
+    s.push_lock(ui, "running");
+    assert_eq!(s.push(ui, "candidate", "/sys/name", "r1"), NONE);
+    assert_eq!(s.push(a, "running", "/sys/mtu", "1500"), NONE);
+    let (code, message) = s.push_commit(ui).unwrap_err();
+    assert_eq!(code, Code::VersionMismatch);
+    assert!(message.contains("`running`"), "{message}");
+    // nothing changed: the value of the operator stays, and the owner got no request
+    assert_eq!(s.push_get(ui, "running", "/sys/mtu"), Some(v("1500")));
+    assert_eq!(s.push_get(ui, "running", "/sys/name"), None);
+    assert_eq!(s.push_get(ui, "candidate", "/sys/name"), Some(v("r1")));
+    s.none(a);
+    // a second commit fails too
+    assert_eq!(s.push_commit(ui).unwrap_err().0, Code::VersionMismatch);
+    // after `discard`, the candidate has the target of now, and the client starts again
+    s.push_discard(ui);
+    assert_eq!(s.push_get(ui, "candidate", "/sys/mtu"), Some(v("1500")));
+    assert_eq!(s.push_get(ui, "candidate", "/sys/name"), None);
+    assert_eq!(s.push(ui, "candidate", "/sys/name", "r1"), NONE);
+    assert_eq!(s.push_commit(ui), Ok(()));
+    assert_eq!(s.push_get(ui, "running", "/sys/name"), Some(v("r1")));
+    assert_eq!(s.push_get(ui, "running", "/sys/mtu"), Some(v("1500")));
+}
+
+#[test]
+fn a_commit_fails_after_an_edit_of_a_client_changed_its_target() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let (cli, _) = s.join("cli");
+    assert_eq!(s.push(ui, "candidate", "/sys/name", "r1"), NONE);
+    assert_eq!(s.push(cli, "running", "/other/x", "t"), NONE);
+    assert_eq!(s.push_commit(ui).unwrap_err().0, Code::VersionMismatch);
+    assert_eq!(s.push_get(ui, "running", "/sys/name"), None);
+}
+
+#[test]
+fn a_commit_succeeds_if_its_target_has_the_version_of_the_first_change() {
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let (cli, _) = s.join("cli");
+    // a change of the target before the first change of the candidate: it follows
+    assert_eq!(s.push(cli, "running", "/other/x", "t"), NONE);
+    assert_eq!(s.push(ui, "candidate", "/sys/name", "r1"), NONE);
+    // a second change of the candidate keeps the version of the first one
+    assert_eq!(s.push(ui, "candidate", "/sys/mtu", "1500"), NONE);
+    assert_eq!(s.push_commit(ui), Ok(()));
+    assert_eq!(s.push_get(ui, "running", "/sys/name"), Some(v("r1")));
+    assert_eq!(s.push_get(ui, "running", "/other/x"), Some(v("t")));
+    // after the commit, the candidate follows its target again
+    assert_eq!(s.push(cli, "running", "/other/x", "u"), NONE);
+    assert_eq!(s.push(ui, "candidate", "/sys/name", "r2"), NONE);
+    assert_eq!(s.push_commit(ui), Ok(()));
+    assert_eq!(s.push_get(ui, "running", "/sys/name"), Some(v("r2")));
 }
