@@ -40,10 +40,11 @@ hub handles case 3 as a fact, and case 1 as a request.
 | `commit` and a lock | `commit` MUST fail with `in-use` if another session holds the lock of `running` or of the candidate | RFC 6241 §8.3.4.1 |
 | an error for "the data changed since you read it" | NETCONF has none. `operation-failed` is for an error that no other tag covers. | RFC 6241 Appendix A |
 | the same in RESTCONF | an `If-Match` or `If-Unmodified-Since` header makes the server refuse the edit with `412 Precondition Failed` | RFC 8040 §3.4.1 |
+| more than one error | an `<rpc-reply>` MAY have more than one `<rpc-error>`. A server is not required to report more than one. | RFC 6241 §4.3 |
 
-Read for this document: RFC 6241 §7.5 and §8.3.4.1 in full, the entries `in-use` and
+Read for this document: RFC 6241 §7.5 and §8.3.4.1 in full, the first three paragraphs of §4.3, the entries `in-use` and
 `operation-failed` of Appendix A, and RFC 8040 §3.4.1 with §3.4.1.1 and the first part of
-§3.4.1.2. Not read: RFC 6241 §8.4 (confirmed commit), RFC 8040 §3.4.1.3, and RFC 8342 on the
+§3.4.1.2. Not read: RFC 6241 §8.4 (confirmed commit), RFC 8040 §3.4.1.3 and §3.9 (the `errors` template), and RFC 8342 on the
 origin of a value in `operational`.
 
 No standard tells how a program inside a device tells the management system a change of its
@@ -79,8 +80,8 @@ The setting `owner_edit` of the hub chooses what the hub does with a push.
 | the other owners of the nodes | an `apply` as a fact, without `check`. An error in the answer changes nothing. The hub does not wait for the answers. | `check`, then `apply`, as for the request of a client |
 | the lock of another peer | does not stop the push | does not stop the push |
 | the checks of the hub, with a schema | the small check: the names, the types and the keys. An error refuses the push. The errors of the full check are warnings. | the full check. An error refuses the push. |
-| a change of the datastore that the owners apply at that time | `in_use`. When that change ends, the hub asks the sender for its data. | `in_use` |
-| the reply | `ok` when the datastore has the data, with `warnings` | `ok` when each owner answered `ok` and the datastore has the data |
+| a change of the datastore that the owners apply at that time | `ok` with the warning `in_use`. The hub does not take the data of the push. When that change ends, it asks the sender for its data. | the error `in_use` |
+| the reply | `ok` when the datastore has the data. `warnings` has what the hub found. | `ok` when each owner answered `ok` and the datastore has the data |
 
 With `accept`, a push is handled as the data of a load
 ([owner-load-design.md](owner-load-design.md), "One connection of an owner"), but it
@@ -117,13 +118,24 @@ operator sets 1500 at the CLI of the program, and the program pushes 1500.
 
 - The two messages can pass each other. The hub cannot tell which value the program applied
   last. Only the program knows.
-- So the hub does not take the push, and does not keep it for later. It answers `in_use`.
-- With `accept`, the hub then sends a `get` for the paths of the entries of the push when
-  the change ends, with success or with an error. The answer of the program is the data of
-  now, and the hub takes it as it takes the answer of a `get` at a read
-  ([pull-read-design.md](pull-read-design.md), "What the hub takes").
-- With `ask`, the program did not apply the value yet. It sends the `edit` again or tells
-  its operator.
+- So the hub does not take the data of the push, and does not keep it for later.
+- The hub answers at once. A program that waits for the reply to its `edit` cannot answer
+  the `apply`, so a reply that waits for the end of the change stops the two.
+- With `accept`, the reply is `ok` with the warning `in_use`. The push is a fact, so it is
+  not an error, and the program has nothing to do. When the change ends, with success or
+  with an error, the hub sends a `get` for the paths of the entries of the push. The answer
+  of the program is the data of now, and the hub takes it as it takes the answer of a `get`
+  at a read ([pull-read-design.md](pull-read-design.md), "What the hub takes"). This `get`
+  corrects the hub. The reply does not.
+- With `ask`, the reply is the error `in_use`. The program did not apply the value yet. It
+  sends the `edit` again or tells its operator.
+
+Limits:
+
+- Between the end of the change and the answer to the `get`, the hub can have 9000 while the
+  device has 1500.
+- If the program does not answer the `get` in the time limit, the hub keeps its data and
+  writes a log line. The next push or the next load of the program corrects the hub.
 
 ### The setting
 
@@ -142,23 +154,33 @@ No message gets a new form. A push is the operation `edit` as it is
 ([ipc-design.md](ipc-design.md)). `Peer::edit` and the functions of the packages do not
 change.
 
-The reply `ok` to an `edit` gets the field `warnings` if a push with `accept` left errors of
-the full check.
+### One form for errors and warnings
 
-### One form for an error and for a warning
-
-Now the hub has three forms. The owner decided on 2026-12-26 to make them one.
+Now the hub has three forms. The owner decided on 2026-12-26 to make them one, with a key
+for the errors as `warnings` is a key for the warnings.
 
 | Where | Form now |
 |---|---|
-| a `reply` with `status: error` | `code`, `layer`, `error_tag`, `error_app_tag`, `error_path`, `message`, `error_info` ([errors.md](errors.md)) |
-| the error of the notice `loaded` | `code` and `message` only |
+| a `reply` with `status: error` | the fields `code`, `layer`, `error_tag`, `error_app_tag`, `error_path`, `message` and `error_info` beside `type` and `id` ([errors.md](errors.md)) |
+| the error of the notice `loaded` | `code` and `message` beside the fields of the notice |
 | `warnings` of the notice `loaded` | a list of texts. Each text is the message only. |
 
-The one form is the set of fields of the error `reply`. A warning is an error that did not
-stop the request, so it has the same fields.
+The one form: `errors` and `warnings` are lists, and an entry of each has the fields of an
+error. A warning is an error that did not stop the request.
 
 ```yaml
+# an edit that the hub refused
+type: reply
+id: 12
+status: error
+errors:
+  - code: invalid
+    layer: schema
+    error_tag: operation-failed
+    error_app_tag: must-violation
+    error_path: /ports/port[name=a]/mtu
+    message: "`must . <= /ports/limit` is false"
+
 # a push that the hub took, with a value that breaks a `must`
 type: reply
 id: 12
@@ -171,23 +193,39 @@ warnings:
     error_path: /ports/port[name=a]/mtu
     message: "`must . <= /ports/limit` is false"
 
+# a push during a change that the owners apply
+type: reply
+id: 13
+status: ok
+warnings:
+  - code: in_use
+    layer: protocol
+    message: "the owners apply a change of `running` now. The hub asks for the data when the change ends"
+
 # a load that the hub refused
 type: notify
 reg: 7
 kind: loaded
 datastore: running
-code: invalid
-layer: schema
-error_tag: invalid-value
-error_path: /ports/limit
-message: "`abc` is not a valid uint8"
+errors:
+  - code: invalid
+    layer: schema
+    error_tag: invalid-value
+    error_path: /ports/limit
+    message: "`abc` is not a valid uint8"
 ```
 
-- `warnings` is a list of mappings in the `reply` and in the notice `loaded`. A field that the
-  hub does not know is absent, as in an error.
-- The error of the notice `loaded` gets the other fields of an error.
+- A `reply` with `status: error` has `errors` with one entry at least. A `reply` with
+  `status: ok` has no `errors`. `warnings` is there only if it has an entry.
+- A field of an entry that the hub does not know is absent, as now.
+- `errors` is a list because one request can have more than one error: an `<rpc-reply>` can
+  have more than one `<rpc-error>` (RFC 6241 §4.3). The hub gives one error now.
+- The reply of an owner to a `check`, an `apply`, a `get` or a `call` has the same form.
 - In the libraries, a warning and the error of `Loaded` have the type of the detail of an
-  error (`ErrorDetail` in Rust), in place of a text.
+  error (`ErrorDetail` in Rust), in place of a text. An error of the hub stays one
+  `Error::Remote` with the first entry.
+- The session message `error` stays as it is: the message itself is the error, and the hub
+  closes the connection after it ([ipc-design.md](ipc-design.md)) (my call).
 
 ## A `commit` after its target changed
 
@@ -234,7 +272,7 @@ The rule (owner, 2026-12-26: a `commit` tells that its data is old):
 
 Not written. Each row of the table of the rule gets a success test and a failure test for
 each value of the setting, through a real hub. So do each line of "Other rules", the push
-during a change, the setting, the form of a warning in the `reply` and in `loaded`, and each line of the rule for `commit`.
+during a change, the setting, the form of `errors` and of `warnings` in the `reply` and in `loaded`, and each line of the rule for `commit`.
 The tests of the hub that tell the old rule change with the code, for example
 `a_lock_stops_a_client_and_not_an_owner_that_writes_its_state`.
 
@@ -258,5 +296,5 @@ The tests of the hub that tell the old rule change with the code, for example
   [ipc-design.md](ipc-design.md) (`edit` and its reply), [owner-load-design.md](owner-load-design.md) (the notice `loaded`), [hub-config-design.md](hub-config-design.md),
   [errors.md](errors.md), [guides/commands.md](guides/commands.md), `README.md` and
   `CHANGELOG.md`.
-- Not read: RFC 6241 §8.4, RFC 8040 §3.4.1.3, and what RFC 8342 tells about the origin of a
+- Not read: RFC 6241 §8.4, RFC 8040 §3.4.1.3 and §3.9, and what RFC 8342 tells about the origin of a
   value that the system set.
