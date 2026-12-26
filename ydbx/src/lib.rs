@@ -915,7 +915,8 @@ pub unsafe extern "C" fn ydbx_poll(
     }
     with_handle(peer, |h| {
         let slot = out(events, std::ptr::null_mut())?;
-        let got = h.peer.poll(Duration::from_millis(timeout_ms.into()))?;
+        let mut got = h.peer.poll(Duration::from_millis(timeout_ms.into()))?;
+        got.retain(owned::is_shown);
         for e in &got {
             h.routes.route(e);
         }
@@ -956,6 +957,8 @@ pub unsafe extern "C" fn ydbx_serve(
     let status = with_handle(peer, |h| {
         let max = if max == 0 { usize::MAX } else { max };
         got = h.peer.poll_max(Duration::ZERO, max)?;
+        // event `k` of `got` is item `k` of the list for C
+        got.retain(owned::is_shown);
         routes = got.iter().map(|e| h.routes.route(e)).collect();
         Ok(())
     });
@@ -1018,6 +1021,45 @@ mod tests {
         let s = guard(|| panic!("broken {}", 1));
         assert_eq!(s, ydbx_status::YDBX_PANIC);
         assert_eq!(last(), (ydbx_status::YDBX_PANIC, "broken 1".into()));
+    }
+
+    #[test]
+    fn an_event_that_c_does_not_show_takes_no_place_in_the_list() {
+        let ready = Incoming::Ready {
+            reg: 1,
+            datastore: "running".into(),
+            run: "r".into(),
+            missing: Vec::new(),
+        };
+        let loaded = Incoming::OwnerLoaded {
+            reg: 1,
+            datastore: "running".into(),
+            paths: Vec::new(),
+            time_ms: 0,
+        };
+        let mut got = vec![ready, Incoming::Lost, loaded, Incoming::Connected];
+        got.retain(owned::is_shown);
+        // the callback of event `k` gets item `k`: the two lists have the same places
+        assert_eq!(got, vec![Incoming::Lost, Incoming::Connected]);
+        let list = owned::events(&got);
+        unsafe {
+            assert_eq!((*list).count, 2);
+            let kinds = [(*(*list).items).kind, (*(*list).items.add(1)).kind];
+            assert_eq!(
+                kinds,
+                [
+                    ydbx_event_kind::YDBX_EVENT_LOST,
+                    ydbx_event_kind::YDBX_EVENT_CONNECTED
+                ]
+            );
+            ydbx_events_free(list);
+        }
+    }
+
+    #[test]
+    fn an_event_that_c_shows_stays_in_the_list() {
+        assert!(owned::is_shown(&Incoming::Lost));
+        assert!(owned::is_shown(&Incoming::Synced { reg: 3 }));
     }
 
     #[test]

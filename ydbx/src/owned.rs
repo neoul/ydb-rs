@@ -165,6 +165,14 @@ pub(crate) type EventItems = (
     Vec<Vec<*const c_char>>,
 );
 
+/// If the C library has an event for `i`. It has none for the events of a registration
+/// with `loads`, which `ydbx_register` cannot make.
+pub(crate) fn is_shown(i: &Incoming) -> bool {
+    !matches!(i, Incoming::OwnerLoaded { .. } | Incoming::Ready { .. })
+}
+
+/// The events for C: one item for each event of `list` that `is_shown` accepts. The caller
+/// removes the other events first, so that the places in the two lists agree.
 pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
     use ydbx_event_kind::*;
     let mut a = Arena::default();
@@ -332,7 +340,7 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.delta_count = entries.len();
                 deltas.push(entries);
             }
-            // `ydbx_register` has no `loads`, so the hub does not send these
+            // not shown (`is_shown`)
             Incoming::OwnerLoaded { .. } | Incoming::Ready { .. } => continue,
             Incoming::Lost => e.kind = YDBX_EVENT_LOST,
             Incoming::Connected => e.kind = YDBX_EVENT_CONNECTED,
