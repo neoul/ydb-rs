@@ -19,6 +19,9 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - A `reply` with `ok` can have the list `warnings`. With `accept`, it has what the full
   check found. `Peer::warnings` and the field `warnings` of `Incoming::Reply` give them, and
   `ypeer` writes each as a line `ypeer: warning: ...`.
+- An owner above a node makes a push at the node, also if a more exact owner has it, with
+  a schema and without one. Before, without a schema, the more exact owner examined such
+  an `edit` and could refuse it.
 - With `accept`, a push while the owners apply another change gets `ok` with the warning
   `in_use`. When that change ends, the hub sends the owner a `get` for the paths of the
   push.

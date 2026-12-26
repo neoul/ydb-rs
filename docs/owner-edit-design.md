@@ -72,10 +72,16 @@ A push is an `edit` in which
 the first part of it. A more exact owner below does not hide the node. A registration that
 waits in its group is not active.
 
-A datastore without a schema has an older rule: a node is the data of the owners with the
-most exact path ([write-ownership-design.md](write-ownership-design.md)). So there, only
-these owners make a push at the node. The `edit` of an owner above is the request of a
-client, and the owners of the node get `check` and `apply` (my call).
+The rule is the same with a schema and without one (owner, 2026-12-26). An owner above a
+node makes a push at the node, also if a more exact owner has it. An owner below makes a
+push at its own nodes. The other owners at the node, above it and below it get the change:
+as an `apply` with `accept`, as `check` and `apply` with `ask`.
+
+Without a schema, one guard of the store stays ([write-ownership-design.md](write-ownership-design.md)).
+An entry at the path of the owner above with the data of a more exact owner in its payload
+is refused with `not_owner`, or the hub drops that part with `on_not_owner: ignore`. A
+program that sends all its data again after a new connection does not change the data of
+the more exact owner in this way. An entry at the path of the more exact owner is a push.
 
 The setting `owner_edit` of the hub chooses what the hub does with a push.
 

@@ -200,18 +200,14 @@ impl Hub {
 
     /// True if `list` of `peer` is a push: each entry is at a node that an active owner
     /// registration of the peer has, and with a schema one entry at least has
-    /// configuration. Without a schema, a node is of the owners with the most exact path,
-    /// so only these have it (docs/owner-edit-design.md).
+    /// configuration. A more exact owner does not hide the node, with a schema and without
+    /// one (docs/owner-edit-design.md).
     fn is_push(&self, peer: &str, datastore: &str, list: &[Entry]) -> bool {
         let schema = self.schema_for(datastore);
-        let mine = |r: &&owner_regs::OwnerReg| r.peer == peer && !r.waits;
-        let has = |p: &[String]| match schema {
-            Some(_) => {
-                let here = |r: &&owner_regs::OwnerReg| r.datastore == datastore;
-                let mut regs = self.owner_regs.of(peer).filter(here).filter(mine);
-                regs.any(|r| r.exact(p).is_some())
-            }
-            None => self.owner_regs.owners(datastore, p).iter().any(mine),
+        let mine = |r: &&owner_regs::OwnerReg| r.datastore == datastore && !r.waits;
+        let has = |p: &[String]| {
+            let mut regs = self.owner_regs.of(peer).filter(mine);
+            regs.any(|r| r.exact(p).is_some())
         };
         if !list.iter().all(|e| has(&e.1)) {
             return false;

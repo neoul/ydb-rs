@@ -418,6 +418,37 @@ fn without_a_schema_a_push_follows_the_setting() {
     assert_eq!(s.push_get(ui, "plain", "/a/y"), Some(v("2")));
 }
 
+#[test]
+fn without_a_schema_an_owner_above_makes_a_push_at_the_node_of_a_more_exact_owner() {
+    // accept: the hub takes it at once, and the more exact owner gets the fact
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "plain", "/a", LOAD);
+    let b = s.push_owner("b", "plain", "/a/b", &[Handle::Check]);
+    let c = s.push_owner("c", "plain", "/c", LOAD);
+    s.push_lock(ui, "plain");
+    assert_eq!(s.push(a, "plain", "/a/b/x", "1"), NONE);
+    assert_eq!(s.push_get(ui, "plain", "/a/b/x"), Some(v("1")));
+    let fact = s.asked_to(b, "apply");
+    assert_eq!(fact.entries()[0].3, Some(v("{x: 1}")));
+    // the owner below makes a push at its node, and the owner above gets the fact
+    assert_eq!(s.push(b, "plain", "/a/b/y", "2"), NONE);
+    s.asked_to(a, "apply");
+    // an owner of another path makes no push there: the lock stops it
+    assert_eq!(s.push(c, "plain", "/a/b/x", "3"), Err(Code::InUse));
+    // ask: the more exact owner examines the push of the owner above
+    let mut s = sim(OwnerEdit::Ask);
+    let (ui, _) = s.join("ui");
+    let a = s.push_owner("a", "plain", "/a", LOAD);
+    let b = s.push_owner("b", "plain", "/a/b", &[Handle::Check]);
+    s.push_lock(ui, "plain");
+    s.push_send(a, "plain", "/a/b/x", "1");
+    let check = s.asked_to(b, "check");
+    s.says(b, &check, Err((Code::Denied, "no")));
+    assert_eq!(s.push_reply(a), Err(Code::Denied));
+    assert_eq!(s.push_get(ui, "plain", "/a/b/x"), None);
+}
+
 impl Sim {
     /// The result of a `commit` of `candidate` by `c`. The owners accept the change.
     fn push_commit(&mut self, c: u64) -> Result<(), (Code, String)> {

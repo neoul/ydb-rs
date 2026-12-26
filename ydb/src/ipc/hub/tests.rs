@@ -2361,11 +2361,14 @@ fn a_write_that_changes_the_data_of_another_owner_is_refused_and_changes_nothing
     s.ask(p1, Some(20), edit("main", edits, false));
     assert_eq!(s.ack_err(p1, 20), Code::NotOwner);
     assert_eq!(content_of(&mut s, p1, "/a/x"), Some(v("1")));
-    // a path of another owner: that owner gets the write, and refuses it
+    // An entry at the path of the more exact owner is a push of the owner above. The hub
+    // takes it, and the more exact owner gets it as a fact: its refusal changes nothing
+    // (docs/owner-edit-design.md).
     one(&mut s, p1, 21, EditKind::Merge, "/a/b/z", Some("0"), false);
+    s.ack_ok(p1, 21);
     assert!(s.answer_changes(false));
-    assert_eq!(s.ack_err(p1, 21), Code::Denied);
-    assert_eq!(drain(&mut s, ui).0, []);
+    assert_eq!(content_of(&mut s, p1, "/a/b/z"), Some(v("0")));
+    assert_eq!(drain(&mut s, ui).0, [("/a/b/z".to_owned(), false)]);
 }
 
 #[test]
@@ -2410,12 +2413,13 @@ fn with_ignore_the_hub_drops_only_the_part_of_another_owner() {
         changes.iter().all(|(p, _)| !p.starts_with("/a/b")),
         "{changes:?}"
     );
-    // the path of another owner: that owner gets the write, also with `ignore`
+    // An entry at the path of the more exact owner is a push of the owner above, also with
+    // `ignore`: the hub takes it, and the more exact owner gets it as a fact.
     one(&mut s, p1, 7, EditKind::Merge, "/a/b/z", Some("0"), true);
+    s.ack_ok(p1, 7);
     assert!(s.answer_changes(false));
-    assert_eq!(s.ack_err(p1, 7), Code::Denied);
-    assert_eq!(content_of(&mut s, p1, "/a/b/z"), Some(v("9")));
-    assert_eq!(drain(&mut s, ui).0, []);
+    assert_eq!(content_of(&mut s, p1, "/a/b/z"), Some(v("0")));
+    assert_eq!(drain(&mut s, ui).0, [("/a/b/z".to_owned(), false)]);
 }
 
 #[test]
