@@ -141,6 +141,28 @@ fn a_hub_without_the_setting_accepts_a_push_and_gives_the_warnings_of_the_full_c
 }
 
 #[test]
+fn the_warnings_of_a_request_that_waited_stay_when_another_reply_is_dropped() {
+    let hub = Hub::start(OwnerEdit::Accept);
+    let mut a = hub.owner("a");
+    // this request does not wait. Its reply comes while the next request waits.
+    let edit = Edit::merge("/sys/name", "r1");
+    let request = Request::Edit {
+        datastore: "running".into(),
+        edits: vec![edit],
+        ignore: false,
+        if_version: None,
+        before: false,
+        timeout: None,
+    };
+    let early = a.start(request).unwrap();
+    a.merge("running", "/sys/mtu", "10", false).unwrap();
+    assert_eq!(a.warnings().len(), 1);
+    // the program drops the reply of the first request
+    a.cancel(early).unwrap();
+    assert_eq!(a.warnings().len(), 1, "{:?}", a.warnings());
+}
+
+#[test]
 fn the_reply_of_a_request_that_does_not_wait_has_the_warnings() {
     let hub = Hub::start(OwnerEdit::Accept);
     let mut a = hub.owner("a");

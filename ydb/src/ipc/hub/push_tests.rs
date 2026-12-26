@@ -340,6 +340,38 @@ fn with_ask_a_push_during_a_change_is_an_error() {
 }
 
 #[test]
+fn in_use_has_the_tag_of_a_lock_only_when_a_lock_is_the_cause() {
+    let tag = |f: Option<Box<crate::ErrorDetail>>| f.and_then(|d| d.error_app_tag);
+    // a change in work: the warning of a push, and the error of a client
+    let (mut s, ui, a, apply) = in_a_change(OwnerEdit::Accept);
+    let mut warnings = s.push(a, "main", "/sys/mtu", "1500").unwrap();
+    assert_eq!(warnings[0].code, Code::InUse);
+    assert_eq!(tag(warnings.remove(0).detail), None);
+    s.push_send(ui, "main", "/sys/mtu", "1400");
+    match s.take(ui) {
+        Message::Reply { reply, .. } => {
+            assert!(matches!(reply.result, Err((Code::InUse, _))));
+            assert_eq!(tag(reply.detail), None);
+        }
+        other => panic!("{other:?}"),
+    }
+    s.says(a, &apply, Ok(()));
+    // a lock: the error has the tag
+    let mut s = sim(OwnerEdit::Accept);
+    let (ui, _) = s.join("ui");
+    let (cli, _) = s.join("cli");
+    s.push_lock(ui, "main");
+    s.push_send(cli, "main", "/sys/name", "r2");
+    match s.take(cli) {
+        Message::Reply { reply, .. } => {
+            assert!(matches!(reply.result, Err((Code::InUse, _))));
+            assert_eq!(tag(reply.detail).as_deref(), Some("locked"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_write_of_state_only_is_no_push() {
     let (mut s, ui, a, apply) = in_a_change(OwnerEdit::Accept);
     // the owner writes its state at each time, without a warning

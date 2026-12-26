@@ -21,6 +21,8 @@ impl Hub {
             message: format!("`{name}` ({holder}) holds the lock of `{datastore}`"),
             // RFC 6241 Appendix A: `lock-denied` gives the session that holds the lock
             detail: Some(Box::new(ErrorDetail {
+                // `in_use` has other causes. This tag tells that a lock is the cause.
+                error_app_tag: (code == Code::InUse).then(|| "locked".to_owned()),
                 error_info: vec![("session-id".into(), holder.into())],
                 ..ErrorDetail::default()
             })),

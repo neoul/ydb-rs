@@ -801,6 +801,10 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Fixed
 
+- `Peer::warnings` keeps the warnings of the last request that waited when the program drops
+  the reply of another request with `Peer::cancel`.
+- The error `in_use` has the app tag `locked` only if a lock is the cause. Before, the
+  refusal of a change while the owners apply another change had the tag too.
 - An `edit` that failed after a `replace` of a node with the other form of its name (`/d:sys` for
   `sys`) left the node there twice. Now the hub takes such a change back.
 - The saved list of the owners has only the active peer of each group.

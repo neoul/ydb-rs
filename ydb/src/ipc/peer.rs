@@ -258,6 +258,9 @@ pub struct ChangeTrees {
     pub new: Option<String>,
 }
 
+/// What a request gave: the answer, or the error of the reply.
+type ReplyResult = std::result::Result<Answer, ReplyError>;
+
 /// What the hub sends that no call was waiting for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Incoming {
@@ -1747,9 +1750,8 @@ impl Peer {
         }
     }
 
-    /// Remove the reply to `id` from the inbox. Its warnings are those of
-    /// [`Peer::warnings`] from now on.
-    fn take(&mut self, id: u64) -> Option<std::result::Result<Answer, ReplyError>> {
+    /// Remove the reply to `id` from the inbox: its result and its warnings.
+    fn take_reply(&mut self, id: u64) -> Option<(ReplyResult, Vec<ErrorEntry>)> {
         let at = self
             .inbox
             .iter()
@@ -1757,10 +1759,7 @@ impl Peer {
         match self.inbox.remove(at) {
             Some(Incoming::Reply {
                 result, warnings, ..
-            }) => {
-                self.warnings = warnings;
-                Some(result)
-            }
+            }) => Some((result, warnings)),
             _ => None,
         }
     }
@@ -1808,16 +1807,19 @@ impl Peer {
 
     /// Send a request and wait for its reply; returns the id that was used.
     fn ask(&mut self, request: Request) -> Result<(u64, Answer)> {
+        // the warnings are those of this request from now on (`Peer::warnings`)
+        self.warnings.clear();
         let id = self.start(request)?;
         loop {
-            if let Some(result) = self.take(id) {
+            if let Some((result, warnings)) = self.take_reply(id) {
+                self.warnings = warnings;
                 self.arm();
                 return Ok((id, result?));
             }
             if let Err(e) = self.pump(Instant::now() + Duration::from_millis(200)) {
                 // the error of this function tells it, so `poll` does not
                 self.pending.remove(&id);
-                self.take(id);
+                self.take_reply(id);
                 self.arm();
                 return Err(e);
             }
@@ -1978,7 +1980,7 @@ impl Peer {
             }
             Some(_) => Err(Error::InvalidValue("only a call can be cancelled".into())),
             None => {
-                self.take(id);
+                self.take_reply(id);
                 self.arm();
                 Ok(())
             }

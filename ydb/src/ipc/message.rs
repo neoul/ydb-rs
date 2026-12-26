@@ -34,7 +34,8 @@ pub(crate) enum Code {
     UnknownOp,
     /// The lock is not free, or the peer does not hold it (RFC 6241 `lock-denied`).
     LockDenied,
-    /// Another peer holds the lock of the datastore (RFC 6241 `in-use`).
+    /// Another peer holds the lock of the datastore, or the owners examine or apply
+    /// another change of it (RFC 6241 `in-use`). Only the lock gives the app tag `locked`.
     InUse,
     /// The datastore changed since the version that an `edit` names.
     VersionMismatch,
@@ -129,9 +130,6 @@ pub(crate) fn complete(code: Code, detail: Option<Box<ErrorDetail>>) -> Box<Erro
     let (layer, tag) = of_code(code.as_str());
     d.layer.get_or_insert(layer);
     d.error_tag.get_or_insert_with(|| tag.to_owned());
-    if code == Code::InUse {
-        d.error_app_tag.get_or_insert_with(|| "locked".to_owned());
-    }
     d
 }
 
