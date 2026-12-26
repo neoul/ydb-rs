@@ -60,10 +60,11 @@ own. That is between the hub and its peers.
 
 ## The rule
 
-A push is an `edit` in a datastore with a schema in which
+A push is an `edit` in which
 
 - each entry is at a node that an active owner registration of the sender has, and
-- one entry at least has configuration.
+- one entry at least has configuration. A datastore without a schema has no kinds of nodes,
+  so there each such `edit` is a push (owner, 2026-12-26).
 
 "Has" is as for `check` and `apply`: a path of the registration is the path of the node or
 the first part of it. A more exact owner below does not hide the node. A registration that
@@ -75,15 +76,17 @@ The setting `owner_edit` of the hub chooses what the hub does with a push.
 |---|---|---|
 | for a program that | applied the value before it tells the hub | applies the value after the `ok` of the hub |
 | the sender | no `check`, no `apply` | the same |
-| the other owners of the nodes | no `check`. They cannot refuse. | `check`, then `apply`, as for the request of a client |
+| the other owners of the nodes | an `apply` as a fact, without `check`. An error in the answer changes nothing. The hub does not wait for the answers. | `check`, then `apply`, as for the request of a client |
 | the lock of another peer | does not stop the push | does not stop the push |
-| the checks of the hub | the small check: the names, the types and the keys. An error refuses the push. The errors of the full check are warnings. | the full check. An error refuses the push. |
+| the checks of the hub, with a schema | the small check: the names, the types and the keys. An error refuses the push. The errors of the full check are warnings. | the full check. An error refuses the push. |
 | a change of the datastore that the owners apply at that time | `in_use`. When that change ends, the hub asks the sender for its data. | `in_use` |
 | the reply | `ok` when the datastore has the data, with `warnings` | `ok` when each owner answered `ok` and the datastore has the data |
 
 With `accept`, a push is handled as the data of a load
-([owner-load-design.md](owner-load-design.md), "The check of the data of a load"), but it
-changes only the nodes of its entries. With `ask`, the hub does what it does now, but for
+([owner-load-design.md](owner-load-design.md), "One connection of an owner"), but it
+changes only the nodes of its entries. So an owner gets each change of configuration at its
+paths that it did not make itself in one place: its `apply`, with the old value and the new
+one (owner, 2026-12-26). With `ask`, the hub does what it does now, but for
 the lock.
 
 Other rules:
@@ -93,10 +96,13 @@ Other rules:
   completely or not at all, so the hub does not cut it in two.
 - An `edit` with state only is as now: its owner writes it at each time
   ([write-rule-design.md](write-rule-design.md)).
-- A datastore without a schema is as now: a write of an owner at its path is its data, and
-  the hub asks no owner ([owner-load-design.md](owner-load-design.md), "A datastore without
-  a schema"). The hub cannot tell configuration from state there. With `ask`, each new value
-  of a counter would go to the `check` of another owner.
+- A datastore without a schema follows the setting too (owner, 2026-12-26). Only the checks
+  of the schema are not there. With `accept`, it is as now: a write of an owner at its path
+  is its data ([owner-load-design.md](owner-load-design.md), "A datastore without a
+  schema"). With `ask`, the other owners of the node get `check` and `apply`, also for a
+  value that is state for the program. A program that has such values registers them at a
+  path of its own, as the rule for these datastores tells
+  ([write-rule-design.md](write-rule-design.md), "The rule").
 - A load is as now with the two values of the setting.
 - After a push with `accept`, the datastore can have content that breaks a `must` or a
   `leafref`. Then the next request of a client fails the full check until the content is
@@ -136,9 +142,52 @@ No message gets a new form. A push is the operation `edit` as it is
 ([ipc-design.md](ipc-design.md)). `Peer::edit` and the functions of the packages do not
 change.
 
-The reply `ok` to an `edit` gets the field `warnings`, a list of texts, if a push with
-`accept` left errors of the full check. It has the form of `warnings` in the notice `loaded`
-(my call).
+The reply `ok` to an `edit` gets the field `warnings` if a push with `accept` left errors of
+the full check.
+
+### One form for an error and for a warning
+
+Now the hub has three forms. The owner decided on 2026-12-26 to make them one.
+
+| Where | Form now |
+|---|---|
+| a `reply` with `status: error` | `code`, `layer`, `error_tag`, `error_app_tag`, `error_path`, `message`, `error_info` ([errors.md](errors.md)) |
+| the error of the notice `loaded` | `code` and `message` only |
+| `warnings` of the notice `loaded` | a list of texts. Each text is the message only. |
+
+The one form is the set of fields of the error `reply`. A warning is an error that did not
+stop the request, so it has the same fields.
+
+```yaml
+# a push that the hub took, with a value that breaks a `must`
+type: reply
+id: 12
+status: ok
+warnings:
+  - code: invalid
+    layer: schema
+    error_tag: operation-failed
+    error_app_tag: must-violation
+    error_path: /ports/port[name=a]/mtu
+    message: "`must . <= /ports/limit` is false"
+
+# a load that the hub refused
+type: notify
+reg: 7
+kind: loaded
+datastore: running
+code: invalid
+layer: schema
+error_tag: invalid-value
+error_path: /ports/limit
+message: "`abc` is not a valid uint8"
+```
+
+- `warnings` is a list of mappings in the `reply` and in the notice `loaded`. A field that the
+  hub does not know is absent, as in an error.
+- The error of the notice `loaded` gets the other fields of an error.
+- In the libraries, a warning and the error of `Loaded` have the type of the detail of an
+  error (`ErrorDetail` in Rust), in place of a text.
 
 ## A `commit` after its target changed
 
@@ -185,18 +234,15 @@ The rule (owner, 2026-12-26: a `commit` tells that its data is old):
 
 Not written. Each row of the table of the rule gets a success test and a failure test for
 each value of the setting, through a real hub. So do each line of "Other rules", the push
-during a change, the setting, the field `warnings`, and each line of the rule for `commit`.
+during a change, the setting, the form of a warning in the `reply` and in `loaded`, and each line of the rule for `commit`.
 The tests of the hub that tell the old rule change with the code, for example
 `a_lock_stops_a_client_and_not_an_owner_that_writes_its_state`.
 
 ## Remaining work
 
 - All of this design. Nothing is built.
-- Open decision: how the other owners hear of a push with `accept`. One way is the change
-  notice only: the copy of an owner changes, and the program gets an event only with the
-  role `subscriber`. The other way is an `apply` as a fact, without `check`, as for a load.
-  Then a program has one function for each change of configuration at its paths, and it
-  gets the old value. A load sends such an `apply` now.
+- The hub gives only the first error of the full check as a warning
+  ([owner-load-design.md](owner-load-design.md), "Remaining work").
 - Open decision: the storage peer puts the saved value back after an owner loaded
   ([storage-peer-design.md](storage-peer-design.md), "The rule"). So a value that an
   operator set at the CLI while the program had no connection goes away. A setting for each
@@ -206,12 +252,10 @@ The tests of the hub that tell the old rule change with the code, for example
 - A `commit` fails after each change of its target, also at a node that the candidate did
   not change. The hub could compare the nodes that each side changed.
 - A program cannot ask if a peer holds the lock of a datastore.
-- The change notice has no old value. A program that needs it compares the notice with its
-  copy.
 - When this is built, these documents change: [write-rule-design.md](write-rule-design.md)
   ("The rule"), [transaction-design.md](transaction-design.md) (P5 and P6),
   [lock-design.md](lock-design.md), [candidate-design.md](candidate-design.md),
-  [ipc-design.md](ipc-design.md) (`edit` and its reply), [hub-config-design.md](hub-config-design.md),
+  [ipc-design.md](ipc-design.md) (`edit` and its reply), [owner-load-design.md](owner-load-design.md) (the notice `loaded`), [hub-config-design.md](hub-config-design.md),
   [errors.md](errors.md), [guides/commands.md](guides/commands.md), `README.md` and
   `CHANGELOG.md`.
 - Not read: RFC 6241 §8.4, RFC 8040 §3.4.1.3, and what RFC 8342 tells about the origin of a
