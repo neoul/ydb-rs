@@ -145,7 +145,7 @@ func TestEditDeleteAndRemove(t *testing.T) {
 	ok(t, p.Merge("main", "/x/y", "1"))
 	c, err := p.Get("main", "/x")
 	ok(t, err)
-	changes := []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/a", YAML: "1"},
+	changes := []ydbx.Edit{{Op: ydbx.OpMerge, Path: "/x/a", YAML: "1"},
 		{Op: ydbx.OpRemove, Path: "/x/y"}}
 	ok(t, p.Edit("main", changes, ydbx.IfVersion(c.Version)))
 	e := refused(t, p.Edit("main", changes, ydbx.IfVersion(c.Version)), ydbx.ErrRemote,
@@ -153,13 +153,13 @@ func TestEditDeleteAndRemove(t *testing.T) {
 	if e.ErrorTag != "operation-failed" {
 		t.Fatalf("%+v", e)
 	}
-	create := []ydbx.Change{{Op: ydbx.OpCreate, Path: "/x/a", YAML: "1"}}
+	create := []ydbx.Edit{{Op: ydbx.OpCreate, Path: "/x/a", YAML: "1"}}
 	refused(t, p.Edit("main", create), ydbx.ErrRemote, "exists")
 	// OpNone changes nothing, and the node must exist (RFC 6241 §7.2)
-	ok(t, p.Edit("main", []ydbx.Change{{Op: ydbx.OpNone, Path: "/x/a"}}))
-	refused(t, p.Edit("main", []ydbx.Change{{Op: ydbx.OpNone, Path: "/x/none"}}), ydbx.ErrRemote,
+	ok(t, p.Edit("main", []ydbx.Edit{{Op: ydbx.OpNone, Path: "/x/a"}}))
+	refused(t, p.Edit("main", []ydbx.Edit{{Op: ydbx.OpNone, Path: "/x/none"}}), ydbx.ErrRemote,
 		"missing")
-	refused(t, p.Edit("main", []ydbx.Change{{Op: ydbx.Op(9), Path: "/x"}}), ydbx.ErrInvalid, "")
+	refused(t, p.Edit("main", []ydbx.Edit{{Op: ydbx.Op(9), Path: "/x"}}), ydbx.ErrInvalid, "")
 	ok(t, p.Delete("main", "/x/a"))
 	refused(t, p.Delete("main", "/x/a"), ydbx.ErrRemote, "missing")
 	ok(t, p.Remove("main", "/x/a"))

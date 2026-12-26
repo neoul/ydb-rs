@@ -79,7 +79,7 @@ class ReconnectTest(HubTest):
             asked = next((e for e in p.poll(0.05) if e.kind == "get"), None)
         self.assertIn("v: 1", asked.yaml)
         p.respond(asked)
-        self.assertIsNone(self.wait(p, "loaded").code)
+        self.assertIsNone(self.wait(p, "load_result").code)
         self.assertIsNone(p.get("main", "/x").yaml)
 
     def test_a_registration_that_is_not_restored_gives_restore_failed(self):

@@ -11,7 +11,7 @@ use owner_regs::{Writer, Zone};
 use path::starts_with;
 use store::{Entry, Guard};
 
-/// What [`Hub::edit`] did.
+/// What [`Hub::edit`] or [`Hub::commit`] did.
 pub(super) enum Edited {
     /// The owners examine and apply the change. The reply comes when they answered.
     Later,
@@ -20,7 +20,7 @@ pub(super) enum Edited {
 }
 
 impl Edited {
-    const DONE: Edited = Edited::Done(Vec::new());
+    pub(super) const DONE: Edited = Edited::Done(Vec::new());
 }
 
 impl Hub {

@@ -6,7 +6,7 @@ import { parentPort, receiveMessageOnPort, workerData } from "node:worker_thread
 import { array, koffi, load } from "./abi.ts";
 import {
   DELTA_OPS, ERROR_KINDS, HANDLES, KINDS, ON_LOST, OPS, OWNER_STATES, REQUESTS,
-  type Change, type EditOptions, type Event, type Failure, type Options, type Registration,
+  type Edit, type EditOptions, type Event, type Failure, type Options, type Registration,
 } from "./types.ts";
 import { wait, type Pipe } from "./wake.ts";
 
@@ -137,16 +137,16 @@ function fields(op: string, args: any[]): Record<string, unknown> {
     case "get":
       return { datastore: text(datastore), path: text(path), timeout_ms: count(args[2] ?? 0) };
     case "edit": {
-      const [, changes, options] = args as [string, Change[], EditOptions];
-      const list = changes.map((change) => ({
+      const [, edits, options] = args as [string, Edit[], EditOptions];
+      const list = edits.map((change) => ({
         op: position(OPS, change.op),
         path: text(change.path),
         yaml: optional(change.yaml),
       }));
       return {
         datastore: text(datastore),
-        changes: list.length > 0 ? list : null,
-        change_count: list.length,
+        edits: list.length > 0 ? list : null,
+        edit_count: list.length,
         if_version: optional(options.ifVersion),
         flags: options.ignoreNotOwner ? 1 : 0,
         timeout_ms: count(options.timeoutMs ?? 0),
@@ -173,8 +173,8 @@ function request(op: string, args: unknown[]): Record<string, unknown> {
     yaml: null,
     name: null,
     registration: null,
-    changes: null,
-    change_count: 0,
+    edits: null,
+    edit_count: 0,
     if_version: null,
     flags: 0,
     reg: 0,

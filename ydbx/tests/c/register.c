@@ -50,7 +50,7 @@ static void note(ydbx_peer *peer, const ydbx_event *e, void *arg) {
         /* each owner gives its data: this one has none */
         OK(ydbx_respond(peer, e->from, e->id, NULL));
         break;
-    case YDBX_EVENT_LOADED:
+    case YDBX_EVENT_LOAD_RESULT:
         CHECK(e->code == NULL);
         s->loaded++;
         break;
@@ -130,11 +130,11 @@ int main(int argc, char **argv) {
     /* the answer without data deletes what is at the path, so the edit comes after it */
     serve(p, ui, &s.loaded, 1);
     ydbx_request edit;
-    ydbx_change change = {YDBX_EDIT_MERGE, "/both/z", "1"};
+    ydbx_edit_entry change = {YDBX_EDIT_MERGE, "/both/z", "1"};
     ydbx_request_init(&edit, YDBX_REQ_EDIT);
     edit.datastore = "main";
-    edit.changes = &change;
-    edit.change_count = 1;
+    edit.edits = &change;
+    edit.edit_count = 1;
     OK(ydbx_start(p, &edit, &id));
     serve(p, ui, &s.changes, 1);
     CHECK(s.reg == reg);

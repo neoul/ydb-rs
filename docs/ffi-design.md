@@ -50,7 +50,7 @@ ydbx_status ydbx_register(ydbx_peer *, const char *datastore, const char *path,
                           const ydbx_registration *registration, uint64_t *reg);
 ydbx_status ydbx_merge(ydbx_peer *, const char *datastore, const char *path,
                        const char *yaml, unsigned flags);
-ydbx_status ydbx_edit(ydbx_peer *, const char *datastore, const ydbx_change *changes,
+ydbx_status ydbx_edit(ydbx_peer *, const char *datastore, const ydbx_edit_entry *changes,
                       size_t count, const char *if_version, unsigned flags);
 ydbx_status ydbx_get(ydbx_peer *, const char *datastore, const char *path,
                      ydbx_content **out);
@@ -201,7 +201,7 @@ again: `failures` and `failure_count` of `ydbx_event`
 Each owner gets `YDBX_EVENT_GET` and answers with `ydbx_respond` and its data. `initial` of
 the event is 1 for the first one after the registration. After the peer connected again,
 that event has the data that the peer held as `yaml`.
-`YDBX_EVENT_LOADED` has the result: `code` and `message` of an error, and `warnings` with
+`YDBX_EVENT_LOAD_RESULT` has the result: `code` and `message` of an error, and `warnings` with
 `warning_count` ([owner-load-design.md](owner-load-design.md)). The ABI version is 17.
 A C program must read YAML itself to get a value. The aim is the form of the original libydb:
 a program writes with a format as `fprintf`, and reads values into its variables as `fscanf`.

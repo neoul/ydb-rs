@@ -12,10 +12,10 @@ data:
   -f, --file FILE         merge a YAML file (repeatable)
   -i, --input             merge YAML read from stdin
       --write  PATH=VALUE set a value (slash path or yq: '.a.b = 1')
-      --delete PATH       delete node(s) at PATH
+      --remove PATH       remove the nodes at PATH, no error if none is there
       --read   PATH       print the value at PATH
   -q, --query  EXPR       print every match of a yq-style expression
-  -s, --summary           print the whole tree as YAML at the end
+  -d, --dump              print the whole tree as YAML at the end
   -j, --json   PATH       print the subtree at PATH as JSON
 
 yang:
@@ -37,7 +37,7 @@ enum Action {
     File(String),
     Stdin,
     Write(String),
-    Delete(String),
+    Remove(String),
     Read(String),
     Query(String),
     Json(String),
@@ -56,7 +56,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let mut actions = Vec::new();
-    let (mut summary, mut verbose, mut name) = (false, false, "ydb".to_owned());
+    let (mut dump, mut verbose, mut name) = (false, false, "ydb".to_owned());
     let (mut yang, mut yang_path, mut tree, mut validate, mut lenient, mut lenient_schema) =
         (Vec::new(), Vec::new(), false, false, false, false);
     while let Some(a) = args.next() {
@@ -65,11 +65,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "-f" | "--file" => actions.push(Action::File(val()?)),
             "-i" | "--input" => actions.push(Action::Stdin),
             "--write" => actions.push(Action::Write(val()?)),
-            "--delete" => actions.push(Action::Delete(val()?)),
+            "--remove" => actions.push(Action::Remove(val()?)),
             "--read" => actions.push(Action::Read(val()?)),
             "-q" | "--query" => actions.push(Action::Query(val()?)),
             "-j" | "--json" => actions.push(Action::Json(val()?)),
-            "-s" | "--summary" => summary = true,
+            "-d" | "--dump" => dump = true,
             "-v" | "--verbose" => verbose = true,
             "-n" | "--name" => name = val()?,
             "-y" | "--yang" => yang.push(val()?),
@@ -121,7 +121,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Action::Write(w) => {
                 db.write_path(&w)?;
             }
-            Action::Delete(p) => {
+            Action::Remove(p) => {
                 db.remove(&p)?;
             }
             Action::Read(p) => match db.get(&p) {
@@ -147,7 +147,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if summary {
+    if dump {
         print!("{}", db.dump("/").unwrap_or_default());
     }
     if validate {

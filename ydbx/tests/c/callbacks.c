@@ -112,7 +112,7 @@ static void blocking_in_callback(ydbx_peer *peer, const ydbx_event *e, void *arg
     ydbx_events *ev = NULL;
     char *reply = NULL;
     uint64_t sub = 0;
-    ydbx_change ch = {YDBX_EDIT_MERGE, "/a", "1"};
+    ydbx_edit_entry ch = {YDBX_EDIT_MERGE, "/a", "1"};
     ydbx_status got[] = {
         ydbx_list_peers(peer, NULL, &ps),
         ydbx_register(peer, "main", "/a", OWNER(), &reg_),
@@ -261,7 +261,7 @@ int main(int argc, char **argv) {
     r.callback = note;
     r.arg = &stats;
     OK(ydbx_start(p, &r, NULL));
-    serve_until(&stats.other, 1); /* YDBX_EVENT_LOADED */
+    serve_until(&stats.other, 1); /* YDBX_EVENT_LOAD_RESULT */
     CHECK(stats.replies == 1 && stats.gets == 1);
     start(ui, YDBX_REQ_GET, "/stats", &read);
     serve_until(&read.replies, 1);

@@ -10,7 +10,7 @@ from hub import HubTest, give_data
 class LoadTest(HubTest):
     def load(self, name, path, yaml):
         """An owner of `path` that answers its `get` with `yaml`. The result is the event
-        `"loaded"`."""
+        `"load_result"`."""
         p = self.peer(name)
         # each owner gets `get`: the registration names no handle for it
         reg = p.register("running", path, owner=True)
@@ -19,7 +19,7 @@ class LoadTest(HubTest):
         self.assertEqual((asked.initial, asked.paths), (True, [path]))
         self.assertTrue(asked.sender and asked.timeout_ms > 0 and asked.yaml is None)
         p.respond(asked, yaml)
-        told = self.wait(p, "loaded")
+        told = self.wait(p, "load_result")
         self.assertEqual((told.reg, told.datastore), (reg, "running"))
         return told
 
@@ -63,7 +63,7 @@ class LoadTest(HubTest):
         p, ui = self.peer("p"), self.peer("ui")
         p.register("running", "/sys/host", owner=True)
         p.respond_error(self.wait(p, "get"), "denied", "no data now")
-        told = self.wait(p, "loaded")
+        told = self.wait(p, "load_result")
         self.assertEqual(told.code, "denied")
         with self.assertRaises(ydbx.Remote) as raised:
             ui.merge("running", "/sys/host", "r1")
@@ -84,7 +84,7 @@ class LoadTest(HubTest):
         asked = self.wait(b, "get")
         self.assertEqual((asked.reg, asked.path, asked.yaml), (second, "/sys/host", None))
         b.respond(asked, "sys: {host: r2}")
-        self.assertIsNone(self.wait(b, "loaded").code)
+        self.assertIsNone(self.wait(b, "load_result").code)
         self.assertIn("r2", b.get("running", "/sys/host").yaml)
 
     def test_a_handle_that_the_package_does_not_know_is_an_error(self):

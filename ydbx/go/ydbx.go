@@ -222,7 +222,7 @@ func (r Registration) c(s *cstrings) (*C.ydbx_registration, error) {
 	return c, nil
 }
 
-// Op is the operation of a Change.
+// Op is the operation of an Edit.
 type Op int
 
 const (
@@ -235,8 +235,8 @@ const (
 	OpNone Op = C.YDBX_EDIT_NONE
 )
 
-// Change is one change of an Edit. OpDelete, OpRemove and OpNone need no YAML.
-type Change struct {
+// Edit is one entry of the method Edit. OpDelete, OpRemove and OpNone need no YAML.
+type Edit struct {
 	Op   Op
 	Path string
 	YAML string
@@ -305,10 +305,10 @@ const (
 	// Without Initial, another peer reads Path. Only an owner with Registration.Refresh gets
 	// it (docs/pull-read-design.md).
 	Get Kind = C.YDBX_EVENT_GET
-	// Loaded is the result of a Get with Initial in the hub. Code and Message are empty if the hub has
+	// LoadResult is the result of a Get with Initial in the hub. Code and Message are empty if the hub has
 	// the data, and Warnings is what the check of the whole datastore found. With a Code,
 	// the paths stay closed for a change of another peer.
-	Loaded Kind = C.YDBX_EVENT_LOADED
+	LoadResult Kind = C.YDBX_EVENT_LOAD_RESULT
 	// Checked asks if a change at the path of the owner is good, before the datastore has
 	// it: Changes. Change nothing, and answer with Respond or RespondError. Before the
 	// answer, Trees gives the data of the paths before and after the change. Only an owner
@@ -371,7 +371,7 @@ type Event struct {
 	Back bool
 	// Failures is of the kind RestoreFailed: the registrations that are not restored.
 	Failures []RestoreFailure
-	// Warnings is of the kind Loaded.
+	// Warnings is of the kind LoadResult.
 	Warnings []string
 	// Initial and Paths are of the kind Get: the hub asks for the first data of the
 	// registration, and the paths that it asks for.
@@ -414,7 +414,7 @@ type Request struct {
 	Path                  string
 	YAML, Name, IfVersion string
 	Registration          Registration // ReqRegister
-	Changes               []Change
+	Edits               []Edit
 	IgnoreNotOwner        bool
 	Reg                   uint64 // ReqUnregister
 	// Timeout of ReqCall and ReqGet: 0 is 5 s. Of ReqEdit and ReqCommit, it is the time
@@ -771,11 +771,11 @@ func (p *Peer) start(ctx context.Context, r Request,
 		defer C.free(unsafe.Pointer(registration))
 	}
 	// in C memory, because the request points at them
-	size := C.size_t(unsafe.Sizeof(C.ydbx_change{}))
-	changes := (*C.ydbx_change)(C.calloc(C.size_t(len(r.Changes)+1), size))
-	defer C.free(unsafe.Pointer(changes))
-	for i, c := range r.Changes {
-		to := &unsafe.Slice(changes, len(r.Changes))[i]
+	size := C.size_t(unsafe.Sizeof(C.ydbx_edit_entry{}))
+	entries := (*C.ydbx_edit_entry)(C.calloc(C.size_t(len(r.Edits)+1), size))
+	defer C.free(unsafe.Pointer(entries))
+	for i, c := range r.Edits {
+		to := &unsafe.Slice(entries, len(r.Edits))[i]
 		to.op, to.path = C.int(c.Op), s.add(c.Path)
 		if c.YAML != "" || (c.Op != OpDelete && c.Op != OpRemove && c.Op != OpNone) {
 			to.yaml = s.add(c.YAML)
@@ -789,8 +789,8 @@ func (p *Peer) start(ctx context.Context, r Request,
 	request.name = s.optional(r.Name)
 	request.if_version = s.optional(r.IfVersion)
 	request.registration = registration
-	request.changes = changes
-	request.change_count = C.size_t(len(r.Changes))
+	request.edits = entries
+	request.edit_count = C.size_t(len(r.Edits))
 	if r.IgnoreNotOwner {
 		request.flags = C.YDBX_IGNORE_NOT_OWNER
 	}
@@ -1042,7 +1042,7 @@ func (p *Peer) Validate(datastore string) error {
 
 // Merge merges yaml at path.
 func (p *Peer) Merge(datastore, path, yaml string, opts ...EditOption) error {
-	return p.Edit(datastore, []Change{{Op: OpMerge, Path: path, YAML: yaml}}, opts...)
+	return p.Edit(datastore, []Edit{{Op: OpMerge, Path: path, YAML: yaml}}, opts...)
 }
 
 // Delete deletes the data at path. It fails if there is none.
@@ -1059,24 +1059,24 @@ func (p *Peer) Remove(datastore, path string) error {
 	})
 }
 
-// Edit applies all changes, or none.
-func (p *Peer) Edit(datastore string, changes []Change, opts ...EditOption) error {
-	return p.edit(datastore, changes, 0, opts)
+// Edit applies all edits, or none.
+func (p *Peer) Edit(datastore string, edits []Edit, opts ...EditOption) error {
+	return p.edit(datastore, edits, 0, opts)
 }
 
 // EditWithin is Edit that gives the owners timeout to examine and to apply the change
 // (docs/transaction-design.md). Edit gives them the time of the hub.
-func (p *Peer) EditWithin(datastore string, changes []Change, timeout time.Duration,
+func (p *Peer) EditWithin(datastore string, edits []Edit, timeout time.Duration,
 	opts ...EditOption) error {
 	ms, err := limit(timeout)
 	if err != nil {
 		return err
 	}
-	return p.edit(datastore, changes, ms, opts)
+	return p.edit(datastore, edits, ms, opts)
 }
 
 // edit is Edit. With ms 0, the owners have the time of the hub.
-func (p *Peer) edit(datastore string, changes []Change, ms C.uint64_t,
+func (p *Peer) edit(datastore string, edits []Edit, ms C.uint64_t,
 	opts []EditOption) error {
 	var o editOptions
 	for _, opt := range opts {
@@ -1085,9 +1085,9 @@ func (p *Peer) edit(datastore string, changes []Change, ms C.uint64_t,
 	var s cstrings
 	defer s.free()
 	d := s.add(datastore)
-	list := make([]C.ydbx_change, len(changes))
-	for i, c := range changes {
-		list[i] = C.ydbx_change{op: C.int(c.Op), path: s.add(c.Path)}
+	list := make([]C.ydbx_edit_entry, len(edits))
+	for i, c := range edits {
+		list[i] = C.ydbx_edit_entry{op: C.int(c.Op), path: s.add(c.Path)}
 		if c.YAML != "" || (c.Op != OpDelete && c.Op != OpRemove && c.Op != OpNone) {
 			list[i].yaml = s.add(c.YAML)
 		}

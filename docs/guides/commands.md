@@ -40,7 +40,7 @@ EOF
 ydb -f /tmp/sys.yaml --read /system/hostname          # r1
 ydb -f /tmp/sys.yaml -q '.system.ntp.server[]'        # each server
 ydb -f /tmp/sys.yaml --write '.system.hostname = "r2"' --read /system/hostname
-ydb -f /tmp/sys.yaml --delete /system/ntp -s          # the tree after the delete
+ydb -f /tmp/sys.yaml --remove /system/ntp -d          # the tree after the removal
 ydb -f /tmp/sys.yaml -j /system                       # JSON
 echo 'a: 1' | ydb -i -v                               # each change: c .a = 1
 ```
@@ -138,7 +138,7 @@ XPON="-Y docs/yang -Y docs/yang/bbf
 Valid data. The command prints the tree and exits with 0:
 
 ```sh
-ydb $XPON -i -V -s <<'EOF'
+ydb $XPON -i -V -d <<'EOF'
 interfaces:
   interface:
     - name: ct1

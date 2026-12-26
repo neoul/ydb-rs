@@ -33,7 +33,7 @@ test("a peer connects again and keeps its data", async (t) => {
   assert.equal(loads.length, 1);
   assert.deepEqual([loads[0]!.reg, loads[0]!.datastore, loads[0]!.path], [own, "main", "/x"]);
   assert.match(loads[0]!.yaml!, /mtu: 9000/);
-  assert.equal((await next(p, "loaded")).code, "");
+  assert.equal((await next(p, "load_result")).code, "");
   assert.equal(p.connected, true);
   assert.notEqual(p.id, "");
   assert.match((await p.get("main", "/x/if[name=e0]/mtu")).yaml!, /9000/);

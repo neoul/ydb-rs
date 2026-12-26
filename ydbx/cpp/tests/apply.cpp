@@ -186,7 +186,7 @@ int main() {
     }
 
     // the time that the owners have
-    const std::vector<ydbx::Change> change = {{ydbx::Op::Merge, "/sys/host", "r5"}};
+    const std::vector<ydbx::Edit> change = {{ydbx::Op::Merge, "/sys/host", "r5"}};
     a.slow_ms = 500;
     THROWS(ui.edit("running", change, std::nullopt, false, milliseconds(100)), ydbx::Remote,
            "timeout");
@@ -206,7 +206,7 @@ int main() {
     Request r{RequestKind::Edit};
     CHECK(!r.timeout);
     r.datastore = "running";
-    r.changes = {{ydbx::Op::Merge, "/sys/host", "r7"}};
+    r.edits = {{ydbx::Op::Merge, "/sys/host", "r7"}};
     std::uint64_t id = ui.start(r);
     auto reply_of = [&ui](std::uint64_t id) {
         for (int k = 0; k < 500; k++)
@@ -240,7 +240,7 @@ int main() {
             if (e.kind == Kind::Get) {
                 // this owner has no data: the hub deletes what it has at the path
                 p.respond(e);
-            } else if (e.kind == Kind::Loaded) {
+            } else if (e.kind == Kind::LoadResult) {
                 CHECK(e.code.empty());
                 loaded = true;
             } else if (e.kind == Kind::Apply) {

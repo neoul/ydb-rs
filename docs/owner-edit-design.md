@@ -241,7 +241,7 @@ errors:
 - `errors` is a list because one request can have more than one error: an `<rpc-reply>` can
   have more than one `<rpc-error>` (RFC 6241 §4.3). The hub gives one error now.
 - The reply of an owner to a `check`, an `apply`, a `get` or a `call` has the same form.
-- In Rust, a warning and the error of `Incoming::Loaded` are an `ErrorEntry`: the code, the
+- In Rust, a warning and the error of `Incoming::LoadResult` are an `ErrorEntry`: the code, the
   message and the `ErrorDetail`. An error of the hub stays one `Error::Remote` with the
   first entry.
 - The session message `error` stays as it is: the message itself is the error, and the hub

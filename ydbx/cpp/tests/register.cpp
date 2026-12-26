@@ -95,7 +95,7 @@ int main() {
             // each owner gives its data: this one has none
             peer.respond(event);
             break;
-        case ydbx::Kind::Loaded:
+        case ydbx::Kind::LoadResult:
             CHECK(event.code.empty());
             break;
         default: s.other++;
@@ -105,7 +105,7 @@ int main() {
     CHECK(s.replies == 1 && s.reg == reg);
     ydbx::Request edit{ydbx::RequestKind::Edit};
     edit.datastore = "main";
-    edit.changes = {{ydbx::Op::Merge, "/both/z", "1"}};
+    edit.edits = {{ydbx::Op::Merge, "/both/z", "1"}};
     p.start(edit);
     serve(p, ui, s.changes, 1);
     CHECK(s.reg == reg);

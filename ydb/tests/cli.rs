@@ -64,3 +64,28 @@ fn with_a_module_data_it_does_not_define_is_refused() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout).trim(), "1");
 }
+
+#[test]
+fn remove_takes_a_node_away_and_accepts_a_path_without_a_node() {
+    let out = ydb(&["-i", "--remove", "/a/b", "--dump"], "a: {b: 1, c: 2}\n");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim(), "a:\n  c: 2");
+    // `remove` is not an error without a node, as in `ypeer remove`
+    let out = ydb(&["-i", "--remove", "/a/x", "-d"], "a: {b: 1}\n");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim(), "a:\n  b: 1");
+}
+
+#[test]
+fn the_former_names_delete_and_summary_are_unknown_options() {
+    for old in [&["--delete", "/a"][..], &["--summary"], &["-s"]] {
+        let out = ydb(old, "");
+        assert!(!out.status.success(), "{old:?}");
+        let e = text(&out.stderr);
+        assert!(e.contains("unknown option"), "{e}");
+    }
+    // `--remove` needs its path
+    let out = ydb(&["--remove"], "");
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("--remove needs a value"));
+}

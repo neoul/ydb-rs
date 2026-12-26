@@ -48,7 +48,7 @@ int main() {
     own.registration = as_owner();
     CHECK(reply(p, p.start(own)).ok());
     auto edit = request(K::Edit, "main");
-    edit.changes = {{ydbx::Op::Merge, "/x/y", "1"}};
+    edit.edits = {{ydbx::Op::Merge, "/x/y", "1"}};
     CHECK(reply(p, p.start(edit)).ok());
 
     auto got = reply(p, p.start(request(K::Get, "main", "/x/y")));

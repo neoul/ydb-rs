@@ -22,7 +22,7 @@ const ydbx_error = koffi.struct("ydbx_error", {
   error_app_tag: "str",
   error_path: "str",
 });
-const ydbx_change = koffi.struct("ydbx_change", { op: "int", path: "str", yaml: "str" });
+const ydbx_edit_entry = koffi.struct("ydbx_edit_entry", { op: "int", path: "str", yaml: "str" });
 const ydbx_content = koffi.struct("ydbx_content", {
   yaml: "str",
   stale: "void *",
@@ -91,8 +91,8 @@ const ydbx_request = koffi.struct("ydbx_request", {
   yaml: "str",
   name: "str",
   registration: "ydbx_registration *",
-  changes: "ydbx_change *",
-  change_count: "size_t",
+  edits: "ydbx_edit_entry *",
+  edit_count: "size_t",
   if_version: "str",
   flags: "uint",
   reg: "uint64_t",
@@ -146,7 +146,7 @@ export const STRUCTS = {
   ydbx_reply,
   ydbx_options,
   ydbx_error,
-  ydbx_change,
+  ydbx_edit_entry,
   ydbx_content,
   ydbx_delta,
   ydbx_trees,

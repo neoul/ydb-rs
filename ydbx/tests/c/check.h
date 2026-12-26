@@ -52,7 +52,7 @@ static void give_data(ydbx_peer *p, const char *yaml) {
             const ydbx_event *e = &list->items[i];
             if (e->kind == YDBX_EVENT_GET) {
                 OK(ydbx_respond(p, e->from, e->id, yaml));
-            } else if (e->kind == YDBX_EVENT_LOADED) {
+            } else if (e->kind == YDBX_EVENT_LOAD_RESULT) {
                 CHECK(e->code == NULL);
                 done = 1;
             }

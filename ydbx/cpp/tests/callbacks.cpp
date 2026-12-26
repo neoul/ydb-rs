@@ -48,7 +48,7 @@ static ydbx::Callback note(Seen &s) {
             if (s.respond)
                 peer.respond(e, std::string("done: 1"));
             break;
-        case Kind::Loaded: s.loaded++; break;
+        case Kind::LoadResult: s.loaded++; break;
         case Kind::Cancelled: s.cancelled++; break;
         default: break;
         }

@@ -556,7 +556,7 @@ The order of one change:
 - The change does not stop when the connection of the client ends. No reply goes out.
 - A reply that comes after the end of the change is dropped.
 
-`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`:
+`Peer` gives a program `Incoming::Check` and `Incoming::Apply` with an `ChangeRequest`:
 `changes`, the list of differences as a list of `Delta` with values as YAML without tags, and
 `back`. `Peer::trees` gives the data of the paths of the registration before and after the
 change, as two trees from the root. `Peer` makes them from the data that the registration

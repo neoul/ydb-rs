@@ -34,7 +34,7 @@ static const char *load(const char *addr, const char *name, const char *path, co
     CHECK(e->initial == 1 && e->path_count == 1 && strcmp(e->paths[0], path) == 0);
     OK(ydbx_respond(p, e->from, e->id, yaml));
     ydbx_events_free(list);
-    e = next(p, YDBX_EVENT_LOADED, &list);
+    e = next(p, YDBX_EVENT_LOAD_RESULT, &list);
     CHECK(e->reg == reg && strcmp(e->datastore, "running") == 0);
     CHECK(e->warning_count == 0 && e->warnings == NULL);
     CHECK((e->code == NULL) == (e->message == NULL));

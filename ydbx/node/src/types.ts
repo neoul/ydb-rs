@@ -48,12 +48,12 @@ export type Op = "merge" | "replace" | "create" | "delete" | "remove" | "none";
 // "get" asks an owner for its data of now at `paths`. Respond with one tree from the root as
 // YAML, or without it if the owner has no data. With `initial`, the hub asks for the first
 // data of the registration: after register(), and when the owner becomes the active peer of
-// its group. The data replaces what the hub has at the paths, and "loaded" is the result in
+// its group. The data replaces what the hub has at the paths, and "load_result" is the result in
 // the hub (docs/owner-load-design.md). Without `initial`, another peer reads the path. Only
 // an owner with `refreshMs` gets it (docs/pull-read-design.md).
 export type Kind =
   | "change" | "event" | "stale" | "synced" | "call" | "cancelled" | "error" | "lost" | "connected"
-  | "owner" | "get" | "check" | "apply" | "restore_failed" | "loaded";
+  | "owner" | "get" | "check" | "apply" | "restore_failed" | "load_result";
 export type DeltaOp = "created" | "modified" | "deleted";
 // "in_callback" comes only from the C library: the package does not use callbacks.
 // "queue_full": the send queue of the peer is full. The connection is there: try again later.
@@ -73,7 +73,7 @@ export const OPS: readonly Op[] = ["merge", "replace", "create", "delete", "remo
 // null: the reply to a request, which is no event
 export const KINDS: readonly (Kind | null)[] = [
   "change", "event", "stale", "synced", "call", "cancelled", "error", null, "lost", "connected",
-  "owner", "get", "check", "apply", "restore_failed", "loaded",
+  "owner", "get", "check", "apply", "restore_failed", "load_result",
 ];
 // ydbx_request_kind
 export const REQUESTS: readonly string[] = [
@@ -123,7 +123,7 @@ export interface Trees {
   new: string | null;
 }
 
-export interface Change {
+export interface Edit {
   op: Op;
   path: string;
   yaml?: string | null; // none for delete and remove
@@ -179,7 +179,7 @@ export interface Event {
   // loss again. If the hub refused one, it gives "restore_failed" and no "connected". The
   // connection works then, and the program decides what to do.
   failures: RestoreFailure[];
-  // of the kind "loaded": `code` and `message` are empty if the hub has the data. With a
+  // of the kind "load_result": `code` and `message` are empty if the hub has the data. With a
   // code, the paths of the registration stay closed for a change of another peer.
   // `warnings` is what the check of the whole datastore found with the data.
   warnings: string[];

@@ -170,7 +170,7 @@ class ApplyTest(HubTest):
     def test_an_edit_and_a_commit_take_the_time_that_the_owners_have(self):
         ui = self.peer("ui")
         a = Owner(self, "a")
-        change = [ydbx.Change("merge", "/sys/host", "r1")]
+        change = [ydbx.Edit("merge", "/sys/host", "r1")]
         a.slow = 0.5
         with self.assertRaises(ydbx.Remote) as raised:
             ui.edit("running", change, timeout=0.1)
@@ -203,10 +203,10 @@ class ApplyTest(HubTest):
                         return e.reply
             self.fail("no reply")
 
-        change = [ydbx.Change("merge", "/sys/host", "r3")]
-        self.assertIsNone(reply(ui.start("edit", "running", changes=change)).error)
+        change = [ydbx.Edit("merge", "/sys/host", "r3")]
+        self.assertIsNone(reply(ui.start("edit", "running", edits=change)).error)
         self.assertEqual(self.host(ui), "r3")
-        r = reply(ui.start("edit", "running", changes=change, timeout=60.001))
+        r = reply(ui.start("edit", "running", edits=change, timeout=60.001))
         self.assertEqual(r.error.code, "bad_value")
         ui.merge("candidate", "/sys/host", "r4")
         r = reply(ui.start("commit", "candidate", timeout=60.001))
@@ -226,7 +226,7 @@ class ApplyTest(HubTest):
         self.assertEqual(self.host(ui), "r0")
         # the path is open now, and the owner that does not answer the apply is slow
         with self.assertRaises(ydbx.Remote) as raised:
-            ui.edit("running", [ydbx.Change("merge", "/sys/host", "r1")], timeout=0.2)
+            ui.edit("running", [ydbx.Edit("merge", "/sys/host", "r1")], timeout=0.2)
         self.assertEqual(raised.exception.code, "timeout")
         self.assertEqual(self.host(ui), "r0")
 

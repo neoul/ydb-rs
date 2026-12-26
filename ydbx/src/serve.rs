@@ -71,7 +71,7 @@ impl Routes {
             | Incoming::Event { reg, .. }
             | Incoming::Stale { reg, .. }
             | Incoming::Synced { reg }
-            | Incoming::Loaded { reg, .. }
+            | Incoming::LoadResult { reg, .. }
             | Incoming::OwnerLoaded { reg, .. }
             | Incoming::Ready { reg, .. }
             | Incoming::Owner { reg, .. } => self.regs.get(reg).copied(),
@@ -190,8 +190,8 @@ mod tests {
         );
     }
 
-    fn change(reg: u64) -> ydb::IncomingChange {
-        ydb::IncomingChange {
+    fn change(reg: u64) -> ydb::ChangeRequest {
+        ydb::ChangeRequest {
             request: call(reg, "/a"),
             changes: Vec::new(),
             back: false,

@@ -27,7 +27,7 @@ Not a goal: to save the state of a datastore with a schema. Its owner gives it a
 |---|---|---|
 | A | the hub saves | two sources for one node |
 | B | each protocol daemon saves (`netconfd`, `gnmid`, `restconfd`) | more than one file for one configuration. RESTCONF must update the startup configuration of the NETCONF server (RFC 8040 §1.4), so they need one store. |
-| **C** | one storage peer, `ypeer store` | one file and one program. A protocol daemon can contain the same code later. |
+| **C** | one storage peer, `ypeer storage` | one file and one program. A protocol daemon can contain the same code later. |
 
 Another form of C makes the storage peer a part of each change with `check` and `apply`, as an
 owner. Then `ok` means "on the disk". It does not fit: an owner gives its data at a load,
@@ -170,7 +170,7 @@ missing: [{name: ospfd, path: /ospf}]   # not there if nothing is missing
 ## The command
 
 ```sh
-ypeer store -D running /var/ydb/running.yaml
+ypeer storage -D running /var/ydb/running.yaml
 ```
 
 - The name of the peer is `store`, or the value of `--name`. `storage` in the file of the hub has
@@ -229,7 +229,7 @@ program loaded, a value that an operator set at the CLI goes away
 only when the operator asks for it.
 
 ```sh
-ypeer store -D running /var/ydb/running.yaml \
+ypeer storage -D running /var/ydb/running.yaml \
     --no-restore            # the file is not the source
     --save request          # auto (the default) or request
     --interval 5000         # with auto: one write of the file in 5 s at the most

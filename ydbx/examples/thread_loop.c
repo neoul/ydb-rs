@@ -132,12 +132,12 @@ static void send_request(ydbx_peer *peer, ydbx_request_kind kind, const char *pa
 
 /* A merge that does not wait: an edit of one change. */
 static void merge(ydbx_peer *peer, const char *path, const char *yaml, ydbx_callback cb) {
-    ydbx_change change = {YDBX_EDIT_MERGE, path, yaml};
+    ydbx_edit_entry change = {YDBX_EDIT_MERGE, path, yaml};
     ydbx_request r;
     ydbx_request_init(&r, YDBX_REQ_EDIT);
     r.datastore = "main";
-    r.changes = &change;
-    r.change_count = 1;
+    r.edits = &change;
+    r.edit_count = 1;
     r.callback = cb;
     check(ydbx_start(peer, &r, NULL), "merge");
 }

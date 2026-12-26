@@ -140,7 +140,7 @@ impl Owner {
                                 Err((code, message)) => p.respond_get_error(&get, code, message),
                             };
                         }
-                        Incoming::Loaded {
+                        Incoming::LoadResult {
                             reg: of,
                             datastore,
                             error,

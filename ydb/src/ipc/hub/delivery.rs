@@ -69,7 +69,7 @@ impl Hub {
         }
         // Only an owner with `call` takes part. The owner with the most exact path gets the
         // call, with a pattern or without one (docs/ipc-design.md).
-        let owner = self.owner_regs.caller(datastore, &p);
+        let owner = self.owner_regs.call_owner(datastore, &p);
         let owner = owner.map(|c| (c.peer.clone(), c.reg));
         let Some((owner, reg)) = owner else {
             return refuse(

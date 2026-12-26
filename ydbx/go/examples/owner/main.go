@@ -44,7 +44,7 @@ func main() {
 			// The hub asks for all the data of the owner. The answer replaces the data of
 			// the hub at /demo.
 			check(peer.Respond(event, "demo: {level: "+level+"}"))
-		case ydbx.Loaded:
+		case ydbx.LoadResult:
 			if event.Code != "" {
 				log.Fatal(event.Message)
 			}

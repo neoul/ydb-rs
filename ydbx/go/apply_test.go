@@ -271,7 +271,7 @@ func TestAnEditAndACommitTakeTheTimeThatTheOwnersHave(t *testing.T) {
 	h := startHub(t)
 	ui := h.peer(t, "ui")
 	a := own(t, h, "a", 0)
-	change := []ydbx.Change{{Op: ydbx.OpMerge, Path: "/sys/host", YAML: "r1"}}
+	change := []ydbx.Edit{{Op: ydbx.OpMerge, Path: "/sys/host", YAML: "r1"}}
 	a.slow.Store(500)
 	refused(t, ui.EditWithin("running", change, 100*time.Millisecond), ydbx.ErrRemote, "timeout")
 	time.Sleep(time.Second)
@@ -294,7 +294,7 @@ func TestAnEditAndACommitTakeTheTimeThatTheOwnersHave(t *testing.T) {
 
 	// a request that does not block uses the time of the hub, or its own
 	request := ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "running",
-		Changes: []ydbx.Change{{Op: ydbx.OpMerge, Path: "/sys/host", YAML: "r3"}}}
+		Edits: []ydbx.Edit{{Op: ydbx.OpMerge, Path: "/sys/host", YAML: "r3"}}}
 	_, reply, err := ui.Start(request)
 	ok(t, err)
 	ok(t, wait(t, reply).Err)

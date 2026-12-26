@@ -27,7 +27,7 @@ func restored(t *testing.T, p *ydbx.Peer, loads int) (ydbx.Event, []ydbx.Event) 
 			switch e.Kind {
 			case ydbx.Get:
 				asked = append(asked, e)
-			case ydbx.Loaded:
+			case ydbx.LoadResult:
 				if e.Code != "" {
 					t.Fatalf("%+v", e)
 				}
@@ -192,7 +192,7 @@ func TestAnOwnerBehindAnotherOneLearnsItsState(t *testing.T) {
 	giveData(t, first, "")
 	// then a write of the peer that waits goes to the active peer as an apply
 	_, reply, err := second.Start(ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "main",
-		Changes: []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}})
+		Edits: []ydbx.Edit{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}})
 	ok(t, err)
 	ok(t, first.RespondError(next(t, first, ydbx.Applied), "denied", "not from you"))
 	refused(t, wait(t, reply).Err, ydbx.ErrRemote, "denied")
@@ -206,7 +206,7 @@ func TestAnOwnerBehindAnotherOneLearnsItsState(t *testing.T) {
 			switch e.Kind {
 			case ydbx.Owner:
 				isFirst = e.State == ydbx.OwnerFirst
-			case ydbx.Loaded:
+			case ydbx.LoadResult:
 				loaded = e.Code == ""
 			}
 		case <-timeout:

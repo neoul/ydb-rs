@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Peer, YdbxError, type Change } from "../src/index.ts";
+import { Peer, YdbxError, type Edit } from "../src/index.ts";
 import { Hub } from "./hub.ts";
 
 // `promise` fails with a YdbxError of this kind and, if given, this code.
@@ -100,7 +100,7 @@ test("edit, delete and remove", async (t) => {
   await p.register("main", "/x", { owner: true, handles: ["call"] });
   await p.merge("main", "/x/y", "1");
   const { version } = await p.get("main", "/x");
-  const changes: Change[] = [{ op: "merge", path: "/x/a", yaml: "1" }, { op: "remove", path: "/x/y" }];
+  const changes: Edit[] = [{ op: "merge", path: "/x/a", yaml: "1" }, { op: "remove", path: "/x/y" }];
   await p.edit("main", changes, { ifVersion: version });
   const error = await refused(p.edit("main", changes, { ifVersion: version }), "remote", "version_mismatch");
   assert.equal(error.errorTag, "operation-failed");

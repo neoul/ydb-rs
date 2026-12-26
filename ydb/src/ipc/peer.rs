@@ -237,7 +237,7 @@ pub struct Delta {
 /// Answer `request` with [`Peer::respond`] or [`Peer::respond_error`]
 /// (docs/transaction-design.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IncomingChange {
+pub struct ChangeRequest {
     /// The request to answer. Its `path` is the first path of the registration.
     pub request: IncomingCall,
     /// The differences of the nodes that the paths of the registration match, which the hub
@@ -266,11 +266,11 @@ type ReplyResult = std::result::Result<Answer, ReplyError>;
 pub enum Incoming {
     /// The hub asks the owner if a change is good. The owner changes nothing. A
     /// registration with [`Handle::Check`] gets it.
-    Check(IncomingChange),
+    Check(ChangeRequest),
     /// The hub asks the owner to apply a change. Each owner registration gets
     /// it. If the change fails at another owner, the hub sends a second one with `back` and
     /// the list the other way, which takes the change back.
-    Apply(IncomingChange),
+    Apply(ChangeRequest),
     /// A change under a registration with the role `subscriber`.
     Change {
         /// The registration (the number [`Peer::register`] returned).
@@ -355,7 +355,7 @@ pub enum Incoming {
     Get(IncomingGet),
     /// What the hub did with the answer to the first [`Incoming::Get`] of a registration.
     /// For a later one, the owner gets it only if the hub refuses the data.
-    Loaded {
+    LoadResult {
         /// The registration.
         reg: u64,
         /// The datastore of the registration.
@@ -1553,7 +1553,7 @@ impl Peer {
                     datastore,
                     error,
                     warnings,
-                } => Incoming::Loaded {
+                } => Incoming::LoadResult {
                     reg,
                     datastore,
                     error: error.map(ErrorEntry::from),
@@ -2302,7 +2302,7 @@ impl Peer {
             payload: None,
         };
         self.calls.push((request.from.clone(), id));
-        let change = IncomingChange {
+        let change = ChangeRequest {
             request,
             changes: changes.iter().map(shown).collect(),
             back,
@@ -2353,7 +2353,7 @@ impl Peer {
     /// (docs/transaction-design.md). The peer makes them from the data that the
     /// registration keeps. It is an error if the registration keeps no data
     /// ([`Registration::local`]), or if the request has its answer.
-    pub fn trees(&mut self, change: &IncomingChange) -> Result<ChangeTrees> {
+    pub fn trees(&mut self, change: &ChangeRequest) -> Result<ChangeTrees> {
         self.request_trees(&change.request.from, change.request.id)
     }
 

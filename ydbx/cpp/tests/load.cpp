@@ -22,7 +22,7 @@ static ydbx::Event load(ydbx::Peer &p, const std::string &path,
     CHECK(!asked.from.empty() && asked.timeout.count() > 0 && !asked.yaml);
     CHECK(asked.initial && asked.paths == std::vector<std::string>{path});
     p.respond(asked, yaml);
-    const auto told = wait_for(p, ydbx::Kind::Loaded);
+    const auto told = wait_for(p, ydbx::Kind::LoadResult);
     CHECK(told.reg == reg && told.datastore == "running");
     return told;
 }

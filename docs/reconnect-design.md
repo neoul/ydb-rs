@@ -116,9 +116,9 @@ the restore"). The content of now of a subscription can come before that event o
 - If the hub refuses a registration, the peer removes its record, and the list of
   `RestoreFailed` has an entry for it. A restore request with no reply in 10 s is handled
   as a refusal.
-- If the hub refuses the data of the answer, the event `Loaded` has the error, and the paths
+- If the hub refuses the data of the answer, the event `LoadResult` has the error, and the paths
   of the registration stay closed ([owner-load-design.md](owner-load-design.md)). A value
-  that breaks a `must` is a warning in `Loaded`, and the hub takes the data.
+  that breaks a `must` is a warning in `LoadResult`, and the hub takes the data.
 - If another peer of the group is active now, the registration waits and gets no `get`.
   The local tree then shows the data of the hub.
 - A local subscription gets the content of now again. Before the peer merges the first
@@ -166,7 +166,7 @@ Not a failure:
 - A registration of a group that waits because another peer of the group is active
   ([write-rule-design.md](write-rule-design.md), "Groups"). Its reply is `ok`. The program
   gets `Owner` with the state `waiting` before `Connected`.
-- Data of the first `get` that the hub refuses. The result is the event `Loaded`. It
+- Data of the first `get` that the hub refuses. The result is the event `LoadResult`. It
   comes after `Connected`, because the program answers the `get`.
 
 My calls:

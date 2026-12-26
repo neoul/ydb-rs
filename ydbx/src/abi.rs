@@ -43,7 +43,7 @@ pub enum ydbx_event_kind {
     YDBX_EVENT_CHECK,
     YDBX_EVENT_APPLY,
     YDBX_EVENT_RESTORE_FAILED,
-    YDBX_EVENT_LOADED,
+    YDBX_EVENT_LOAD_RESULT,
 }
 
 #[repr(C)]
@@ -109,8 +109,8 @@ pub struct ydbx_request {
     pub yaml: *const c_char,
     pub name: *const c_char,
     pub registration: *const ydbx_registration,
-    pub changes: *const ydbx_change,
-    pub change_count: usize,
+    pub edits: *const ydbx_edit_entry,
+    pub edit_count: usize,
     pub if_version: *const c_char,
     pub flags: c_uint,
     pub reg: u64,
@@ -134,7 +134,7 @@ pub struct ydbx_reply {
 }
 
 #[repr(C)]
-pub struct ydbx_change {
+pub struct ydbx_edit_entry {
     pub op: c_int,
     pub path: *const c_char,
     pub yaml: *const c_char,

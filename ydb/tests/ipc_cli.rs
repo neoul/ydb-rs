@@ -89,7 +89,7 @@ fn err(o: &Output) -> String {
 }
 
 #[test]
-fn put_get_find_and_delete_through_a_hub() {
+fn put_get_peers_and_delete_through_a_hub() {
     let d = Dir::new();
     let _h = hub(&d, &[]);
     let o = peer(&d, &["info"]);
@@ -108,7 +108,7 @@ fn put_get_find_and_delete_through_a_hub() {
     let o = peer(&d, &["get", "/system"]);
     assert!(out(&o).contains("fan"), "{}", out(&o));
 
-    let o = peer(&d, &["--name", "finder", "find", "finder"]);
+    let o = peer(&d, &["--name", "finder", "peers", "finder"]);
     let t = out(&o);
     assert!(t.contains("finder\tunix\t"), "{t}");
     assert!(t.contains("pid=") && t.contains("uid="), "{t}");
@@ -266,7 +266,7 @@ fn an_argument_that_is_not_a_path_is_refused_where_a_path_goes() {
         assert!(err(&o).contains("unknown command"), "{}", err(&o));
     }
     // nothing is registered
-    let o = peer(&d, &["find"]);
+    let o = peer(&d, &["peers"]);
     assert!(
         !out(&o).contains("/svc") && !out(&o).contains("/a"),
         "{}",
@@ -522,7 +522,7 @@ fn ypeer_refuses_a_datastore_that_the_hub_does_not_have() {
     );
     // `info` and `find` need no datastore
     assert!(peer(&d, &["info"]).status.success());
-    assert!(peer(&d, &["find"]).status.success());
+    assert!(peer(&d, &["peers"]).status.success());
 }
 
 #[test]
@@ -804,7 +804,7 @@ fn the_command_of_a_get_knows_its_paths_and_the_first_request() {
     let text = std::fs::read_to_string(&log).unwrap();
     assert_eq!(text, "1 /a /b\n0 /b/x\n");
     // `find` shows how often the hub asks
-    let t = out(&peer(&d, &["find"]));
+    let t = out(&peer(&d, &["peers"]));
     assert!(t.contains("\t/a /b\trefresh_ms=1\n"), "{t}");
     stop(a);
 }
@@ -1081,7 +1081,7 @@ fn ypeer_own_apply_with_more_than_one_path_gives_only_the_nodes_that_change() {
          - op: modified\n  path: \"/t:sys/level\"\n  old: 1\n  new: 2\n"
     );
     // `find` shows the registration of the peer that applies
-    let o = peer(&d, &["find", "ypeer"]);
+    let o = peer(&d, &["peers", "ypeer"]);
     let t = out(&o);
     let line = "\t1\trunning\towner\t\t0\t/sys/port[name=*]/tag /sys/level\n";
     assert!(t.contains(line), "{t}");
@@ -1194,11 +1194,11 @@ fn ypeer_own_without_a_check_command_is_not_asked_to_check() {
     let d = Dir::new();
     let _h = apply_hub(&d);
     let a = applier(&d, &["/sys/level"]);
-    let t = out(&peer(&d, &["find"]));
+    let t = out(&peer(&d, &["peers"]));
     assert!(t.contains("\towner\t\t0\t/sys/level\n"), "{t}");
     stop(a);
     let a = applier(&d, &["/sys/level", "--check", "true", "--reply", "ok"]);
-    let t = out(&peer(&d, &["find"]));
+    let t = out(&peer(&d, &["peers"]));
     assert!(t.contains("\towner\tcall,check\t0\t/sys/level\n"), "{t}");
     stop(a);
 }
@@ -1534,14 +1534,14 @@ fn yhub_waits_for_the_owners_of_its_file() {
 }
 
 #[test]
-fn ypeer_store_saves_a_datastore_and_puts_it_back() {
+fn ypeer_storage_saves_a_datastore_and_puts_it_back() {
     let d = Dir::new();
     let conf = d.path("yhub.yaml");
     std::fs::write(&conf, "storage: {main: store}\n").unwrap();
     let file = d.path("main.yaml");
     let store = |stderr: Stdio| {
         Command::new(env!("CARGO_BIN_EXE_ypeer"))
-            .args(["--addr", &d.sock(), "-D", "main", "store"])
+            .args(["--addr", &d.sock(), "-D", "main", "storage"])
             .arg(&file)
             .stderr(stderr)
             .spawn()
@@ -1584,12 +1584,23 @@ fn ypeer_store_saves_a_datastore_and_puts_it_back() {
     let _ = two.kill();
     let _ = two.wait();
     std::fs::write(&file, "a: b\n").unwrap();
-    let o = peer(&d, &["store", file.to_str().unwrap()]);
+    let o = peer(&d, &["storage", file.to_str().unwrap()]);
     assert!(
         !o.status.success() && err(&o).contains("main.yaml"),
         "{}",
         err(&o)
     );
-    let o = peer(&d, &["store"]);
+    let o = peer(&d, &["storage"]);
     assert!(err(&o).contains("FILE"), "{}", err(&o));
+}
+
+#[test]
+fn ypeer_refuses_the_former_command_names_find_and_store() {
+    let d = Dir::new();
+    let _h = hub(&d, &[]);
+    for old in ["find", "store"] {
+        let o = peer(&d, &[old, "x"]);
+        assert!(!o.status.success(), "{old}");
+        assert!(err(&o).contains("unknown command"), "{}", err(&o));
+    }
 }

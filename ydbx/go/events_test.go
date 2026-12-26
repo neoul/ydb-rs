@@ -351,7 +351,7 @@ func TestStartGivesEachRequestItsAnswer(t *testing.T) {
 	ok(t, err)
 	ok(t, wait(t, reply).Err)
 	done(ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "main",
-		Changes: []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/y", YAML: "1"}}})
+		Edits: []ydbx.Edit{{Op: ydbx.OpMerge, Path: "/x/y", YAML: "1"}}})
 	done(ydbx.Request{Kind: ydbx.ReqEvent, Datastore: "main", Path: "/x", YAML: "alarm"})
 	for _, kind := range []ydbx.RequestKind{ydbx.ReqLock, ydbx.ReqUnlock} {
 		done(ydbx.Request{Kind: kind, Datastore: "shared"})

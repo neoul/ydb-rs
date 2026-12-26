@@ -264,7 +264,7 @@ ypeer own /svc --reply 'state: reset' &          # /svc의 owner로 등록하고
 ypeer call /svc/reset 'kind: hard'               # 소유자에게 동작 요청
 ypeer own /stats --get 'cat /tmp/stats.yaml' --refresh 1000 &   # get 때 command를 실행해 최신 값을 줌 (docs/pull-read-design.md)
 yhub --schema dev=a.yang,b.yang --yang-path DIR -D running:schema=dev   # schema 검사
-ypeer store -D running /var/ydb/running.yaml &   # configuration을 file에 저장하고, hub나 owner가 다시 시작하면 되돌림 (docs/storage-peer-design.md)
+ypeer storage -D running /var/ydb/running.yaml &   # configuration을 file에 저장하고, hub나 owner가 다시 시작하면 되돌림 (docs/storage-peer-design.md)
 # 설정/상태를 datastore 둘로 (하나로 쓰려면 datastore 하나만 만듭니다. docs/datastore-pair-design.md)
 yhub --schema sys=sys.yang -D running:schema=sys,content=config -D operational:schema=sys,config_from=running
 # candidate에 모아 쓰고 한 번에 반영 (docs/candidate-design.md): 위 두 -D에 더해
@@ -272,7 +272,7 @@ yhub --schema sys=sys.yang -D running:schema=sys,content=config -D operational:s
 ypeer -D candidate commit                                                   # discard, validate
 ypeer -D running own /system --apply 'cat >> /tmp/changes.yaml' &   # /system의 변경을 datastore에 들어가기 전에 받아 command로 적용 (docs/transaction-design.md)
 ypeer -D running lock                             # datastore 잠금 (멈출 때까지)
-ypeer find fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
+ypeer peers fan                                   # 이름으로 peer 찾기 (id, 역할, transport, pid/uid)
 ```
 
 `ypeer`는 `-D`가 없으면 hub가 알려 주는 첫 datastore를 씁니다. 없는 datastore를 지정하면 hub가 가진 목록과 함께 오류를 냅니다.
@@ -334,7 +334,7 @@ with ydbx.Peer("unix-abstract://yhub", "app") as peer:
 - **IPC hub**: 한계는 [docs/ipc-design.md](docs/ipc-design.md)의 "Remaining work"에 있습니다. 주요한 것: `copy`·`union_replace` 없음, 인증·인가 없음, hub 이중화 없음, 구독이 변경의 일부만 걸러 주지 못함(전체를 보냄), 요청 payload의 `!ydb!` tag는 `edit`의 list tag만 가능, peer library는 Rust, C(`libydbx`), C++, Python, Go, Node만 있음([docs/ffi-design.md](docs/ffi-design.md)), datastore version이 datastore마다 하나라서 상관없는 변경에도 조건부 `edit`가 거절됨(TODO). non-blocking 요청(`start`, `cancel`)은 Rust `Peer`, `libydbx`, 각 언어 package에서 지원하지만([docs/event-loop.md](docs/event-loop.md)) `connect`는 blocking이고, 여러 thread가 `Peer` 하나를 공유할 수 없음([docs/nonblocking-design.md](docs/nonblocking-design.md)). `Peer` 재접속([docs/reconnect-design.md](docs/reconnect-design.md))은 option `reconnect`를 켜야 하고, 주소 하나에만 다시 붙으며, 끊긴 동안의 write는 peer가 local data로 가진 owner registration에만 가능하고, 재접속 뒤 `get` event의 payload로 program에 돌아오며 program이 그것으로 답해야 hub에 들어감.
 - **edit tree**: `SchemaSet::edits_from_tree`는 NETCONF `insert`·`key`·`value` attribute를 거절하고, leaf point 옆의 다른 annotation도 거절합니다. `Yangdb::apply`와 `ydbx`, binding에는 edit option `before`가 없습니다([docs/edit-tree-design.md](docs/edit-tree-design.md)).
 - **node의 시각과 owner**: `get`의 `metadata`(언제 바뀌었는지, owner가 누구인지)는 Rust `Peer`와 `ypeer`에만 있습니다. `ydbx`와 각 언어 package에는 아직 없고, 시각은 저장하지 않으므로 hub가 다시 시작하면 data가 다시 들어온 시각이 됩니다([docs/node-metadata-design.md](docs/node-metadata-design.md)).
-- **저장된 configuration**: hub는 저장하지 않고 `ypeer store`가 저장합니다. `edit`의 `ok`는 disk에 썼다는 뜻이 아닙니다. storage peer가 없는 동안 owner가 다시 load하고 client가 같은 path를 바꾸면 file의 값이 이깁니다. message 하나(`max_frame`, 기본 16 MiB)보다 큰 configuration은 저장되지만 되돌리지 못하며, 그 크기가 되면 경고합니다. 요청할 때만 저장하는 mode와 여러 version 보관은 아직 없습니다([docs/storage-peer-design.md](docs/storage-peer-design.md)).
+- **저장된 configuration**: hub는 저장하지 않고 `ypeer storage`가 저장합니다. `edit`의 `ok`는 disk에 썼다는 뜻이 아닙니다. storage peer가 없는 동안 owner가 다시 load하고 client가 같은 path를 바꾸면 file의 값이 이깁니다. message 하나(`max_frame`, 기본 16 MiB)보다 큰 configuration은 저장되지만 되돌리지 못하며, 그 크기가 되면 경고합니다. 요청할 때만 저장하는 mode와 여러 version 보관은 아직 없습니다([docs/storage-peer-design.md](docs/storage-peer-design.md)).
 - **YANG library**: hub의 `get_library`·`get_module`은 Rust `Peer`에만 있습니다. `ydbx`와 각 언어 package에는 아직 없고, `max_frame`보다 큰 module text는 보낼 수 없습니다([docs/yang-library-design.md](docs/yang-library-design.md)).
 
 [docs/yang-1.0-vs-1.1.md](docs/yang-1.0-vs-1.1.md)의 분석에서 나온, 아직 해결되지 않은 YANG 항목입니다.

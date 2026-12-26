@@ -50,7 +50,7 @@ int main() {
     THROWS(p.merge("main", "/x", std::string("a\0b", 3)), ydbx::Invalid, "");
 
     const std::string version = p.get("main", "/x").version;
-    const std::vector<ydbx::Change> changes = {
+    const std::vector<ydbx::Edit> changes = {
         {ydbx::Op::Merge, "/x/a", "1"}, {ydbx::Op::Remove, "/x/y", std::nullopt}};
     p.edit("main", changes, version);
     try {

@@ -647,7 +647,8 @@ impl Hub {
                 let r = self
                     .txn_time(timeout_ms)
                     .and_then(|_| self.commit(out, peer, &datastore, asks, now));
-                if !matches!(r, Ok(true)) {
+                // with `Later`, the reply comes when the owners answered
+                if !matches!(r, Ok(write::Edited::Later)) {
                     self.reply(out, conn, id, r.map(|_| None), now);
                 }
             }

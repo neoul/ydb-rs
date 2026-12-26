@@ -38,7 +38,7 @@ class NonblockingTest(HubTest):
 
         own = p.start("register", "main", "/x", owner=True, handles=["call"])
         self.assertIsNone(self.reply(p, own).error)
-        done("edit", "main", changes=[ydbx.Change("merge", "/x/y", "1")])
+        done("edit", "main", edits=[ydbx.Edit("merge", "/x/y", "1")])
         done("event", "main", "/x", yaml="alarm")
         done("lock", "shared")
         done("unlock", "shared")
@@ -63,7 +63,7 @@ class NonblockingTest(HubTest):
         self.assertIsNone(self.reply(p, own).error)
         # the second path is of `p`, and the second peer of the group waits
         self.assertIsNone(self.reply(p, p.start(
-            "edit", "main", changes=[ydbx.Change("merge", "/n/y", "1")])).error)
+            "edit", "main", edits=[ydbx.Edit("merge", "/n/y", "1")])).error)
         again = ui.start("register", "main", "/n", owner=True, group="g")
         self.assertEqual(self.next(ui, "owner").state, "waiting")
         self.assertIsNone(self.reply(ui, again).error)

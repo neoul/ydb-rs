@@ -15,7 +15,7 @@ for await (const event of peer.events()) {
     // The hub asks each owner for its data. /demo is closed for the other peers until the
     // hub has the answer (docs/owner-load-design.md).
     await peer.respond(event, "demo: {level: 1}");
-  } else if (event.kind === "loaded") {
+  } else if (event.kind === "load_result") {
     if (event.code !== "") throw new Error(`${event.message} (${event.code})`);
     console.log("ready");
   } else if (event.kind === "apply") {

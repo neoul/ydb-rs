@@ -119,7 +119,7 @@ enum class Kind {
     // root as YAML, without it if the owner has no data, or respond_error().
     // `initial` is true when the owner registers and when it becomes the active peer of its
     // group. The data replaces what the hub has at the paths. The paths are closed for the
-    // other peers until the hub has the answer, and Loaded tells the result. After the peer
+    // other peers until the hub has the answer, and LoadResult tells the result. After the peer
     // connected again, `yaml` is the data that the peer held at the paths before the loss
     // (docs/owner-load-design.md).
     // `initial` is false when another peer reads the path. Only an owner with `refresh` gets
@@ -133,7 +133,7 @@ enum class Kind {
     RestoreFailed,
     // The result of a Get with `initial` in the hub. `code` and `message` are empty if the hub has the
     // data. With a code, the paths stay closed for a change of another peer.
-    Loaded
+    LoadResult
 };
 enum class DeltaOp { Created, Modified, Deleted };
 enum class RequestKind {
@@ -154,7 +154,7 @@ struct Options {
     std::size_t send_queue = 0;
 };
 
-struct Change {
+struct Edit {
     Op op;
     std::string path;
     std::optional<std::string> yaml; // none for Delete, Remove and None
@@ -286,7 +286,7 @@ struct Request {
     std::string datastore{}, path{};
     std::optional<std::string> yaml{}, name{}, if_version{};
     Registration registration{}; // of Register
-    std::vector<Change> changes{};
+    std::vector<Edit> edits{};
     bool ignore_not_owner = false;
     std::uint64_t reg = 0; // of Unregister
     // Get and Call: none is 5 s. Edit and Commit: the time that the owners have to examine
@@ -335,7 +335,7 @@ struct Event {
     bool back = false;
     // of Kind::RestoreFailed: the registrations that are not restored.
     std::vector<RestoreFailure> failures{};
-    // of Kind::Loaded: what the check of the whole datastore found with the data of the
+    // of Kind::LoadResult: what the check of the whole datastore found with the data of the
     // owner. The hub has the data.
     std::vector<std::string> warnings{};
     // of Kind::Get: true if the hub asks for the first data of the registration, and the
@@ -537,11 +537,11 @@ inline void serve_event(ydbx_peer *, const ydbx_event *raw, void *arg) noexcept 
     }
 }
 
-inline std::vector<ydbx_change> changes(const std::vector<Change> &from) {
-    std::vector<ydbx_change> list;
+inline std::vector<ydbx_edit_entry> edits(const std::vector<Edit> &from) {
+    std::vector<ydbx_edit_entry> list;
     list.reserve(from.size());
-    for (const Change &change : from)
-        list.push_back({static_cast<int>(change.op), c(change.path), c(change.yaml)});
+    for (const Edit &edit : from)
+        list.push_back({static_cast<int>(edit.op), c(edit.path), c(edit.yaml)});
     return list;
 }
 
@@ -642,14 +642,14 @@ public:
     void remove(const std::string &datastore, const std::string &path) {
         detail::check(ydbx_remove(peer_.get(), detail::c(datastore), detail::c(path)));
     }
-    // All changes apply, or none. With `if_version`, only at that version. With `timeout`,
+    // All edits apply, or none. With `if_version`, only at that version. With `timeout`,
     // the owners have that time to examine and to apply the change. None is the time of the
     // hub (docs/transaction-design.md).
-    void edit(const std::string &datastore, const std::vector<Change> &changes,
+    void edit(const std::string &datastore, const std::vector<Edit> &edits,
               const std::optional<std::string> &if_version = std::nullopt,
               bool ignore_not_owner = false,
               std::optional<std::chrono::milliseconds> timeout = std::nullopt) {
-        const std::vector<ydbx_change> list = detail::changes(changes);
+        const std::vector<ydbx_edit_entry> list = detail::edits(edits);
         detail::check(ydbx_edit_within(peer_.get(), detail::c(datastore), list.data(),
                                        list.size(), detail::c(if_version),
                                        flags(ignore_not_owner), limit(timeout)));
@@ -743,7 +743,7 @@ public:
     // none: the Callback of the peer gets the events. The Peer keeps `callback` while the
     // request can get events.
     std::uint64_t start(const Request &request, Callback callback) {
-        const std::vector<ydbx_change> list = detail::changes(request.changes);
+        const std::vector<ydbx_edit_entry> list = detail::edits(request.edits);
         ydbx_request r;
         ydbx_request_init(&r, static_cast<int>(request.kind));
         r.datastore = detail::c(request.datastore);
@@ -754,8 +754,8 @@ public:
         const ydbx_registration registration = request.registration.c();
         if (request.kind == RequestKind::Register)
             r.registration = &registration;
-        r.changes = list.data();
-        r.change_count = list.size();
+        r.edits = list.data();
+        r.edit_count = list.size();
         r.flags = flags(request.ignore_not_owner);
         r.reg = request.reg;
         if (request.timeout)

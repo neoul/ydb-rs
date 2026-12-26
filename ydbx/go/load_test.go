@@ -15,7 +15,7 @@ import (
 func giveData(t *testing.T, p *ydbx.Peer, yaml string) {
 	t.Helper()
 	ok(t, p.Respond(next(t, p, ydbx.Get), yaml))
-	if told := next(t, p, ydbx.Loaded); told.Code != "" {
+	if told := next(t, p, ydbx.LoadResult); told.Code != "" {
 		t.Fatalf("%+v", told)
 	}
 }
@@ -38,7 +38,7 @@ func answerGet(t *testing.T, p *ydbx.Peer, e ydbx.Event) {
 }
 
 // load makes an owner of `path` in `running` that answers its first Get with `yaml`. The result
-// is the event Loaded (docs/owner-load-design.md).
+// is the event LoadResult (docs/owner-load-design.md).
 func load(t *testing.T, p *ydbx.Peer, path, yaml string) ydbx.Event {
 	t.Helper()
 	// each owner gets the Get: the registration names no handle for it
@@ -56,7 +56,7 @@ func load(t *testing.T, p *ydbx.Peer, path, yaml string) ydbx.Event {
 		t.Fatalf("%+v", asked)
 	}
 	ok(t, p.Respond(asked, yaml))
-	told := next(t, p, ydbx.Loaded)
+	told := next(t, p, ydbx.LoadResult)
 	if told.Reg != reg || told.Datastore != "running" {
 		t.Fatalf("%+v", told)
 	}
@@ -120,7 +120,7 @@ func TestAnErrorAnswerToALoadKeepsThePathClosed(t *testing.T) {
 	p, ui := h.peer(t, "p"), h.peer(t, "ui")
 	register(t, p, "/x", ydbx.Registration{Owner: true})
 	ok(t, p.RespondError(next(t, p, ydbx.Get), "denied", "no data now"))
-	if told := next(t, p, ydbx.Loaded); told.Code != "denied" {
+	if told := next(t, p, ydbx.LoadResult); told.Code != "denied" {
 		t.Fatalf("%+v", told)
 	}
 	refused(t, ui.Merge("main", "/x/v", "1"), ydbx.ErrRemote, "owner_lost")
@@ -138,7 +138,7 @@ func TestAWriteOfAnotherPeerGoesToTheOwnerAfterItsLoad(t *testing.T) {
 	write := func() <-chan ydbx.Reply {
 		t.Helper()
 		_, reply, err := ui.Start(ydbx.Request{Kind: ydbx.ReqEdit, Datastore: "main",
-			Changes: []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}})
+			Edits: []ydbx.Edit{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}})
 		ok(t, err)
 		return reply
 	}
@@ -159,7 +159,7 @@ func TestAWriteOfAnotherPeerGoesToTheOwnerAfterItsLoad(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	// an owner that does not answer the apply makes the change fail
-	change := []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "2"}}
+	change := []ydbx.Edit{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "2"}}
 	refused(t, ui.EditWithin("main", change, 100*time.Millisecond), ydbx.ErrRemote, "timeout")
 }
 
@@ -192,6 +192,6 @@ func TestThePathOfAnOwnerThatIsLostStaysClosed(t *testing.T) {
 	again := h.peer(t, "p")
 	register(t, again, "/x", ydbx.Registration{Owner: true})
 	giveData(t, again, "")
-	change := []ydbx.Change{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}
+	change := []ydbx.Edit{{Op: ydbx.OpMerge, Path: "/x/v", YAML: "1"}}
 	refused(t, ui.EditWithin("main", change, 100*time.Millisecond), ydbx.ErrRemote, "timeout")
 }

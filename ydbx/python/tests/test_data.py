@@ -99,19 +99,19 @@ class DataTest(HubTest):
         p.register("main", "/x", owner=True, handles=["call"])
         p.merge("main", "/x/y", "1")
         version = p.get("main", "/x").version
-        changes = [ydbx.Change("merge", "/x/a", "1"), ydbx.Change("remove", "/x/y")]
+        changes = [ydbx.Edit("merge", "/x/a", "1"), ydbx.Edit("remove", "/x/y")]
         p.edit("main", changes, if_version=version)
         e = self.refused(ydbx.Remote, "version_mismatch", p.edit, "main", changes,
                          if_version=version)
         self.assertEqual(e.error_tag, "operation-failed")
         self.refused(ydbx.Remote, "exists", p.edit, "main",
-                     [ydbx.Change("create", "/x/a", "1")])
+                     [ydbx.Edit("create", "/x/a", "1")])
         # `none` changes nothing, and the node must exist (RFC 6241 §7.2)
-        p.edit("main", [ydbx.Change("none", "/x/a")])
+        p.edit("main", [ydbx.Edit("none", "/x/a")])
         self.refused(ydbx.Remote, "missing", p.edit, "main",
-                     [ydbx.Change("none", "/x/none")])
+                     [ydbx.Edit("none", "/x/none")])
         with self.assertRaises(ydbx.Invalid):
-            p.edit("main", [ydbx.Change("insert", "/x/a", "1")])
+            p.edit("main", [ydbx.Edit("insert", "/x/a", "1")])
         p.delete("main", "/x/a")
         e = self.refused(ydbx.Remote, "missing", p.delete, "main", "/x/a")
         self.assertEqual(e.error_tag, "data-missing")

@@ -25,7 +25,7 @@ int main(int argc, char **argv) try {
         for (const ydbx::Event &event : peer.poll(std::chrono::seconds(1))) {
             if (event.kind == ydbx::Kind::Get)
                 peer.respond(event, "demo: {level: 1}");
-            else if (event.kind == ydbx::Kind::Loaded)
+            else if (event.kind == ydbx::Kind::LoadResult)
                 loaded = event.code.empty();
         }
     }

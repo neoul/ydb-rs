@@ -61,7 +61,7 @@ impl Hub {
         candidate: &str,
         asks: txn::Client,
         now: Instant,
-    ) -> Result<bool, Fault> {
+    ) -> Result<write::Edited, Fault> {
         let target = self.need_target(candidate)?;
         self.unlocked_for(peer, candidate)?;
         self.unlocked_for(peer, &target)?;
@@ -86,13 +86,13 @@ impl Hub {
                 candidate: candidate.to_owned(),
             };
             let trial = match self.txn_start(out, asks, peer, &target, &list, then, now)? {
-                txn::Started::Yes => return Ok(true),
+                txn::Started::Yes => return Ok(write::Edited::Later),
                 txn::Started::No(trial) => trial,
             };
             self.apply(out, &target, &list, None, false, trial, now)?;
         }
         self.committed(out, candidate, now);
-        Ok(false)
+        Ok(write::Edited::DONE)
     }
 
     /// The target has the content of `candidate`.

@@ -25,6 +25,18 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Changed
 
+- Names that did not tell the task have new names. The former names are gone.
+  - `ydb --delete` is `ydb --remove`: a path without a node is not an error, as in
+    `ypeer remove`. `ydb -s, --summary` is `ydb -d, --dump`: it prints the whole tree.
+  - `ypeer store FILE` is `ypeer storage FILE`, and `ypeer find` is `ypeer peers`.
+  - The C type `ydbx_change` is `ydbx_edit_entry`. The fields `changes` and `change_count`
+    of `ydbx_request` are `edits` and `edit_count`. The type `Change` of C++, Python, Go
+    and Node is `Edit`, and the field or argument `changes` of a request is `edits`.
+  - The event of the result of a load is `Incoming::LoadResult`, `YDBX_EVENT_LOAD_RESULT`,
+    `Kind::LoadResult`, `"load_result"` or `LoadResult`. It was `Loaded`, also when the hub
+    refused the data. The notice on the connection keeps the name `loaded`.
+  - `IncomingChange`, the request of a `check` or an `apply`, is `ChangeRequest`.
+    `Incoming::Change` is the notice to a subscriber.
 - The lock of another peer does not stop an `edit` of an owner with each entry at its own
   paths. Before, it stopped the configuration of the owner. This differs from RFC 6241 §7.5
   (docs/lock-design.md).
@@ -36,7 +48,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   with `ask`. Before, the hub asked no owner.
 - An error reply has its fields in the list `errors`, not beside `id`. The notice `loaded` has
   the lists `errors` and `warnings`, and an entry of each has the fields of an error (RFC 6241
-  §4.3, docs/errors.md). `Incoming::Loaded` gives each as an `ErrorEntry`, with the path of the
+  §4.3, docs/errors.md). `Incoming::LoadResult` gives each as an `ErrorEntry`, with the path of the
   node.
 - A write cannot change a value of a leaf-list of the configuration (`/dns[1]` or `/dns[.=x]` with
   another value): the error is `invalid-value`. Remove the old value and add the new one
@@ -71,7 +83,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   lets a read run the command of `--get`, and `--reply YAML` answers the calls. The commands
   get the paths in `YDB_PATHS`, and `YDB_INITIAL` is `1` for the first `get`. The output of
   `--get` is one tree from the root.
-- `ypeer find` prints `refresh_ms=N` for an owner that a read asks.
+- `ypeer peers` prints `refresh_ms=N` for an owner that a read asks.
 - The error of a write to a state node without an owner is now `no owner has this path`.
 - The examples have the names `owner` and `subscriber`, not `provider` and `consumer`.
 - **Each owner answers `load` and `apply`** (docs/owner-load-design.md), ABI 16. `handles`
@@ -115,7 +127,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   ABI 13. `changes` replaces `contents`. Each entry has `op`, `path`, `old` and `new` for one
   leaf, one value of a leaf-list, one list entry or one container with presence. The hub
   makes the list. An `apply` that takes a change back has `back: true` and the list the other
-  way. `IncomingChange` has `changes` and `back`, and no `contents`. `Peer::trees` gives the
+  way. `ChangeRequest` has `changes` and `back`, and no `contents`. `Peer::trees` gives the
   data of the paths of the registration before and after the change, as two trees from the
   root (`ChangeTrees`), from the data that the owner keeps. It is `invalid` without that
   data, and after the answer. In `libydbx`, `ydbx_event` has `back` and no `contents`, and
@@ -169,7 +181,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Added
 
-- `ypeer store FILE` and `Storage`: a peer that saves the configuration of a datastore, and puts it back
+- `ypeer storage FILE` and `Storage`: a peer that saves the configuration of a datastore, and puts it back
   after an owner loads its data and after the hub starts.
 - `Registration::tags`: the YAML of a change has the tags of its lists.
 - The configuration file of `yhub` names the owners that the hub waits for (`owners`), the peer that
@@ -197,8 +209,8 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - `load` in `Peer`, libydbx and the four packages, ABI 15. An owner with the handle
   (`Handle::Load`, `YDBX_HANDLE_LOAD`, `handle_load`, `"load"`, `HandleLoad`) gets the
   request (`Incoming::Load`, `YDBX_EVENT_LOAD`, `Kind::Load`, `"load"`, `Load`) and answers
-  with its data as one tree. The result comes as `Incoming::Loaded`, `YDBX_EVENT_LOADED`,
-  `Kind::Loaded`, `"loaded"` or `Loaded`, with the error or the warnings. `ydbx_event` has
+  with its data as one tree. The result comes as `Incoming::LoadResult`, `YDBX_EVENT_LOAD_RESULT`,
+  `Kind::LoadResult`, `"load_result"` or `LoadResult`, with the error or the warnings. `ydbx_event` has
   the new members `warnings` and `warning_count` at its end. A peer that connects again
   does not write the data of an owner registration with `load`
   (`docs/owner-load-design.md`).
@@ -229,7 +241,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `handles` and `priority`. `PeerSummary::registrations` of `Peer` has them as
   `RegistrationSummary`. libydbx has `ydbx_registration_summary`, and `registrations` and
   `registration_count` of `ydbx_peer_summary`. C++, Python, Go and Node have
-  `RegistrationSummary` and `registrations` of a peer summary. `ypeer find` prints one line
+  `RegistrationSummary` and `registrations` of a peer summary. `ypeer peers` prints one line
   for each registration below its peer.
 
 - **An owner that examines or applies can name more than one path, and patterns**
@@ -264,7 +276,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 - **`Peer` gives a program the changes to examine and to apply** (docs/transaction-design.md).
   `Handle::Check` and `Handle::Apply` in a `Registration` ask for them. The program gets
-  `Incoming::Check` and `Incoming::Apply` with an `IncomingChange`: the request to answer with
+  `Incoming::Check` and `Incoming::Apply` with an `ChangeRequest`: the request to answer with
   `Peer::respond` or `Peer::respond_error`, the content at the path of the registration before
   and after the change (`old`, `new`), and the list of their differences (`changes`, with
   `Delta`: `op`, `path`, `old`, `new`). When the hub takes a change back, the program gets
@@ -600,7 +612,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 - **`check` and `apply` have `contents`, a list of nodes** (docs/transaction-design.md), ABI 12.
   Each entry has the `path` of one node and its `old` and `new` content. `contents` replaces
   `path`, `old` and `new` of the request. An owner with one path without a pattern gets one
-  entry. `IncomingChange::contents` (a list of `ChangeContent`) replaces `old` and `new`. In
+  entry. `ChangeRequest::contents` (a list of `ChangeContent`) replaces `old` and `new`. In
   `libydbx`, `contents` and `content_count` of `ydbx_event` (`ydbx_change_content`) replace
   `old_yaml` and `new_yaml`. C++: `Event::contents`. Python: `Event.contents`. Go:
   `Event.Contents`. Node: `contents`. The input of the command of `ypeer apply` is a YAML list
@@ -750,7 +762,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
 
 ### Removed
 
-- **The hub does not save data** (docs/storage-peer-design.md). `ypeer store` saves it. The keys
+- **The hub does not save data** (docs/storage-peer-design.md). `ypeer storage` saves it. The keys
   `persist`, `persist_content` and `restore` of a datastore, the options `--restore-wait` and
   `--persist-thread` of `yhub`, the fields `persist`, `persist_content` and `restore` of
   `DatastoreSpec`, `restore_wait_ms` and `persist_thread` of `HubOptions`, `PersistThread`, the
@@ -776,7 +788,7 @@ they are in "Remaining work" of `docs/*-design.md` and in the README
   `denied` without it. Gone with it: `provider` and `consumer` of `PeerOptions` and of
   `ydbx_options`, `roles` of `PeerSummary` and `roles` and `role_count` of
   `ydbx_peer_summary`, the same fields in C++, Python, Go (`NoProvider`, `NoConsumer`,
-  `Roles`) and Node, and the roles column of `ypeer find`.
+  `Roles`) and Node, and the roles column of `ypeer peers`.
 
 - **The operations `claim`, `unclaim`, `subscribe` and `unsubscribe`.** The hub answers
   `unknown_op`. `register` and `unregister` replace them. Also removed: `Peer::claim`,

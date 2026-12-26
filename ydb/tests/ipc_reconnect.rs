@@ -115,7 +115,7 @@ fn until_with(
                     p.respond_get(&get, get.held.as_deref()).unwrap();
                     open += 1;
                 }
-                Incoming::Loaded {
+                Incoming::LoadResult {
                     error, warnings, ..
                 } => {
                     assert_eq!(error, None);

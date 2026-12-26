@@ -263,13 +263,13 @@ pub(crate) fn events(list: &[Incoming]) -> *mut ydbx_events {
                 e.path_count = paths.len();
                 texts.push(paths);
             }
-            Incoming::Loaded {
+            Incoming::LoadResult {
                 reg,
                 datastore,
                 error,
                 warnings: list,
             } => {
-                e.kind = YDBX_EVENT_LOADED;
+                e.kind = YDBX_EVENT_LOAD_RESULT;
                 e.reg = *reg;
                 e.datastore = a.text(datastore);
                 if let Some(error) = error {

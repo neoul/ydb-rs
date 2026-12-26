@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
     end(&c, tc);
 
     /* the time that the owners have */
-    ydbx_change change = {YDBX_EDIT_MERGE, "/sys/host", "r5"};
+    ydbx_edit_entry change = {YDBX_EDIT_MERGE, "/sys/host", "r5"};
     a.slow_ms = 500;
     FAILS(ydbx_edit_within(ui, "running", &change, 1, NULL, 0, 100), YDBX_REMOTE, "timeout");
     usleep(1000 * 1000);

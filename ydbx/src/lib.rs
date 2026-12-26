@@ -508,7 +508,7 @@ pub unsafe extern "C" fn ydbx_merge(
     })
 }
 
-unsafe fn change(c: &ydbx_change) -> Result<Edit, Fail> {
+unsafe fn edit_of(c: &ydbx_edit_entry) -> Result<Edit, Fail> {
     let op = match c.op {
         0 => EditOp::Merge,
         1 => EditOp::Replace,
@@ -525,17 +525,17 @@ unsafe fn change(c: &ydbx_change) -> Result<Edit, Fail> {
     Ok(e)
 }
 
-/// The changes of an edit.
-unsafe fn edits_of(changes: *const ydbx_change, count: usize) -> Result<Vec<Edit>, Fail> {
-    if changes.is_null() && count != 0 {
-        return Err(invalid("`changes` is NULL"));
+/// The edits of a request.
+unsafe fn edits_of(entries: *const ydbx_edit_entry, count: usize) -> Result<Vec<Edit>, Fail> {
+    if entries.is_null() && count != 0 {
+        return Err(invalid("`edits` is NULL"));
     }
-    let changes = if count == 0 {
+    let entries = if count == 0 {
         &[]
     } else {
-        std::slice::from_raw_parts(changes, count)
+        std::slice::from_raw_parts(entries, count)
     };
-    changes.iter().map(|c| change(c)).collect()
+    entries.iter().map(|c| edit_of(c)).collect()
 }
 
 /// The time that the owners have for a change. 0 is the time of the hub.
@@ -590,7 +590,7 @@ unsafe fn request_of(r: &ydbx_request) -> Result<Request, Fail> {
         },
         YDBX_REQ_EDIT => Request::Edit {
             datastore: datastore()?,
-            edits: edits_of(r.changes, r.change_count)?,
+            edits: edits_of(r.edits, r.edit_count)?,
             ignore: r.flags & YDBX_IGNORE_NOT_OWNER != 0,
             if_version: optional(r.if_version, "if_version")?.map(str::to_owned),
             before: false,
@@ -630,8 +630,8 @@ pub unsafe extern "C" fn ydbx_request_init(r: *mut ydbx_request, kind: c_int) {
             yaml: std::ptr::null(),
             name: std::ptr::null(),
             registration: std::ptr::null(),
-            changes: std::ptr::null(),
-            change_count: 0,
+            edits: std::ptr::null(),
+            edit_count: 0,
             if_version: std::ptr::null(),
             flags: 0,
             reg: 0,
@@ -688,19 +688,19 @@ pub unsafe extern "C" fn ydbx_cancel(peer: *mut ydbx_peer, id: u64) -> ydbx_stat
 pub unsafe extern "C" fn ydbx_edit(
     peer: *mut ydbx_peer,
     datastore: *const c_char,
-    changes: *const ydbx_change,
+    edits: *const ydbx_edit_entry,
     count: usize,
     if_version: *const c_char,
     flags: c_uint,
 ) -> ydbx_status {
-    ydbx_edit_within(peer, datastore, changes, count, if_version, flags, 0)
+    ydbx_edit_within(peer, datastore, edits, count, if_version, flags, 0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ydbx_edit_within(
     peer: *mut ydbx_peer,
     datastore: *const c_char,
-    changes: *const ydbx_change,
+    edits: *const ydbx_edit_entry,
     count: usize,
     if_version: *const c_char,
     flags: c_uint,
@@ -708,7 +708,7 @@ pub unsafe extern "C" fn ydbx_edit_within(
 ) -> ydbx_status {
     blocking(peer, "ydbx_edit", |p| {
         let datastore = text(datastore, "datastore")?;
-        let edits = edits_of(changes, count)?;
+        let edits = edits_of(edits, count)?;
         let options = EditOptions {
             ignore: flags & YDBX_IGNORE_NOT_OWNER != 0,
             if_version: optional(if_version, "if_version")?.map(str::to_owned),

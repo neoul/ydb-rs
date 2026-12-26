@@ -73,7 +73,7 @@ inline void give_data(ydbx::Peer &p, const std::optional<std::string> &yaml = st
         for (const ydbx::Event &e : p.poll(std::chrono::milliseconds(20))) {
             if (e.kind == ydbx::Kind::Get) {
                 p.respond(e, yaml);
-            } else if (e.kind == ydbx::Kind::Loaded) {
+            } else if (e.kind == ydbx::Kind::LoadResult) {
                 CHECK(e.code.empty());
                 done = true;
             }

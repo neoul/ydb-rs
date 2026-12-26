@@ -7,8 +7,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ydb::{
-    ChangeTrees, DatastoreSpec, DeltaOp, Edit, EditOptions, Error, Handle, HubOptions, HubServer,
-    Incoming, IncomingChange, Peer, PeerOptions, Registration, SchemaSpec,
+    ChangeRequest, ChangeTrees, DatastoreSpec, DeltaOp, Edit, EditOptions, Error, Handle,
+    HubOptions, HubServer, Incoming, Peer, PeerOptions, Registration, SchemaSpec,
 };
 
 mod support;
@@ -115,7 +115,7 @@ fn code<T: std::fmt::Debug>(r: Result<T, Error>) -> String {
 
 /// What an owner got: `check` or `apply`, the request, and the two trees of the change if
 /// the owner keeps the data of its paths.
-type Got = (&'static str, IncomingChange, Option<ChangeTrees>);
+type Got = (&'static str, ChangeRequest, Option<ChangeTrees>);
 type Seen = Arc<Mutex<Vec<Got>>>;
 
 /// A program that owns `/ports` of `running` in its own thread.
@@ -138,7 +138,7 @@ impl Owner {
         handles: &[Handle],
         priority: i64,
         slow: Duration,
-        answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
+        answer: impl Fn(&ChangeRequest) -> Answer + Send + 'static,
     ) -> Owner {
         Owner::start_at(addr, name, &["/ports"], handles, priority, slow, answer)
     }
@@ -151,7 +151,7 @@ impl Owner {
         handles: &[Handle],
         priority: i64,
         slow: Duration,
-        answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
+        answer: impl Fn(&ChangeRequest) -> Answer + Send + 'static,
     ) -> Owner {
         Owner::start_in(
             addr, name, "running", paths, handles, priority, slow, answer,
@@ -168,7 +168,7 @@ impl Owner {
         handles: &[Handle],
         priority: i64,
         slow: Duration,
-        answer: impl Fn(&IncomingChange) -> Answer + Send + 'static,
+        answer: impl Fn(&ChangeRequest) -> Answer + Send + 'static,
     ) -> Owner {
         let datastore = datastore.to_owned();
         let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
@@ -202,7 +202,7 @@ impl Owner {
                             continue;
                         }
                         // the path is open for the other peers now
-                        Incoming::Loaded { error, .. } => {
+                        Incoming::LoadResult { error, .. } => {
                             assert_eq!(error, None);
                             if let Some(ready) = ready.take() {
                                 ready.send(reg).unwrap();
@@ -266,7 +266,7 @@ impl Drop for Owner {
 
 /// Each entry of `c`: the operation, the path, the old and the new value without the
 /// line end.
-fn entries(c: &IncomingChange) -> Vec<(DeltaOp, String, Option<String>, Option<String>)> {
+fn entries(c: &ChangeRequest) -> Vec<(DeltaOp, String, Option<String>, Option<String>)> {
     let text = |v: &Option<String>| v.as_ref().map(|s| s.trim_end().to_owned());
     let all = c.changes.iter();
     all.map(|d| (d.op, d.path.clone(), text(&d.old), text(&d.new)))
@@ -323,7 +323,7 @@ fn an_owner_gets_the_list_of_differences_and_the_two_trees_of_its_paths() {
 fn an_error_of_an_applier_is_the_error_of_the_edit_and_the_data_stays() {
     let hub = Hub::start();
     let mut ui = hub.peer("ui");
-    let refuse = |_: &IncomingChange| Err(("invalid", "the port has no such mtu"));
+    let refuse = |_: &ChangeRequest| Err(("invalid", "the port has no such mtu"));
     let owner = Owner::start(&hub.addr, "fwd", &[], 0, Duration::ZERO, refuse);
     let e = ui
         .merge("running", "/ports/port[name=p1]", "mtu: 1500", false)
@@ -342,8 +342,8 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
     let mut ui = hub.peer("ui");
     ui.merge("running", "/ports/port[name=p1]", "mtu: 1500", false)
         .unwrap();
-    let ok = |_: &IncomingChange| Ok(());
-    let refuse = |_: &IncomingChange| Err(("invalid", "no"));
+    let ok = |_: &ChangeRequest| Ok(());
+    let refuse = |_: &ChangeRequest| Err(("invalid", "no"));
     let apply = [];
     // one path has one owner, so each owner has its entries
     let two = ["/ports/port[name=p1]", "/ports/port[name=p2]"];
@@ -405,7 +405,7 @@ fn a_change_that_the_hub_takes_back_comes_as_an_apply_the_other_way() {
 fn a_checker_refuses_and_no_owner_applies() {
     let hub = Hub::start();
     let mut ui = hub.peer("ui");
-    let refuse = |c: &IncomingChange| match entries(c)[0].3.as_deref() {
+    let refuse = |c: &ChangeRequest| match entries(c)[0].3.as_deref() {
         Some("9999") => Err(("invalid", "too large")),
         _ => Ok(()),
     };
@@ -538,7 +538,7 @@ fn an_owner_examines_and_applies_a_change_in_a_datastore_without_a_schema() {
     let mut ui = hub.peer("ui");
     ui.merge("main", "/sys", "mtu: 1500", false).unwrap();
     let handles = [Handle::Check];
-    let answer = |c: &IncomingChange| match &c.changes[0].new {
+    let answer = |c: &ChangeRequest| match &c.changes[0].new {
         Some(new) if new.contains("bad") => Err(("invalid", "no")),
         _ => Ok(()),
     };
@@ -581,7 +581,7 @@ fn the_trees_have_only_the_data_of_the_paths_of_the_registration() {
     )
     .unwrap();
     let (apply, zero) = ([], Duration::ZERO);
-    let ok = |_: &IncomingChange| Ok(());
+    let ok = |_: &ChangeRequest| Ok(());
     let owner = Owner::start_in(&addr, "o", "main", &["/a/c", "/b/d"], &apply, 0, zero, ok);
     // the same peer program with a second registration does not change the trees
     let _all = Owner::start_in(&addr, "all", "main", &["/"], &apply, 0, zero, ok);
@@ -798,7 +798,7 @@ fn without_a_schema_a_mapping_without_members_is_in_the_trees() {
     ui.merge("main", "/", "{a: {other: 1}, q: {z: 1}}", false)
         .unwrap();
     let (apply, zero) = ([], Duration::ZERO);
-    let ok = |_: &IncomingChange| Ok(());
+    let ok = |_: &ChangeRequest| Ok(());
     let owner = Owner::start_in(&addr, "o", "main", &["/a/b", "/q/r"], &apply, 0, zero, ok);
     // the change makes the mapping
     ui.merge("main", "/a/b", "{e: {}}", false).unwrap();
@@ -831,7 +831,7 @@ fn without_a_schema_a_member_name_with_a_colon_is_whole_in_the_trees() {
     let mut ui = hub.peer("ui");
     ui.merge("main", "/a", "{other: 1}", false).unwrap();
     let (apply, zero) = ([], Duration::ZERO);
-    let ok = |_: &IncomingChange| Ok(());
+    let ok = |_: &ChangeRequest| Ok(());
     let owner = Owner::start_in(&addr, "o", "main", &["/a"], &apply, 0, zero, ok);
     // the change makes a mapping with a member that has `:` in its name
     ui.merge("main", "/a/b", "{\"x:y\": 1}", false).unwrap();
@@ -855,7 +855,7 @@ fn a_member_with_an_odd_name_is_in_the_trees_with_the_other_members() {
         let mut ui = hub.peer("ui");
         let acl = |value: &str| format!("{{acl: {{'{name}': {value}, bob: 1, sub: {{x: 1}}}}}}");
         ui.merge("main", "/", &acl("1"), false).unwrap();
-        let ok = |_: &IncomingChange| Ok(());
+        let ok = |_: &ChangeRequest| Ok(());
         let owner = Owner::start_in(&addr, "o", "main", &["/acl"], &[], 0, Duration::ZERO, ok);
         ui.merge("main", "/acl", &format!("'{name}': 2"), false)
             .unwrap();
@@ -887,7 +887,7 @@ fn a_node_that_changes_as_a_whole_is_whole_in_the_trees() {
     let values = ["[1, 2]", "[1]", "{x: 1, y: 2}", "[3]", "5", "{x: 1}"];
     ui.merge("main", "/a", &format!("{{o: 1, b: {}}}", values[0]), false)
         .unwrap();
-    let ok = |_: &IncomingChange| Ok(());
+    let ok = |_: &ChangeRequest| Ok(());
     let owner = Owner::start_in(&addr, "o", "main", &["/a"], &[], 0, Duration::ZERO, ok);
     for value in &values[1..] {
         ui.edit("main", &[Edit::replace("/a/b", value)], false)

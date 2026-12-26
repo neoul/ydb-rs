@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 from . import _abi
 from ._abi import lib
 
-__all__ = ["Peer", "Change", "Content", "Delta", "Trees", "Event", "RestoreFailure", "Reply", "Datastore", "PeerSummary", "RegistrationSummary", "YdbxError",
+__all__ = ["Peer", "Edit", "Content", "Delta", "Trees", "Event", "RestoreFailure", "Reply", "Datastore", "PeerSummary", "RegistrationSummary", "YdbxError",
            "Remote", "Timeout", "NotConnected", "Invalid", "Failed", "Panic", "InCallback",
            "QueueFull"]
 
@@ -116,7 +116,7 @@ def _limit(seconds):
 
 
 @dataclass
-class Change:
+class Edit:
     """One change of an `edit`: merge, replace, create, delete, remove or none.
 
     `none` changes nothing, and the node must exist (RFC 6241 §7.2)."""
@@ -172,7 +172,7 @@ def _peers(found):
 # in the order of `ydbx_event_kind`
 _KINDS = ["change", "event", "stale", "synced", "call", "cancelled", "error", "reply",
           "lost", "connected", "owner", "get", "check", "apply", "restore_failed",
-          "loaded"]
+          "load_result"]
 # in the order of `ydbx_delta_op`
 _DELTA_OPS = ["created", "modified", "deleted"]
 # in the order of `ydbx_request_kind`
@@ -214,11 +214,11 @@ def _registration(subscriber, owner, handles, priority, on_lost, refresh, initia
     return registration
 
 
-def _changes(changes):
-    return (_abi.ydbx_change * len(changes))(*(
-        _abi.ydbx_change(_index(_OPS, c.op, "edit operation"), _bytes(c.path),
+def _edits(edits):
+    return (_abi.ydbx_edit_entry * len(edits))(*(
+        _abi.ydbx_edit_entry(_index(_OPS, c.op, "edit operation"), _bytes(c.path),
                          _bytes(c.yaml))
-        for c in changes))
+        for c in edits))
 
 
 @dataclass
@@ -301,7 +301,7 @@ class Event:
     Without `initial`, another peer reads the path. Only an owner with `refresh` gets it
     (docs/pull-read-design.md).
 
-    `"loaded"` is the result of a `"get"` with `initial` in the hub: `code` and `message`
+    `"load_result"` is the result of a `"get"` with `initial` in the hub: `code` and `message`
     are `None` if the hub has the data, and `warnings` is what the check of the whole
     datastore found. With a `code`, the paths stay closed for a change of another peer."""
 
@@ -505,13 +505,13 @@ class Peer:
     def remove(self, datastore, path):
         self._call(lib.ydbx_remove, _bytes(datastore), _bytes(path))
 
-    def edit(self, datastore, changes, if_version=None, ignore_not_owner=False,
+    def edit(self, datastore, edits, if_version=None, ignore_not_owner=False,
              timeout=None):
-        """All `changes` apply, or none. With `if_version`, only at that version. With
+        """All `edits` apply, or none. With `if_version`, only at that version. With
         `timeout`, the owners have that number of seconds to examine and to apply the
         change (docs/transaction-design.md). `None` is the time of the hub."""
-        array = _changes(changes)
-        self._call(lib.ydbx_edit_within, _bytes(datastore), array, len(changes),
+        array = _edits(edits)
+        self._call(lib.ydbx_edit_within, _bytes(datastore), array, len(edits),
                    _bytes(if_version),
                    _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0, _limit(timeout))
 
@@ -565,7 +565,7 @@ class Peer:
 
     def start(self, kind, datastore=None, path=None, *, yaml=None, name=None,
               subscriber=False, owner=False, handles=(), priority=0, on_lost="stale",
-              changes=(), if_version=None, ignore_not_owner=False, initial=True,
+              edits=(), if_version=None, ignore_not_owner=False, initial=True,
               local=True, reg=0, timeout=None, refresh=None, more_paths=(),
               group=None):
         """Send a request and return its id at once. `kind` is the name of a method
@@ -575,7 +575,7 @@ class Peer:
         seconds. Without it, a `"get"` and a `"call"` have 5 s, and the owners have the
         time of the hub for an `"edit"` and a `"commit"`."""
         number = _index(_REQUESTS, kind, "request")
-        array = _changes(changes)
+        array = _edits(edits)
         request = _abi.ydbx_request()
         lib.ydbx_request_init(ctypes.byref(request), number)
         request.datastore = _bytes(datastore)
@@ -586,8 +586,8 @@ class Peer:
             registration = _registration(subscriber, owner, handles, priority, on_lost,
                                          refresh, initial, local, more_paths, group)
             request.registration = ctypes.pointer(registration)
-        request.changes = array
-        request.change_count = len(changes)
+        request.edits = array
+        request.edit_count = len(edits)
         request.if_version = _bytes(if_version)
         request.flags = _abi.IGNORE_NOT_OWNER if ignore_not_owner else 0
         request.reg = reg

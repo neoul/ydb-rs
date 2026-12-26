@@ -35,14 +35,14 @@ class RegisterTest(HubTest):
         # After the load, a change of another peer goes to the owner. The load replaces
         # the data of the path.
         give_data(p, "x: {y: 1}")
-        asked = ui.start("edit", "main", changes=[ydbx.Change("merge", "/x/y", "2")])
+        asked = ui.start("edit", "main", edits=[ydbx.Edit("merge", "/x/y", "2")])
         apply = self.next(p, "apply")
         self.assertEqual((apply.reg, apply.path), (own, "/x"))
         p.respond_error(apply, "denied", "not today")
         done = self.next(ui, "reply")
         self.assertEqual((done.id, done.reply.error.code), (asked, "denied"))
         self.assertEqual(ui.get("main", "/x/y").yaml.strip(), "1")
-        asked = ui.start("edit", "main", changes=[ydbx.Change("merge", "/x/y", "3")])
+        asked = ui.start("edit", "main", edits=[ydbx.Edit("merge", "/x/y", "3")])
         p.respond(self.next(p, "apply"))
         done = self.next(ui, "reply")
         self.assertEqual((done.id, done.reply.error), (asked, None))

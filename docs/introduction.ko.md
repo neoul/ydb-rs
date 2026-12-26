@@ -105,7 +105,7 @@ CLI / shell 사용자 ───────────────────�
 | 구성 요소 | 하는 일 |
 |---|---|
 | `yhub` | 설정과 상태를 datastore에 보관합니다. YANG schema로 검사하고, 바뀐 내용을 알려 줍니다. |
-| storage peer (`ypeer store`) | 설정을 file에 저장하고, hub나 daemon이 다시 시작하면 되돌려 넣습니다. hub는 저장하지 않습니다. |
+| storage peer (`ypeer storage`) | 설정을 file에 저장하고, hub나 daemon이 다시 시작하면 되돌려 넣습니다. hub는 저장하지 않습니다. |
 | `netconfd`, `gnmid`, `restconfd` | NETCONF, gNMI, RESTCONF 요청을 hub의 작업으로 바꿉니다. |
 | protocol daemon | 설정을 받아 하드웨어에 적용하고, 상태와 notification을 hub에 씁니다. |
 | configuration executor | hub에 직접 붙지 못하는 대상에는 설정 변경을 CLI나 shell 명령으로 바꿔 실행합니다. |
@@ -187,7 +187,7 @@ hub는 library이므로 `netconfd`, `gnmid`, `restconfd`가 hub를 안에 가질
 
 | 저장소 | 만든 것 | 설계만 한 것 | 만들지 않은 것 |
 |---|---|---|---|
-| ydb-rs | YAML data tree library, YANG parser와 검증, XPath(`when`, `must`), JSON·XML·CBOR 입출력, hub(`yhub`)와 peer(`ypeer`): datastore, 구독, lock, `candidate`/`commit`, 설정을 저장하는 peer(`ypeer store`) | configuration executor, hub 이중화 | authentication과 authorization |
+| ydb-rs | YAML data tree library, YANG parser와 검증, XPath(`when`, `must`), JSON·XML·CBOR 입출력, hub(`yhub`)와 peer(`ypeer`): datastore, 구독, lock, `candidate`/`commit`, 설정을 저장하는 peer(`ypeer storage`) | configuration executor, hub 이중화 | authentication과 authorization |
 | ydb-netconf | Cargo workspace와 빈 crate(`netconfd`, `netconfc` 등) | 구조, SSH 처리, YANG을 받는 방법 | NETCONF protocol 처리 |
 | (없음) | | | `gnmid`, `restconfd` |
 

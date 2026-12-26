@@ -24,7 +24,7 @@ async def serve(addr):
             for event in peer.poll(1):
                 if event.kind == "get":
                     peer.respond(event, f"demo: {{level: {level}}}")
-                loaded = loaded or event.kind == "loaded"
+                loaded = loaded or event.kind == "load_result"
         print("ready", flush=True)
         loop = asyncio.get_running_loop()
         lost = loop.create_future()

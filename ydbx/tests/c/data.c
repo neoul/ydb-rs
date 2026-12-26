@@ -76,14 +76,14 @@ int main(int argc, char **argv) {
     FAILS(ydbx_get(p, "nothing", "/x", &c), YDBX_REMOTE, "bad_value");
     CHECK(c == NULL);
 
-    ydbx_change changes[2] = {{YDBX_EDIT_MERGE, "/x/a", "1"}, {YDBX_EDIT_REMOVE, "/x/y", NULL}};
+    ydbx_edit_entry changes[2] = {{YDBX_EDIT_MERGE, "/x/a", "1"}, {YDBX_EDIT_REMOVE, "/x/y", NULL}};
     OK(ydbx_edit(p, "main", changes, 2, version, 0));
     FAILS(ydbx_edit(p, "main", changes, 2, version, 0), YDBX_REMOTE, "version_mismatch");
     CHECK(strcmp(ydbx_last_error()->error_tag, "operation-failed") == 0);
     changes[0].op = YDBX_EDIT_CREATE;
     FAILS(ydbx_edit(p, "main", changes, 1, NULL, 0), YDBX_REMOTE, "exists");
     /* `none` changes nothing, and the node must exist (RFC 6241 §7.2) */
-    ydbx_change check = {YDBX_EDIT_NONE, "/x/a", NULL};
+    ydbx_edit_entry check = {YDBX_EDIT_NONE, "/x/a", NULL};
     OK(ydbx_edit(p, "main", &check, 1, NULL, 0));
     check.path = "/x/none";
     FAILS(ydbx_edit(p, "main", &check, 1, NULL, 0), YDBX_REMOTE, "missing");

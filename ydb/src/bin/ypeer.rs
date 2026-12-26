@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ydb::{
-    DatastoreInfo, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingChange, IncomingGet, Node,
+    ChangeRequest, DatastoreInfo, DeltaOp, Edit, EditOptions, Handle, Incoming, IncomingGet, Node,
     NodeMetadata, OnLost, Peer, PeerOptions, Registration, Storage,
 };
 
@@ -18,7 +18,7 @@ usage: ypeer [options] COMMAND [ARGS]
 
 commands:
   info                       print this peer's id, the hub id and the datastores
-  find [NAME]                list the peers (all, or those called NAME)
+  peers [NAME]               list the peers (all, or those called NAME)
   get PATH                   print the content at PATH
   merge PATH YAML            merge YAML at PATH
   delete PATH                delete what is at PATH; an error if nothing is
@@ -31,7 +31,7 @@ commands:
                              --check, --apply and --reply say what the owner does.
                              Each COMMAND runs with `sh -c`. Without an option, the
                              owner keeps the data of the hub and accepts each change
-  store FILE                 save the configuration of the datastore in FILE until this
+  storage FILE               save the configuration of the datastore in FILE until this
                              program stops, and put it back after a load of an owner
                              and after a start of the hub. The default name is `store`
   lock                       lock the datastore until this program stops
@@ -298,7 +298,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     };
     install_signals();
     let name = match cmd.as_str() {
-        "store" => "store",
+        "storage" => "store",
         _ => "ypeer",
     };
     let mut options = PeerOptions::new(o.name.as_deref().unwrap_or(name));
@@ -306,12 +306,12 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         options.max_frame = n;
     }
     let mut p = Peer::connect(&o.addr, options.clone())?;
-    let inst = if matches!(cmd.as_str(), "info" | "find") {
+    let inst = if matches!(cmd.as_str(), "info" | "peers") {
         String::new()
     } else {
         pick_datastore(o.datastore.as_deref(), p.datastores())?
     };
-    if cmd == "store" {
+    if cmd == "storage" {
         let file = arg(0, "FILE")?;
         drop(p);
         let mut storage = Storage::open(&o.addr, options, &inst, file)?;
@@ -367,7 +367,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("lease_ms: {}", p.lease().as_millis());
         }
-        "find" => {
+        "peers" => {
             for s in p.list_peers(args.first().map(String::as_str))? {
                 let info: Vec<String> = s.info.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 println!("{}\t{}\t{}\t{}", s.id, s.name, s.transport, info.join(" "));
@@ -578,7 +578,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
 /// The differences of a change as YAML: a list of mappings with `op`, `path`, `old` and
 /// `new`. A value that is missing has no line.
-fn changes_yaml(change: &IncomingChange) -> String {
+fn changes_yaml(change: &ChangeRequest) -> String {
     let mut text = String::new();
     // A scalar of one line goes after its name. A value with members goes below it:
     // `new: name: a` in one line is not YAML.
@@ -661,7 +661,7 @@ fn wait_child(
 fn apply_once(
     p: &mut Peer,
     command: &str,
-    change: &IncomingChange,
+    change: &ChangeRequest,
     queue: &mut VecDeque<Incoming>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let r = &change.request;
@@ -765,7 +765,7 @@ fn own_once(
             println!("call {} {} from {}", r.id, r.path, r.from);
             p.respond(&r, o.reply.as_deref())?;
         }
-        Incoming::Loaded {
+        Incoming::LoadResult {
             error, warnings, ..
         } => {
             if let Some(e) = error {
@@ -785,7 +785,7 @@ fn own_once(
 fn change_once(
     p: &mut Peer,
     command: Option<&str>,
-    change: &IncomingChange,
+    change: &ChangeRequest,
     queue: &mut VecDeque<Incoming>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match command {

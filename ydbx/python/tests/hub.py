@@ -28,7 +28,7 @@ def give_data(peer, yaml=None):
         for e in peer.poll(0.02):
             if e.kind == "get":
                 peer.respond(e, yaml)
-            elif e.kind == "loaded":
+            elif e.kind == "load_result":
                 if e.code is not None:
                     raise AssertionError(f"the hub refused the load: {e.code} {e.message}")
                 return others

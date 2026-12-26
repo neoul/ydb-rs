@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
                 char data[96];
                 snprintf(data, sizeof data, "demo: {level: %s}", level);
                 check(ydbx_respond(peer, e->from, e->id, data), "respond");
-            } else if (e->kind == YDBX_EVENT_LOADED && !ready++) {
+            } else if (e->kind == YDBX_EVENT_LOAD_RESULT && !ready++) {
                 puts("ready");
                 fflush(stdout);
             } else if (e->kind == YDBX_EVENT_APPLY) {

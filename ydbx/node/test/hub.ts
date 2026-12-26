@@ -104,7 +104,7 @@ export async function quiet(peer: Peer): Promise<void> {
 // are dropped.
 export async function giveData(peer: Peer, yaml: string | null = null): Promise<void> {
   await peer.respond(await next(peer, "get"), yaml);
-  const told = await next(peer, "loaded");
+  const told = await next(peer, "load_result");
   if (told.code !== "") throw new Error(`the load failed: ${told.message} (${told.code})`);
 }
 

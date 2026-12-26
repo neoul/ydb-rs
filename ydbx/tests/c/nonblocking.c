@@ -84,10 +84,10 @@ int main(int argc, char **argv) {
     r = on(YDBX_REQ_REGISTER, "main", "/x");
     r.registration = OWNER();
     done(p, r);
-    ydbx_change changes[] = {{YDBX_EDIT_MERGE, "/x/y", "1"}};
+    ydbx_edit_entry changes[] = {{YDBX_EDIT_MERGE, "/x/y", "1"}};
     r = on(YDBX_REQ_EDIT, "main", NULL);
-    r.changes = changes;
-    r.change_count = 1;
+    r.edits = changes;
+    r.edit_count = 1;
     done(p, r);
     r = on(YDBX_REQ_EVENT, "main", "/x");
     r.yaml = "alarm";
@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
     r.registration = OWNER(.on_lost = "forget");
     FAILS(ydbx_start(p, &r, &id), YDBX_INVALID, NULL);
     r = on(YDBX_REQ_EDIT, "main", NULL);
-    r.change_count = 1; /* with no changes */
+    r.edit_count = 1; /* with no changes */
     FAILS(ydbx_start(p, &r, &id), YDBX_INVALID, NULL);
 
     /* a request that does not fit in the send queue: YDBX_QUEUE_FULL, and the peer stays
@@ -202,9 +202,9 @@ int main(int argc, char **argv) {
     FAILS(ydbx_merge(q, "main", "/q/v", big, 0), YDBX_QUEUE_FULL, NULL);
     CHECK(strstr(ydbx_last_error()->message, "full"));
     r = on(YDBX_REQ_EDIT, "main", NULL);
-    ydbx_change change = {YDBX_EDIT_MERGE, "/q/v", big};
-    r.changes = &change;
-    r.change_count = 1;
+    ydbx_edit_entry change = {YDBX_EDIT_MERGE, "/q/v", big};
+    r.edits = &change;
+    r.edit_count = 1;
     FAILS(ydbx_start(q, &r, &id), YDBX_QUEUE_FULL, NULL);
     CHECK(ydbx_connected(q));
     OK(ydbx_merge(q, "main", "/q/v", "small", 0));

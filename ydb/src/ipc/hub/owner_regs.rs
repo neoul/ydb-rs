@@ -291,7 +291,7 @@ impl OwnerRegs {
     /// one with the most exact path at or above `path`, then the highest `priority`, then
     /// the first one. An owner registration without `call` hides no other one
     /// (docs/ipc-design.md). A registration that waits takes no part.
-    pub(crate) fn caller(&self, datastore: &str, path: &[String]) -> Option<&OwnerReg> {
+    pub(crate) fn call_owner(&self, datastore: &str, path: &[String]) -> Option<&OwnerReg> {
         let of = |c: &&OwnerReg| c.calls && !c.waits && c.datastore == datastore;
         let all = self.list.iter().filter(of);
         let all = all.filter_map(|c| Some((c.exact(path)?, c)));

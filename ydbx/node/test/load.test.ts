@@ -6,7 +6,7 @@ import type { Event, Peer } from "../src/index.ts";
 import { refused } from "./data.test.ts";
 import { Hub, giveData, next, quiet } from "./hub.ts";
 
-// An owner of `path` that answers its "get" with `yaml`. The result is the event "loaded".
+// An owner of `path` that answers its "get" with `yaml`. The result is the event "load_result".
 // Each owner gets "get": the registration names no handle for it.
 async function load(p: Peer, path: string, yaml: string | null): Promise<Event> {
   const reg = await p.register("running", path, { owner: true });
@@ -15,7 +15,7 @@ async function load(p: Peer, path: string, yaml: string | null): Promise<Event> 
   assert.deepEqual([asked.initial, asked.paths], [true, [path]]);
   assert.ok(asked.from !== "" && asked.timeoutMs > 0);
   await p.respond(asked, yaml);
-  const told = await next(p, "loaded");
+  const told = await next(p, "load_result");
   assert.deepEqual([told.reg, told.datastore], [reg, "running"]);
   return told;
 }
@@ -54,7 +54,7 @@ test("the path of an owner is closed for the other peers until its answer to loa
   await p.merge("main", "/x/old", "1");
   // the answer replaces the data of the hub at the path
   await p.respond(asked, "x: {v: 2}");
-  assert.equal((await next(p, "loaded")).code, "");
+  assert.equal((await next(p, "load_result")).code, "");
   assert.equal((await ui.get("main", "/x")).yaml, "v: 2\n");
   // the path is open: the change of another peer goes to the owner as "apply"
   const change = ui.merge("main", "/x/v", "3");
@@ -83,7 +83,7 @@ test("an error answer to load is told, and the path stays closed", async (t) => 
   const ui = await hub.peer(t, "ui");
   await p.register("main", "/x", { owner: true });
   await p.respondError(await next(p, "get"), "denied", "no data yet");
-  assert.notEqual((await next(p, "loaded")).code, "");
+  assert.notEqual((await next(p, "load_result")).code, "");
   await refused(ui.merge("main", "/x/v", "1"), "remote", "owner_lost");
 });
 
@@ -132,7 +132,7 @@ test("a peer of a group that waits gets no load", async (t) => {
   const asked = await next(second, "get");
   assert.equal(asked.path, "/x");
   await second.respond(asked, "x: {v: 2}");
-  assert.equal((await next(second, "loaded")).code, "");
+  assert.equal((await next(second, "load_result")).code, "");
   assert.equal((await second.get("main", "/x/v")).yaml, "2\n");
 });
 

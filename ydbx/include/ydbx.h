@@ -95,7 +95,7 @@ typedef struct {
     int op;           /* ydbx_edit_op */
     const char *path;
     const char *yaml; /* NULL for delete and remove */
-} ydbx_change;
+} ydbx_edit_entry;
 
 typedef enum { YDBX_DELTA_CREATED = 0, YDBX_DELTA_MODIFIED, YDBX_DELTA_DELETED } ydbx_delta_op;
 
@@ -189,7 +189,7 @@ typedef enum {
      * a code, the hub did not take the data, and the paths of the registration stay closed
      * for a change of another peer. After an event with initial 0, it comes only with a
      * code, and the paths stay open. */
-    YDBX_EVENT_LOADED
+    YDBX_EVENT_LOAD_RESULT
 } ydbx_event_kind;
 
 /* A registration that is not restored after the peer connected again: the hub refused
@@ -240,7 +240,7 @@ typedef struct {
     /* YDBX_EVENT_RESTORE_FAILED: the parts that are not restored. */
     const ydbx_restore_failure *failures;
     size_t failure_count;
-    /* YDBX_EVENT_LOADED: what the check of the whole datastore found after the change. The
+    /* YDBX_EVENT_LOAD_RESULT: what the check of the whole datastore found after the change. The
      * hub has the data. NULL if there is none. */
     const char *const *warnings;
     size_t warning_count;
@@ -364,13 +364,13 @@ ydbx_status ydbx_merge(ydbx_peer *peer, const char *datastore, const char *path,
                        const char *yaml, unsigned flags);
 ydbx_status ydbx_delete(ydbx_peer *peer, const char *datastore, const char *path);
 ydbx_status ydbx_remove(ydbx_peer *peer, const char *datastore, const char *path);
-/* All changes apply, or none. With `if_version` (or NULL), only at that version. */
-ydbx_status ydbx_edit(ydbx_peer *peer, const char *datastore, const ydbx_change *changes,
+/* All edits apply, or none. With `if_version` (or NULL), only at that version. */
+ydbx_status ydbx_edit(ydbx_peer *peer, const char *datastore, const ydbx_edit_entry *edits,
                       size_t count, const char *if_version, unsigned flags);
 /* ydbx_edit that gives the owners `timeout_ms` (1 to 60000) to examine and to apply the
  * change. 0 is the time of the hub (docs/transaction-design.md). */
 ydbx_status ydbx_edit_within(ydbx_peer *peer, const char *datastore,
-                             const ydbx_change *changes, size_t count,
+                             const ydbx_edit_entry *edits, size_t count,
                              const char *if_version, unsigned flags, uint64_t timeout_ms);
 ydbx_status ydbx_get(ydbx_peer *peer, const char *datastore, const char *path,
                      ydbx_content **out);
@@ -429,7 +429,7 @@ typedef enum {
     YDBX_REQ_COMMIT,      /* datastore, timeout_ms (0: the time of the hub) */
     YDBX_REQ_DISCARD,     /* datastore */
     YDBX_REQ_VALIDATE,    /* datastore */
-    YDBX_REQ_EDIT,        /* datastore, changes, change_count, if_version, flags, timeout_ms */
+    YDBX_REQ_EDIT,        /* datastore, edits, edit_count, if_version, flags, timeout_ms */
     YDBX_REQ_EVENT,       /* datastore, path, yaml */
     YDBX_REQ_GET,         /* datastore, path, timeout_ms */
     YDBX_REQ_CALL,        /* datastore, path, yaml or NULL, timeout_ms */
@@ -443,8 +443,8 @@ typedef struct {
     const char *yaml;
     const char *name;
     const ydbx_registration *registration;
-    const ydbx_change *changes;
-    size_t change_count;
+    const ydbx_edit_entry *edits;
+    size_t edit_count;
     const char *if_version;
     unsigned flags;
     uint64_t reg;

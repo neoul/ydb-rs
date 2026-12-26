@@ -10,7 +10,7 @@ import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 
 import type {
-  Change, Content, Datastore, EditOptions, ErrorKind, Event, Failure, Options, PeerSummary,
+  Edit, Content, Datastore, EditOptions, ErrorKind, Event, Failure, Options, PeerSummary,
   Registration, Trees,
 } from "./types.ts";
 import { closePipe, openPipe, wake, type Pipe } from "./wake.ts";
@@ -261,13 +261,13 @@ export class Peer {
   remove(datastore: string, path: string): Promise<void> {
     return this.#do("remove", [datastore, path]);
   }
-  // All changes apply, or none.
-  edit(datastore: string, changes: Change[], options: EditOptions = {}): Promise<void> {
+  // All edits apply, or none.
+  edit(datastore: string, edits: Edit[], options: EditOptions = {}): Promise<void> {
     const { timeoutMs } = options;
     if (timeoutMs !== undefined && !(timeoutMs >= 1)) {
       return Promise.reject(refuse("invalid", "timeoutMs must be 1 or more"));
     }
-    return this.#do("edit", [datastore, changes, options]);
+    return this.#do("edit", [datastore, edits, options]);
   }
 
   // The hub waits up to `timeoutMs` (1 or more, default 5000) for fresh data from the

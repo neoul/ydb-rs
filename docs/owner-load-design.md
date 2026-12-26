@@ -254,12 +254,12 @@ An entry of `errors` or of `warnings` has the fields of an error ([errors.md](er
 
 | Library | The request | The result |
 |---|---|---|
-| Rust `Peer` | `Incoming::Get` | `Incoming::Loaded` |
-| C (libydbx) | `YDBX_EVENT_GET` | `YDBX_EVENT_LOADED` |
-| C++ | `Kind::Get` | `Kind::Loaded` |
-| Python | `"get"` | `"loaded"` |
-| Go | `Get` | `Loaded` |
-| Node | `"get"` | `"loaded"` |
+| Rust `Peer` | `Incoming::Get` | `Incoming::LoadResult` |
+| C (libydbx) | `YDBX_EVENT_GET` | `YDBX_EVENT_LOAD_RESULT` |
+| C++ | `Kind::Get` | `Kind::LoadResult` |
+| Python | `"get"` | `"load_result"` |
+| Go | `Get` | `LoadResult` |
+| Node | `"get"` | `"load_result"` |
 
 - The event has the paths, `initial`, and the data that the peer held (below).
 - The program answers the request as a `call`: with one tree from the root as YAML,
