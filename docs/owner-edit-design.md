@@ -286,10 +286,10 @@ The tests of the hub that tell the old rule change with the code, for example
 - All of this design. Nothing is built.
 - The hub gives only the first error of the full check as a warning
   ([owner-load-design.md](owner-load-design.md), "Remaining work").
-- Open decision: the storage peer puts the saved value back after an owner loaded
-  ([storage-peer-design.md](storage-peer-design.md), "The rule"). So a value that an
-  operator set at the CLI while the program had no connection goes away. A setting for each
-  owner could say which side is the source after a load.
+- A value that an operator set at the CLI while the program had no connection comes with the
+  next load. The storage peer puts the saved value back over it, but with its setting
+  `--no-restore` ([storage-peer-design.md](storage-peer-design.md), "Settings for the source
+  and for the time of a save"). That setting is not built.
 - The setting is for the whole hub. A hub with one program of each kind needs it for each
   registration, as a field of `register`.
 - A `commit` fails after each change of its target, also at a node that the candidate did

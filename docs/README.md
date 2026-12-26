@@ -48,7 +48,7 @@ This is the index. Each topic has one document. The rules for documents are in
 | [schema-datastore-design.md](schema-datastore-design.md) | the YANG schema of a hub datastore |
 | [call-event-design.md](call-event-design.md) | the schema checks of `call` and `event` |
 | [hub-config-design.md](hub-config-design.md) | the configuration file of `yhub`, the list of the owners that the hub waits for, and the end of the start (in work) |
-| [storage-peer-design.md](storage-peer-design.md) | one peer saves the configuration and puts it back, in place of the files of the hub (proposal) |
+| [storage-peer-design.md](storage-peer-design.md) | one peer saves the configuration and puts it back, in place of the files of the hub. The settings for the source and for the time of a save are a design. |
 | [redundancy-design.md](redundancy-design.md) | an active hub and standby hubs in the protocol daemons, the failover, and a supervisor without systemd (proposal) |
 | [datastore-pair-design.md](datastore-pair-design.md) | one datastore or two for configuration and state |
 

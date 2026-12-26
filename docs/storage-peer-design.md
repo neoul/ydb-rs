@@ -217,6 +217,108 @@ d:if:
       mtu: 9000
 ```
 
+## Settings for the source and for the time of a save
+
+Status: design (owner, 2026-12-26). Not built. The sections above tell the storage peer as it
+is: the file is the source, and each change is saved.
+
+Why: some programs get their configuration from their own CLI and keep it themselves. For
+them the file is not the source. If the storage peer puts the saved value back after such a
+program loaded, a value that an operator set at the CLI goes away
+([owner-edit-design.md](owner-edit-design.md)). And a device usually saves its configuration
+only when the operator asks for it.
+
+```sh
+ypeer store -D running /var/ydb/running.yaml \
+    --no-restore            # the file is not the source
+    --save request          # auto (the default) or request
+    --interval 5000         # with auto: one write of the file in 5 s at the most
+    --journal               # with auto: each change goes to a log at once
+    --journal-max 1048576   # the size of the log that starts a write of the file
+```
+
+The three settings do not depend on each other, but `--interval` and `--journal` are for
+`--save auto` only. With `--save request` the peer refuses them at its start.
+
+### The file is not the source (`--no-restore`)
+
+The setting is for the whole storage peer (owner, 2026-12-26).
+
+- The storage peer sends no `edit` to the hub.
+- `W` takes each change of `R`, also the change of a load. So `W` is a copy of `R`, and the
+  file is a record of it.
+- The list of the owner paths and `differs` are not used.
+- At a new connection, `W` takes `R`. The peer writes no file before `ready`, as now. So the
+  empty content of a hub that started again does not replace the file before the programs
+  loaded.
+
+### A save at a request (`--save request`)
+
+- `W` follows `R` by the rule, as now. The file changes only at a request.
+- After the load of one program, the storage peer puts back `W`. This is the configuration
+  of now, with the changes that are not saved. The hub did not stop, so `running` stays.
+- After a start of the system, `W` comes from the file. So the changes that were not saved
+  are gone. This is the startup configuration of RFC 6241 §8.7.
+- The request is the new operation `save` of the hub. The hub keeps no data. It sends the
+  request to the storage peer that `storage` names for the datastore
+  ([hub-config-design.md](hub-config-design.md)), as it sends a `get` to an owner. The reply
+  `ok` comes when the file is on the disk.
+
+```yaml
+type: request
+id: 9
+op: save
+datastore: running
+```
+
+| Case | Result |
+|---|---|
+| the storage peer wrote the file | `ok` |
+| `storage` names no peer for the datastore, or that peer is away | `no_owner` (my call) |
+| the write fails | the error of the storage peer, with its message |
+| the storage peer has `--save auto` | `ok` after it wrote what it has |
+
+`Peer::save(datastore)`, the functions of the packages and `ypeer save` send it. `netconfd` can
+then tell `:startup`, and `<copy-config>` from `running` to `startup` is a `save` (§8.7.1).
+
+How the request comes to the storage peer:
+
+| | Approach | Result |
+|---|---|---|
+| A | a `call` at a path of the storage peer | With a schema, the path of a `call` must be an `rpc` of the schema ([call-event-design.md](call-event-design.md)). So each schema needs a module of ydb. |
+| B | a signal to the process | Only a program on the same host can ask. It gets no result. |
+| **C (my call)** | an operation of the hub that goes to the storage peer | No schema is necessary. The hub knows the storage peer from `storage`. |
+
+### One write in a time (`--interval MS`)
+
+Now each change starts a write of the whole file. With `--interval`, the peer waits until
+`MS` passed after the last write. The changes of that time go into one write.
+
+- The default is 0: each change, as now.
+- When the peer stops or its connection ends, it writes what it has.
+- If the power fails, the changes since the last write are lost.
+
+### A log of the changes (`--journal`)
+
+- The log is the file `running.yaml.log`. For each change of `W`, the peer adds one record
+  and calls `fsync`. A record is one YAML document: its number, the kind (`merge` or
+  `delete`), the path and the value with its tags. A change of the part for the peer (the
+  owner paths, `differs`) is a record too.
+- The peer writes the whole file, and then makes the log empty, when the log is larger than
+  `--journal-max` (default 1 MiB) or when `--interval` passed.
+- The first document of the file has the number of the last record that it includes. At
+  its start, the peer reads the file and applies the records with a higher number, in their
+  order. So a stop between the write of the file and the empty log changes nothing.
+- A last record that is not complete is not used. The peer writes a warning.
+- If the power fails, the change whose record was not on the disk is lost.
+
+### The order of the work
+
+1. `--no-restore`.
+2. `--save request` with the operation `save`.
+3. `--interval`.
+4. `--journal`. First measure the cost of a write of a large file, to see what the log gives.
+
 ## Limits of this way
 
 - `ok` for an `edit` means that the owners applied it. It does not mean that it is on the
@@ -231,8 +333,8 @@ d:if:
   each change does not fit that. So with it a NETCONF server does not tell `:startup`.
 - RFC 8040 §1.4 tells a RESTCONF server to update the startup configuration after each edit,
   if the NETCONF server has `:startup`. Then the RESTCONF server asks for a save.
-- Both need a mode in which the storage peer saves only at a request (`call`). It is not a part
-  of the first version.
+- Both need a mode in which the storage peer saves only at a request. Its design is in
+  "Settings for the source and for the time of a save". It is not built.
 
 ## Tests
 
@@ -269,4 +371,10 @@ Known limits:
   fails. The peer writes a warning when the file is larger than one message. More than one
   `edit` for one part is not a solution, because the first ones stay if a later one fails.
 - One write has the whole file. The cost for a large datastore is not measured.
-- Not designed: the save at a request, more than one saved version.
+- Not built: the settings of "Settings for the source and for the time of a save".
+- `--no-restore` is for the whole storage peer. A system with programs of the two kinds needs it
+  for each path.
+- With `--save request`, a client cannot read the saved configuration through the hub. NETCONF
+  has `<get-config>` with the source `startup` for that.
+- Not read for the settings: RFC 6241 §8.7 other than §8.7.1.
+- Not designed: more than one saved version.
