@@ -155,7 +155,7 @@ pub fn signatures(text: &str) -> Vec<(usize, String)> {
             continue;
         }
         let mut signature = line.trim().to_owned();
-        while !(signature.contains('{') || signature.contains(';')) {
+        while !has_end(&signature) {
             let Some((_, more)) = lines.next() else { break };
             signature.push(' ');
             signature.push_str(more.trim());
@@ -163,6 +163,21 @@ pub fn signatures(text: &str) -> Vec<(usize, String)> {
         out.push((i + 1, signature));
     }
     out
+}
+
+/// If `signature` has the `{` of the body or the `;` of a declaration without a body. A `;`
+/// in a type, as in `[u8; 32]`, is not the end.
+fn has_end(signature: &str) -> bool {
+    let mut depth = 0i32;
+    for c in signature.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            '{' | ';' if depth <= 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// If `line` starts the declaration of a function.
@@ -193,10 +208,21 @@ pub fn predicate_problem(signature: &str) -> Option<String> {
             "`{name}` reads as a question, but it has `&mut self`"
         ));
     }
+    // the result ends at the body, at the `;` or at the bounds of the types
     let result = rest.rsplit_once(") -> ").map(|(_, r)| r);
-    let result = result.map(|r| r.trim_end_matches(['{', ';', ' ']).trim());
+    let end = |r: &'_ str| r.find(['{', ';']).unwrap_or(r.len());
+    let result = result.map(|r| r[..end(r)].split(" where ").next().unwrap_or(r).trim());
+    // `Result<bool>`, `Result<bool, E>` and `io::Result<bool>` are questions that can fail
+    let fallible = |r: &str| {
+        let inner = r
+            .rsplit("::")
+            .next()
+            .and_then(|r| r.strip_prefix("Result<bool"));
+        inner.is_some_and(|rest| rest.starts_with('>') || rest.starts_with(','))
+    };
     match result {
-        Some("bool" | "Result<bool>") => None,
+        Some("bool") => None,
+        Some(r) if fallible(r) => None,
         Some(r) => Some(format!("`{name}` reads as a question, but it gives `{r}`")),
         None => Some(format!(
             "`{name}` reads as a question, but it gives nothing"

@@ -71,6 +71,11 @@ fn a_function_named_is_x_or_has_x_that_gives_a_bool_is_accepted() {
         "pub(crate) fn has_config(node: &Node) -> bool {",
         "    fn is_human_readable(&self) -> bool;",
         "fn is_root(path: &str) -> Result<bool> {",
+        "fn is_root(path: &str) -> Result<bool, String> {",
+        "fn is_file(path: &Path) -> io::Result<bool> {",
+        "fn is_same<T>(a: &T, b: &T) -> bool where T: PartialEq, {",
+        "    fn is_ok(&self) -> bool { true }",
+        "    fn is_set(&self) -> bool; // of the trait",
         "    fn island(&mut self) -> u8 {",
         "    fn hash(&mut self) {",
         "    pub fn check_name(&self) -> Result<(), String> {",
@@ -87,7 +92,27 @@ fn a_function_named_is_x_or_has_x_with_other_work_is_found() {
         "    fn is_ready(&mut self) -> bool {",
         "fn has_txn(&self) {",
         "    fn is_list( &self, at: &Path, ) -> (bool, bool) {",
+        "fn is_all(list: &[u8]) -> Result<Vec<bool>, String> {",
     ] {
         assert!(predicate_problem(line).is_some(), "{line}");
     }
+}
+
+#[test]
+fn a_semicolon_in_the_type_of_a_parameter_does_not_end_the_signature() {
+    let text = "fn is_zero(\n    key: &[u8; 32],\n    other: u8,\n) -> bool {\n    true\n}\n";
+    let all = signatures(text);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        all[0].1,
+        "fn is_zero( key: &[u8; 32], other: u8, ) -> bool {"
+    );
+    assert_eq!(predicate_problem(&all[0].1), None);
+}
+
+#[test]
+fn a_declaration_without_an_end_in_the_text_is_a_signature_to_the_last_line() {
+    let all = signatures("fn is_cut(\n    a: u8,\n");
+    assert_eq!(all, vec![(1, "fn is_cut( a: u8,".to_owned())]);
+    assert!(predicate_problem(&all[0].1).is_some());
 }
